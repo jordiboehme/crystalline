@@ -61,6 +61,8 @@ walkdir = { workspace = true }
 yrs = { workspace = true }
 
 [dev-dependencies]
+# The stand-in GitHub of the App router's test.
+axum = { workspace = true }
 # The fixed-key constructor for the vault tests.
 crystalline-remote = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

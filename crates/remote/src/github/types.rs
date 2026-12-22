@@ -194,6 +194,39 @@ pub(super) struct UserRef {
     pub(super) login: String,
 }
 
+/// `GET .../commits` entry, trimmed to what a file's history shows.
+#[derive(Debug, Deserialize)]
+pub(super) struct CommitListItem {
+    pub(super) sha: String,
+    pub(super) commit: CommitDetail,
+    /// The GitHub account linked to the git author: `null` or `{}` when
+    /// GitHub links none.
+    #[serde(default)]
+    pub(super) author: Option<CommitAccount>,
+}
+
+/// The git commit inside a [`CommitListItem`].
+#[derive(Debug, Deserialize)]
+pub(super) struct CommitDetail {
+    #[serde(default)]
+    pub(super) author: Option<CommitSignature>,
+    pub(super) message: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct CommitSignature {
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CommitAccount {
+    #[serde(default)]
+    pub(super) login: Option<String>,
+}
+
 /// `GET .../pulls/{number}/reviews` entry.
 #[derive(Debug, Deserialize)]
 pub(super) struct ReviewResponse {

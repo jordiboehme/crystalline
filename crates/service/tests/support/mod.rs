@@ -28,9 +28,9 @@ use std::sync::{Arc, Mutex};
 
 use crystalline_index::EmbeddingProvider;
 use crystalline_remote::provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
-    UpstreamChange,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent,
+    TreeWrite, UpstreamChange,
 };
 use crystalline_remote::{DeviceFlowStart, RemoteError, git_blob_sha};
 use crystalline_service::engine::ConnectAuth;
@@ -429,6 +429,11 @@ struct Inner {
     read_file_fails: bool,
     /// Every `read_file` call as `(reference, path)`, in order.
     read_file_calls: Vec<(String, String)>,
+    /// What `file_commits` lists per path, newest first.
+    file_commits: HashMap<String, Vec<FileCommit>>,
+    /// Every `file_commits` call as `(reference, path, page, per_page)`, in
+    /// order. Kept apart from `calls`, which holds the write calls.
+    file_commits_calls: Vec<(String, String, u32, u32)>,
     /// Branches whose `branch_head` probe should fail with
     /// `RemoteError::Offline`, simulating a live network outage. Set through
     /// `MockProvider::fail_branch_head_offline`.
@@ -735,6 +740,22 @@ impl MockProvider {
     /// Every `read_file` call so far as `(reference, path)`, in order.
     pub fn read_file_calls(&self) -> Vec<(String, String)> {
         self.inner.lock().unwrap().read_file_calls.clone()
+    }
+
+    /// Makes `file_commits` answer `commits`, newest first, for `path`,
+    /// whatever the reference.
+    pub fn set_file_commits(&self, path: &str, commits: Vec<FileCommit>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_commits
+            .insert(path.to_string(), commits);
+    }
+
+    /// Every `file_commits` call so far as `(reference, path, page,
+    /// per_page)`, in order.
+    pub fn file_commits_calls(&self) -> Vec<(String, String, u32, u32)> {
+        self.inner.lock().unwrap().file_commits_calls.clone()
     }
 
     /// Adds a commit built from repo-relative path to content pairs and
@@ -1303,6 +1324,28 @@ impl Provider for MockProvider {
             .commits
             .get(&commit)
             .and_then(|c| c.files.get(path).cloned()))
+    }
+
+    async fn file_commits(
+        &self,
+        _origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .file_commits_calls
+            .push((reference.to_string(), path.to_string(), page, per_page));
+        let skip = page.saturating_sub(1) as usize * per_page as usize;
+        Ok(inner.file_commits.get(path).map_or_else(Vec::new, |all| {
+            all.iter()
+                .skip(skip)
+                .take(per_page as usize)
+                .cloned()
+                .collect()
+        }))
     }
 
     async fn blob(&self, _origin: &OriginSpec, sha: &str) -> Result<Vec<u8>, RemoteError> {

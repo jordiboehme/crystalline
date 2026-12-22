@@ -14,8 +14,9 @@ use std::io::Write;
 use std::sync::Mutex;
 
 use crystalline_remote::provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, TreeContent, TreeWrite, UpstreamChange,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, TreeContent, TreeWrite,
+    UpstreamChange,
 };
 use crystalline_remote::{RemoteError, git_blob_sha};
 
@@ -28,6 +29,11 @@ struct Inner {
     proposals: BTreeMap<u64, (String, String, ProposalState)>,
     counter: u64,
     calls: Vec<String>,
+    /// What `file_commits` lists per path, newest first.
+    file_commits: HashMap<String, Vec<FileCommit>>,
+    /// Every `file_commits` call as `(reference, path, page, per_page)`, in
+    /// order. Kept apart from `calls`, which holds the write calls.
+    file_commits_calls: Vec<(String, String, u32, u32)>,
 }
 
 /// A forge with one repository, whatever the origin names.
@@ -61,6 +67,22 @@ impl Forge {
     /// Every write call so far, in order.
     pub fn calls(&self) -> Vec<String> {
         self.inner.lock().unwrap().calls.clone()
+    }
+
+    /// Makes `file_commits` answer `commits`, newest first, for `path`,
+    /// whatever the reference.
+    pub fn set_file_commits(&self, path: &str, commits: Vec<FileCommit>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_commits
+            .insert(path.to_string(), commits);
+    }
+
+    /// Every `file_commits` call so far as `(reference, path, page,
+    /// per_page)`, in order.
+    pub fn file_commits_calls(&self) -> Vec<(String, String, u32, u32)> {
+        self.inner.lock().unwrap().file_commits_calls.clone()
     }
 
     /// The files of the open pull request `number`'s head commit.
@@ -166,6 +188,28 @@ impl Provider for Forge {
             files,
             truncated: false,
         })
+    }
+
+    async fn file_commits(
+        &self,
+        _origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .file_commits_calls
+            .push((reference.to_string(), path.to_string(), page, per_page));
+        let skip = page.saturating_sub(1) as usize * per_page as usize;
+        Ok(inner.file_commits.get(path).map_or_else(Vec::new, |all| {
+            all.iter()
+                .skip(skip)
+                .take(per_page as usize)
+                .cloned()
+                .collect()
+        }))
     }
 
     async fn blob(&self, _origin: &OriginSpec, sha: &str) -> Result<Vec<u8>, RemoteError> {

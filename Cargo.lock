@@ -1821,6 +1821,7 @@ version = "0.40.4"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.23.1",
  "bytes",
  "crystalline-core",

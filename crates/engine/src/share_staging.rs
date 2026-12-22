@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{
-    CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
+    CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
     ProposalRequest, ProposalState, Provider, StackInfo, TreeWrite,
 };
 
@@ -230,6 +230,19 @@ impl Provider for PinnedHead<'_> {
         self.inner.read_file(origin, reference, path).await
     }
 
+    async fn file_commits(
+        &self,
+        origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        self.inner
+            .file_commits(origin, reference, path, page, per_page)
+            .await
+    }
+
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
         self.inner.tarball(origin, commit).await
     }
@@ -398,9 +411,9 @@ impl Provider for PinnedHead<'_> {
 mod tests {
     use super::*;
 
-    /// A forge that answers only the default-branch question, so a wrapper
-    /// that answered it without asking would be caught returning anything
-    /// but `trunk`.
+    /// A forge that answers the default-branch question and the commit list,
+    /// so a wrapper that answered either without asking would be caught
+    /// returning anything but what stands here.
     struct TrunkForge;
 
     #[async_trait::async_trait]
@@ -430,6 +443,22 @@ mod tests {
             _: &str,
         ) -> Result<Option<Vec<u8>>, RemoteError> {
             Ok(None)
+        }
+        async fn file_commits(
+            &self,
+            _: &OriginSpec,
+            reference: &str,
+            path: &str,
+            page: u32,
+            per_page: u32,
+        ) -> Result<Vec<FileCommit>, RemoteError> {
+            Ok(vec![FileCommit {
+                sha: format!("{reference} {path} {page} {per_page}"),
+                at: String::new(),
+                author_name: None,
+                author_login: None,
+                message: String::new(),
+            }])
         }
         async fn tarball(&self, _: &OriginSpec, _: &str) -> Result<Vec<u8>, RemoteError> {
             unreachable!()
@@ -521,5 +550,21 @@ mod tests {
     async fn pinned_head_asks_the_real_forge_for_the_default_branch() {
         let pinned = PinnedHead::new(&TrunkForge, "commit1".to_string());
         assert_eq!(pinned.default_branch("acme/kb").await.unwrap(), "trunk");
+    }
+
+    #[tokio::test]
+    async fn pinned_head_asks_the_real_forge_for_the_commits_of_a_file() {
+        let pinned = PinnedHead::new(&TrunkForge, "commit1".to_string());
+        let origin = OriginSpec {
+            repo: "acme/kb".to_string(),
+            subpath: None,
+            branch: "main".to_string(),
+        };
+        let commits = pinned
+            .file_commits(&origin, "main", "a.md", 2, 30)
+            .await
+            .unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].sha, "main a.md 2 30");
     }
 }
