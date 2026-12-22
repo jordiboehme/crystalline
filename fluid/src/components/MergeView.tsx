@@ -48,9 +48,26 @@ const diffTheme = EditorView.theme({
   "&.cm-merge-b .cm-changedLine, .cm-inlineChangedLine": {
     backgroundColor: "var(--color-diff-added)",
   },
-  // Word level, inside a changed line, on either side and in either scheme.
-  "&.cm-merge-a .cm-changedText, &.cm-merge-b .cm-changedText, .cm-deletedChunk .cm-deletedText":
-    { background: "var(--color-diff-word)" },
+  // In a changed line the tones alone speak: the pale markers and the link
+  // color of the editor are too weak on them.
+  ".cm-changedLine *, .cm-deletedLine *": { color: "inherit" },
+  // Word level: a stronger tone of the line's own color. What went is struck
+  // through as well, so the color is not alone in saying it.
+  "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": {
+    background: "var(--color-diff-removed-word)",
+    textDecoration: "line-through",
+  },
+  "&.cm-merge-b .cm-changedText": {
+    background: "var(--color-diff-added-word)",
+  },
+  // A removed line starts where every other line does (`editorTheme`).
+  ".cm-deletedChunk": { paddingLeft: "0" },
+  ".cm-deletedLine": { padding: "0 0.75rem" },
+  // The folded lines, in the app's grey instead of the package's.
+  ".cm-collapsedLines": {
+    background: "var(--color-sunken)",
+    color: "var(--color-ink-3)",
+  },
 });
 
 function readOnly(dark: boolean) {
@@ -112,6 +129,26 @@ function mountView(
   };
 }
 
+/** What stays visible above the first change. */
+const ABOVE_PX = 48;
+
+/**
+ * Scroll `box` to the first change when it is not in view: the unchanged lines
+ * above it are folded, but the last three can be long paragraphs.
+ */
+function showFirstChange(box: HTMLElement): void {
+  const change = box.querySelector(".cm-deletedChunk, .cm-changedLine");
+  if (change === null) {
+    return;
+  }
+  const top = change.getBoundingClientRect().top;
+  const { top: from, bottom } = box.getBoundingClientRect();
+  // A change that only peeps in at the end is not in view.
+  if (top > bottom - 2 * ABOVE_PX) {
+    box.scrollTop += top - from - ABOVE_PX;
+  }
+}
+
 export interface MergeViewProps {
   layout: PaneLayout;
   /** The text before. */
@@ -122,6 +159,8 @@ export interface MergeViewProps {
   label: string;
   /** The box around the view, which caps and scrolls it. */
   className?: string;
+  /** Open at the first change instead of at the top. */
+  atFirstChange?: boolean;
 }
 
 export function MergeView({
@@ -130,18 +169,23 @@ export function MergeView({
   current,
   label,
   className = "",
+  atFirstChange = false,
 }: MergeViewProps): ReactElement {
   const dark = useTheme().resolved === "dark";
   const host = useRef<HTMLDivElement>(null);
   // Rebuilt when any of these moves, so a re-read with different text is a
   // different diff rather than a stale one.
-  useEffect(
-    () =>
-      host.current === null
-        ? undefined
-        : mountView(host.current, layout, base, current, dark),
-    [layout, base, current, dark],
-  );
+  useEffect(() => {
+    const box = host.current;
+    if (box === null) {
+      return undefined;
+    }
+    const unmount = mountView(box, layout, base, current, dark);
+    if (atFirstChange) {
+      showFirstChange(box);
+    }
+    return unmount;
+  }, [layout, base, current, dark, atFirstChange]);
   return (
     <div
       ref={host}

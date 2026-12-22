@@ -90,6 +90,9 @@ function version(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** What a version that was read says beside its changes. */
+const COUNTS = "1 line added, 2 lines removed";
+
 const failing = (status: number, detail: string, retryAfter?: number) => () => {
   throw new ApiProblem(status, "title", detail, {}, true, {
     retryAfter: retryAfter ?? null,
@@ -268,7 +271,7 @@ describe("the list", () => {
   it("is not read again when everything is", async () => {
     const { client } = mount();
     await openVersion();
-    await screen.findByText("Written by Anna A");
+    await screen.findByText(COUNTS);
     await act(() => client.invalidateQueries());
     expect(calls(LIST)).toHaveLength(1);
     expect(calls(VERSION)).toHaveLength(1);
@@ -418,11 +421,12 @@ describe("one version", () => {
   it("shows its changes, the counts, the writer and the commit", async () => {
     mount();
     const dialog = await openVersion();
-    await within(dialog).findByText("1 line added, 2 lines removed");
+    await within(dialog).findByText(COUNTS);
     expect(calls(VERSION).map(([path]) => path)).toEqual([
       expect.stringMatching(/engram=guides%2Fdeploy&page=1&commit=c2$/),
     ]);
-    expect(within(dialog).getByText("Written by Anna A")).toBeVisible();
+    // The version was made by Jordi. Who wrote the text belongs to the text.
+    expect(within(dialog).queryByText(/^Written by/)).toBeNull();
     expect(
       within(dialog).getByRole("link", { name: "Open the commit on GitHub" }),
     ).toHaveAttribute("href", "https://github.com/acme/kb/commit/c2");
@@ -442,7 +446,38 @@ describe("one version", () => {
     expect(
       within(dialog).getByRole("region", { name: "Text of this version" }),
     ).toHaveTextContent("the old words");
-    expect(dialog.querySelector(".cm-content")).toBeNull();
+    expect(within(dialog).getByText("Written by Anna A")).toBeVisible();
+    expect(within(dialog).queryByText(COUNTS)).toBeNull();
+    // The changes keep their place, out of sight and out of reach.
+    expect(dialog.querySelector(".cm-content")).not.toBeVisible();
+    expect(
+      within(dialog).queryByRole("region", { name: "Changes in this version" }),
+    ).toBeNull();
+  });
+
+  it("does not name the writer twice", async () => {
+    mount();
+    const dialog = await openVersion(0);
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: "Full text" }),
+    );
+    expect(within(dialog).getByText("Anna A, Jordi")).toBeVisible();
+    expect(within(dialog).queryByText(/^Written by/)).toBeNull();
+  });
+
+  it("folds the lines far from a change", async () => {
+    const page = (word: string) =>
+      [...Array.from({ length: 30 }, (_, n) => `Line ${String(n)}`), word].join(
+        "\n",
+      );
+    mount({
+      [VERSION]: () => version({ before: page("old"), text: page("new") }),
+    });
+    const dialog = await openVersion();
+    expect(
+      await within(dialog).findByText("27 unchanged lines"),
+    ).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("Line 3");
   });
 
   it("links to no address that is not a web address", async () => {
@@ -458,7 +493,7 @@ describe("one version", () => {
         }),
     });
     const dialog = await openVersion(0);
-    await within(dialog).findByText("Written by Anna A");
+    await within(dialog).findByText(COUNTS);
     expect(within(dialog).queryByRole("link")).toBeNull();
   });
 
@@ -592,7 +627,7 @@ describe("one version", () => {
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Try again" }),
     );
-    await within(dialog).findByText("Written by Anna A");
+    await within(dialog).findByText(COUNTS);
   });
 });
 
@@ -600,14 +635,14 @@ describe("a restore", () => {
   it("is not offered where the server or the page says no", async () => {
     const first = mount({ [VERSION]: () => version({ restorable: false }) });
     let dialog = await openVersion();
-    await within(dialog).findByText("Written by Anna A");
+    await within(dialog).findByText(COUNTS);
     expect(
       within(dialog).queryByRole("button", { name: /Restore/ }),
     ).toBeNull();
     first.unmount();
     mount({}, { mayEdit: false });
     dialog = await openVersion();
-    await within(dialog).findByText("Written by Anna A");
+    await within(dialog).findByText(COUNTS);
     expect(
       within(dialog).queryByRole("button", { name: /Restore/ }),
     ).toBeNull();
@@ -631,6 +666,10 @@ describe("a restore", () => {
       name: "Yes, restore it",
     });
     expect(yes).toHaveFocus();
+    // The question stands where the buttons were: one way back, one forward.
+    for (const name of ["Close", "Restore this version"]) {
+      expect(within(dialog).queryByRole("button", { name })).toBeNull();
+    }
     await userEvent.click(yes);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -728,7 +767,7 @@ describe("a restore", () => {
   it("compares with the page as it was when the version was opened", async () => {
     const view = mount({ [RESTORE]: failing(412, "stale edit") });
     const dialog = await openVersion();
-    await within(dialog).findByText("Written by Anna A");
+    await within(dialog).findByText(COUNTS);
     view.rerender(
       <QueryClientProvider client={view.client}>
         <ThemeProvider>
@@ -812,13 +851,10 @@ describe("a restore", () => {
     const dialog = await openVersion();
     await confirm(dialog);
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
-    const close = within(dialog).getByRole("button", { name: "Close" });
     await waitFor(() => {
       expect(cancel).toHaveAttribute("aria-disabled", "true");
     });
-    expect(close).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(cancel);
-    await userEvent.click(close);
     await userEvent.keyboard("{Escape}");
     const overlay = document.querySelector(".fixed.inset-0") as HTMLElement;
     fireEvent.pointerDown(overlay);
@@ -834,8 +870,8 @@ describe("a restore", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "the page is retired",
     );
-    expect(close).toHaveAttribute("aria-disabled", "false");
-    await userEvent.click(close);
+    expect(cancel).toHaveAttribute("aria-disabled", "false");
+    await userEvent.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });

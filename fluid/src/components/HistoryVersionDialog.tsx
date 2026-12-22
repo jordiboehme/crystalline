@@ -27,13 +27,15 @@ import { lazyPart } from "./lazyPart";
 import { Loading } from "./Loading";
 import type { MergeViewProps } from "./MergeView";
 import { BUTTON, CHROME_LINK, FOCUS_RING, TOGGLE } from "./primitives";
-import { ProblemNotice } from "./ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "./ProblemNotice";
 
 const MergeView = lazyPart<MergeViewProps>(() =>
   import("./MergeView").then((module) => ({ default: module.MergeView })),
 );
 
-const PANE = "min-h-32 flex-1 overflow-auto rounded border border-hair";
+const PANE = "overflow-auto rounded border border-hair";
+/** The room of the text, also while it loads. */
+const ROOM = "min-h-[min(16rem,40dvh)]";
 
 export interface VersionDialogProps {
   domain: string;
@@ -85,7 +87,12 @@ export default function HistoryVersionDialog({
     gcTime: 0,
     retry: false,
   });
-  const [asking, setAsking] = useState(false);
+  /**
+   * The height of the dialog when the question came, null without one. It
+   * stays: the text gives the question its room, and nothing moves.
+   */
+  const [asking, setAsking] = useState<number | null>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const restore = useMutation({
     mutationFn: () =>
       restoreVersion(domain, page, row.commit, row.page, checksum),
@@ -102,15 +109,11 @@ export default function HistoryVersionDialog({
     : isLostRestore(restore.error)
       ? "It is not known whether this version was restored. Load the page again to see its text."
       : null;
-  // A running restore cannot be taken back, and its answer is said here.
-  const close = () => {
-    if (!restore.isPending) onClose();
-  };
   const offer = useRef<HTMLButtonElement>(null);
   // Cancel brings the button back, and the focus with it.
   const cancelled = useRef(false);
   useEffect(() => {
-    if (!asking && cancelled.current) {
+    if (asking === null && cancelled.current) {
       cancelled.current = false;
       offer.current?.focus();
     }
@@ -120,12 +123,15 @@ export default function HistoryVersionDialog({
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open) close();
+        // A running restore cannot be taken back, and its answer is said here.
+        if (!open && !restore.isPending) onClose();
       }}
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
         <Dialog.Content
+          ref={dialog}
+          style={asking === null ? undefined : { height: asking }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             (returnFocusTo.isConnected
@@ -145,13 +151,16 @@ export default function HistoryVersionDialog({
               {names}
             </Dialog.Description>
             {row.message !== null && (
-              <p className="text-caption wrap-anywhere text-muted">
-                {row.message}
-              </p>
+              <p className="text-sm wrap-anywhere text-ink-3">{row.message}</p>
             )}
           </div>
           {version.data !== undefined ? (
-            <VersionText version={version.data} older={older} />
+            <VersionText
+              version={version.data}
+              authors={row.authors}
+              older={older}
+              room={asking === null ? ROOM : "min-h-32"}
+            />
           ) : version.error !== null ? (
             <>
               <ProblemNotice
@@ -171,156 +180,184 @@ export default function HistoryVersionDialog({
               </div>
             </>
           ) : (
-            <Loading compact label="Loading the version" />
+            <div className={ROOM}>
+              <Loading compact label="Loading the version" />
+            </div>
           )}
-          {reload !== null ? (
+          {reload !== null && (
             <ProblemNotice error={restore.error ?? ""} message={reload} />
-          ) : (
-            asking && (
-              <Question
-                saves={saves}
-                newerHere={newerHere}
-                pending={restore.isPending}
-                error={restore.error}
-                onYes={() => {
-                  restore.mutate();
-                }}
-                onNo={() => {
-                  restore.reset();
-                  cancelled.current = true;
-                  setAsking(false);
-                }}
-              />
-            )
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            {row.url !== null && isWebAddress(row.url) && (
-              <a
-                href={row.url}
-                target="_blank"
-                rel="noreferrer"
-                className={`rounded text-sm underline underline-offset-[3px] ${CHROME_LINK} ${FOCUS_RING}`}
-              >
-                Open the commit on GitHub
-              </a>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {reload !== null ? (
-                <button
-                  type="button"
-                  autoFocus
-                  className={BUTTON.primary}
-                  onClick={() => {
-                    onDone("reload");
-                  }}
+          {asking !== null && reload === null ? (
+            <Question
+              saves={saves}
+              newerHere={newerHere}
+              pending={restore.isPending}
+              error={restore.error}
+              onYes={() => {
+                restore.mutate();
+              }}
+              onNo={() => {
+                restore.reset();
+                cancelled.current = true;
+                setAsking(null);
+              }}
+            />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {row.url !== null && isWebAddress(row.url) && (
+                <a
+                  href={row.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`rounded text-sm underline underline-offset-[3px] ${CHROME_LINK} ${FOCUS_RING}`}
                 >
-                  Load the page again
-                </button>
-              ) : (
-                version.data?.restorable === true &&
-                mayEdit &&
-                !asking && (
+                  Open the commit on GitHub
+                </a>
+              )}
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {reload !== null ? (
                   <button
-                    ref={offer}
                     type="button"
-                    className={BUTTON.secondary}
+                    autoFocus
+                    className={BUTTON.primary}
                     onClick={() => {
-                      setAsking(true);
+                      onDone("reload");
                     }}
                   >
-                    Restore this version
+                    Load the page again
                   </button>
-                )
-              )}
-              <button
-                type="button"
-                aria-disabled={restore.isPending}
-                className={`${BUTTON.secondary} aria-disabled:opacity-50`}
-                onClick={close}
-              >
-                Close
-              </button>
+                ) : (
+                  version.data?.restorable === true &&
+                  mayEdit && (
+                    <button
+                      ref={offer}
+                      type="button"
+                      className={BUTTON.secondary}
+                      onClick={() => {
+                        setAsking(dialog.current?.offsetHeight ?? 0);
+                      }}
+                    >
+                      Restore this version
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  className={BUTTON.secondary}
+                  onClick={onClose}
+                >
+                  Close
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
   );
 }
 
-/** The counts, the writer and the two views of a version that was read. */
+/** The two views of a version that was read, and what there is to say. */
 function VersionText({
   version,
+  authors,
   older,
+  room,
 }: {
   version: PageVersion;
+  authors: string[];
   older: VersionDialogProps["older"];
+  /** The class with the least height of the text. */
+  room: string;
 }): ReactElement {
   const { text, before, added, removed, writer, note } = version;
   const [full, setFull] = useState(false);
+  const compared = before !== null && text !== null;
+  const whole = full || !compared;
   const facts = [
-    before !== null && added !== null && removed !== null
+    !whole && text !== before && added !== null && removed !== null
       ? `${plural(added, "line", "lines")} added, ${plural(removed, "line", "lines")} removed`
       : null,
     text !== null && before === null && note === null
       ? NOTHING_BEFORE[older]
       : null,
     note,
-    writer === null ? null : `Written by ${writer}`,
+    // Of the text, not of the version: whoever saved it may be another.
+    whole && writer !== null && !authors.includes(writer)
+      ? `Written by ${writer}`
+      : null,
   ].filter((fact) => fact !== null);
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-3">
-        {before !== null && text !== null && (
+        {compared && (
           <div role="group" aria-label="View" className="flex gap-1">
-            {[false, true].map((whole) => (
+            {[false, true].map((is) => (
               <button
-                key={String(whole)}
+                key={String(is)}
                 type="button"
-                aria-pressed={full === whole}
-                className={full === whole ? TOGGLE.on : TOGGLE.off}
+                aria-pressed={full === is}
+                className={full === is ? TOGGLE.on : TOGGLE.off}
                 onClick={() => {
-                  setFull(whole);
+                  setFull(is);
                 }}
               >
-                {whole ? "Full text" : "Changes"}
+                {is ? "Full text" : "Changes"}
               </button>
             ))}
           </div>
         )}
-        {facts.map((fact) => (
-          <p key={fact}>{fact}</p>
-        ))}
+        {/* A line of its own on a phone, kept while it is empty. */}
+        <div className="flex min-h-5 w-full flex-wrap gap-x-4 sm:w-auto">
+          {facts.map((fact) => (
+            <p key={fact}>{fact}</p>
+          ))}
+        </div>
       </div>
-      {text === null ? null : before === null || full ? (
-        <pre
-          role="region"
-          aria-label="Text of this version"
-          // Reachable by keyboard, so a long text scrolls without a mouse.
-          tabIndex={0}
-          className={`${PANE} bg-sunken p-3 font-mono text-sm break-words whitespace-pre-wrap text-ink ${FOCUS_RING}`}
-        >
-          {text}
-        </pre>
-      ) : text === before ? (
-        <p className="text-sm">
-          The text is the same as in the version before.
-        </p>
-      ) : (
-        <MergeView
-          layout="unified"
-          base={before}
-          current={text}
-          label="Changes in this version"
-          className={PANE}
-          fallback={<Loading compact label="Loading the changes" />}
-        />
+      {text !== null && (
+        <div className={`relative flex flex-1 flex-col ${room}`}>
+          {compared && (
+            // Kept in its place under the full text, so the dialog keeps its
+            // height and the changes their scroll position.
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              style={{ visibility: full ? "hidden" : undefined }}
+            >
+              {text === before ? (
+                <p className="text-sm">
+                  The text is the same as in the version before.
+                </p>
+              ) : (
+                <MergeView
+                  layout="unified"
+                  base={before}
+                  current={text}
+                  label="Changes in this version"
+                  atFirstChange
+                  className={`min-h-0 flex-1 ${PANE}`}
+                  fallback={<Loading compact label="Loading the changes" />}
+                />
+              )}
+            </div>
+          )}
+          {whole && (
+            <pre
+              role="region"
+              aria-label="Text of this version"
+              // Reachable by keyboard, so a long text scrolls without a mouse.
+              tabIndex={0}
+              className={`${compared ? "absolute inset-0" : "min-h-0 flex-1"} ${PANE} bg-sunken p-3 font-mono text-sm break-words whitespace-pre-wrap text-ink ${FOCUS_RING}`}
+            >
+              {text}
+            </pre>
+          )}
+        </div>
       )}
     </>
   );
 }
 
-/** The one question before a restore. */
+/** The one question before a restore, in the place of the dialog's buttons. */
 function Question({
   saves,
   newerHere,
@@ -345,37 +382,29 @@ function Question({
     <div
       role="group"
       aria-labelledby={id}
-      className="flex flex-col gap-2 rounded border border-hair p-3 text-sm"
+      className="flex flex-wrap items-end gap-x-4 gap-y-3 text-sm"
     >
-      <p id={id} className="font-semibold">
-        Restore this version?
-      </p>
-      <p>
-        {WHAT_HAPPENS[saves]} Nothing is removed from the history.
-        {newerHere &&
-          " The text the page has now is not on GitHub yet, so this history does not keep it."}
-      </p>
-      {error !== null && (
-        <ProblemNotice
-          error={error}
-          message={historyProblemText(error, "version")}
-        />
-      )}
-      <div className="flex flex-wrap gap-2">
+      <div className="min-w-0 flex-1 basis-72">
+        <p id={id} className="font-semibold">
+          Restore this version?
+        </p>
+        <p className="text-ink-3">
+          {WHAT_HAPPENS[saves]} Nothing is removed from the history.
+          {newerHere &&
+            " The text the page has now is not on GitHub yet, so this history does not keep it."}
+        </p>
+        {error !== null && (
+          <ProblemNotice
+            error={error}
+            message={historyProblemText(error, "version")}
+            className={`mt-2 ${PROBLEM_BOX}`}
+          />
+        )}
+      </div>
+      <div className="ml-auto flex gap-2">
         <button
-          ref={yes}
           type="button"
           // Not `disabled`: that would drop the keyboard's place.
-          aria-disabled={pending}
-          className={`${BUTTON.primary} aria-disabled:opacity-50`}
-          onClick={() => {
-            if (!pending) onYes();
-          }}
-        >
-          {pending ? "Restoring" : "Yes, restore it"}
-        </button>
-        <button
-          type="button"
           aria-disabled={pending}
           className={`${BUTTON.secondary} aria-disabled:opacity-50`}
           onClick={() => {
@@ -383,6 +412,17 @@ function Question({
           }}
         >
           Cancel
+        </button>
+        <button
+          ref={yes}
+          type="button"
+          aria-disabled={pending}
+          className={`${BUTTON.primary} aria-disabled:opacity-50`}
+          onClick={() => {
+            if (!pending) onYes();
+          }}
+        >
+          {pending ? "Restoring" : "Yes, restore it"}
         </button>
       </div>
     </div>

@@ -253,6 +253,28 @@ function version(over: Json = {}): Json {
   };
 }
 
+const LONG_NAMES = [
+  "Anna Katharina Lindqvist-Bergstrom",
+  "Maximilian von Hohenfels",
+  "Marie-Therese Oberhauser",
+  "Jordi",
+];
+const LONG_MESSAGE =
+  "Say who rings the bell at night, what to do in fog, when the horn sounds too, how the watch writes it down, and where the spare rope is kept, because the last storm showed that nobody knew any of this.";
+/** A long page of paragraphs with one change far from its start. */
+const LONG = (() => {
+  const page = (word: string) =>
+    [
+      "# Harbor bell",
+      ...Array.from({ length: 40 }, (_, n) =>
+        n === 25
+          ? `The bell rings ${word} every hour, and the watch writes it down.`
+          : `Paragraph ${String(n)}. The keeper looks at the rope, the clapper and the frame each morning, and tells the harbor office when a part is worn or when it is time to grease the bearing.`,
+      ),
+    ].join("\n\n");
+  return { text: page("twice"), before: page("once"), added: 1, removed: 1 };
+})();
+
 function section(page: Page): Locator {
   return page.getByRole("region", { name: "History" });
 }
@@ -375,6 +397,59 @@ test("a page that changed is not written, and is loaded again", async ({
     "The bell is being painted.",
   );
   expect((await engram(page, permalink)).content).toBe(moved);
+});
+
+test("a long version fits a small phone, and nothing in it jumps", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await signIn(page);
+  const permalink = await createEngram(page, "The bell is silent today.\n");
+  await fakeHistory(page, {
+    list: () =>
+      list({
+        versions: [row("c4", { authors: LONG_NAMES, message: LONG_MESSAGE })],
+      }),
+    version: () => version(LONG),
+  });
+  await page.goto(`d/${DOMAIN}/e/${permalink}`);
+  await toggle(page).click();
+  const entry = section(page).getByRole("listitem").getByRole("button");
+  expect((await entry.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+  await entry.click();
+  const dialog = page.getByRole("dialog");
+  const changes = dialog.getByRole("region", {
+    name: "Changes in this version",
+  });
+  await expect(changes).toContainText("unchanged lines");
+  // The change is there without scrolling, both sides of it.
+  for (const line of [".cm-deletedLine", ".cm-changedLine"]) {
+    await expect(dialog.locator(line).first()).toBeInViewport({ ratio: 1 });
+  }
+  const box = await dialog.boundingBox();
+  const pane = await changes.boundingBox();
+  const inside = async (name: string) => {
+    await expect(dialog.getByRole("button", { name })).toBeInViewport({
+      ratio: 1,
+    });
+  };
+  await inside("Close");
+
+  await dialog.getByRole("button", { name: "Full text" }).click();
+  await expect(changes).toBeHidden();
+  expect(await dialog.boundingBox()).toEqual(box);
+  expect(
+    await dialog
+      .getByRole("region", { name: "Text of this version" })
+      .boundingBox(),
+  ).toEqual(pane);
+  await dialog.getByRole("button", { name: "Changes" }).click();
+
+  await dialog.getByRole("button", { name: "Restore this version" }).click();
+  await inside("Cancel");
+  await inside("Yes, restore it");
+  expect(await dialog.boundingBox()).toEqual(box);
+  expect((await changes.boundingBox())?.y).toBe(pane?.y);
 });
 
 for (const [who, user, password] of [
@@ -590,16 +665,50 @@ test.describe("pictures of every state", () => {
         await expect(dialog.getByRole("alert")).toBeVisible();
         await shot("12-dialog-stale");
 
-        await openRow({
-          version: () =>
-            version({
-              text: `${OLD}${"\nA long line of the log.\n".repeat(60)}`,
+        const long = {
+          list: () =>
+            list({
+              newer_here: true,
+              versions: [
+                row("c4", { authors: LONG_NAMES, message: LONG_MESSAGE }),
+              ],
             }),
-        });
+          version: () => version({ ...LONG, writer: "Marit Solheim" }),
+        };
+        await openRow(long);
+        await shot("13-dialog-long");
+        await dialog.getByRole("button", { name: "Full text" }).click();
+        await shot("13b-dialog-long-full-text");
+        await dialog.getByRole("button", { name: "Changes" }).click();
         await dialog
           .getByRole("button", { name: "Restore this version" })
           .click();
-        await shot("13-dialog-long-confirm");
+        await shot("13c-dialog-long-confirm");
+        await page.setViewportSize({ width, height: 640 });
+        await openRow(long);
+        await shot("18-dialog-long-640");
+        await dialog
+          .getByRole("button", { name: "Restore this version" })
+          .click();
+        await shot("18b-dialog-long-confirm-640");
+        await page.setViewportSize({ width, height: width > 600 ? 800 : 844 });
+        await open({
+          list: () =>
+            list({
+              versions: [
+                row("c4", { authors: LONG_NAMES, message: LONG_MESSAGE }),
+                row("c3"),
+              ],
+            }),
+        });
+        await section(page).getByRole("listitem").first().hover();
+        await page.screenshot({
+          path: join(
+            SHOTS,
+            `history-19-list-long-hover-${theme}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
         await openRow(
           {
             list: () => list({ more: false }),

@@ -50,6 +50,13 @@ export interface HistorySectionProps {
 /** The server lists no page after this one. */
 const LAST_PAGE = 100;
 
+/** The second line of a row. Slate-600: it also stands on the hover wash. */
+const QUIET = "text-caption text-slate-600 dark:text-muted";
+
+/** The page is held back: the reader has to do something. */
+const HELD =
+  "mb-2 rounded bg-amber-50 px-2 py-1 text-amber-900 dark:bg-amber-950 dark:text-amber-200";
+
 const PROBLEM =
   "rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200";
 
@@ -154,7 +161,7 @@ function Versions({
     }
   };
   const failure = history.error !== null && (
-    <div className="mt-2 flex flex-col items-start gap-1">
+    <div className="mt-2 flex flex-col items-start gap-2">
       <ProblemNotice
         error={history.error}
         message={historyProblemText(history.error, "list")}
@@ -162,7 +169,7 @@ function Versions({
       />
       <button
         type="button"
-        className={`${BUTTON.ghost} -ml-2`}
+        className={BUTTON.secondary}
         onClick={() => {
           // This button goes away with the failure.
           toggle.current?.focus();
@@ -196,7 +203,7 @@ function Versions({
           This page has changes that are not on GitHub yet.
         </p>
       )}
-      {first.held !== null && <p className="mb-2 text-muted">{first.held}</p>}
+      {first.held !== null && <p className={HELD}>{first.held}</p>}
       {/* Rendered while it is empty too: some screen readers say only what
           changes in a region they know. */}
       <p aria-live="polite" className={said === "" ? undefined : "mb-2"}>
@@ -205,7 +212,7 @@ function Versions({
       {rows.length === 0 && !history.hasNextPage && (
         <p className="text-muted">There is no version on GitHub yet.</p>
       )}
-      <ul ref={list} className="flex flex-col">
+      <ul ref={list} className="-mx-2 flex flex-col">
         {rows.map((row) => (
           <li key={row.commit}>
             <button
@@ -215,16 +222,20 @@ function Versions({
                 setSaid("");
                 setShown({ row, checksum, opener: event.currentTarget });
               }}
-              className={`-mx-2 flex w-[calc(100%+1rem)] flex-col rounded px-2 py-1.5 text-left hover:bg-sunken ${FOCUS_RING}`}
+              // The rows of Explore below: a finger's height where the rail
+              // stands under the page.
+              className={`flex min-h-11 w-full flex-col justify-center rounded-[7px] px-2 py-1.5 text-left hover:bg-sunken lg:min-h-8 ${FOCUS_RING}`}
             >
-              <span className="font-mono text-caption text-muted">
-                {rowTime(row)}
-              </span>{" "}
-              <span className="wrap-anywhere">{rowNames(row)}</span>
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span className="line-clamp-2 wrap-anywhere text-ink">
+                  {rowNames(row)}
+                </span>{" "}
+                <span className={`tabular-nums ${QUIET}`}>{rowTime(row)}</span>
+              </span>
               {row.message !== null && (
                 <>
                   {" "}
-                  <span className="line-clamp-2 text-caption wrap-anywhere text-muted">
+                  <span className={`line-clamp-2 wrap-anywhere ${QUIET}`}>
                     {row.message}
                   </span>
                 </>
@@ -239,7 +250,7 @@ function Versions({
           type="button"
           // Not `disabled`: that would drop the keyboard's place.
           aria-disabled={loadingOlder}
-          className={`${BUTTON.ghost} mt-1 -ml-2 aria-disabled:opacity-50`}
+          className={`${BUTTON.secondary} mt-2 aria-disabled:opacity-50`}
           onClick={showOlder}
         >
           {loadingOlder ? "Loading older versions" : "Show older"}
