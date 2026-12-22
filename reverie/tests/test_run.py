@@ -687,11 +687,9 @@ async def test_stop_or_lost_lease_stands_when_cleanup_raises(
     monkeypatch: pytest.MonkeyPatch,
     how: str,
 ):
-    from pydantic_ai.toolsets import WrapperToolset
-
     import reverie.run as run_module
 
-    class FailingExit(WrapperToolset[None]):
+    class FailingExit(run_module.agent.LoggedCalls):
         async def __aexit__(self, *args: object) -> bool | None:
             await super().__aexit__(*args)
             raise RuntimeError("cleanup failed")
@@ -699,7 +697,7 @@ async def test_stop_or_lost_lease_stands_when_cleanup_raises(
     real = run_module.agent.crystalline_toolset
 
     def failing(*args: Any, **kwargs: Any) -> Any:
-        return FailingExit(real(*args, **kwargs))
+        return FailingExit(real(*args, **kwargs), loop=Loop.REFLECT, domain="eng")
 
     monkeypatch.setattr(run_module.agent, "crystalline_toolset", failing)
     due(fake)
@@ -1245,6 +1243,8 @@ async def test_a_run_stopped_in_the_middle_tells_what_it_used(
     assert line["ended"] == "stopped"
     # The second request was cut off, so its tokens are not known.
     assert numbers(line) == (1, 100_000, 1_000, 0, 0)
+    # The session opened, and the server sent no routing block.
+    assert line["routing_chars"] == 0
     assert line["cost_usd"] == pytest.approx(COST)
     says(line, rf".* ended: failed, {AFTER}, about \$0\.23 - The run was stopped.*")
 
@@ -1367,6 +1367,7 @@ async def test_a_run_that_could_not_start_has_the_same_fields(
         rf"the reflect run on eng could not start \({AFTER}, no cost\): .*{reason}",
     )
     assert numbers(line) == (0, 0, 0, 0, 0) and line["cost_usd"] == 0
+    assert line["routing_chars"] is None
 
 
 async def test_a_price_that_fails_is_named_in_the_line(

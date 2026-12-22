@@ -212,6 +212,11 @@ The values that differ per loop live in one table in the code, with the version 
 - Pydantic AI `Agent` with the Bedrock model `model_id` (an inference profile id such as `<geo>.anthropic.claude-<model>`;
   required, no default), the server's prompt, verbatim, as the system prompt, and one toolset: the filtered Crystalline
   MCP toolset of D3 step 3. No other tools. No prefix on tool names.
+- A reflect run also gets the routing block, which the server sends as the instructions of the MCP session: the domains
+  the run may read and what each is for. The skill the prompt has the agent read first says to start from it. It goes
+  after the prompt, as a system block of its own, and the cache point behind it covers both. An evolve run works on the
+  findings of one domain and gets no block. The server may send its short pointer or nothing; the run goes on either way.
+  Since 0.41.0.
 - Prompt caching on for the system prompt, the tool definitions and the messages.
 - `UsageLimits`: `request_limit = max_turns`, always passed. Reaching it is a failed run (D7).
 - The cost cap is checked by the runner after each model response, not by Pydantic AI's `cost_limit`, which only warns
@@ -386,6 +391,8 @@ Since 0.41.0:
 - Every run that took a lease has one line with its duration, tokens and cost: `run_outcome`, or `run_not_started` when no
   agent started. `run.py` makes the meter and hands it to the agent, because a stop or a lost lease cancels the agent and
   its result is lost. The meter counts with and without a cost cap. Without a cap no pricing error ends a run.
+- The same line has `routing_chars`, the size of the routing block, and never its text, which holds what the domains
+  say of themselves. It is not in `run_start`, because the MCP session opens after that line.
 
 Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.

@@ -73,6 +73,8 @@ class _Tally:
 
     started: datetime
     meter: Meter = field(default_factory=Meter)
+    toolset: agent.LoggedCalls | None = None
+    """Knows the size of the routing block, also after a stop cancelled the agent."""
     told: bool = False
     """Whether the line with the run's duration and cost is written."""
 
@@ -90,6 +92,7 @@ class _Tally:
             "output_tokens": meter.output_tokens,
             "cache_read_tokens": meter.cache_read_tokens,
             "cache_write_tokens": meter.cache_write_tokens,
+            "routing_chars": self.toolset.routing_chars if self.toolset else None,
         }
         return f"after {log.lasted(seconds)}, {meter.cost_text()}", fields
 
@@ -245,7 +248,7 @@ async def _with_lease(
             _, model = await _unless_stopped(
                 in_thread(lambda: model_factory(s)), stopping
             )
-            toolset = agent.crystalline_toolset(
+            toolset = tally.toolset = agent.crystalline_toolset(
                 settings.server_url, s.token, domain, loop, disallowed_tools
             )
         except Exception as e:  # noqa: BLE001 (run.rs: run_one, every setup failure is recorded)

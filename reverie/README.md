@@ -53,6 +53,10 @@ It differs in four ways:
 
 The agent sees only the Crystalline MCP tools, minus the tools the server forbids for that loop. It gets no other tool.
 
+The agent starts with the server's prompt. A reflect run also gets the server's routing block: the domains the run may
+read and what each one is for. The block comes after the prompt. An evolve run works on the findings of one domain, so it
+does not get the block.
+
 The contract (the request and answer shapes, the headers, the read-only tool list) was read from Crystalline v0.40.2's
 source. At start the runner reads the server's version from one prompt and refuses a server older than v0.40.2. It can
 read the version only when an enabled loop lists a domain it may work; otherwise it logs `version_not_checked` and starts
@@ -496,6 +500,7 @@ follows it. So does a run that was still going when the stop budget ran out (`st
 | `input_tokens` | All input tokens, with the cache reads and the cache writes. Bedrock counts these apart, and the runner adds them up. |
 | `cache_read_tokens`, `cache_write_tokens` | The part of `input_tokens` that was read from the cache or written to it. |
 | `output_tokens` | The output tokens. |
+| `routing_chars` | The size of the routing block that a reflect run got, in characters. 0 means the server sent none. A small number, a few hundred, can mean the server sent only its short pointer. It is null for an evolve run, and when the MCP session did not open. The block itself is never logged. |
 
 The cost is an estimate from known prices. It is not the AWS bill:
 
@@ -545,7 +550,7 @@ The events:
 | `lease_renew_broken` | ERROR | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
 | `lease_lost` | WARN | A renew was refused: another run holds the lease. The agent stops. |
 | `agent_stop_slow` | WARN | The agent did not stop within its grace; the run goes on to its record. |
-| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the duration, the cost, the tokens and, when it failed, the reason. |
+| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the duration, the cost, the tokens, the size of the routing block and, when it failed, the reason. |
 | `share` | INFO | The share's answer: its outcome and, when there is one, the pull request's URL. |
 | `share_failed` | ERROR | The share failed; the run record says the changes stay unshared. |
 | `share_stopped` | WARN | A stop came before the share answered. |

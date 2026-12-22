@@ -204,15 +204,22 @@ async def test_forbidden_tool_call_is_refused_not_sent(fake: FakeCrystalline):
     assert all(tool != "share_changes" for _, _, tool in fake.mcp_requests)
 
 
-async def test_prompt_is_instructions_verbatim(fake: FakeCrystalline):
-    take(fake)
+@pytest.mark.parametrize("routing", [None, "ROUTING\n\nDomains:\neng: how we build"])
+async def test_prompt_is_the_system_prompt_verbatim(routing: str | None):
     prompt = "  Line one.\n\nLine two with trailing space. \n"
     script = Script([[TextPart(SUMMARY)]])
-    await run(fake, script, prompt=prompt)
-    assert script.infos[0].instructions is None
+    async with FakeCrystalline(token=TOKEN, instructions=routing) as fake:
+        take(fake)
+        await run(fake, script, prompt=prompt)
+    # The routing block goes beside it, as instructions.
+    instructions = script.infos[0].instructions
+    assert (routing in instructions) if routing and instructions else not instructions
     first = script.seen[0][0]
     assert isinstance(first, ModelRequest)
-    assert first.parts == [SystemPromptPart(prompt, timestamp=first.parts[0].timestamp)]
+    assert first.parts[0] == SystemPromptPart(
+        prompt, timestamp=first.parts[0].timestamp
+    )
+    assert [type(p) for p in first.parts[1:]] == []
 
 
 async def test_fresh_toolset_per_run(fake: FakeCrystalline):

@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,16 @@ def _clean_secrets():  # pyright: ignore[reportUnusedFunction]
     log.clear_secrets()
     yield
     log.clear_secrets()
+
+
+@pytest.fixture(autouse=True)
+def _no_thread_left(monkeypatch: pytest.MonkeyPatch):  # pyright: ignore[reportUnusedFunction]
+    """A check that was given up goes on in its thread, and would ask the next test's server."""
+    del monkeypatch  # its endpoint stays set until the threads ended
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "reverie-aws":
+            thread.join(10)
 
 
 def make(model: str) -> agent.BedrockConverseModel:
@@ -341,6 +352,9 @@ async def run_outcome(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     model: str = CLAUDE,
+    *,
+    loop: Loop = Loop.REFLECT,
+    instructions: str | None = None,
 ) -> tuple[Line, str, str]:
     """The `run_outcome` line of a run on `aws`, everything printed, and the recorded summary."""
     from pydantic_ai.models import override_allow_model_requests
@@ -351,14 +365,80 @@ async def run_outcome(
         def factory(self) -> Any:
             return lambda _s: make(model)  # pyright: ignore[reportUnknownLambdaType]
 
-    async with FakeCrystalline(token=TOKEN) as fake, httpx2.AsyncClient() as http:
-        fake.domain(Loop.REFLECT, "eng").due = True
+    server = FakeCrystalline(token=TOKEN, instructions=instructions)
+    async with server as fake, httpx2.AsyncClient() as http:
+        fake.domain(loop, "eng").due = True
         with override_allow_model_requests(True):
-            await go(fake, http, Bedrock(), model_id=model)  # pyright: ignore[reportArgumentType]
+            await go(fake, http, Bedrock(), loop=loop, model_id=model)  # pyright: ignore[reportArgumentType]
         summary = fake.records[0]["report"]["summary"]
     out = capsys.readouterr().out
     (line,) = events(out, "run_outcome")
     return line, out, summary
+
+
+# What the server gives as the instructions of an MCP session (mcp.rs: http_arrival_info).
+ROUTING = (
+    "CRYSTALLINE KNOWLEDGE ROUTING\n\nDomains:\neng: how we build\nops: how we run it\n"
+)
+POINTER = "CRYSTALLINE KNOWLEDGE ROUTING\n\nCall list_domains.\n"
+CACHE = {"cachePoint": {"type": "default"}}
+
+
+@pytest.mark.parametrize("block", [ROUTING, POINTER])
+async def test_a_reflect_run_gets_the_routing_block_after_the_prompt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], block: str
+) -> None:
+    with FakeAWS("skills", "text", text=SUMMARY) as aws:
+        line, out, _ = await run_outcome(aws, monkeypatch, capsys, instructions=block)
+    assert line["outcome"] == "done"
+    first, second = aws.bodies
+    # The server's prompt as it is, then the block; the one cache point covers both. Pydantic AI
+    # frames the block and says that a later one with the same id would replace it.
+    prompt, routing, point = first["system"]
+    assert prompt == {"text": "<fake prompt for reflect on eng>"}
+    assert routing["text"].startswith(
+        f'<pyai:context id="toolset:crystalline">\n{block.strip()}\n</pyai:context>\n'
+    )
+    assert point == CACHE
+    assert first["messages"] == [{"role": "user", "content": [{"text": "."}]}]
+    assert first["toolConfig"]["tools"][-1] == CACHE
+    # The same prefix in the next request, or nothing of it is read from the cache.
+    assert second["system"] == first["system"]
+    assert second["toolConfig"] == first["toolConfig"]
+    assert "ROUTING" not in json.dumps(second["messages"])
+    assert json.dumps(second).count("cachePoint") <= 4
+    # The log has its size only.
+    assert line["routing_chars"] == len(block.strip())
+    assert "KNOWLEDGE ROUTING" not in out
+
+
+@pytest.mark.parametrize(
+    ("loop", "block", "chars"),
+    [
+        (Loop.EVOLVE, ROUTING, None),
+        (Loop.REFLECT, None, 0),
+        (Loop.REFLECT, "", 0),
+        (Loop.REFLECT, " \n", 0),
+    ],
+)
+async def test_a_run_without_a_routing_block_sends_the_prompt_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    loop: Loop,
+    block: str | None,
+    chars: int | None,
+) -> None:
+    with FakeAWS("skills", "text", text=SUMMARY) as aws:
+        line, _, _ = await run_outcome(
+            aws, monkeypatch, capsys, loop=loop, instructions=block
+        )
+    assert line["outcome"] == "done"
+    assert line["routing_chars"] == chars
+    for body in aws.bodies:
+        assert body["system"] == [
+            {"text": f"<fake prompt for {loop.value} on eng>"},
+            CACHE,
+        ]
 
 
 async def test_a_run_that_bedrock_refuses_says_why(

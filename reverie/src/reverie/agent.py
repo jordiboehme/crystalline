@@ -3,16 +3,22 @@
 Names read in the installed source of pydantic-ai-slim 2.82.0 (site-packages paths):
 
 - `pydantic_ai/mcp.py:789` `MCPToolset`; `:981` its `__init__(client, *, id=..., headers=...)`
-  (`headers` at `:1013`), `include_instructions=False` by default, so the server's MCP
-  instructions are not added to the prompt; `:1588` `list_tools()`. A toolset keeps using a
+  (`headers` at `:1013`, `include_instructions=False` at `:994`); `:1290` `instructions`, what the
+  server sent, gone once the session closed; `:1588` `list_tools()`. A toolset keeps using a
   session the server dropped (pydantic-ai issue #13456), so a run builds a fresh one.
+- `pydantic_ai/mcp.py:1572` `get_instructions`: with `include_instructions=True` (reflect only)
+  the server's instructions become an instruction part. `toolsets/wrapper.py:49` passes a wrapped
+  toolset's instructions on, so `filtered` and `LoggedCalls` need nothing of their own. The part
+  is sent in a `<pyai:context id="toolset:crystalline">` element with one sentence of the
+  library's behind it (`messages.py:4013`). An empty one is not sent at all.
 - `pydantic_ai/toolsets/abstract.py:317` `AbstractToolset.filtered(filter_func)`, `filter_func(ctx,
   tool_def)`; no `prefixed`, so tool names stay Crystalline's.
 - `pydantic_ai/models/bedrock.py:923` `BedrockConverseModel(model_name, *, provider, settings)`;
   `:799` `BedrockModelSettings`; `:1891` a `SystemPromptPart` becomes a system block as it is;
-  `:1870` a conversation with a system prompt only gets a synthetic user turn `.`, so the server's
-  prompt is the system prompt and nothing of ours is added; `:2161` the instruction cache point
-  goes after the system prompt when there are no instructions.
+  `:1870` a conversation without messages gets a synthetic user turn `.`, with instructions or
+  without, so the server's prompt is the system prompt and nothing of ours is added; `:1864` the
+  instructions are system blocks after the system prompt; `:2161` one cache point goes after the
+  last of them, or after the system prompt when there are none.
 - `Agent(system_prompt=...)`, not `instructions=`: instructions are stripped of leading and
   trailing whitespace (`pydantic_ai/_instructions.py:296`), a system prompt is kept verbatim.
 - `pydantic_ai/providers/bedrock.py:928` `BedrockProvider(region_name=..., api_key=...)`; `:968`
@@ -242,6 +248,18 @@ class LoggedCalls(WrapperToolset[None]):
     mixed: bool = False
     """Whether calls ran beside each other since the last time none did. The watch then holds
     the last answer of any of them, so it says nothing about one."""
+    mcp: MCPToolset[None] | None = None
+    """The MCP toolset under the wrappers, when its instructions go to the model."""
+    routing_chars: int | None = None
+    """The size of the routing block the server gave, 0 for none; None when it was not asked
+    for or the session never opened. Kept after the session closed."""
+
+    async def __aenter__(self) -> Self:
+        await super().__aenter__()
+        if self.mcp is not None:
+            # The library drops it when the session closes.
+            self.routing_chars = len((self.mcp.instructions or "").strip())
+        return self
 
     async def call_tool(
         self,
@@ -305,6 +323,9 @@ def crystalline_toolset(
     """A new MCP toolset for one run, without the tools the server forbids, names unprefixed."""
     forbidden = frozenset(disallowed)
     watch = SessionWatch()
+    # The server's routing block: which domains the run may read, and what each is for. An evolve
+    # run works on the findings of one domain and does not need it.
+    routing = loop is Loop.REFLECT
     mcp = MCPToolset[None](
         _mcp_url(server_url),
         id=TOOLSET_ID,
@@ -314,12 +335,19 @@ def crystalline_toolset(
         # A tool's error is shown to the model and uses no retry (ToolFailed), as Claude Code
         # shows it and carries on (pydantic_ai/exceptions.py:137, mcp.py:1715).
         tool_error_behavior="failed",
+        include_instructions=routing,
     )
 
     def allowed(_ctx: RunContext[None], tool: ToolDefinition) -> bool:
         return tool.name not in forbidden
 
-    return LoggedCalls(mcp.filtered(allowed), loop=loop, domain=domain, watch=watch)
+    return LoggedCalls(
+        mcp.filtered(allowed),
+        loop=loop,
+        domain=domain,
+        watch=watch,
+        mcp=mcp if routing else None,
+    )
 
 
 def _no_second_wait(
