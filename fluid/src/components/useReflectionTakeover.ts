@@ -39,9 +39,12 @@ export interface TakeoverProblem {
   /**
    * `refused`: the server said no, and nothing happened. `looking`: its answer
    * did not arrive, and the status is read until something moves. `lost`: that
-   * was given up.
+   * was given up, and nothing had changed. `unread`: given up as well, but the
+   * last read of the status failed, so nobody knows.
    */
-  outcome: "refused" | "looking" | "lost";
+  outcome: "refused" | "looking" | "lost" | "unread";
+  /** Whether nothing that happens from here on follows from the press. */
+  over: boolean;
 }
 
 export interface ReflectionTakeoverState {
@@ -54,6 +57,7 @@ export interface ReflectionTakeoverState {
   /** Gone as soon as the takeover moves on from where it was pressed. */
   problem: TakeoverProblem | null;
   run: (act: TakeoverAct) => void;
+  /** Forget a failure that is over; the look for a lost answer goes on. */
   clearProblem: () => void;
 }
 
@@ -108,6 +112,7 @@ function markOf(takeover: ReflectionTakeover | undefined): string | undefined {
 
 /** A failed press, and the state it was pressed at. */
 interface Failure extends TakeoverProblem {
+  outcome: "refused" | "looking" | "lost";
   mark: string | undefined;
 }
 
@@ -151,9 +156,19 @@ export function useReflectionTakeover(
         ...pressed,
         error,
         outcome: isUnanswered(error) ? "looking" : "refused",
+        over: false,
       });
-      // A refusal often means that the step moved on meanwhile.
-      void refreshAfterWrite(queryClient, { queryKey: takeoverKey(domain) });
+      // A refusal often means that the step moved on meanwhile. Only what this
+      // read brings still belongs to the press.
+      void refreshAfterWrite(queryClient, {
+        queryKey: takeoverKey(domain),
+      }).then(() => {
+        setFailure((was) =>
+          was?.error === error && was.outcome === "refused"
+            ? { ...was, over: true }
+            : was,
+        );
+      });
     },
   });
 
@@ -167,7 +182,9 @@ export function useReflectionTakeover(
       return;
     }
     const timer = setTimeout(() => {
-      setFailure((was) => (was === null ? null : { ...was, outcome: "lost" }));
+      setFailure((was) =>
+        was === null ? null : { ...was, outcome: "lost", over: true },
+      );
     }, LOOK_FOR_MS);
     return () => {
       clearTimeout(timer);
@@ -195,13 +212,16 @@ export function useReflectionTakeover(
     takeover: status.data,
     error: status.error,
     busy: press.isPending ? press.variables.act : null,
-    problem: failure,
+    problem:
+      failure?.outcome === "lost" && status.error !== null
+        ? { ...failure, outcome: "unread" }
+        : failure,
     run: (act) => {
       setFailure(null);
       press.mutate({ act, mark });
     },
     clearProblem: () => {
-      setFailure(null);
+      setFailure((was) => (was?.outcome === "looking" ? was : null));
     },
   };
 }

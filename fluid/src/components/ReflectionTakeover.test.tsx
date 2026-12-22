@@ -629,6 +629,69 @@ describe("the steps", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["the next step", status({ step: "restoring", mode: "restore" })],
+    ["the same step", { ...WAITING, can_cancel: false }],
+  ])(
+    "hands the focus to the step when a refused cancel is gone with %s",
+    async (_what, landed) => {
+      now = WAITING;
+      serve({
+        routes: {
+          [TAKEOVER]: (_path, init) => {
+            if (init?.method === "DELETE") {
+              now = landed;
+              throw new ApiProblem(409, "conflict", "it is merged already");
+            }
+            // The refusal is on screen before the status tells why.
+            return now === landed
+              ? new Promise((resolve) => {
+                  setTimeout(() => {
+                    resolve(landed);
+                  }, 30);
+                })
+              : now;
+          },
+        },
+      });
+      renderApp("/d/eng/settings");
+      await part();
+      await userEvent.click(button("Cancel"));
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      });
+      expect(step()).toHaveFocus();
+    },
+  );
+
+  it("leaves the focus alone when a step moves long after a refused press", async () => {
+    now = WAITING;
+    serve({
+      routes: {
+        [TAKEOVER]: refusing(
+          "DELETE",
+          new ApiProblem(409, "conflict", "try again later"),
+        ),
+      },
+    });
+    renderApp("/d/eng/settings");
+    await part();
+    await userEvent.click(button("Cancel"));
+    await screen.findByRole("alert");
+    await waitFor(() => {
+      expect(count("GET", TAKEOVER)).toBe(2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    now = DONE;
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await screen.findByText("Files restored");
+    expect(step()).not.toHaveFocus();
+  });
+
   it("leaves the focus alone when a step changes by itself", async () => {
     now = WAITING;
     serve();
@@ -987,6 +1050,68 @@ describe("following a takeover", () => {
     await pass(3_000);
     expect(step()).toHaveTextContent("Files restored");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("goes on looking while the question is open again", async () => {
+    await mounted();
+    await startLost(LOST);
+    await user().click(button(TAKE_OVER));
+    await screen.findByText("The backup is checked. This will happen:");
+    expect(screen.getByRole("alert")).toHaveTextContent(UNKNOWN);
+    now = status({ step: "restoring", mode: "restore" });
+    await pass(6_000);
+    expect(step()).toHaveTextContent("Restoring");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not say that nothing changed when the server could not be asked", async () => {
+    await mounted();
+    await startLost(LOST);
+    apiMock.mockImplementation(() => Promise.reject(LOST));
+    await pass(11 * 60_000);
+    const said = screen
+      .getAllByRole("alert")
+      .map((alert) => alert.textContent)
+      .join(" ");
+    expect(said).toContain("could not be asked");
+    expect(said).not.toContain("nothing has changed");
+
+    serve({ routes: { "/domains/eng/reflection": () => ({ state: "on" }) } });
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await pass(100);
+    expect(screen.getByRole("alert")).toHaveTextContent("nothing has changed");
+  });
+
+  it.each([
+    ["the reader went on while the page looked", true],
+    ["the page gave up looking", false],
+  ])("leaves the focus alone after %s", async (_what, moves) => {
+    await mounted();
+    await startLost(LOST);
+    if (moves) {
+      await user().click(document.body);
+      expect(document.body).toHaveFocus();
+    } else {
+      await pass(11 * 60_000);
+    }
+    now = status({ step: "restoring", mode: "restore" });
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await pass(6_000);
+    expect(step()).toHaveTextContent("Restoring");
+    expect(step()).not.toHaveFocus();
+  });
+
+  it("hands the focus to the step a lost start led to", async () => {
+    await mounted();
+    await startLost(LOST);
+    expect(button(TAKE_OVER)).toHaveFocus();
+    now = status({ step: "restoring", mode: "restore" });
+    await pass(6_000);
+    expect(step()).toHaveFocus();
   });
 
   it("stops looking after a while and says so", async () => {

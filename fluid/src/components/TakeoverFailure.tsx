@@ -23,12 +23,7 @@ export function TakeoverFailure({
   id: string;
   problem: TakeoverProblem;
 }): ReactElement {
-  const says =
-    problem.outcome === "refused"
-      ? problemDetail(problem.error)
-      : problem.outcome === "looking"
-        ? "The answer of the server did not arrive, so it is not known yet whether this worked. This page keeps looking."
-        : "The answer of the server did not arrive, and nothing has changed since then. You can try again.";
+  const says = sentence(problem);
   return (
     <div>
       <ProblemNotice
@@ -41,4 +36,17 @@ export function TakeoverFailure({
       </span>
     </div>
   );
+}
+
+function sentence(problem: TakeoverProblem): string {
+  switch (problem.outcome) {
+    case "refused":
+      return problemDetail(problem.error);
+    case "looking":
+      return "The answer of the server did not arrive, so it is not known yet whether this worked. This page keeps looking.";
+    case "lost":
+      return "The answer of the server did not arrive, and nothing has changed since then. You can try again.";
+    case "unread":
+      return "The answer of the server did not arrive, and the server could not be asked whether this worked. Look again when it answers.";
+  }
 }

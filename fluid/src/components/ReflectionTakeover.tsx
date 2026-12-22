@@ -37,6 +37,7 @@ import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { useReflectionTakeover } from "./useReflectionTakeover";
 import type { TakeoverAct } from "./useReflectionTakeover";
+import { useTakeoverFocus } from "./useTakeoverFocus";
 
 const WORDS: Record<
   TakeoverMode,
@@ -71,7 +72,6 @@ export function ReflectionTakeover({
   const confirming = asked !== null;
   const headingId = useId();
   const problemId = useId();
-  const stepBlock = useRef<HTMLDivElement>(null);
   const checkLine = useRef<HTMLParagraphElement>(null);
 
   const step = takeover?.step;
@@ -114,25 +114,14 @@ export function ReflectionTakeover({
     }
   }, [domain, otherMode, queryClient]);
 
-  // The pressed control goes away with its step. The focus is then on the next
-  // step rather than at the top of the page. Only a step that follows a press
-  // here does that: one that moves by itself leaves the reader alone.
-  const pressed = useRef(false);
-  useEffect(() => {
-    const active = document.activeElement;
-    if (pressed.current && (active === null || active === document.body)) {
-      stepBlock.current?.focus({ preventScroll: true });
-    }
-    pressed.current = false;
-  }, [step]);
-  const refused = problem?.outcome === "refused";
-  useEffect(() => {
-    if (refused) {
-      pressed.current = false;
-    }
-  }, [refused]);
+  const {
+    area,
+    step: stepBlock,
+    onBlur,
+    pressed,
+  } = useTakeoverFocus(takeover, problem);
   function press(act: TakeoverAct) {
-    pressed.current = true;
+    pressed();
     run(act);
   }
 
@@ -154,7 +143,12 @@ export function ReflectionTakeover({
 
   const startFailed = problem?.act === "start" ? problem : null;
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section
+      ref={area}
+      onBlur={onBlur}
+      aria-labelledby={headingId}
+      className="flex flex-col gap-3"
+    >
       <h3 id={headingId} className="text-sm font-semibold">
         Home of the Reflection
       </h3>
