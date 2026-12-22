@@ -2461,6 +2461,9 @@ enum HarnessArg {
     /// Qwen Code: MCP and a SessionStart hook in ~/.qwen/settings.json,
     /// skills under ~/.qwen/skills.
     Qwen,
+    /// OpenCode V2: MCP server in ~/.config/opencode/opencode.jsonc,
+    /// skills under ~/.config/opencode/skills. No hooks; routing comes from MCP instructions.
+    OpenCode,
     /// Claude Desktop (macOS and Windows): build an extension that runs this
     /// crystalline, open it in Claude Desktop and save the
     /// crystalline-intelligence skill for upload.
@@ -2479,6 +2482,7 @@ impl HarnessArg {
             HarnessArg::Kiro => Some(HarnessKind::Kiro),
             HarnessArg::Gemini => Some(HarnessKind::Gemini),
             HarnessArg::Qwen => Some(HarnessKind::Qwen),
+            HarnessArg::OpenCode => Some(HarnessKind::OpenCode),
             HarnessArg::ClaudeDesktop => None,
         }
     }
