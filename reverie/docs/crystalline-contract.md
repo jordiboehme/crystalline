@@ -15,6 +15,10 @@ Read against v0.40.3 on 2026-12-21: of the files named below only `client.rs`, `
 prompt changed since v0.40.2. The run domain header is percent-encoded now (see [The MCP session](#the-mcp-session)) and
 the reflect prompt has three more rules, which the server sends. The line numbers below are still those of v0.40.2.
 
+Read against v0.40.4 on 2026-12-22: of the files named below only `mcp.rs` and the engine's `automation.rs` changed since
+v0.40.3. The server works out faster which domains a session may read. Its answers, refusals and limits are the same, so
+no fact below moved.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
