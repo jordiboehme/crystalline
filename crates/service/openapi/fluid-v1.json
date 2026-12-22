@@ -7689,6 +7689,7 @@
                   "$ref": "#/components/schemas/ReflectionTakeover"
                 },
                 "example": {
+                  "can_cancel": true,
                   "files": 0,
                   "finished_at": null,
                   "last_error": null,
@@ -7783,6 +7784,7 @@
                   "$ref": "#/components/schemas/ReflectionTakeover"
                 },
                 "example": {
+                  "can_cancel": true,
                   "files": 0,
                   "finished_at": null,
                   "last_error": null,
@@ -7877,6 +7879,7 @@
                   "$ref": "#/components/schemas/ReflectionTakeover"
                 },
                 "example": {
+                  "can_cancel": false,
                   "files": 0,
                   "finished_at": null,
                   "last_error": null,
@@ -7983,6 +7986,7 @@
                   "$ref": "#/components/schemas/ReflectionTakeover"
                 },
                 "example": {
+                  "can_cancel": false,
                   "files": 0,
                   "finished_at": null,
                   "last_error": null,
@@ -13617,6 +13621,7 @@
                 "example": {
                   "domains": [
                     {
+                      "can_cancel": false,
                       "domain": "eng",
                       "home": "https://old.example.com",
                       "last_error": null,
@@ -13627,6 +13632,7 @@
                       "url": null
                     },
                     {
+                      "can_cancel": false,
                       "domain": "ops",
                       "home": "https://old.example.com",
                       "last_error": null,
@@ -20376,7 +20382,8 @@
           "set_aside",
           "finished_at",
           "last_error",
-          "next_try"
+          "next_try",
+          "can_cancel"
         ],
         "properties": {
           "backup_at": {
@@ -20385,6 +20392,10 @@
               "null"
             ],
             "description": "Preview: when the backup was made, RFC 3339; `null` when the backup\nbranch does not tell."
+          },
+          "can_cancel": {
+            "type": "boolean",
+            "description": "Whether the cancel route has something to cancel: the new home is not\non GitHub as far as this server knows."
           },
           "differs": {
             "type": "array",
@@ -20532,9 +20543,14 @@
           "number",
           "url",
           "last_error",
-          "next_try"
+          "next_try",
+          "can_cancel"
         ],
         "properties": {
+          "can_cancel": {
+            "type": "boolean",
+            "description": "Whether the cancel route has something to cancel: the new home is not\non GitHub as far as this server knows."
+          },
           "domain": {
             "type": "string",
             "description": "The domain."

@@ -381,10 +381,14 @@ async fn a_waiting_takeover_can_be_cancelled_until_it_is_merged() {
     let refused = cancel(&b).await.unwrap_err();
     assert!(refused.contains("nothing to cancel"), "{refused}");
 
-    b.start().await;
+    assert_eq!(b.status().await["can_cancel"], false);
+
+    let status = b.start().await;
+    assert_eq!(status["can_cancel"], true, "{status}");
     let branch = takeover_branch(&b);
     let status = cancel(&b).await.unwrap();
     assert_eq!(status["step"], "declined", "{status}");
+    assert_eq!(status["can_cancel"], false, "{status}");
     assert_eq!(mock.branch_commit(&branch), None);
     assert!(mock.calls().iter().any(|c| c.starts_with("close_proposal")));
 
@@ -401,7 +405,9 @@ async fn a_takeover_that_could_not_reach_github_can_be_cancelled() {
     let mock = forge_with(HOME, "");
     let b = new_server(tmp.path(), &mock).await;
     mock.set_offline_writes(true);
-    assert_eq!(b.start().await["step"], "changing_home");
+    let status = b.start().await;
+    assert_eq!(status["step"], "changing_home");
+    assert_eq!(status["can_cancel"], true, "{status}");
     mock.set_offline_writes(false);
     let status = b
         .eng
@@ -1592,6 +1598,7 @@ async fn landed_with_a_conflict(tmp: &Path, mock: &Arc<MockProvider>) -> Instanc
     std::fs::write(b.root().join("MANIFEST.md"), &edited).unwrap();
     let status = b.start().await;
     assert_eq!(status["step"], "changing_home", "{status}");
+    assert_eq!(status["can_cancel"], false, "{status}");
     assert!(text(mock, "main", "MANIFEST.md").contains(OTHER));
     b
 }
@@ -1909,6 +1916,7 @@ async fn a_read_only_restart_waits_with_the_home_and_with_the_folder() {
     assert_eq!(mock.calls(), calls, "no write call");
     assert_eq!(mock.branch_commit("main"), main);
     assert_eq!(status["step"], "changing_home", "{status}");
+    assert_eq!(status["can_cancel"], false, "{status}");
     let said = status["last_error"].as_str().unwrap_or_default();
     assert!(said.contains("read-only"), "{status}");
 
@@ -1957,6 +1965,7 @@ async fn a_domain_made_read_only_or_switched_off_waits() {
         let said = status["last_error"].as_str().unwrap_or_default();
         assert!(said.contains(says), "{status}");
         assert_eq!(status["step"], "changing_home");
+        assert_eq!(status["can_cancel"], line.is_empty(), "{status}");
 
         std::fs::write(b.root().join("MANIFEST.md"), &whole).unwrap();
         let status = b.pass().await;

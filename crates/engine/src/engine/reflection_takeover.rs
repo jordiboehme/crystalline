@@ -325,6 +325,8 @@ impl Engine {
     /// `refusal` says why it cannot start now. Asks GitHub nothing.
     ///
     /// `step` is `null` with a `last_error` when the record cannot be read.
+    /// `can_cancel` says whether [`Engine::cancel_reflection_takeover`] has
+    /// something to cancel.
     pub async fn reflection_takeover_status(&self, domain: &str) -> Result<Value> {
         let entry = self.domain_entry(domain)?;
         let mode = self.takeover_mode(domain, &entry);
@@ -344,6 +346,7 @@ impl Engine {
             "finished_at": null,
             "last_error": null,
             "next_try": null,
+            "can_cancel": false,
         });
         if entry.origin.is_none() {
             return Ok(out);
@@ -375,6 +378,18 @@ impl Engine {
             // It started already: what keeps it is in `last_error`.
             out["refusal"] = Value::Null;
         }
+        // After the change landed a cancel is refused, and so it is while
+        // nothing may be written. A merge nobody has seen here yet refuses it
+        // too, and only GitHub knows of that one.
+        out["can_cancel"] = json!(
+            waits_for_home(&record.step)
+                && record.step != Step::HomeLanded
+                && !self.read_only
+                && self
+                    .refuse_read_only_flag(domain, &crate::scope::Scope::Unrestricted)
+                    .await
+                    .is_ok()
+        );
         out["old_home"] = json!(record.old_home);
         out["files"] = json!(record.files);
         out["set_aside"] = json!(
@@ -1025,6 +1040,7 @@ impl Engine {
             for key in ["step", "refusal", "number", "url", "last_error", "next_try"] {
                 row[key] = status[key].clone();
             }
+            row["can_cancel"] = json!(status["can_cancel"] == true);
             out.push(row);
         }
         Ok(json!({ "domains": out }))

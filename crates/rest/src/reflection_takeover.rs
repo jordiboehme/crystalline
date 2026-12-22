@@ -103,6 +103,9 @@ pub struct ReflectionTakeover {
     /// when it waits for something else.
     #[schema(required)]
     next_try: Option<String>,
+    /// Whether the cancel route has something to cancel: the new home is not
+    /// on GitHub as far as this server knows.
+    can_cancel: bool,
     /// Preview: the home the MANIFEST on GitHub names now.
     home: Option<String>,
     /// Preview: this server's address.
@@ -156,6 +159,9 @@ pub struct ReflectionTakeoverRow {
     /// When the server tries again, RFC 3339.
     #[schema(required)]
     next_try: Option<String>,
+    /// Whether the cancel route has something to cancel: the new home is not
+    /// on GitHub as far as this server knows.
+    can_cancel: bool,
 }
 
 /// The answer of `GET /reflection/takeovers`.
@@ -248,7 +254,7 @@ fn actor(caller: &Caller) -> ShareActor {
                 "number": 7, "url": "https://github.com/acme/kb/pull/7",
                 "old_home": "https://old.example.com", "files": 0,
                 "set_aside": null, "finished_at": null, "last_error": null,
-                "next_try": "2026-12-21T12:05:00Z"
+                "next_try": "2026-12-21T12:05:00Z", "can_cancel": true
             }),
         ),
         (
@@ -338,7 +344,7 @@ pub async fn status(
                 "number": null, "url": null,
                 "old_home": "https://old.example.com", "files": 0,
                 "set_aside": null, "finished_at": null, "last_error": null,
-                "next_try": null
+                "next_try": null, "can_cancel": true
             }),
         ),
         (
@@ -413,7 +419,7 @@ pub async fn start(
                 "number": null, "url": null,
                 "old_home": "https://old.example.com", "files": 0,
                 "set_aside": null, "finished_at": null, "last_error": null,
-                "next_try": null
+                "next_try": null, "can_cancel": false
             }),
         ),
         (
@@ -493,7 +499,7 @@ pub async fn cancel(
                 "number": null, "url": null,
                 "old_home": "https://new.example.com", "files": 0,
                 "set_aside": null, "finished_at": null, "last_error": null,
-                "next_try": null
+                "next_try": null, "can_cancel": false
             }),
         ),
         (
@@ -582,14 +588,14 @@ pub async fn resolve(
                 {
                     "domain": "eng", "home": "https://old.example.com",
                     "step": "none", "refusal": null, "number": null,
-                    "url": null, "last_error": null, "next_try": null
+                    "url": null, "last_error": null, "next_try": null, "can_cancel": false
                 },
                 {
                     "domain": "ops", "home": "https://old.example.com",
                     "step": "none",
                     "refusal": "'ops' has open sync conflicts; resolve them first: MANIFEST.md",
                     "number": null, "url": null, "last_error": null,
-                    "next_try": null
+                    "next_try": null, "can_cancel": false
                 }
             ] }),
         ),

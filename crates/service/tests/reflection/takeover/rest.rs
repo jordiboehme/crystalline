@@ -162,6 +162,7 @@ async fn a_takeover_that_waits_for_its_merge_is_cancelled() {
     let (_, list) = boss.get(LIST).await;
     let row = &list["domains"][0];
     assert_eq!(row["number"], 1, "{list}");
+    assert_eq!(row["can_cancel"], true, "{list}");
     assert_eq!(row["url"], waiting["url"], "{list}");
     let (status, body) = boss.send(Method::DELETE, TAKEOVER, None).await;
     assert_eq!(status, 200, "{body}");
@@ -460,6 +461,7 @@ async fn the_list_names_only_what_another_server_is_the_home_of() {
         json!({
             "domain": "offered", "home": HOME, "step": "none", "refusal": null,
             "number": null, "url": null, "last_error": null, "next_try": null,
+            "can_cancel": false,
         })
     );
     assert!(row("broken")["refusal"].is_string(), "{list}");

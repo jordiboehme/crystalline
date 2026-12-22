@@ -3370,6 +3370,11 @@ export type ReflectionTakeover = {
      */
     backup_at?: string | null;
     /**
+     * Whether the cancel route has something to cancel: the new home is not
+     * on GitHub as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
      * Preview: files that differ from the backup. They are set aside.
      */
     differs?: Array<string>;
@@ -3447,6 +3452,11 @@ export type ReflectionTakeover = {
  * One domain whose Reflection this server could take over, or takes over.
  */
 export type ReflectionTakeoverRow = {
+    /**
+     * Whether the cancel route has something to cancel: the new home is not
+     * on GitHub as far as this server knows.
+     */
+    can_cancel: boolean;
     /**
      * The domain.
      */
