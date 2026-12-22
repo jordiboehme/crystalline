@@ -322,7 +322,7 @@ impl Engine {
         // While the gate is closed, so no edit of the old folder is in them.
         if drop_editors {
             let noted = self.backup_editors(domain);
-            self.drop_backup_editors(domain, &noted, &BTreeSet::new());
+            self.drop_backup_editors(domain, &noted);
         }
         restore::finish_skipped(&dir)?;
         self.mark_reflection_dirty(domain, BackupCause::Settled);

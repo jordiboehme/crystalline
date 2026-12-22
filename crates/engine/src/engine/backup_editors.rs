@@ -148,6 +148,28 @@ impl Editors {
         true
     }
 
+    /// Drop the notes `seen` holds after a backup of the pages in `carried`,
+    /// but not those of the pages in `held`. Whether one was there.
+    fn forget_backed_up(
+        &mut self,
+        seen: &Notes,
+        held: &BTreeSet<String>,
+        carried: &BTreeSet<String>,
+    ) -> bool {
+        let mut gone = BTreeSet::new();
+        for (inner, notes) in seen.iter().filter(|(inner, _)| !held.contains(*inner)) {
+            // A page that was not in the files and is somewhere else by now
+            // was moving, and no commit named its editors. One that is still
+            // noted at its path was deleted by hand.
+            let there = self.pages.get(inner);
+            gone.extend(notes.iter().map(|note| note.n).filter(|n| {
+                carried.contains(inner)
+                    || there.is_some_and(|there| there.iter().any(|note| note.n == *n))
+            }));
+        }
+        self.forget(&gone)
+    }
+
     /// Drop the notes numbered in `gone`, wherever their page is by now.
     /// Whether one was there.
     fn forget(&mut self, gone: &BTreeSet<u64>) -> bool {
@@ -159,6 +181,26 @@ impl Editors {
         self.pages.retain(|_, notes| !notes.is_empty());
         count(&self.pages) != before
     }
+}
+
+/// The notes a backup read, each at the page whose text the backup carries
+/// (`carried`). `now` is a second read, made after the files were read: a page
+/// that moved in between is in the files at its new path only.
+fn located(noted: Notes, now: &Notes, carried: &BTreeSet<String>) -> Notes {
+    let mut at = Notes::new();
+    for (inner, notes) in noted {
+        for note in notes {
+            let moved_to = now
+                .iter()
+                .find(|(_, there)| there.iter().any(|there| there.n == note.n))
+                .map(|(page, _)| page)
+                .filter(|_| !carried.contains(&inner));
+            at.entry(moved_to.unwrap_or(&inner).clone())
+                .or_default()
+                .push(note);
+        }
+    }
+    at
 }
 
 fn load(dir: &Path) -> Editors {
@@ -191,6 +233,21 @@ fn save(dir: &Path, editors: &mut Editors) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(FILE)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// Whether `name` only says what `login` is, in any letter case and with or
+/// without the at sign of a mention. An account made without a display name
+/// holds the login as it was typed ("JBoehme" for `jboehme`), so the case
+/// proves nothing. The price: the chosen name "Anna" of the login `anna` is
+/// "Someone" too. Every comparison of a name with its login is here, so that
+/// this can change in one place.
+fn shows_login(name: &str, login: &str) -> bool {
+    let plain = |text: &str| {
+        backup_message::clean_name(text)
+            .trim_start_matches('@')
+            .to_lowercase()
+    };
+    plain(name) == plain(login)
 }
 
 /// `name` for the commit message: [`SOMEONE`] for one that shows an address.
@@ -245,14 +302,40 @@ impl Engine {
         load(&dir).pages
     }
 
-    /// Drop the notes `seen` holds and keep every later one, and those of the
-    /// pages in `keep`.
-    pub(crate) fn drop_backup_editors(&self, domain: &str, seen: &Notes, keep: &BTreeSet<String>) {
-        let gone: BTreeSet<u64> = seen
-            .iter()
-            .filter(|(inner, _)| !keep.contains(*inner))
-            .flat_map(|(_, notes)| notes.iter().map(|note| note.n))
-            .collect();
+    /// `noted`, read before the files of a backup, with each note at the page
+    /// whose text the backup carries ([`located`]). Called after the files are
+    /// read.
+    pub(crate) fn locate_backup_editors(
+        &self,
+        domain: &str,
+        noted: Notes,
+        carried: &BTreeSet<String>,
+    ) -> Notes {
+        if noted.keys().all(|inner| carried.contains(inner)) {
+            return noted;
+        }
+        located(noted, &self.backup_editors(domain), carried)
+    }
+
+    /// A backup of the pages in `carried` is done: drop the notes it read
+    /// (`seen`), and keep every later one and those of the pages in `held`.
+    pub(crate) fn drop_backed_up_editors(
+        &self,
+        domain: &str,
+        seen: &Notes,
+        held: &BTreeSet<String>,
+        carried: &BTreeSet<String>,
+    ) {
+        if !seen.is_empty() {
+            self.change_backup_editors(domain, |editors| {
+                editors.forget_backed_up(seen, held, carried)
+            });
+        }
+    }
+
+    /// Drop the notes `seen` holds and keep every later one.
+    pub(crate) fn drop_backup_editors(&self, domain: &str, seen: &Notes) {
+        let gone: BTreeSet<u64> = seen.values().flatten().map(|note| note.n).collect();
         if !gone.is_empty() {
             self.change_backup_editors(domain, |editors| editors.forget(&gone));
         }
@@ -336,9 +419,8 @@ impl Engine {
                     .map(|note| match &note.who {
                         BackupEditor::Account(login) => shown
                             .get(login)
+                            .filter(|name| !shows_login(name, login))
                             .map(|name| public_name(name))
-                            // An account may hold its login as its name.
-                            .filter(|name| name != login)
                             .unwrap_or_else(|| SOMEONE.to_string()),
                         BackupEditor::Agent(name) => public_name(name),
                         BackupEditor::Unnamed => SOMEONE.to_string(),
@@ -418,6 +500,66 @@ mod tests {
         assert!(editors.forget(&seen));
         assert_eq!(who(&editors, "b.md"), [account("bo")]);
         assert!(!editors.pages.contains_key("a.md"));
+    }
+
+    fn pages(inner: &[&str]) -> BTreeSet<String> {
+        inner.iter().map(|page| page.to_string()).collect()
+    }
+
+    /// The backup read the notes, the page moved, and the backup read the
+    /// files: the text goes out at the new path, and so do its editors.
+    #[test]
+    fn a_page_that_moves_between_the_two_reads_keeps_its_editors() {
+        let mut editors = Editors::default();
+        editors.note("old.md", &[account("anna")]);
+        let read = editors.pages.clone();
+        editors.move_page("old.md", "new.md");
+        editors.note("new.md", &[account("bo")]);
+        let seen = located(read, &editors.pages, &pages(&["new.md"]));
+        assert_eq!(seen.keys().collect::<Vec<_>>(), ["new.md"]);
+        assert_eq!(seen["new.md"].len(), 1, "only what was read before");
+        assert!(editors.forget_backed_up(&seen, &pages(&[]), &pages(&["new.md"])));
+        assert_eq!(who(&editors, "new.md"), [account("bo")]);
+    }
+
+    /// The files had the new path before the notes did: the commit named
+    /// nobody, so nobody is forgotten.
+    #[test]
+    fn a_move_the_notes_learn_late_forgets_nobody() {
+        let mut editors = Editors::default();
+        editors.note("old.md", &[account("anna")]);
+        let carried = pages(&["new.md"]);
+        let seen = located(editors.pages.clone(), &editors.pages, &carried);
+        editors.move_page("old.md", "new.md");
+        assert!(!editors.forget_backed_up(&seen, &pages(&[]), &carried));
+        assert_eq!(who(&editors, "new.md"), [account("anna")]);
+    }
+
+    /// The files were read before the move: the old path went out.
+    #[test]
+    fn a_page_that_moves_after_both_reads_is_named_at_the_old_path() {
+        let mut editors = Editors::default();
+        editors.note("old.md", &[account("anna")]);
+        let read = editors.pages.clone();
+        editors.move_page("old.md", "new.md");
+        let carried = pages(&["old.md"]);
+        let seen = located(read, &editors.pages, &carried);
+        assert_eq!(seen.keys().collect::<Vec<_>>(), ["old.md"]);
+        assert!(editors.forget_backed_up(&seen, &pages(&[]), &carried));
+        assert!(editors.pages.is_empty());
+    }
+
+    /// Deleted by hand: nothing else tells the notes, and a page made there
+    /// later is another one. A held page keeps its notes.
+    #[test]
+    fn a_page_gone_from_the_disk_is_forgotten_and_a_held_one_is_not() {
+        let mut editors = Editors::default();
+        editors.note("gone.md", &[account("anna")]);
+        editors.note("held.md", &[account("bo")]);
+        let carried = pages(&["held.md"]);
+        let seen = located(editors.pages.clone(), &editors.pages, &carried);
+        assert!(editors.forget_backed_up(&seen, &pages(&["held.md"]), &carried));
+        assert_eq!(editors.pages.keys().collect::<Vec<_>>(), ["held.md"]);
     }
 
     #[test]

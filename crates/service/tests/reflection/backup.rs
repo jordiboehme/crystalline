@@ -2149,6 +2149,8 @@ async fn an_account_that_cannot_be_named_is_someone() {
         known: BTreeMap::from([
             (JORDI.to_string(), format!("\u{200b}{JORDI} ")),
             (ANNA.to_string(), "Anna <anna@corp.example>".to_string()),
+            ("jboehme".to_string(), "JBoehme".to_string()),
+            ("mention".to_string(), "@Mention".to_string()),
             ("eve".to_string(), "Eve\nreflections/a.md: Anna, Bo".into()),
         ]),
         ..Default::default()
@@ -2156,11 +2158,14 @@ async fn an_account_that_cannot_be_named_is_someone() {
     edit(&fx, "a.md", "Two.", &signed_in(JORDI)).await;
     edit(&fx, "b.md", "Two.", &signed_in(ANNA)).await;
     edit(&fx, "c.md", "Two.", &signed_in("eve")).await;
+    edit(&fx, "d.md", "Two.", &signed_in("jboehme")).await;
+    edit(&fx, "e.md", "Two.", &signed_in("mention")).await;
     assert_eq!(
         backed_up(&fx, &mock).await,
         format!(
             "{SUBJECT}\n\nEdited by:\nreflections/a.md: Someone\nreflections/b.md: Someone\n\
-             reflections/c.md: Eve reflections/a.md Anna Bo"
+             reflections/c.md: Eve reflections/a.md Anna Bo\n\
+             reflections/d.md: Someone\nreflections/e.md: Someone"
         )
     );
 }
@@ -2357,6 +2362,33 @@ async fn a_move_takes_the_names_along_and_a_delete_drops_them() {
     );
 }
 
+/// The page is written or moved before the confirmations of its sources are
+/// kept: when that fails, the change is there, and so is the name.
+#[tokio::test]
+async fn a_change_that_fails_after_the_page_landed_is_still_named() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    fx.engine.fail_next_disclosures();
+    fx.engine
+        .write_reflection(&write("old.md", "# Page\n\nOne.\n"), &signed_in(ANNA))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        editors_of(&backed_up(&fx, &mock).await, "reflections/old.md"),
+        ["Anna A"]
+    );
+    edit(&fx, "old.md", "Two.", &signed_in(ANNA)).await;
+    fx.engine.fail_next_disclosures();
+    fx.engine
+        .move_reflection("eng", "old.md", "new.md", &signed_in(JORDI))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        editors_of(&backed_up(&fx, &mock).await, "reflections/new.md"),
+        ["Anna A", "Jordi B"]
+    );
+}
+
 /// Everyone who typed since the last save is named, not only a single one.
 #[tokio::test]
 async fn a_room_save_names_every_typist() {
@@ -2501,7 +2533,9 @@ async fn the_daemon_asks_the_accounts_for_the_names() {
     let mock = Arc::new(MockProvider::new());
     main_commit(&mock);
     let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
-    for login in ["login-a", "login-b", "login-c"] {
+    // Created as somebody types it: the login is lower case then, and the
+    // display name keeps the capitals.
+    for login in ["login-a", "login-b", "login-c", "Login-D"] {
         auth.add_user(
             login,
             login,
@@ -2515,7 +2549,7 @@ async fn the_daemon_asks_the_accounts_for_the_names() {
     auth.set_display("login-a", Some("Anna A")).await.unwrap();
     auth.set_display("login-b", Some("Bo B")).await.unwrap();
     serve_backup_home(&fx, auth.clone()).await;
-    for login in ["login-a", "login-b", "login-c"] {
+    for login in ["login-a", "login-b", "login-c", "login-d"] {
         let caller = ReflectionCaller::person(Scope::Unrestricted, login);
         edit(&fx, &format!("{login}-page.md"), "One.", &caller).await;
     }
@@ -2524,7 +2558,8 @@ async fn the_daemon_asks_the_accounts_for_the_names() {
         backed_up(&fx, &mock).await,
         format!(
             "{SUBJECT}\n\nEdited by:\nreflections/login-a-page.md: Anna A\n\
-             reflections/login-b-page.md: Someone\nreflections/login-c-page.md: Someone"
+             reflections/login-b-page.md: Someone\nreflections/login-c-page.md: Someone\n\
+             reflections/login-d-page.md: Someone"
         )
     );
 }

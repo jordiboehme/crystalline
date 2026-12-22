@@ -2701,6 +2701,10 @@ impl Engine {
             },
         )
         .await?;
+        // Before anything else can fail: the page is written by now.
+        if current.as_deref() != Some(final_text.as_str()) {
+            self.note_backup_editors(&p.domain, &p.path, &[BackupEditor::of(caller)]);
+        }
         self.record_disclosures(
             &p.domain,
             access.domain_id,
@@ -2711,9 +2715,6 @@ impl Engine {
             asked_repo_readers,
         )
         .await?;
-        if current.as_deref() != Some(final_text.as_str()) {
-            self.note_backup_editors(&p.domain, &p.path, &[BackupEditor::of(caller)]);
-        }
         self.mark_reflection_dirty(&p.domain, BackupCause::Settled);
         self.announce_reflection(
             &p.domain,
@@ -4037,19 +4038,20 @@ impl Engine {
         }));
         self.commit_reflection_rows(access.domain_id, &ops, OnRefusal::put_back(domain, undo))
             .await?;
-        self.move_disclosures(access.domain_id, from, to).await?;
-        if staged.pact.is_some() {
-            self.move_disclosures(access.domain_id, &mv.pact_from, &mv.pact_to)
-                .await?;
-        }
         // What was edited at the old path is part of the page at the new one.
-        // The pages that only follow the move are nobody's edit.
+        // The pages that only follow the move are nobody's edit. Before
+        // anything else can fail: the files have moved by now.
         let mover = [BackupEditor::of(caller)];
         self.move_backup_editors(domain, from, to);
         self.note_backup_editors(domain, to, &mover);
         if staged.pact.is_some() {
             self.move_backup_editors(domain, &mv.pact_from, &mv.pact_to);
             self.note_backup_editors(domain, &mv.pact_to, &mover);
+        }
+        self.move_disclosures(access.domain_id, from, to).await?;
+        if staged.pact.is_some() {
+            self.move_disclosures(access.domain_id, &mv.pact_from, &mv.pact_to)
+                .await?;
         }
         drop(_locks);
         // The page has moved: the room's sockets learn its new path now, and

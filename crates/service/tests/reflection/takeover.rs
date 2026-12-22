@@ -1225,6 +1225,7 @@ async fn a_late_backup_of_the_old_server_holds_ours() {
         "{met:?}"
     );
     assert_eq!(b.status().await["step"], "backup_held");
+    assert!(noted(&b).contains("ours.md"), "no commit named its editor");
     assert!(b.back_up().await.is_empty());
     assert_eq!(
         mock.branch_commit(BACKUP_BRANCH),

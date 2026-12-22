@@ -470,7 +470,7 @@ impl Engine {
                 files,
                 skipped_large,
             } => {
-                self.drop_backup_editors(domain, &replaced, &BTreeSet::new());
+                self.drop_backup_editors(domain, &replaced);
                 tracing::info!(
                     domain = %domain,
                     commit = %commit,

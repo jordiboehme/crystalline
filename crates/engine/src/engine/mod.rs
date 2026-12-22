@@ -1119,6 +1119,10 @@ pub struct Engine {
     detection_walks: std::sync::atomic::AtomicU64,
     #[cfg(any(test, feature = "testing"))]
     fail_next_source_edit: std::sync::atomic::AtomicBool,
+    // When armed, the next change of a page's confirmations after its write
+    // or move fails once. See `Engine::fail_next_disclosures`.
+    #[cfg(any(test, feature = "testing"))]
+    fail_next_disclosures: std::sync::atomic::AtomicBool,
     // When armed, the next put-back of a draft start record fails once. See
     // `Engine::fail_next_start_restore`.
     #[cfg(any(test, feature = "testing"))]
@@ -2822,6 +2826,8 @@ impl Engine {
             detection_walks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             fail_next_source_edit: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(any(test, feature = "testing"))]
+            fail_next_disclosures: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testing"))]
             fail_next_start_restore: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testing"))]
@@ -5238,6 +5244,14 @@ impl Engine {
                 // backup takes away is one whose text it carries.
                 let noted = self.backup_editors(&domain);
                 let files = crystalline_remote::reflections_backup::collect_backup(&spec, &root)?;
+                let carried: BTreeSet<String> = files
+                    .keys()
+                    .filter_map(|path| {
+                        crystalline_remote::reflections_backup::reflection_path(&spec, path)
+                    })
+                    .map(str::to_string)
+                    .collect();
+                let noted = self.locate_backup_editors(&domain, noted, &carried);
                 let held;
                 (held_pages, held) = self.held_from_backup(&domain, &spec, &files).await?;
                 // What `refuse` would hold back and `full` sends: said once
@@ -5269,12 +5283,16 @@ impl Engine {
                     BackupOutcome::HeadMoved { head } => {
                         self.hold_reflection_backup(&domain, &state_dir, head)?;
                     }
+                    // An error above keeps the notes, also when the commit
+                    // landed and only its answer was lost: the next change of
+                    // such a page can name the same person once more.
+                    //
                     // The branch holds the pages as they are, also when there
                     // was nothing to commit: a note kept for a page written
                     // back to its old text would name the person on a later
                     // change somebody made by hand.
                     BackupOutcome::Committed { .. } | BackupOutcome::NothingToBackUp => {
-                        self.drop_backup_editors(&domain, &noted, &held);
+                        self.drop_backed_up_editors(&domain, &noted, &held, &carried);
                     }
                 }
                 Ok(outcome)
