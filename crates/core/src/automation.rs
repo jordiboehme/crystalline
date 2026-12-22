@@ -227,7 +227,7 @@ pub fn webhook_signature(secret: &[u8], timestamp: &str, body: &[u8]) -> String 
     out
 }
 
-/// The reflect loop's shipped prompt, with `{skills}`, `{domain}` and
+/// The reflect loop's shipped prompt, with `{skills}`, `{capture_rule}`, `{domain}` and
 /// `{max_items}` to fill in.
 const REFLECT_PROMPT: &str = include_str!("automation/reflect-prompt.md");
 
@@ -331,6 +331,19 @@ fn skills_sentence(lp: Loop, skills_loaded: bool) -> String {
     }
 }
 
+/// The reflect prompt's rule to read the capture skill before the first
+/// engram change, as a line of its own. Empty for evolve, and with
+/// `skills_loaded`, where the server hides the `skills` tool. The skill is not
+/// one of [`loop_skills`]: it is long and most runs change no engram.
+fn capture_rule(lp: Loop, skills_loaded: bool) -> &'static str {
+    match (lp, skills_loaded) {
+        (Loop::Reflect, false) => {
+            "- Before the first `write_engram` or `edit_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.\n"
+        }
+        _ => "",
+    }
+}
+
 /// Whether a headless prompt says the skills are already loaded instead of
 /// calling the `skills` tool: what the request names when it names it,
 /// else whether the server hides the `skills` tool from a headless run.
@@ -352,6 +365,7 @@ pub fn headless_prompt(lp: Loop, domain: &str, max_items: u32, skills_loaded: bo
     };
     template
         .replace("{skills}", &skills_sentence(lp, skills_loaded))
+        .replace("{capture_rule}\n", capture_rule(lp, skills_loaded))
         .replace("{max_items}", &max_items.to_string())
         .replace("{domain}", domain)
 }
@@ -1110,12 +1124,48 @@ mod tests {
             );
             // The rule that the prompt wins over a skill stays either way.
             assert!(loaded.contains("this prompt wins"), "{lp}");
+            // Reflect also drops the rule that reads a skill with the tool.
+            let dropped = usize::from(lp == Loop::Reflect);
             assert_eq!(
                 shipped.lines().count(),
-                loaded.lines().count(),
-                "{lp} changes more than the one line"
+                loaded.lines().count() + dropped,
+                "{lp} changes more than its own lines"
             );
         }
+    }
+
+    /// People's changes are written into engrams well only with the capture
+    /// skill, so a reflect run reads it before its first engram change (Jordi,
+    /// 2026-12-22). With the skills loaded the `skills` tool is hidden, so the
+    /// rule is left out whole.
+    #[test]
+    fn a_reflect_run_reads_the_capture_skill_before_it_changes_an_engram() {
+        let rule = "- Before the first `write_engram` or `edit_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.";
+        let served = headless_prompt(Loop::Reflect, "work", 7, false);
+        let lines: Vec<&str> = served.lines().collect();
+        let writes = lines
+            .iter()
+            .position(|line| line.starts_with("- Make every change through"))
+            .expect("the write rule");
+        assert_eq!(lines[writes + 1], rule);
+        assert!(crate::skills::skill("crystalline-capture").is_some());
+
+        for (lp, loaded) in [
+            (Loop::Reflect, true),
+            (Loop::Evolve, false),
+            (Loop::Evolve, true),
+        ] {
+            let prompt = headless_prompt(lp, "work", 7, loaded);
+            assert!(!prompt.contains("crystalline-capture"), "{lp} {loaded}");
+            assert!(!prompt.contains("{capture_rule}"), "{lp} {loaded}");
+        }
+        assert!(!served.contains("{capture_rule}"));
+        // Without the rule no empty line is left between the two rules.
+        let loaded = headless_prompt(Loop::Reflect, "work", 7, true);
+        assert_eq!(loaded, served.replace(&format!("{rule}\n"), "").replace(
+            "Start: call the `skills` tool with name `crystalline-intelligence` and read it, then with name `crystalline-presentation`.",
+            "Your skills are already loaded: `crystalline-intelligence` and `crystalline-presentation`.",
+        ));
     }
 
     #[test]
