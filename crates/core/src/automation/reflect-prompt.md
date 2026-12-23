@@ -28,7 +28,7 @@ The work:
 
 Your own writes never come back as feedback, so do not wait for them to settle.
 
-An item counts as done when you settled it, answered it or brought it into its page. An item counts as left for a person when it needs a yes, a person's answer or a file only a person can add. An error is a tool call that failed and that you could not repair.
+An item counts as done when you settled it, answered it or brought it into its page. An item counts as left for a person when it needs a yes, a person's answer or a file only a person can add. An error is a tool call that failed and that you could not repair. Do not name people in the summary, neither by name nor by login. Write "a person" instead.
 
 End with this block as your last message, with numbers in place of <n>. Under it, in a few short lines, name each item left for a person and why, each error, and a rename question if a tool answer showed one.
 

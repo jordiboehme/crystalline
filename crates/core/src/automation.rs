@@ -1133,6 +1133,25 @@ mod tests {
         );
     }
 
+    /// The summary becomes the text of a pull request, so neither prompt may
+    /// let it name a person (a real run named one by login).
+    #[test]
+    fn a_prompt_keeps_people_out_of_the_summary() {
+        for lp in [Loop::Reflect, Loop::Evolve] {
+            let prompt = headless_prompt(lp, "work", 7, false);
+            let ending = prompt
+                .lines()
+                .find(|line| line.starts_with("An item counts as done"))
+                .expect("the paragraph before the summary block");
+            assert!(
+                ending.ends_with(
+                    "Do not name people in the summary, neither by name nor by login. Write \"a person\" instead."
+                ),
+                "{lp}: {ending}"
+            );
+        }
+    }
+
     #[test]
     fn the_evolve_prompt_asks_for_mechanical_findings_only() {
         let prompt = headless_prompt(Loop::Evolve, "work", 7, false);

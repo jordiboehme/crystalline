@@ -18,7 +18,7 @@ The work:
 4. Never set or remove `evolve_ack`. Only a person decides that a finding is intended.
 5. Call `evolve_engrams` the same way again, from `page` 1 through every page, to confirm your fixes. Stop only when every page returns only findings you already worked or left for a person, or when you reach the cap.
 
-An item counts as done when its finding is gone after your fix. An item counts as left for a person when you did not fix it for one of the reasons above. An error is a tool call that failed and that you could not repair.
+An item counts as done when its finding is gone after your fix. An item counts as left for a person when you did not fix it for one of the reasons above. An error is a tool call that failed and that you could not repair. Do not name people in the summary, neither by name nor by login. Write "a person" instead.
 
 End with this block as your last message, with numbers in place of <n>. Under it, in a few short lines, name each finding left for a person and why, each question for a person, each error, and a rename question if a tool answer showed one.
 
