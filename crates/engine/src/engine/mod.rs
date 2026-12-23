@@ -5333,7 +5333,7 @@ impl Engine {
                         if before != held_pages {
                             tracing::warn!(
                                 domain = %domain,
-                                "reflection backup: held back {} because they cite a domain fewer people may read than the page or its repository (see reflection.backup_sources); they go out once a curator settles them or the setting lets them",
+                                "reflection backup: held back {}: each cites a domain fewer people may read than the page or its repository (see reflection.backup_sources), or cannot be read in full and may hide such a source; they go out once a curator settles the sources or corrects the file, or the setting lets them",
                                 held_pages.join(", ")
                             );
                         }

@@ -561,7 +561,15 @@ async fn a_page_held_for_a_frontmatter_nobody_can_read_says_so() {
         "---\nreflection: gone\n---\n\n# A\n",
     ] {
         std::fs::write(fx.root.join("reflections/a.md"), broken).unwrap();
+        let (logs, guard) = crate::support::capture_logs();
         let removed = commit(&fx, &mock).await;
+        drop(guard);
+        let lines = logs.lines();
+        let line = lines.iter().find(|l| l.contains("held back a.md")).unwrap();
+        assert!(
+            line.starts_with("WARN") && line.contains("cannot be read in full"),
+            "{line}"
+        );
         assert_eq!(fx.engine.reflection_backup_held_back("eng"), ["a.md"]);
         listed(&mock, "a.md", &[&removed, &first]);
         let answer = list(&fx, "a.md", &account("carl")).await.unwrap();
