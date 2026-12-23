@@ -33,7 +33,8 @@
  *   a sentence: what will happen, drawn above the typed name, and why the
  *   confirm press waits while that is still being found out. The details are
  *   inside the control, so a press on something in them does not count as
- *   leaving the question.
+ *   leaving the question;
+ * * `keepLabel`, for a trigger that itself says "Keep".
  */
 
 import { focusLeft } from "../focusLeft";
@@ -82,6 +83,7 @@ export function DestructiveAction({
   requireValue = false,
   requireMatch,
   hideTrigger = false,
+  keepLabel = "Keep",
   confirming,
   onConfirmingChange,
   children,
@@ -128,6 +130,8 @@ export function DestructiveAction({
    * back to its control when the question is given up.
    */
   hideTrigger?: boolean;
+  /** The press that gives the question up, where "Keep" could mean both. */
+  keepLabel?: string;
   /** The confirmation's state, for a parent that arms it from elsewhere. */
   confirming?: boolean;
   /** Told whenever the confirmation opens or closes, controlled or not. */
@@ -334,7 +338,7 @@ export function DestructiveAction({
             </span>
           )}
           <button type="button" onClick={abandon} className={BUTTON.secondary}>
-            Keep
+            {keepLabel}
           </button>
         </>
       )}

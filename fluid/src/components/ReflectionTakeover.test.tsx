@@ -59,7 +59,11 @@ function previewOf(overrides: Json = {}): Json {
   return {
     ...status(),
     files: 48,
-    home: "https://old.example.com",
+    // A restore is only offered where the home is this server.
+    home:
+      overrides.mode === "restore"
+        ? "https://new.example.com"
+        : "https://old.example.com",
     new_home: "https://new.example.com",
     evolve_moves: true,
     evolve_home: "https://old.example.com",
@@ -352,7 +356,7 @@ describe("the question before a takeover", () => {
     expect(region).toHaveTextContent("stays on https://third.example.com");
     expect(region).toHaveTextContent("time not known - 48 files");
     expect(region).toHaveTextContent("commits to the connected branch");
-    expect(region).toHaveTextContent("No file here differs from the backup.");
+    expect(region).toHaveTextContent("No file here will be set aside.");
     expect(within(region).queryByRole("list")).toBeNull();
   });
 
@@ -372,6 +376,28 @@ describe("the question before a takeover", () => {
     expect(region).not.toHaveTextContent("Home now");
     expect(region).not.toHaveTextContent("Evolve");
     expect(region).not.toHaveTextContent("old server");
+  });
+
+  it("restores nothing while GitHub names another server as the home", async () => {
+    now = status({ mode: "restore" });
+    preview = () =>
+      previewOf({ mode: "restore", home: "https://third.example.com" });
+    serve();
+    renderApp("/d/eng/settings");
+    const region = await part();
+    await userEvent.click(button(RESTORE));
+    const says =
+      "On GitHub, the home of this Reflection is https://third.example.com and not this server. Sync or share this domain first, so that both name the same home.";
+    await waitFor(() => {
+      expect(region).toHaveTextContent(says);
+    });
+    expect(region).not.toHaveTextContent("This will happen");
+    await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    const confirm = button("Confirm restore");
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).toHaveAccessibleDescription(says);
+    await userEvent.click(confirm);
+    expect(count("POST", TAKEOVER)).toBe(0);
   });
 
   it("folds a long list of files behind its count, and keeps the question open while it is read", async () => {
@@ -884,7 +910,12 @@ describe("the steps", () => {
 
   it.each([
     ["Restore again", "restore_again", "Restoring", /set aside, not deleted/],
-    ["Keep this server's copy", "keep_here", "Done", /writes them over/],
+    [
+      "Keep this server's copy",
+      "keep_here",
+      "Done",
+      /removes every page there that this server does not have/,
+    ],
   ])("settles a held backup with %s", async (label, choice, chip, does) => {
     now = HELD;
     const next =
@@ -908,8 +939,12 @@ describe("the steps", () => {
     expect(screen.queryByRole("button", { name: RESTORE })).toBeNull();
     expect(button(label)).toHaveAccessibleDescription(does);
     await userEvent.click(button(label));
+    if (choice === "keep_here") {
+      await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+      await userEvent.click(button("Confirm replacing the backup"));
+    }
     await waitFor(() => {
-      expect(within(step()).getByRole("status")).toHaveTextContent(chip);
+      expect(within(step()).getAllByRole("status")[0]).toHaveTextContent(chip);
     });
     const sent = apiMock.mock.calls.find(([path]) => path === RESOLVE);
     expect(sent?.[1]).toEqual({
@@ -917,6 +952,55 @@ describe("the steps", () => {
       body: JSON.stringify({ choice }),
     });
     expect(step()).toHaveFocus();
+  });
+
+  it("asks before this server's copy replaces the backup", async () => {
+    now = HELD;
+    serve({ routes: { [RESOLVE]: () => status({ step: "done" }) } });
+    renderApp("/d/eng/settings");
+    await part();
+    const keep = button("Keep this server's copy");
+    await userEvent.click(keep);
+    expect(count("POST", RESOLVE)).toBe(0);
+    expect(step()).toHaveTextContent(
+      "The next backup removes every page from the backup on GitHub that is not here. If this server has no pages, it removes all of them.",
+    );
+    expect(screen.getByLabelText("Type eng to confirm")).toHaveFocus();
+    const confirm = button("Confirm replacing the backup");
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(confirm);
+    expect(count("POST", RESOLVE)).toBe(0);
+
+    await userEvent.click(button("Cancel"));
+    expect(screen.queryByLabelText("Type eng to confirm")).toBeNull();
+    expect(keep).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Escape}");
+    expect(keep).toHaveFocus();
+    expect(keep).toHaveAttribute("aria-expanded", "false");
+    expect(count("POST", RESOLVE)).toBe(0);
+  });
+
+  it("does not ask again by itself after the server refused the choice", async () => {
+    now = HELD;
+    serve({
+      routes: {
+        [RESOLVE]: () => {
+          throw new ApiProblem(409, "t", "GitHub does not answer", {}, true);
+        },
+      },
+    });
+    renderApp("/d/eng/settings");
+    await part();
+    const keep = button("Keep this server's copy");
+    await userEvent.click(keep);
+    await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    await userEvent.click(button("Confirm replacing the backup"));
+    await waitFor(() => {
+      expect(keep).toHaveAccessibleDescription(/GitHub does not answer/);
+    });
+    expect(keep).toHaveFocus();
+    expect(screen.queryByLabelText("Type eng to confirm")).toBeNull();
   });
 
   it("shuts both choices while the server refuses them", async () => {

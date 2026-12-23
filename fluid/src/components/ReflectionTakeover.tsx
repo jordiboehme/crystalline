@@ -141,6 +141,13 @@ export function ReflectionTakeover({
     return null;
   }
 
+  // Both sides must agree on the home before the pages here are replaced.
+  const elsewhere =
+    preview?.mode === "restore" &&
+    preview.home !== null &&
+    preview.home !== preview.newHome
+      ? `On GitHub, the home of this Reflection is ${preview.home} and not this server. Sync or share this domain first, so that both name the same home.`
+      : undefined;
   const startFailed = problem?.act === "start" ? problem : null;
   return (
     <section
@@ -184,7 +191,7 @@ export function ReflectionTakeover({
             }}
             confirmBlockedReason={
               preview !== undefined
-                ? undefined
+                ? elsewhere
                 : check.isFetching || otherMode
                   ? "The backup is still being checked."
                   : "The backup could not be checked."
@@ -195,15 +202,17 @@ export function ReflectionTakeover({
                   ref={checkLine}
                   role="status"
                   tabIndex={-1}
-                  className="text-sm outline-none"
+                  className="text-sm wrap-anywhere outline-none"
                 >
                   {preview !== undefined
-                    ? "The backup is checked. This will happen:"
+                    ? (elsewhere ?? "The backup is checked. This will happen:")
                     : check.isFetching || otherMode
                       ? "Checking the backup on GitHub. This can take a while."
                       : "The backup could not be checked."}
                 </p>
-                {preview !== undefined && <TakeoverPreview preview={preview} />}
+                {preview !== undefined && elsewhere === undefined && (
+                  <TakeoverPreview preview={preview} />
+                )}
                 {!check.isFetching && check.error !== null && (
                   <>
                     <ProblemNotice error={check.error} />

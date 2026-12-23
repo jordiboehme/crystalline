@@ -976,6 +976,11 @@ describe("the rows afterwards", () => {
       { timeout: 4_000 },
     );
     await userEvent.click(keep);
+    await userEvent.type(screen.getByLabelText("Type a to confirm"), "a");
+    expect(of("POST")).toEqual([]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm replacing the backup" }),
+    );
     await waitFor(() => {
       expect(of("POST")).toEqual(["POST a"]);
     });

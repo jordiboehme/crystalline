@@ -63,7 +63,7 @@ export function TakeoverPreview({
           </div>
         </div>
       ) : (
-        <p>No file here differs from the backup.</p>
+        <p>No file here will be set aside.</p>
       )}
       <Files
         heading

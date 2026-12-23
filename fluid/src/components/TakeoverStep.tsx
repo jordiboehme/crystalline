@@ -19,6 +19,7 @@ import type {
   TakeoverChoice,
 } from "../api/reflectionTakeover";
 import { formatInstant, isWebAddress } from "../format";
+import { DestructiveAction } from "./DestructiveAction";
 import { TakeoverFailure } from "./TakeoverFailure";
 import { PathText } from "./PathText";
 import { BUTTON, Chip, FOCUS_RING } from "./primitives";
@@ -30,22 +31,16 @@ const SHUT =
 
 const LINK = `rounded underline underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
 
-const CHOICES: readonly {
-  choice: TakeoverChoice;
-  label: string;
-  does: string;
-}[] = [
-  {
-    choice: "restore_again",
-    label: "Restore again",
-    does: "Replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted.",
-  },
-  {
-    choice: "keep_here",
-    label: "Keep this server's copy",
-    does: "Keeps the pages here. The next backup writes them over the backup on GitHub, and the branch history keeps the old one.",
-  },
-];
+const AGAIN = {
+  label: "Restore again",
+  does: "Replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted.",
+};
+
+const KEEP = {
+  label: "Keep this server's copy",
+  does: "Keeps the pages here. The next backup writes them to GitHub and removes every page there that this server does not have. The branch history keeps the old backup.",
+  asks: "The next backup removes every page from the backup on GitHub that is not here. If this server has no pages, it removes all of them.",
+};
 
 /** A pressed button says that it works, in front of the same name. */
 // eslint-disable-next-line react-refresh/only-export-components
@@ -138,28 +133,42 @@ export function TakeoverStep({
       )}
       {choosing && (
         <ul className="flex flex-col gap-3">
-          {CHOICES.map(({ choice, label, does }) => (
-            <li key={choice} className="flex flex-col items-start gap-1">
-              <button
-                type="button"
-                aria-describedby={ids(
-                  `${id}-${choice}`,
-                  disabledReason !== undefined ? `${id}-shut` : null,
-                  failedId(choice),
-                )}
-                aria-disabled={busy !== null || disabledReason !== undefined}
-                onClick={() => {
-                  if (busy === null && disabledReason === undefined) {
-                    onResolve(choice);
-                  }
-                }}
-                className={`${BUTTON.secondary} ${SHUT}`}
-              >
-                {workingLabel(label, busy === choice)}
-              </button>
-              <p id={`${id}-${choice}`}>{does}</p>
-            </li>
-          ))}
+          <li className="flex flex-col items-start gap-1">
+            <button
+              type="button"
+              aria-describedby={ids(
+                `${id}-again`,
+                disabledReason !== undefined ? `${id}-shut` : null,
+                failedId("restore_again"),
+              )}
+              aria-disabled={busy !== null || disabledReason !== undefined}
+              onClick={() => {
+                if (busy === null && disabledReason === undefined) {
+                  onResolve("restore_again");
+                }
+              }}
+              className={`${BUTTON.secondary} ${SHUT}`}
+            >
+              {workingLabel(AGAIN.label, busy === "restore_again")}
+            </button>
+            <p id={`${id}-again`}>{AGAIN.does}</p>
+          </li>
+          <li className="flex flex-col gap-1">
+            <DestructiveAction
+              label={workingLabel(KEEP.label, busy === "keep_here")}
+              confirmLabel="Confirm replacing the backup"
+              keepLabel="Cancel"
+              pending={busy !== null}
+              disabledReason={disabledReason}
+              describedBy={ids(`${id}-keep`, failedId("keep_here"))}
+              requireMatch={domain}
+              details={<p>{KEEP.asks}</p>}
+              onConfirm={() => {
+                onResolve("keep_here");
+              }}
+            />
+            <p id={`${id}-keep`}>{KEEP.does}</p>
+          </li>
         </ul>
       )}
       {takeover.canCancel && onCancel !== undefined && (
