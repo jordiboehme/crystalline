@@ -686,12 +686,20 @@ async fn when_github_does_not_answer_the_reader_gets_one_sentence() {
         }));
     let refused = history().await.unwrap_err();
     assert!(matches!(refused, EngineError::Refused(_)), "{refused:?}");
-    assert!(!refused.to_string().contains("acme"), "{refused}");
+    assert_eq!(
+        refused.to_string(),
+        "The history of this page cannot be read from GitHub. The page itself is not \
+         affected. An admin finds the reason in the server's log."
+    );
     team.mock
         .fail_file_commits(Some(|| RemoteError::offline("api.github.com", "refused")));
     let refused = history().await.unwrap_err();
     assert!(matches!(refused, EngineError::Busy(_)), "{refused:?}");
-    assert!(!refused.to_string().contains("api.github"), "{refused}");
+    assert_eq!(
+        refused.to_string(),
+        "GitHub does not answer right now, so the history of this page cannot be shown; try \
+         again in a few minutes. The page itself is not affected."
+    );
     // A failure is not kept.
     team.mock.fail_file_commits(None);
     team.history(1).await;

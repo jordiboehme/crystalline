@@ -47,8 +47,8 @@ const MAX_MESSAGE: usize = 300;
 
 const SIGN_IN: &str = "the history of a page is for people who are signed in; sign in to see it";
 const NO_VERSION: &str = "no such version of this page";
-const NOT_NOW: &str = "GitHub does not answer right now, so the history of this page cannot be shown; try again in a few minutes. The page itself is not affected";
-const UNREADABLE: &str = "The history of this page cannot be read from GitHub. The page itself is not affected. An admin finds the reason in the server's log";
+const NOT_NOW: &str = "GitHub does not answer right now, so the history of this page cannot be shown; try again in a few minutes. The page itself is not affected.";
+const UNREADABLE: &str = "The history of this page cannot be read from GitHub. The page itself is not affected. An admin finds the reason in the server's log.";
 
 const HELD: &str = "The page is not in the backup on GitHub, because it cites a domain fewer people may read. Settle its sources, and the next backup takes it along.";
 
