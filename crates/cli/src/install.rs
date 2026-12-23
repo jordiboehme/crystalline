@@ -2485,13 +2485,10 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
     // A harness that reads another row's folder may now be covered by this
     // install, or a covered one handed back its own folder. Nothing to do,
     // and no file touched, on a machine with only the legacy harnesses.
-    let (home, copilot_home) = skills_placement::real_roots();
+    let roots = crystalline_core::HarnessRoots::of_user();
     let (_, rebalance_notices) = skills_placement::rebalance(
         &mut book,
-        &skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot_home,
-        },
+        &skills_placement::Folders { roots: &roots },
         None,
     );
     notices.extend(rebalance_notices);
@@ -2608,11 +2605,8 @@ pub fn run_uninstall(
     let mcp = uninstall_mcp(harness, project);
     let hooks = uninstall_hooks(harness, &paths.settings)?;
     let prior_skills = prior.as_ref().map(|p| p.skills.as_slice()).unwrap_or(&[]);
-    let (home, copilot_home) = skills_placement::real_roots();
-    let folders = skills_placement::Folders {
-        home: &home,
-        copilot_home: &copilot_home,
-    };
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let folders = skills_placement::Folders { roots: &roots };
     let skills = skills_to_remove(
         harness,
         !project,
@@ -2814,15 +2808,9 @@ fn refresh_entries(
     // The rebalance runs even when no version differs, so a hand-over an
     // older binary missed heals here. It only looks at rows and paths, so the
     // no-op path stays the one receipt read above.
-    let (home, copilot_home) = skills_placement::real_roots();
-    let (rebalanced, rebalance_notices) = skills_placement::rebalance(
-        book,
-        &skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot_home,
-        },
-        None,
-    );
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let (rebalanced, rebalance_notices) =
+        skills_placement::rebalance(book, &skills_placement::Folders { roots: &roots }, None);
     notices.extend(
         rebalance_notices
             .into_iter()
@@ -5681,10 +5669,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
 
@@ -5733,10 +5719,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
         let marker = vec![RecordedSkill {
@@ -5758,10 +5742,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
         let mut book = receipt::Receipt::default();
@@ -5844,10 +5826,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         seed_managed(&agents);
         let edited = managed_skills()[0].0;
@@ -5923,10 +5903,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         let managed = managed_skills();
         let removed = managed[0].0;
@@ -5978,10 +5956,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let departed = user_row("claude-code", Vec::new());
         let mut book = receipt::Receipt::default();
         book.upsert(user_row("cursor", vec![marker_of("claude-code")]));
@@ -5999,10 +5975,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let mut book = receipt::Receipt::default();
         book.upsert(user_row("claude-code", Vec::new()));
         book.upsert(user_row("cursor", vec![marker_of("claude-code")]));
@@ -6022,10 +5996,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         let managed = managed_skills();
         let removed = managed[0].0;
@@ -6075,10 +6047,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         for co_writer in ["codex", "gemini"] {
             let mut book = receipt::Receipt::default();
@@ -6103,10 +6073,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let managed = managed_skills();
         let removed = managed[0].0;
         // A file where the ~/.agents folder belongs makes every write fail.

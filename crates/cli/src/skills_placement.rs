@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crystalline_core::{HarnessKind, PathSpec, SkillDelivery, config};
+use crystalline_core::{HarnessKind, HarnessRoots, SkillDelivery, config};
 
 use crate::install;
 use crate::receipt::{self, InstallRecord, Receipt, RecordedSkill};
@@ -39,20 +39,21 @@ pub(crate) const COVERED_PREFIX: &str = "covered:";
 /// names away from every path that reaches the filesystem.
 pub(crate) const SEED_PREFIX: &str = "covered-seed:";
 
-/// The two roots every user skills folder resolves under. Production builds
-/// them once per run with [`real_roots`]; tests pass temporary folders.
+/// The roots every user skills folder resolves under. Production takes them
+/// once per run from [`HarnessRoots::of_user`], the same way `harness_paths`
+/// resolves the legacy rows' skills folders; tests pass temporary folders.
 pub(crate) struct Folders<'a> {
-    pub home: &'a Path,
-    pub copilot_home: &'a Path,
+    pub roots: &'a HarnessRoots,
 }
 
-/// This user's real home folder and Copilot home, resolved the same way
-/// `harness_paths` resolves the legacy rows' skills folders.
-pub(crate) fn real_roots() -> (PathBuf, PathBuf) {
-    (
-        config::expand_tilde("~"),
-        PathSpec::copilot_home("").resolve(),
-    )
+/// The roots of a test: the two given folders and the default XDG folder.
+#[cfg(test)]
+pub(crate) fn test_roots(home: &Path, copilot_home: &Path) -> HarnessRoots {
+    HarnessRoots {
+        home: home.to_path_buf(),
+        copilot_home: copilot_home.to_path_buf(),
+        xdg_config: home.join(".config"),
+    }
 }
 
 /// Where one harness gets its skills.
@@ -122,10 +123,7 @@ fn can_be_covered(harness: HarnessKind) -> bool {
 
 /// The user skills folder `harness` writes, resolved under `folders`.
 pub(crate) fn write_folder(harness: HarnessKind, folders: &Folders<'_>) -> PathBuf {
-    harness
-        .profile()
-        .skills_write
-        .resolve_in(folders.home, folders.copilot_home)
+    harness.profile().skills_write.resolve_in(folders.roots)
 }
 
 /// Whether a row gets its skills over MCP. Such a row has no files to
@@ -171,7 +169,7 @@ pub(crate) fn placement(harness: HarnessKind, book: &Receipt, folders: &Folders<
             .profile()
             .skills_reads
             .iter()
-            .map(|r| r.resolve_in(folders.home, folders.copilot_home))
+            .map(|r| r.resolve_in(folders.roots))
             .filter(|p| *p != own)
             .collect();
         for (other, _) in covers(book) {
@@ -518,10 +516,8 @@ mod tests {
     fn claude_code_first_then_cursor_is_covered() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let b = book(vec![row("claude-code", true, 4)]);
         assert!(matches!(placement(HarnessKind::Cursor, &b, &f),
             Placement::Covered { ref folder, by: HarnessKind::ClaudeCode } if *folder == home.join(".claude/skills")));
@@ -558,10 +554,8 @@ mod tests {
     fn codex_then_cursor_share_agents_skills_by_reference_count() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let b = book(vec![row("codex", true, 4)]);
         assert!(
             matches!(placement(HarnessKind::Cursor, &b, &f), Placement::Write(ref p) if *p == home.join(".agents/skills")),
@@ -602,10 +596,8 @@ mod tests {
     fn cursor_first_then_claude_code_plans_a_cover_that_drops_cursors_copies() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let b = book(vec![row("cursor", true, 4), row("claude-code", true, 4)]);
         let plan = rebalance_plan(&b, &f);
         assert!(
@@ -632,10 +624,8 @@ mod tests {
     fn a_covered_row_whose_cover_left_is_handed_over() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let b = book(vec![covered_row("cursor", "claude-code")]);
         assert!(
             matches!(rebalance_plan(&b, &f).as_slice(), [RebalanceStep::HandOver { harness: HarnessKind::Cursor, to }] if *to == home.join(".agents/skills"))
@@ -658,10 +648,8 @@ mod tests {
     fn a_row_whose_user_removed_every_skill_is_not_handed_over() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         assert!(rebalance_plan(&book(vec![row("cursor", true, 0)]), &f).is_empty());
     }
 
@@ -671,10 +659,8 @@ mod tests {
     fn a_marker_naming_an_unknown_harness_is_left_alone() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         assert!(rebalance_plan(&book(vec![covered_row("cursor", "zed")]), &f).is_empty());
     }
 
@@ -682,10 +668,8 @@ mod tests {
     fn a_legacy_only_machine_never_rebalances() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         for rows in [
             vec![
                 row("claude-code", true, 4),
@@ -711,10 +695,8 @@ mod tests {
         let file = t.path().join("a-file");
         std::fs::write(&file, "").unwrap();
         let (home, cop) = (file.join("home"), file.join("copilot"));
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let legacy = book(vec![
             row("claude-code", true, 4),
             row("codex", true, 4),
@@ -734,10 +716,8 @@ mod tests {
     fn an_mcp_row_neither_writes_nor_covers() {
         let t = tempfile::tempdir().unwrap();
         let (home, cop) = folders(t.path());
-        let f = Folders {
-            home: &home,
-            copilot_home: &cop,
-        };
+        let roots = test_roots(&home, &cop);
+        let f = Folders { roots: &roots };
         let mut claude = row("claude-code", true, 4);
         claude.skills_delivery = Some(SkillDelivery::Mcp);
         let b = book(vec![claude]);

@@ -206,11 +206,8 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Session
     let mut ran = false;
     let saved = receipt::update(&path, |book| {
         ran = true;
-        let (home, copilot_home) = skills_placement::real_roots();
-        let folders = Folders {
-            home: &home,
-            copilot_home: &copilot_home,
-        };
+        let roots = crystalline_core::HarnessRoots::of_user();
+        let folders = Folders { roots: &roots };
         step = decide_and_apply(book, kind, global, base_url_set, time::now(), &folders);
         book.find(kind.id(), "user", None).is_some()
     });
@@ -505,25 +502,22 @@ mod tests {
     struct Home {
         _tmp: tempfile::TempDir,
         home: PathBuf,
-        copilot: PathBuf,
+        roots: crystalline_core::HarnessRoots,
     }
 
     impl Home {
         fn new() -> Home {
             let tmp = tempfile::tempdir().unwrap();
             let home = tmp.path().join("home");
-            let copilot = home.join(".copilot");
+            let roots = skills_placement::test_roots(&home, &home.join(".copilot"));
             Home {
                 _tmp: tmp,
                 home,
-                copilot,
+                roots,
             }
         }
         fn folders(&self) -> Folders<'_> {
-            Folders {
-                home: &self.home,
-                copilot_home: &self.copilot,
-            }
+            Folders { roots: &self.roots }
         }
         fn claude(&self) -> PathBuf {
             self.home.join(".claude/skills")

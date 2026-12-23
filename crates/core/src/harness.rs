@@ -198,7 +198,8 @@ impl HarnessKind {
 /// onboarding trace without ever writing to them.
 pub struct HarnessPaths {
     /// The JSON file the hooks live in (`settings.json` for Claude Code, a
-    /// dedicated `hooks.json` for Codex).
+    /// dedicated `hooks.json` for Codex). The config folder itself for a
+    /// harness without a session hook ([`profile::HookDialect::None`]).
     pub settings: PathBuf,
     /// The folder each skill's `<name>/SKILL.md` is copied under.
     pub skills_dir: PathBuf,
@@ -237,7 +238,8 @@ pub fn harness_paths(harness: HarnessKind, project: bool) -> HarnessPaths {
         // The profile harnesses: the hook file and the skills folder from
         // their profile row, the same for both scopes. The project arm is
         // never reached, because install and uninstall refuse `--project`
-        // for these four.
+        // for these four. A row without a hook file names the config folder
+        // here, which no caller may read as a file.
         (HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen, _) => {
             let profile = harness.profile();
             HarnessPaths {
@@ -414,7 +416,7 @@ mod tests {
         use profile::*;
         let c = HarnessKind::Cursor.profile();
         assert!(
-            matches!(c.mcp, McpStyle::JsonEntry { file, map_key: "mcpServers", shape: EntryShape::CursorStdio } if file == PathSpec::home(".cursor/mcp.json"))
+            matches!(c.mcp, McpStyle::JsonEntry { files, keys: &["mcpServers"], shape: EntryShape::CursorStdio } if files == [PathSpec::home(".cursor/mcp.json")])
         );
         assert!(
             matches!(c.hooks, HookDialect::FlatEventMap { file, event: "sessionStart" } if file == PathSpec::home(".cursor/hooks.json"))

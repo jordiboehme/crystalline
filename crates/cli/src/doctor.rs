@@ -63,7 +63,7 @@
 //! unresolved problem so the exit code still says something is wrong.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use crystalline_core::config::{self, DatabaseBackend, DomainEntry, GlobalConfig, OriginConfig};
@@ -4729,11 +4729,8 @@ fn check_harnesses(cfg: &GlobalConfig) -> Option<Vec<HarnessDoctor>> {
         .ok()
         .and_then(|p| provision::load(&p).ok())
         .unwrap_or_default();
-    let (home, copilot_home) = skills_placement::real_roots();
-    let folders = skills_placement::Folders {
-        home: &home,
-        copilot_home: &copilot_home,
-    };
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let folders = skills_placement::Folders { roots: &roots };
     let mut harnesses: Vec<HarnessDoctor> = HarnessKind::ALL
         .into_iter()
         .map(|kind| {
@@ -4873,13 +4870,38 @@ fn read_profile_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether the session hook of ours is in a profile harness's hook file. A
+/// dialect without a file has none, and `path` is then not read:
+/// `harness_paths` names the config folder there.
+fn check_profile_hook(
+    dialect: &crystalline_core::HookDialect,
+    path: &Path,
+) -> Result<bool, String> {
+    if dialect.file().is_none() {
+        return Ok(false);
+    }
+    Ok(read_profile_json(path)?.is_some_and(|r| hook_dialect::session_hook_present(dialect, &r)))
+}
+
 /// The MCP file of a profile harness: its path, the entry's state and the
 /// parse error, when there is one.
 fn check_profile_mcp(harness: HarnessKind) -> (Option<String>, Option<String>, Option<String>) {
-    let crystalline_core::McpStyle::JsonEntry { file, .. } = harness.profile().mcp else {
+    let crystalline_core::McpStyle::JsonEntry { files, .. } = harness.profile().mcp else {
         return (None, None, None);
     };
-    let path = file.resolve();
+    // The same choice as install, so doctor reports the file install takes.
+    let files: Vec<PathBuf> = files.iter().map(|f| f.resolve()).collect();
+    let path = match crate::install_profile::pick_mcp_file(harness, &files) {
+        Ok(Some(path)) => path,
+        Ok(None) => return (None, None, None),
+        Err(broken) => {
+            return (
+                Some(broken.path.display().to_string()),
+                None,
+                Some(broken.error),
+            );
+        }
+    };
     let shown = Some(path.display().to_string());
     match read_profile_json(&path) {
         Err(e) => (shown, None, Some(e)),
@@ -4960,14 +4982,8 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
     let (session_start_hook, stop_hook, prompt_hook, subagent_start_hook, settings_parse_error) =
         if is_profile {
             // The profile harnesses have a session hook and nothing else.
-            match read_profile_json(&paths.settings) {
-                Ok(root) => (
-                    root.is_some_and(|r| hook_dialect::session_hook_present(&profile.hooks, &r)),
-                    false,
-                    None,
-                    None,
-                    None,
-                ),
+            match check_profile_hook(&profile.hooks, &paths.settings) {
+                Ok(present) => (present, false, None, None, None),
                 Err(e) => (false, false, None, None, Some(e)),
             }
         } else {
@@ -12358,5 +12374,17 @@ mod tests {
             "{out}"
         );
         assert_eq!(failed.remaining_problems(), 1);
+    }
+
+    /// A harness without a session hook has no hook file: `harness_paths`
+    /// names its config folder, and doctor must not read that as a file.
+    #[test]
+    fn a_dialect_without_a_hook_file_reads_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            check_profile_hook(&crystalline_core::HookDialect::None, tmp.path()),
+            Ok(false)
+        );
+        assert!(check_profile_hook(&HarnessKind::Gemini.profile().hooks, tmp.path()).is_err());
     }
 }

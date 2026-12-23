@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use crystalline_core::harness::pointer;
 use crystalline_core::jsonc_edit::{self, Edit, JsonIn, JsoncError, SegBuf};
-use crystalline_core::{HarnessKind, HookDialect, McpStyle, PathSpec, PointerStyle, config};
+use crystalline_core::{
+    HarnessKind, HarnessRoots, HookDialect, McpStyle, PathSpec, PointerStyle, config,
+};
 use serde_json::Value;
 
 use crate::harness_command::resolve_program;
@@ -28,7 +30,7 @@ use crate::install::{
     self, HooksReport, InstallOptions, InstallReport, McpReport, PointerReport, ReceiptReport,
     ReconcileMode, SkillsReport, UninstallReport,
 };
-use crate::mcp_json;
+use crate::mcp_json::{self, EntryRow};
 use crate::receipt::{self, InstallRecord, Receipt};
 use crate::skills_placement::{self, Folders, Placement};
 
@@ -38,8 +40,7 @@ use crate::skills_placement::{self, Folders, Placement};
 /// temporary folders.
 struct Run {
     harness: HarnessKind,
-    home: PathBuf,
-    copilot_home: PathBuf,
+    roots: HarnessRoots,
     state_dir: Option<PathBuf>,
     backups: Vec<String>,
     notices: Vec<String>,
@@ -47,11 +48,9 @@ struct Run {
 
 impl Run {
     fn new(harness: HarnessKind) -> Run {
-        let (home, copilot_home) = skills_placement::real_roots();
         Run {
             harness,
-            home,
-            copilot_home,
+            roots: HarnessRoots::of_user(),
             state_dir: config::state_dir().ok(),
             backups: Vec::new(),
             notices: Vec::new(),
@@ -60,14 +59,11 @@ impl Run {
 
     /// A profile path under this run's roots.
     fn at(&self, spec: PathSpec) -> PathBuf {
-        spec.resolve_in(&self.home, &self.copilot_home)
+        spec.resolve_in(&self.roots)
     }
 
     fn folders(&self) -> Folders<'_> {
-        Folders {
-            home: &self.home,
-            copilot_home: &self.copilot_home,
-        }
+        Folders { roots: &self.roots }
     }
 
     /// The file the session hook lives in.
@@ -75,11 +71,12 @@ impl Run {
         self.harness.profile().hooks.file().map(|f| self.at(f))
     }
 
-    /// The file a JSON-entry MCP style writes.
-    fn mcp_file(&self) -> Option<PathBuf> {
+    /// The files that can hold the MCP entry, in the order the harness reads
+    /// them; none for a harness that registers it another way.
+    fn mcp_files(&self) -> Vec<PathBuf> {
         match self.harness.profile().mcp {
-            McpStyle::JsonEntry { file, .. } => Some(self.at(file)),
-            McpStyle::Legacy | McpStyle::Cli { .. } => None,
+            McpStyle::JsonEntry { files, .. } => files.iter().map(|f| self.at(*f)).collect(),
+            McpStyle::Legacy | McpStyle::Cli { .. } => Vec::new(),
         }
     }
 
@@ -136,19 +133,16 @@ fn file_error(path: &Path, e: &JsoncError) -> String {
 /// session hook's program, else the MCP entry's command. A file that cannot
 /// be read gives nothing here; its own part reports the problem.
 fn stored_program(run: &Run) -> Option<String> {
-    let dialect = &run.harness.profile().hooks;
+    let harness = run.harness;
+    let dialect = &harness.profile().hooks;
     let from_hook = run
         .hook_file()
         .and_then(|file| read_parsed(&file).ok().flatten())
         .and_then(|(_, root)| hook_dialect::stored_program(dialect, &root));
     from_hook.or_else(|| {
-        let (_, root) = read_parsed(&run.mcp_file()?).ok().flatten()?;
-        root.get("mcpServers")?
-            .get("crystalline")?
-            .get("command")?
-            .as_str()
-            .filter(|c| crate::harness_command::is_crystalline_program(c))
-            .map(str::to_string)
+        let file = pick_mcp_file(harness, &run.mcp_files()).ok().flatten()?;
+        let (_, root) = read_parsed(&file).ok().flatten()?;
+        mcp_json::stored_program(harness, &root)
     })
 }
 
@@ -184,31 +178,73 @@ fn mcp_report(status: &'static str, path: &Path) -> McpReport {
     report
 }
 
+/// A candidate file that cannot be read or parsed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BrokenFile {
+    pub(crate) path: PathBuf,
+    /// The sentence for the report, which names the path.
+    pub(crate) error: String,
+}
+
+/// The file an MCP entry goes into, out of the `files` a harness reads, in
+/// its order: the last one that holds an entry named `crystalline`, because
+/// that one counts for the harness; else the first that exists; else the
+/// first. `None` only for an empty list. Every file is read, and one that
+/// cannot be parsed is an error, because it may hold the entry.
+pub(crate) fn pick_mcp_file(
+    row: impl Into<EntryRow>,
+    files: &[PathBuf],
+) -> Result<Option<PathBuf>, BrokenFile> {
+    let row = row.into();
+    let mut holding = None;
+    let mut existing = None;
+    for path in files {
+        let found = read_parsed(path).map_err(|error| BrokenFile {
+            path: path.clone(),
+            error,
+        })?;
+        if let Some((_, root)) = found {
+            existing = existing.or(Some(path));
+            if mcp_json::holds_entry(row, &root) {
+                holding = Some(path);
+            }
+        }
+    }
+    Ok(holding.or(existing).or(files.first()).cloned())
+}
+
 /// Write or repair the MCP entry. The report's status is `failed` when the
 /// file could not be edited; the file is then unchanged.
 fn install_mcp(run: &mut Run, program: &str) -> McpReport {
-    let harness = run.harness;
-    let Some(path) = run.mcp_file() else {
-        return McpReport::new("failed", None);
-    };
-    let failed = |error: String| {
-        let mut report = mcp_report("failed", &path);
-        report.manual_command = Some(mcp_json::manual_hint(harness, program, &path));
+    let files = run.mcp_files();
+    install_entry(run, run.harness.into(), &files, program)
+}
+
+/// [`install_mcp`] for the entry `row` describes, in one of `files`.
+fn install_entry(run: &mut Run, row: EntryRow, files: &[PathBuf], program: &str) -> McpReport {
+    let failed = |path: &Path, error: String| {
+        let mut report = mcp_report("failed", path);
+        report.manual_command = Some(mcp_json::manual_hint(row, program, path));
         report.error = Some(error);
         report
+    };
+    let path = match pick_mcp_file(row, files) {
+        Ok(Some(path)) => path,
+        Ok(None) => return McpReport::new("failed", None),
+        Err(broken) => return failed(&broken.path, broken.error),
     };
     let (text, root) = match read_parsed(&path) {
         Ok(Some((text, root))) => (Some(text), Some(root)),
         Ok(None) => (None, None),
-        Err(e) => return failed(e),
+        Err(e) => return failed(&path, e),
     };
-    let (state, edits) = match mcp_json::plan_mcp_install(harness, root.as_ref(), program) {
+    let (state, edits) = match mcp_json::plan_mcp_install(row, root.as_ref(), program) {
         Ok(planned) => planned,
-        Err(e) => return failed(format!("{}: {e}", path.display())),
+        Err(e) => return failed(&path, format!("{}: {e}", path.display())),
     };
     let mut report = mcp_report(mcp_json::install_status(state), &path);
     if state == mcp_json::EntryState::Customised {
-        report.manual_command = Some(mcp_json::manual_hint(harness, program, &path));
+        report.manual_command = Some(mcp_json::manual_hint(row, program, &path));
         return report;
     }
     match jsonc_edit::apply_edits(text.as_deref(), &edits) {
@@ -216,48 +252,93 @@ fn install_mcp(run: &mut Run, program: &str) -> McpReport {
         Ok(Some(after)) => {
             let backups = run.backups.len();
             if let Err(e) = run.save(&path, text.as_deref(), &after) {
-                return failed(e.to_string());
+                return failed(&path, e.to_string());
             }
             report.backup = run.backups.get(backups).cloned();
         }
-        Err(e) => return failed(file_error(&path, &e)),
+        Err(e) => return failed(&path, file_error(&path, &e)),
     }
     report
 }
 
 /// Take the MCP entry out, when it is ours (or always, with `force`).
 fn uninstall_mcp(run: &mut Run, force: bool) -> McpReport {
-    let harness = run.harness;
-    let Some(path) = run.mcp_file() else {
+    let files = run.mcp_files();
+    uninstall_entry(run, run.harness.into(), &files, force)
+}
+
+/// [`uninstall_mcp`] for the entry `row` describes, out of every one of
+/// `files`. The report is the outcome that matters most to the person: a
+/// failure, then an entry that was kept, then a removal. What happened in
+/// another file is a notice.
+fn uninstall_entry(run: &mut Run, row: EntryRow, files: &[PathBuf], force: bool) -> McpReport {
+    // The order of the statuses, and among equals the first file that is
+    // there, the one an install would take.
+    let order = |(path, report): &(&PathBuf, McpReport)| {
+        let rank = match report.status {
+            "failed" => 0,
+            "kept-customised" => 1,
+            "removed" | "removed-forced" => 2,
+            _ => 3,
+        };
+        (rank, !path.exists())
+    };
+    let mut outcomes: Vec<(&PathBuf, McpReport)> = files
+        .iter()
+        .map(|path| (path, uninstall_from(run, row, path, force)))
+        .collect();
+    outcomes.sort_by_key(order);
+    let mut outcomes = outcomes.into_iter();
+    let Some((_, first)) = outcomes.next() else {
         return McpReport::new("not-present", None);
     };
+    for (path, other) in outcomes {
+        let path = path.display();
+        match (other.status, other.error) {
+            (_, Some(error)) => run
+                .notices
+                .push(format!("The MCP entry was not removed: {error}.")),
+            ("kept-customised", _) => run.notices.push(format!(
+                "The MCP entry in {path} has your own changes, so it was kept. Run the uninstall with --force to remove it."
+            )),
+            ("removed" | "removed-forced", _) => run
+                .notices
+                .push(format!("The MCP entry in {path} was removed too.")),
+            _ => {}
+        }
+    }
+    first
+}
+
+/// Take the entry out of one file.
+fn uninstall_from(run: &mut Run, row: EntryRow, path: &Path, force: bool) -> McpReport {
     let failed = |error: String| {
-        let mut report = mcp_report("failed", &path);
+        let mut report = mcp_report("failed", path);
         report.error = Some(error);
         report
     };
-    let (text, root) = match read_parsed(&path) {
+    let (text, root) = match read_parsed(path) {
         Ok(Some(found)) => found,
-        Ok(None) => return mcp_report("not-present", &path),
+        Ok(None) => return mcp_report("not-present", path),
         Err(e) => return failed(e),
     };
-    let (state, edits) = match mcp_json::plan_mcp_uninstall(harness, &root, force) {
+    let (state, edits) = match mcp_json::plan_mcp_uninstall(row, &root, force) {
         Ok(planned) => planned,
         Err(e) => return failed(format!("{}: {e}", path.display())),
     };
-    let mut report = mcp_report(mcp_json::uninstall_status(state, force), &path);
+    let mut report = mcp_report(mcp_json::uninstall_status(state, force), path);
     match jsonc_edit::apply_edits(Some(&text), &edits) {
         Ok(None) => {}
         // A shared file is never deleted, even one install created (spec
         // decision 10): it stays as what the removal leaves.
         Ok(Some(after)) => {
             let backups = run.backups.len();
-            if let Err(e) = run.save(&path, Some(&text), &after) {
+            if let Err(e) = run.save(path, Some(&text), &after) {
                 return failed(e.to_string());
             }
             report.backup = run.backups.get(backups).cloned();
         }
-        Err(e) => return failed(file_error(&path, &e)),
+        Err(e) => return failed(file_error(path, &e)),
     }
     report
 }
@@ -897,8 +978,7 @@ mod tests {
     fn run_in(harness: HarnessKind, home: &Path) -> Run {
         Run {
             harness,
-            home: home.to_path_buf(),
-            copilot_home: home.join(".copilot"),
+            roots: skills_placement::test_roots(home, &home.join(".copilot")),
             state_dir: Some(home.join("state")),
             backups: Vec::new(),
             notices: Vec::new(),
@@ -1039,5 +1119,146 @@ mod tests {
         assert_eq!(uninstall_mcp(&mut run, false).status, "removed");
         assert_eq!(uninstall_hook(&mut run).report.session_start, "removed");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    /// A row with nested keys and a command array, in two files. No harness
+    /// is asked.
+    const TWO_FILES: EntryRow = EntryRow {
+        keys: &["mcp", "servers"],
+        shape: crystalline_core::EntryShape::CommandArray,
+        id: "nested",
+    };
+
+    const OURS: &str = "{\"mcp\": {\"servers\": {\"crystalline\": {\"type\": \"local\", \"command\": [\"crystalline\", \"mcp\", \"--harness\", \"nested\"]}}}}\n";
+    const THEIRS: &str = "{\"mcp\": {\"servers\": {\"crystalline\": {\"type\": \"remote\", \"url\": \"https://team.example/mcp\"}}}}\n";
+    const NOTHING: &str = "{\"theme\": \"dark\"}\n";
+
+    /// The two candidate files in `dir`, written when a text is given.
+    fn candidates(dir: &Path, first: Option<&str>, second: Option<&str>) -> Vec<PathBuf> {
+        let files = vec![dir.join("tool.json"), dir.join("tool.jsonc")];
+        for (path, text) in files.iter().zip([first, second]) {
+            if let Some(text) = text {
+                std::fs::write(path, text).unwrap();
+            }
+        }
+        files
+    }
+
+    fn text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn the_mcp_file_is_the_last_with_our_entry_then_the_first_that_exists() {
+        for (first, second, picked) in [
+            (None, None, 0),
+            (Some(NOTHING), None, 0),
+            (None, Some(NOTHING), 1),
+            (Some(NOTHING), Some(NOTHING), 0),
+            (Some(""), Some(NOTHING), 0),
+            (Some(OURS), Some(NOTHING), 0),
+            (Some(NOTHING), Some(OURS), 1),
+            (None, Some(OURS), 1),
+            (Some(OURS), Some(OURS), 1),
+            (Some(OURS), Some(THEIRS), 1),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = candidates(tmp.path(), first, second);
+            assert_eq!(
+                pick_mcp_file(TWO_FILES, &files),
+                Ok(Some(files[picked].clone())),
+                "{first:?} {second:?}"
+            );
+        }
+        assert_eq!(pick_mcp_file(TWO_FILES, &[]), Ok(None));
+    }
+
+    #[test]
+    fn a_candidate_that_does_not_parse_fails_the_part_and_nothing_is_written() {
+        for (first, second, broken) in [
+            (Some("{oops"), Some(OURS), 0),
+            (Some(OURS), Some("{oops"), 1),
+            (None, Some("{oops"), 1),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = candidates(tmp.path(), first, second);
+            let mut run = run_in(HarnessKind::Gemini, tmp.path());
+            let report = install_entry(&mut run, TWO_FILES, &files, TEST_PROGRAM);
+            assert_eq!(report.status, "failed");
+            let shown = files[broken].display().to_string();
+            assert_eq!(report.path.as_deref(), Some(shown.as_str()));
+            assert!(report.error.unwrap().starts_with(&shown));
+            for (path, before) in files.iter().zip([first, second]) {
+                assert_eq!(std::fs::read_to_string(path).ok().as_deref(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn install_writes_one_candidate_and_a_repeat_finds_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = candidates(tmp.path(), None, Some(NOTHING));
+        let mut run = run_in(HarnessKind::Gemini, tmp.path());
+        let report = install_entry(&mut run, TWO_FILES, &files, "crystalline");
+        assert_eq!(report.status, "registered");
+        assert!(!files[0].exists(), "the file that is there is used");
+        // The other file appears later: the entry is still found.
+        std::fs::write(&files[0], NOTHING).unwrap();
+        let with = text(&files[1]);
+        let report = install_entry(&mut run, TWO_FILES, &files, "crystalline");
+        assert_eq!(report.status, "already-present");
+        assert_eq!((text(&files[0]), text(&files[1])), (NOTHING.into(), with));
+        assert_eq!(
+            uninstall_entry(&mut run, TWO_FILES, &files, false).status,
+            "removed"
+        );
+        assert_eq!(text(&files[1]), NOTHING);
+        assert!(run.notices.is_empty());
+    }
+
+    #[test]
+    fn uninstall_clears_every_candidate_that_holds_the_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = candidates(tmp.path(), Some(OURS), Some(OURS));
+        let mut run = run_in(HarnessKind::Gemini, tmp.path());
+        let report = uninstall_entry(&mut run, TWO_FILES, &files, false);
+        assert_eq!(report.status, "removed");
+        for path in &files {
+            assert_eq!(
+                jsonc_edit::parse_value(&text(path)).unwrap(),
+                serde_json::json!({})
+            );
+        }
+        assert_eq!(run.notices.len(), 1);
+        assert!(run.notices[0].contains("tool.jsonc"), "{:?}", run.notices);
+        let report = uninstall_entry(&mut run, TWO_FILES, &files, false);
+        assert_eq!(report.status, "not-present");
+    }
+
+    /// The part that needs the person is the report; the other file is
+    /// still cleared.
+    #[test]
+    fn uninstall_reports_the_candidate_it_could_not_clear() {
+        for (second, status) in [(THEIRS, "kept-customised"), ("{oops", "failed")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = candidates(tmp.path(), Some(OURS), Some(second));
+            let mut run = run_in(HarnessKind::Gemini, tmp.path());
+            let report = uninstall_entry(&mut run, TWO_FILES, &files, false);
+            assert_eq!(report.status, status);
+            assert_eq!(report.path, Some(files[1].display().to_string()));
+            assert_eq!(text(&files[1]), second, "unchanged");
+            assert!(!text(&files[0]).contains("crystalline"));
+            assert!(run.notices[0].contains("was removed too"));
+        }
+    }
+
+    #[test]
+    fn uninstall_names_the_file_that_is_there_when_there_is_no_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = candidates(tmp.path(), None, Some(NOTHING));
+        let mut run = run_in(HarnessKind::Gemini, tmp.path());
+        let report = uninstall_entry(&mut run, TWO_FILES, &files, false);
+        assert_eq!(report.status, "not-present");
+        assert_eq!(report.path, Some(files[1].display().to_string()));
     }
 }
