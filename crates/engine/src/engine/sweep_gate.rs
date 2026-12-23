@@ -102,7 +102,8 @@ impl SweepGate {
 #[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepPiece {
-    /// `walk`, `parse` or `detect`.
+    /// `walk`, `files` (the caller's own uploaded files), `parse` or
+    /// `detect`.
     pub piece: &'static str,
     /// The domain being swept.
     pub domain: String,
@@ -150,7 +151,7 @@ impl SweepWatch {
         self.seen.lock().unwrap().started.clone()
     }
 
-    /// The most `parse` and `detect` pieces that ever ran at once.
+    /// The most pieces that ever ran at once, the `walk` left out.
     pub fn most_computing(&self) -> usize {
         self.seen.lock().unwrap().most_computing
     }

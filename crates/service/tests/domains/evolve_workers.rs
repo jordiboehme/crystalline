@@ -13,12 +13,15 @@ use crystalline_core::config::{DomainEntry, GlobalConfig, OriginConfig, ReviewMo
 use crystalline_index::{Store, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::engine::SweepPiece;
-use crystalline_service::params::{EditParams, EvolveParams, WriteParams};
+use crystalline_service::params::{DeleteParams, EditParams, EvolveParams, WriteParams};
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 
 const TODAY: &str = "2026-08-02";
+
+/// Late enough that no attachment of a fixture is new to `V108`.
+const MUCH_LATER: &str = "2099-01-01";
 
 /// Only a failing test gets this far.
 const TOO_LONG: Duration = Duration::from_secs(30);
@@ -33,11 +36,13 @@ fn engram(title: &str, permalink: &str, body: &str) -> String {
 const CHARTER: &str =
     "How the team works, and what [[Nobody Ever Wrote This Down]] would have said.";
 const RUNBOOK: &str = "How the team restarts the importer.";
+const DECK: &str = "The numbers of the quarter.\n\n![Deck](assets/deck.png)";
 
 /// One engine over the file domains `one`, `two` and `three`, the file domain
 /// `team` with an origin and unshared work, and the virtual domain `notes`,
-/// each holding a charter and a runbook. With `review` every one of them is
-/// in review mode.
+/// each holding a charter and a runbook. `notes` also holds a deck that shows
+/// `assets/deck.png`, beside `assets/stray.png`, which nothing shows. With
+/// `review` every domain is in review mode.
 async fn fixture(review: bool) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -87,6 +92,17 @@ async fn fixture(review: bool) -> (tempfile::TempDir, Arc<Engine>) {
     for (title, body) in [("Charter", CHARTER), ("Runbook", RUNBOOK)] {
         write(&engine, "notes", title, body, &Scope::Unrestricted).await;
     }
+    for name in ["deck.png", "stray.png"] {
+        engine
+            .attachment_write(
+                "notes",
+                &format!("assets/{name}"),
+                format!("PNG bytes of {name}").into_bytes(),
+            )
+            .await
+            .unwrap();
+    }
+    write(&engine, "notes", "Deck", DECK, &Scope::Unrestricted).await;
     if review {
         for entry in cfg.domains.values_mut() {
             entry.review = Some(ReviewMode::Overlay);
@@ -130,12 +146,21 @@ async fn write(engine: &Engine, domain: &str, title: &str, body: &str, scope: &S
 }
 
 async fn sweep(engine: &Engine, domain: &str, scope: &Scope) -> Result<Value, EngineError> {
+    sweep_at(engine, domain, scope, TODAY).await
+}
+
+async fn sweep_at(
+    engine: &Engine,
+    domain: &str,
+    scope: &Scope,
+    today: &str,
+) -> Result<Value, EngineError> {
     engine
         .evolve_detect(
             &EvolveParams {
                 domains: vec![domain.to_string()],
                 limit: Some(50),
-                today: Some(TODAY.to_string()),
+                today: Some(today.to_string()),
                 ..EvolveParams::default()
             },
             scope,
@@ -150,12 +175,22 @@ fn spawn_sweep(engine: &Arc<Engine>, domain: &'static str) -> tokio::task::JoinH
 
 /// The engrams `V102` fires on, sorted.
 fn dangling(value: &Value) -> Vec<&str> {
+    column(value, "V102", "permalink")
+}
+
+/// The attachments `V108` calls unused, sorted. Its rows carry the path in
+/// the title, since an attachment has no permalink.
+fn unused(value: &Value) -> Vec<&str> {
+    column(value, "V108", "title")
+}
+
+fn column<'v>(value: &'v Value, rule: &str, key: &str) -> Vec<&'v str> {
     let mut out: Vec<&str> = value["queue"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["rule"] == "V102")
-        .map(|row| row["permalink"].as_str().unwrap())
+        .filter(|row| row["rule"] == rule)
+        .map(|row| row[key].as_str().unwrap())
         .collect();
     out.sort_unstable();
     out
@@ -274,10 +309,11 @@ async fn the_sweeps_heavy_work_leaves_the_runtime_thread() {
             assert_eq!(dangling(&value), broken, "{domain}, {who}: {value}");
             let pieces = engine.sweep_watch().started().split_off(before);
             let names: Vec<_> = pieces.iter().map(|p| p.piece).collect();
-            // Only a domain with an origin has unshared work to walk.
+            // Only a domain with an origin has unshared work to walk. Each
+            // caller here drafts, so their own files are looked through.
             let expected: &[&str] = match domain {
-                "team" => &["walk", "parse", "detect"],
-                _ => &["parse", "detect"],
+                "team" => &["walk", "files", "parse", "detect"],
+                _ => &["files", "parse", "detect"],
             };
             assert_eq!(names, expected, "{domain}, {who}");
             for piece in &pieces {
@@ -459,4 +495,124 @@ async fn an_acknowledgment_waits_for_one_domain_only() {
             ("detect", "two"),
         ])
     );
+}
+
+/// A share or a sync can change the domain while its sweep waits, for the
+/// origin lock or for the permit. The sweep then reads the domain as it is
+/// after the wait, never an old listing over new files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_reads_the_domain_as_it_is_after_the_wait() {
+    let (tmp, engine) = fixture(false).await;
+    let watch = engine.sweep_watch();
+
+    // `one` holds the permit while `two` waits for it; `team` stands in its
+    // own walk with the origin lock.
+    for (parked_piece, parked_domain, domain) in [("parse", "one", "two"), ("walk", "team", "team")]
+    {
+        let parked = park(&engine, parked_piece, parked_domain);
+        let other = (parked_domain != domain).then(|| spawn_sweep(&engine, parked_domain));
+        if other.is_some() {
+            parked.reached().await;
+        }
+        let waiting = spawn_sweep(&engine, domain);
+        if other.is_some() {
+            until(|| watch.waiting() == 1).await;
+        } else {
+            parked.reached().await;
+        }
+
+        let dir = tmp.path().join(domain);
+        std::fs::rename(dir.join("runbook.md"), dir.join("handbook.md")).unwrap();
+        std::fs::write(
+            dir.join("late.md"),
+            engram("Late", "late", "Came in while [[Somebody Else Swept]]."),
+        )
+        .unwrap();
+        soon(engine.sync(None)).await.unwrap();
+        parked.release();
+        if let Some(other) = other {
+            soon(other).await.unwrap();
+        }
+
+        let value = soon(waiting).await.unwrap();
+        assert_eq!(value["unparsed"], 0, "{domain}: {value}");
+        assert_eq!(dangling(&value), ["charter", "late"], "{domain}: {value}");
+        let fresh = sweep(&engine, domain, &Scope::Unrestricted).await.unwrap();
+        assert_eq!(value, fresh, "{domain}: nothing of the old listing is left");
+    }
+}
+
+/// On a virtual domain too, a shared file stays in use as long as the shared
+/// text shows it, whatever one account's draft says: `V108` reads the text
+/// behind an edited and behind a deleted engram. A deleted engram itself is
+/// gone for its author and for nobody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drafts_on_a_virtual_domain_leave_the_shared_text_in_the_question() {
+    let (_tmp, engine) = fixture(true).await;
+    let (alice, bob, carol) = (account("alice"), account("bob"), account("carol"));
+
+    let edited = engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "deck".to_string(),
+                domain: "notes".to_string(),
+                operation: "find_replace".to_string(),
+                find_text: Some("![Deck](assets/deck.png)".to_string()),
+                content: Some("The deck is elsewhere now.".to_string()),
+                ..EditParams::default()
+            },
+            None,
+            &alice,
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited["draft"], true, "{edited}");
+    for gone in ["deck", "charter"] {
+        engine
+            .delete_engram_as(
+                &DeleteParams {
+                    identifier: gone.to_string(),
+                    domain: "notes".to_string(),
+                    expected_checksum: None,
+                },
+                None,
+                &carol,
+            )
+            .await
+            .unwrap();
+    }
+
+    for (who, scope, broken, engrams) in [
+        ("dropped the reference", &alice, vec!["charter"], 3),
+        ("no drafts", &bob, vec!["charter"], 3),
+        ("deleted two", &carol, vec![], 1),
+    ] {
+        let value = sweep_at(&engine, "notes", scope, MUCH_LATER).await.unwrap();
+        assert_eq!(unused(&value), ["assets/stray.png"], "{who}: {value}");
+        assert_eq!(dangling(&value), broken, "{who}: {value}");
+        assert_eq!(value["engrams_scanned"], engrams, "{who}: {value}");
+        assert_eq!(value["unparsed"], 0, "{who}: {value}");
+    }
+}
+
+/// An engram of a virtual domain that is deleted after the sweep listed it and
+/// before it read the texts counts as unparsed, and the rest is swept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_gone_after_the_listing_counts_as_unparsed() {
+    let (_tmp, engine) = fixture(true).await;
+    // The caller's own files are looked through between the two.
+    let parked = park(&engine, "files", "notes");
+    let sweeping = spawn_sweep(&engine, "notes");
+    parked.reached().await;
+    {
+        let store = engine.store();
+        let store = store.lock().await;
+        let id = store.domain_id("notes").await.unwrap().unwrap();
+        store.delete_engram(id, "runbook.md").await.unwrap();
+    }
+    parked.release();
+    let value = soon(sweeping).await.unwrap();
+    assert_eq!(value["unparsed"], 1, "{value}");
+    assert_eq!(value["engrams_scanned"], 2, "{value}");
+    assert_eq!(dangling(&value), ["charter"], "{value}");
 }

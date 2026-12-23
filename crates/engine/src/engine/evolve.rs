@@ -1235,9 +1235,10 @@ impl Engine {
     /// **The CPU and file work runs on the blocking pool, one sweep at a
     /// time** (see [`sweep_gate::SweepGate`]). The order is fixed: the walk
     /// over the unshared files, which waits for the origin lock, then the
-    /// permit, then everything that reads texts. So a sweep never waits for
-    /// the permit with an origin lock in hand, never waits for an origin lock
-    /// with the permit in hand, and a waiting sweep holds no texts.
+    /// permit, then every read of the domain, the listing included. So a
+    /// sweep never waits for the permit with an origin lock in hand, never
+    /// waits for an origin lock with the permit in hand, and a waiting sweep
+    /// holds nothing of the domain that could go stale.
     // Nine, and the two flags are read by different halves of the sweep; a
     // struct around them would sit between two private callers for no reader.
     #[allow(clippy::too_many_arguments)]
@@ -1251,6 +1252,17 @@ impl Engine {
         scope: &crate::scope::Scope,
         hidden: &HashSet<String>,
     ) -> Result<Option<DomainSweep>> {
+        // An unknown name is refused before it gets an origin lock of its own.
+        self.domain_entry(name)?;
+        // Before the permit: it waits for the origin lock, which a pull or a
+        // share holds across the network, and no other sweep may wait for that.
+        let share = self.share_facts(name).await?;
+        let permit = self.sweep_gate.enter().await?;
+
+        // Both waits can be long, and a pull rewrites the very domain. So all
+        // that says what the domain holds is read from here on, the listing
+        // first: an old listing over new files would count a moved engram as
+        // unparsed and miss a new one.
         let source = self.content_source(name)?;
         // One view, built once and asked for everything below that differs per
         // caller - the listing, the entries, the draft references and the
@@ -1284,11 +1296,6 @@ impl Engine {
         let Some(domain_id) = descs.first().map(|d| d.domain_id) else {
             return Ok(None);
         };
-
-        // Before the permit: it waits for the origin lock, which a pull or a
-        // share holds across the network, and no other sweep may wait for that.
-        let share = self.share_facts(name).await?;
-        let permit = self.sweep_gate.enter().await?;
 
         let held = view.entries(domain_id).await?;
 
@@ -1341,7 +1348,20 @@ impl Engine {
         // orphaned or referenced. The union rule that keeps a reference dropped
         // in a draft from orphaning a shared file is
         // [`ShadowedFacts`]' and is untouched by this.
-        let attachments = view.attachments().await?;
+        //
+        // The same answer as [`DomainView::attachments`], with the caller's own
+        // files read and hashed on the blocking pool.
+        let shared = self.attachment_list(name).await?;
+        let attachments = match view.draft_files()? {
+            None => shared,
+            Some(files) => {
+                self.sweep_gate
+                    .run("files", name, Arc::clone(&permit), move || {
+                        files.over(shared)
+                    })
+                    .await??
+            }
+        };
         let store = self.reader();
         // Lead vectors for V301, only with a provider installed: without one
         // the rule stays silent whatever a previous run left embedded, so a

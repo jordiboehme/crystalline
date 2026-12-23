@@ -224,6 +224,77 @@ pub(crate) enum Occupant {
     Unreadable { at: Spot },
 }
 
+/// See [`DomainView::files_io`].
+fn files_overlay_io(domain: &str, path: &str, source: std::io::Error) -> EngineError {
+    EngineError::Io {
+        path: format!("the files overlay of '{domain}' at '{path}'"),
+        source,
+    }
+}
+
+/// One actor's own files over a domain, as [`DomainView::draft_files`] names
+/// them. Owned, because reading them is blocking work.
+pub(crate) struct DraftFiles {
+    state_dir: std::path::PathBuf,
+    domain: String,
+    actor: String,
+}
+
+impl DraftFiles {
+    /// `base`, the folder's own rows, as this actor sees them: what they
+    /// deleted is absent and what they hold stands with their own bytes
+    /// described. Reads and hashes every file they hold.
+    pub(crate) fn over(&self, base: Vec<AttachmentRow>) -> Result<Vec<AttachmentRow>> {
+        let held = crate::overlay_files::entries(&self.state_dir, &self.domain, &self.actor);
+        if held.unreadable {
+            // A listing short by an unknown number is still the best answer
+            // there is - the alternative is refusing a read because one file
+            // could not be enumerated - but it is never passed off as complete.
+            tracing::warn!(
+                domain = self.domain.as_str(),
+                actor = self.actor.as_str(),
+                "part of this actor's files overlay could not be read; their attachment listing \
+                 is short by what could not be reached"
+            );
+        }
+        let held = held.entries;
+        if held.is_empty() {
+            return Ok(base);
+        }
+        let hidden: BTreeSet<&str> = held.iter().map(|entry| entry.path.as_str()).collect();
+        let mut rows: Vec<AttachmentRow> = base
+            .into_iter()
+            .filter(|row| !hidden.contains(row.path.as_str()))
+            .collect();
+        for entry in held.iter().filter(|entry| !entry.tombstone) {
+            rows.push(self.row(&entry.path)?);
+        }
+        rows.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(rows)
+    }
+
+    /// The row describing one of this actor's own overlay files: the bytes it
+    /// holds and the file's own modification instant, through the same builder
+    /// the folder's rows are built with.
+    ///
+    /// **This one does read the file**, because a row carries a checksum and a
+    /// checksum is a fact about bytes. It is the listing's builder for that
+    /// reason and nothing else's: a read hashes the bytes it is about to return
+    /// ([`DomainView::own_attachment`]) and the delete asks the file's
+    /// metadata, so neither of them comes through here.
+    fn row(&self, path: &str) -> Result<AttachmentRow> {
+        let io = |e| files_overlay_io(&self.domain, path, e);
+        let bytes = crate::overlay_files::read(&self.state_dir, &self.domain, &self.actor, path)
+            .map_err(io)?
+            .ok_or_else(|| {
+                EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
+            })?;
+        let abs = crate::overlay_files::file(&self.state_dir, &self.domain, &self.actor, path)
+            .map_err(io)?;
+        crate::engine::attachment_row(path, &bytes, crate::engine::asset_modified(&abs))
+    }
+}
+
 /// What a domain's OWN text says at the paths one actor's view has replaced or
 /// removed, which that view's listing no longer speaks for.
 ///
@@ -363,9 +434,9 @@ impl<'a> DomainView<'a> {
         self.actor.as_deref()
     }
 
-    /// The base substrate, for the one operation that reads the domain's own
-    /// text at a path this view has replaced. `None` is unreachable from an
-    /// actor view - see the field.
+    /// The base substrate, for [`DomainView::own_text_at_path`], which asks
+    /// whether the domain is one of files. `None` is unreachable from an actor
+    /// view - see the field.
     fn substrate(&self) -> Option<&ContentSource> {
         self.base.as_ref()
     }
@@ -2453,10 +2524,7 @@ impl<'a> DomainView<'a> {
     /// copy of a row that already landed, and this tree is the only place a
     /// draft file's bytes exist at all.
     fn files_io(&self, path: &str, source: std::io::Error) -> EngineError {
-        EngineError::Io {
-            path: format!("the files overlay of '{}' at '{path}'", self.domain),
-            source,
-        }
+        files_overlay_io(&self.domain, path, source)
     }
 
     /// Every attachment this reader sees in the domain, metadata only on the
@@ -2477,61 +2545,23 @@ impl<'a> DomainView<'a> {
     #[doc(hidden)]
     pub async fn attachments(&self) -> Result<Vec<AttachmentRow>> {
         let base = self.engine.attachment_list(&self.domain).await?;
-        let Some(actor) = self.actor.as_deref() else {
-            return Ok(base);
-        };
-        let held = self.files()?;
-        if held.unreadable {
-            // A listing short by an unknown number is still the best answer
-            // there is - the alternative is refusing a read because one file
-            // could not be enumerated - but it is never passed off as complete.
-            tracing::warn!(
-                domain = self.domain.as_str(),
-                actor = actor,
-                "part of this actor's files overlay could not be read; their attachment listing \
-                 is short by what could not be reached"
-            );
+        match self.draft_files()? {
+            Some(files) => files.over(base),
+            None => Ok(base),
         }
-        let held = held.entries;
-        if held.is_empty() {
-            return Ok(base);
-        }
-        let state_dir = self.files_state_dir()?;
-        let hidden: BTreeSet<&str> = held.iter().map(|entry| entry.path.as_str()).collect();
-        let mut rows: Vec<AttachmentRow> = base
-            .into_iter()
-            .filter(|row| !hidden.contains(row.path.as_str()))
-            .collect();
-        for entry in held.iter().filter(|entry| !entry.tombstone) {
-            rows.push(self.overlay_attachment_row(&state_dir, actor, &entry.path)?);
-        }
-        rows.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(rows)
     }
 
-    /// The row describing one of this actor's own overlay files: the bytes it
-    /// holds and the file's own modification instant, through the same builder
-    /// the folder's rows are built with.
-    ///
-    /// **This one does read the file**, because a row carries a checksum and a
-    /// checksum is a fact about bytes. It is the listing's builder for that
-    /// reason and nothing else's: a read hashes the bytes it is about to return
-    /// ([`DomainView::own_attachment`]) and the delete asks the file's
-    /// metadata, so neither of them comes through here.
-    fn overlay_attachment_row(
-        &self,
-        state_dir: &Path,
-        actor: &str,
-        path: &str,
-    ) -> Result<AttachmentRow> {
-        let bytes = crate::overlay_files::read(state_dir, &self.domain, actor, path)
-            .map_err(|e| self.files_io(path, e))?
-            .ok_or_else(|| {
-                EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
-            })?;
-        let abs = crate::overlay_files::file(state_dir, &self.domain, actor, path)
-            .map_err(|e| self.files_io(path, e))?;
-        crate::engine::attachment_row(path, &bytes, crate::engine::asset_modified(&abs))
+    /// This actor's own files, owned, so that a caller can read them off the
+    /// runtime's workers; `None` on the base view, which has none.
+    pub(crate) fn draft_files(&self) -> Result<Option<DraftFiles>> {
+        let Some(actor) = self.actor.clone() else {
+            return Ok(None);
+        };
+        Ok(Some(DraftFiles {
+            state_dir: self.files_state_dir()?,
+            domain: self.domain.clone(),
+            actor,
+        }))
     }
 
     /// One attachment's bytes and its metadata row, as this reader sees them.
