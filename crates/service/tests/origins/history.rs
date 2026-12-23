@@ -628,8 +628,9 @@ async fn a_path_with_spaces_and_letters_of_other_alphabets_goes_out_as_it_is() {
 }
 
 #[tokio::test]
-async fn an_author_is_a_name_and_never_a_login() {
+async fn an_author_is_the_name_git_has() {
     let (team, shas) = three_versions().await;
+    // No name is compared with the accounts here.
     team.accounts(&[
         ("u4711", "u4711", Role::Editor),
         ("ada", "Ada Lovelace", Role::Editor),
@@ -643,10 +644,10 @@ async fn an_author_is_a_name_and_never_a_login() {
     for (n, (name, shown)) in [
         (Some("Ada Lovelace"), "Ada Lovelace"),
         // The login of an account here.
-        (Some("ada"), "Ada Lovelace"),
-        (Some("@ADA"), "Ada Lovelace"),
-        (Some("U4711"), "Someone"),
-        (Some("kim"), "Someone"),
+        (Some("ada"), "ada"),
+        (Some("@ADA"), "@ADA"),
+        (Some("U4711"), "U4711"),
+        (Some("kim"), "kim"),
         // Nobody here.
         (Some("octo"), "octo"),
         (Some("ada@corp.example"), "Someone"),

@@ -266,17 +266,6 @@ pub(super) fn shows_login(name: &str, login: &str) -> bool {
     plain(name) == plain(login)
 }
 
-/// What a name says when it is read as the login of an account here.
-pub(super) enum NamedAccount {
-    /// No account has that login.
-    None,
-    /// An account with this display name, which is neither the login nor an
-    /// address.
-    Shows(String),
-    /// An account with no name to show, or one that could not be looked up.
-    Nameless,
-}
-
 /// `name` for a text many people read: [`SOMEONE`] for one that shows an address.
 pub(super) fn public_name(name: &str) -> String {
     let name = backup_message::clean_name(name);
@@ -293,29 +282,24 @@ impl Engine {
         let _ = self.display_names.set(names);
     }
 
-    /// The account whose login `name` is, in any letter case and with or
-    /// without the at sign of a mention. When the accounts cannot be read, it
-    /// might be one, so the answer is [`NamedAccount::Nameless`].
-    pub(super) async fn account_named(&self, name: &str) -> NamedAccount {
+    /// Whether `name` is the login of an account here, in any letter case and
+    /// with or without the at sign of a mention. When the accounts cannot be
+    /// read, it might be one, so the answer is yes.
+    async fn account_named(&self, name: &str) -> bool {
         let login = backup_message::clean_name(name);
         let login = login.trim_start_matches('@');
         // No login holds a space, and most names of people do.
         if login.is_empty() || login.contains(char::is_whitespace) {
-            return NamedAccount::None;
+            return false;
         }
         let Some(access) = self.domain_access.get() else {
-            return NamedAccount::None;
+            return false;
         };
         match access.account_contact(login).await {
-            Ok(None) => NamedAccount::None,
-            Ok(Some(account)) if shows_login(&account.display, login) => NamedAccount::Nameless,
-            Ok(Some(account)) => match public_name(&account.display) {
-                name if name == SOMEONE => NamedAccount::Nameless,
-                name => NamedAccount::Shows(name),
-            },
+            Ok(account) => account.is_some(),
             Err(e) => {
                 tracing::warn!(error = %e, "whether a name is a login could not be checked; showing nobody");
-                NamedAccount::Nameless
+                true
             }
         }
     }
@@ -505,7 +489,7 @@ impl Engine {
         let mut shown = HashMap::new();
         let _ = tokio::time::timeout(NAMES_WAIT, async {
             for name in names {
-                if let NamedAccount::None = self.account_named(name).await {
+                if !self.account_named(name).await {
                     shown.insert(name, public_name(name));
                 }
             }

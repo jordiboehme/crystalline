@@ -2666,8 +2666,9 @@ export type PageVersionEntry = {
      */
     at: string | null;
     /**
-     * Who changed the page, by display name. `Someone` stands for a person
-     * with no name to show.
+     * Who changed the page. For an engram the author name git has, for a
+     * Reflection page the names its backup gives. `Someone` stands for a
+     * person with no name to show.
      */
     authors: Array<string>;
     /**

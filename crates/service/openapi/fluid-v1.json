@@ -19803,7 +19803,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Who changed the page, by display name. `Someone` stands for a person\nwith no name to show.",
+            "description": "Who changed the page. For an engram the author name git has, for a\nReflection page the names its backup gives. `Someone` stands for a\nperson with no name to show.",
             "example": [
               "Anna A",
               "Someone"

@@ -223,8 +223,9 @@ pub struct PageVersionEntry {
     /// When it was made; null when GitHub names no time.
     #[schema(required = true, format = DateTime, example = "2026-12-01T10:00:00Z")]
     pub at: Option<String>,
-    /// Who changed the page, by display name. `Someone` stands for a person
-    /// with no name to show.
+    /// Who changed the page. For an engram the author name git has, for a
+    /// Reflection page the names its backup gives. `Someone` stands for a
+    /// person with no name to show.
     #[schema(example = json!(["Anna A", "Someone"]))]
     pub authors: Vec<String>,
     /// A backup by this server that names nobody. Only for a Reflection page.

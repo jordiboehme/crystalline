@@ -26,7 +26,7 @@ use crystalline_remote::reflections_backup as backup;
 use crystalline_remote::state::OriginState;
 
 use self::cache::{ListKey, Row, Rows, Text, TextKey};
-use super::backup_editors::{NamedAccount, public_name};
+use super::backup_editors::public_name;
 use super::reflection::ReflectionAccess;
 use super::*;
 use crate::params::ReadParams;
@@ -154,13 +154,12 @@ impl Engine {
             let list = self.history_rows(&page, &track, n).await?;
             more = list.full;
             let links = page.shows_links();
-            let mut known = HashMap::new();
             for (index, row) in list.rows.iter().enumerate() {
                 if !self.is_version(&track, n, index, row) {
                     continue;
                 }
                 let authors = match &page.kind {
-                    Kind::Engram { .. } => vec![self.commit_author(row, &mut known).await],
+                    Kind::Engram { .. } => vec![commit_author(row)],
                     Kind::Reflection { .. } => row.editors.clone(),
                 };
                 let server_backup =
@@ -349,26 +348,6 @@ impl Engine {
         Ok(rows)
     }
 
-    /// The author of an engram's commit, by the name git has, and [`SOMEONE`]
-    /// without one. The login of an account here shows that account's display
-    /// name. No login and no address is shown. `known` holds the names asked
-    /// for already.
-    async fn commit_author(&self, row: &Row, known: &mut HashMap<String, String>) -> String {
-        let Some(author) = &row.author_name else {
-            return SOMEONE.to_string();
-        };
-        if let Some(shown) = known.get(author) {
-            return shown.clone();
-        }
-        let shown = match self.account_named(author).await {
-            NamedAccount::Shows(name) => name,
-            NamedAccount::Nameless => SOMEONE.to_string(),
-            NamedAccount::None => public_name(author),
-        };
-        known.insert(author.clone(), shown.clone());
-        shown
-    }
-
     /// The connection to GitHub, unless a rate limit pauses it.
     fn history_provider(&self) -> Result<Arc<dyn Provider>> {
         if let Some(until) = self.origin_poller.rate_limited_until()
@@ -481,6 +460,14 @@ impl Track {
             commit: commit.to_string(),
         }
     }
+}
+
+/// The author of an engram's commit, as git has the name. [`SOMEONE`] without
+/// one and for one that shows an address.
+fn commit_author(row: &Row) -> String {
+    row.author_name
+        .as_deref()
+        .map_or_else(|| SOMEONE.to_string(), public_name)
 }
 
 /// The folder of the repository the domain is, `None` for all of it.
