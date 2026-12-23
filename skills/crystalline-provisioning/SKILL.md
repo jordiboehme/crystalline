@@ -30,7 +30,7 @@ Create one folder per kind, and only the kinds the person will use:
 
 Mark a tool that most people do not need as optional with `metadata: { provision: optional }`: in the frontmatter of a skill, a command or a markdown agent, and as a `"metadata": {"provision": "optional"}` member in an `mcps` JSON. Allow does not install an optional artifact; each person takes it on purpose. A `.toml` agent cannot carry the mark (Codex refuses a `[metadata]` table), so write the agent in markdown to mark it. Only the exact string `optional` counts.
 
-Skills reach all seven harnesses in the table below. Agents and MCP servers reach Claude Code, Codex and GitHub Copilot CLI only, and commands reach Claude Code and Codex only, so prefer a skill unless the person uses only those harnesses. An HTTP server that needs a header does not work in Codex. In the other harnesses the person registers MCP servers themselves. Write real files: symlinks and anything whose name starts with `.` never ship.
+Skills reach all eight harnesses in the table below. Agents and MCP servers reach Claude Code, Codex and GitHub Copilot CLI only, and commands reach Claude Code and Codex only, so prefer a skill unless the person uses only those harnesses. An HTTP server that needs a header does not work in Codex. In the other harnesses the person registers MCP servers themselves. Write real files: symlinks and anything whose name starts with `.` never ship.
 
 ## Name things
 
@@ -49,10 +49,11 @@ Look for candidate skills in the person's harness folders. One folder can serve 
 | Kiro | `~/.kiro/skills` |
 | Gemini CLI | `~/.agents/skills`, `~/.gemini/skills` |
 | Qwen Code | `~/.qwen/skills` |
+| OpenCode | `~/.config/opencode/skills` (or `$XDG_CONFIG_HOME/opencode/skills`), `~/.claude/skills`, `~/.agents/skills` |
 
 To see what other domains already ship, read the `## Provisioning` section of each registered domain's MANIFEST (`read_engram` with `"identifier": "manifest"` per domain from `list_domains`) and list the declared skills folders. Skip candidates named `crystalline-*` or already present in one of those folders. Show the list with each description; the person chooses. Read every chosen skill before you copy it, scripts included, and say what each script runs. Copy, never move: once the person has confirmed the tools repo, copy each chosen skill into `<tools-repo>/skills/<name>/` with its folder name, before the MANIFEST step.
 
-Before `allow`, tell the person what happens to each original. Crystalline writes skills into one folder per harness: `~/.claude/skills`, `~/.agents/skills`, the Copilot `skills` folder, `~/.kiro/skills` and `~/.qwen/skills`. An unchanged original in one of those becomes managed by Crystalline, and a later `deny` removes it; one they changed after the copy is left alone, and the repo copy does not install there. An original in any other folder stays, and a harness that reads both folders shows the skill twice; if the person wants one copy, they remove that original after `allow`.
+Before `allow`, tell the person what happens to each original. Crystalline writes skills into one folder per harness: `~/.claude/skills`, `~/.agents/skills`, the Copilot `skills` folder, `~/.kiro/skills`, `~/.qwen/skills` and `~/.config/opencode/skills`. An unchanged original in one of those becomes managed by Crystalline, and a later `deny` removes it; one they changed after the copy is left alone, and the repo copy does not install there. An original in any other folder stays, and a harness that reads both folders shows the skill twice; if the person wants one copy, they remove that original after `allow`.
 
 To bring in an MCP server the person already registered, rewrite it as an `mcps` file and leave out every secret value (see "Never").
 

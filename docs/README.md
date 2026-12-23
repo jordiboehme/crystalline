@@ -11,6 +11,7 @@ The [Crystalline Handbook](https://jordiboehme.github.io/crystalline/) is the lo
 | [Cursor](setup/cursor.md) | `crystalline install cursor`, the files it writes and its limits |
 | [Kiro](setup/kiro.md) | `crystalline install kiro`, including the steering file Crystalline owns |
 | [Gemini CLI and Qwen Code](setup/gemini.md) | `crystalline install gemini` and `crystalline install qwen` |
+| [OpenCode](setup/opencode.md) | `crystalline install opencode`, the files it writes and its limits |
 | [Any MCP harness](setup/mcp-harness.md) | `crystalline mcp` over stdio, wired by hand, and the daemon behind it |
 | [Remote clients](setup/remote-clients.md) | A standing instruction for chat surfaces and the Messages API connector |
 | [From the terminal](setup/terminal.md) | The CLI walkthrough: a domain, an engram, a search |

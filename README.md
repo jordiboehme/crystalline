@@ -107,6 +107,7 @@ The MSI also registers a Windows task that starts the Crystalline daemon when yo
 | Kiro | [`crystalline install kiro`](docs/setup/kiro.md) |
 | Gemini CLI | [`crystalline install gemini`](docs/setup/gemini.md) |
 | Qwen Code | [`crystalline install qwen`](docs/setup/gemini.md#qwen-code) |
+| OpenCode | [`crystalline install opencode`](docs/setup/opencode.md) |
 | Any MCP harness | [`crystalline mcp` over stdio, wired by hand](docs/setup/mcp-harness.md) |
 | Remote clients | [A standing instruction for chat surfaces and the Messages API](docs/setup/remote-clients.md) |
 | From the terminal | [The CLI mirrors everything an agent can do](docs/setup/terminal.md) |
