@@ -154,8 +154,16 @@ impl Engine {
         let backup = Arc::new(fetched);
         let swapped = match self.close_swap_gate(domain).await {
             Ok(gate) => {
-                self.swap_in_backup(gate, &spec, &root, &dir, &name, backup.clone(), keep)
-                    .await
+                self.swap_in_backup(
+                    gate,
+                    &spec,
+                    &root,
+                    &dir,
+                    &name,
+                    backup.clone(),
+                    keep.clone(),
+                )
+                .await
             }
             Err(e) => Err(e),
         };
@@ -171,7 +179,7 @@ impl Engine {
         record.files = backup.files();
         takeover::save(&dir, &record)?;
         let finished =
-            self.finish_reflection_restore(domain, &spec, &root, &dir, (*backup).clone());
+            self.finish_reflection_restore(domain, &spec, &root, &dir, (*backup).clone(), &keep);
         if finished.is_err() {
             record.step = Step::Restoring;
             takeover::save(&dir, &record)?;

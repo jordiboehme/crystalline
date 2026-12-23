@@ -669,6 +669,7 @@ impl Engine {
                     &root,
                     &state_dir,
                     fetched,
+                    &BTreeSet::new(),
                 )?;
                 self.settle_restore_attempt(
                     &domain_name,

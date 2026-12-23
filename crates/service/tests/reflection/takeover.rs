@@ -1107,10 +1107,21 @@ async fn a_home_here_keeps_the_pages_its_source_rules_hold_back() {
         drop(b);
         let url = if home_here { HOME } else { OTHER };
         let b = instance(&dir, mock.clone(), url).await;
+        let note =
+            |login: &str, n: u64| json!([{"who": {"kind": "account", "name": login}, "n": n}]);
+        let pages = json!({"held.md": note("anna-login", 0), "own.md": note("bo-login", 1)});
+        std::fs::write(
+            b.state_dir().join("reflections-editors.json"),
+            json!({"v": 1, "next": 2, "pages": pages}).to_string(),
+        )
+        .unwrap();
         b.start().await;
         let status = b.status().await;
         assert_eq!(status["step"], "done", "{status}");
         assert_eq!(b.folder().join("held.md").exists(), home_here);
+        // Who edited a page that stays is named once it goes out.
+        assert_eq!(noted(&b).contains("anna-login"), home_here);
+        assert!(!noted(&b).contains("bo-login"), "{}", noted(&b));
         assert_eq!(set_aside(&status)["held.md"], cites.as_bytes());
         assert!(!b.folder().join("own.md").exists());
     }

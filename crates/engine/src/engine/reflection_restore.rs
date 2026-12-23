@@ -451,7 +451,9 @@ impl Engine {
     }
 
     /// End a restore whose files are written and indexed: the backup state,
-    /// the record, the marker, and the log line.
+    /// the record, the marker, and the log line. `kept` names the files that
+    /// stayed as they were (paths below the folder), so the notes of who
+    /// edited them stay too.
     pub(crate) fn finish_reflection_restore(
         &self,
         domain: &str,
@@ -459,10 +461,12 @@ impl Engine {
         root: &Path,
         dir: &Path,
         fetched: restore::Fetched,
+        kept: &BTreeSet<String>,
     ) -> Result<RestoreOutcome> {
         // The notes of the folder that was there before. Read here, because
         // the Reflection opens again in `finish`.
-        let replaced = self.backup_editors(domain);
+        let mut replaced = self.backup_editors(domain);
+        replaced.retain(|page, _| !kept.contains(page));
         let outcome = restore::finish(spec, root, dir, fetched)?;
         match &outcome {
             RestoreOutcome::Restored {
@@ -519,7 +523,7 @@ impl Engine {
         // Indexed before the marker goes, so the Reflection opens with its
         // pages searchable.
         self.sync(Some(domain)).await?;
-        self.finish_reflection_restore(domain, &spec, &root, &dir, fetched)
+        self.finish_reflection_restore(domain, &spec, &root, &dir, fetched, &BTreeSet::new())
     }
 
     /// Settle the restore question of `domain` before its backup: a backup
