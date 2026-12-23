@@ -456,7 +456,7 @@ The home backs the `reflections/` folder up to the branch `crystalline/reflectio
 - At once after an agent's write, a comment, a settle, a move or a delete, and when a co-editing session closes.
 - After one minute without a new edit, for a person's edits in a co-editing session or a change on disk.
 
-The branch starts empty and never carries an engram. It keeps each page as it is on disk, so it also holds the names of other domains a page cites as sources and the login names of the people who changed a section or wrote in a thread, and the team's repository shows them. The domain archive an admin downloads carries the pages the same way. "Share changes" never offers a file under `reflections/`. A change marked while the daemon restarts is committed with the next one. A failed backup is tried again later, with a growing wait up to one hour.
+The branch starts empty and never carries an engram. It keeps each page as it is on disk, so it also holds the names of other domains a page cites as sources and the login names of the people who changed a section, retired a page, marked one not fresh or wrote in a thread, and the team's repository shows them. The domain archive an admin downloads carries the pages the same way. "Share changes" never offers a file under `reflections/`. A change marked while the daemon restarts is committed with the next one. A failed backup is tried again later, with a growing wait up to one hour.
 
 To move the home to another server or address, see [Move the home to another server](#move-the-home-to-another-server).
 
@@ -465,7 +465,7 @@ To move the home to another server or address, see [Move the home to another ser
 So that people can see who changed a page, the message of a backup commit names the editors of each page in it, from 0.41.0 on. These names reach everyone who can read the repository, also people without an account here, and for a public repository that is the whole internet. A commit cannot be taken back, so a name that went out stays there.
 
 - A person stands there by the display name. An account without one is named "Someone". So is an account whose display name is its login, apart from capitals (login `anna`, name "Anna"), or holds an email address, because the message never carries a login. To be named, set another display name in your profile. It counts from the next backup on.
-- An agent stands there by its agent name.
+- An agent stands there by its agent name. An agent that is known only by the account it works for is "Someone", and so is one whose name holds an email address.
 - The machine owner, who has no account, is "Someone".
 - A change made in the files on disk names nobody. The history shows a backup without names as "Server backup", and so every backup from before 0.41.0.
 
