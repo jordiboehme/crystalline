@@ -465,7 +465,7 @@ To move the home to another server or address, see [Move the home to another ser
 So that people can see who changed a page, the message of a backup commit names the editors of each page in it, from 0.41.0 on. These names reach everyone who can read the repository, also people without an account here, and for a public repository that is the whole internet. A commit cannot be taken back, so a name that went out stays there.
 
 - A person stands there by the display name. An account without one is named "Someone". So is an account whose display name is its login, apart from capitals (login `anna`, name "Anna"), or holds an email address, because the message never carries a login. To be named, set another display name in your profile. It counts from the next backup on.
-- An agent stands there by its agent name. An agent that is known only by the account it works for is "Someone", and so is one whose name holds an email address.
+- An agent stands there by its agent name. An agent that is known only by the account it works for is "Someone". So is one whose name is the login of an account here, or holds an email address.
 - The machine owner, who has no account, is "Someone".
 - A change made in the files on disk names nobody. The history shows a backup without names as "Server backup", and so every backup from before 0.41.0.
 
@@ -509,7 +509,7 @@ The old folder is in the server's state folder, under `origins/<domain>/reflecti
 
 | State on the page | What it means | What you can do |
 |---|---|---|
-| Changing the home | The new home is on its way to GitHub, or is there and not pulled yet. | Wait. "Cancel" shows while the change is not on GitHub. |
+| Changing the home | The new home is on its way to GitHub, or is there and not pulled yet. | Wait. "Cancel" shows while the change is not on the connected branch. |
 | Waiting for the merge | The new home is in a pull request. The page links it. | Merge it. Or press "Cancel", which closes it. |
 | Restoring | The pages come back from the backup. | Wait. To stop it, see [Restore from the backup](#restore-from-the-backup). |
 | Done | The pages are here. | Nothing. |
@@ -522,9 +522,9 @@ When a step fails, the page shows the reason and the time of the next try. The s
 For "Backup on hold" you choose which copy to keep:
 
 - "Restore again" replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted. After a late write by the old server, this brings the old server's version.
-- "Keep this server's copy" keeps the pages here. The next backup writes them over the backup on GitHub. The branch history keeps the old one.
+- "Keep this server's copy" keeps the pages here. The next backup writes them to GitHub and removes every page there that this server does not have. When this server has no pages, it removes all of them. The branch history keeps the old backup. The page asks for the name of the domain before it does this.
 
-After a stopped restore, the pages here are the old folder of this server, which can be empty or out of date. "Keep this server's copy" then also removes from the head of the branch every file that folder does not hold.
+After a stopped restore, the pages here are the old folder of this server, which can be empty or out of date. So look at them before you press "Keep this server's copy".
 
 ### Take over several domains
 
@@ -538,11 +538,12 @@ A domain that fails does not stop the others. Each row shows how its domain goes
 
 ### Restore on the home itself
 
-On the home, the same place in the danger zone has the button "Restore the Reflection from GitHub". It changes no home. Press it, type the name of the domain and press "Confirm restore". The backup replaces the pages here, and pages that differ are set aside. Pages that this server holds back from the backup stay.
+On the home, the same place in the danger zone has the button "Restore the Reflection from GitHub". It changes no home. Press it, type the name of the domain and press "Confirm restore". The backup replaces the pages here, and pages that differ are set aside. Pages that this server holds back from the backup stay. When the MANIFEST on GitHub names another server as the home, the button cannot be confirmed. Sync or share the domain first.
 
 ### What does not come along
 
 - What the old server writes after its last backup does not arrive. Neither do pages it holds back from the backup. The folder on the old server stays as it is.
+- The confirmations of curators stay on the old server too (see "Shared on purpose" in Fluid's list of a section's sources). When a page cites a domain that the new home has too, and fewer people there may read that domain than the page, the new home holds it back from the backup until a curator confirms it again. The page stays on the new server, but the first backup removes it from the head of the backup branch. The branch history keeps it.
 - Scheduled runners do not move. Point the reflect runner, and the evolve runner when `evolve_home` moved, at the new server, with a token from there. A server that is not the home refuses their runs (see [What a runner sees](automation.md#what-a-runner-sees)).
 - An editor program on the new home that keeps a file open can save into the old file after the server replaced it. That save is lost, so write through Crystalline. Other changes made during the restore are kept with the old folder, under `later/`.
 
@@ -554,7 +555,7 @@ All routes are for instance admins.
 
 - `GET /api/v1/domains/{domain}/reflection/takeover` says where a takeover stands. With `?preview=true` it also says what a start would do.
 - `POST` on the same route starts it. The body repeats the `mode` and `home` of the preview.
-- `DELETE` on the same route cancels it, while the change is not on GitHub.
+- `DELETE` on the same route cancels it, while the change is not on the connected branch.
 - `POST /api/v1/domains/{domain}/reflection/takeover/resolve` with `choice` (`restore_again` or `keep_here`) settles a backup on hold.
 - `GET /api/v1/reflection/takeovers` lists the domains this server could take over.
 
