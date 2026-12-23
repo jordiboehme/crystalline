@@ -812,6 +812,14 @@ fn save_receipt(
     })
 }
 
+/// Whether `id` names a harness without any session hook (OpenCode): a
+/// missing hook is nothing to report there, and its skills are brought up to
+/// date at the start of its MCP server
+/// ([`refresh_at_mcp_start`](install::refresh_at_mcp_start)).
+pub(crate) fn has_no_session_hook(id: &str) -> bool {
+    HarnessKind::from_id(id).is_some_and(|k| k.profile().hooks == HookDialect::None)
+}
+
 // --- entry points -------------------------------------------------------------------
 
 /// `crystalline install` for a profile harness.
@@ -921,7 +929,11 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
     let receipt_report = save_receipt(
         receipt_path.as_deref(),
         &book,
-        "Session-start auto-updates will not cover this install until a later `crystalline install` succeeds.",
+        if has_no_session_hook(harness.id()) {
+            "The refresh at the start of the MCP server will not cover this install until a later `crystalline install` succeeds."
+        } else {
+            "Session-start auto-updates will not cover this install until a later `crystalline install` succeeds."
+        },
         &mut notices,
     );
 

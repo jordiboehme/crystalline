@@ -6,8 +6,12 @@
 //! folder only, and [`stand_in`] puts a small script of that name there. The
 //! whole folder of tests is unix only, so the script is a shell script.
 
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant, SystemTime};
 
 use super::support::*;
 use serde_json::{Value, json};
@@ -29,11 +33,11 @@ fn jsonc_file(b: &Sandbox) -> PathBuf {
     b.home.join("config/opencode/opencode.jsonc")
 }
 
-fn read(path: &std::path::Path) -> String {
+fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn parsed(path: &std::path::Path) -> Value {
+fn parsed(path: &Path) -> Value {
     crystalline_core::jsonc_edit::parse_value(&read(path)).unwrap()
 }
 
@@ -574,4 +578,334 @@ fn the_help_names_the_command() {
         let text = human(&b, &[verb, "--help"]);
         assert!(text.contains("- opencode:"), "{text}");
     }
+}
+
+/// What one MCP session said.
+struct Session {
+    answer: Value,
+    /// Everything on stdout after the answer.
+    rest: String,
+    stderr: String,
+}
+
+/// Kills the server when an assertion leaves it running.
+struct Server(std::process::Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Run `crystalline mcp --embedded` with `args`, send `opener`, read its
+/// answer, close stdin and wait for the exit.
+fn mcp_session(b: &Sandbox, args: &[&str], opener: &Value) -> Session {
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+    for (name, value) in crate::common::isolation_env(&b.home) {
+        cmd.env(name, value);
+    }
+    cmd.env_remove("COPILOT_HOME")
+        .env_remove("RUST_LOG")
+        .env("PATH", &b.bin)
+        .args(["mcp", "--embedded"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut server = Server(cmd.spawn().unwrap());
+    let mut errors = server.0.stderr.take().unwrap();
+    let stderr = std::thread::spawn(move || {
+        let mut text = String::new();
+        errors.read_to_string(&mut text).unwrap();
+        text
+    });
+    let mut out = BufReader::new(server.0.stdout.take().unwrap());
+    let mut stdin = server.0.stdin.take().unwrap();
+    writeln!(stdin, "{opener}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let answer = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"));
+    drop(stdin);
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while server.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the server did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Session {
+        answer,
+        rest,
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+fn initialize() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": {"name": "opencode", "version": "2.5.1"}}})
+}
+
+/// The question OpenCode asks first.
+fn discover() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}}}})
+}
+
+fn receipt_path(b: &Sandbox) -> PathBuf {
+    crate::common::isolated_state_dir(&b.home).join("installs.json")
+}
+
+/// Make the recorded install one of version 0.0.1 that wrote an older text
+/// of `crystalline-capture` and did not know `crystalline-routing` yet.
+fn make_older(b: &Sandbox) {
+    let skills = b.home.join("config/opencode/skills");
+    std::fs::write(skills.join("crystalline-capture/SKILL.md"), "older text").unwrap();
+    std::fs::remove_dir_all(skills.join("crystalline-routing")).unwrap();
+    let mut book = receipt(b);
+    let row = book["installs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["harness"] == "opencode")
+        .unwrap();
+    row["version"] = json!("0.0.1");
+    let records = row["skills"].as_array_mut().unwrap();
+    records.retain(|s| s["name"] != "crystalline-routing");
+    let capture = records
+        .iter_mut()
+        .find(|s| s["name"] == "crystalline-capture")
+        .unwrap();
+    capture["sha256"] = json!(sha256("older text"));
+    write(&receipt_path(b), book.to_string().as_bytes());
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Every file under `dir` with its bytes and its time of change.
+fn files_under(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            let changed = path.metadata().unwrap().modified().unwrap();
+            found.insert(path.clone(), (std::fs::read(&path).unwrap(), changed));
+        }
+    }
+    found
+}
+
+/// OpenCode has no session hook, so the start of its MCP server brings the
+/// skills of an older install up to date. The lines about it go to stderr.
+#[test]
+fn the_start_of_the_mcp_server_refreshes_an_older_install() {
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    let skills = b.home.join("config/opencode/skills");
+    let shipped: Vec<_> = files_under(&skills)
+        .into_iter()
+        .map(|(path, (bytes, _))| (path, bytes))
+        .collect();
+    let entry_before = read(&json_file(&b));
+    make_older(&b);
+
+    let session = mcp_session(&b, &["--harness", "opencode"], &initialize());
+    assert!(
+        session.answer["result"]["instructions"].is_string(),
+        "{}",
+        session.answer
+    );
+    assert_eq!(session.rest, "", "stdout belongs to MCP");
+    let line = format!(
+        "[crystalline] Refreshed the opencode install (0.0.1 -> {})",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(session.stderr.contains(&line), "{}", session.stderr);
+
+    let now: Vec<_> = files_under(&skills)
+        .into_iter()
+        .map(|(path, (bytes, _))| (path, bytes))
+        .collect();
+    assert!(now == shipped, "the shipped skills are back");
+    assert_eq!(row(&b)["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(row(&b)["skills"].as_array().unwrap().len(), 6);
+    assert_eq!(read(&json_file(&b)), entry_before);
+}
+
+#[test]
+fn the_start_of_the_mcp_server_writes_nothing_at_the_same_version() {
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    let config = b.home.join("config/opencode");
+    let before = files_under(&config);
+    let book = receipt_path(&b);
+    let book_before = (read(&book), book.metadata().unwrap().modified().unwrap());
+
+    let session = mcp_session(&b, &["--harness", "opencode"], &initialize());
+    assert!(session.answer["result"].is_object(), "{}", session.answer);
+    assert!(
+        !session.stderr.contains("[crystalline]"),
+        "{}",
+        session.stderr
+    );
+    assert!(files_under(&config) == before);
+    assert_eq!(
+        (read(&book), book.metadata().unwrap().modified().unwrap()),
+        book_before
+    );
+}
+
+/// The other harnesses refresh at their session hook, so their MCP server
+/// leaves an older install as it is.
+#[test]
+fn the_mcp_server_of_another_harness_refreshes_nothing() {
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    make_older(&b);
+    let before = read(&receipt_path(&b));
+    for args in [
+        &[][..],
+        &["--harness", "claude-code"],
+        &["--harness", "gemini"],
+        &["--harness", "nextgen"],
+    ] {
+        let session = mcp_session(&b, args, &initialize());
+        assert!(session.answer["result"].is_object(), "{}", session.answer);
+        assert_eq!(read(&receipt_path(&b)), before, "{args:?}");
+        assert!(
+            !session.stderr.contains("Refreshed"),
+            "{args:?}: {}",
+            session.stderr
+        );
+    }
+}
+
+/// A refresh that cannot do its work never stops the server.
+#[test]
+fn the_mcp_server_starts_when_the_refresh_fails() {
+    // The receipt does not parse: it stays as it is.
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    write(&receipt_path(&b), b"{ \"installs\": ");
+    let session = mcp_session(&b, &["--harness", "opencode"], &initialize());
+    assert!(session.answer["result"].is_object(), "{}", session.answer);
+    assert_eq!(read(&receipt_path(&b)), "{ \"installs\": ");
+
+    // A file stands where the skills folder belongs.
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    make_older(&b);
+    let skills = b.home.join("config/opencode/skills");
+    std::fs::remove_dir_all(&skills).unwrap();
+    std::fs::write(&skills, "in the way").unwrap();
+    let session = mcp_session(&b, &["--harness", "opencode"], &initialize());
+    assert!(session.answer["result"].is_object(), "{}", session.answer);
+    assert_eq!(session.rest, "");
+    assert!(
+        session
+            .stderr
+            .contains("Refreshing the opencode install to"),
+        "{}",
+        session.stderr
+    );
+    assert_eq!(row(&b)["version"], "0.0.1");
+}
+
+/// No hook brings the routing block to OpenCode, so the install must not
+/// shorten the instructions its MCP server gives.
+#[test]
+fn the_full_routing_block_reaches_opencode_over_mcp() {
+    let b = sandbox();
+    let kb = b.home.join("kb");
+    human(&b, &["domain", "init", kb.to_str().unwrap()]);
+    human(
+        &b,
+        &["domain", "add", "kb", kb.to_str().unwrap(), "--no-sync"],
+    );
+    human(&b, &["install", "opencode"]);
+    let block = |args: &[&str], opener: &Value| {
+        let session = mcp_session(&b, args, opener);
+        session.answer["result"]["instructions"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}", session.answer))
+            .to_string()
+    };
+    for opener in [initialize(), discover()] {
+        let full = block(&[], &opener);
+        assert!(full.contains("CRYSTALLINE KNOWLEDGE ROUTING"), "{full}");
+        assert!(full.contains("\n- kb:"), "{full}");
+        assert_eq!(block(&["--harness", "opencode"], &opener), full);
+    }
+
+    // A receipt that claims a hook is what shortens the block, so the
+    // comparison above can fail.
+    let mut book = receipt(&b);
+    book["installs"][0]["parts"]["hooks"] = json!(true);
+    write(&receipt_path(&b), book.to_string().as_bytes());
+    let short = block(&["--harness", "opencode"], &initialize());
+    assert!(!short.contains("\n- kb:"), "{short}");
+}
+
+/// Doctor and the install name the start of the MCP server, not a session
+/// start OpenCode does not tell Crystalline about.
+#[test]
+fn the_texts_about_the_refresh_name_the_mcp_server() {
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    make_older(&b);
+    let block = doctor_block(&b);
+    assert!(
+        block.contains(&format!(
+            "installed by 0.0.1, this binary is {} (refreshes when OpenCode next starts the MCP server)",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{block}"
+    );
+    assert!(
+        block.contains(
+            "not installed yet: crystalline-routing (new in this version, installed when OpenCode next starts the MCP server)"
+        ),
+        "{block}"
+    );
+    assert!(!block.contains("session start"), "{block}");
+
+    // The receipt cannot be written.
+    let b = sandbox();
+    std::fs::create_dir_all(receipt_path(&b)).unwrap();
+    let text = human(&b, &["install", "opencode"]);
+    assert!(
+        text.contains("Could not write the install receipt")
+            && text.contains(
+                "The refresh at the start of the MCP server will not cover this install until a later `crystalline install` succeeds."
+            ),
+        "{text}"
+    );
+    assert!(!text.contains("Session-start"), "{text}");
+}
+
+/// Only a session hook changes how a harness gets its skills, so doctor
+/// promises no change for an override.
+#[test]
+fn doctor_promises_no_change_of_the_skill_delivery() {
+    let b = sandbox();
+    human(&b, &["install", "opencode"]);
+    write(
+        &b.home.join("config/crystalline/config.yaml"),
+        b"domains: {}\nskills:\n  mcp:\n    opencode: on\n",
+    );
+    let block = doctor_block(&b);
+    assert!(block.contains("Override: on"), "{block}");
+    assert!(block.contains("Skills: as files"), "{block}");
+    assert!(!block.contains("session start"), "{block}");
 }

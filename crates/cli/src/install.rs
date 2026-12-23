@@ -62,7 +62,7 @@
 //! instead of a receipt row. That flow lives in `install_desktop.rs`.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -2735,7 +2735,8 @@ pub(crate) fn print_uninstall(
 // --- session-start auto-reconcile ---------------------------------------------
 
 /// The session-start auto-update: called by `crystalline prompt system`
-/// before it emits the routing prompt. Every receipt entry that applies here
+/// before it emits the routing prompt, and by [`refresh_at_mcp_start`] for a
+/// harness without a session hook. Every receipt entry that applies here
 /// (all user-scope installs, plus project-scope installs recorded for
 /// exactly this working directory) and was last reconciled by a different
 /// binary version gets its hooks and skills parts re-run with the options
@@ -2771,6 +2772,25 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
         );
     }
     notices
+}
+
+/// Run [`auto_reconcile`] once at the start of `crystalline mcp --harness
+/// <id>` when that harness has no session hook that would do it (OpenCode).
+/// Every other harness, an unknown id and a registration without the flag
+/// do nothing here.
+///
+/// The notices go to stderr, since stdout belongs to MCP, and a stderr
+/// nobody reads is no error. A failure is one of those notices, and a busy
+/// receipt lock costs at most its 200 ms, so the server starts either way.
+pub(crate) fn refresh_at_mcp_start(harness: Option<&str>) {
+    if !harness.is_some_and(install_profile::has_no_session_hook) {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut stderr = std::io::stderr();
+    for notice in auto_reconcile(env!("CARGO_PKG_VERSION"), &cwd) {
+        let _ = writeln!(stderr, "{notice}");
+    }
 }
 
 /// The body of [`auto_reconcile`] on a loaded book: refresh the entries

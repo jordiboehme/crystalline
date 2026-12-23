@@ -2970,11 +2970,14 @@ fn run() -> anyhow::Result<()> {
             domain,
             run_loop,
             config,
-        })) => on_runtime(move || {
-            mcp_dispatch(
-                embedded, read_only, harness, unattended, domain, run_loop, config, cli.db,
-            )
-        }),
+        })) => {
+            install::refresh_at_mcp_start(harness.as_deref());
+            on_runtime(move || {
+                mcp_dispatch(
+                    embedded, read_only, harness, unattended, domain, run_loop, config, cli.db,
+                )
+            })
+        }
         Some(Command::Ctl { command }) => on_runtime(move || run_ctl(command, cli.json)),
         Some(Command::Users { command }) => on_runtime(move || users::run(command, cli.json)),
         Some(Command::Agents { command }) => on_runtime(move || agents::run(command, cli.json)),

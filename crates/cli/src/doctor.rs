@@ -91,6 +91,7 @@ use serde::{Deserialize, Serialize};
 use crate::cmd;
 use crate::hook_dialect;
 use crate::install;
+use crate::install_profile::has_no_session_hook;
 use crate::program_version::{VERSION_PROBE_LIMIT, version_line};
 use crate::receipt;
 use crate::skills_placement;
@@ -4750,8 +4751,11 @@ fn add_skill_delivery(
     doctor.skills_list_seen_at = row.skills_list_seen_at.map(|at| at.rfc3339_secs_z());
     doctor.skills_list_seen_shown = row.skills_list_seen_at.map(|at| at.ymd_hm_utc());
     // A guard decides before the override (`session_decision`), so while
-    // one holds the override changes nothing.
-    let guarded = cfg.skills_serve() == config::SkillsServe::Never || !row.parts.mcp;
+    // one holds the override changes nothing. Only a session hook records a
+    // decision, so a harness without one never changes either.
+    let guarded = has_no_session_hook(kind.id())
+        || cfg.skills_serve() == config::SkillsServe::Never
+        || !row.parts.mcp;
     let recorded = row.skills_delivery_why.as_deref();
     doctor.skills_override_pending = !guarded
         && match ovr {
@@ -6192,13 +6196,6 @@ fn is_profile_harness(name: &str) -> bool {
     HarnessKind::from_id(name).is_some_and(|k| !k.profile().is_legacy())
 }
 
-/// Whether `name` is a harness without any session hook (OpenCode), so a
-/// missing one is nothing to report.
-fn has_no_session_hook(name: &str) -> bool {
-    HarnessKind::from_id(name)
-        .is_some_and(|k| k.profile().hooks == crystalline_core::HookDialect::None)
-}
-
 /// What `--merge-desktop-state` did, under `claude desktop:`.
 /// "1 engram" or "N engrams", for the merge lines.
 fn engrams(count: u64) -> String {
@@ -7301,10 +7298,21 @@ pub fn render_human(report: &DoctorReport) -> String {
             } else {
                 let _ = writeln!(out, "    skills: none installed");
             }
+            // What refreshes this install: its session hook, or without one
+            // the start of its MCP server.
+            let at_mcp_start = has_no_session_hook(&h.name).then(|| {
+                let name =
+                    HarnessKind::from_id(&h.name).map_or("the harness", |k| k.display_name());
+                format!("when {name} next starts the MCP server")
+            });
             if !h.skills_pending.is_empty() {
+                let when = match &at_mcp_start {
+                    Some(start) => format!("installed {start}"),
+                    None => "the next session start installs it".to_string(),
+                };
                 let _ = writeln!(
                     out,
-                    "    not installed yet: {} (new in this version, the next session start installs it)",
+                    "    not installed yet: {} (new in this version, {when})",
                     h.skills_pending.join(", ")
                 );
             }
@@ -7315,9 +7323,10 @@ pub fn render_human(report: &DoctorReport) -> String {
             if let Some(v) = &h.receipt_version
                 && v != env!("CARGO_PKG_VERSION")
             {
+                let when = at_mcp_start.as_deref().unwrap_or("at next session start");
                 let _ = writeln!(
                     out,
-                    "    installed by {v}, this binary is {} (refreshes at next session start)",
+                    "    installed by {v}, this binary is {} (refreshes {when})",
                     env!("CARGO_PKG_VERSION")
                 );
             }
