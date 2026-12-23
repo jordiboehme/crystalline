@@ -52,9 +52,10 @@ mod contradictions;
 pub mod dedupe;
 pub mod twins;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crystalline_core::similarity::{dice_coefficient, normalize};
+use crystalline_core::similarity::{CharPairs, normalize};
 use crystalline_core::time::{self, Day};
 use serde::Serialize;
 
@@ -2474,7 +2475,7 @@ fn detect_structure(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepRep
         }
     }
 
-    detect_unresolved(input, graph, report);
+    detect_unresolved(input, graph, &Titles::new(input, graph), report);
     detect_reciprocal(input, graph, report);
     detect_local_spellings(input, graph, report);
     detect_unsourced_ingest(input, graph, report);
@@ -2826,7 +2827,12 @@ fn detect_close_folders(input: &SweepInput, report: &mut SweepReport) {
 /// what a person ruling "these links point outside on purpose" means - and stops
 /// matching the moment the set changes, so a newly broken link is raised rather
 /// than swallowed by an older entry.
-fn detect_unresolved(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepReport) {
+fn detect_unresolved(
+    input: &SweepInput,
+    graph: &Graph<'_>,
+    titles: &Titles<'_>,
+    report: &mut SweepReport,
+) {
     let mut targets: HashMap<i64, Vec<String>> = HashMap::new();
     // The lines of each engram's references by raw text and display text,
     // so a repair quotes the occurrence on its own line.
@@ -2908,7 +2914,7 @@ fn detect_unresolved(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepRe
             // the domain the author named and repoints the reference at
             // something local. Naming the candidate is the help; taking the
             // decision is not ours.
-            Some(domain) => match title_candidate(input, graph, &fact.domain, &reference.raw) {
+            Some(domain) => match titles.nearest(&fact.domain, &reference.raw) {
                 Some((_, candidate)) => (
                     format!(
                         "rel_type={}; target domain `{domain}` is not a registered domain and \
@@ -2922,7 +2928,7 @@ fn detect_unresolved(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepRe
                             &reference.raw,
                             reference.whole.as_deref(),
                             reference.alias.as_deref(),
-                            &candidate,
+                            candidate,
                             ordinal,
                         );
                         format!("{left} -> {right}")
@@ -2953,7 +2959,7 @@ fn detect_unresolved(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepRe
                 } else {
                     reference.raw.as_str()
                 };
-                match title_candidate(input, graph, scope, &reference.target) {
+                match titles.nearest(scope, &reference.target) {
                     Some((candidate_domain, candidate)) => (
                         format!(
                             "rel_type={}; nothing titled `{}` in {scope}; nearest is `{candidate}`",
@@ -2987,7 +2993,7 @@ fn detect_unresolved(input: &SweepInput, graph: &Graph<'_>, report: &mut SweepRe
                                 written,
                                 reference.whole.as_deref(),
                                 reference.alias.as_deref(),
-                                &prefixed(reference.target_domain.as_deref(), &candidate),
+                                &prefixed(reference.target_domain.as_deref(), candidate),
                                 ordinal,
                             );
                             format!("{left} -> {right}")
@@ -3106,51 +3112,103 @@ fn ordinal_of(same: &[usize], line: usize) -> usize {
     same.iter().filter(|other| **other < line).count()
 }
 
-/// The nearest existing title to an unresolved target inside `scope`, when it
-/// is near enough that the intended target is not in doubt, as
-/// `(its domain, its title)`.
-///
-/// The domain rides along rather than being assumed from `scope`, so a caller
-/// deciding whether a repair may be applied without asking can read where the
-/// candidate actually came from. A repair that crosses a domain boundary is a
-/// change to what the archive claims, never a spelling completion, and the
-/// caller must be able to tell the two apart from the value rather than from
-/// this function's screen staying what it is today.
-fn title_candidate(
-    input: &SweepInput,
-    graph: &Graph<'_>,
-    scope: &str,
-    target: &str,
-) -> Option<(String, String)> {
-    let wanted = normalize(target);
-    if wanted.is_empty() {
-        return None;
-    }
-    let mut best: Option<(f64, String, String)> = None;
-    let mut consider = |domain: &str, title: &str, permalink: &str| {
-        if domain != scope || title.is_empty() {
-            return;
+/// One engram whose title a broken link may have meant.
+struct Title<'a> {
+    domain: &'a str,
+    title: &'a str,
+    /// The character pairs of the normalised title.
+    title_pairs: CharPairs,
+    /// The character pairs of the normalised permalink.
+    permalink_pairs: CharPairs,
+}
+
+/// Every title of the sweep, prepared for [`Titles::nearest`] when the first
+/// broken link asks and kept for the others: normalising all of them again for
+/// each link was the largest part of a sweep.
+struct Titles<'a> {
+    input: &'a SweepInput,
+    graph: &'a Graph<'a>,
+    prepared: OnceCell<Vec<Title<'a>>>,
+    /// How many titles were normalised so far.
+    #[cfg(test)]
+    normalised: std::cell::Cell<usize>,
+}
+
+impl<'a> Titles<'a> {
+    fn new(input: &'a SweepInput, graph: &'a Graph<'a>) -> Titles<'a> {
+        Titles {
+            input,
+            graph,
+            prepared: OnceCell::new(),
+            #[cfg(test)]
+            normalised: std::cell::Cell::new(0),
         }
-        let score = dice_coefficient(&wanted, &normalize(title))
-            .max(dice_coefficient(&wanted, &normalize(permalink)));
-        if score >= TITLE_CANDIDATE_THRESHOLD
-            && best
-                .as_ref()
-                .is_none_or(|(b, _, t)| score > *b || (score == *b && title < t.as_str()))
-        {
-            best = Some((score, domain.to_string(), title.to_string()));
-        }
-    };
-    for fact in &input.engrams {
-        consider(&fact.domain, &fact.title, &fact.permalink);
     }
-    for node in &input.graph.nodes {
-        if graph.facts.contains_key(&node.id.0) {
-            continue;
-        }
-        consider(&node.domain, &node.title, &node.permalink);
+
+    /// The swept engrams in input order, then the graph nodes that are none of
+    /// them. An engram without a title is no candidate and is left out.
+    fn prepare(&self) -> Vec<Title<'a>> {
+        let facts = self
+            .input
+            .engrams
+            .iter()
+            .map(|f| (&f.domain, &f.title, &f.permalink));
+        let nodes = self
+            .input
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| !self.graph.facts.contains_key(&n.id.0))
+            .map(|n| (&n.domain, &n.title, &n.permalink));
+        facts
+            .chain(nodes)
+            .filter(|(_, title, _)| !title.is_empty())
+            .map(|(domain, title, permalink)| {
+                #[cfg(test)]
+                self.normalised.set(self.normalised.get() + 1);
+                Title {
+                    domain,
+                    title,
+                    title_pairs: CharPairs::new(&normalize(title)),
+                    permalink_pairs: CharPairs::new(&normalize(permalink)),
+                }
+            })
+            .collect()
     }
-    best.map(|(_, domain, title)| (domain, title))
+
+    /// The nearest existing title to an unresolved target inside `scope`, when
+    /// it is near enough that the intended target is not in doubt, as
+    /// `(its domain, its title)`. Of equal scores the title that sorts first
+    /// wins.
+    ///
+    /// The domain rides along rather than being assumed from `scope`, so a
+    /// caller deciding whether a repair may be applied without asking can read
+    /// where the candidate actually came from. A repair that crosses a domain
+    /// boundary is a change to what the archive claims, never a spelling
+    /// completion, and the caller must be able to tell the two apart from the
+    /// value rather than from this function's screen staying what it is today.
+    fn nearest(&self, scope: &str, target: &str) -> Option<(&'a str, &'a str)> {
+        let wanted = normalize(target);
+        if wanted.is_empty() {
+            return None;
+        }
+        let wanted = CharPairs::new(&wanted);
+        let mut best: Option<(f64, &Title<'a>)> = None;
+        for candidate in self.prepared.get_or_init(|| self.prepare()) {
+            if candidate.domain != scope {
+                continue;
+            }
+            let score = wanted
+                .dice(&candidate.title_pairs)
+                .max(wanted.dice(&candidate.permalink_pairs));
+            if score >= TITLE_CANDIDATE_THRESHOLD
+                && best.is_none_or(|(b, t)| score > b || (score == b && candidate.title < t.title))
+            {
+                best = Some((score, candidate));
+            }
+        }
+        best.map(|(_, found)| (found.domain, found.title))
+    }
 }
 
 /// `V103`: a reciprocal relation wired from one end only.
