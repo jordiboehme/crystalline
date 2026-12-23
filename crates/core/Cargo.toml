@@ -59,6 +59,8 @@ libc = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
+# This crate's own tests run with the guard over the config and state folders.
+crystalline-core = { path = ".", features = ["testing"] }
 minisign = { workspace = true }
 insta = { workspace = true }
 tempfile = { workspace = true }

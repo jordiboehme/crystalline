@@ -811,7 +811,12 @@ mod tests {
     #[test]
     fn a_test_that_sets_no_folder_gets_a_temporary_one() {
         let path = path().unwrap();
-        assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{}: the guard takes a test binary to be one in a `deps` folder; \
+             a cargo change of that layout breaks it",
+            path.display()
+        );
     }
 
     #[test]

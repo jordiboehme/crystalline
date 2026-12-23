@@ -24,6 +24,7 @@ mod roundtrip;
 mod schema;
 mod skill_golden;
 mod structure;
+mod test_folders;
 mod time_boundary;
 mod translate;
 mod verify_smoke;
