@@ -4,4 +4,4 @@ description: Runs Crystalline's reflect and evolve loops with Claude on Amazon B
 type: application
 version: 0.1.0
 # The Crystalline version whose release published the image; scripts/version-pins.sh checks it.
-appVersion: "0.40.4"
+appVersion: "0.41.0"

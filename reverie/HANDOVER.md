@@ -91,7 +91,7 @@ runner refuses a server older than its version floor. `docs/design.md` D14 lists
 
 ### Pinned versions
 
-Crystalline: checked against **v0.40.4** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
+Crystalline: checked against **v0.41.0** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
 (`contract.CRYSTALLINE_VERSION`). Every Crystalline release moves the first one, after somebody read the contract against
 it; `scripts/version-pins.sh` fails the release's pull request until then. The second one moves only when a ported change
 needs the newer server.

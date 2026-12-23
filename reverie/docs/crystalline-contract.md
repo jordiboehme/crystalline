@@ -19,6 +19,12 @@ Read against v0.40.4 on 2026-12-22: of the files named below only `mcp.rs` and t
 v0.40.3. The server works out faster which domains a session may read. Its answers, refusals and limits are the same, so
 no fact below moved.
 
+Read against v0.41.0 on 2026-12-23: of the files named below only core and its reflect prompt, the engine's
+`automation.rs`, `automation_ctl.rs`, `mcp.rs`, `agent_gate.rs` and `crates/remote/src/lib.rs` changed since v0.40.4.
+What moved for the runner are the two rows marked "Read at 0.41.0" under [The MCP session](#the-mcp-session). The server
+also decides anew which files a run holds back from its share, and the prompt has the rule about the capture skill. Both
+reach the runner as they are. Every other fact below is the same, and the line numbers are still those of v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
