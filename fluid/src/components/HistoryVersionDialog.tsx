@@ -53,8 +53,9 @@ export interface VersionDialogProps {
   checksum: string;
   mayEdit: boolean;
   saves: "edit" | "draft" | "own-draft";
-  /** Whether the page has text that the history does not have. */
-  newerHere: boolean;
+  /** Whether the page has text that the history does not have; null when the
+   *  server does not say. */
+  newerHere: boolean | null;
   /** The row, which gets the focus back. */
   returnFocusTo: HTMLElement;
   /** What gets it when the row is gone. */
@@ -386,7 +387,7 @@ function Question({
   /** The time stamp of the click that asked. */
   askedAt: number;
   saves: VersionDialogProps["saves"];
-  newerHere: boolean;
+  newerHere: boolean | null;
   pending: boolean;
   error: Error | null;
   onYes: () => void;
@@ -411,7 +412,9 @@ function Question({
         </p>
         <p id={what} className="text-ink-3">
           {WHAT_HAPPENS[saves]} Nothing is removed from the history.
-          {newerHere &&
+          {newerHere === null &&
+            " The text the page has now may not be in this history yet. Copy it first if you want to keep it."}
+          {newerHere === true &&
             " The text the page has now is not in this history yet, so you cannot bring it back from here."}
         </p>
         {error !== null && (
@@ -464,7 +467,7 @@ function Question({
 
 /** What a version with no text before it says. */
 const NOTHING_BEFORE = {
-  none: "This is the first version of the page.",
+  none: "This is the oldest version in this history.",
   listed: "The page was not on GitHub in the version before.",
   unknown: "There is no text before this version to compare it with.",
 } as const;

@@ -158,6 +158,22 @@ export function problemDetail(error: Error): string {
 }
 
 /**
+ * Whether a write may have worked all the same: no answer came, or one that
+ * is not the server's own, such as a proxy's that stopped waiting.
+ */
+export function isUnanswered(error: unknown): boolean {
+  return (
+    !(error instanceof ApiProblem) ||
+    !error.described ||
+    // 0 for no answer, a success with a body nobody can read, and the two a
+    // proxy may describe in a body of its own.
+    error.status < 400 ||
+    error.status === 502 ||
+    error.status === 504
+  );
+}
+
+/**
  * The CSRF token of the current session, held in memory only.
  *
  * The session cookie is `HttpOnly`, so a reload cannot read the token back out

@@ -337,7 +337,9 @@ test("an editor reads a version, restores it, and works by keyboard alone", asyn
   await expect(rows.nth(3)).toBeFocused();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("This is the first version of the page.");
+  await expect(dialog).toContainText(
+    "This is the oldest version in this history.",
+  );
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(rows.nth(3)).toBeFocused();

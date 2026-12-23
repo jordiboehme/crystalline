@@ -8,7 +8,13 @@
  * stream, which invalidates everything, does not read again what is there.
  */
 
-import { ApiProblem, api, encodeSegment, problemDetail } from "./client";
+import {
+  ApiProblem,
+  api,
+  encodeSegment,
+  isUnanswered,
+  problemDetail,
+} from "./client";
 import { asArray, asNumber, asObject, asString, asStrings } from "./json";
 
 /** A page with a history: an engram by permalink, a Reflection page by path. */
@@ -35,8 +41,12 @@ export interface HistoryList {
   connected: boolean;
   versions: PageVersionRow[];
   more: boolean;
-  /** Whether the page has changes that the connected branch does not have. */
-  newerHere: boolean;
+  /**
+   * Whether the page has changes that the connected branch does not have. Null
+   * when the server does not say: on a Reflection page only a curator learns
+   * it.
+   */
+  newerHere: boolean | null;
   /** Why a Reflection page is not in the backup. */
   held: string | null;
 }
@@ -117,7 +127,7 @@ export async function fetchHistory(
     connected: r?.connected === true,
     versions: asArray(r?.versions).flatMap((row) => readRow(row, n)),
     more: r?.more === true,
-    newerHere: r?.newer_here === true,
+    newerHere: typeof r?.newer_here === "boolean" ? r.newer_here : null,
     held: asString(r?.held),
   };
 }
@@ -196,10 +206,8 @@ export function isStaleRestore(error: unknown): boolean {
 export function isLostRestore(error: unknown): boolean {
   return (
     error !== null &&
-    (!(error instanceof ApiProblem) ||
-      !error.described ||
-      error.status === 0 ||
-      error.status === 500)
+    (isUnanswered(error) ||
+      (error instanceof ApiProblem && error.status === 500))
   );
 }
 

@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { syncStatusKey } from "../api/admin";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isUnanswered } from "../api/client";
 import { manifestKey } from "../api/domain";
 import { invalidateReflection } from "../api/reflectionDomains";
 import {
@@ -88,24 +88,6 @@ function send(domain: string, press: Press): Promise<ReflectionTakeover> {
     default:
       return resolveTakeover(domain, press.act);
   }
-}
-
-/**
- * Whether the press may have worked all the same: no answer came, or one that
- * is not the server's own, such as a proxy's that stopped waiting. A start
- * checks a whole backup before it answers and goes on without its client, so
- * this is an ordinary end of one that worked.
- */
-function isUnanswered(error: Error): boolean {
-  return (
-    !(error instanceof ApiProblem) ||
-    !error.described ||
-    // 0 for no answer, a success with a body nobody can read, and the two a
-    // proxy may describe in a body of its own.
-    error.status < 400 ||
-    error.status === 502 ||
-    error.status === 504
-  );
 }
 
 /** How long the page looks for the effect of a press without an answer. */

@@ -82,6 +82,14 @@ describe("the three history calls", () => {
     });
   });
 
+  it("keeps apart that nothing is newer here and that the server does not say", async () => {
+    const answer = { connected: true, versions: [], more: false };
+    apiMock.mockResolvedValue({ ...answer, newer_here: false });
+    expect((await fetchHistory("eng", PAGE, 1)).newerHere).toBe(false);
+    apiMock.mockResolvedValue(answer);
+    expect((await fetchHistory("eng", PAGE, 1)).newerHere).toBeNull();
+  });
+
   it("asks for a version on the page that showed it, and keeps an empty text apart from none", async () => {
     apiMock.mockResolvedValue({
       commit: "c1",
@@ -138,6 +146,9 @@ describe("a restore with an unknown end", () => {
     expect(isLostRestore(problem(0))).toBe(true);
     expect(isLostRestore(problem(500))).toBe(true);
     expect(isLostRestore(new ApiProblem(502, "t", "d", {}, false))).toBe(true);
+    // A proxy may describe these two in a body of its own.
+    expect(isLostRestore(problem(502))).toBe(true);
+    expect(isLostRestore(problem(504))).toBe(true);
     expect(isLostRestore(new Error("x"))).toBe(true);
     for (const status of [401, 403, 404, 409, 412, 422, 503]) {
       expect(isLostRestore(problem(status)), String(status)).toBe(false);

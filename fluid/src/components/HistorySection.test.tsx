@@ -502,13 +502,15 @@ describe("one version", () => {
     expect(within(dialog).queryByRole("link")).toBeNull();
   });
 
-  it("shows the first version as its full text and says so", async () => {
+  it("shows the oldest version as its full text and says so", async () => {
     mount({
       [VERSION]: () => version({ before: null, added: 3, removed: 0 }),
     });
     const dialog = await openVersion(2);
     expect(
-      await within(dialog).findByText("This is the first version of the page."),
+      await within(dialog).findByText(
+        "This is the oldest version in this history.",
+      ),
     ).toBeVisible();
     expect(
       within(dialog).getByRole("region", { name: "Text of this version" }),
@@ -518,7 +520,7 @@ describe("one version", () => {
     ).toBeNull();
   });
 
-  it("does not call a page that came back its first version", async () => {
+  it("does not call a page that came back the oldest version", async () => {
     mount({ [VERSION]: () => version({ before: null, added: 3, removed: 0 }) });
     const dialog = await openVersion(1);
     expect(
@@ -820,6 +822,38 @@ describe("a restore", () => {
       within(dialog).getByRole("group", { name: /Restore/ }),
     ).toHaveTextContent(
       "The text the page has now is not in this history yet, so you cannot bring it back from here.",
+    );
+  });
+
+  it("says that the text of now may be missing where the server does not say", async () => {
+    // A reader who may not curate a Reflection page. It is the same for every
+    // page, so nobody learns from it that one is held back.
+    mount(
+      { [LIST]: () => list({ newer_here: undefined }) },
+      { page: PAGE, saves: "edit" },
+      {
+        seed: (client) => {
+          client.setQueryData(
+            reflectionStatusKey("eng"),
+            readReflectionStatus(
+              { state: "on", home: "here", history: true },
+              "eng",
+            ),
+          );
+        },
+      },
+    );
+    const dialog = await openVersion();
+    expect(screen.queryByText(/has changes that are not in this/)).toBeNull();
+    await userEvent.click(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+    expect(
+      within(dialog).getByRole("group", { name: /Restore/ }),
+    ).toHaveAccessibleDescription(
+      "The old text becomes a new edit by you. Nothing is removed from the history. The text the page has now may not be in this history yet. Copy it first if you want to keep it.",
     );
   });
 

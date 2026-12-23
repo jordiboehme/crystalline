@@ -198,7 +198,7 @@ function Versions({
   }
   return (
     <>
-      {first.newerHere && (
+      {first.newerHere === true && (
         <p className="mb-2 text-muted">
           This page has changes that are not in this history yet.
         </p>
