@@ -860,8 +860,8 @@ pub async fn run_serve(
         ready_logged: AtomicBool::new(false),
         update: update.clone(),
     });
-    // A warning when the workers were all busy for a while, so a statement
-    // logged as slow then is not blamed on the database.
+    // A warning when the server was late (no free worker or no CPU), so a
+    // statement logged as slow then is not blamed on the database.
     tokio::spawn(crate::server_lag::run_server_lag(shared.watch()));
     // The extension's bounded life: started now, so a stub that dies before
     // it ever attaches (Desktop quitting mid-spawn) still ends this daemon.

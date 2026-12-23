@@ -1,8 +1,8 @@
 //! Says in the log when the server itself was late.
 //!
-//! A statement is timed from the outside: while no worker thread is free, its
-//! answer waits too, and the database layer logs it as slow although the
-//! database was not. A small task sleeps [`STEP`] again and again and looks at
+//! A statement is timed from the outside: while no worker thread is free, or
+//! the machine gives the process no CPU, its answer waits too, and the database
+//! layer logs it as slow although the database was not. A small task sleeps [`STEP`] again and again and looks at
 //! how late it woke. Late by [`LATE`] or more is one warning, so an operator
 //! can set the two lines side by side.
 
@@ -107,7 +107,7 @@ fn log_line(line: &Line, workers: usize) {
         workers,
         left_out,
         longest_ms,
-        "the server was late: no worker was free for a while, so statements logged as slow at this moment may have waited for the server and not for the database"
+        "the server was late: for a while it had no free worker or got no CPU, so statements logged as slow at this moment may have waited for the server and not for the database"
     );
 }
 
@@ -221,6 +221,7 @@ mod tests {
         let first = written(line(620, 0, 0).unwrap());
         assert!(first.contains(" WARN "), "{first}");
         assert!(first.contains("the server was late"), "{first}");
+        assert!(first.contains("or got no CPU"), "{first}");
         assert!(first.contains("late_ms=620"), "{first}");
         assert!(first.contains("workers=2"), "{first}");
         assert!(!first.contains("left_out"), "{first}");
