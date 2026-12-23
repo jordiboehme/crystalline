@@ -116,6 +116,30 @@ describe("DetailsPanel", () => {
     );
   });
 
+  test("an agent is named by who it works for, the stored name in the tooltip", () => {
+    draw({
+      generatedBy: "claude-code/2.0-for-ada",
+      verified: [
+        {
+          by: "claude-code/2.0-for-agent:nightly",
+          model: null,
+          at: "2026-02-01T10:00:00+01:00",
+        },
+      ],
+      actorDisplay: {
+        "claude-code/2.0-for-ada": "claude-code for Ada King",
+        "claude-code/2.0-for-agent:nightly": "Nightly",
+      },
+    });
+    expect(
+      screen.getByText("claude-code for Ada King (agent)"),
+    ).toHaveAttribute("title", "claude-code/2.0-for-ada");
+    expect(screen.getByText("Nightly (agent) on 2026-02-01")).toHaveAttribute(
+      "title",
+      "claude-code/2.0-for-agent:nightly",
+    );
+  });
+
   test("shows the model beside the writer", () => {
     draw({
       generatedBy: "claude-code/2.1.271",

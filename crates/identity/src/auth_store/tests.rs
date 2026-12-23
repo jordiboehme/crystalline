@@ -27,6 +27,28 @@ async fn display_names_answer_accounts_with_a_display_name() {
     let renamed = store.display_names(["ada"]).await.unwrap();
     assert_eq!(renamed.get("ada").map(String::as_str), Some("Ada King"));
     assert!(store.display_names([]).await.unwrap().is_empty());
+
+    let accounts = store.account_displays(["ada", "cy", "gone"]).await.unwrap();
+    assert_eq!(accounts.get("ada"), Some(&Some("Ada King".to_string())));
+    assert_eq!(accounts.get("cy"), Some(&None), "an account all the same");
+    assert_eq!(accounts.len(), 2, "{accounts:?}");
+
+    for (name, display) in [("nightly", Some("Night Shift")), ("plain", None)] {
+        store
+            .add_agent(name, display, AgentLoops::Both, "ada", "", 86_400)
+            .await
+            .unwrap();
+    }
+    let agents = store
+        .agent_displays(["nightly", "plain", "ada"])
+        .await
+        .unwrap();
+    assert_eq!(
+        agents.get("nightly"),
+        Some(&Some("Night Shift".to_string()))
+    );
+    assert_eq!(agents.get("plain"), Some(&None));
+    assert_eq!(agents.len(), 2, "{agents:?}");
 }
 
 /// A link 0.33.0 stored with an expiry past the latest instant a date holds

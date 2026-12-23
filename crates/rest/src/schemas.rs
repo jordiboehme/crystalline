@@ -388,9 +388,10 @@ pub struct EngramChanged {
     /// Who made the change, as a display label. Null for a change the watcher
     /// found on disk and for a write nobody signed.
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
     /// Set when the change landed in this actor's draft overlay. Delivered to
@@ -431,9 +432,10 @@ pub enum DomainAudience {
 pub struct DomainChanged {
     pub domain: String,
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
     /// `Some`, resolved eagerly, only for a rename's old name and a removal:
@@ -481,9 +483,10 @@ pub struct ReflectionChanged {
     /// followed, a room save with no single typist, the machine owner and a
     /// change found on disk.
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
 }

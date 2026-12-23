@@ -609,6 +609,18 @@ async fn an_engram_frame_carries_the_actors_display_name() {
     let heard = read_frames(&mut stream, 1, Duration::from_secs(3)).await;
     let data: serde_json::Value = serde_json::from_str(&heard[0].data).unwrap();
     assert_eq!(data["actor_display"], "Ada King");
+    fx.engine
+        .edit_engram_as(
+            &edit("eng", "alpha", "three lines"),
+            Some("claude-code/2.0 for ada"),
+            &as_ada,
+        )
+        .await
+        .unwrap();
+    let heard = read_frames(&mut stream, 1, Duration::from_secs(3)).await;
+    let data: serde_json::Value = serde_json::from_str(&heard[0].data).unwrap();
+    assert_eq!(data["actor"], "claude-code/2.0-for-ada");
+    assert_eq!(data["actor_display"], "claude-code for Ada King");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

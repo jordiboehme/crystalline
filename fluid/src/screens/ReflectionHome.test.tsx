@@ -545,6 +545,38 @@ describe("the Reflection home", () => {
     expect(screen.queryByText(/on 1 page/)).toBeNull();
   });
 
+  it("names an agent once, also when it wrote with two versions", async () => {
+    const [group] = SUMMARY.open_by_page;
+    const agent = (version: string) => ({
+      name: `cli/${version} for ada`,
+      agent: true,
+      display: "cli for Ada Lovelace",
+    });
+    asEditor({
+      "/domains/eng/reflection/summary": () => ({
+        ...SUMMARY,
+        open_by_page: [
+          {
+            ...group,
+            threads: [
+              {
+                ...group?.threads[0],
+                people: [agent("1.0"), { name: "ben", agent: false }],
+              },
+              { ...group?.threads[1], people: [agent("2.0")] },
+            ],
+          },
+        ],
+      }),
+    });
+    renderApp("/d/eng/reflection");
+    const list = await screen.findByRole("list", {
+      name: "Pages with open threads",
+    });
+    expect(list).toHaveTextContent(/· cli for Ada Lovelace \(agent\), ben$/);
+    expect(list.querySelectorAll("[data-avatar]")).toHaveLength(2);
+  });
+
   it("reads the summary route and never the full review", async () => {
     asEditor();
     renderApp("/d/eng/reflection");

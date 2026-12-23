@@ -2296,6 +2296,23 @@ describe("the reading page follows the stream", () => {
         /^Updated a moment ago by Ada Lovelace$/,
       );
     });
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "claude-code/2.0-for-ada",
+          actor_display: "claude-code for Ada Lovelace",
+          checksum: "new2",
+        }),
+        "1:2",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by claude-code for Ada Lovelace \(agent\)$/,
+      );
+    });
+    expect(line()).toHaveAttribute("title", "claude-code/2.0-for-ada");
   });
 
   it("redraws an attachment image when a files event brings new bytes, and leaves the others", async () => {

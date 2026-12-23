@@ -827,8 +827,9 @@ pub async fn remove(
             status = 200,
             description = "Every actor holding drafts here, by name and count, \
                            ordered by actor. Empty when nobody is. \
-                           `actor_display` is the account's display name, \
-                           absent when it has none other than its login.",
+                           `actor_display` is the display name of the account \
+                           or the agent of the loops, absent when it has none \
+                           other than `actor`.",
             body = Object,
             example = json!({ "actors": [{ "actor": "ada", "entries": 3,
                 "actor_display": "Ada Lovelace" }] }),

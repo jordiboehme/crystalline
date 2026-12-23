@@ -2871,6 +2871,43 @@ impl AuthStore {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self
+            .account_displays(names)
+            .await?
+            .into_iter()
+            .filter_map(|(name, display)| Some((name, display?)))
+            .collect())
+    }
+
+    /// [`AuthStore::display_names`] with an entry for every account among
+    /// `names`: `None` for one whose display name is its login name. So a
+    /// caller can also tell which names are accounts.
+    pub async fn account_displays<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<std::collections::HashMap<String, Option<String>>> {
+        self.displays_in("users", names)
+            .await
+            .context("reading the display names of accounts")
+    }
+
+    /// The same for the agents of the loops among `names`, in one read.
+    pub async fn agent_displays<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<std::collections::HashMap<String, Option<String>>> {
+        self.displays_in("agents", names)
+            .await
+            .context("reading the display names of agents")
+    }
+
+    /// The rows of `table` (`users` or `agents`, which share one shape of
+    /// name and display name) named by `names`, keyed as given.
+    async fn displays_in<'a>(
+        &self,
+        table: &'static str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<std::collections::HashMap<String, Option<String>>> {
         let mut wanted: std::collections::BTreeMap<String, Vec<String>> =
             std::collections::BTreeMap::new();
         for name in names {
@@ -2887,27 +2924,23 @@ impl AuthStore {
         }
         let placeholders: Vec<String> = (1..=wanted.len()).map(|i| format!("?{i}")).collect();
         let sql = format!(
-            "SELECT name, display FROM users WHERE name IN ({})",
+            "SELECT name, display FROM {table} WHERE name IN ({})",
             placeholders.join(", ")
         );
         let params = wanted.keys().map(|k| Value::Text(k.clone())).collect();
         let rows = {
             let _guard = self.lock().await;
-            self.db
-                .query(&sql, params)
-                .await
-                .context("reading the display names of accounts")?
+            self.db.query(&sql, params).await?
         };
         for row in rows {
-            let (Some(name), Some(display)) = (cell_text(&row, 0), cell_text(&row, 1)) else {
+            let Some(name) = cell_text(&row, 0) else {
                 continue;
             };
-            let display = display.trim();
-            if display.is_empty() || display == name {
-                continue;
-            }
+            let display = cell_text(&row, 1)
+                .map(|display| display.trim().to_string())
+                .filter(|display| !display.is_empty() && *display != name);
             for given in wanted.get(&name).into_iter().flatten() {
-                out.insert(given.clone(), display.to_string());
+                out.insert(given.clone(), display.clone());
             }
         }
         Ok(out)

@@ -96,7 +96,7 @@ pub struct ReflectionRefreshRequested {
     /// Who marked it, by login; null when the page record does not say.
     #[schema(example = "ada")]
     pub by: Option<String>,
-    /// The display name of `by`, when the account has one.
+    /// The name a person reads for `by`, when it is not `by` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Ada Lovelace")]
     pub by_display: Option<String>,

@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  actorTitle,
   formatActor,
   formatBytes,
   formatDay,
@@ -42,10 +43,24 @@ describe("an actor, as a reader reads it", () => {
     expect(formatActor("ada", "Ada Lovelace")).toBe("Ada Lovelace");
   });
 
-  it("keeps an agent and a job as they are beside a display name", () => {
-    expect(formatActor("claude-code/2.1", "Ada Lovelace")).toBe(
-      "claude-code (agent, 2.1)",
+  it("names an agent by who it works for, without the version", () => {
+    expect(
+      formatActor("claude-code/2.1-for-ada", "claude-code for Ada Lovelace"),
+    ).toBe("claude-code for Ada Lovelace (agent)");
+    expect(formatActor("cli/1-for-agent:nightly", "Nightly")).toBe(
+      "Nightly (agent)",
     );
+  });
+
+  it("keeps the stored name of an agent for the tooltip", () => {
+    expect(
+      actorTitle("claude-code/2.1-for-ada", "claude-code for Ada Lovelace"),
+    ).toBe("claude-code/2.1-for-ada");
+    expect(actorTitle("claude-code/2.1")).toBeUndefined();
+    expect(actorTitle("human:ada", "Ada Lovelace")).toBe("ada");
+  });
+
+  it("keeps a job as it is beside a display name", () => {
     expect(formatActor("process:indexer", "Ada Lovelace")).toBe(
       "indexer (process)",
     );

@@ -2,9 +2,12 @@
 //! names, resolved when the answer is built, while the stored thread keeps
 //! the login name.
 
+use crystalline_core::threads::EntryKind;
+use crystalline_service::rest::AgentLoops;
+use crystalline_service::{ReflectionCaller, Scope};
 use serde_json::{Value, json};
 
-use crate::rest::{Session, serve};
+use crate::rest::{Served, Session, serve};
 
 #[tokio::test]
 async fn members_and_an_engram_read_carry_display_names() {
@@ -35,7 +38,7 @@ async fn members_and_an_engram_read_carry_display_names() {
     assert_eq!(status, 200, "{read}");
     assert_eq!(
         read["actor_display"],
-        json!({ "human:ed": "Ed Itor", "human:keeper": "Kee Per" }),
+        json!({ "human:ed": "Ed Itor", "human:keeper": "Kee Per", "claude/1.0": "claude" }),
         "{read}"
     );
 }
@@ -116,4 +119,128 @@ async fn thread_answers_name_people_by_their_display_name() {
     let (_, listed) = vera.get("/api/v1/domains/eng/reflection/threads").await;
     assert_eq!(author_of(&listed["threads"][0], 0)["display"], "Vera King");
     assert_eq!(author_of(&listed["threads"][0], 0)["name"], "vera");
+}
+
+/// An open thread on the fixture's page, which `ann` started.
+async fn thread_of_ann(s: &Served) -> String {
+    let ann = Session::login(s.addr, "ann").await;
+    let (status, opened) = ann
+        .send(
+            reqwest::Method::POST,
+            "/api/v1/domains/eng/reflection/threads",
+            Some(
+                json!({ "path": "guides/deploying.md", "section": "Night deploys",
+                         "quote": "at night", "text": "Still?" }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 201, "{opened}");
+    opened["id"].as_str().unwrap().to_string()
+}
+
+async fn answer_as(s: &Served, id: &str, name: &str) {
+    s.fx.engine
+        .reflection_thread_entry(
+            "eng",
+            "guides/deploying.md",
+            id,
+            EntryKind::Comment,
+            "Yes.",
+            &ReflectionCaller::agent(Scope::Unrestricted, name, false),
+        )
+        .await
+        .unwrap();
+}
+
+/// An agent is named by its client and the person it works for, and an agent
+/// of the loops by its own display name. The stored name stays beside it.
+#[tokio::test]
+async fn an_agents_entries_name_who_it_works_for() {
+    let s = serve().await;
+    s.auth
+        .set_display("vera", Some("Vera Viewer"))
+        .await
+        .unwrap();
+    for (name, display) in [("nightly", Some("Night Shift")), ("plain", None)] {
+        s.auth
+            .add_agent(name, display, AgentLoops::Both, "keeper", "", 86_400)
+            .await
+            .unwrap();
+    }
+    let id = thread_of_ann(&s).await;
+    let expected = [
+        (
+            "claude-code/2.0 for vera",
+            Some("claude-code for Vera Viewer"),
+        ),
+        ("claude-code/2.0 for ed", Some("claude-code for ed")),
+        ("claude-code/2.0 for gone", Some("claude-code for gone")),
+        ("claude-code/2.0 for agent:nightly", Some("Night Shift")),
+        ("claude-code/2.0 for agent:plain", Some("plain")),
+        ("claude-code/2.0 for agent:gone", Some("gone")),
+        ("claude-code/2.0", Some("claude-code")),
+        ("claude-code", None),
+        // Not exactly the login, so nobody's display name.
+        ("claude-code/2.0 for Vera", Some("claude-code for Vera")),
+    ];
+    for (stored, _) in expected {
+        answer_as(&s, &id, stored).await;
+    }
+    let ann = Session::login(s.addr, "ann").await;
+    let (_, listed) = ann.get("/api/v1/domains/eng/reflection/threads").await;
+    let (_, summary) = ann.get("/api/v1/domains/eng/reflection/summary").await;
+    let people = summary["open_by_page"][0]["threads"][0]["people"]
+        .as_array()
+        .unwrap();
+    for (n, (stored, display)) in expected.into_iter().enumerate() {
+        let author = author_of(&listed["threads"][0], n + 1);
+        let stored = stored.replace(':', " ");
+        assert_eq!(author["name"], stored, "{listed}");
+        assert_eq!(author["display"].as_str(), display, "{stored}");
+        let person = people.iter().find(|p| p["name"] == stored).unwrap();
+        assert_eq!(person["display"].as_str(), display, "{stored}");
+    }
+}
+
+/// The same for the writer and the verifiers of an engram.
+#[tokio::test]
+async fn an_engram_read_names_who_an_agent_works_for() {
+    let s = serve().await;
+    s.auth.set_display("ed", Some("Ed Itor")).await.unwrap();
+    s.auth
+        .add_agent(
+            "nightly",
+            Some("Night Shift"),
+            AgentLoops::Both,
+            "keeper",
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+    std::fs::write(
+        s.fx.root.join("signed.md"),
+        "---\ntype: engram\ntitle: Signed\npermalink: signed\nstatus: stable\n\
+         generated:\n  by: claude-code/2.0-for-ed\n  at: 2026-11-20\n\
+         verified:\n  - by: claude-code/2.0-for-agent:nightly\n    at: 2026-11-21\n\
+         \x20 - by: process:indexer\n    at: 2026-11-22\n\
+         ---\n\n# Signed\n\nText.\n",
+    )
+    .unwrap();
+    s.fx.engine.sync(None).await.unwrap();
+    let keeper = Session::login(s.addr, "keeper").await;
+    let (status, read) = keeper.get("/api/v1/domains/eng/engrams/signed").await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        read["actor_display"],
+        json!({
+            "claude-code/2.0-for-ed": "claude-code for Ed Itor",
+            "claude-code/2.0-for-agent:nightly": "Night Shift",
+        }),
+        "{read}"
+    );
+    assert_eq!(
+        read["frontmatter"]["generated"]["by"], "claude-code/2.0-for-ed",
+        "{read}"
+    );
 }

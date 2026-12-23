@@ -9,12 +9,19 @@
 //! account, or an account whose display name is its login, gets no field, and
 //! the UI shows the login as it is.
 //!
+//! An agent is stored as `<client>/<version> for <login>`, or as
+//! `<client>/<version> for agent:<name>` when it is an agent of the loops
+//! ([`crystalline_engine::agent_name`]). It gets the same field: the client
+//! without its version, for the person by the display name, or the agent's
+//! own display name.
+//!
 //! The lookup adds a readable form to a name the answer already shows, so it
 //! checks no rights of its own. When the accounts store cannot be read the
 //! answer goes out without display names rather than failing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crystalline_engine::agent_name::{AgentName, WorksFor};
 use serde_json::{Map, Value};
 
 use crate::auth_store::AuthStore;
@@ -32,6 +39,127 @@ pub(crate) async fn lookup<'a>(
         Err(e) => {
             tracing::warn!(error = %e, "display names could not be read; answering logins only");
             Displays::new()
+        }
+    }
+}
+
+/// The names an answer shows, sorted by what they are.
+#[derive(Debug, Default)]
+struct Wanted {
+    /// Logins of accounts.
+    people: BTreeSet<String>,
+    /// Stored names of agents.
+    agents: BTreeSet<String>,
+}
+
+impl Wanted {
+    /// A name with nothing beside it that says whether a person or an agent
+    /// bears it.
+    fn either(&mut self, name: &str) {
+        self.people.insert(name.to_string());
+        if reads_as_agent(name) {
+            self.agents.insert(name.to_string());
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.people.is_empty() && self.agents.is_empty()
+    }
+}
+
+/// Whether a name that may also be a login is an agent's: it says so with a
+/// space, which no login holds, or with the version of a client.
+fn reads_as_agent(name: &str) -> bool {
+    name.contains(' ') || name.contains('/')
+}
+
+/// What [`Wanted`] is shown as.
+#[derive(Debug, Default)]
+struct Shown {
+    /// Login to display name, for the accounts that have one.
+    people: Displays,
+    /// Every name asked for that is an account, with a display name or not.
+    accounts: HashSet<String>,
+    /// An agent's stored name to the name a person reads, where they differ.
+    agents: Displays,
+}
+
+impl Shown {
+    /// Read the display names of `wanted`: one lookup of accounts and one of
+    /// agents, whatever the number of names. When a store cannot be read, its
+    /// names stay as they are stored.
+    async fn read(auth: &AuthStore, wanted: &Wanted) -> Shown {
+        let parsed: Vec<(&String, AgentName<'_>)> = wanted
+            .agents
+            .iter()
+            .filter_map(|text| Some((text, AgentName::parse(text)?)))
+            .collect();
+        let logins = parsed.iter().filter_map(|(_, name)| match name.works_for {
+            // The accounts fold a name before they look for it, and a name
+            // that is not exactly the login is no proof of who it was.
+            WorksFor::Login(login) if login.to_lowercase() == login => Some(login),
+            _ => None,
+        });
+        let people = wanted.people.iter().map(String::as_str);
+        let accounts = match auth.account_displays(people.chain(logins)).await {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(error = %e, "display names could not be read; answering stored names only");
+                return Shown::default();
+            }
+        };
+        let loops: BTreeSet<&str> = parsed
+            .iter()
+            .filter_map(|(_, name)| match name.works_for {
+                WorksFor::Itself(agent) => Some(agent),
+                _ => None,
+            })
+            .collect();
+        let loops = match auth.agent_displays(loops).await {
+            Ok(found) => Some(found),
+            Err(e) => {
+                tracing::warn!(error = %e, "the display names of agents could not be read; answering stored names only");
+                None
+            }
+        };
+        let agents = parsed
+            .into_iter()
+            .filter_map(|(text, name)| {
+                let shown = match name.works_for {
+                    WorksFor::Login(login) => accounts.get(login),
+                    WorksFor::Itself(agent) => loops.as_ref()?.get(agent),
+                    WorksFor::Unsaid => None,
+                };
+                let shown = name.display(shown.and_then(|display| display.as_deref()));
+                (shown != *text).then(|| (text.clone(), shown))
+            })
+            .collect();
+        Shown {
+            accounts: accounts.keys().cloned().collect(),
+            people: accounts
+                .into_iter()
+                .filter_map(|(name, display)| Some((name, display?)))
+                .collect(),
+            agents,
+        }
+    }
+
+    /// The name shown for a name that may be a person's or an agent's. An
+    /// account is one first: its login may read like an agent's name.
+    fn either(&self, name: &str) -> Option<&String> {
+        self.people.get(name).or_else(|| {
+            let agent = reads_as_agent(name) && !self.accounts.contains(name);
+            agent.then(|| self.agents.get(name)).flatten()
+        })
+    }
+
+    /// The name shown for a thread's `{ name, agent }`.
+    fn author(&self, author: &Value) -> Option<&String> {
+        let (name, agent) = author_name(author)?;
+        if agent {
+            self.agents.get(name)
+        } else {
+            self.people.get(name)
         }
     }
 }
@@ -60,24 +188,19 @@ pub(crate) fn beside(name: Option<&str>, displays: &Displays) -> Option<String> 
     name.and_then(|n| displays.get(n)).cloned()
 }
 
-/// Add display names to a Reflection answer, wherever it names a person:
-/// a person's `author` (`{ name, agent }`, in thread entries), the entries
+/// Add display names to a Reflection answer, wherever it names a person or
+/// an agent: the `author` (`{ name, agent }`) of a thread entry, the entries
 /// of `people` (the summary), the logins of `changed_by` (queue items, as
 /// `changed_by_display`, a map from login to display name), `disclosed.by`
 /// (as `disclosed.by_display`) and `refresh_requested.by` (as
-/// `refresh_requested.by_display`). An agent keeps its name: only a
-/// person's name is looked up.
+/// `refresh_requested.by_display`).
 pub(crate) async fn enrich_reflection(auth: &AuthStore, answer: &mut Value) {
-    let mut names = BTreeSet::new();
-    collect(answer, &mut names);
-    if names.is_empty() {
+    let mut wanted = Wanted::default();
+    collect(answer, &mut wanted);
+    if wanted.is_empty() {
         return;
     }
-    let displays = lookup(auth, names.iter().map(String::as_str)).await;
-    if displays.is_empty() {
-        return;
-    }
-    annotate(answer, &displays);
+    annotate(answer, &Shown::read(auth, &wanted).await);
 }
 
 /// Add `<key>_display` beside every string field named one of `keys`,
@@ -127,15 +250,25 @@ pub(crate) async fn enrich_fields(auth: &AuthStore, answer: &mut Value, keys: &[
 /// `drafts`, the domain's `actors`, a review-mode plan): `actor_display`
 /// beside every string `actor`, and `actors_display`, a map from login to
 /// display name, beside every list of names `actors`. A draft holder is an
-/// account, an agent or the machine owner; only an account has a display
-/// name.
+/// account, an agent of the loops or the machine owner; accounts and agents
+/// share one namespace, so a name is only ever one of them.
 pub(crate) async fn enrich_actors(auth: &AuthStore, answer: &mut Value) {
     let mut names = BTreeSet::new();
     collect_actors(answer, &mut names);
     if names.is_empty() {
         return;
     }
-    let displays = lookup(auth, names.iter().map(String::as_str)).await;
+    let mut displays = lookup(auth, names.iter().map(String::as_str)).await;
+    match auth.agent_displays(names.iter().map(String::as_str)).await {
+        Ok(agents) => displays.extend(
+            agents
+                .into_iter()
+                .filter_map(|(name, display)| Some((name, display?))),
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "the display names of agents could not be read; answering stored names only");
+        }
+    }
     if !displays.is_empty() {
         annotate_actors(answer, &displays);
     }
@@ -189,11 +322,23 @@ fn annotate_actors(v: &mut Value, displays: &Displays) {
     }
 }
 
-/// The account a change's actor names: the login inside an OKF person
-/// actor (`human:<login>`), else the label as it is (an account's own name
-/// on a change announced by scope).
-pub(crate) fn actor_account(actor: &str) -> &str {
-    human_login(actor).unwrap_or(actor)
+/// The name shown for a change's `actor`, or `None` when it is shown as it
+/// is: a person actor (`human:<login>`), an account's own name on a change
+/// announced by scope, or an agent's stored name.
+pub(crate) async fn change_actor(auth: &AuthStore, actor: &str) -> Option<String> {
+    if let Some(login) = human_login(actor) {
+        return one(auth, login).await;
+    }
+    let mut wanted = Wanted::default();
+    wanted.either(actor);
+    // An engram's change names its writer with hyphens, also a client
+    // without a version.
+    wanted.agents.insert(actor.to_string());
+    let shown = Shown::read(auth, &wanted).await;
+    if shown.accounts.contains(actor) {
+        return shown.people.get(actor).cloned();
+    }
+    shown.agents.get(actor).cloned()
 }
 
 /// The login inside an OKF actor that names a person (`human:<login>`).
@@ -203,9 +348,11 @@ fn human_login(actor: &str) -> Option<&str> {
 }
 
 /// Add display names to an engram read: `draft_owner_display` beside
-/// `draft_owner`, and `actor_display`, a map from each person's actor in the
-/// frontmatter's `generated.by` and `verified[].by` (`human:<login>`) to that
-/// person's display name. The frontmatter itself is left as written.
+/// `draft_owner`, and `actor_display`, a map from an actor in the
+/// frontmatter's `generated.by` and `verified[].by` to the name a person
+/// reads: a person (`human:<login>`) or an agent (`<client>/<version>`, with
+/// `-for-<login>` or `-for-agent:<name>` after it). The frontmatter itself is
+/// left as written.
 pub(crate) async fn enrich_engram(auth: &AuthStore, read: &mut Value) {
     let Some(obj) = read.as_object_mut() else {
         return;
@@ -232,24 +379,31 @@ pub(crate) async fn enrich_engram(auth: &AuthStore, read: &mut Value) {
             actors.push(by.to_string());
         }
     }
-    actors.retain(|a| human_login(a).is_some());
-    actors.sort();
-    actors.dedup();
     let owner = obj.get("draft_owner").and_then(Value::as_str);
-    if actors.is_empty() && owner.is_none() {
+    let mut wanted = Wanted::default();
+    for name in actors.iter().filter_map(|a| human_login(a)).chain(owner) {
+        wanted.people.insert(name.to_string());
+    }
+    for actor in actors.iter().filter(|a| human_login(a).is_none()) {
+        wanted.agents.insert(actor.clone());
+        // Asked for as a login too, so that an account is never shown as an
+        // agent for somebody else because its login reads like one.
+        wanted.people.insert(actor.clone());
+    }
+    if wanted.is_empty() {
         return;
     }
-    let displays = lookup(
-        auth,
-        actors.iter().filter_map(|a| human_login(a)).chain(owner),
-    )
-    .await;
-    set_beside(obj, "draft_owner", &displays);
+    let shown = Shown::read(auth, &wanted).await;
+    set_beside(obj, "draft_owner", &shown.people);
     let by_actor: Map<String, Value> = actors
-        .iter()
-        .filter_map(|a| {
-            let display = displays.get(human_login(a)?)?;
-            Some((a.clone(), Value::String(display.clone())))
+        .into_iter()
+        .filter_map(|actor| {
+            let display = match human_login(&actor) {
+                Some(login) => shown.people.get(login),
+                None if shown.accounts.contains(&actor) => None,
+                None => shown.agents.get(&actor),
+            }?;
+            Some((actor, Value::String(display.clone())))
         })
         .collect();
     if !by_actor.is_empty() {
@@ -257,56 +411,57 @@ pub(crate) async fn enrich_engram(auth: &AuthStore, read: &mut Value) {
     }
 }
 
-/// A person `{ name, agent: false }`: its name.
-fn person_name(v: &Value) -> Option<&str> {
+/// The name in `{ name, agent }`, and whether it is an agent's.
+fn author_name(v: &Value) -> Option<(&str, bool)> {
     let obj = v.as_object()?;
-    if obj.get("agent").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
-    obj.get("name").and_then(Value::as_str)
+    let agent = obj.get("agent").and_then(Value::as_bool) == Some(true);
+    Some((obj.get("name").and_then(Value::as_str)?, agent))
 }
 
-fn collect(v: &Value, names: &mut BTreeSet<String>) {
+fn collect(v: &Value, wanted: &mut Wanted) {
+    let author = |v: &Value, wanted: &mut Wanted| match author_name(v) {
+        Some((name, true)) => {
+            wanted.agents.insert(name.to_string());
+        }
+        Some((name, false)) => {
+            wanted.people.insert(name.to_string());
+        }
+        None => {}
+    };
     match v {
         Value::Object(obj) => {
             for (key, child) in obj {
                 match key.as_str() {
-                    "author" => {
-                        if let Some(n) = person_name(child) {
-                            names.insert(n.to_string());
-                        }
-                    }
+                    "author" => author(child, wanted),
                     "people" => {
                         for p in child.as_array().into_iter().flatten() {
-                            if let Some(n) = person_name(p) {
-                                names.insert(n.to_string());
-                            }
+                            author(p, wanted);
                         }
                     }
                     "changed_by" => {
                         for n in child.as_array().into_iter().flatten() {
                             if let Some(n) = n.as_str() {
-                                names.insert(n.to_string());
+                                wanted.either(n);
                             }
                         }
                     }
                     "disclosed" | "refresh_requested" => {
                         if let Some(n) = child.get("by").and_then(Value::as_str) {
-                            names.insert(n.to_string());
+                            wanted.either(n);
                         }
                     }
                     _ => {}
                 }
-                collect(child, names);
+                collect(child, wanted);
             }
         }
-        Value::Array(items) => items.iter().for_each(|i| collect(i, names)),
+        Value::Array(items) => items.iter().for_each(|i| collect(i, wanted)),
         _ => {}
     }
 }
 
-fn set_person(v: &mut Value, displays: &Displays) {
-    let Some(display) = person_name(v).and_then(|n| displays.get(n)).cloned() else {
+fn set_author(v: &mut Value, shown: &Shown) {
+    let Some(display) = shown.author(v).cloned() else {
         return;
     };
     if let Some(obj) = v.as_object_mut() {
@@ -314,19 +469,19 @@ fn set_person(v: &mut Value, displays: &Displays) {
     }
 }
 
-fn annotate(v: &mut Value, displays: &Displays) {
+fn annotate(v: &mut Value, shown: &Shown) {
     match v {
         Value::Object(obj) => {
             let changed_by: Option<Map<String, Value>> = obj
                 .get("changed_by")
                 .and_then(Value::as_array)
-                .map(|logins| {
-                    logins
+                .map(|names| {
+                    names
                         .iter()
                         .filter_map(Value::as_str)
                         .filter_map(|n| {
-                            displays
-                                .get(n)
+                            shown
+                                .either(n)
                                 .map(|d| (n.to_string(), Value::String(d.clone())))
                         })
                         .collect()
@@ -336,23 +491,30 @@ fn annotate(v: &mut Value, displays: &Displays) {
             }
             for (key, child) in obj.iter_mut() {
                 match key.as_str() {
-                    "author" => set_person(child, displays),
+                    "author" => set_author(child, shown),
                     "people" => {
                         if let Some(items) = child.as_array_mut() {
-                            items.iter_mut().for_each(|p| set_person(p, displays));
+                            items.iter_mut().for_each(|p| set_author(p, shown));
                         }
                     }
                     "disclosed" | "refresh_requested" => {
                         if let Some(d) = child.as_object_mut() {
-                            set_beside(d, "by", displays);
+                            let display = d
+                                .get("by")
+                                .and_then(Value::as_str)
+                                .and_then(|by| shown.either(by))
+                                .cloned();
+                            if let Some(display) = display {
+                                d.insert("by_display".to_string(), Value::String(display));
+                            }
                         }
                     }
                     _ => {}
                 }
-                annotate(child, displays);
+                annotate(child, shown);
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|i| annotate(i, displays)),
+        Value::Array(items) => items.iter_mut().for_each(|i| annotate(i, shown)),
         _ => {}
     }
 }
@@ -362,45 +524,71 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn displays() -> Displays {
-        HashMap::from([
-            ("ada".to_string(), "Ada Lovelace".to_string()),
-            ("claude".to_string(), "Not An Agent".to_string()),
-        ])
+    /// What the accounts answer for ada ("Ada Lovelace"), bob (no display
+    /// name) and an account whose login reads like an agent's name.
+    fn shown() -> Shown {
+        Shown {
+            people: HashMap::from([
+                ("ada".to_string(), "Ada Lovelace".to_string()),
+                ("claude".to_string(), "Not An Agent".to_string()),
+            ]),
+            accounts: ["ada", "bob", "claude", "ci/2"].map(str::to_string).into(),
+            agents: HashMap::from([
+                (
+                    "claude-code/2.0 for ada".to_string(),
+                    "claude-code for Ada Lovelace".to_string(),
+                ),
+                ("ci/2".to_string(), "ci".to_string()),
+            ]),
+        }
     }
 
     #[test]
-    fn a_reflection_answer_gets_display_names_beside_each_person() {
+    fn a_reflection_answer_gets_display_names_beside_each_name() {
         let mut v = json!({
             "threads": [ { "entries": [
                 { "author": { "name": "ada", "agent": false } },
                 { "author": { "name": "claude", "agent": true } },
                 { "author": { "name": "bob", "agent": false } },
+                { "author": { "name": "claude-code/2.0 for ada", "agent": true } },
             ] } ],
             "people": [ { "name": "ada", "agent": false } ],
-            "queue": [ { "changed_by": ["ada", "bob"] }, { "changed_by": ["bob"] } ],
+            "queue": [ { "changed_by": ["ada", "bob", "ci/2"] }, { "changed_by": ["bob"] } ],
             "sections": [ { "disclosed": { "by": "ada", "at": "2026-11-24" } } ],
-            "page": { "refresh_requested": { "by": "ada", "at": "2026-11-25T14:03:07.412Z" } },
+            "page": { "refresh_requested": { "by": "claude-code/2.0 for ada",
+                                             "at": "2026-11-25T14:03:07.412Z" } },
         });
-        let mut names = BTreeSet::new();
-        collect(&v, &mut names);
+        let mut wanted = Wanted::default();
+        collect(&v, &mut wanted);
         assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            vec!["ada".to_string(), "bob".to_string()],
-            "an agent's name is never looked up"
+            wanted.agents.iter().collect::<Vec<_>>(),
+            ["ci/2", "claude", "claude-code/2.0 for ada"]
         );
-        annotate(&mut v, &displays());
+        assert!(
+            !wanted.people.contains("claude"),
+            "an agent's name is never looked up as a login"
+        );
+        annotate(&mut v, &shown());
         let entries = &v["threads"][0]["entries"];
         assert_eq!(entries[0]["author"]["display"], "Ada Lovelace");
         assert!(entries[1]["author"].get("display").is_none());
         assert!(entries[2]["author"].get("display").is_none());
+        assert_eq!(
+            entries[3]["author"]["display"],
+            "claude-code for Ada Lovelace"
+        );
+        assert_eq!(entries[3]["author"]["name"], "claude-code/2.0 for ada");
         assert_eq!(v["people"][0]["display"], "Ada Lovelace");
         assert_eq!(
             v["queue"][0]["changed_by_display"],
-            json!({ "ada": "Ada Lovelace" })
+            json!({ "ada": "Ada Lovelace" }),
+            "an account is no agent, whatever its login looks like"
         );
         assert!(v["queue"][1].get("changed_by_display").is_none());
         assert_eq!(v["sections"][0]["disclosed"]["by_display"], "Ada Lovelace");
-        assert_eq!(v["page"]["refresh_requested"]["by_display"], "Ada Lovelace");
+        assert_eq!(
+            v["page"]["refresh_requested"]["by_display"],
+            "claude-code for Ada Lovelace"
+        );
     }
 }

@@ -864,9 +864,10 @@ export type DiscloseReflectionBody = {
 export type DomainChanged = {
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     domain: string;
@@ -1096,9 +1097,10 @@ export type EngramChanged = {
      */
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     /**
@@ -3048,9 +3050,10 @@ export type ReflectionChanged = {
      */
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     domain: string;
@@ -3386,7 +3389,7 @@ export type ReflectionRefreshRequested = {
      */
     by?: string | null;
     /**
-     * The display name of `by`, when the account has one.
+     * The name a person reads for `by`, when it is not `by` itself.
      */
     by_display?: string | null;
 };
@@ -5959,7 +5962,7 @@ export type GetDomainDraftsError = GetDomainDraftsErrors[keyof GetDomainDraftsEr
 
 export type GetDomainDraftsResponses = {
     /**
-     * Every actor holding drafts here, by name and count, ordered by actor. Empty when nobody is. `actor_display` is the account's display name, absent when it has none other than its login.
+     * Every actor holding drafts here, by name and count, ordered by actor. Empty when nobody is. `actor_display` is the display name of the account or the agent of the loops, absent when it has none other than `actor`.
      */
     200: {
         [key: string]: unknown;
@@ -6367,7 +6370,7 @@ export type GetEngramResponses = {
     /**
      * The engine's own read payload, unchanged.
      *
-     * On a domain that reviews changes a read answers the caller's own draft of the page where they hold one, and `draft` is true. At a path a draft share-link was minted on, the grantee's read answers the author's draft instead, with `draft` true and `draft_owner` naming them: a draft standing where the team's page stands must never be mistaken for that page, so a client shows whose work it is. Both keys are absent on every ordinary read. `draft_owner_display` is the draft owner's display name and `actor_display` maps each person's actor (`human:<login>`) in the frontmatter's `generated.by` and `verified[].by` to theirs; each is absent when no such name has a display name other than its login.
+     * On a domain that reviews changes a read answers the caller's own draft of the page where they hold one, and `draft` is true. At a path a draft share-link was minted on, the grantee's read answers the author's draft instead, with `draft` true and `draft_owner` naming them: a draft standing where the team's page stands must never be mistaken for that page, so a client shows whose work it is. Both keys are absent on every ordinary read. `draft_owner_display` is the draft owner's display name. `actor_display` maps an actor in the frontmatter's `generated.by` and `verified[].by` to the name a person reads: a person's actor (`human:<login>`) to the display name, an agent's (`<client>/<version>-for-<login>`) to the client without its version and who it works for, an agent of the loops (`...-for-agent:<name>`) to its display name. Each is absent when it would only repeat the name.
      */
     200: {
         [key: string]: unknown;
@@ -8790,7 +8793,7 @@ export type ListReflectionThreadsError = ListReflectionThreadsErrors[keyof ListR
 
 export type ListReflectionThreadsResponses = {
     /**
-     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page; `anchor.state` is `found`, `text_changed` or `section_gone` (always `found` for `_page`); `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. A person's `author` carries `display`, the account's display name, when it has one other than its login.
+     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page; `anchor.state` is `found`, `text_changed` or `section_gone` (always `found` for `_page`); `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. An `author` carries `display`, the name a person reads, when it is not `name`: an account's display name, for an agent (`claude-code/2.0 for ada`) its client without the version and who it works for (`claude-code for Ada Lovelace`), and for an agent of the loops its display name.
      */
     200: {
         [key: string]: unknown;
@@ -9020,7 +9023,7 @@ export type GetReflectionError = GetReflectionErrors[keyof GetReflectionErrors];
 
 export type GetReflectionResponses = {
     /**
-     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here; then it carries `reason`, `not_registered` (no such domain here), `not_asked` (its domain comes from a connected server this caller or page does not ask), `no_answer` (its server did not answer) or `cut` (its server cut its answer short), and `note`, the reason in one sentence); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
+     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here; then it carries `reason`, `not_registered` (no such domain here), `not_asked` (its domain comes from a connected server this caller or page does not ask), `no_answer` (its server did not answer) or `cut` (its server cut its answer short), and `note`, the reason in one sentence); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the name a person reads, present when it is not the stored name: an account's display name, or for an agent its client and who it works for. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
      */
     200: ReflectionDoc;
 };

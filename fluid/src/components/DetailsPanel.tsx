@@ -23,7 +23,7 @@ import { Copy } from "lucide-react";
 import { Link } from "react-router";
 
 import type { EngramFrontmatter, VerifiedEntry } from "../api/engram";
-import { actorLogin, formatActor, formatDay, formatDayLong } from "../format";
+import { actorTitle, formatActor, formatDay, formatDayLong } from "../format";
 import { tagRoute } from "../paths";
 import { AttachmentsSection } from "./AttachmentsSection";
 import { Chip, FOCUS_RING, IconButton, RAIL_LABEL } from "./primitives";
@@ -65,6 +65,7 @@ export function DetailsPanel({
   const validity = validityOf(frontmatter);
   const stamp = latestVerification(verified, actorDisplay);
   const verifier = verified[verified.length - 1]?.by;
+  const verifierDisplay = verifier ? actorDisplay?.[verifier] : undefined;
 
   return (
     <>
@@ -105,7 +106,9 @@ export function DetailsPanel({
           )}
           {generatedBy !== null && (
             <Row label="Captured by">
-              <span title={actorLogin(generatedBy)}>
+              <span
+                title={actorTitle(generatedBy, actorDisplay?.[generatedBy])}
+              >
                 {withModel(
                   formatActor(generatedBy, actorDisplay?.[generatedBy]),
                   generatedModel,
@@ -115,7 +118,7 @@ export function DetailsPanel({
           )}
           {stamp !== null && (
             <Row label="Verified">
-              <span title={actorLogin(verifier)}>{stamp}</span>
+              <span title={actorTitle(verifier, verifierDisplay)}>{stamp}</span>
             </Row>
           )}
           <Row label="Address">

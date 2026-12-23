@@ -10469,6 +10469,69 @@ mod tests {
         );
     }
 
+    /// What a write records reads back as the client and the account it was
+    /// for, in both spellings it is stored in: a thread entry's and
+    /// `generated.by`'s. Where it cannot, it reads as nothing, and never as
+    /// somebody else.
+    #[test]
+    fn a_composed_actor_reads_back_as_who_it_was_for() {
+        use crystalline_engine::agent_name::{AgentName, WorksFor};
+
+        let stored = |account: Option<&str>, client: &str| {
+            let actor = compose_actor(account, Some(client)).unwrap();
+            [
+                crystalline_core::threads::sanitize_name(&actor),
+                sanitize_actor(&actor),
+            ]
+        };
+        let long = format!("{}/2.0", "long-client-".repeat(20));
+        for (account, client, name) in [
+            ("ada", "claude-code/2.0", "claude-code"),
+            ("ada", "Some Client (beta)/2.0", "Some-Client"),
+            ("ada", "tool for bob/1.0", "tool-bob"),
+            ("bob-for-ada", "claude-code/2.0", "claude-code"),
+            ("ada@corp.example", "claude-code/2.0", "claude-code"),
+        ] {
+            for text in stored(Some(account), client) {
+                let read = AgentName::parse(&text).unwrap();
+                assert_eq!(read.works_for, WorksFor::Login(account), "{text}");
+                assert!(read.client.starts_with(name), "{text}: {read:?}");
+                assert!(!read.client.contains('/'), "{text}: {read:?}");
+            }
+        }
+        for text in stored(Some("agent:nightly"), "claude-code/2.0") {
+            assert_eq!(
+                AgentName::parse(&text).unwrap().works_for,
+                WorksFor::Itself("nightly"),
+                "{text}"
+            );
+        }
+        for text in stored(None, "claude-code/2.0") {
+            assert_eq!(
+                AgentName::parse(&text).unwrap().display(None),
+                "claude-code"
+            );
+        }
+        // Cut to the longest name there is: the account is whole, and the
+        // spelling with hyphens could be one long login.
+        let [thread, by] = stored(Some("ada"), &long);
+        assert_eq!(by.chars().count(), ACTOR_MAX_CHARS);
+        assert_eq!(
+            AgentName::parse(&thread).unwrap().works_for,
+            WorksFor::Login("ada")
+        );
+        assert_eq!(AgentName::parse(&by), None);
+        // A login that leaves no room for a client stands alone.
+        let login = format!("{}-for-ada", "x".repeat(ACTOR_MAX_CHARS - 10));
+        for text in stored(Some(&login), "claude-code/2.0") {
+            assert_eq!(AgentName::parse(&text), None, "{text}");
+        }
+        // A colon a thread entry replaced can look like a second join.
+        let [thread, _] = stored(Some("ada"), "x:for:bob");
+        assert_eq!(thread, "x for bob for ada");
+        assert_eq!(AgentName::parse(&thread), None);
+    }
+
     /// A headless run may split, so both files of a split are noted for the
     /// run's pull request: the source it edited and the engram it created.
     #[test]
