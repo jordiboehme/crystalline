@@ -91,8 +91,9 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 # gh api [flags] <path>: answers with the file $FAKE/<path, with / as _ and
-# without the query>. No file is a 404, a file named .error is a 503. Several
-# files (.2) are the pages of a --paginate call.
+# without the query>. No file is a 404, a file named .error is a 503, or what gh
+# says when the file holds a text. Several files (.2) are the pages of a
+# --paginate call.
 [ "$1" = api ] || exit 64
 shift
 method=GET path='' pages=''
@@ -108,6 +109,10 @@ while [ "$#" -gt 0 ]; do
 done
 file="$FAKE/$(sed 's/?.*//; s|/|_|g' <<<"$path")"
 if [ "$method" != GET ]; then echo "$method $path" >>"$FAKE/requests"; fi
+if [ -s "$file.error" ]; then
+  cat "$file.error" >&2
+  exit 1
+fi
 if [ -e "$file.error" ]; then
   echo '{"message":"No server is currently available to service your request."}'
   echo 'gh: No server is currently available to service your request. (HTTP 503)' >&2
@@ -229,29 +234,78 @@ reset
 add_run 7 12 fix/a aaa aaa owner/repo failed-tests-49695682283-1
 check 'attempt 12 with a real failure is only kept' 0 '' 'keep: test (ubuntu-latest)' sweep
 
-# An error of the API never restarts the run it hit, fails the sweep and does
-# not hold up the other runs.
+# An error of the API never restarts the run it hit and does not hold up the
+# other runs. An outage of the API is a warning, because the next sweep looks
+# again. Every other error fails the sweep.
+forbidden='gh: Resource not accessible by integration (HTTP 403)'
 for broken in git_ref_heads_fix_a actions_runs_7_attempts_1_jobs; do
   reset
   add_run 7 1 fix/a aaa aaa owner/repo "$lost"
   add_run 8 1 fix/b ccc ccc owner/repo "$lost"
   : >"${api}_$broken.error"
+  check "an outage of the API ($broken)" 0 "$rerun_8" '::warning::' sweep
+  reset
+  add_run 7 1 fix/a aaa aaa owner/repo "$lost"
+  add_run 8 1 fix/b ccc ccc owner/repo "$lost"
+  echo "$forbidden" >"${api}_$broken.error"
   check "an API error ($broken)" 1 "$rerun_8" '::error::' sweep
 done
 reset
 add_run 7 1 fix/a aaa aaa owner/repo "$lost"
 for f in "${api}"_check-runs_7*_annotations; do : >"$f.error"; done
+check 'an outage of the API (annotations)' 0 '' '::warning::' sweep
+for f in "${api}"_check-runs_7*_annotations; do echo "$forbidden" >"$f.error"; done
 check 'an API error (annotations)' 1 '' '::error::' sweep
-reset
-: >"${api}_actions_workflows_ci.yml_runs.error"
-check 'an API error (list of runs)' 1 '' '::error::' sweep
-reset
-echo '{"message":"odd"}' >"${api}_actions_workflows_ci.yml_runs"
-check 'an answer without a list of runs' 1 '' '::error::' sweep
 reset
 add_run 7 1 fix/a aaa aaa owner/repo "$lost"
 : >"${api}_actions_runs_7_rerun-failed-jobs.error"
+check 'an outage of the API (restart)' 0 "$rerun_7" '::warning::' sweep
+echo "$forbidden" >"${api}_actions_runs_7_rerun-failed-jobs.error"
+: >"$FAKE/requests"
 check 'a restart GitHub refuses' 1 "$rerun_7" '::error::' sweep
+
+# One real error is enough, in whatever order the runs come.
+for broken in 'fix_a fix_b' 'fix_b fix_a'; do
+  reset
+  add_run 7 1 fix/a aaa aaa owner/repo "$lost"
+  add_run 8 1 fix/b ccc ccc owner/repo "$lost"
+  : >"${api}_git_ref_heads_${broken% *}.error"
+  echo "$forbidden" >"${api}_git_ref_heads_${broken#* }.error"
+  check "an outage and an error ($broken)" 1 '' '::error::' sweep
+done
+
+# What gh says about an outage, and about anything else.
+runs="${api}_actions_workflows_ci.yml_runs"
+while IFS= read -r says; do
+  reset
+  printf '%b\n' "$says" >"$runs.error"
+  check "the list of runs: $says" 0 '' '::warning::' sweep
+done <<'SAYS'
+gh: Server Error (HTTP 500)
+gh: HTTP 502
+gh: No server is currently available to service your request. (HTTP 503)
+error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com
+Get "https://api.github.com/repos/owner/repo": dial tcp 140.82.121.6:443: i/o timeout
+Post "https://api.github.com/repos/owner/repo": EOF
+unexpected EOF
+SAYS
+while IFS= read -r says; do
+  reset
+  printf '%s\n' "$says" >"$runs.error"
+  check "the list of runs: $says" 1 '' '::error::' sweep
+done <<'SAYS'
+gh: Bad credentials (HTTP 401)
+gh: API rate limit exceeded for installation. (HTTP 403)
+gh: HTTP 404
+gh: Validation Failed: HTTP 500 is no value (HTTP 422)
+gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.
+SAYS
+reset
+echo '{"message":"odd"}' >"$runs"
+check 'an answer without a list of runs' 1 '' '::error::' sweep
+reset
+echo '{"workflow_runs": [' >"$runs"
+check 'a list of runs that breaks off' 1 '' '::error::' sweep
 
 reset
 add_run 7 1 fix/a aaa aaa owner/repo hand-empty
@@ -284,6 +338,9 @@ check 'run says rerun' 0 '' 'rerun' run 7 3 --dry-run
 check 'run without --dry-run is refused' 2 '' 'usage' run 7 3
 check 'run wants numbers' 2 '' 'usage' run 7 x --dry-run
 check 'run of an unknown attempt' 1 '' '::error::' run 7 4 --dry-run
+reset
+: >"${api}_actions_runs_7_attempts_3_jobs.error"
+check 'run fails also on an outage' 1 '' '::error::' run 7 3 --dry-run
 check 'an unknown command' 2 '' 'usage' restart
 check 'an unknown flag' 2 '' 'usage' sweep --dryrun
 

@@ -96,6 +96,7 @@ jobs:
         with:
           name: fluid-dist
           path: fluid/dist
+          overwrite: true
           if-no-files-found: error
           # The action skips dotfiles by default and the index.html guard in
           # the build legs would never notice one missing; a future vite
@@ -446,6 +447,7 @@ jobs:
         with:
           name: crystalline-${{ matrix.platform }}
           path: dist/${{ steps.stage.outputs.name }}.${{ matrix.archive_ext }}
+          overwrite: true
           if-no-files-found: error
 
       # .deb packages: only the two musl legs produce one, since a static
@@ -499,6 +501,7 @@ jobs:
         with:
           name: crystalline-deb-${{ matrix.deb_arch }}
           path: dist/crystalline_*.deb
+          overwrite: true
           if-no-files-found: error
 
       # .msi package: only the two Windows legs produce one, built with the
@@ -857,6 +860,7 @@ jobs:
         with:
           name: msi-logs-${{ matrix.platform }}
           path: ${{ runner.temp }}/msi-*.log
+          overwrite: true
           if-no-files-found: warn
 
       # The definition as Task Scheduler stores it, from the smoke test and
@@ -867,6 +871,7 @@ jobs:
         with:
           name: daemon-task-export-${{ matrix.platform }}
           path: ${{ runner.temp }}/daemon-task-export*.xml
+          overwrite: true
           if-no-files-found: warn
 
       - name: Upload .msi artifact
@@ -875,4 +880,5 @@ jobs:
         with:
           name: crystalline-msi-${{ matrix.platform }}
           path: dist/*.msi
+          overwrite: true
           if-no-files-found: error

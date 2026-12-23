@@ -245,6 +245,7 @@ jobs:
         with:
           name: crystalline-macos-universal
           path: universal/crystalline
+          overwrite: true
           if-no-files-found: error
 
   mcpb:
@@ -357,6 +358,7 @@ jobs:
         with:
           name: mcpb-bundles
           path: mcpb-out/*.mcpb
+          overwrite: true
           if-no-files-found: error
 
       # Skill zips: crystalline-claude-desktop-skill carries the consolidated
@@ -389,6 +391,7 @@ jobs:
         with:
           name: skill-zips
           path: skill-out/*.zip
+          overwrite: true
           if-no-files-found: error
 
   # CycloneDX SBOMs: one per release target for the Rust binary (the crates
@@ -515,6 +518,7 @@ jobs:
         with:
           name: sboms
           path: sbom/*.cdx.json
+          overwrite: true
           if-no-files-found: error
 
   # The release's SHA256SUMS, made once here for the signing job. The steps
@@ -584,6 +588,7 @@ jobs:
         with:
           name: release-sums
           path: release/SHA256SUMS
+          overwrite: true
           if-no-files-found: error
           # Only this run needs it; a signed file for a release that may
           # never ship should not linger.
@@ -731,6 +736,7 @@ jobs:
           path: |
             signing/SHA256SUMS.minisig
             signing/SHA256SUMS.minisig2
+          overwrite: true
           if-no-files-found: error
           retention-days: 1
 

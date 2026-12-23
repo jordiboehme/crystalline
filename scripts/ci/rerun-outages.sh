@@ -10,7 +10,10 @@
 # no longer the newest one of its branch. Attempt 12 is the last: such a run
 # gets a ::warning:: with its address instead. With --dry-run it restarts
 # nothing. An error of the API never reads as a restart: the run it hit is
-# left alone, the other runs are still looked at, and the exit status is 1.
+# left alone, and the other runs are still looked at. When GitHub answered with
+# a 5xx or did not answer at all, that is one more outage: it gets a
+# ::warning::, and the next sweep looks again. Any other error is an ::error::
+# and makes the exit status 1.
 #
 #   bash scripts/ci/rerun-outages.sh run <run-id> <attempt> --dry-run
 #
@@ -128,9 +131,25 @@ get() {
   fi
 }
 
+# Whether $tmp/err is what gh says about a 5xx, or about a request that got no
+# answer or only a part of one.
+no_answer() {
+  grep -qE '(^gh: |\()HTTP 5[0-9][0-9]\)?$' "$tmp/err" \
+    || grep -qE '^(error connecting to |(Get|Post) "?https?://|unexpected EOF|read tcp |stream error: |http2: )' "$tmp/err"
+}
+
+# The status of `api_error` for an outage in a sweep. Its callers pass the
+# status on with a plain `return`.
+outage=3
+sweeping=false
+
 api_error() {
-  echo "::error::$1: $(tr '\r\n' '  ' <"$tmp/err")" >&2
-  return 1
+  local kind=error status=1
+  if [ "$sweeping" = true ] && no_answer; then
+    kind=warning status=$outage
+  fi
+  echo "::$kind::$1: $(tr '\r\n' '  ' <"$tmp/err")" >&2
+  return "$status"
 }
 
 # Writes the jobs of one attempt in the form `decide` reads. Fails when any
@@ -140,9 +159,9 @@ collect() {
   local run="$1" attempt="$2" out="$3" id counts found expected
   : >"$tmp/err"
   get "$tmp/jobs" "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --paginate \
-    || api_error "could not read the jobs of run $run attempt $attempt" || return 1
+    || api_error "could not read the jobs of run $run attempt $attempt" || return
   counts="$(jq -rs '"\(map(.jobs[]) | length) \(.[0].total_count)"' "$tmp/jobs" 2>"$tmp/err")" \
-    || api_error "could not count the jobs of run $run attempt $attempt" || return 1
+    || api_error "could not count the jobs of run $run attempt $attempt" || return
   read -r found expected <<<"$counts"
   if [ "$found" = 0 ] || [ "$found" != "$expected" ]; then
     echo "found $found, expected $expected" >"$tmp/err"
@@ -153,15 +172,15 @@ collect() {
   # the id of its check run.
   jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id' \
     "$tmp/jobs" >"$tmp/ids" 2>"$tmp/err" \
-    || api_error "could not read the job ids of run $run attempt $attempt" || return 1
+    || api_error "could not read the job ids of run $run attempt $attempt" || return
   : >"$tmp/annotations"
   while read -r id; do
     get "$tmp/page" "repos/$repo/check-runs/$id/annotations?per_page=100" --paginate \
-      || api_error "could not read the annotations of job $id in run $run" || return 1
+      || api_error "could not read the annotations of job $id in run $run" || return
     jq -cs --arg id "$id" \
       '{id: $id, says: [.[][] | select(.annotation_level == "failure") | .message // ""]}' \
       "$tmp/page" >>"$tmp/annotations" 2>"$tmp/err" \
-      || api_error "could not read the annotations of job $id in run $run" || return 1
+      || api_error "could not read the annotations of job $id in run $run" || return
   done <"$tmp/ids"
 
   jq -s --slurpfile annotations "$tmp/annotations" '
@@ -169,32 +188,33 @@ collect() {
     | [.[].jobs[] | {name, conclusion, runner_id, steps: (.steps | length),
                      annotations: ($says[.id | tostring] // [])}]' \
     "$tmp/jobs" >"$out" 2>"$tmp/err" \
-    || api_error "could not put the jobs of run $run attempt $attempt together" || return 1
+    || api_error "could not put the jobs of run $run attempt $attempt together" || return
 }
 
-# Looks at one failed run and restarts it when it may. Returns 1 on an error.
+# Looks at one failed run and restarts it when it may. Fails on an error, with
+# the status of `api_error`.
 visit() {
   local run="$1" attempt="$2" sha="$3" branch="$4" dry_run="$5" tip answer
   # The lookup by name takes a / in a branch as it is, but not a # or a %.
   local ref
   ref="$(jq -rn --arg b "$branch" '$b | split("/") | map(@uri) | join("/")' 2>"$tmp/err")" \
-    || api_error "could not encode the branch of run $run" || return 1
+    || api_error "could not encode the branch of run $run" || return
   if ! get "$tmp/ref" "repos/$repo/git/ref/heads/$ref"; then
     if grep -q 'HTTP 404' "$tmp/err"; then
       echo "run $run: skipped, its branch $branch is gone"
       return 0
     fi
-    api_error "could not look up the branch of run $run" || return 1
+    api_error "could not look up the branch of run $run" || return
   fi
   : >"$tmp/err"
   tip="$(jq -er '.object.sha' "$tmp/ref" 2>"$tmp/err")" \
-    || api_error "could not read the newest commit of the branch of run $run" || return 1
+    || api_error "could not read the newest commit of the branch of run $run" || return
   if [ "$tip" != "$sha" ]; then
     echo "run $run: skipped, its commit is not the newest commit of $branch"
     return 0
   fi
 
-  collect "$run" "$attempt" "$tmp/collected" || return 1
+  collect "$run" "$attempt" "$tmp/collected" || return
   answer="$(decide "$tmp/collected")" || return 1
   if [ "$answer" != rerun ]; then
     echo "run $run attempt $attempt: $answer"
@@ -204,19 +224,20 @@ visit() {
     echo "run $run attempt $attempt: would restart its failed jobs"
   else
     gh api --method POST --silent "repos/$repo/actions/runs/$run/rerun-failed-jobs" 2>"$tmp/err" \
-      || api_error "could not restart run $run" || return 1
+      || api_error "could not restart run $run" || return
     echo "run $run attempt $attempt: restarted its failed jobs"
   fi
 }
 
 sweep() {
-  local dry_run="$1" since run attempt sha own branch failed=0
+  local dry_run="$1" since run attempt sha own branch status failed=0
+  sweeping=true
   # jq has the same clock on macOS and Linux; `date` takes other flags.
   since="$(jq -rn 'now - 86400 | floor | todate')"
   : >"$tmp/err"
   get "$tmp/runs" \
     "repos/$repo/actions/workflows/ci.yml/runs?status=failure&created=%3E%3D$since&per_page=100" --paginate \
-    || api_error "could not list the failed runs" || return 1
+    || api_error "could not list the failed runs" || return "$(($? == outage ? 0 : 1))"
   # The branch comes last, so `read` takes whatever it holds.
   jq -r --arg repo "$repo" '
     .workflow_runs[] | select(.conclusion == "failure")
@@ -232,7 +253,9 @@ sweep() {
     if [ "$own" != true ]; then
       echo "run $run: skipped, it comes from another repository"
     else
-      visit "$run" "$attempt" "$sha" "$branch" "$dry_run" </dev/null || failed=1
+      status=0
+      visit "$run" "$attempt" "$sha" "$branch" "$dry_run" </dev/null || status=$?
+      if [ "$status" -ne 0 ] && [ "$status" -ne "$outage" ]; then failed=1; fi
     fi
   done <"$tmp/list"
   return "$failed"
