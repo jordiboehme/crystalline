@@ -71,9 +71,9 @@ fn make_root(temp: &Path, pid: u32) -> PathBuf {
     );
 }
 
-/// Remove the stand-in folders in `temp` that are older than [`KEPT`] and
-/// belong to the owner of `own`. A link is never followed and an error
-/// leaves the folder where it is.
+/// Remove the stand-in folders in `temp` that are older than [`KEPT`], belong
+/// to the owner of `own` and hold only what this guard puts in one. A link is
+/// never followed and an error leaves the folder where it is.
 fn remove_old_roots(temp: &Path, own: &Path, now: SystemTime) {
     let (Ok(mine), Ok(entries)) = (std::fs::symlink_metadata(own), std::fs::read_dir(temp)) else {
         return;
@@ -91,10 +91,27 @@ fn remove_old_roots(temp: &Path, own: &Path, now: SystemTime) {
             .ok()
             .and_then(|at| now.duration_since(at).ok())
             .is_some_and(|age| age > KEPT);
-        if meta.is_dir() && same_owner(&meta, &mine) && old {
+        if meta.is_dir() && same_owner(&meta, &mine) && old && holds_only_kinds(&entry.path()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Whether everything in `root` is a real folder named after a kind this
+/// guard stands in for, so another program's folder of the same name is left
+/// alone. An empty one counts; one that cannot be read does not.
+fn holds_only_kinds(root: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    entries.all(|entry| {
+        entry.is_ok_and(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && ["config", "state", "roaming"]
+                    .iter()
+                    .any(|name| entry.file_name() == *name)
+        })
+    })
 }
 
 /// Whether `name` is `ct-<number>-<number>`.
@@ -212,6 +229,38 @@ mod tests {
         assert!(!at("ct-1-0").exists());
         for name in ["ct-2-0", "ct-3", "ct-a-0", "other-1-0", "ct-4-0"] {
             assert!(at(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_another_program_with_such_a_name_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let at = |name: &str| temp.path().join(name);
+        std::fs::create_dir_all(at("ct-8-0").join("state")).unwrap();
+        std::fs::write(at("ct-8-0").join("notes.txt"), "x").unwrap();
+        std::fs::create_dir_all(at("ct-8-1").join("data")).unwrap();
+        std::fs::create_dir(at("ct-8-2")).unwrap();
+        std::fs::write(at("ct-8-2").join("state"), "a file").unwrap();
+        std::fs::create_dir_all(at("ct-9-0").join("state")).unwrap();
+        for name in ["config", "state", "roaming"] {
+            std::fs::create_dir_all(at("ct-9-1").join(name)).unwrap();
+        }
+        std::fs::create_dir(at("ct-9-2")).unwrap();
+        let mut kept = vec!["ct-8-0", "ct-8-1", "ct-8-2"];
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(at("ct-8-3")).unwrap();
+            std::os::unix::fs::symlink(at("ct-9-0"), at("ct-8-3").join("state")).unwrap();
+            kept.push("ct-8-3");
+        }
+        let own = make_root(temp.path(), 6);
+
+        remove_old_roots(temp.path(), &own, SystemTime::now() + 2 * KEPT);
+        for name in kept {
+            assert!(at(name).exists(), "{name} must stay");
+        }
+        for name in ["ct-9-0", "ct-9-1", "ct-9-2"] {
+            assert!(!at(name).exists(), "{name} must go");
         }
     }
 
