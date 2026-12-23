@@ -1782,7 +1782,6 @@ fn map_file_commit(item: CommitListItem) -> FileCommit {
         sha: item.sha,
         at: author.date.unwrap_or_default(),
         author_name: author.name,
-        author_login: item.author.and_then(|account| account.login),
         message: item.commit.message,
     }
 }

@@ -2151,23 +2151,22 @@ async fn file_commits_maps_authors_with_and_without_an_account() {
         .file_commits(&origin(), "main", "a.md", 1, 30)
         .await
         .unwrap();
-    let expected = |sha: &str, login: Option<&str>| FileCommit {
+    let expected = |sha: &str| FileCommit {
         sha: sha.to_string(),
         at: "2026-11-02T09:30:00Z".to_string(),
         author_name: Some("Ada Author".to_string()),
-        author_login: login.map(str::to_string),
         message: "Edit the note\n\nWith a body.".to_string(),
     };
     assert_eq!(
         commits,
         vec![
-            expected("a1", Some("ada")),
-            expected("b2", None),
-            expected("c3", None),
+            expected("a1"),
+            expected("b2"),
+            expected("c3"),
             FileCommit {
                 at: String::new(),
                 author_name: None,
-                ..expected("d4", None)
+                ..expected("d4")
             },
         ]
     );

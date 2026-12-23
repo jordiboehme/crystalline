@@ -33,7 +33,6 @@ fn row(sha: &str, name: &str, message: &str) -> FileCommit {
         sha: sha.into(),
         at: "2026-12-01T10:00:00Z".into(),
         author_name: Some(name.into()),
-        author_login: None,
         message: message.into(),
     }
 }
@@ -629,26 +628,31 @@ async fn a_path_with_spaces_and_letters_of_other_alphabets_goes_out_as_it_is() {
 }
 
 #[tokio::test]
-async fn an_author_is_a_name_and_never_a_login_nobody_made_public() {
+async fn an_author_is_a_name_and_never_a_login() {
     let (team, shas) = three_versions().await;
     team.accounts(&[
         ("u4711", "u4711", Role::Editor),
         ("ada", "Ada Lovelace", Role::Editor),
+        ("kim", "kim@corp.example", Role::Editor),
     ])
     .await;
-    let from = |name: Option<&str>, login: Option<&str>| FileCommit {
+    let from = |name: Option<&str>| FileCommit {
         author_name: name.map(Into::into),
-        author_login: login.map(Into::into),
         ..row(&shas[0], "", "m")
     };
-    for (n, (name, login, shown)) in [
-        (Some("Ada Lovelace"), Some("ada"), json!(["Ada Lovelace"])),
-        (Some("U4711"), Some("octo"), json!(["Someone"])),
-        (None, Some("u4711"), json!(["Someone"])),
-        (None, Some("octo"), json!(["octo"])),
-        (Some("ada@corp.example"), None, json!(["Someone"])),
-        (Some("Eve\nBob, Cy"), None, json!(["Eve Bob Cy"])),
-        (None, None, json!([])),
+    for (n, (name, shown)) in [
+        (Some("Ada Lovelace"), "Ada Lovelace"),
+        // The login of an account here.
+        (Some("ada"), "Ada Lovelace"),
+        (Some("@ADA"), "Ada Lovelace"),
+        (Some("U4711"), "Someone"),
+        (Some("kim"), "Someone"),
+        // Nobody here.
+        (Some("octo"), "octo"),
+        (Some("ada@corp.example"), "Someone"),
+        (Some("Eve\nBob, Cy"), "Eve Bob Cy"),
+        (Some("  "), "Someone"),
+        (None, "Someone"),
     ]
     .into_iter()
     .enumerate()
@@ -664,11 +668,11 @@ async fn an_author_is_a_name_and_never_a_login_nobody_made_public() {
             .origin_update(Some("team"), &Scope::Unrestricted)
             .await
             .unwrap();
-        team.mock.set_file_commits(ALPHA, vec![from(name, login)]);
+        team.mock.set_file_commits(ALPHA, vec![from(name)]);
         assert_eq!(
             team.history(1).await["versions"][0]["authors"],
-            shown,
-            "{name:?} {login:?}"
+            json!([shown]),
+            "{name:?}"
         );
     }
 }

@@ -26,7 +26,7 @@ use crystalline_remote::reflections_backup as backup;
 use crystalline_remote::state::OriginState;
 
 use self::cache::{ListKey, Row, Rows, Text, TextKey};
-use super::backup_editors::{public_name, shows_login};
+use super::backup_editors::{NamedAccount, public_name};
 use super::reflection::ReflectionAccess;
 use super::*;
 use crate::params::ReadParams;
@@ -160,7 +160,7 @@ impl Engine {
                     continue;
                 }
                 let authors = match &page.kind {
-                    Kind::Engram { .. } => self.commit_authors(row, &mut known).await,
+                    Kind::Engram { .. } => vec![self.commit_author(row, &mut known).await],
                     Kind::Reflection { .. } => row.editors.clone(),
                 };
                 let server_backup =
@@ -349,46 +349,24 @@ impl Engine {
         Ok(rows)
     }
 
-    /// The author of an engram's commit, by the name git has or the GitHub
-    /// login, as the app names who shared a change. A login of this server
-    /// is shown only for an account that chose a name to be known by, and an
-    /// address never. `known` holds the names asked for already.
-    async fn commit_authors(&self, row: &Row, known: &mut HashMap<String, String>) -> Vec<String> {
-        let Some(author) = row.author_name.as_ref().or(row.author_login.as_ref()) else {
-            return Vec::new();
+    /// The author of an engram's commit, by the name git has, and [`SOMEONE`]
+    /// without one. The login of an account here shows that account's display
+    /// name. No login and no address is shown. `known` holds the names asked
+    /// for already.
+    async fn commit_author(&self, row: &Row, known: &mut HashMap<String, String>) -> String {
+        let Some(author) = &row.author_name else {
+            return SOMEONE.to_string();
         };
         if let Some(shown) = known.get(author) {
-            return vec![shown.clone()];
+            return shown.clone();
         }
-        let shown = if self.is_nameless_login(author).await {
-            SOMEONE.to_string()
-        } else {
-            public_name(author)
+        let shown = match self.account_named(author).await {
+            NamedAccount::Shows(name) => name,
+            NamedAccount::Nameless => SOMEONE.to_string(),
+            NamedAccount::None => public_name(author),
         };
         known.insert(author.clone(), shown.clone());
-        vec![shown]
-    }
-
-    /// Whether `name` is the login of an account here that has no display
-    /// name. When the accounts cannot be read, it might be.
-    async fn is_nameless_login(&self, name: &str) -> bool {
-        let login = backup_message::clean_name(name);
-        let login = login.trim_start_matches('@');
-        // No login holds a space, and most names of people do.
-        if login.is_empty() || login.contains(char::is_whitespace) {
-            return false;
-        }
-        let Some(access) = self.domain_access.get() else {
-            return false;
-        };
-        match access.account_contact(login).await {
-            Ok(Some(account)) => shows_login(&account.display, login),
-            Ok(None) => false,
-            Err(e) => {
-                tracing::warn!(error = %e, "an author's name could not be checked; showing nobody");
-                true
-            }
-        }
+        shown
     }
 
     /// The connection to GitHub, unless a rate limit pauses it.
@@ -479,7 +457,6 @@ impl Page {
             sha: commit.sha,
             at: commit.at,
             author_name: commit.author_name.filter(|name| !name.trim().is_empty()),
-            author_login: commit.author_login,
             message,
             editors,
         }

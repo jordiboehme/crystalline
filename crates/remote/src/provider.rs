@@ -233,11 +233,9 @@ pub struct FileCommit {
     pub sha: String,
     /// The author date as the forge sends it, empty when it sends none.
     pub at: String,
-    /// The git author's name.
+    /// The git author's name. The forge account linked to the author is left
+    /// out, because a history shows no login.
     pub author_name: Option<String>,
-    /// The login of the forge account linked to the author, `None` when the
-    /// forge links none.
-    pub author_login: Option<String>,
     /// The whole commit message.
     pub message: String,
 }

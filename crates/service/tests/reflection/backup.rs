@@ -2170,6 +2170,35 @@ async fn an_account_that_cannot_be_named_is_someone() {
     );
 }
 
+/// An agent may carry any name, also the login of an account. The message
+/// says neither the login nor that the person made the edit.
+#[tokio::test]
+async fn an_agent_with_the_login_of_an_account_is_someone() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    auth.add_user(
+        "login-a",
+        "Anna A",
+        None,
+        crystalline_service::rest::Role::Editor,
+        "pw12345678",
+    )
+    .await
+    .unwrap();
+    let agent = |name: &str| ReflectionCaller::agent(Scope::Unrestricted, name, false);
+    edit(&fx, "a.md", "One.", &agent("login-a")).await;
+    edit(&fx, "b.md", "One.", &agent("Login-A")).await;
+    edit(&fx, "c.md", "One.", &agent("claude-code")).await;
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!(
+            "{SUBJECT}\n\nEdited by:\nreflections/a.md: Someone\n\
+             reflections/b.md: Someone\nreflections/c.md: claude-code"
+        )
+    );
+}
+
 /// A change found on disk, a comment and a file have no line.
 #[tokio::test]
 async fn a_disk_change_and_a_comment_name_nobody() {

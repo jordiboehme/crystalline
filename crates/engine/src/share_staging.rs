@@ -456,7 +456,6 @@ mod tests {
                 sha: format!("{reference} {path} {page} {per_page}"),
                 at: String::new(),
                 author_name: None,
-                author_login: None,
                 message: String::new(),
             }])
         }

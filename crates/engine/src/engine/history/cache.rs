@@ -23,7 +23,6 @@ pub(super) struct Row {
     pub at: String,
     pub url: Option<String>,
     pub author_name: Option<String>,
-    pub author_login: Option<String>,
     /// The first line of the message, for an engram whose messages are shown.
     pub message: Option<String>,
     /// The names a backup's message holds for this page.

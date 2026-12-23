@@ -199,10 +199,6 @@ pub(super) struct UserRef {
 pub(super) struct CommitListItem {
     pub(super) sha: String,
     pub(super) commit: CommitDetail,
-    /// The GitHub account linked to the git author: `null` or `{}` when
-    /// GitHub links none.
-    #[serde(default)]
-    pub(super) author: Option<CommitAccount>,
 }
 
 /// The git commit inside a [`CommitListItem`].
@@ -219,12 +215,6 @@ pub(super) struct CommitSignature {
     pub(super) name: Option<String>,
     #[serde(default)]
     pub(super) date: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct CommitAccount {
-    #[serde(default)]
-    pub(super) login: Option<String>,
 }
 
 /// `GET .../pulls/{number}/reviews` entry.

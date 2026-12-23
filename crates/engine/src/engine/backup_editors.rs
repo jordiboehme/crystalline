@@ -4,7 +4,8 @@
 //! The notes are a file beside the domain's origin state and stay on this
 //! server: they hold logins, and the commit message, which the whole
 //! repository reads, holds only display names. A login is looked up when the
-//! backup runs, and one that answers no name goes out as "Someone".
+//! backup runs, and one that answers no name goes out as "Someone". So does an
+//! agent whose name is the login of an account.
 //!
 //! The notes are a side matter. A write never fails for them and a backup
 //! never waits for them: what cannot be read counts as no notes, and what
@@ -265,6 +266,17 @@ pub(super) fn shows_login(name: &str, login: &str) -> bool {
     plain(name) == plain(login)
 }
 
+/// What a name says when it is read as the login of an account here.
+pub(super) enum NamedAccount {
+    /// No account has that login.
+    None,
+    /// An account with this display name, which is neither the login nor an
+    /// address.
+    Shows(String),
+    /// An account with no name to show, or one that could not be looked up.
+    Nameless,
+}
+
 /// `name` for a text many people read: [`SOMEONE`] for one that shows an address.
 pub(super) fn public_name(name: &str) -> String {
     let name = backup_message::clean_name(name);
@@ -279,6 +291,33 @@ impl Engine {
     /// daemon, over its accounts; a second call changes nothing.
     pub fn set_display_names(&self, names: Arc<dyn DisplayNames>) {
         let _ = self.display_names.set(names);
+    }
+
+    /// The account whose login `name` is, in any letter case and with or
+    /// without the at sign of a mention. When the accounts cannot be read, it
+    /// might be one, so the answer is [`NamedAccount::Nameless`].
+    pub(super) async fn account_named(&self, name: &str) -> NamedAccount {
+        let login = backup_message::clean_name(name);
+        let login = login.trim_start_matches('@');
+        // No login holds a space, and most names of people do.
+        if login.is_empty() || login.contains(char::is_whitespace) {
+            return NamedAccount::None;
+        }
+        let Some(access) = self.domain_access.get() else {
+            return NamedAccount::None;
+        };
+        match access.account_contact(login).await {
+            Ok(None) => NamedAccount::None,
+            Ok(Some(account)) if shows_login(&account.display, login) => NamedAccount::Nameless,
+            Ok(Some(account)) => match public_name(&account.display) {
+                name if name == SOMEONE => NamedAccount::Nameless,
+                name => NamedAccount::Shows(name),
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "whether a name is a login could not be checked; showing nobody");
+                NamedAccount::Nameless
+            }
+        }
     }
 
     /// Note that `who` edited the page at `inner`, for its next backup. Called
@@ -426,6 +465,15 @@ impl Engine {
             })
             .collect();
         let shown = self.shown_names(domain, logins).await;
+        let agents: BTreeSet<&str> = edited
+            .iter()
+            .flat_map(|(_, notes)| notes.iter())
+            .filter_map(|note| match &note.who {
+                BackupEditor::Agent(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let agents = self.shown_agents(agents).await;
         let editors = edited
             .into_iter()
             .map(|(path, notes)| {
@@ -437,7 +485,10 @@ impl Engine {
                             .filter(|name| !shows_login(name, login))
                             .map(|name| public_name(name))
                             .unwrap_or_else(|| SOMEONE.to_string()),
-                        BackupEditor::Agent(name) => public_name(name),
+                        BackupEditor::Agent(name) => agents
+                            .get(name.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| SOMEONE.to_string()),
                         BackupEditor::Unnamed => SOMEONE.to_string(),
                     })
                     .collect();
@@ -445,6 +496,22 @@ impl Engine {
             })
             .collect();
         backup_message::compose(&format!("Back up the Reflection of {domain}"), &editors)
+    }
+
+    /// How each agent in `names` is named: by its own name, and not at all
+    /// when that is the login of an account. One whose check does not come in
+    /// time has no entry, because the backup does not wait for it.
+    async fn shown_agents<'a>(&self, names: BTreeSet<&'a str>) -> HashMap<&'a str, String> {
+        let mut shown = HashMap::new();
+        let _ = tokio::time::timeout(NAMES_WAIT, async {
+            for name in names {
+                if let NamedAccount::None = self.account_named(name).await {
+                    shown.insert(name, public_name(name));
+                }
+            }
+        })
+        .await;
+        shown
     }
 
     /// The display names of `logins`. Empty when nobody can be asked or no

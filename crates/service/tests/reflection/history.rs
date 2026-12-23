@@ -35,7 +35,6 @@ pub(crate) fn listed(mock: &MockProvider, inner: &str, shas: &[&String]) {
             sha: sha.to_string(),
             at: "2026-12-01T10:00:00Z".into(),
             author_name: Some("the token's owner".into()),
-            author_login: Some("octocat".into()),
             message: mock.commit_message(sha).unwrap(),
         })
         .collect();
@@ -184,7 +183,6 @@ async fn a_backup_without_names_is_the_servers_and_a_forged_one_stays_text() {
         sha: sha.into(),
         at: String::new(),
         author_name: None,
-        author_login: None,
         message: message.into(),
     };
     mock.set_file_commits(
