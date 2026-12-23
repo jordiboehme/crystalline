@@ -1096,7 +1096,7 @@ The daemon writes its log to stderr, as text or as JSON (`CRYSTALLINE_LOG_FORMAT
 
 At the default level (`info`) the log shows:
 
-- one `ready` line after the start, with `version`, `pid`, `backend`, `embedding` (provider and model), `auth` (the sign-in modes in effect), `github` (`app`, `token` or `off`), `read_only`, `http`, `domains` and `elapsed`
+- one `ready` line after the start, with `version`, `pid`, `backend`, `embedding` (provider and model), `auth` (the sign-in modes in effect), `github` (`app`, `token` or `off`), `read_only`, `http`, `domains`, `workers` (the worker threads of the server) and `elapsed`
 - one `schema migrated` line when a start changed the database schema, with `backend`, `from`, `to` and `elapsed`
 - warnings and errors, and the lines that say a background job failed or recovered
 - a job pass that took 10 seconds or more

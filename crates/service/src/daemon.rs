@@ -297,7 +297,7 @@ impl Shared {
         if self.exit_code() != 0 || self.ready_logged.swap(true, Ordering::SeqCst) {
             return;
         }
-        log_ready(&ready_facts(
+        let facts = ready_facts(
             &self.engine.config(),
             &self.engine.auth_mcp_state(),
             self.engine.github_app_configured(),
@@ -305,7 +305,11 @@ impl Shared {
             http,
             self.pid,
             self.started.elapsed(),
-        ));
+        );
+        log_ready(
+            &facts,
+            tokio::runtime::Handle::current().metrics().num_workers(),
+        );
     }
 
     /// The status the process exits with.
@@ -856,6 +860,9 @@ pub async fn run_serve(
         ready_logged: AtomicBool::new(false),
         update: update.clone(),
     });
+    // A warning when the workers were all busy for a while, so a statement
+    // logged as slow then is not blamed on the database.
+    tokio::spawn(crate::server_lag::run_server_lag(shared.watch()));
     // The extension's bounded life: started now, so a stub that dies before
     // it ever attaches (Desktop quitting mid-spawn) still ends this daemon.
     if exit_when_idle {
@@ -1853,7 +1860,7 @@ fn ready_facts(
 
 /// The one INFO `ready` line after a start, on the foreground and the
 /// `--daemon` path alike.
-fn log_ready(facts: &ReadyFacts) {
+fn log_ready(facts: &ReadyFacts, workers: usize) {
     tracing::info!(
         target: "crystalline_service::daemon",
         version = env!("CARGO_PKG_VERSION"),
@@ -1865,6 +1872,7 @@ fn log_ready(facts: &ReadyFacts) {
         read_only = facts.read_only,
         http = facts.http.as_str(),
         domains = facts.domains,
+        workers = workers,
         elapsed = ?facts.elapsed,
         "ready"
     );
@@ -5297,7 +5305,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || log_ready(&facts));
+        tracing::subscriber::with_default(subscriber, || log_ready(&facts, 3));
         let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert!(text.contains(" INFO "), "{text}");
         assert!(text.contains(" ready "), "{text}");
@@ -5312,6 +5320,7 @@ mod tests {
             "http=\"0.0.0.0:7411\"".to_string(),
             "domains=1".to_string(),
             "elapsed=1.5s".to_string(),
+            "workers=3".to_string(),
         ] {
             assert!(text.contains(&field), "{field} missing: {text}");
         }
