@@ -540,7 +540,43 @@ async fn only_a_curator_learns_that_a_page_is_held_back() {
     }
     let curator = list(&fx, "wide.md", &account("carl")).await.unwrap();
     assert_eq!(curator["newer_here"], true);
-    assert!(curator["held"].is_string());
+    let held = curator["held"].as_str().unwrap();
+    assert!(held.contains("sources"), "{held}");
+}
+
+/// A page is held back too when nobody can tell what it cites. Settling its
+/// sources would not help then, so the sentence names the other reason.
+#[tokio::test]
+async fn a_page_held_for_a_frontmatter_nobody_can_read_says_so() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    let first = commit(&fx, &mock).await;
+    let healthy = file(&fx, "a.md");
+    add(&auth, "carl", Role::Editor).await;
+    add(&auth, "vera", Role::Viewer).await;
+    for broken in [
+        "---\ntitle: A\n\n# A\n\nnever closed\n",
+        "---\nreflection: gone\n---\n\n# A\n",
+    ] {
+        std::fs::write(fx.root.join("reflections/a.md"), broken).unwrap();
+        let removed = commit(&fx, &mock).await;
+        assert_eq!(fx.engine.reflection_backup_held_back("eng"), ["a.md"]);
+        listed(&mock, "a.md", &[&removed, &first]);
+        let answer = list(&fx, "a.md", &account("carl")).await.unwrap();
+        let held = answer["held"].as_str().unwrap();
+        assert!(
+            held.contains("frontmatter") && !held.contains("fewer people"),
+            "{held}"
+        );
+        let reader = list(&fx, "a.md", &account("vera")).await.unwrap();
+        assert!(reader.get("held").is_none(), "{reader}");
+        std::fs::write(fx.root.join("reflections/a.md"), &healthy).unwrap();
+        commit(&fx, &mock).await;
+        let answer = list(&fx, "a.md", &account("carl")).await.unwrap();
+        assert_eq!(answer["held"], Value::Null, "{answer}");
+    }
 }
 
 #[tokio::test]

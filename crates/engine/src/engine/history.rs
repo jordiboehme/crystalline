@@ -52,6 +52,8 @@ const UNREADABLE: &str = "The history of this page cannot be read from GitHub. T
 
 const HELD: &str = "The page is not in the backup on GitHub, because it cites a domain fewer people may read. Settle its sources, and the next backup takes it along.";
 
+const HELD_UNREADABLE: &str = "The page is not in the backup on GitHub, because its frontmatter cannot be read in full and may hide a source. Correct it in the page's file, and the next backup takes the page along.";
+
 /// Which page's history.
 #[derive(Debug, Clone, Copy)]
 pub enum HistoryPage<'a> {
@@ -178,12 +180,23 @@ impl Engine {
             Kind::Engram { .. } => answer["newer_here"] = json!(track.newer_here),
             // That a page waits here says something about its sources, so
             // only who settles them learns it.
-            Kind::Reflection { inner, access, .. } if access.right >= ReflectionRight::Curate => {
+            Kind::Reflection {
+                inner,
+                access,
+                text,
+            } if access.right >= ReflectionRight::Curate => {
                 let held = self
                     .reflection_backup_held_back(&page.domain)
                     .contains(inner);
                 answer["newer_here"] = json!(track.newer_here);
-                answer["held"] = json!(held.then_some(HELD));
+                // A file that is not UTF-8 is held back too, and no reader
+                // gets this far with it.
+                let why = if r::provenance_unreadable(text) {
+                    HELD_UNREADABLE
+                } else {
+                    HELD
+                };
+                answer["held"] = json!(held.then_some(why));
             }
             Kind::Reflection { .. } => {}
         }
