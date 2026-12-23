@@ -736,6 +736,9 @@ pub struct HarnessDoctor {
     /// files of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills_covered_by: Option<String>,
+    /// The id of that harness, for the command that updates its skills.
+    #[serde(skip)]
+    pub skills_covered_by_id: Option<String>,
     /// A line worth reading beside the rest (Cursor beside Claude Code).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -5123,6 +5126,7 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
         skills_folder: is_profile.then(|| paths.skills_dir.display().to_string()),
         skills_covered_by: covered_by
             .map(|by| by.profile().skills_write.resolve().display().to_string()),
+        skills_covered_by_id: covered_by.map(|by| by.id().to_string()),
         note: None,
         skills_pending,
         skills_delivery: None,
@@ -7299,11 +7303,17 @@ pub fn render_human(report: &DoctorReport) -> String {
                 let _ = writeln!(out, "    skills: none installed");
             }
             // What refreshes this install: its session hook, or without one
-            // the start of its MCP server.
+            // the start of its MCP server, which can be a while off, so the
+            // command that does it now stands beside it. An install never
+            // updates the skills of a harness that covers this one.
             let at_mcp_start = has_no_session_hook(&h.name).then(|| {
                 let name =
                     HarnessKind::from_id(&h.name).map_or("the harness", |k| k.display_name());
-                format!("when {name} next starts the MCP server")
+                let now = match &h.skills_covered_by_id {
+                    Some(by) => format!("its skills come with `crystalline install {by}`"),
+                    None => format!("or now with `crystalline install {}`", h.name),
+                };
+                format!("when {name} next starts the MCP server, {now}")
             });
             if !h.skills_pending.is_empty() {
                 let when = match &at_mcp_start {

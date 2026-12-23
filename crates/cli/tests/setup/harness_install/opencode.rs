@@ -867,14 +867,14 @@ fn the_texts_about_the_refresh_name_the_mcp_server() {
     let block = doctor_block(&b);
     assert!(
         block.contains(&format!(
-            "installed by 0.0.1, this binary is {} (refreshes when OpenCode next starts the MCP server)",
+            "installed by 0.0.1, this binary is {} (refreshes when OpenCode next starts the MCP server, or now with `crystalline install opencode`)",
             env!("CARGO_PKG_VERSION")
         )),
         "{block}"
     );
     assert!(
         block.contains(
-            "not installed yet: crystalline-routing (new in this version, installed when OpenCode next starts the MCP server)"
+            "not installed yet: crystalline-routing (new in this version, installed when OpenCode next starts the MCP server, or now with `crystalline install opencode`)"
         ),
         "{block}"
     );
@@ -892,6 +892,42 @@ fn the_texts_about_the_refresh_name_the_mcp_server() {
         "{text}"
     );
     assert!(!text.contains("Session-start"), "{text}");
+}
+
+/// Beside Claude Code the skills are Claude Code's, and only its own install
+/// brings them up to date: doctor names that command, not OpenCode's.
+#[test]
+fn doctor_names_the_install_that_writes_the_covered_skills() {
+    let b = sandbox();
+    human(&b, &["install", "claude-code", "--skip-mcp"]);
+    human(&b, &["install", "opencode"]);
+    let mut book = receipt(&b);
+    let mut capture = Value::Null;
+    for row in book["installs"].as_array_mut().unwrap() {
+        row["version"] = json!("0.0.1");
+        for skill in row["skills"].as_array_mut().unwrap() {
+            if skill["name"] == "crystalline-capture" {
+                skill["sha256"] = json!(sha256("older text"));
+                capture = skill.clone();
+            }
+        }
+    }
+    assert!(capture.is_object(), "{book}");
+    write(&receipt_path(&b), book.to_string().as_bytes());
+    let skill = b.home.join(".claude/skills/crystalline-capture/SKILL.md");
+    write(&skill, b"older text");
+
+    let block = doctor_block(&b);
+    assert!(
+        block.contains(
+            "(refreshes when OpenCode next starts the MCP server, its skills come with `crystalline install claude-code`)"
+        ),
+        "{block}"
+    );
+    human(&b, &["install", "opencode"]);
+    assert_eq!(read(&skill), "older text");
+    human(&b, &["install", "claude-code", "--skip-mcp"]);
+    assert_ne!(read(&skill), "older text");
 }
 
 /// Only a session hook changes how a harness gets its skills, so doctor

@@ -2780,8 +2780,10 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
 /// do nothing here.
 ///
 /// The notices go to stderr, since stdout belongs to MCP, and a stderr
-/// nobody reads is no error. A failure is one of those notices, and a busy
-/// receipt lock costs at most its 200 ms, so the server starts either way.
+/// nobody reads is no error. A failed refresh of one install is one of those
+/// notices. A receipt that does not load and a lock that cannot be taken are
+/// passed over in silence, and a busy lock costs at most its 200 ms. The
+/// server starts either way.
 pub(crate) fn refresh_at_mcp_start(harness: Option<&str>) {
     if !harness.is_some_and(install_profile::has_no_session_hook) {
         return;
