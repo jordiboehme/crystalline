@@ -83,6 +83,18 @@ fn doctor_row(report: &Value) -> Option<Value> {
         .cloned()
 }
 
+/// The lines a person reads under OpenCode in doctor's output.
+fn doctor_block(b: &Sandbox) -> String {
+    let text = human(b, &["doctor"]);
+    let from = text.find("  opencode (").expect("listed");
+    text[from..]
+        .lines()
+        .enumerate()
+        .take_while(|(i, l)| *i == 0 || l.starts_with("    "))
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
 /// An `opencode` on the sandbox's PATH that runs `body`.
 fn stand_in(b: &Sandbox, body: &str) {
     let path = b.bin.join("opencode");
@@ -360,7 +372,11 @@ fn claude_code_covers_the_skills_until_it_is_uninstalled() {
 
 #[test]
 fn opencode_1_is_refused_and_nothing_is_written() {
-    for answer in ["1.1.4", "opencode v1.1.4"] {
+    for (answer, version) in [
+        ("1.1.4", "1.1.4"),
+        ("opencode v1.1.4", "1.1.4"),
+        ("0.15.3", "0.15.3"),
+    ] {
         let b = sandbox();
         stand_in(&b, &format!("echo '{answer}'"));
         let out = cmd(&b)
@@ -372,9 +388,9 @@ fn opencode_1_is_refused_and_nothing_is_written() {
             .clone();
         let err = String::from_utf8_lossy(&out);
         assert!(
-            err.contains(
-                "OpenCode 1.1.4 is installed, but Crystalline needs OpenCode 2 or later. Update OpenCode and run the install again."
-            ),
+            err.contains(&format!(
+                "OpenCode {version} is installed, but Crystalline needs OpenCode 2 or later. Update OpenCode and run the install again."
+            )),
             "{err}"
         );
         assert!(!b.home.join("config/opencode").exists());
@@ -394,6 +410,10 @@ fn opencode_2_and_an_answer_without_a_version_go_on() {
         "echo '10.0.0'",
         "echo 'hello 1.2.3 there'",
         "echo 'local'",
+        // Preview builds of OpenCode 2 do not say which version they are.
+        "echo '0.0.0'",
+        "echo '0.0.0-next-202612150830'",
+        "echo 'opencode v0.0.0-dev-202612150830'",
         "exit 3",
         "echo '1.1.4'; exit 1",
     ] {
@@ -404,21 +424,50 @@ fn opencode_2_and_an_answer_without_a_version_go_on() {
     }
 }
 
+/// Stops a process a stand-in started, also when an assertion fails.
+struct Stop(libc::pid_t);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        // SAFETY: a plain signal to the child this test's script started.
+        unsafe {
+            libc::kill(self.0, libc::SIGKILL);
+        }
+    }
+}
+
 /// An `opencode` that never answers costs the five seconds and no more,
-/// also when a program it started keeps its output open.
+/// also when a program it started keeps its output open. The install goes
+/// on and no `sleep` stays behind.
 #[test]
 fn an_opencode_that_does_not_answer_does_not_hold_the_install() {
-    for body in ["exec /bin/sleep 60", "/bin/sleep 60 &\necho '1.1.4'"] {
+    // Each script notes the pid of its sleep: its own, which the install
+    // stops at the limit, and that of a child, which this test stops.
+    for (body, stopped_by_install) in [
+        ("echo $$ > PID\nexec /bin/sleep 60", true),
+        (
+            "/bin/sleep 60 &\necho $! > PID\necho 'opencode v2.5.1'",
+            false,
+        ),
+    ] {
         let b = sandbox();
-        stand_in(&b, body);
-        let started = std::time::Instant::now();
-        // The version may be known in the second case; what counts is that
-        // the command comes back.
-        let _ = cmd(&b).args(["install", "opencode"]).output().unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(30),
-            "{body}"
+        let pid_file = b.home.join("pid");
+        stand_in(
+            &b,
+            &body.replace("PID", &format!("'{}'", pid_file.display())),
         );
+        let started = std::time::Instant::now();
+        let out = cmd(&b).args(["install", "opencode"]).output().unwrap();
+        let took = started.elapsed();
+        let pid: libc::pid_t = read(&pid_file).trim().parse().unwrap();
+        if stopped_by_install {
+            // SAFETY: signal 0 only asks whether the process is there.
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "still running");
+        }
+        let _stop = (!stopped_by_install).then(|| Stop(pid));
+        assert!(took < std::time::Duration::from_secs(30), "{body}");
+        assert!(out.status.success(), "{body}: {out:?}");
+        assert!(json_file(&b).is_file(), "{body}");
     }
 }
 
@@ -444,14 +493,7 @@ fn doctor_after_an_install_is_up_to_date_and_misses_no_hook() {
     assert_eq!(d["settings_path"], file, "{d}");
     assert_eq!(d["skills_installed"], 6, "{d}");
     assert!(d["settings_parse_error"].is_null(), "{d}");
-    let text = human(&b, &["doctor"]);
-    let from = text.find("  opencode (").expect("listed");
-    let block: String = text[from..]
-        .lines()
-        .enumerate()
-        .take_while(|(i, l)| *i == 0 || l.starts_with("    "))
-        .map(|(_, l)| format!("{l}\n"))
-        .collect();
+    let block = doctor_block(&b);
     assert!(
         block.contains(&format!("MCP entry: up-to-date ({file})")),
         "{block}"
@@ -460,12 +502,15 @@ fn doctor_after_an_install_is_up_to_date_and_misses_no_hook() {
         assert!(!block.contains(wrong), "{wrong}: {block}");
     }
 
-    // The entry is gone, the install is still recorded: said without a word
+    // The file is gone, the install is still recorded: said without a word
     // about hooks.
-    std::fs::write(json_file(&b), PLAIN).unwrap();
-    let text = human(&b, &["doctor"]);
-    assert!(text.contains(&format!("MCP entry: missing ({file})")));
-    assert!(!text.contains("no settings/hooks file yet)\n    MCP entry: missing"));
+    std::fs::remove_file(json_file(&b)).unwrap();
+    let block = doctor_block(&b);
+    assert!(
+        block.contains(&format!("MCP entry: missing ({file})")),
+        "{block}"
+    );
+    assert!(!block.contains("hook"), "{block}");
 }
 
 /// A person's own OpenCode files, also a broken one, are no trace of ours.

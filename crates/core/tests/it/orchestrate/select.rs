@@ -28,7 +28,8 @@ use crystalline_core::provision::{harness_supports, parse_artifact_key};
 
 /// A temp `HOME` (with `COPILOT_HOME` and `XDG_CONFIG_HOME` unset, so Copilot
 /// and OpenCode resolve under it too) and a temp receipt folder, held under
-/// [`HOME_LOCK`]. Dropping it restores the variables before the lock is released, also when an assertion fails.
+/// [`HOME_LOCK`]. Dropping it restores the variables before the lock is
+/// released, also when an assertion fails.
 struct Sandbox {
     _home: tempfile::TempDir,
     receipt_dir: tempfile::TempDir,

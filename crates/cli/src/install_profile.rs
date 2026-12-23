@@ -144,7 +144,9 @@ fn refuse_old_version(harness: HarnessKind) -> anyhow::Result<()> {
 }
 
 /// The version in a `--version` answer that is `1.2.3` or `<cli> v1.2.3`,
-/// without the `v`; `None` for any other text.
+/// without the `v`; `None` for any other text, and for `0.0.0` with or
+/// without a suffix: preview builds call themselves `0.0.0-next-...`, which
+/// does not say what they are.
 fn version_in<'a>(line: &'a str, cli: &str) -> Option<&'a str> {
     let line = line.trim();
     let version = line
@@ -152,7 +154,7 @@ fn version_in<'a>(line: &'a str, cli: &str) -> Option<&'a str> {
         .and_then(|rest| rest.strip_prefix(' '))
         .unwrap_or(line);
     let version = version.strip_prefix('v').unwrap_or(version);
-    version_at_least(version, "0.0.0").then_some(version)
+    version_at_least(version, "0.0.1").then_some(version)
 }
 
 /// The text of a file and its parsed value: `Ok(None)` for a file that does
@@ -1375,6 +1377,12 @@ mod tests {
             ("", None),
             ("opencode", None),
             ("hello 1.2.3", None),
+            // A preview build does not say which version it is.
+            ("0.0.0", None),
+            ("0.0.0-next-202612150830", None),
+            ("opencode v0.0.0-dev-202612150830", None),
+            ("0.0.1", Some("0.0.1")),
+            ("0.15.3", Some("0.15.3")),
             ("1.2", None),
         ] {
             assert_eq!(version_in(line, "opencode"), version, "{line:?}");
