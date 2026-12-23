@@ -48,8 +48,8 @@ rds-iam = [
     "dep:aws-smithy-runtime-api",
 ]
 # The test seams another crate's tests read (a fixed RDS IAM token for one
-# database user, `postgres::iam_testing`) and nothing else. Off in every
-# released binary.
+# database user, `postgres::iam_testing`, and the reader that counts its calls,
+# `reader::CountingReader`) and nothing else. Off in every released binary.
 testing = []
 
 [dependencies]
@@ -112,6 +112,8 @@ candle-transformers = { workspace = true, optional = true, features = ["metal"] 
 candle-metal-kernels = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The guard that keeps this crate's tests out of the user's own folders.
+crystalline-core = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # The capture subscriber the log-level tests write into.
 tracing-subscriber = { workspace = true }

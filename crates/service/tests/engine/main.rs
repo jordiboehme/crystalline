@@ -36,6 +36,7 @@ mod search_coverage;
 mod similar;
 mod skill_engrams;
 mod skills_catalog;
+mod state_folder;
 #[cfg(unix)]
 mod sync_denied;
 mod sync_forward_refs;

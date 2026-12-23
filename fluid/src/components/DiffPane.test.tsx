@@ -96,6 +96,9 @@ describe("the diff pane", () => {
       "aria-readonly",
       "true",
     );
+    expect(
+      screen.getByRole("region", { name: "Changes in notes/a.md" }),
+    ).toHaveAttribute("tabindex", "0");
     expect(container.textContent).toContain("the new rule");
     expect(screen.getByText("Modified, 8 B to 8 B")).toBeInTheDocument();
   });
@@ -199,10 +202,16 @@ describe("the diff pane", () => {
     expect(lastFor(".cm-merge-b .cm-changedLine")).toContain(
       "var(--color-diff-added)",
     );
-    const changedText = lastFor(".cm-changedText");
-    expect(changedText).toContain("var(--color-diff-word)");
-    expect(changedText).toContain(".cm-merge-a .cm-changedText");
-    expect(changedText).toContain(".cm-merge-b .cm-changedText");
+    // A changed word wears the tone of its own line.
+    expect(lastFor(".cm-merge-a .cm-changedText")).toContain(
+      "var(--color-diff-removed-word)",
+    );
+    expect(lastFor(".cm-deletedChunk .cm-deletedText")).toContain(
+      "var(--color-diff-removed-word)",
+    );
+    expect(lastFor(".cm-merge-b .cm-changedText")).toContain(
+      "var(--color-diff-added-word)",
+    );
   });
 
   it("shows the problem when the read fails", async () => {

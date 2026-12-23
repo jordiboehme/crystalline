@@ -19,6 +19,12 @@ Read against v0.40.4 on 2026-12-22: of the files named below only `mcp.rs` and t
 v0.40.3. The server works out faster which domains a session may read. Its answers, refusals and limits are the same, so
 no fact below moved.
 
+Read against v0.41.0 on 2026-12-23: of the files named below only core and its reflect prompt, the engine's
+`automation.rs`, `automation_ctl.rs`, `mcp.rs`, `agent_gate.rs` and `crates/remote/src/lib.rs` changed since v0.40.4.
+What moved for the runner are the two rows marked "Read at 0.41.0" under [The MCP session](#the-mcp-session). The server
+also decides anew which files a run holds back from its share, and the prompt has the rule about the capture skill. Both
+reach the runner as they are. Every other fact below is the same, and the line numbers are still those of v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
@@ -118,7 +124,9 @@ marked below.
 | The MCP endpoint is the server URL with a trailing `/` trimmed and one `/` added. | `crates/cli/src/automation/client.rs:172-177` (`remote_mcp_config`) | `agent.py` |
 | A run's session sends `Authorization: Bearer <token>`, `X-Crystalline-Run-Domain` and `X-Crystalline-Run-Loop`. | `crates/cli/src/automation/client.rs:178-181`; `crates/service/src/mcp.rs:7707` (`RUN_DOMAIN_HEADER`), `:7714` (`RUN_LOOP_HEADER`) | `contract.py`, `agent.py` |
 | The server reads both run headers with `HeaderValue::to_str` and trims them, so only visible ASCII arrives. Since 0.40.3 the run domain is sent percent-encoded (`run_domain_header_value`) and decoded (`run_domain_of_header`, both in `mcp.rs`); the drift test covers the encoding. | `crates/service/src/mcp.rs:1627` (`header_text`), `:1631` (`to_str`) | `contract.py` (`run_domain_header`, `bindable`), `run.py` |
+| Since 0.41.0 an agent with both loops may call `write_engram`, `edit_engram` and `split_engram` in a session bound to reflect, on the domain of its reflect lease. The server decides it on every call from the agent behind the token; the headers only narrow. An agent with only the reflect loop is refused, and its prompt does not name the `crystalline-capture` skill and tells it to answer feedback in a thread or settle it as kept. (Read at 0.41.0.) | `crates/service/src/agent_gate.rs` (`loops_that_may`), engine (`automation_prompt`) | nothing: the runner sends the same token and headers, and the share carries the engrams |
 | A domain name may hold any alphanumeric character, Unicode included, plus `-`, `_` and `.`; so a valid domain name can need the encoding above, which v0.40.2 does not decode. | `crates/core/src/config/registration.rs:67` (`validate_domain_name`) | `run.py` (skips such a domain on a server before 0.40.3, `domain_unbindable`) |
+| The server sends its routing block as the instructions of the session, in `server/discover` and `initialize` alike: the domains the run may read, and what each is for. It is a short pointer instead when `skills.serve` is `auto` and the process was started for a harness with a session hook, when the caller's domains cannot be read, or when an agent holds no lease. (Read at 0.41.0.) | `crates/service/src/mcp.rs` (`http_arrival_info`, `instructions_variant`) | `agent.py` (reflect only) |
 
 The time of an agent's handshake is no fixed fact. Before 0.40.4 the server compares the readers of every pair of domains
 in it, so it grows with the square of their number. `agent.py` (`MCP_INIT_LIMIT_S`) gives it 60 s.

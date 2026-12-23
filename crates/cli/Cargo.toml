@@ -106,6 +106,8 @@ tracing-subscriber = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+# The guard that keeps this crate's tests out of the user's own folders.
+crystalline-core = { workspace = true, features = ["testing"] }
 # The fixed-key constructor (`SealKey::from_bytes`): a Postgres process test
 # seals a row with the key the daemon under test runs with.
 crystalline-remote = { workspace = true, features = ["testing"] }

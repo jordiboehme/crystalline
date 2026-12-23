@@ -3,6 +3,8 @@
 import asyncio
 import http.client
 import json
+import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,17 @@ def _clean_secrets():  # pyright: ignore[reportUnusedFunction]
     log.clear_secrets()
     yield
     log.clear_secrets()
+
+
+@pytest.fixture(autouse=True)
+def _no_thread_left(monkeypatch: pytest.MonkeyPatch):  # pyright: ignore[reportUnusedFunction]
+    """A check that was given up goes on in its thread, and would ask the next test's server."""
+    del monkeypatch  # its endpoint stays set until the threads ended
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "reverie-aws":
+            thread.join(10)
+            assert not thread.is_alive()
 
 
 def make(model: str) -> agent.BedrockConverseModel:
@@ -139,6 +152,12 @@ async def test_a_model_that_answers(
             "may not do bedrock:InvokeModelWithResponseStream",
         ),
         (403, "AccessDeniedException", "You don't have access to it.", "is enabled"),
+        (
+            400,
+            "ValidationException",
+            "The provided model identifier is invalid.",
+            "does not know the model",
+        ),
         (400, "ValidationException", "on-demand throughput isn't supported", "profile"),
         (
             404,
@@ -165,13 +184,49 @@ async def test_a_model_that_refuses(
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
         line, _ = await check(capsys)
     assert (line["event"], line["level"]) == ("bedrock_check_failed", "ERROR")
-    assert (line["aws_code"], line["status"]) == (code, status)
+    assert (line["aws_code"], line["http_status"]) == (code, status)
     assert line["aws_request_id"] == REQUEST_ID
+    # A log viewer can take `status` for the severity and show the error as something else.
+    assert "status" not in line
     assert line["aws_operation"] == "ConverseStream"
     assert line["error"] == f"{code}: {message}"
     assert hint in line["hint"]
     # A viewer that shows the message alone shows the reason and what to do.
     assert code in line["message"] and line["hint"] in line["message"]
+
+
+INVALID = (400, "ValidationException", "The provided model identifier is invalid.")
+NO_ENDING = "newer models have no such ending"
+
+
+@pytest.mark.parametrize(
+    ("model", "answer", "told"),
+    [
+        ("eu.anthropic.claude-sonnet-5-5-v1:0", INVALID, True),
+        ("eu.anthropic.claude-sonnet-5-5-v12:3", INVALID, True),
+        (CLAUDE, INVALID, False),
+        ("eu.example.model-v1:0-more", INVALID, False),
+        # The id is right: Bedrock refuses for another reason.
+        (
+            "eu.anthropic.claude-sonnet-5-5-v1:0",
+            (403, "AccessDeniedException", "no access to it"),
+            False,
+        ),
+    ],
+)
+async def test_an_invalid_id_with_a_version_ending_gets_a_hint(
+    model: str,
+    answer: tuple[int, str, str],
+    told: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with FakeAWS(answer) as aws:
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
+        line, _ = await check(capsys, model)
+    assert (NO_ENDING in line["hint"]) is told
+    if answer is INVALID:
+        assert "REVERIE_MODEL_ID" in line["hint"]
 
 
 async def test_a_wrong_signature_shows_the_code_only(
@@ -205,7 +260,7 @@ async def test_sts_that_refuses_the_role_is_told_from_bedrock(
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
         line, out = await check(capsys)
     assert line["aws_operation"] == "AssumeRoleWithWebIdentity"
-    assert (line["aws_code"], line["status"]) == ("AccessDenied", 403)
+    assert (line["aws_code"], line["http_status"]) == ("AccessDenied", 403)
     assert "trust policy" in line["hint"] and text in line["error"]
     assert "PLANTED" not in out
 
@@ -294,7 +349,13 @@ def test_the_checks_limits() -> None:
 
 
 async def run_outcome(
-    aws: FakeAWS, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    aws: FakeAWS,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    model: str = CLAUDE,
+    *,
+    loop: Loop = Loop.REFLECT,
+    instructions: str | None = None,
 ) -> tuple[Line, str, str]:
     """The `run_outcome` line of a run on `aws`, everything printed, and the recorded summary."""
     from pydantic_ai.models import override_allow_model_requests
@@ -303,16 +364,82 @@ async def run_outcome(
 
     class Bedrock:
         def factory(self) -> Any:
-            return lambda _s: make(CLAUDE)  # pyright: ignore[reportUnknownLambdaType]
+            return lambda _s: make(model)  # pyright: ignore[reportUnknownLambdaType]
 
-    async with FakeCrystalline(token=TOKEN) as fake, httpx2.AsyncClient() as http:
-        fake.domain(Loop.REFLECT, "eng").due = True
+    server = FakeCrystalline(token=TOKEN, instructions=instructions)
+    async with server as fake, httpx2.AsyncClient() as http:
+        fake.domain(loop, "eng").due = True
         with override_allow_model_requests(True):
-            await go(fake, http, Bedrock(), model_id=CLAUDE)  # pyright: ignore[reportArgumentType]
+            await go(fake, http, Bedrock(), loop=loop, model_id=model)  # pyright: ignore[reportArgumentType]
         summary = fake.records[0]["report"]["summary"]
     out = capsys.readouterr().out
     (line,) = events(out, "run_outcome")
     return line, out, summary
+
+
+# What the server gives as the instructions of an MCP session (mcp.rs: http_arrival_info).
+ROUTING = (
+    "CRYSTALLINE KNOWLEDGE ROUTING\n\nDomains:\neng: how we build\nops: how we run it\n"
+)
+POINTER = "CRYSTALLINE KNOWLEDGE ROUTING\n\nCall list_domains.\n"
+CACHE = {"cachePoint": {"type": "default"}}
+
+
+@pytest.mark.parametrize("block", [ROUTING, POINTER])
+async def test_a_reflect_run_gets_the_routing_block_after_the_prompt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], block: str
+) -> None:
+    with FakeAWS("skills", "text", text=SUMMARY) as aws:
+        line, out, _ = await run_outcome(aws, monkeypatch, capsys, instructions=block)
+    assert line["outcome"] == "done"
+    first, second = aws.bodies
+    # The server's prompt as it is, then the block; the one cache point covers both. Pydantic AI
+    # frames the block and says that a later one with the same id would replace it.
+    prompt, routing, point = first["system"]
+    assert prompt == {"text": "<fake prompt for reflect on eng>"}
+    assert routing["text"].startswith(
+        f'<pyai:context id="toolset:crystalline">\n{block.strip()}\n</pyai:context>\n'
+    )
+    assert point == CACHE
+    assert first["messages"] == [{"role": "user", "content": [{"text": "."}]}]
+    assert first["toolConfig"]["tools"][-1] == CACHE
+    # The same prefix in the next request, or nothing of it is read from the cache.
+    assert second["system"] == first["system"]
+    assert second["toolConfig"] == first["toolConfig"]
+    assert "ROUTING" not in json.dumps(second["messages"])
+    assert json.dumps(second).count("cachePoint") <= 4
+    # The log has its size only.
+    assert line["routing_chars"] == len(block.strip())
+    assert "KNOWLEDGE ROUTING" not in out
+
+
+@pytest.mark.parametrize(
+    ("loop", "block", "chars"),
+    [
+        (Loop.EVOLVE, ROUTING, None),
+        (Loop.REFLECT, None, 0),
+        (Loop.REFLECT, "", 0),
+        (Loop.REFLECT, " \n", 0),
+    ],
+)
+async def test_a_run_without_a_routing_block_sends_the_prompt_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    loop: Loop,
+    block: str | None,
+    chars: int | None,
+) -> None:
+    with FakeAWS("skills", "text", text=SUMMARY) as aws:
+        line, _, _ = await run_outcome(
+            aws, monkeypatch, capsys, loop=loop, instructions=block
+        )
+    assert line["outcome"] == "done"
+    assert line["routing_chars"] == chars
+    for body in aws.bodies:
+        assert body["system"] == [
+            {"text": f"<fake prompt for {loop.value} on eng>"},
+            CACHE,
+        ]
 
 
 async def test_a_run_that_bedrock_refuses_says_why(
@@ -321,7 +448,7 @@ async def test_a_run_that_bedrock_refuses_says_why(
     with FakeAWS((403, "AccessDeniedException", "no access to it")) as aws:
         line, out, summary = await run_outcome(aws, monkeypatch, capsys)
     assert (line["level"], line["outcome"]) == ("ERROR", "failed")
-    assert (line["aws_code"], line["status"]) == ("AccessDeniedException", 403)
+    assert (line["aws_code"], line["http_status"]) == ("AccessDeniedException", 403)
     assert line["aws_request_id"] == REQUEST_ID and line["hint"]
     assert (line["region"], line["model"]) == (REGION, CLAUDE)
     assert line["detail"] == "AccessDeniedException: no access to it"
@@ -331,6 +458,14 @@ async def test_a_run_that_bedrock_refuses_says_why(
     assert "AccessDeniedException" in summary
 
 
+async def test_a_run_with_an_invalid_id_gets_the_same_hint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FakeAWS(INVALID) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys, f"{CLAUDE}-v1:0")
+    assert NO_ENDING in line["hint"]
+
+
 async def test_an_answer_cut_at_the_maximum_is_named(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -338,7 +473,38 @@ async def test_an_answer_cut_at_the_maximum_is_named(
         line, _, _ = await run_outcome(aws, monkeypatch, capsys)
     # Recorded as the summary block says (a known limit), and the line is odd.
     assert (line["outcome"], line["finish_reason"]) == ("done", "length")
-    assert line["level"] == "WARN" and "cut off" in line["message"]
+    assert line["level"] == "WARN"
+    assert re.fullmatch(
+        r"the reflect run on eng ended: done, 1 item, after \d+s, under \$0\.01, "
+        r"but the last answer was cut off \(length\)",
+        line["message"],
+    ), line["message"]
+
+
+async def test_bedrocks_cache_tokens_are_part_of_the_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """Bedrock tells 8 input tokens beside the cache; Pydantic AI adds the cache to them."""
+    cache = {"cacheReadInputTokens": 10_000, "cacheWriteInputTokens": 2_000}
+    with FakeAWS(text=SUMMARY, cache=cache) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys)
+    assert line["requests"] == 1 and line["output_tokens"] == 1
+    assert line["input_tokens"] == 12_008
+    assert (line["cache_read_tokens"], line["cache_write_tokens"]) == (10_000, 2_000)
+    # $2.20 in, $0.11 cache read, $2.75 cache write, $11 out.
+    assert line["cost_usd"] == pytest.approx(
+        (8 * 2.2 + 10_000 * 0.11 + 2_000 * 2.75 + 11) / 1_000_000
+    )
+
+
+async def test_an_answer_without_token_counts_has_no_known_cost(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FakeAWS(text=SUMMARY, counts=False) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys)
+    assert line["outcome"] == "done" and "cost unknown" in line["message"]
+    assert (line["requests"], line["cost_usd"]) == (1, None)
+    assert line["cost_error"] == "no token counts in the answer"
 
 
 async def test_the_key_never_shows_when_bedrock_refuses_it(

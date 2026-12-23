@@ -25,6 +25,9 @@ overrides:
   # 0.5.0 (under @hey-api/openapi-ts, build time only) pins cross-spawn 7.0.6.
   # The fixes are in 7.1.0 and 7.1.1, in the same major, so keep it at the fixed release.
   "cross-spawn@<7.1.1": ^7.1.2
+  # GHSA-rfgr-cjwv-66j6: @hey-api/openapi-ts (build time only) resolves semver 7.8.4,
+  # the fix is in 7.8.6, in the same major.
+  "semver@>=7.0.0 <7.8.6": ^7.8.6
 minimumReleaseAgeExclude:
   - "@tanstack/react-virtual@3.15.0"
   - "@tanstack/virtual-core@3.21.0"

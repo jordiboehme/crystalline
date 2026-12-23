@@ -1,6 +1,6 @@
-"""Prices for the cost cap (design D5).
+"""Prices for the cost cap (design D5), and the meter of what a run used.
 
-genai-prices' bundled data (0.4.0) is asked first, with the provider `bedrock` (it matches the
+genai-prices' bundled data (0.4.1) is asked first, with the provider `bedrock` (it matches the
 provider `aws`); prices are never fetched (`update_in_background` is never called). For a model
 it does not know, `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK`
 are used.
@@ -13,13 +13,15 @@ from genai_prices import calc_price
 from genai_prices.data_snapshot import get_snapshot
 from pydantic_ai.usage import RequestUsage, RunUsage
 
+from reverie import failure
 from reverie.config import ConfigError, LoopSettings
 
 PROVIDER = "bedrock"
 _MTOK = Decimal(1_000_000)
 # Claude's cache prices relative to its input price, for the configured prices only: a cache
-# read costs 10 % of the input price and a (5-minute) cache write 125 %. With genai-prices'
-# data the model's own cache prices are used.
+# read costs 10 % of the input price and a (5-minute) cache write 125 %. The newest models take
+# 5 % for a read, so there the cost comes out too high, never too low. With genai-prices' data
+# the model's own cache prices are used.
 CACHE_READ_RATIO = Decimal("0.1")
 CACHE_WRITE_RATIO = Decimal("1.25")
 
@@ -36,8 +38,8 @@ class Price:
         """The usage's cost in USD."""
         if self.own_input_per_mtok is None or self.own_output_per_mtok is None:
             return calc_price(usage, self.model_id, provider_id=PROVIDER).total_price
-        # Assumes Bedrock's `input_tokens` include the cache reads and writes, as Pydantic AI
-        # normalises them (pydantic_ai.usage.UsageBase); the live check (Task 12) must confirm it.
+        # `input_tokens` include the cache reads and writes: Bedrock tells them apart, and
+        # Pydantic AI adds them up (pydantic_ai.usage.UsageBase; genai-prices' extractor).
         read = usage.cache_read_tokens
         written = usage.cache_write_tokens
         uncached = max(usage.input_tokens - read - written, 0)
@@ -48,6 +50,76 @@ class Price:
             + written * price_in * CACHE_WRITE_RATIO
         )
         return (input_cost + usage.output_tokens * self.own_output_per_mtok) / _MTOK
+
+
+# Why the cost of a run is unknown, as its log line says it.
+NO_PRICE = "no price known for the model"
+NO_COUNTS = "no token counts in the answer"
+
+
+def pricing_failed(e: Exception) -> str:
+    """The reason for a price that raised: the types only, never the library's text."""
+    *_, (_, types) = failure.chain(e)
+    return f"pricing failed ({types})"
+
+
+@dataclass
+class Meter:
+    """What one run used so far, the sum over the model's answers.
+
+    `run.py` makes it and reads it, because a stop or a lost lease cancels the agent, whose
+    result is lost then. A request without an answer is not in it.
+    """
+
+    requests: int = 0
+    input_tokens: int = 0
+    """With the cache reads and writes."""
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost: Decimal = Decimal(0)
+    """In USD, of the answers that had a price."""
+    cost_error: str | None = None
+    """Why `cost` does not hold every answer, the first reason; None while it does."""
+    no_price: str = NO_PRICE
+    """The reason for an answer that is added without a price."""
+
+    def add(self, usage: RequestUsage, price: Price | None) -> None:
+        """Count one answer; raises what the pricing raises, with the tokens counted.
+
+        Each answer is priced alone: a price tier (genai-prices `TieredPrices`, by the input
+        tokens of one request, as on Bedrock's Haiku 5.5 above 100k) must not apply to the
+        whole run.
+        """
+        self.requests += 1
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
+        self.cache_read_tokens += usage.cache_read_tokens
+        self.cache_write_tokens += usage.cache_write_tokens
+        error = None
+        try:
+            if price is None:
+                error = self.no_price
+            else:
+                self.cost += price.cost(usage)
+                if usage.unmeasured_requests:
+                    # Priced as if it had used nothing.
+                    error = NO_COUNTS
+        except Exception as e:
+            error = pricing_failed(e)
+            raise
+        finally:
+            self.cost_error = self.cost_error or error
+
+    def cost_text(self) -> str:
+        """The cost in the words of a log sentence."""
+        if self.cost_error is not None:
+            return "cost unknown"
+        if self.requests == 0:
+            return "no cost"
+        if 0 < self.cost < Decimal("0.01"):
+            return "under $0.01"
+        return f"about ${self.cost:.2f}"
 
 
 def _known(model_id: str) -> bool:

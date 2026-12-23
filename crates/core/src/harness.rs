@@ -24,7 +24,7 @@ pub use skill_delivery::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride}
 
 /// Which coding harness is being targeted. [`HarnessKind::id`] produces the
 /// stable spellings `claude-code`, `codex`, `copilot`, `cursor`, `kiro`,
-/// `gemini` and `qwen`, mirrored by the cli crate's `clap::ValueEnum`
+/// `gemini`, `qwen` and `opencode`, mirrored by the cli crate's `clap::ValueEnum`
 /// wrapper for identical CLI spellings.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum HarnessKind {
@@ -51,13 +51,16 @@ pub enum HarnessKind {
     /// Qwen Code: MCP and a SessionStart hook in ~/.qwen/settings.json,
     /// skills under ~/.qwen/skills.
     Qwen,
+    /// OpenCode 2 or later: MCP in opencode.json or opencode.jsonc and
+    /// skills, both in ~/.config/opencode. It has no session hook.
+    OpenCode,
 }
 
 impl HarnessKind {
     /// Every harness, in declaration order. Lists that walk all harnesses
     /// (provisioning, doctor) iterate this, so a new variant cannot be
     /// forgotten in one of them; a test pins that it is complete.
-    pub const ALL: [HarnessKind; 7] = [
+    pub const ALL: [HarnessKind; 8] = [
         HarnessKind::ClaudeCode,
         HarnessKind::Codex,
         HarnessKind::Copilot,
@@ -65,6 +68,7 @@ impl HarnessKind {
         HarnessKind::Kiro,
         HarnessKind::Gemini,
         HarnessKind::Qwen,
+        HarnessKind::OpenCode,
     ];
 
     /// This harness's row in the profile table.
@@ -84,6 +88,7 @@ impl HarnessKind {
             HarnessKind::Kiro => "kiro",
             HarnessKind::Gemini => "gemini",
             HarnessKind::Qwen => "qwen",
+            HarnessKind::OpenCode => "opencode",
         }
     }
 
@@ -99,6 +104,7 @@ impl HarnessKind {
             "kiro" => Some(HarnessKind::Kiro),
             "gemini" => Some(HarnessKind::Gemini),
             "qwen" => Some(HarnessKind::Qwen),
+            "opencode" => Some(HarnessKind::OpenCode),
             _ => None,
         }
     }
@@ -155,11 +161,12 @@ impl HarnessKind {
             HarnessKind::Kiro => "Kiro",
             HarnessKind::Gemini => "Gemini CLI",
             HarnessKind::Qwen => "Qwen Code",
+            HarnessKind::OpenCode => "OpenCode",
         }
     }
 
     /// The CLI binary that owns this harness's MCP registration. For the
-    /// four profile harnesses, whose MCP entry install writes into a file,
+    /// profile harnesses, whose MCP entry install writes into a file,
     /// it is the harness's own CLI and appears only in manual hints.
     pub fn cli(self) -> &'static str {
         match self {
@@ -170,6 +177,7 @@ impl HarnessKind {
             HarnessKind::Kiro => "kiro-cli",
             HarnessKind::Gemini => "gemini",
             HarnessKind::Qwen => "qwen",
+            HarnessKind::OpenCode => "opencode",
         }
     }
 
@@ -189,6 +197,7 @@ impl HarnessKind {
             HarnessKind::Kiro => &[&["kiro-cli"]],
             HarnessKind::Gemini => &[&["gemini"]],
             HarnessKind::Qwen => &[&["qwen"]],
+            HarnessKind::OpenCode => &[&["opencode"]],
         }
     }
 }
@@ -198,7 +207,8 @@ impl HarnessKind {
 /// onboarding trace without ever writing to them.
 pub struct HarnessPaths {
     /// The JSON file the hooks live in (`settings.json` for Claude Code, a
-    /// dedicated `hooks.json` for Codex).
+    /// dedicated `hooks.json` for Codex). The config folder itself for a
+    /// harness without a session hook ([`profile::HookDialect::None`]).
     pub settings: PathBuf,
     /// The folder each skill's `<name>/SKILL.md` is copied under.
     pub skills_dir: PathBuf,
@@ -237,8 +247,16 @@ pub fn harness_paths(harness: HarnessKind, project: bool) -> HarnessPaths {
         // The profile harnesses: the hook file and the skills folder from
         // their profile row, the same for both scopes. The project arm is
         // never reached, because install and uninstall refuse `--project`
-        // for these four.
-        (HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen, _) => {
+        // for them. A row without a hook file names the config folder
+        // here, which no caller may read as a file.
+        (
+            HarnessKind::Cursor
+            | HarnessKind::Kiro
+            | HarnessKind::Gemini
+            | HarnessKind::Qwen
+            | HarnessKind::OpenCode,
+            _,
+        ) => {
             let profile = harness.profile();
             HarnessPaths {
                 settings: profile
@@ -301,7 +319,11 @@ pub fn artifact_base(harness: HarnessKind, kind: ArtifactType) -> anyhow::Result
         // The profile harnesses provision no commands or agents yet
         // (`harness_supports` is false for them), so they have no base.
         (
-            HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen,
+            HarnessKind::Cursor
+            | HarnessKind::Kiro
+            | HarnessKind::Gemini
+            | HarnessKind::Qwen
+            | HarnessKind::OpenCode,
             ArtifactType::Commands | ArtifactType::Agents,
         ) => None,
     };
@@ -379,7 +401,8 @@ mod tests {
                 HarnessKind::Cursor => HarnessKind::Kiro,
                 HarnessKind::Kiro => HarnessKind::Gemini,
                 HarnessKind::Gemini => HarnessKind::Qwen,
-                HarnessKind::Qwen => HarnessKind::ClaudeCode,
+                HarnessKind::Qwen => HarnessKind::OpenCode,
+                HarnessKind::OpenCode => HarnessKind::ClaudeCode,
             }
         }
         let mut walked = vec![HarnessKind::ClaudeCode];
@@ -399,7 +422,8 @@ mod tests {
                 "cursor",
                 "kiro",
                 "gemini",
-                "qwen"
+                "qwen",
+                "opencode"
             ]
         );
         for k in HarnessKind::ALL {
@@ -407,14 +431,14 @@ mod tests {
         }
     }
 
-    /// The four new rows carry the landscape's facts; the gate and the
+    /// The profile rows carry the landscape's facts; the gate and the
     /// install flag start closed.
     #[test]
     fn the_new_profiles_hold_the_landscape_facts() {
         use profile::*;
         let c = HarnessKind::Cursor.profile();
         assert!(
-            matches!(c.mcp, McpStyle::JsonEntry { file, map_key: "mcpServers", shape: EntryShape::CursorStdio } if file == PathSpec::home(".cursor/mcp.json"))
+            matches!(c.mcp, McpStyle::JsonEntry { files, keys: &["mcpServers"], shape: EntryShape::CursorStdio } if files == [PathSpec::home(".cursor/mcp.json")])
         );
         assert!(
             matches!(c.hooks, HookDialect::FlatEventMap { file, event: "sessionStart" } if file == PathSpec::home(".cursor/hooks.json"))
@@ -456,16 +480,33 @@ mod tests {
             PathSpec::home(".qwen/skills")
         );
 
+        let o = HarnessKind::OpenCode.profile();
+        assert!(
+            matches!(o.mcp, McpStyle::JsonEntry { files, keys: &["mcp", "servers"], shape: EntryShape::CommandArray } if files == [
+                PathSpec::xdg_config("opencode/opencode.json"),
+                PathSpec::xdg_config("opencode/opencode.jsonc"),
+            ])
+        );
+        assert_eq!(o.hooks, HookDialect::None);
+        assert_eq!(o.command_spelling, CommandSpelling::Bare);
+        assert_eq!(o.config_root, PathSpec::xdg_config("opencode"));
+        assert_eq!(
+            o.skills_reads,
+            [
+                PathSpec::xdg_config("opencode/skills"),
+                PathSpec::home(".claude/skills"),
+                PathSpec::home(".agents/skills"),
+            ]
+        );
+
         for k in [
             HarnessKind::Cursor,
             HarnessKind::Kiro,
             HarnessKind::Gemini,
             HarnessKind::Qwen,
+            HarnessKind::OpenCode,
         ] {
-            assert!(
-                !k.profile().onboarding_verified,
-                "{k:?} is unverified in 0.22.1"
-            );
+            assert!(!k.profile().onboarding_verified, "{k:?} is unverified");
             assert!(!k.profile().is_legacy());
             assert!(k.profile().project.is_none());
         }
@@ -575,6 +616,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// OpenCode has no hook file, so the config folder stands in for it.
+    #[test]
+    fn harness_paths_of_opencode_name_its_config_folder() {
+        let paths = harness_paths(HarnessKind::OpenCode, false);
+        let folder = profile::HarnessRoots::of_user().xdg_config.join("opencode");
+        assert_eq!(paths.settings, folder);
+        assert_eq!(paths.skills_dir, folder.join("skills"));
     }
 
     #[test]

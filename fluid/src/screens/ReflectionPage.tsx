@@ -965,17 +965,20 @@ function PageBody({
           and a sheet: the threads draw their own frame for either.
         */}
       <div className="flex min-w-0 flex-col gap-6">
-        {page.page !== null && (
-          <ReflectionPageDetails
-            key={`details:${domain}/${path}`}
-            domain={domain}
-            path={path}
-            title={page.title}
-            page={page.page}
-            curator={curate}
-            lockedReason={settingsLocked}
-          />
-        )}
+        <ReflectionPageDetails
+          key={`details:${domain}/${path}`}
+          domain={domain}
+          path={path}
+          title={page.title}
+          page={page.page}
+          curator={curate}
+          lockedReason={settingsLocked}
+          checksum={page.checksum}
+          mayEdit={mayEditPage(right, path) && settingsLocked === undefined}
+          onChanged={() => {
+            invalidateReflection(queryClient, domain);
+          }}
+        />
         <ReflectionThreads
           domain={domain}
           path={path}

@@ -1261,6 +1261,8 @@ jobs:
           echo "this shard runs: ${args[*]}"
           bash fluid/e2e/run-smoke.sh "${args[@]}"
 
+      # A re-run of a failed shard uploads the same name again, hence
+      # overwrite.
       - name: Upload the failure traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1268,6 +1270,7 @@ jobs:
           name: fluid-smoke-traces-${{ matrix.run }}-${{ matrix.shard }}
           path: fluid/test-results
           if-no-files-found: ignore
+          overwrite: true
 
   # The Fluid image, built the way the release builds it. Nothing here is
   # pushed: what it proves is that the Dockerfile still assembles (corepack on
@@ -1415,6 +1418,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-check.sh
+
+      # rerun-outages.yml runs only from main, so this is where a change to
+      # its script is tried: which failed runs it restarts, and that it never
+      # restarts one that also has a real failure. No network, no token.
+      - name: Only an outage at GitHub restarts a run
+        run: bash scripts/ci/rerun-outages-test.sh
 
   # Static checks of the workflows and the bundled action. actionlint catches
   # expression, type and shell errors; zizmor catches the security mistakes

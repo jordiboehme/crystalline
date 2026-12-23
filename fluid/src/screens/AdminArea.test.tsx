@@ -77,7 +77,13 @@ describe("the Administration area", () => {
       "aria-current",
       "page",
     );
-    for (const other of ["Users", "Agents", "Invites", "GitHub connection"]) {
+    for (const other of [
+      "Users",
+      "Agents",
+      "Invites",
+      "GitHub connection",
+      "Take over Reflections",
+    ]) {
       expect(
         within(nav).getByRole("link", { name: other }),
       ).not.toHaveAttribute("aria-current");
@@ -108,6 +114,7 @@ describe("the Administration area", () => {
       Agents: "/admin/agents",
       Invites: "/admin/invites",
       "GitHub connection": "/admin/github",
+      "Take over Reflections": "/admin/reflections",
       Maintenance: "/maintenance",
     });
     // The select that stands in for the navigation at drawer width names
@@ -194,23 +201,26 @@ describe("the Administration area", () => {
     expect(within(nav).queryByRole("link", { current: "page" })).toBeNull();
   });
 
-  it.each(["/admin", "/admin/general", "/admin/users", "/admin/github"])(
-    "is not there for a non-admin at %s",
-    async (address) => {
-      serveAs("editor");
-      renderApp(address);
+  it.each([
+    "/admin",
+    "/admin/general",
+    "/admin/users",
+    "/admin/github",
+    "/admin/reflections",
+  ])("is not there for a non-admin at %s", async (address) => {
+    serveAs("editor");
+    renderApp(address);
 
-      expect(
-        await screen.findByText(/nothing is filed at this address/i),
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "Administration" }),
-      ).toBeNull();
-      expect(callsTo("/users")).toHaveLength(0);
-      expect(callsTo("/settings/github")).toHaveLength(0);
-      expect(document.title).toBe("Fluid");
-    },
-  );
+    expect(
+      await screen.findByText(/nothing is filed at this address/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Administration" }),
+    ).toBeNull();
+    expect(callsTo("/users")).toHaveLength(0);
+    expect(callsTo("/settings/github")).toHaveLength(0);
+    expect(document.title).toBe("Fluid");
+  });
 });
 
 /** The probe's `update_check`, on by default and last run three hours ago. */

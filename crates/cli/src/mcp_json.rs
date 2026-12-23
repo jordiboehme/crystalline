@@ -6,16 +6,58 @@ use std::path::Path;
 
 use crystalline_core::harness::HarnessKind;
 use crystalline_core::jsonc_edit::{Edit, JsonIn, Prune, SegBuf};
+use crystalline_core::{EntryShape, McpStyle};
 use serde_json::Value;
 
 use crate::harness_command::is_crystalline_program;
 
-/// The `mcpServers` key the entry lives under.
-const SERVERS_KEY: &str = "mcpServers";
 /// The entry's own key.
 const ENTRY_KEY: &str = "crystalline";
 
-/// What an existing `mcpServers.crystalline` entry is.
+/// What a harness's profile row says about its MCP entry. The functions
+/// here take this, or a [`HarnessKind`] that stands for its row, and never
+/// ask which harness it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EntryRow {
+    /// The keys that lead from the top of the file to the server map.
+    pub(crate) keys: &'static [&'static str],
+    /// How the entry is spelled.
+    pub(crate) shape: EntryShape,
+    /// The harness id the entry passes to `--harness`.
+    pub(crate) id: &'static str,
+}
+
+impl From<HarnessKind> for EntryRow {
+    fn from(harness: HarnessKind) -> EntryRow {
+        let (keys, shape) = match harness.profile().mcp {
+            McpStyle::JsonEntry { keys, shape, .. } => (keys, shape),
+            // Such a harness has no file to edit. What a person would add
+            // by hand is the plain entry.
+            McpStyle::Legacy | McpStyle::Cli { .. } => {
+                (["mcpServers"].as_slice(), EntryShape::Plain)
+            }
+        };
+        EntryRow {
+            keys,
+            shape,
+            id: harness.id(),
+        }
+    }
+}
+
+impl EntryRow {
+    /// The path of the entry in the file.
+    fn path(&self) -> Vec<SegBuf> {
+        self.keys
+            .iter()
+            .copied()
+            .chain([ENTRY_KEY])
+            .map(|key| SegBuf::Key(key.to_string()))
+            .collect()
+    }
+}
+
+/// What an existing `crystalline` entry in the server map is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryState {
     /// No entry.
@@ -34,26 +76,92 @@ fn s(text: &str) -> JsonIn {
     JsonIn::Str(text.to_string())
 }
 
-fn args_for(harness: HarnessKind) -> JsonIn {
-    JsonIn::Array(vec![s("mcp"), s("--harness"), s(harness.id())])
-}
-
-/// The minimal stdio entry for a harness (spec 3.3). `env`, `disabled`,
+/// The minimal local entry for a harness (spec 3.3). `env`, `disabled`,
 /// `autoApprove`, `timeout` and `trust` are left out.
-pub(crate) fn desired_entry(harness: HarnessKind, program: &str) -> JsonIn {
+pub(crate) fn desired_entry(row: impl Into<EntryRow>, program: &str) -> JsonIn {
+    let row = row.into();
+    let args = [s("mcp"), s("--harness"), s(row.id)];
     let mut members = Vec::new();
-    if harness == HarnessKind::Cursor {
-        members.push(("type".to_string(), s("stdio")));
+    let mut add = |key: &str, value| members.push((key.to_string(), value));
+    match row.shape {
+        EntryShape::CursorStdio => {
+            add("type", s("stdio"));
+            add("command", s(program));
+            add("args", JsonIn::Array(args.into()));
+        }
+        EntryShape::Plain => {
+            add("command", s(program));
+            add("args", JsonIn::Array(args.into()));
+        }
+        EntryShape::CommandArray => {
+            add("type", s("local"));
+            let words = [s(program)].into_iter().chain(args).collect();
+            add("command", JsonIn::Array(words));
+        }
     }
-    members.push(("command".to_string(), s(program)));
-    members.push(("args".to_string(), args_for(harness)));
     JsonIn::Object(members)
 }
 
-/// Whether a key and value is one a harness fills in by default (spec
-/// decision 9), so it does not make an entry customised.
-fn is_harness_default(key: &str, value: &Value) -> bool {
+/// How an existing entry starts its server.
+struct Spelled<'a> {
+    program: &'a str,
+    /// `None` when they are missing or not all strings.
+    args: Option<Vec<&'a str>>,
+}
+
+/// Read the program and its arguments from an entry in the row's shape;
+/// `None` when it names no program there.
+fn spelled(shape: EntryShape, entry: &Value) -> Option<Spelled<'_>> {
+    let command = entry.get("command")?;
+    match shape {
+        EntryShape::CursorStdio | EntryShape::Plain => Some(Spelled {
+            program: command.as_str()?,
+            args: entry
+                .get("args")
+                .and_then(Value::as_array)
+                .and_then(|args| all_strings(args)),
+        }),
+        EntryShape::CommandArray => {
+            let (program, args) = command.as_array()?.split_first()?;
+            Some(Spelled {
+                program: program.as_str()?,
+                args: all_strings(args),
+            })
+        }
+    }
+}
+
+fn all_strings(values: &[Value]) -> Option<Vec<&str>> {
+    values.iter().map(Value::as_str).collect()
+}
+
+/// The program our entry in `root` starts, when it is a crystalline one.
+pub(crate) fn stored_program(row: impl Into<EntryRow>, root: &Value) -> Option<String> {
+    let row = row.into();
+    let entry = existing_entry(row, Some(root)).ok()??;
+    spelled(row.shape, entry)
+        .map(|found| found.program)
+        .filter(|program| is_crystalline_program(program))
+        .map(str::to_string)
+}
+
+/// Whether `root` has an entry named `crystalline` in the row's server map,
+/// ours or not.
+pub(crate) fn holds_entry(row: impl Into<EntryRow>, root: &Value) -> bool {
+    matches!(existing_entry(row.into(), Some(root)), Ok(Some(_)))
+}
+
+/// Whether a key beside the command leaves the entry ours: the shape's own
+/// `type`, or a value the harness fills in by default (spec decision 9). No
+/// harness fills in anything beside a command array, so there every other
+/// key is the person's.
+fn is_expected(shape: EntryShape, key: &str, value: &Value) -> bool {
+    if shape == EntryShape::CommandArray {
+        return key == "type" && value.as_str() == Some("local");
+    }
     match key {
+        "args" => true,
+        "type" => value.as_str() == Some("stdio"),
         "env" => value.as_object().is_some_and(|o| o.is_empty()),
         "disabled" | "trust" => value == &Value::Bool(false),
         "autoApprove" => value.as_array().is_some_and(|a| a.is_empty()),
@@ -64,36 +172,36 @@ fn is_harness_default(key: &str, value: &Value) -> bool {
 /// Read an existing entry back. The command spelling is not judged here
 /// (see [`plan_mcp_install`]); a crystalline program in either spelling
 /// counts.
-pub(crate) fn classify(harness: HarnessKind, entry: &Value) -> EntryState {
+pub(crate) fn classify(row: impl Into<EntryRow>, entry: &Value) -> EntryState {
+    let row = row.into();
     let Some(map) = entry.as_object() else {
         return EntryState::Customised;
     };
-    let command_ours = map
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(is_crystalline_program);
-    if !command_ours {
-        return EntryState::Customised;
-    }
-    let others_ok = map.iter().all(|(key, value)| match key.as_str() {
-        "command" | "args" => true,
-        "type" => value.as_str() == Some("stdio"),
-        other => is_harness_default(other, value),
-    });
-    if !others_ok {
-        return EntryState::Customised;
-    }
-    let Some(args) = map.get("args").and_then(Value::as_array) else {
+    let Some(Spelled {
+        program,
+        args: Some(args),
+    }) = spelled(row.shape, entry)
+    else {
         return EntryState::Customised;
     };
-    let strings: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
-    if strings.len() != args.len() {
+    let ours = is_crystalline_program(program)
+        && map
+            .iter()
+            .all(|(key, value)| key == "command" || is_expected(row.shape, key, value));
+    if !ours {
         return EntryState::Customised;
     }
-    let args = strings;
     match args.as_slice() {
         ["mcp"] => EntryState::Ours,
-        ["mcp", "--harness", id] if *id == harness.id() => EntryState::UpToDate,
+        // A command array counts only as a `"type": "local"` entry, so one
+        // that lost its type is written again.
+        ["mcp", "--harness", id] if *id == row.id => {
+            if row.shape == EntryShape::CommandArray && !map.contains_key("type") {
+                EntryState::Ours
+            } else {
+                EntryState::UpToDate
+            }
+        }
         ["mcp", "--harness", id] if HarnessKind::ALL.iter().any(|k| k.id() == *id) => {
             EntryState::Ours
         }
@@ -101,52 +209,52 @@ pub(crate) fn classify(harness: HarnessKind, entry: &Value) -> EntryState {
     }
 }
 
-fn entry_path() -> Vec<SegBuf> {
-    vec![
-        SegBuf::Key(SERVERS_KEY.to_string()),
-        SegBuf::Key(ENTRY_KEY.to_string()),
-    ]
-}
-
-/// The existing entry under `mcpServers`, or the sentence the report
+/// The existing entry in the row's server map, or the sentence the report
 /// prints when the file's shape does not allow one.
-fn existing_entry(root: Option<&Value>) -> Result<Option<&Value>, String> {
+fn existing_entry(row: EntryRow, root: Option<&Value>) -> Result<Option<&Value>, String> {
     let Some(root) = root else {
         return Ok(None);
     };
-    let Some(top) = root.as_object() else {
+    let Some(mut map) = root.as_object() else {
         return Err("the file does not hold a JSON object at the top level. Make it an object ({}) and run the command again".to_string());
     };
-    match top.get(SERVERS_KEY) {
-        None => Ok(None),
-        Some(Value::Object(servers)) => Ok(servers.get(ENTRY_KEY)),
-        Some(_) => Err(format!(
-            "\"{SERVERS_KEY}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again"
-        )),
+    for (depth, key) in row.keys.iter().enumerate() {
+        map = match map.get(*key) {
+            None => return Ok(None),
+            Some(Value::Object(inner)) => inner,
+            Some(_) => {
+                return Err(format!(
+                    "\"{}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again",
+                    row.keys[..=depth].join(".")
+                ));
+            }
+        };
     }
+    Ok(map.get(ENTRY_KEY))
 }
 
 /// The state of the entry and the edits install makes. `root` is `None`
 /// for a file that does not exist.
 pub(crate) fn plan_mcp_install(
-    harness: HarnessKind,
+    row: impl Into<EntryRow>,
     root: Option<&Value>,
     program: &str,
 ) -> Result<(EntryState, Vec<Edit>), String> {
+    let row = row.into();
     let set = || Edit::Set {
-        path: entry_path(),
-        value: desired_entry(harness, program),
+        path: row.path(),
+        value: desired_entry(row, program),
     };
-    let Some(entry) = existing_entry(root)? else {
+    let Some(entry) = existing_entry(row, root)? else {
         return Ok((EntryState::Missing, vec![set()]));
     };
-    let mut state = classify(harness, entry);
+    let mut state = classify(row, entry);
     // A command that is not the wanted program is rewritten: bare where an
     // absolute path is wanted, or another path (maybe dead or old). An
     // explicit install passes the crystalline on PATH, so a stale path is
     // replaced.
     if state == EntryState::UpToDate
-        && entry.get("command").and_then(Value::as_str) != Some(program)
+        && spelled(row.shape, entry).is_none_or(|found| found.program != program)
     {
         state = EntryState::Ours;
     }
@@ -159,20 +267,21 @@ pub(crate) fn plan_mcp_install(
 }
 
 /// The state of the entry and the edits uninstall makes: a removal that
-/// also drops an `mcpServers` this left empty.
+/// also drops every map above the entry that this left empty.
 pub(crate) fn plan_mcp_uninstall(
-    harness: HarnessKind,
+    row: impl Into<EntryRow>,
     root: &Value,
     force: bool,
 ) -> Result<(EntryState, Vec<Edit>), String> {
-    let Some(entry) = existing_entry(Some(root))? else {
+    let row = row.into();
+    let Some(entry) = existing_entry(row, Some(root))? else {
         return Ok((EntryState::Missing, Vec::new()));
     };
-    let state = classify(harness, entry);
+    let state = classify(row, entry);
     let remove = state != EntryState::Customised || force;
     let edits = if remove {
         vec![Edit::Remove {
-            path: entry_path(),
+            path: row.path(),
             prune: Prune::Emptied,
         }]
     } else {
@@ -203,10 +312,15 @@ pub(crate) fn uninstall_status(state: EntryState, force: bool) -> &'static str {
 
 /// What the report prints when the file could not be edited or holds a
 /// customised entry: the entry itself, for the person to add by hand.
-pub(crate) fn manual_hint(harness: HarnessKind, program: &str, path: &Path) -> String {
-    let json = serde_json::to_string_pretty(&desired_entry(harness, program).to_value())
-        .unwrap_or_default();
-    format!("Add this under {SERVERS_KEY} in {}: {json}", path.display())
+pub(crate) fn manual_hint(row: impl Into<EntryRow>, program: &str, path: &Path) -> String {
+    let row = row.into();
+    let json =
+        serde_json::to_string_pretty(&desired_entry(row, program).to_value()).unwrap_or_default();
+    format!(
+        "Add this under {} in {}: {json}",
+        row.keys.join("."),
+        path.display()
+    )
 }
 
 #[cfg(test)]
@@ -219,6 +333,10 @@ mod tests {
 
     #[test]
     fn each_harness_gets_its_documented_minimal_entry() {
+        assert_eq!(
+            desired_entry(HarnessKind::OpenCode, "crystalline").to_value(),
+            serde_json::json!({"type": "local", "command": ["crystalline", "mcp", "--harness", "opencode"]})
+        );
         assert_eq!(
             desired_entry(HarnessKind::Cursor, TEST_PROGRAM).to_value(),
             serde_json::json!({"type": "stdio", "command": TEST_PROGRAM, "args": ["mcp", "--harness", "cursor"]})
@@ -389,6 +507,210 @@ mod tests {
         assert!(hint.starts_with("Add this under mcpServers in /h/.gemini/settings.json: "));
         assert!(
             hint.contains("\"--harness\"") && hint.contains("\"gemini\""),
+            "{hint}"
+        );
+    }
+
+    /// A row with nested keys and a command array. No harness is asked.
+    const NESTED: EntryRow = EntryRow {
+        keys: &["mcp", "servers"],
+        shape: EntryShape::CommandArray,
+        id: "nested",
+    };
+
+    fn nested_entry(command: Value) -> Value {
+        serde_json::json!({"type": "local", "command": command})
+    }
+
+    #[test]
+    fn a_command_array_entry_holds_program_and_arguments_in_one_list() {
+        assert_eq!(
+            desired_entry(NESTED, "crystalline").to_value(),
+            serde_json::json!({"type": "local", "command": ["crystalline", "mcp", "--harness", "nested"]})
+        );
+    }
+
+    #[test]
+    fn a_command_array_is_read_back_by_its_shape() {
+        for (command, state) in [
+            (
+                serde_json::json!([TEST_PROGRAM, "mcp", "--harness", "nested"]),
+                EntryState::UpToDate,
+            ),
+            (serde_json::json!(["crystalline", "mcp"]), EntryState::Ours),
+            (
+                serde_json::json!(["crystalline", "mcp", "--harness", "gemini"]),
+                EntryState::Ours,
+            ),
+            (
+                serde_json::json!(["crystalline", "mcp", "--harness", "nested", 1]),
+                EntryState::Customised,
+            ),
+            (
+                serde_json::json!([1, "mcp", "--harness", "nested"]),
+                EntryState::Customised,
+            ),
+            (
+                serde_json::json!(["other", "mcp", "--harness", "nested"]),
+                EntryState::Customised,
+            ),
+            (
+                serde_json::json!(["crystalline", "mcp", "--db", "/x"]),
+                EntryState::Customised,
+            ),
+            (serde_json::json!([]), EntryState::Customised),
+            (serde_json::json!("crystalline"), EntryState::Customised),
+        ] {
+            assert_eq!(
+                classify(NESTED, &nested_entry(command.clone())),
+                state,
+                "{command}"
+            );
+        }
+        // Without its type the entry is ours, but it needs a repair.
+        assert_eq!(
+            classify(
+                NESTED,
+                &serde_json::json!({"command": ["crystalline", "mcp", "--harness", "nested"]})
+            ),
+            EntryState::Ours
+        );
+        // The other shapes do not read a command array.
+        assert_eq!(
+            classify(
+                HarnessKind::Kiro,
+                &serde_json::json!({"command": ["crystalline", "mcp", "--harness", "kiro"]})
+            ),
+            EntryState::Customised
+        );
+    }
+
+    /// No harness fills in a default beside a command array, so any other
+    /// key there was set by a person, whatever its value.
+    #[test]
+    fn a_key_a_person_set_beside_a_command_array_is_theirs() {
+        for (key, value) in [
+            ("disabled", serde_json::json!(false)),
+            ("disabled", serde_json::json!(true)),
+            ("environment", serde_json::json!({})),
+            ("codemode", serde_json::json!(true)),
+            ("args", serde_json::json!([])),
+            ("type", serde_json::json!("remote")),
+        ] {
+            let mut entry = nested_entry(serde_json::json!([
+                "crystalline",
+                "mcp",
+                "--harness",
+                "nested"
+            ]));
+            entry[key] = value;
+            assert_eq!(classify(NESTED, &entry), EntryState::Customised, "{entry}");
+            let root = serde_json::json!({"mcp": {"servers": {"crystalline": entry}}});
+            let (_, edits) = plan_mcp_install(NESTED, Some(&root), TEST_PROGRAM).unwrap();
+            assert!(edits.is_empty());
+            let (_, edits) = plan_mcp_uninstall(NESTED, &root, false).unwrap();
+            assert!(edits.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_command_array_with_another_program_is_repaired() {
+        let root = serde_json::json!({"mcp": {"servers": {"crystalline":
+            nested_entry(serde_json::json!([TEST_OTHER_PROGRAM, "mcp", "--harness", "nested"]))}}});
+        let (state, edits) = plan_mcp_install(NESTED, Some(&root), TEST_PROGRAM).unwrap();
+        assert_eq!((state, edits.len()), (EntryState::Ours, 1));
+        let (state, edits) = plan_mcp_install(NESTED, Some(&root), TEST_OTHER_PROGRAM).unwrap();
+        assert_eq!((state, edits.len()), (EntryState::UpToDate, 0));
+    }
+
+    /// Install into `original`, check that a second install changes nothing,
+    /// uninstall, and return the texts after the install and the uninstall.
+    fn nested_round_trip(original: &str) -> (String, String) {
+        let root = parse_value(original).unwrap();
+        let (state, edits) = plan_mcp_install(NESTED, Some(&root), "crystalline").unwrap();
+        assert_eq!(state, EntryState::Missing);
+        let with = apply_edits(Some(original), &edits).unwrap().unwrap();
+        let root = parse_value(&with).unwrap();
+        assert!(holds_entry(NESTED, &root), "{with}");
+        let (again, none) = plan_mcp_install(NESTED, Some(&root), "crystalline").unwrap();
+        assert_eq!((again, none.len()), (EntryState::UpToDate, 0));
+        let (_, edits) = plan_mcp_uninstall(NESTED, &root, false).unwrap();
+        let without = apply_edits(Some(&with), &edits).unwrap().unwrap();
+        (with, without)
+    }
+
+    #[test]
+    fn nested_keys_are_created_and_only_what_became_empty_goes() {
+        // No `mcp` at all: both maps come and go.
+        let original = "{\n  // mine\n  \"theme\": \"dark\"\n}\n";
+        let (with, without) = nested_round_trip(original);
+        assert_eq!(
+            parse_value(&with).unwrap()["mcp"]["servers"]["crystalline"]["type"],
+            "local"
+        );
+        assert_eq!(without, original);
+
+        // An older entry directly under `mcp` stays, and so does `mcp`.
+        let original = "{\n  \"mcp\": {\n    // an older entry\n    \"old\": { \"type\": \"local\", \"command\": [\"x\"] }\n  }\n}\n";
+        let (with, without) = nested_round_trip(original);
+        assert_eq!(
+            parse_value(&with).unwrap()["mcp"]["old"],
+            parse_value(original).unwrap()["mcp"]["old"]
+        );
+        assert_eq!(without, original);
+
+        // Another server in the map keeps the map.
+        let original = "{\n  \"mcp\": {\n    \"servers\": {\n      \"other\": { \"type\": \"local\", \"command\": [\"x\"] }\n    }\n  }\n}\n";
+        assert_eq!(nested_round_trip(original).1, original);
+    }
+
+    #[test]
+    fn a_nested_key_that_is_not_an_object_is_named_by_its_path() {
+        for (text, name) in [
+            ("{\"mcp\": 1}", "\"mcp\" is not"),
+            ("{\"mcp\": {\"servers\": []}}", "\"mcp.servers\" is not"),
+        ] {
+            let root = parse_value(text).unwrap();
+            assert!(!holds_entry(NESTED, &root));
+            let err = plan_mcp_install(NESTED, Some(&root), "crystalline").unwrap_err();
+            assert!(err.starts_with(name), "{err}");
+        }
+    }
+
+    /// An entry named `crystalline` directly under `mcp` is the older
+    /// format, not the one in the server map.
+    #[test]
+    fn an_entry_beside_the_server_map_is_not_ours() {
+        let root = serde_json::json!({"mcp": {"crystalline": {"type": "local", "command": ["crystalline", "mcp"]}}});
+        assert!(!holds_entry(NESTED, &root));
+        let (state, _) = plan_mcp_uninstall(NESTED, &root, true).unwrap();
+        assert_eq!(state, EntryState::Missing);
+    }
+
+    #[test]
+    fn the_stored_program_is_read_by_the_rows_keys_and_shape() {
+        let nested = serde_json::json!({"mcp": {"servers": {"crystalline":
+            nested_entry(serde_json::json!([TEST_PROGRAM, "mcp"]))}}});
+        assert_eq!(
+            stored_program(NESTED, &nested).as_deref(),
+            Some(TEST_PROGRAM)
+        );
+        assert_eq!(stored_program(HarnessKind::Cursor, &nested), None);
+        assert_eq!(
+            stored_program(HarnessKind::Cursor, &cursor_root(TEST_PROGRAM)).as_deref(),
+            Some(TEST_PROGRAM)
+        );
+        assert_eq!(
+            stored_program(HarnessKind::Cursor, &cursor_root("other")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_manual_hint_names_the_joined_key_path() {
+        let hint = manual_hint(NESTED, "crystalline", Path::new("/h/tool.json"));
+        assert!(
+            hint.starts_with("Add this under mcp.servers in /h/tool.json: "),
             "{hint}"
         );
     }

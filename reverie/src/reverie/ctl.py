@@ -91,7 +91,7 @@ def _classify(response: httpx2.Response) -> Data | CtlRefused | CtlUnreachable:
       `RemoteFailure::Confirm`, which `is_refusal` does not count either, so it is tried again.
     """
     status = response.status_code
-    fields: Data = {"cause": "http", "status": status}
+    fields: Data = {"cause": "http", "http_status": status}
     if 300 <= status < 400:
         return CtlRefused(
             "the server answered with a redirect, which is not followed", **fields

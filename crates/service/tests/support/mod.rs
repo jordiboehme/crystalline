@@ -28,9 +28,9 @@ use std::sync::{Arc, Mutex};
 
 use crystalline_index::EmbeddingProvider;
 use crystalline_remote::provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
-    UpstreamChange,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent,
+    TreeWrite, UpstreamChange,
 };
 use crystalline_remote::{DeviceFlowStart, RemoteError, git_blob_sha};
 use crystalline_service::engine::ConnectAuth;
@@ -170,6 +170,9 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/domains/{domain}/engrams",
     "GET /api/v1/domains/{domain}/engrams/{permalink}",
     "GET /api/v1/domains/{domain}/inbound/{permalink}",
+    "GET /api/v1/domains/{domain}/history",
+    "GET /api/v1/domains/{domain}/history/version",
+    "POST /api/v1/domains/{domain}/history/restore",
     "PUT /api/v1/domains/{domain}/engrams/{permalink}",
     "DELETE /api/v1/domains/{domain}/engrams/{permalink}",
     "POST /api/v1/domains/{domain}/retire",
@@ -190,8 +193,13 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "DELETE /api/v1/domains/{domain}/evolve/ack",
     "GET /api/v1/reflection/domains",
     "GET /api/v1/reflection/missed",
+    "GET /api/v1/reflection/takeovers",
     "GET /api/v1/domains/{domain}/reflection",
     "POST /api/v1/domains/{domain}/reflection/restore/skip",
+    "GET /api/v1/domains/{domain}/reflection/takeover",
+    "POST /api/v1/domains/{domain}/reflection/takeover",
+    "DELETE /api/v1/domains/{domain}/reflection/takeover",
+    "POST /api/v1/domains/{domain}/reflection/takeover/resolve",
     "GET /api/v1/domains/{domain}/reflection/tree",
     "POST /api/v1/domains/{domain}/reflection/move",
     "POST /api/v1/domains/{domain}/reflection/disclose",
@@ -424,6 +432,14 @@ struct Inner {
     read_file_fails: bool,
     /// Every `read_file` call as `(reference, path)`, in order.
     read_file_calls: Vec<(String, String)>,
+    /// What `file_commits` lists per path, newest first.
+    file_commits: HashMap<String, Vec<FileCommit>>,
+    /// Every `file_commits` call as `(reference, path, page, per_page)`, in
+    /// order. Kept apart from `calls`, which holds the write calls.
+    file_commits_calls: Vec<(String, String, u32, u32)>,
+    /// What `file_commits` fails with instead of answering. Set through
+    /// `MockProvider::fail_file_commits`.
+    file_commits_error: Option<fn() -> RemoteError>,
     /// Branches whose `branch_head` probe should fail with
     /// `RemoteError::Offline`, simulating a live network outage. Set through
     /// `MockProvider::fail_branch_head_offline`.
@@ -453,6 +469,9 @@ struct Inner {
     /// with `RemoteError::Offline`. Set through
     /// `MockProvider::set_offline_writes`.
     offline_writes: bool,
+    /// The commit time a tarball's files carry. Set through
+    /// `MockProvider::set_commit_time`.
+    commit_time: Option<u64>,
     /// Whether `create_tree` refuses a delete (`sha: null`) of a path its
     /// base does not hold, with a 422, instead of ignoring it. Set through
     /// `MockProvider::refuse_deletes_of_nothing`.
@@ -658,7 +677,11 @@ fn number_list(numbers: &[u64]) -> String {
 /// An in-memory forge implementing [`Provider`] for the origin engine tests.
 pub struct MockProvider {
     inner: Mutex<Inner>,
+    /// Set through `MockProvider::before_next`.
+    before: Mutex<Option<(&'static str, Hook)>>,
 }
+
+type Hook = Box<dyn FnOnce(&MockProvider) + Send>;
 
 impl Default for MockProvider {
     fn default() -> Self {
@@ -675,6 +698,7 @@ impl MockProvider {
                 current_user: "mock-user".to_string(),
                 ..Inner::default()
             }),
+            before: Mutex::new(None),
         }
     }
 
@@ -722,6 +746,28 @@ impl MockProvider {
     /// Every `read_file` call so far as `(reference, path)`, in order.
     pub fn read_file_calls(&self) -> Vec<(String, String)> {
         self.inner.lock().unwrap().read_file_calls.clone()
+    }
+
+    /// Makes `file_commits` answer `commits`, newest first, for `path`,
+    /// whatever the reference.
+    pub fn set_file_commits(&self, path: &str, commits: Vec<FileCommit>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_commits
+            .insert(path.to_string(), commits);
+    }
+
+    /// Makes every `file_commits` call fail with what `error` makes, or
+    /// answer again with `None`.
+    pub fn fail_file_commits(&self, error: Option<fn() -> RemoteError>) {
+        self.inner.lock().unwrap().file_commits_error = error;
+    }
+
+    /// Every `file_commits` call so far as `(reference, path, page,
+    /// per_page)`, in order.
+    pub fn file_commits_calls(&self) -> Vec<(String, String, u32, u32)> {
+        self.inner.lock().unwrap().file_commits_calls.clone()
     }
 
     /// Adds a commit built from repo-relative path to content pairs and
@@ -993,6 +1039,12 @@ impl MockProvider {
         self.inner.lock().unwrap().offline_writes = offline;
     }
 
+    /// Every tarball's files carry `secs` (unix time) from now on, as git
+    /// writes the commit's time into an archive.
+    pub fn set_commit_time(&self, secs: Option<u64>) {
+        self.inner.lock().unwrap().commit_time = secs;
+    }
+
     /// Makes `create_tree` answer a delete of a path its base does not hold
     /// with a 422, so a test proves no such delete is ever sent.
     pub fn refuse_deletes_of_nothing(&self) {
@@ -1057,6 +1109,29 @@ impl MockProvider {
     /// reaches the second one.
     pub fn forbid_writes(&self) {
         self.inner.lock().unwrap().forbid_writes = true;
+    }
+
+    /// Runs `hook` once, right before the next `call` is answered: what
+    /// somebody else does on the forge between two calls. Known calls:
+    /// `proposal_state`, `close_proposal`, `list_open_proposals` and
+    /// `update_branch:<name>`.
+    pub fn before_next(
+        &self,
+        call: &'static str,
+        hook: impl FnOnce(&MockProvider) + Send + 'static,
+    ) {
+        *self.before.lock().unwrap() = Some((call, Box::new(hook)));
+    }
+
+    fn answering(&self, call: &str) {
+        let hook = self
+            .before
+            .lock()
+            .unwrap()
+            .take_if(|(wanted, _)| *wanted == call);
+        if let Some((_, hook)) = hook {
+            hook(self);
+        }
     }
 
     /// Makes `close_proposal` fail with a 500 for `number`.
@@ -1242,6 +1317,7 @@ impl Provider for MockProvider {
         reference: &str,
         path: &str,
     ) -> Result<Option<Vec<u8>>, RemoteError> {
+        self.answering("read_file");
         // Answered from the tree the reference names (a branch, else a commit
         // id), so the file a connect reads first is the very one its download
         // then lands on disk.
@@ -1261,6 +1337,31 @@ impl Provider for MockProvider {
             .commits
             .get(&commit)
             .and_then(|c| c.files.get(path).cloned()))
+    }
+
+    async fn file_commits(
+        &self,
+        _origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .file_commits_calls
+            .push((reference.to_string(), path.to_string(), page, per_page));
+        if let Some(error) = inner.file_commits_error {
+            return Err(error());
+        }
+        let skip = page.saturating_sub(1) as usize * per_page as usize;
+        Ok(inner.file_commits.get(path).map_or_else(Vec::new, |all| {
+            all.iter()
+                .skip(skip)
+                .take(per_page as usize)
+                .cloned()
+                .collect()
+        }))
     }
 
     async fn blob(&self, _origin: &OriginSpec, sha: &str) -> Result<Vec<u8>, RemoteError> {
@@ -1312,6 +1413,7 @@ impl Provider for MockProvider {
             let mut header = Header::new_gnu();
             header.set_size(content.len() as u64);
             header.set_mode(0o644);
+            header.set_mtime(inner.commit_time.unwrap_or(0));
             header.set_cksum();
             builder
                 .append_data(&mut header, format!("{top}/{path}"), content.as_slice())
@@ -1480,6 +1582,7 @@ impl Provider for MockProvider {
         commit: &str,
         force: bool,
     ) -> Result<(), RemoteError> {
+        self.answering(&format!("update_branch:{name}"));
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
             return Err(RemoteError::offline("api.github.com", "connection refused"));
@@ -1540,6 +1643,7 @@ impl Provider for MockProvider {
     }
 
     async fn close_proposal(&self, _origin: &OriginSpec, number: u64) -> Result<(), RemoteError> {
+        self.answering("close_proposal");
         let mut inner = self.inner.lock().unwrap();
         // Logged before the failure check, like every other call here, so an
         // injected failure still leaves a trace of the attempt.
@@ -1550,9 +1654,12 @@ impl Provider for MockProvider {
                 format!("injected close failure for {number}"),
             ));
         }
-        inner
-            .proposal_states
-            .insert(number, ProposalState::Declined);
+        // A merged one stays merged.
+        if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
+            inner
+                .proposal_states
+                .insert(number, ProposalState::Declined);
+        }
         Ok(())
     }
 
@@ -1576,6 +1683,7 @@ impl Provider for MockProvider {
         &self,
         origin: &OriginSpec,
     ) -> Result<Vec<OpenProposalRef>, RemoteError> {
+        self.answering("list_open_proposals");
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push("list_open_proposals".to_string());
         if inner.open_list_fails {
@@ -1594,6 +1702,7 @@ impl Provider for MockProvider {
             let head_sha = inner.branches.get(&branch).cloned().unwrap_or_default();
             out.push(OpenProposalRef {
                 number: *number,
+                url: format!("https://github.test/{branch}/pull/{number}"),
                 branch,
                 head_sha,
                 base: inner
@@ -1634,6 +1743,7 @@ impl Provider for MockProvider {
         _origin: &OriginSpec,
         number: u64,
     ) -> Result<ProposalState, RemoteError> {
+        self.answering("proposal_state");
         let inner = self.inner.lock().unwrap();
         inner
             .proposal_states

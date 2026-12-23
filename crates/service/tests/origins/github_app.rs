@@ -867,6 +867,7 @@ async fn repo_route(
                     .map(|p| {
                         json!({
                             "number": p.number,
+                            "html_url": p.url,
                             "head": {"ref": p.branch, "sha": p.head_sha,
                                      "repo": p.head_repo.map(|r| json!({"full_name": r}))},
                             "base": {"ref": p.base},

@@ -926,9 +926,13 @@ fn reflection_requests(domain: &str) -> Vec<(reqwest::Method, String, Option<Val
         // The Reflection collaborator routes administer the domain, like
         // its membership routes: an anonymous caller is refused 401 there
         // before the domain is looked at (`rights.rs` pins their 404 for a
-        // signed-in stranger).
+        // signed-in stranger). The takeover routes are an instance admin's:
+        // everybody else is refused before the domain is looked at
+        // (`takeover/rest.rs` pins that the name makes no difference).
         .filter(|op| {
-            op.contains("{domain}/reflection") && !op.contains("{domain}/reflection-collaborators")
+            op.contains("{domain}/reflection")
+                && !op.contains("{domain}/reflection-collaborators")
+                && !op.contains("{domain}/reflection/takeover")
         })
         .map(|op| {
             let (method, template) = op.split_once(' ').unwrap();

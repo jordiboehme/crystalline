@@ -33,6 +33,7 @@ mod install_profile;
 mod kept;
 mod mcp_json;
 mod members;
+mod program_version;
 mod recall;
 mod receipt;
 mod render;
@@ -2461,6 +2462,10 @@ enum HarnessArg {
     /// Qwen Code: MCP and a SessionStart hook in ~/.qwen/settings.json,
     /// skills under ~/.qwen/skills.
     Qwen,
+    /// OpenCode 2 or later: MCP in opencode.json or opencode.jsonc and
+    /// skills, both in ~/.config/opencode. It has no session hook.
+    #[value(name = "opencode")]
+    OpenCode,
     /// Claude Desktop (macOS and Windows): build an extension that runs this
     /// crystalline, open it in Claude Desktop and save the
     /// crystalline-intelligence skill for upload.
@@ -2479,6 +2484,7 @@ impl HarnessArg {
             HarnessArg::Kiro => Some(HarnessKind::Kiro),
             HarnessArg::Gemini => Some(HarnessKind::Gemini),
             HarnessArg::Qwen => Some(HarnessKind::Qwen),
+            HarnessArg::OpenCode => Some(HarnessKind::OpenCode),
             HarnessArg::ClaudeDesktop => None,
         }
     }
@@ -2964,11 +2970,14 @@ fn run() -> anyhow::Result<()> {
             domain,
             run_loop,
             config,
-        })) => on_runtime(move || {
-            mcp_dispatch(
-                embedded, read_only, harness, unattended, domain, run_loop, config, cli.db,
-            )
-        }),
+        })) => {
+            install::refresh_at_mcp_start(harness.as_deref());
+            on_runtime(move || {
+                mcp_dispatch(
+                    embedded, read_only, harness, unattended, domain, run_loop, config, cli.db,
+                )
+            })
+        }
         Some(Command::Ctl { command }) => on_runtime(move || run_ctl(command, cli.json)),
         Some(Command::Users { command }) => on_runtime(move || users::run(command, cli.json)),
         Some(Command::Agents { command }) => on_runtime(move || agents::run(command, cli.json)),

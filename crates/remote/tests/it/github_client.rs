@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -17,8 +17,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_remote::github::GitHubProvider;
 use crystalline_remote::{
-    ChangeKind, CommitIdentities, CommitIdentity, HeadProbe, OriginSpec, ProposalRequest,
-    ProposalState, Provider, RemoteError, TreeContent, TreeWrite, git_blob_sha,
+    ChangeKind, CommitIdentities, CommitIdentity, FileCommit, HeadProbe, OriginSpec,
+    ProposalRequest, ProposalState, Provider, RemoteError, TreeContent, TreeWrite, git_blob_sha,
 };
 use tokio::net::TcpListener;
 
@@ -1330,10 +1330,10 @@ async fn list_open_proposals_pages_until_a_short_page() {
             let page: usize = q.get("page").unwrap().parse().unwrap();
             let rows: Vec<serde_json::Value> = if page == 1 {
                 (1..=100)
-                    .map(|n| serde_json::json!({"number": n, "head": {"ref": format!("b{n}"), "sha": format!("s{n}")}, "base": {"ref": "main"}}))
+                    .map(|n| serde_json::json!({"number": n, "html_url": format!("https://github.com/acme/brand-knowledge/pull/{n}"), "head": {"ref": format!("b{n}"), "sha": format!("s{n}")}, "base": {"ref": "main"}}))
                     .collect()
             } else {
-                vec![serde_json::json!({"number": 101, "head": {"ref": "b101", "sha": "s101"}, "base": {"ref": "main"}})]
+                vec![serde_json::json!({"number": 101, "html_url": "https://github.com/acme/brand-knowledge/pull/101", "head": {"ref": "b101", "sha": "s101"}, "base": {"ref": "main"}})]
             };
             Json(serde_json::Value::Array(rows))
         }),
@@ -1343,6 +1343,10 @@ async fn list_open_proposals_pages_until_a_short_page() {
     let open = provider.list_open_proposals(&origin()).await.unwrap();
     assert_eq!(open.len(), 101);
     assert_eq!(open[0].number, 1);
+    assert_eq!(
+        open[0].url,
+        "https://github.com/acme/brand-knowledge/pull/1"
+    );
     assert_eq!(open[0].branch, "b1");
     assert_eq!(open[0].head_sha, "s1");
     assert_eq!(open[0].base, "main");
@@ -1354,7 +1358,7 @@ async fn an_open_pull_request_without_a_base_is_not_listed_as_based_nowhere() {
     let app = Router::new().route(
         "/repos/acme/brand-knowledge/pulls",
         get(|| async {
-            Json(serde_json::json!([{"number": 1, "head": {"ref": "b1", "sha": "s1"}}]))
+            Json(serde_json::json!([{"number": 1, "html_url": "https://github.com/acme/brand-knowledge/pull/1", "head": {"ref": "b1", "sha": "s1"}}]))
         }),
     );
     let base = spawn(app).await;
@@ -1371,9 +1375,9 @@ async fn list_open_proposals_reads_the_head_repository_when_there_is_one() {
         "/repos/acme/brand-knowledge/pulls",
         get(|| async {
             Json(serde_json::json!([
-                {"number": 1, "head": {"ref": "b1", "sha": "s1", "repo": {"full_name": "acme/brand-knowledge"}}, "base": {"ref": "main"}},
-                {"number": 2, "head": {"ref": "b2", "sha": "s2", "repo": null}, "base": {"ref": "main"}},
-                {"number": 3, "head": {"ref": "b3", "sha": "s3"}, "base": {"ref": "main"}},
+                {"number": 1, "html_url": "https://github.com/acme/brand-knowledge/pull/1", "head": {"ref": "b1", "sha": "s1", "repo": {"full_name": "acme/brand-knowledge"}}, "base": {"ref": "main"}},
+                {"number": 2, "html_url": "https://github.com/acme/brand-knowledge/pull/2", "head": {"ref": "b2", "sha": "s2", "repo": null}, "base": {"ref": "main"}},
+                {"number": 3, "html_url": "https://github.com/acme/brand-knowledge/pull/3", "head": {"ref": "b3", "sha": "s3"}, "base": {"ref": "main"}},
             ]))
         }),
     );
@@ -2039,4 +2043,170 @@ async fn a_cut_download_names_no_token() {
     }
     let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
     assert!(!text.contains("secret-download-token"), "{text}");
+}
+
+// --- file_commits ------------------------------------------------------------
+
+/// A commits endpoint answering `status` with `body`, recording the raw and
+/// the decoded query of the last request and counting the requests.
+#[derive(Default, Clone)]
+struct CommitsSeen {
+    requests: usize,
+    raw: String,
+    params: HashMap<String, String>,
+}
+
+async fn commits_fake(
+    status: StatusCode,
+    headers: &'static [(&'static str, &'static str)],
+    body: serde_json::Value,
+) -> (String, Arc<Mutex<CommitsSeen>>) {
+    let seen: Arc<Mutex<CommitsSeen>> = Arc::default();
+    let state = seen.clone();
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/commits",
+        get(
+            move |RawQuery(raw): RawQuery, Query(params): Query<HashMap<String, String>>| {
+                let state = state.clone();
+                let body = body.clone();
+                async move {
+                    {
+                        let mut seen = state.lock().unwrap();
+                        seen.requests += 1;
+                        seen.raw = raw.unwrap_or_default();
+                        seen.params = params;
+                    }
+                    let mut response = (status, Json(body)).into_response();
+                    for (name, value) in headers {
+                        response.headers_mut().insert(*name, value.parse().unwrap());
+                    }
+                    response
+                }
+            },
+        ),
+    );
+    (spawn(app).await, seen)
+}
+
+#[tokio::test]
+async fn file_commits_encodes_the_path_and_the_ref_once_and_asks_one_page() {
+    let (base, seen) = commits_fake(StatusCode::OK, &[], serde_json::json!([])).await;
+    let provider = GitHubProvider::new(Some(base), None);
+
+    let path = "team/eng/R&D #1 100% sure?/caf\u{e9}+a%20b.md";
+    let commits = provider
+        .file_commits(&origin(), "release/2026 q3&x", path, 3, 25)
+        .await
+        .unwrap();
+    assert_eq!(commits, Vec::new(), "no commit on a path is an empty list");
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.requests, 1, "one call for one page");
+    let expected: HashMap<String, String> = [
+        ("sha", "release/2026 q3&x"),
+        ("path", path),
+        ("page", "3"),
+        ("per_page", "25"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    assert_eq!(seen.params, expected, "{}", seen.raw);
+    assert!(
+        !seen.raw.contains(' ') && !seen.raw.contains('#'),
+        "{}",
+        seen.raw
+    );
+}
+
+#[tokio::test]
+async fn file_commits_maps_authors_with_and_without_an_account() {
+    let item = |sha: &str, account: serde_json::Value| {
+        serde_json::json!({
+            "sha": sha,
+            "commit": {
+                "author": {"name": "Ada Author", "date": "2026-11-02T09:30:00Z"},
+                "committer": {"name": "Bot", "date": "2026-11-03T10:00:00Z"},
+                "message": "Edit the note\n\nWith a body.",
+            },
+            "author": account,
+        })
+    };
+    let mut nameless = item("d4", serde_json::Value::Null);
+    nameless["commit"]["author"] = serde_json::Value::Null;
+    let (base, _seen) = commits_fake(
+        StatusCode::OK,
+        &[],
+        serde_json::json!([
+            item("a1", serde_json::json!({"login": "ada"})),
+            item("b2", serde_json::Value::Null),
+            item("c3", serde_json::json!({})),
+            nameless,
+        ]),
+    )
+    .await;
+    let provider = GitHubProvider::new(Some(base), None);
+
+    let commits = provider
+        .file_commits(&origin(), "main", "a.md", 1, 30)
+        .await
+        .unwrap();
+    let expected = |sha: &str| FileCommit {
+        sha: sha.to_string(),
+        at: "2026-11-02T09:30:00Z".to_string(),
+        author_name: Some("Ada Author".to_string()),
+        message: "Edit the note\n\nWith a body.".to_string(),
+    };
+    assert_eq!(
+        commits,
+        vec![
+            expected("a1"),
+            expected("b2"),
+            expected("c3"),
+            FileCommit {
+                at: String::new(),
+                author_name: None,
+                ..expected("d4")
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn file_commits_reports_errors_as_the_other_reads_do() {
+    let not_found = serde_json::json!({"message": "Not Found"});
+    let (base, _) = commits_fake(StatusCode::NOT_FOUND, &[], not_found).await;
+    let err = GitHubProvider::new(Some(base), None)
+        .file_commits(&origin(), "main", "a.md", 1, 30)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RemoteError::RepoNotFound { .. }), "{err:?}");
+
+    let empty = serde_json::json!({"message": "Git Repository is empty."});
+    let (base, _) = commits_fake(StatusCode::CONFLICT, &[], empty).await;
+    let err = GitHubProvider::new(Some(base), None)
+        .file_commits(&origin(), "main", "a.md", 1, 30)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 409, .. }),
+        "{err:?}"
+    );
+
+    let limited = serde_json::json!({"message": "rate limit exceeded"});
+    let (base, seen) = commits_fake(
+        StatusCode::FORBIDDEN,
+        &[
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "4102444800"),
+        ],
+        limited,
+    )
+    .await;
+    let err = GitHubProvider::new(Some(base), None)
+        .file_commits(&origin(), "main", "a.md", 1, 30)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RemoteError::RateLimited { .. }), "{err:?}");
+    assert_eq!(seen.lock().unwrap().requests, 1);
 }

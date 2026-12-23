@@ -70,7 +70,7 @@ Every `##` heading of a reflection gets a hidden id on the next line, for exampl
 
 The id lines also mark a file as a page. Give every page at least one `##` heading, and put an id line under it. A page written through Crystalline gets its id lines, but only under `##` headings, so a page without one has none. For an id you write by hand, use 4 to 16 lowercase hex digits that start with a letter, for example `<!-- r:c3d4e5f6 -->` (an id like `1234e567` can be read as a number). A file with no id line, no `reflection:` block in its frontmatter and no copy in the hidden folder `.reflected/` reads as an engram when Crystalline looks at the folder from scratch: when Reflection is switched on, after a rebuild such as `crystalline reindex --full`, and on the first sync of a new machine. The Reflection then waits until the file is moved out or marked.
 
-The frontmatter block `reflection:` is Crystalline's own. For each section it records the engrams the section was built from (with their checksum at that time), a hash of the text at the last reflect, and who changed the text since then. A person who cannot read the engrams gets the page without this block, so engram names stay hidden from them. Do not edit the block by hand.
+The frontmatter block `reflection:` is Crystalline's own. For each section it records the engrams the section was built from (with their checksum at that time), a hash of the text at the last reflect, and who changed the text since then. A person who cannot read the engrams gets the page without this block, so engram names stay hidden from them. The [history of a page](teams.md#the-history-of-a-page) shows the block to nobody, and it does not show an old version at all when the block cannot be told apart from the text. Do not edit the block by hand.
 
 An agent can write a whole page or one section. `write_reflection` takes the same three section operations `edit_engram` takes: `replace_section`, `insert_before_section` and `insert_after_section`, with the section named by its heading. The section keeps its id. With `sources` and no text at all, the write curates the named sections as the page stands and rewrites none of its text. Crystalline still does its usual upkeep on that write: a heading without an id line gets one, a `crystalline://` address is spelled with the domain's current name, and the `reflection:` block records the sources. A write that leaves out a section a person changed since the last reflection still lands, and its receipt names that section. A heading that two sections share does not name either of them: a thread on it is opened by the section id. A `crystalline://` address in a page is spelled with the domain's current name on every write, as in an engram, and renaming a domain also respells its Reflection pages.
 
@@ -110,7 +110,7 @@ The rule sees only the sources a write names. It cannot read the text: an agent 
 
 A file edited on disk, a page restored from the backup and a change of who may read a domain cannot be refused. The queue names each section that cites a domain fewer people may read as a `source_too_wide` item, also for pages written before this rule. The page keeps serving until a curator removes that source and the text drawn from it, because deleting text is a person's decision. Only a caller who may open that domain gets the item.
 
-The backup branch is read by the people of the repository, not by the page's readers. So a page with a `source_too_wide` item, and under `reflection.backup_sources: hold_back` a page that cites a domain some reader of the repository may not read, is held back from the backup with its threads and the files under `reflections/assets/` that only held pages link (a file another page links stays), and the branch head loses the copies it had. Its earlier versions stay in the branch history. The backup decides this from the files it is about to send, as well as from the index, so a page edited on disk is held back even before the index has read it. A page whose source records cannot be read (a broken `reflection:` block, frontmatter that never closes, or a file that is not UTF-8) is held back too, because it may hide a source; a page without any frontmatter goes out. The backup logs which pages it held back and looks again ten minutes later, or at once on the next change, so a settled page goes to the branch again. A change of who may read a domain marks nothing in the Reflection, so the daemon looks for pages that newly break the rule every five minutes, and right after every change of a domain's visibility, a membership or an account through the JSON API, and after `crystalline domain visibility`, `domain members` and `domain transfer` (which tell a running daemon), and schedules a backup that drops them off the branch head.
+The backup branch is read by the people of the repository, not by the page's readers. So a page with a `source_too_wide` item, and under `reflection.backup_sources: hold_back` a page that cites a domain some reader of the repository may not read, is held back from the backup with its threads and the files under `reflections/assets/` that only held pages link (a file another page links stays), and the branch head loses the copies it had. Its earlier versions stay in the branch history, and in the [history of the page](teams.md#the-history-of-a-page) in Fluid. There a curator also sees that the page is held back and why; other readers do not. The backup decides this from the files it is about to send, as well as from the index, so a page edited on disk is held back even before the index has read it. A page whose source records cannot be read (a broken `reflection:` block, frontmatter that never closes, or a file that is not UTF-8) is held back too, because it may hide a source; a page without any frontmatter goes out. The backup logs which pages it held back and looks again ten minutes later, or at once on the next change, so a settled page goes to the branch again. A change of who may read a domain marks nothing in the Reflection, so the daemon looks for pages that newly break the rule every five minutes, and right after every change of a domain's visibility, a membership or an account through the JSON API, and after `crystalline domain visibility`, `domain members` and `domain transfer` (which tell a running daemon), and schedules a backup that drops them off the branch head.
 
 The queue notices when an engram of another domain changes, is retired or is gone, with the same items as for the page's own domain. When the other domain is not on this instance, or it is a domain of a connected server that the page's domain may not cite, its sources are `unavailable`. A connected source of an owner-private page is `unavailable` only while its server does not answer. They are never `missing`, so no agent drops them by mistake. A write that sets a section's sources keeps every source the writer may not see. A writer who sees an unavailable source may leave it out of the section's sources, and that drops it: this is how a source of a domain that is gone for good goes. A section that is deleted takes all its sources with it, also those the writer could not see. Citing an engram of another domain does not count as covering it for that domain's own Reflection.
 
@@ -195,7 +195,7 @@ Access has two axes. They are set side by side: per account for every shared dom
 | anonymous visitor, public domain | read, never comment | - | - |
 
 - **Read and comment** means reading every page, its threads and its files, and taking part in threads.
-- **Edit** adds writing pages: create, change, move and delete them, mark a page not fresh, and add new files. An editor may change a page's `status` between words that do not retire it, for example from `current` to `draft`.
+- **Edit** adds writing pages: create, change, move and delete them, bring back the text of an older version (see [The history of a page](teams.md#the-history-of-a-page)), mark a page not fresh, and add new files. An editor may change a page's `status` between words that do not retire it, for example from `current` to `draft`.
 - **Curate** adds writing pact files (`PACT.md` and every page pact), recording the engrams a section was built from, settling feedback, and replacing, moving and removing files. It also adds a page's settings: `freshness`, `follows` and a `status` from the retired set, retire and restore, naming an `owner` when a page is created, and recording a reconcile. Moving or deleting a page that has a page pact needs curate, because the pact goes with it, and so does a move onto a path that makes the page the folder parent of pages that already exist. A move that takes a folder parent away from its pages needs only edit. Everyone who may edit the engrams curates. Readers and contributors propose a pact change in a thread.
 - A page's settings never change by accident. A write that leaves `freshness`, `follows` or `status` out keeps the stored value, for every writer, so an agent that rewrites a page without its frontmatter keeps the page's schedule. A curator takes a key off with the key and no value, for example `freshness:`, or with the page settings in Fluid. A write below curate that sends another `freshness` or `follows` than stored, either key on a new page, or a `status` that retires a page or brings it back is refused with a sentence that says to leave the key out or send it as stored. The co-editing editor never shows these keys, and a save there keeps the stored values.
 - A member of a private domain at knowledge `none` needs a Reflection level; without one the membership grants nothing and is refused.
@@ -267,7 +267,7 @@ A retired page gets none of the update items above except `source_too_wide`: no 
 
 The agent settles a feedback item in one of three ways:
 
-- It takes the change into the engrams: it changes the engrams, then writes the section with its source engrams.
+- It takes the change into the engrams: it changes the engrams, then writes the section with its source engrams. In a run, an agent of the loops can do this only when it is set up for both loops (`--loops reflect,evolve`); one with only the reflect loop answers in a thread or keeps the change as the person's text.
 - It keeps the change as the person's text (`write_reflection` with `action: settle` and `outcome: kept`). A settle without `sections` settles the whole page, its top included. A heading with no id line yet is left out. It gets one on the next write through Crystalline, and a settle after that settles it. When the pages follow a changed pact again, the agent settles `PACT.md` or the changed page pact this way.
 - It answers in a thread (`discuss` with `answers_feedback`), when it disagrees or has a question.
 
@@ -449,26 +449,131 @@ A plain clone of the team's repository, added as a local domain, is not connecte
 
 On a PostgreSQL database only the active instance serves a domain's Reflection (see [Run on PostgreSQL](deployment.md#run-on-postgresql)). A standby serves nothing until it takes over. The new owner serves the Reflection from its own disk, so it needs the domain folder, as described below. A command that runs without a daemon never serves the Reflection: it answers that the Reflection is not served by a command and that you start the daemon.
 
-Each instance keeps the Reflection's files on its own disk: the pages, the threads, the hidden baselines and the files under `reflections/assets/`. The files on disk are the truth, so when the Reflection moves to another instance, copy the domain folder to the new host, or keep it on a volume the instance that takes over can mount. For a domain shared through GitHub, the Reflection can also come back from the `crystalline/reflections` branch (see [Restore from the backup](#restore-from-the-backup)). A new host never writes a page from the database to its disk, and never deletes the row of a page it does not have. It keeps those rows, its queue shows one `host_moved` item with the counts, and it does not back up the Reflection. While the item is open, a write that would create one of those pages, files or engrams on this disk is refused with the same remedy (409 over the JSON API): a whole-page write, a page move onto its path, an upload to its path, a file move onto it, an overwriting capture of an engram and an engram move onto its path. An edit or a delete of such a file or engram is refused too, because its row is the only shared copy. A row this instance wrote after the move, whose file was then deleted by hand, is refused the same way until the move is resolved. Pages without their baseline raise no feedback while the item is open. The item goes away when a sync finds every file, or when a person runs `crystalline sync --domain <name> --accept-disk` after the item appeared, which deletes the rows of the files that are still missing.
+Each instance keeps the Reflection's files on its own disk: the pages, the threads, the hidden baselines and the files under `reflections/assets/`. The files on disk are the truth, so when the Reflection moves to another instance, copy the domain folder to the new host, or keep it on a volume the instance that takes over can mount. For a domain shared through GitHub, the Reflection can also come back from the `crystalline/reflections` branch (see [Restore from the backup](#restore-from-the-backup), and [Move the home to another server](#move-the-home-to-another-server) for a server with another address). A new host never writes a page from the database to its disk, and never deletes the row of a page it does not have. It keeps those rows, its queue shows one `host_moved` item with the counts, and it does not back up the Reflection. While the item is open, a write that would create one of those pages, files or engrams on this disk is refused with the same remedy (409 over the JSON API): a whole-page write, a page move onto its path, an upload to its path, a file move onto it, an overwriting capture of an engram and an engram move onto its path. An edit or a delete of such a file or engram is refused too, because its row is the only shared copy. A row this instance wrote after the move, whose file was then deleted by hand, is refused the same way until the move is resolved. Pages without their baseline raise no feedback while the item is open. The item goes away when a sync finds every file, or when a person runs `crystalline sync --domain <name> --accept-disk` after the item appeared, which deletes the rows of the files that are still missing.
 
 The home backs the `reflections/` folder up to the branch `crystalline/reflections` of the domain's repository, with its own GitHub token. The hidden baselines in `.reflected/` (the text at the last reflect, which tells a person's change apart) stay on this disk and never go to the branch; a branch that still holds them from an earlier backup loses them from its head with the next backup, and its history keeps them. A backup goes out:
 
 - At once after an agent's write, a comment, a settle, a move or a delete, and when a co-editing session closes.
 - After one minute without a new edit, for a person's edits in a co-editing session or a change on disk.
 
-The branch starts empty and never carries an engram. It keeps each page as it is on disk, so it also holds the names of other domains a page cites as sources, and the team's repository shows them. The domain archive an admin downloads carries the pages the same way. "Share changes" never offers a file under `reflections/`. A change marked while the daemon restarts is committed with the next one. A failed backup is tried again later, with a growing wait up to one hour.
+The branch starts empty and never carries an engram. It keeps each page as it is on disk, so it also holds the names of other domains a page cites as sources and the login names of the people who changed a section, retired a page, marked one not fresh or wrote in a thread, and the team's repository shows them. The domain archive an admin downloads carries the pages the same way. "Share changes" never offers a file under `reflections/`. A change marked while the daemon restarts is committed with the next one. A failed backup is tried again later, with a growing wait up to one hour.
 
-To move the home to a new `service.public_url` or to another server, copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
+To move the home to another server or address, see [Move the home to another server](#move-the-home-to-another-server).
+
+### The names in a backup
+
+So that people can see who changed a page, the message of a backup commit names the editors of each page in it, from 0.41.0 on. These names reach everyone who can read the repository, also people without an account here, and for a public repository that is the whole internet. A commit cannot be taken back, so a name that went out stays there.
+
+- A person stands there by the display name. An account without one is named "Someone". So is an account whose display name is its login, apart from capitals (login `anna`, name "Anna"), or holds an email address, because the message never carries a login. To be named, set another display name in your profile. It counts from the next backup on.
+- An agent stands there by its agent name. An agent that is known only by the account it works for is "Someone". So is one whose name is the login of an account here, or holds an email address.
+- The machine owner, who has no account, is "Someone".
+- A change made in the files on disk names nobody. The history shows a backup without names as "Server backup", and so every backup from before 0.41.0.
+
+This is about the message only. The files in the backup hold login names, as described above.
+
+## Move the home to another server
+
+A domain shared through GitHub can get a new home. An instance admin does this on the server that shall be the home. The pages come back from the `crystalline/reflections` branch.
+
+### Before you start
+
+On the new home:
+
+- The domain is connected to GitHub, and its Reflection is switched on in the MANIFEST.
+- GitHub collaboration is on and the server has a GitHub connection. You can share to the repository from there. Where people link their own GitHub account, link yours first.
+- `service.public_url` is set. It becomes the new `reflection_home`.
+- The `crystalline/reflections` branch holds a backup of this domain.
+- The domain can change: it is not read-only and has no open sync conflicts.
+
+If the old server still runs, let it finish its last backup, then stop it. Or leave it running and let it pull the change after the takeover.
+
+When the domain is not connected or its Reflection is off, the button is not there. When something else is missing, the page says what it is and starts nothing.
+
+### Take over one domain
+
+1. Open the settings of the domain and go to the danger zone. Under "Home of the Reflection", press "Take over the Reflection".
+2. The server checks the backup. The page shows the old home, when the backup was made, how many files it holds, what happens to the evolve home, and which files here are set aside or are too large to restore. Nothing is changed yet.
+3. Type the name of the domain and press "Confirm takeover". When the home on GitHub changed meanwhile, nothing starts. Check again.
+
+Then the server does this, in this order:
+
+1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. When the MANIFEST says `sharing: direct`, this is a commit of its own. Otherwise, or when the branch refuses the commit, it is a pull request of its own.
+2. A pull request must be merged. The server looks for the merge about every five minutes.
+3. It closes the open editors, which save first. It copies the old `reflections/` folder aside and puts the backup in its place.
+
+While it restores, nobody can change the pages. A page that the restore changes gets its text and threads from the backup and a new baseline. So the agent no longer sees an earlier change of that page as feedback. A file over 5 MB stays on GitHub.
+
+The old folder is in the server's state folder, under `origins/<domain>/reflections-set-aside/`. The page shows the full path as "Old folder on the server". Crystalline never deletes it by itself. Delete it by hand when you do not need it any more. In a container, keep the state folder on a volume (see [Where credentials and tokens are kept](deployment.md#where-credentials-and-tokens-are-kept)).
+
+### What the states mean
+
+| State on the page | What it means | What you can do |
+|---|---|---|
+| Changing the home | The new home is on its way to GitHub, or is there and not pulled yet. | Wait. "Cancel" shows while the change is not on the connected branch. |
+| Waiting for the merge | The new home is in a pull request. The page links it. | Merge it. Or press "Cancel", which closes it. |
+| Restoring | The pages come back from the backup. | Wait. To stop it, see [Restore from the backup](#restore-from-the-backup). |
+| Done | The pages are here. | Nothing. |
+| Ended | The pull request was closed without a merge, you cancelled, or another server became the home. Nothing was replaced. | Start again if you still want to. |
+| Backup on hold | This server does not back up its Reflection now. Another server changed the backup on GitHub, or the restore was stopped. | Choose one of the two buttons below. |
+| Not known | The server cannot read how the last takeover ended. | Start again. |
+
+When a step fails, the page shows the reason and the time of the next try. The server tries again by itself. Some reasons need you first, for example a sync conflict in the MANIFEST. The takeover goes on after that.
+
+For "Backup on hold" you choose which copy to keep:
+
+- "Restore again" replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted. After a late write by the old server, this brings the old server's version.
+- "Keep this server's copy" keeps the pages here. The next backup writes them to GitHub and removes every page there that this server does not have. When this server has no pages, it removes all of them. The branch history keeps the old backup. The page asks for the name of the domain before it does this.
+
+After a stopped restore, the pages here are the old folder of this server, which can be empty or out of date. So look at them before you press "Keep this server's copy".
+
+### Take over several domains
+
+Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
+
+1. Select the domains and press "Check selected". The server downloads each backup and shows what would change. Nothing is changed yet.
+2. Under "Confirm the takeover", type the address of the old server and press the button for its domains. You confirm once for each old server.
+3. The page starts the domains one after another. Keep it open until every start is sent. When you leave it, the rest is not started.
+
+A domain that fails does not stop the others. Each row shows how its domain goes on.
+
+### Restore on the home itself
+
+On the home, the same place in the danger zone has the button "Restore the Reflection from GitHub". It changes no home. Press it, type the name of the domain and press "Confirm restore". The backup replaces the pages here, and pages that differ are set aside. Pages that this server holds back from the backup stay. When the MANIFEST on GitHub names another server as the home, the button cannot be confirmed. Sync or share the domain first.
+
+### What does not come along
+
+- What the old server writes after its last backup does not arrive. Neither do pages it holds back from the backup. The folder on the old server stays as it is.
+- The confirmations of curators stay on the old server too (see "Shared on purpose" in Fluid's list of a section's sources). When a page cites a domain that the new home has too, and fewer people there may read that domain than the page, the new home holds it back from the backup until a curator confirms it again. The page stays on the new server, but the first backup removes it from the head of the backup branch. The branch history keeps it.
+- Scheduled runners do not move. Point the reflect runner, and the evolve runner when `evolve_home` moved, at the new server, with a token from there. A server that is not the home refuses their runs (see [What a runner sees](automation.md#what-a-runner-sees)).
+- An editor program on the new home that keeps a file open can save into the old file after the server replaced it. That save is lost, so write through Crystalline. Other changes made during the restore are kept with the old folder, under `later/`.
+
+When the old server still runs and writes to the backup branch after the takeover, the new home puts its backup on hold.
+
+### The JSON API
+
+All routes are for instance admins.
+
+- `GET /api/v1/domains/{domain}/reflection/takeover` says where a takeover stands. With `?preview=true` it also says what a start would do.
+- `POST` on the same route starts it. The body repeats the `mode` and `home` of the preview.
+- `DELETE` on the same route cancels it, while the change is not on the connected branch.
+- `POST /api/v1/domains/{domain}/reflection/takeover/resolve` with `choice` (`restore_again` or `keep_here`) settles a backup on hold.
+- `GET /api/v1/reflection/takeovers` lists the domains this server could take over.
+
+### The second way: by hand
+
+You can also move the home yourself, for example to a new `service.public_url` of the same server. When it is another server, copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
 
 ## Restore from the backup
 
-A home restores its Reflection by itself. This happens when the instance adds a domain from GitHub, or when it becomes the home of the domain's Reflection later (a pulled MANIFEST, or a switch-on in the domain policies). If the domain's `reflections/` folder holds no page, thread, pact or file, the instance takes them back from the `crystalline/reflections` branch. A `PACT.md` that is still the starter text counts as empty. The restored pages become the baseline, the Reflection is indexed again, and the next backup commits nothing. A folder that already holds files is never touched, and an instance that is not the home never restores.
+A home restores its Reflection by itself. This happens when the instance adds a domain from GitHub, or when it becomes the home of the domain's Reflection later (a pulled MANIFEST, or a switch-on in the domain policies). If the domain's `reflections/` folder holds no page, thread, pact or file, the instance takes them back from the `crystalline/reflections` branch. A `PACT.md` that is still the starter text counts as empty. The restored pages become the baseline, the Reflection is indexed again, and the next backup commits nothing. This never touches a folder that already holds files, and an instance that is not the home never restores. An instance admin can replace such a folder from the backup (see [Move the home to another server](#move-the-home-to-another-server)).
 
 Until the restore is done, no Reflection work runs on the domain on this instance. Its state is `restoring`, its tools and routes refuse with "this domain's Reflection is being restored from its backup", reflect runs leave it out and the backup waits. The instance decides this before any work can write into the empty folder, also when a MANIFEST edit or a changed public URL makes it the home. A restore that fails (no network, a rate limit) is tried again later, with a growing wait up to one hour, and a restart goes on with it. `crystalline status` shows the last error and the next try. A file over 5 MB stays on the branch and is named in the log. The answer of the connect says what happened, in `reflection_restore`: `restored`, `nothing_to_restore`, `skipped_not_empty` or `pending`.
 
 A restore starts only when GitHub collaboration is on and a GitHub connection is on file. While it is not, the question waits: the Reflection stays open as before, and no backup runs either, so the branch stays as it is. The instance decides once GitHub is turned on.
 
 When the backup can never be read (a repository this server may not read, a token that was taken back), end the wait by hand with `crystalline reflect restore --skip <domain>`, or with `POST /api/v1/domains/{domain}/reflection/restore/skip` as an instance admin or a manager of the domain. Nothing is restored. The Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold. The branch history keeps them.
+
+While a takeover, or a restore an admin started with the button, is restoring, the same command and route work another way. The old folder comes back, and the backup is on hold until an instance admin chooses what to keep (see [What the states mean](#what-the-states-mean)). Only an instance admin or the machine owner may do this then, not a manager of the domain. This server stays the home. To give the home to another server, take the Reflection over there.
 
 To restore by hand:
 
@@ -486,7 +591,7 @@ A domain export (the archive download in Fluid or `crystalline domain export`) a
 
 `crystalline reflect run` works the queue with a headless agent: it checks whether anything is due, takes the lease, runs Claude Code with the shipped prompt, shares what changed in the engrams as a pull request, records the run and releases the lease. With nothing due it ends at once and starts no agent. `claude` must be on the `PATH` of the run.
 
-On a team server, run it in remote mode against the home (`CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN`) with the `cag_` token of an agent of the loops that runs reflect (`crystalline agents add nightly --loops reflect`, see [Who may run a loop](automation.md#who-may-run-a-loop)). It needs no GitHub link. A runner that still uses an account with a `cmt_` token keeps working; with a GitHub App that account needs its own GitHub link, or the run stops when it takes the lease. A run in local mode acts as the machine owner, so it cannot tell its own writes from the edits people make in Fluid during the run, and the daemon's socket under the service user is out of reach of other accounts anyway. With systemd, use two files. `/etc/systemd/system/crystalline-reflect.service`:
+On a team server, run it in remote mode against the home (`CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN`) with the `cag_` token of an agent of the loops that runs reflect (`crystalline agents add nightly --loops reflect`, see [Who may run a loop](automation.md#who-may-run-a-loop)). With `--loops reflect,evolve` the agent may also take a person's correction into the engrams during its reflect run. It needs no GitHub link. A runner that still uses an account with a `cmt_` token keeps working; with a GitHub App that account needs its own GitHub link, or the run stops when it takes the lease. A run in local mode acts as the machine owner, so it cannot tell its own writes from the edits people make in Fluid during the run, and the daemon's socket under the service user is out of reach of other accounts anyway. With systemd, use two files. `/etc/systemd/system/crystalline-reflect.service`:
 
 ```ini
 [Unit]

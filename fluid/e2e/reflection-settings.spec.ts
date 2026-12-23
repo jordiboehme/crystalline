@@ -13,6 +13,8 @@
  *
  * Every page here is its own, made through the API and removed at the end,
  * so the journeys of `reflection.spec.ts` on the same domain never see it.
+ *
+ * The domain settings' takeover of a Reflection is at the end of the file.
  */
 
 import type { Page } from "@playwright/test";
@@ -208,4 +210,151 @@ test("a curator edits a page's settings, makes its pact, retires, restores and d
       }
     }
   }
+});
+
+/**
+ * Taking a Reflection over (danger zone of the domain settings). The daemon
+ * of the smoke reaches no GitHub, so it can only show that a domain without a
+ * repository offers nothing. The rest of the journey runs in the real browser
+ * against answers this test gives: the focus from step to step, a disclosure
+ * inside the question, the keyboard and the width of a phone.
+ */
+test("the danger zone offers no takeover for a domain without GitHub", async ({
+  page,
+}) => {
+  await signIn(page);
+  const asked = page.waitForResponse((response) =>
+    response.url().endsWith(`/domains/${DOMAIN}/reflection/takeover`),
+  );
+  await page.goto(`d/${DOMAIN}/settings`);
+  const status = await asked;
+  expect(status.status()).toBe(200);
+  expect(await status.json()).toMatchObject({
+    step: "none",
+    mode: null,
+    can_cancel: false,
+  });
+  await expect(
+    page
+      .getByRole("region", { name: "Danger zone" })
+      .getByRole("button", { name: "Unregister domain" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Home of the Reflection" }),
+  ).toHaveCount(0);
+});
+
+test("an admin takes a Reflection over with the keyboard, at phone width", async ({
+  page,
+}) => {
+  const none = {
+    step: "none",
+    mode: "take_over",
+    refusal: null,
+    number: null,
+    url: null,
+    old_home: null,
+    files: 0,
+    set_aside: null,
+    finished_at: null,
+    last_error: null,
+    next_try: null,
+    can_cancel: false,
+  };
+  let now: Record<string, unknown> = none;
+  const sent: string[] = [];
+  await page.route(
+    (url) => url.pathname.endsWith(`/domains/${DOMAIN}/reflection/takeover`),
+    async (route) => {
+      const request = route.request();
+      const preview = new URL(request.url()).searchParams.has("preview");
+      sent.push(preview ? "PREVIEW" : request.method());
+      if (preview) {
+        await route.fulfill({
+          json: {
+            ...none,
+            files: 48,
+            home: "https://old.example.com",
+            new_home: "https://new.example.com",
+            evolve_moves: true,
+            evolve_home: "https://old.example.com",
+            backup_at: "2026-12-21T14:02:00Z",
+            only_here: Array.from(
+              { length: 40 },
+              (_, i) => `a-folder/with-a-long-name/page-number-${String(i)}.md`,
+            ),
+            differs: ["roadmap.md"],
+            too_large: [{ path: "assets/demo.mp4", bytes: 12_582_912 }],
+            direct: false,
+          },
+        });
+        return;
+      }
+      if (request.method() === "POST") {
+        // What the preview said, as the server wants it.
+        expect(request.postDataJSON()).toEqual({
+          mode: "take_over",
+          home: "https://old.example.com",
+        });
+        now = {
+          ...none,
+          step: "waiting_merge",
+          number: 7,
+          url: "https://github.com/acme/kb/pull/7",
+          old_home: "https://old.example.com",
+          can_cancel: true,
+        };
+      }
+      if (request.method() === "DELETE") {
+        now = { ...none, step: "declined" };
+      }
+      await route.fulfill({ json: now });
+    },
+  );
+  await signIn(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`d/${DOMAIN}/settings`);
+  const part = page.getByRole("region", { name: "Home of the Reflection" });
+  const take = part.getByRole("button", { name: "Take over the Reflection" });
+  await expect(take).toBeVisible();
+  expect(sent).not.toContain("PREVIEW");
+
+  await take.focus();
+  await page.keyboard.press("Enter");
+  const field = part.getByLabel(`Type ${DOMAIN} to confirm`);
+  await expect(field).toBeFocused();
+  await expect(part.getByText("This will happen:")).toBeVisible();
+  // A press on the folded list is no way out of the question.
+  await part.getByText("Not in the backup: 40 files").click();
+  await expect(part.getByText("page-number-39.md")).toBeVisible();
+  await expect(field).toBeVisible();
+  const fits = () =>
+    page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    );
+  expect(await fits()).toBe(true);
+
+  await field.fill(DOMAIN);
+  await part.getByRole("button", { name: "Confirm takeover" }).focus();
+  await page.keyboard.press("Enter");
+  const step = part.getByRole("group", {
+    name: `Reflection takeover of ${DOMAIN}`,
+  });
+  await expect(step).toBeFocused();
+  await expect(step.getByRole("status")).toContainText("Waiting for the merge");
+  await expect(
+    step.getByRole("link", { name: "Pull request #7" }),
+  ).toHaveAttribute("href", "https://github.com/acme/kb/pull/7");
+  expect(await fits()).toBe(true);
+
+  await step.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(step.getByRole("status")).toContainText("Nothing was replaced");
+  await expect(step).toBeFocused();
+  await expect(take).toBeVisible();
+  expect(sent.filter((what) => what === "PREVIEW")).toHaveLength(1);
+  expect(sent.filter((what) => what === "POST")).toHaveLength(1);
+  expect(sent.filter((what) => what === "DELETE")).toHaveLength(1);
 });

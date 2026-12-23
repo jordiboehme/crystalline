@@ -4152,7 +4152,7 @@ mod tests {
             write_receipt(&receipt, id, true);
             assert_eq!(gate_at(Some(id), &receipt), VERIFIED, "{id} is verified");
         }
-        for id in ["cursor", "kiro", "gemini", "qwen"] {
+        for id in ["cursor", "kiro", "gemini", "qwen", "opencode"] {
             write_receipt(&receipt, id, true);
             assert_eq!(
                 gate_at(Some(id), &receipt),

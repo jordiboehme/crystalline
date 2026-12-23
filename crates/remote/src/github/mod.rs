@@ -38,17 +38,17 @@ use serde::de::DeserializeOwned;
 use crate::error::{GitHubAnswer, RemoteError};
 use crate::github::app::{CommitIdentities, CommitIdentity};
 use crate::provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
-    UpstreamChange,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent,
+    TreeWrite, UpstreamChange,
 };
 use types::{
-    BlobResponse, CloseProposalRequest, CommitResponse, CompareFile, CompareResponse,
-    CreateBlobRequest, CreateCommitRequest, CreateProposalRequest, CreateProposalResponse,
-    CreateRefRequest, CreateTreeRequest, CurrentUserResponse, ErrorBody, GitActor,
-    IssueCommentResponse, OpenProposalListItem, ProposalStateResponse, RefResponse, RepoResponse,
-    ReviewCommentResponse, ReviewResponse, ShaResponse, StackResponse, StackWriteRequest,
-    TreeEntryRequest, UpdateProposalRequest, UpdateRefRequest,
+    BlobResponse, CloseProposalRequest, CommitListItem, CommitResponse, CompareFile,
+    CompareResponse, CreateBlobRequest, CreateCommitRequest, CreateProposalRequest,
+    CreateProposalResponse, CreateRefRequest, CreateTreeRequest, CurrentUserResponse, ErrorBody,
+    GitActor, IssueCommentResponse, OpenProposalListItem, ProposalStateResponse, RefResponse,
+    RepoResponse, ReviewCommentResponse, ReviewResponse, ShaResponse, StackResponse,
+    StackWriteRequest, TreeEntryRequest, UpdateProposalRequest, UpdateRefRequest,
 };
 
 /// What a single URL path segment or query value keeps unencoded: the
@@ -586,6 +586,28 @@ impl Provider for GitHubProvider {
             .map_err(|e| body_cut("the file", e))
     }
 
+    async fn file_commits(
+        &self,
+        origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let (owner, name) = split_repo(&origin.repo)?;
+        // Both are query values here, so a `/` is encoded like any other
+        // character.
+        let reference = utf8_percent_encode(reference, URL_COMPONENT);
+        let path = utf8_percent_encode(path, URL_COMPONENT);
+        let url = format!(
+            "/repos/{owner}/{name}/commits?sha={reference}&path={path}&page={page}&per_page={per_page}"
+        );
+        let response = self.send(self.request(Method::GET, &url)).await?;
+        let response = self.check(response, Some(&origin.repo)).await?;
+        let items: Vec<CommitListItem> = parse_json(response).await?;
+        Ok(items.into_iter().map(map_file_commit).collect())
+    }
+
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
         let (owner, name) = split_repo(&origin.repo)?;
         let path = format!("/repos/{owner}/{name}/tarball/{commit}");
@@ -841,6 +863,7 @@ impl Provider for GitHubProvider {
             for item in items {
                 out.push(OpenProposalRef {
                     number: item.number,
+                    url: item.html_url,
                     branch: item.head.reference,
                     head_sha: item.head.sha,
                     base: item.base.reference,
@@ -1751,6 +1774,16 @@ fn decode_base64(content: &str) -> Result<Vec<u8>, RemoteError> {
             format!("GitHub returned content that does not decode as base64: {e}"),
         )
     })
+}
+
+fn map_file_commit(item: CommitListItem) -> FileCommit {
+    let author = item.commit.author.unwrap_or_default();
+    FileCommit {
+        sha: item.sha,
+        at: author.date.unwrap_or_default(),
+        author_name: author.name,
+        message: item.commit.message,
+    }
 }
 
 /// Maps one compare-endpoint file entry to the forge-neutral [`UpstreamChange`].

@@ -388,11 +388,17 @@ pub struct EngramChanged {
     /// Who made the change, as a display label. Null for a change the watcher
     /// found on disk and for a write nobody signed.
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
+    /// True when `actor_display` names an agent; absent otherwise. The text
+    /// of `actor` alone cannot always say so: a login may read like the
+    /// stored name of an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_agent: Option<bool>,
     /// Set when the change landed in this actor's draft overlay. Delivered to
     /// that actor's own sessions and to nobody else.
     pub draft_of: Option<String>,
@@ -431,11 +437,17 @@ pub enum DomainAudience {
 pub struct DomainChanged {
     pub domain: String,
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
+    /// True when `actor_display` names an agent; absent otherwise. The text
+    /// of `actor` alone cannot always say so: a login may read like the
+    /// stored name of an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_agent: Option<bool>,
     /// `Some`, resolved eagerly, only for a rename's old name and a removal:
     /// that name's privacy record leaves with the change, so the route must
     /// filter against this snapshot rather than a session's own lazy check.
@@ -481,11 +493,17 @@ pub struct ReflectionChanged {
     /// followed, a room save with no single typist, the machine owner and a
     /// change found on disk.
     pub actor: Option<String>,
-    /// The display name of `actor`, when the actor is an account with one
-    /// other than its login; added as the frame is written, absent
-    /// otherwise.
+    /// The name a person reads for `actor`: the display name of an account
+    /// that has one other than its login, or for an agent its client without
+    /// the version and who it works for (an agent of the loops: its display
+    /// name). Added as the frame is written, absent when it is `actor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_display: Option<String>,
+    /// True when `actor_display` names an agent; absent otherwise. The text
+    /// of `actor` alone cannot always say so: a login may read like the
+    /// stored name of an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_agent: Option<bool>,
 }
 
 /// The kind of a draft conflict: a copy of the engine's `DraftConflictKind`,
@@ -815,7 +833,7 @@ mod tests {
     }
 
     fn but_actor_display(names: Vec<String>) -> Vec<String> {
-        but(names, "actor_display")
+        but(but(names, "actor_display"), "actor_agent")
     }
 
     fn keys<T: serde::Serialize>(values: impl IntoIterator<Item = T>) -> Vec<String> {

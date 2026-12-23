@@ -53,6 +53,10 @@ It differs in four ways:
 
 The agent sees only the Crystalline MCP tools, minus the tools the server forbids for that loop. It gets no other tool.
 
+The agent starts with the server's prompt. A reflect run also gets the server's routing block: the domains the run may
+read and what each one is for. The block comes after the prompt. An evolve run works on the findings of one domain, so it
+does not get the block.
+
 The contract (the request and answer shapes, the headers, the read-only tool list) was read from Crystalline v0.40.2's
 source. At start the runner reads the server's version from one prompt and refuses a server older than v0.40.2. It can
 read the version only when an enabled loop lists a domain it may work; otherwise it logs `version_not_checked` and starts
@@ -73,6 +77,9 @@ server, with a stand-in for the model (see [What was checked live](#what-was-che
 
    It prints the agent's token once: `cag_` and 64 hex characters. One token can carry both loops, or you make one agent
    per loop (`--loops reflect`, `--loops evolve`) and give each loop its own token (see [Settings](#settings)).
+   From Crystalline 0.41.0 on, an agent with both loops may also change engrams in its reflect runs, so what a person
+   corrects on a page reaches the engrams. The change goes out as a pull request at the end of the run. With one agent
+   per loop, reflect runs change no engram.
    The token expires after 90 days unless `--expires DAYS` (1 to 365) says otherwise. Issue a new one with
    `crystalline agents token` before then, put it in the runner's Secret and restart the pod.
 4. **The `skills` tool served** on the MCP endpoint. The runner checks this at start and refuses to run without it. It
@@ -280,7 +287,8 @@ beside the loops:
 
 - A model that answers is one `bedrock_check_passed` line with the time it took.
 - A model that does not is one `bedrock_check_failed` line with AWS's error code, the HTTP status, AWS's request id, the
-  reason and a hint. The process goes on, because an outage passes.
+  reason and a hint. The process goes on, because an outage passes. When Bedrock calls an id invalid that ends like
+  `-v1:0`, the hint says to try it without that ending, because newer models have none.
 
 The check uses the same operation as a run, so it needs the same IAM permission and the same network route. It ends after
 30 seconds and never holds up the loops or a stop. It costs some tokens per start and model.
@@ -289,11 +297,12 @@ The check uses the same operation as a run, so it needs the same IAM permission 
 
 `REVERIE_MODEL_ID` (or per loop) names the model or inference profile. There is no default.
 
-A price is needed only for the cost cap. The runner first looks the model up in the price data bundled with Pydantic AI
-(never fetched from the network). For a model that data does not know, give `REVERIE_PRICE_INPUT_PER_MTOK` and
-`REVERIE_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for a model the bundled data knows, they are
-ignored. With those configured prices, a cache read costs 10 % of the input price and a cache write 125 %, Claude's usual
-ratios. A model the bundled data knows uses its own cache prices.
+The runner uses a price for the cost in the log and for the cost cap. Only the cap needs one. The runner first looks the
+model up in the price data bundled with Pydantic AI (never fetched from the network). For a model that data does not
+know, give `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for
+a model the bundled data knows, they are ignored. With those configured prices, a cache read costs 10 % of the input
+price and a cache write 125 %. The newest Claude models take only 5 % for a cache read, so for them the cost in the log
+is higher than the real one, and a cost cap is reached earlier. A model the bundled data knows uses its own cache prices.
 
 ### The cost cap
 
@@ -302,7 +311,7 @@ and stops the agent as soon as the total reaches the cap. The run is recorded `f
 shared like those of any run whose agent ended by itself.
 
 A cap with no known price for the model stops the process at start (exit 2, `config_error`). Without a cap no price is
-needed.
+needed, and the log then says that the cost is unknown.
 
 `REVERIE_MAX_TURNS` caps the number of model requests in one run, with or without a cost cap.
 
@@ -465,7 +474,8 @@ The line has the same shape as Crystalline's own JSON log:
 - `message` is a short sentence with the reason in it, for a log viewer that shows nothing else.
 - `target` is `reverie`, or the name of the Python library that wrote the line.
 - `event` is the event's name. The other fields depend on the event. A field with the name of one of these five gets a
-  trailing `_`.
+  trailing `_`. So does a field named `status`, `severity`, `host`, `service` or `source`, because log viewers such as
+  Datadog can give these names a meaning of their own.
 
 Fields that say why something failed:
 
@@ -473,11 +483,35 @@ Fields that say why something failed:
 |---|---|
 | `cause` | `dns`, `refused`, `unreachable`, `tls`, `timeout`, `proxy`, `closed`, `http` (an HTTP status), `aws` (an error of AWS), `credentials`, `setting` (a wrong region or endpoint) or `other`. |
 | `cause_type` | The names of the Python exceptions, the outer one first. |
-| `status` | The HTTP status. |
+| `http_status` | The HTTP status. |
 | `request_id` | The id of the request to Crystalline. The runner sends it as `x-request-id` and Crystalline writes the same id on its own lines, so one search finds both sides. A proxy may replace it. |
 | `aws_code`, `aws_operation`, `aws_request_id` | AWS's error code, the operation that failed and AWS's id of the request, which AWS support asks for. |
 | `hint` | What to check. |
 | `elapsed` | How long the step took. |
+
+Every run that took a lease writes one line with its duration and its cost: `run_outcome`, or `run_not_started` when the
+agent could not start. The sentence says both, for example "the evolve run on team ended: done, 3 items, after 4m 12s,
+about $0.42". A run that broke with an unexpected error has the line too, with `ended` `crashed`, and `run_error`
+follows it. So does a run that was still going when the stop budget ran out (`stop_slow`), with `ended` `stopped` and
+"the run was cancelled before it was over". The fields are numbers, so a log viewer can add them up:
+
+| Field | Meaning |
+|---|---|
+| `duration_s` | The seconds from the lease to the end of the agent, without the share and the record. For a crashed or stopped run it goes to that moment, and for `run_not_started` to the failed start. `elapsed` is the same time as text. |
+| `cost_usd` | The cost in US dollars, or null when it is unknown. |
+| `cost_error` | Why the cost is unknown, else null: `no price known for the model`, `no token counts in the answer`, or `pricing failed` with the names of the Python exceptions. |
+| `requests` | How many answers the model gave. |
+| `input_tokens` | All input tokens, with the cache reads and the cache writes. Bedrock counts these apart, and the runner adds them up. |
+| `cache_read_tokens`, `cache_write_tokens` | The part of `input_tokens` that was read from the cache or written to it. |
+| `output_tokens` | The output tokens. |
+| `routing_chars` | The size of the routing block that a reflect run got, in characters. 0 means the server sent none. A small number, a few hundred, can mean the server sent only its short pointer. It is null for an evolve run, and when the MCP session did not open. The block itself is never logged. |
+
+The cost is an estimate from known prices. It is not the AWS bill:
+
+- The prices are the ones of [The model and its price](#the-model-and-its-price). When no price is known, or an answer
+  came without its token counts, the cost is unknown. The run goes on.
+- A request that a stop or a lost lease cut off is not in the numbers. AWS may still bill it.
+- The check of the model at start is not in it either.
 
 Tokens, API keys, `Authorization` headers, signed URLs, AWS credentials and the login in a URL are replaced by `[secret]`.
 A tool call is logged with its name, whether it succeeded and, when it failed, a code for the reason: `refused` (the
@@ -492,13 +526,13 @@ The events:
 | `bedrock_ready` | INFO, WARN | Bedrock's region, the models and the kind of credentials. WARN when the file that holds them is missing. |
 | `bedrock_check_passed` | INFO | A model answered the check at start, with the time it took. |
 | `bedrock_check_failed` | ERROR | A model did not answer the check at start, with the reason and a hint. The process goes on. |
-| `start_checks_passed` | INFO | The checks at start passed. |
+| `start_checks_passed` | INFO | The checks of the Crystalline server at start passed. The model has a check of its own, see the two rows above. |
 | `start_refused` | ERROR | A check at start, or a re-check after a version change, refused the server; the process exits 2. |
 | `server_version` | INFO | The server's version, after a check passed (at start, or when the first run read it after `version_not_checked`). |
 | `server_version_changed` | INFO | A run's prompt named a server version other than the one checked; a re-check starts, and that run waits for it. |
 | `version_not_checked` | WARN | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
 | `next_tick` | INFO | A cron loop's next tick, logged at start and after each tick. |
-| `beat` | INFO | A loop asks its status. |
+| `beat` | INFO | What a check of the status found: nothing is due, or the domains that are due (`due`, a list). A `@due` loop writes it when the result differs from the last one, after a failed beat, and else once an hour, so the log shows that the loop lives. A cron loop writes it at every tick. |
 | `status_slow` | WARN | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s in a beat and up to 300 s at start. At most once per status call. |
 | `status_answered` | INFO | A status that was logged as slow has answered, with the time it took. |
 | `beat_failed` | WARN, ERROR when it stays | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
@@ -507,7 +541,7 @@ The events:
 | `domain_notes` | WARN | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
 | `domain_unbindable` | WARN | The domain's name is not ASCII and the server is older than 0.40.3, so it is skipped (see [Known limits](#known-limits)). Once per domain and loop. |
 | `run_held` | INFO | A run was not started, with no lease taken, because the server's version is being re-checked (a later beat tries again) or a re-check refused the server (the run that saw the new version included). |
-| `run_not_started` | WARN, ERROR | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. |
+| `run_not_started` | WARN, ERROR | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. A run that had its lease also has its duration and its cost, which is 0. |
 | `run_error` | ERROR | A run ended with an unexpected error; the beat goes on. |
 | `lease_busy` | INFO | Another run holds the lease, or the loop runs elsewhere; the run ends quietly with no record. |
 | `lease_taken` | INFO | The lease was taken, with the renew interval. |
@@ -520,7 +554,7 @@ The events:
 | `lease_renew_broken` | ERROR | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
 | `lease_lost` | WARN | A renew was refused: another run holds the lease. The agent stops. |
 | `agent_stop_slow` | WARN | The agent did not stop within its grace; the run goes on to its record. |
-| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the time and, when it failed, the reason. |
+| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the duration, the cost, the tokens, the size of the routing block and, when it failed, the reason. |
 | `share` | INFO | The share's answer: its outcome and, when there is one, the pull request's URL. |
 | `share_failed` | ERROR | The share failed; the run record says the changes stay unshared. |
 | `share_stopped` | WARN | A stop came before the share answered. |
@@ -554,15 +588,16 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 | The pod restarts again and again. | `config_error` | Correct the setting it names. |
 | The pod restarts again and again. | `start_refused` with `cause` `dns`, `refused`, `unreachable` or `tls` | Check `CRYSTALLINE_REMOTE_URL`, the network policy and the certificate. |
 | The pod restarts again and again. | `start_refused` with `cause` `timeout` | The server is too slow or does not answer. See [Known limits](#known-limits) and search the server's log for the `request_id`. |
-| The pod restarts again and again. | `start_refused` with `status` 401 | The token is wrong or has expired. |
-| The pod restarts again and again. | `start_refused` with `status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
-| The pod restarts again and again. | `start_refused` with `status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
+| The pod restarts again and again. | `start_refused` with `http_status` 401 | The token is wrong or has expired. |
+| The pod restarts again and again. | `start_refused` with `http_status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
+| The pod restarts again and again. | `start_refused` with `http_status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
 | The pod runs and every run fails. | `bedrock_check_failed`, or `run_outcome` with `cause` `aws` | Read `aws_code` and `hint`: the model id, the region, the IAM policy or the quota. |
 | The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome` with `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. `bedrock_ready` says which kind was found. When the line names a character that is not allowed, look for a line break in the key or token. |
+| The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome`, and `error` or `detail` says the model identifier is invalid | Check the id and the region. When the id ends like `-v1:0`, try it without that ending: newer models have none. |
 | The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |
 | A run takes very long. | `model_slow`, `status_slow` | The runner waits. Look for the line that follows. |
 | No run starts. | `domain_waiting`, `domain_notes`, `domain_runs_elsewhere`, `lease_busy` | The server gives the reason. |
-| No run starts and there is only `beat`. | none | Nothing is due. |
+| No run starts and there is only `beat`. | `beat` with an empty `due` | Nothing is due. For a `@due` loop the line comes again after an hour when nothing changes. A cron loop writes it at every tick. |
 | Changes are not in a pull request. | `share_failed` | Read the reason in the line. The changes stay on the server. |
 
 ## Known limits
@@ -571,9 +606,9 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
   percent-encoded, and an older server does not decode it, so the run's session could not be bound to the domain. On an
   older server the runner skips it before taking its lease, logs `domain_unbindable` once and tries it again when the
   server's version changes.
-- **The cost cap assumes Bedrock's `input_tokens` include the cache tokens.** With configured prices, the runner prices
-  the uncached input as `input_tokens` minus the cache reads and writes. If Bedrock reports cache tokens outside
-  `input_tokens`, a run's cost is counted too low. This is not checked against Bedrock yet.
+- **The cost is not checked against an AWS bill yet.** Bedrock counts the cache tokens apart from the input tokens.
+  Pydantic AI adds them to `input_tokens`, and with configured prices the runner takes them off again to price them. This
+  is tested against a local server that answers like Bedrock, not against Bedrock.
 - **An expired agent token shows only in the logs.** The runner does not read the token's expiry. Once it expires,
   every beat logs `beat_failed` with the error `the server did not accept the token` (the server's 401) while the pod
   stays live; only a restart turns it into exit code 2. Renew the token before it ends (see
@@ -623,7 +658,7 @@ Not checked live:
 
 - the Bedrock check at start and AWS's own error texts, on which the hints rely;
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, both auth modes);
-- whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;
+- the token counts and the cost of a run against the AWS bill;
 - IRSA and EKS Pod Identity with `automountServiceAccountToken: false`;
 - the NetworkPolicy's Crystalline port as seen after Service translation;
 - the Cilium host-name rules, and that `toFQDNs` learns the addresses through Cilium's DNS proxy;
@@ -634,7 +669,8 @@ Not checked live:
 - a reflect run, a run that changes an engram, renewing a lease during a long run, and sharing as a pull request;
 - the `crystalline agents add` command and the server settings above (read from v0.40.2's documentation, not run);
 - the IAM resource ARNs for a cross-region inference profile;
-- whether the bundled price data knows the real Bedrock model id, and so whether a cost cap needs configured prices.
+- whether the bundled price data knows the real Bedrock model id, and so whether the cost in the log and a cost cap need
+  configured prices.
 
 The live check is for a person with Bedrock access. Against a real Crystalline v0.40.2 with a test domain and real
 Bedrock, it runs: a reflect run that answers a feedback item and shares, an evolve run that fixes a mechanical finding and

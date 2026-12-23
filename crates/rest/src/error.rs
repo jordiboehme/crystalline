@@ -899,6 +899,7 @@ impl From<anyhow::Error> for ApiError {
 
 /// Split a collaboration error the way `mcp::remote_to_error` does: transient
 /// or environmental variants are never the caller's mistake and stay 500,
+/// GitHub's rate limit is a 503 with the wait when GitHub named its end,
 /// genuine input problems become 422 - a teaching refusal (`Refused`) among
 /// them, since its message is the way out of a situation the request itself
 /// created and a 500 would file it as a server fault, and an organization
@@ -911,7 +912,6 @@ fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> Ap
     use crystalline_remote::RemoteError;
     match e {
         RemoteError::Offline { .. }
-        | RemoteError::RateLimited { .. }
         | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
@@ -923,6 +923,17 @@ fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> Ap
         | RemoteError::VaultUnavailable
         | RemoteError::VaultKeyMismatch { .. }
         | RemoteError::BaseUnavailable => internal_error(detail),
+        // Not a fault here, and it ends on its own.
+        RemoteError::RateLimited { reset, .. } => {
+            let limited = ApiError::service_unavailable(detail);
+            match reset {
+                Some(reset) => {
+                    let wait = reset.unix_seconds() - crystalline_core::time::now().unix_seconds();
+                    limited.retry_after(wait.max(0).unsigned_abs())
+                }
+                None => limited,
+            }
+        }
         // This server's own files (a state file, a disk error): the text
         // names a server path, so it goes to the log only.
         RemoteError::Io(_) | RemoteError::State(_) => ApiError::hidden(detail),
@@ -1110,6 +1121,28 @@ mod tests {
                 api.cause
             );
         }
+    }
+
+    /// GitHub's rate limit is no fault of this server and ends on its own: a
+    /// 503 with the sentence, and the wait when GitHub named the time.
+    #[test]
+    fn a_rate_limit_is_a_503_that_says_when_to_come_back() {
+        use crystalline_core::time;
+        let limited = |reset| {
+            let e = crystalline_remote::RemoteError::RateLimited {
+                reset,
+                answer: None,
+            };
+            let sentence = e.to_string();
+            let api = ApiError::from(EngineError::Remote(e));
+            assert_eq!(api.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(api.detail, sentence);
+            api.retry_after
+        };
+        let wait = limited(Some(time::now() + time::hours(1))).unwrap();
+        assert!((3598..=3600).contains(&wait), "{wait}");
+        assert_eq!(limited(Some(time::now() - time::hours(1))), Some(1));
+        assert_eq!(limited(None), None);
     }
 
     /// An organization policy refusal is 422 on this surface, beside a

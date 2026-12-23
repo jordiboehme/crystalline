@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use crystalline_core::config::{EffectiveShareIdentity, GithubAppPresence, ShareIdentityMode};
 use crystalline_remote::github::{GitHubProvider, HttpClient};
 use crystalline_remote::provider::{
-    CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
+    CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
     ProposalRequest, ProposalState, Provider, StackInfo, TreeWrite,
 };
 use crystalline_remote::{
@@ -799,6 +799,18 @@ impl Provider for AppRouter {
         path: &str,
     ) -> StdResult<Option<Vec<u8>>, RemoteError> {
         on_installation_token!(self, &origin.repo, |p| p.read_file(origin, reference, path))
+    }
+
+    async fn file_commits(
+        &self,
+        origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> StdResult<Vec<FileCommit>, RemoteError> {
+        on_installation_token!(self, &origin.repo, |p| p
+            .file_commits(origin, reference, path, page, per_page))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> StdResult<Vec<u8>, RemoteError> {
@@ -1593,4 +1605,69 @@ fn refused(source: &str, detail: String) -> AppSlot {
         "the GitHub App from {source} is not used, and origin operations are refused until it is fixed: {detail}"
     );
     AppSlot::Refused(detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Json;
+    use axum::Router;
+    use axum::routing::{get, post};
+    use serde_json::json;
+
+    use super::*;
+
+    /// The throwaway test key; it belongs to no App.
+    const PEM: &str = include_str!("../../../remote/tests/fixtures/app-key-pkcs1.pem");
+
+    #[tokio::test]
+    async fn the_app_router_lists_a_files_commits_on_the_installation_token() {
+        let forge = Router::new()
+            .route(
+                "/repos/acme/kb/installation",
+                get(|| async { Json(json!({"id": 11})) }),
+            )
+            .route(
+                "/app/installations/11/access_tokens",
+                post(|| async {
+                    Json(json!({"token": "ghs_11", "expires_at": "2099-01-01T00:00:00Z"}))
+                }),
+            )
+            .route(
+                "/repos/acme/kb/commits",
+                get(|headers: http::HeaderMap| async move {
+                    let bearer = headers["authorization"].to_str().unwrap().to_string();
+                    Json(json!([{"sha": bearer, "commit": {"message": "m"}}]))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, forge).await.unwrap() });
+        let api_url = format!("http://{host}");
+        let app = GithubApp::new(
+            Some(api_url.clone()),
+            AppCredentials {
+                app_id: 7,
+                client_id: "Iv23.test".to_string(),
+                client_secret: None,
+                private_key: PEM.to_string(),
+                webhook_secret: None,
+                slug: None,
+                host,
+            },
+        )
+        .unwrap();
+        let router = AppRouter::new(Arc::new(app), Some(api_url));
+        let origin = OriginSpec {
+            repo: "acme/kb".to_string(),
+            subpath: None,
+            branch: "main".to_string(),
+        };
+
+        let commits = router
+            .file_commits(&origin, "main", "a.md", 1, 30)
+            .await
+            .unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].sha, "Bearer ghs_11");
+    }
 }

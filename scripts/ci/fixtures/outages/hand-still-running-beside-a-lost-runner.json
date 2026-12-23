@@ -1,0 +1,5 @@
+[
+  {"name":"style","conclusion":"success","runner_id":11,"steps":8,"annotations":[]},
+  {"name":"test (macos-latest)","conclusion":"cancelled","runner_id":0,"steps":0,"annotations":["The job was not acquired by Runner of type hosted even after multiple attempts"]},
+  {"name":"test (ubuntu-latest)","conclusion":null,"runner_id":18,"steps":4,"annotations":[]}
+]

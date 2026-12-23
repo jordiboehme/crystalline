@@ -154,16 +154,19 @@
     --color-code-string: #45388c;
 
     /*
-     * The diff pane's three faces. CodeMirror's merge classes are styled from
-     * a theme inside the editor (`components/DiffPane.tsx`), which is the same
-     * place the highlight style sits and has the same problem: one rule set
-     * for both schemes, and nowhere to read a per-scheme color from but a
-     * custom property. These are the palette's own emerald, red and amber,
-     * the colors a change badge already wears.
+     * The diff pane's four faces: a line that came or went, and the changed
+     * words in it, a stronger tone of the same color. CodeMirror's merge
+     * classes are styled from a theme inside the editor
+     * (`components/MergeView.tsx`), which is the same place the highlight
+     * style sits and has the same problem: one rule set for both schemes, and
+     * nowhere to read a per-scheme color from but a custom property. These are
+     * the palette's own emerald and red, the colors a change badge already
+     * wears.
      */
     --color-diff-added: var(--color-emerald-100);
     --color-diff-removed: var(--color-red-100);
-    --color-diff-word: var(--color-amber-200);
+    --color-diff-added-word: var(--color-emerald-300);
+    --color-diff-removed-word: var(--color-red-300);
   }
 
   /* Screens only: the light set above is what paper gets. */
@@ -237,7 +240,8 @@
       --color-code-string: #b9afe6;
       --color-diff-added: var(--color-emerald-950);
       --color-diff-removed: var(--color-red-950);
-      --color-diff-word: var(--color-amber-900);
+      --color-diff-added-word: var(--color-emerald-800);
+      --color-diff-removed-word: var(--color-red-800);
     }
   }
 

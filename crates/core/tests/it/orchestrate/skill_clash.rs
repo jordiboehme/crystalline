@@ -72,7 +72,7 @@ impl World {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = tempfile::tempdir().unwrap();
-        let previous = ["HOME", "COPILOT_HOME"]
+        let previous = ["HOME", "COPILOT_HOME", "XDG_CONFIG_HOME"]
             .into_iter()
             .map(|key| (key, std::env::var_os(key)))
             .collect();
@@ -80,6 +80,7 @@ impl World {
         unsafe {
             std::env::set_var("HOME", home.path());
             std::env::remove_var("COPILOT_HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
         }
         World {
             home,

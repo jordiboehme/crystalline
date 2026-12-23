@@ -71,7 +71,7 @@ use crate::changes::{
     ReflectionChangeKind, change_label,
 };
 use crate::collab::session::AgentPeer;
-use crate::domain_view::{DomainView, shown};
+use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
@@ -1048,6 +1048,9 @@ pub struct Engine {
     // (`Engine::loop_work`). See `Engine::due_detections`.
     #[cfg(any(test, feature = "testing"))]
     due_detections: std::sync::atomic::AtomicU64,
+    // The one permit for the heavy work of the evolve sweeps, and the way to
+    // the blocking pool. See `sweep_gate`.
+    sweep_gate: sweep_gate::SweepGate,
     // How many reads of page texts the page clocks made (one per bulk read
     // or per page). See `Engine::page_text_reads`.
     #[cfg(any(test, feature = "testing"))]
@@ -1119,6 +1122,10 @@ pub struct Engine {
     detection_walks: std::sync::atomic::AtomicU64,
     #[cfg(any(test, feature = "testing"))]
     fail_next_source_edit: std::sync::atomic::AtomicBool,
+    // When armed, the next change of a page's confirmations after its write
+    // or move fails once. See `Engine::fail_next_disclosures`.
+    #[cfg(any(test, feature = "testing"))]
+    fail_next_disclosures: std::sync::atomic::AtomicBool,
     // When armed, the next put-back of a draft start record fails once. See
     // `Engine::fail_next_start_restore`.
     #[cfg(any(test, feature = "testing"))]
@@ -1365,6 +1372,9 @@ pub struct Engine {
     // finished restore, a backup made here, a skip), so the gate asks the
     // disk nothing more for them.
     restore_settled: std::sync::Mutex<std::collections::HashSet<String>>,
+    // What the takeovers of a Reflection from another server keep in memory
+    // (`Engine::start_reflection_takeover`).
+    takeovers: reflection_takeover::Takeovers,
     // The background jobs that fail for a while, by domain: one WARN when a
     // domain starts failing, an hourly reminder, one INFO when it recovers.
     origin_poll_failures: FailureWatch,
@@ -1603,6 +1613,15 @@ pub struct Engine {
     // and an HTTP one alike; absent in every process that serves no HTTP
     // surface, which is the same set that never had one to disagree with.
     web_origin: std::sync::OnceLock<Arc<dyn crate::web_url::WebOrigin>>,
+    // Who a login is to a reader of the backup branch, installed once by the
+    // daemon when it has the accounts. Absent, a backup names every account
+    // "Someone".
+    display_names: std::sync::OnceLock<Arc<dyn DisplayNames>>,
+    // Held for a read-change-write of the file that says who edited which
+    // page since its last backup, never across an await.
+    backup_editors: std::sync::Mutex<()>,
+    // The lists and texts of old versions read from GitHub, for every reader.
+    history: history::HistoryCache,
     // The sessions currently working inside somebody else's draft. Always
     // present rather than a `OnceLock` like the resolver above: it is a plain
     // in-memory registry with no store behind it, so an engine that nobody
@@ -2789,6 +2808,7 @@ impl Engine {
             reflection_text_loads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             due_detections: std::sync::atomic::AtomicU64::new(0),
+            sweep_gate: sweep_gate::SweepGate::default(),
             #[cfg(any(test, feature = "testing"))]
             page_text_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
@@ -2812,6 +2832,8 @@ impl Engine {
             detection_walks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             fail_next_source_edit: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(any(test, feature = "testing"))]
+            fail_next_disclosures: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testing"))]
             fail_next_start_restore: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testing"))]
@@ -2889,6 +2911,7 @@ impl Engine {
             restore_idle: Default::default(),
             restore_errors: Default::default(),
             restore_settled: Default::default(),
+            takeovers: Default::default(),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),
@@ -2940,6 +2963,9 @@ impl Engine {
             app_loading: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sources: std::sync::OnceLock::new(),
             web_origin: std::sync::OnceLock::new(),
+            display_names: std::sync::OnceLock::new(),
+            backup_editors: std::sync::Mutex::new(()),
+            history: Default::default(),
             joins: Arc::new(crate::join::Joins::default()),
             rename_pause: crate::rename::RenamePause::default(),
             rename_slot: std::sync::Mutex::new(None),
@@ -4460,6 +4486,13 @@ impl Engine {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// What the evolve sweeps of this engine run on the blocking pool, and a
+    /// hook into the start of each piece.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn sweep_watch(&self) -> Arc<SweepWatch> {
+        self.sweep_gate.watch()
+    }
+
     /// How many times a caller's visibility was folded since this engine was
     /// built. A call that runs within the visibility memo folds once per
     /// scope, however many rights checks it makes.
@@ -5133,6 +5166,7 @@ impl Engine {
         std::result::Result<crystalline_remote::reflections_backup::BackupOutcome, String>,
     )> {
         use crystalline_remote::RemoteError;
+        use crystalline_remote::reflections_backup::BackupOutcome;
         let mut out = Vec::new();
         if !self.config.read().unwrap().github_enabled() {
             return out;
@@ -5181,6 +5215,14 @@ impl Engine {
                 }
                 continue;
             }
+            // An admin decides first what happens to the branch. The mark
+            // stays, so the backup goes out after that.
+            if self
+                .origin_state_dir(&domain)
+                .is_ok_and(|dir| self.reflection_backup_waits(&dir))
+            {
+                continue;
+            }
             if !self.backs_up_reflection_here(&domain).await {
                 self.backup_marks.clear(&domain);
                 self.backup_failures.forget(&domain);
@@ -5198,15 +5240,34 @@ impl Engine {
                 crystalline_remote::github::answers_logged_quietly(async {
                 // Never a backup before the restore question is settled.
                 self.restore_before_backup(&domain, provider.as_ref()).await?;
+                // Never beside a takeover, which replaces the folder and the
+                // state this works from. One that waits now marks the domain
+                // again when it is done.
+                let lock = self.origin_lock(&domain);
+                let _origin = lock.lock().await;
                 let (spec, root, state_dir) = self.origin_spec_for_domain(&domain)?;
+                if crystalline_remote::reflections_restore::is_pending(&state_dir)
+                    || self.reflection_backup_waits(&state_dir)
+                {
+                    return Ok(BackupOutcome::NothingToBackUp);
+                }
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
                 // held back too.
+                // The editors are read before the pages, so every note this
+                // backup takes away is one whose text it carries.
+                let noted = self.backup_editors(&domain);
                 let files = crystalline_remote::reflections_backup::collect_backup(&spec, &root)?;
-                let mut pages: BTreeSet<String> =
-                    self.too_wide_pages(&domain).await?.into_iter().collect();
-                pages.extend(self.too_wide_in_files(&domain, &spec, &files).await?);
-                held_pages = pages.into_iter().collect();
+                let carried: BTreeSet<String> = files
+                    .keys()
+                    .filter_map(|path| {
+                        crystalline_remote::reflections_backup::reflection_path(&spec, path)
+                    })
+                    .map(str::to_string)
+                    .collect();
+                let noted = self.locate_backup_editors(&domain, noted, &carried);
+                let held;
+                (held_pages, held) = self.held_from_backup(&domain, &spec, &files).await?;
                 // What `refuse` would hold back and `full` sends: said once
                 // per page below, so an operator sees what reached the
                 // repository (pages held back under 0.35 go out after an
@@ -5218,34 +5279,43 @@ impl Engine {
                         tracing::debug!(domain = %domain, "reflection backup: the full check failed: {e}");
                         Vec::new()
                     });
-                let assets = self
-                    .held_assets(&domain, &held_pages, &spec, &files)
-                    .await?;
-                let held: std::collections::BTreeSet<String> = held_pages
-                    .iter()
-                    .flat_map(|page| {
-                        // The baselines never go out at all
-                        // (`reflections_backup::collect_backup`).
-                        [
-                            page.clone(),
-                            crystalline_core::reflection::threads_path(page),
-                        ]
-                    })
-                    .chain(assets)
-                    .collect();
-                Ok(crystalline_remote::reflections_backup::backup_collected(
+                let message = self
+                    .backup_message(&domain, &spec, &state_dir, &files, &held, &noted)
+                    .await;
+                let outcome = crystalline_remote::reflections_backup::backup_collected(
                     provider.as_ref(),
                     &spec,
                     &state_dir,
-                    &format!("Back up the Reflection of {domain}"),
+                    &message,
                     files,
                     &held,
+                    // After a takeover the old server may still write there.
+                    crystalline_remote::reflections_takeover::exists(&state_dir),
                 )
-                .await?)
+                .await?;
+                match &outcome {
+                    BackupOutcome::HeadMoved { head } => {
+                        self.hold_reflection_backup(&domain, &state_dir, head)?;
+                    }
+                    // An error above keeps the notes, also when the commit
+                    // landed and only its answer was lost: the next change of
+                    // such a page can name the same person once more.
+                    //
+                    // The branch holds the pages as they are, also when there
+                    // was nothing to commit: a note kept for a page written
+                    // back to its old text would name the person on a later
+                    // change somebody made by hand.
+                    BackupOutcome::Committed { .. } | BackupOutcome::NothingToBackUp => {
+                        self.drop_backed_up_editors(&domain, &noted, &held, &carried);
+                    }
+                }
+                Ok(outcome)
             })
             .await;
             let mut paused = false;
             match &attempt {
+                // Not backed up: the domain keeps its mark.
+                Ok(BackupOutcome::HeadMoved { .. }) => {}
                 Ok(_) => {
                     self.backup_failures.succeeded(&domain);
                     self.backup_marks.clear_if_unchanged(&domain, now);
@@ -5274,7 +5344,7 @@ impl Engine {
                         if before != held_pages {
                             tracing::warn!(
                                 domain = %domain,
-                                "reflection backup: held back {} because they cite a domain fewer people may read than the page or its repository (see reflection.backup_sources); they go out once a curator settles them or the setting lets them",
+                                "reflection backup: held back {}: each cites a domain fewer people may read than the page or its repository (see reflection.backup_sources), or cannot be read in full and may hide such a source; they go out once a curator settles the sources or corrects the file, or the setting lets them",
                                 held_pages.join(", ")
                             );
                         }
@@ -5306,6 +5376,34 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// What the source rules hold back from a backup of `files`: the pages, and
+    /// every file that stays off the branch with them (their threads and the
+    /// files only they link), by their paths below the Reflection folder.
+    async fn held_from_backup(
+        &self,
+        domain: &str,
+        spec: &OriginSpec,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(Vec<String>, BTreeSet<String>)> {
+        let mut pages: BTreeSet<String> = self.too_wide_pages(domain).await?.into_iter().collect();
+        pages.extend(self.too_wide_in_files(domain, spec, files).await?);
+        let pages: Vec<String> = pages.into_iter().collect();
+        let assets = self.held_assets(domain, &pages, spec, files).await?;
+        let held = pages
+            .iter()
+            .flat_map(|page| {
+                // The baselines never go out at all
+                // (`reflections_backup::collect_backup`).
+                [
+                    page.clone(),
+                    crystalline_core::reflection::threads_path(page),
+                ]
+            })
+            .chain(assets)
+            .collect();
+        Ok((pages, held))
     }
 
     /// Whether this instance backs up `domain`'s Reflection: it is its home
@@ -5439,6 +5537,19 @@ impl Engine {
     pub fn with_state_dir(mut self, dir: PathBuf) -> Engine {
         self.state_dir_override = Some(dir);
         self
+    }
+
+    /// Count every read this engine sends to its reader, by the name of the
+    /// store method. The answers stay the reader's own.
+    // Not in this crate's own unit tests (`cfg(test)`): the counting reader is
+    // behind the `testing` feature of crystalline-index.
+    #[cfg(feature = "testing")]
+    pub fn with_counted_reads(
+        mut self,
+    ) -> (Engine, Arc<crystalline_index::reader::CountingReader>) {
+        let counted = Arc::new(crystalline_index::reader::CountingReader::new(self.reader));
+        self.reader = counted.clone();
+        (self, counted)
     }
 
     /// Inject a fake [`ConnectAuth`] for the `configure` tool's connect
@@ -10064,6 +10175,8 @@ pub use automation::{Delivery, WEBHOOK_NO_SECRET, WebhookTarget, asking_mounts};
 pub use freshness::{PageClock, page_clocks_in};
 pub use uploads::{file_answer, is_text_file_mime, upload_bytes};
 mod attachments;
+mod backup_editors;
+pub use backup_editors::DisplayNames;
 mod close_folders;
 pub use close_folders::FolderProbe;
 mod configure;
@@ -10136,6 +10249,8 @@ pub use github_app::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use github_app::{AppKeychainSeam, AppLookupFn};
+mod history;
+pub use history::HistoryPage;
 mod kept;
 mod mark_stale;
 mod move_;
@@ -10158,6 +10273,7 @@ pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
 mod reflection_restore;
+mod reflection_takeover;
 pub(crate) mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
@@ -10168,6 +10284,7 @@ pub use reflection::{
     ROOM_WAITING_NOTE, ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
+pub use reflection_takeover::{BackupChoice, ConfirmedTakeover, TakeoverMode};
 pub use share_job::{
     SHARE_SHUTDOWN_WAIT, SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
 };
@@ -10185,6 +10302,9 @@ mod skill_engrams;
 pub(crate) use skill_engrams::is_skill_text;
 mod skills_catalog;
 mod sources;
+mod sweep_gate;
+#[cfg(any(test, feature = "testing"))]
+pub use sweep_gate::{SweepHook, SweepPiece, SweepWatch};
 mod sync;
 mod threads;
 mod transfer;

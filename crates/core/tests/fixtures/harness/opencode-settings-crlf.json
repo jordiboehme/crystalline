@@ -1,0 +1,14 @@
+{
+  // My OpenCode settings.
+  "$schema": "https://opencode.ai/config.json",
+  "model": "example/large", /* the big one */
+  "mcp": {
+    // An entry in the older format.
+    "weather": {
+      "type": "local",
+      "command": ["weather-mcp", "--stdio"],
+      "enabled": true
+    }
+  },
+  "autoupdate": false
+}

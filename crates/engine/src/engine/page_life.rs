@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use crystalline_core::reflection as r;
 
+use super::backup_editors::BackupEditor;
 use super::fence::{DiskUndo, OnRefusal};
 use super::reflection::ReflectionAccess;
 use super::*;
@@ -471,6 +472,9 @@ impl Engine {
         }
         self.commit_reflection_rows(access.domain_id, &ops, OnRefusal::put_back(domain, undo))
             .await?;
+        if text != current {
+            self.note_backup_editors(domain, inner, &[BackupEditor::of(caller)]);
+        }
         self.mark_reflection_dirty(domain, BackupCause::Settled);
         self.announce_reflection(
             domain,

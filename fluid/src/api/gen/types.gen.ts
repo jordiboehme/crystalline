@@ -864,9 +864,16 @@ export type DiscloseReflectionBody = {
 export type DomainChanged = {
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
+    /**
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     domain: string;
@@ -1096,9 +1103,16 @@ export type EngramChanged = {
      */
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
+    /**
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     /**
@@ -2628,6 +2642,113 @@ export type OwnerBody = {
 };
 
 /**
+ * What `GET /domains/{domain}/history` answers.
+ */
+export type PageHistoryResponse = {
+    /**
+     * False when the page has no history here: its domain is not connected
+     * to GitHub. The list is empty then.
+     */
+    connected: boolean;
+    /**
+     * Why this Reflection page is not in the backup, in a sentence, for a
+     * curator. Absent when nothing holds it back.
+     */
+    held?: string | null;
+    /**
+     * Whether the next page of the list may hold older ones.
+     */
+    more: boolean;
+    /**
+     * Whether the page differs from its newest version on GitHub. Absent
+     * when `connected` is false and for a reader of a Reflection page who
+     * does not curate it.
+     */
+    newer_here?: boolean | null;
+    /**
+     * Newest first, at most 20.
+     */
+    versions: Array<PageVersionEntry>;
+};
+
+/**
+ * One version in the list.
+ */
+export type PageVersionEntry = {
+    /**
+     * When it was made; null when GitHub names no time.
+     */
+    at: string | null;
+    /**
+     * Who changed the page. For an engram the author name git has, for a
+     * Reflection page the names its backup gives. `Someone` stands for a
+     * person with no name to show.
+     */
+    authors: Array<string>;
+    /**
+     * The commit, which names the version on the other two routes.
+     */
+    commit: string;
+    /**
+     * The first line of the commit message. Null for a Reflection page and
+     * for a domain that is a folder of its repository.
+     */
+    message: string | null;
+    /**
+     * A backup by this server that names nobody. Only for a Reflection page.
+     */
+    server_backup: boolean;
+    /**
+     * The commit on GitHub; null for somebody who reads the Reflection and
+     * not the engrams.
+     */
+    url: string | null;
+};
+
+/**
+ * What `GET /domains/{domain}/history/version` answers.
+ */
+export type PageVersionResponse = {
+    /**
+     * Lines added since the version before; null when there is nothing to
+     * compare.
+     */
+    added: number | null;
+    /**
+     * The text of the version before. Null for the first version and when
+     * that text cannot be shown; `note` says so then.
+     */
+    before: string | null;
+    /**
+     * The version.
+     */
+    commit: string;
+    /**
+     * Why a text is missing, in a sentence to show. Absent when nothing is.
+     */
+    note?: string | null;
+    /**
+     * Lines removed since the version before; null like `added`.
+     */
+    removed: number | null;
+    /**
+     * Whether this caller may restore this version now.
+     */
+    restorable: boolean;
+    /**
+     * The page's text in this version, null when it cannot be shown. A
+     * Reflection page comes without its `reflection:` record.
+     */
+    text: string | null;
+    /**
+     * Who the engram's own text names as its writer: a display name, an
+     * agent's name or `Someone`, never a login. Null when it names nobody
+     * and for a Reflection page.
+     */
+    writer: string | null;
+};
+
+/**
  * The replacement password. Setting it revokes every session, MCP token and OAuth grant the account holds, this admin's own session included when they reset themselves.
  */
 export type PasswordBody = {
@@ -2941,9 +3062,16 @@ export type ReflectionChanged = {
      */
     actor?: string | null;
     /**
-     * The display name of `actor`, when the actor is an account with one
-     * other than its login; added as the frame is written, absent
-     * otherwise.
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
+    /**
+     * The name a person reads for `actor`: the display name of an account
+     * that has one other than its login, or for an agent its client without
+     * the version and who it works for (an agent of the loops: its display
+     * name). Added as the frame is written, absent when it is `actor`.
      */
     actor_display?: string | null;
     domain: string;
@@ -3279,7 +3407,7 @@ export type ReflectionRefreshRequested = {
      */
     by?: string | null;
     /**
-     * The display name of `by`, when the account has one.
+     * The name a person reads for `by`, when it is not `by` itself.
      */
     by_display?: string | null;
 };
@@ -3355,6 +3483,147 @@ export type ReflectionSettingsReceipt = {
      * With `landed: file`: what the people in the room meet.
      */
     room_note?: string | null;
+};
+
+/**
+ * Where the takeover of a domain's Reflection stands. The fields from
+ * `home` on are the preview's, and are absent without it. The route passes
+ * the engine's answer through unchanged; this names its shape for the
+ * generated client.
+ */
+export type ReflectionTakeover = {
+    /**
+     * Preview: when the backup was made, RFC 3339; `null` when the backup
+     * branch does not tell.
+     */
+    backup_at?: string | null;
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * Preview: files that differ from the backup. They are set aside.
+     */
+    differs?: Array<string>;
+    /**
+     * Preview: `true` for a commit onto the connected branch, `false` for a
+     * pull request.
+     */
+    direct?: boolean;
+    /**
+     * Preview: the server the evolve loop runs on now.
+     */
+    evolve_home?: string | null;
+    /**
+     * Preview: whether the evolve loop moves here too.
+     */
+    evolve_moves?: boolean;
+    /**
+     * How many files were restored; in a preview, how many would be.
+     */
+    files: number;
+    /**
+     * When the restore finished, RFC 3339.
+     */
+    finished_at: string | null;
+    /**
+     * Preview: the home the MANIFEST on GitHub names now.
+     */
+    home?: string | null;
+    /**
+     * Why the last try failed, or what the takeover waits for.
+     */
+    last_error: string | null;
+    mode: TakeoverMode | null;
+    /**
+     * Preview: this server's address.
+     */
+    new_home?: string;
+    /**
+     * When the server tries again, RFC 3339; `null` when that is now, or
+     * when it waits for something else.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * The home before the last takeover.
+     */
+    old_home: string | null;
+    /**
+     * Preview: files only this server has. They are set aside.
+     */
+    only_here?: Array<string>;
+    /**
+     * Why none can start right now, in one sentence.
+     */
+    refusal: string | null;
+    /**
+     * The folder on the server that keeps the old Reflection.
+     */
+    set_aside: string | null;
+    step: TakeoverStep | null;
+    /**
+     * Preview: files that stay on GitHub only.
+     */
+    too_large?: Array<TooLargeFile>;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * One domain whose Reflection this server could take over, or takes over.
+ */
+export type ReflectionTakeoverRow = {
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * The domain.
+     */
+    domain: string;
+    /**
+     * The other server, also while the takeover from it runs.
+     */
+    home: string;
+    /**
+     * Why the last try failed, or what the takeover waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * Why this domain cannot be taken over right now.
+     */
+    refusal: string | null;
+    step: TakeoverStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * The answer of `GET /reflection/takeovers`.
+ */
+export type ReflectionTakeovers = {
+    /**
+     * Sorted by name.
+     */
+    domains: Array<ReflectionTakeoverRow>;
 };
 
 /**
@@ -3494,6 +3763,33 @@ export type RestoreReflectionBody = {
      * The retired page's path inside reflections/.
      */
     path: string;
+};
+
+/**
+ * What `POST /domains/{domain}/history/restore` takes.
+ */
+export type RestoreVersionBody = {
+    /**
+     * The version, by the `commit` the list gave.
+     */
+    commit: string;
+    /**
+     * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+     */
+    engram?: string | null;
+    /**
+     * The `checksum` the page's own read answered. A page that changed since
+     * is not written.
+     */
+    expected_checksum: string;
+    /**
+     * The page of the list that showed the version, 1 to 100. Default 1.
+     */
+    page?: number | null;
+    /**
+     * A Reflection page, by its path inside reflections/.
+     */
+    reflection?: string | null;
 };
 
 /**
@@ -3836,6 +4132,46 @@ export type TagAliasesView = {
 };
 
 /**
+ * What an admin does with a backup that is held.
+ */
+export type TakeoverChoice = 'restore_again' | 'keep_here';
+
+/**
+ * The body of the resolve route.
+ */
+export type TakeoverChoiceBody = {
+    /**
+     * What to do.
+     */
+    choice: TakeoverChoice;
+};
+
+/**
+ * What the button does.
+ */
+export type TakeoverMode = 'take_over' | 'restore';
+
+/**
+ * What the admin read in the preview and confirmed. The start is refused
+ * when it would do something else by now.
+ */
+export type TakeoverStartBody = {
+    /**
+     * The preview's `home`: `null` when the MANIFEST on GitHub names none.
+     */
+    home: string | null;
+    /**
+     * The preview's `mode`.
+     */
+    mode: TakeoverMode;
+};
+
+/**
+ * Where a takeover stands.
+ */
+export type TakeoverStep = 'none' | 'changing_home' | 'waiting_merge' | 'restoring' | 'done' | 'declined' | 'backup_held';
+
+/**
  * What the three thread actions take.
  */
 export type ThreadStepBody = {
@@ -3938,6 +4274,20 @@ export type TokenResponse = {
      * Always `Bearer`.
      */
     token_type: string;
+};
+
+/**
+ * A file of the backup that is too large to restore.
+ */
+export type TooLargeFile = {
+    /**
+     * Its size in bytes.
+     */
+    bytes: number;
+    /**
+     * Its path below the Reflection folder.
+     */
+    path: string;
 };
 
 /**
@@ -5052,7 +5402,7 @@ export type ListDomainsResponses = {
      *
      * Every domain also carries `canonical_name` (the name its content carries), `aliases` (its former local names, still accepted as input), `name_origin` (`explicit` or `derived`, `null` for a legacy entry nothing has inferred yet), `shadowed` (whether another domain's local name already holds this one's canonical name - a bool, never naming the other domain), `renaming` (whether a rename has this domain paused right now; always present, so every row keeps the same columns) and `rename_pending` (`{from, to, seen_at}` when a sync saw this domain's MANIFEST `domain_name` change and nobody has finished the rename or kept the links yet, `null` otherwise).
      *
-     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too. `may_sync` says whether this session may start a sync of the domain by hand (an instance admin or a manager of the domain); a client shows the team sync card where either this or `may_share` is true.
+     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too. `may_sync` says whether this session may start a sync of the domain by hand (an instance admin or a manager of the domain); a client shows the team sync card where either this or `may_share` is true. `history` says whether the history routes answer this session for an engram of the domain: true for a signed-in person where the domain is connected to GitHub and GitHub is switched on here.
      *
      * For an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https), built from the page address the server's last answer gave when one is kept, else from `source_url`. The listing reads only what this machine keeps and never asks a server. They are not served here.
      */
@@ -5630,7 +5980,7 @@ export type GetDomainDraftsError = GetDomainDraftsErrors[keyof GetDomainDraftsEr
 
 export type GetDomainDraftsResponses = {
     /**
-     * Every actor holding drafts here, by name and count, ordered by actor. Empty when nobody is. `actor_display` is the account's display name, absent when it has none other than its login.
+     * Every actor holding drafts here, by name and count, ordered by actor. Empty when nobody is. `actor_display` is the display name of the account or the agent of the loops, absent when it has none other than `actor`.
      */
     200: {
         [key: string]: unknown;
@@ -6038,7 +6388,7 @@ export type GetEngramResponses = {
     /**
      * The engine's own read payload, unchanged.
      *
-     * On a domain that reviews changes a read answers the caller's own draft of the page where they hold one, and `draft` is true. At a path a draft share-link was minted on, the grantee's read answers the author's draft instead, with `draft` true and `draft_owner` naming them: a draft standing where the team's page stands must never be mistaken for that page, so a client shows whose work it is. Both keys are absent on every ordinary read. `draft_owner_display` is the draft owner's display name and `actor_display` maps each person's actor (`human:<login>`) in the frontmatter's `generated.by` and `verified[].by` to theirs; each is absent when no such name has a display name other than its login.
+     * On a domain that reviews changes a read answers the caller's own draft of the page where they hold one, and `draft` is true. At a path a draft share-link was minted on, the grantee's read answers the author's draft instead, with `draft` true and `draft_owner` naming them: a draft standing where the team's page stands must never be mistaken for that page, so a client shows whose work it is. Both keys are absent on every ordinary read. `draft_owner_display` is the draft owner's display name. `actor_display` maps an actor in the frontmatter's `generated.by` and `verified[].by` to the name a person reads: a person's actor (`human:<login>`) to the display name, an agent's (`<client>/<version>-for-<login>`) to the client without its version and who it works for, an agent of the loops (`...-for-agent:<name>`) to its display name. Each is absent when it would only repeat the name.
      */
     200: {
         [key: string]: unknown;
@@ -6409,6 +6759,208 @@ export type WriteAttachmentResponses = {
 };
 
 export type WriteAttachmentResponse = WriteAttachmentResponses[keyof WriteAttachmentResponses];
+
+export type GetPageHistoryData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: {
+        /**
+         * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+         */
+        engram?: string;
+        /**
+         * A Reflection page, by its path inside reflections/.
+         */
+        reflection?: string;
+        /**
+         * The page of the list, 1 to 100. Default 1.
+         */
+        page?: number;
+    };
+    url: '/api/v1/domains/{domain}/history';
+};
+
+export type GetPageHistoryErrors = {
+    /**
+     * A query that does not read.
+     */
+    400: ProblemDetail;
+    /**
+     * No identity, on an instance without an anonymous viewer.
+     */
+    401: ProblemDetail;
+    /**
+     * The anonymous viewer: the history is for people who are signed in.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, or none this caller may see.
+     */
+    404: ProblemDetail;
+    /**
+     * The Reflection is not here, as its page's own read says.
+     */
+    409: ProblemDetail;
+    /**
+     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type GetPageHistoryError = GetPageHistoryErrors[keyof GetPageHistoryErrors];
+
+export type GetPageHistoryResponses = {
+    /**
+     * The versions.
+     */
+    200: PageHistoryResponse;
+};
+
+export type GetPageHistoryResponse = GetPageHistoryResponses[keyof GetPageHistoryResponses];
+
+export type RestorePageVersionData = {
+    body: RestoreVersionBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/history/restore';
+};
+
+export type RestorePageVersionErrors = {
+    /**
+     * The body is not JSON.
+     */
+    400: ProblemDetail;
+    /**
+     * The anonymous viewer, or no identity: sign in to restore a version.
+     */
+    401: ProblemDetail;
+    /**
+     * A caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, none this caller may see, or no such version of the page.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing is written. A Reflection page that changed since `expected_checksum` (detail starting "stale edit"), or a Reflection that is not here. For an engram and a page: only the previous host of a host move has the file, or another instance hosts the domain; the detail names the remedy.
+     */
+    409: ProblemDetail;
+    /**
+     * An engram that changed since `expected_checksum`. Nothing is written, and the body carries the text the server holds now.
+     */
+    412: ConflictDetail;
+    /**
+     * The body is not `application/json`.
+     */
+    415: ProblemDetail;
+    /**
+     * A field that is missing, not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type RestorePageVersionError = RestorePageVersionErrors[keyof RestorePageVersionErrors];
+
+export type RestorePageVersionResponses = {
+    /**
+     * Saved. The receipt of the save: for an engram with `domain`, `permalink` and `checksum`, for a Reflection page as `PUT /domains/{domain}/reflections/{path}` answers.
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type RestorePageVersionResponse = RestorePageVersionResponses[keyof RestorePageVersionResponses];
+
+export type GetPageVersionData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query: {
+        /**
+         * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+         */
+        engram?: string;
+        /**
+         * A Reflection page, by its path inside reflections/.
+         */
+        reflection?: string;
+        /**
+         * The page of the list that showed the version, 1 to 100. Default 1.
+         */
+        page?: number;
+        /**
+         * The version, by the `commit` the list gave.
+         */
+        commit: string;
+    };
+    url: '/api/v1/domains/{domain}/history/version';
+};
+
+export type GetPageVersionErrors = {
+    /**
+     * A query that does not read, or no `commit`.
+     */
+    400: ProblemDetail;
+    /**
+     * No identity, on an instance without an anonymous viewer.
+     */
+    401: ProblemDetail;
+    /**
+     * The anonymous viewer: the history is for people who are signed in.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, none this caller may see, or no such version of the page.
+     */
+    404: ProblemDetail;
+    /**
+     * The Reflection is not here, as its page's own read says.
+     */
+    409: ProblemDetail;
+    /**
+     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type GetPageVersionError = GetPageVersionErrors[keyof GetPageVersionErrors];
+
+export type GetPageVersionResponses = {
+    /**
+     * The version.
+     */
+    200: PageVersionResponse;
+};
+
+export type GetPageVersionResponse = GetPageVersionResponses[keyof GetPageVersionResponses];
 
 export type GetInboundReferencesData = {
     body?: never;
@@ -7078,7 +7630,7 @@ export type GetReflectionStatusError = GetReflectionStatusErrors[keyof GetReflec
 
 export type GetReflectionStatusResponses = {
     /**
-     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done, and for an instance admin `restore` carries `last_error` and `next_try`, each `null` when not known; `POST /domains/{domain}/reflection/restore/skip` ends the wait). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.
+     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done, and for an instance admin `restore` carries `last_error` and `next_try`, each `null` when not known; `POST /domains/{domain}/reflection/restore/skip` ends the wait). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private. `history` says whether the history routes answer this caller for a page of this Reflection: true for a signed-in person where the Reflection is `on` here, the domain is connected to GitHub and GitHub is switched on.
      */
     200: {
         [key: string]: unknown;
@@ -7760,7 +8312,7 @@ export type SkipReflectionRestoreErrors = {
      */
     401: ProblemDetail;
     /**
-     * The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     * The caller is neither an instance admin nor a manager of this domain, a manager asked to stop a takeover, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
      */
     403: ProblemDetail;
     /**
@@ -8009,6 +8561,220 @@ export type GetReflectionSummaryResponses = {
 
 export type GetReflectionSummaryResponse = GetReflectionSummaryResponses[keyof GetReflectionSummaryResponses];
 
+export type CancelReflectionTakeoverData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type CancelReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing waits, or the change is on GitHub already or may be; the detail says which.
+     */
+    409: ProblemDetail;
+    /**
+     * Not cancelled, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type CancelReflectionTakeoverError = CancelReflectionTakeoverErrors[keyof CancelReflectionTakeoverErrors];
+
+export type CancelReflectionTakeoverResponses = {
+    /**
+     * Cancelled; `step` is `declined`.
+     */
+    200: ReflectionTakeover;
+};
+
+export type CancelReflectionTakeoverResponse = CancelReflectionTakeoverResponses[keyof CancelReflectionTakeoverResponses];
+
+export type GetReflectionTakeoverData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: {
+        /**
+         * Also say what a start would do. This asks GitHub and downloads the
+         * backup, so it can take a while; nothing is written.
+         */
+        preview?: boolean;
+    };
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type GetReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, or a preview was asked of a read-only instance or domain.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Preview only: a start would be refused, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * Preview only: GitHub did not answer as it should, and the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type GetReflectionTakeoverError = GetReflectionTakeoverErrors[keyof GetReflectionTakeoverErrors];
+
+export type GetReflectionTakeoverResponses = {
+    /**
+     * The step, and with `preview` what a start would do. `mode` is `null` for a domain without a GitHub repository or a Reflection. `step` is `null` when the record of the last takeover cannot be read; `last_error` says why, and a new start writes a new one.
+     */
+    200: ReflectionTakeover;
+};
+
+export type GetReflectionTakeoverResponse = GetReflectionTakeoverResponses[keyof GetReflectionTakeoverResponses];
+
+export type StartReflectionTakeoverData = {
+    body: TakeoverStartBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type StartReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing was started, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * `mode` is neither `take_over` nor `restore`, or a field is missing.
+     */
+    422: ProblemDetail;
+    /**
+     * Nothing was started, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type StartReflectionTakeoverError = StartReflectionTakeoverErrors[keyof StartReflectionTakeoverErrors];
+
+export type StartReflectionTakeoverResponses = {
+    /**
+     * It started, or one runs already. The step it is at now.
+     */
+    200: ReflectionTakeover;
+};
+
+export type StartReflectionTakeoverResponse = StartReflectionTakeoverResponses[keyof StartReflectionTakeoverResponses];
+
+export type ResolveReflectionTakeoverData = {
+    body: TakeoverChoiceBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover/resolve';
+};
+
+export type ResolveReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * No backup is held, or it cannot be settled now; the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * `choice` is neither `restore_again` nor `keep_here`.
+     */
+    422: ProblemDetail;
+    /**
+     * Nothing was decided, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type ResolveReflectionTakeoverError = ResolveReflectionTakeoverErrors[keyof ResolveReflectionTakeoverErrors];
+
+export type ResolveReflectionTakeoverResponses = {
+    /**
+     * The choice is saved. The step it led to.
+     */
+    200: ReflectionTakeover;
+};
+
+export type ResolveReflectionTakeoverResponse = ResolveReflectionTakeoverResponses[keyof ResolveReflectionTakeoverResponses];
+
 export type ListReflectionThreadsData = {
     body?: never;
     path: {
@@ -8045,7 +8811,7 @@ export type ListReflectionThreadsError = ListReflectionThreadsErrors[keyof ListR
 
 export type ListReflectionThreadsResponses = {
     /**
-     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page; `anchor.state` is `found`, `text_changed` or `section_gone` (always `found` for `_page`); `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. A person's `author` carries `display`, the account's display name, when it has one other than its login.
+     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page; `anchor.state` is `found`, `text_changed` or `section_gone` (always `found` for `_page`); `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. An `author` carries `display`, the name a person reads, when it is not `name`: an account's display name, for an agent (`claude-code/2.0 for ada`) its client without the version and who it works for (`claude-code for Ada Lovelace`), and for an agent of the loops its display name.
      */
     200: {
         [key: string]: unknown;
@@ -8275,7 +9041,7 @@ export type GetReflectionError = GetReflectionErrors[keyof GetReflectionErrors];
 
 export type GetReflectionResponses = {
     /**
-     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here; then it carries `reason`, `not_registered` (no such domain here), `not_asked` (its domain comes from a connected server this caller or page does not ask), `no_answer` (its server did not answer) or `cut` (its server cut its answer short), and `note`, the reason in one sentence); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
+     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here; then it carries `reason`, `not_registered` (no such domain here), `not_asked` (its domain comes from a connected server this caller or page does not ask), `no_answer` (its server did not answer) or `cut` (its server cut its answer short), and `note`, the reason in one sentence); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the name a person reads, present when it is not the stored name: an account's display name, or for an agent its client and who it works for. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
      */
     200: ReflectionDoc;
 };
@@ -8561,7 +9327,7 @@ export type SetDomainReviewModeError = SetDomainReviewModeErrors[keyof SetDomain
 
 export type SetDomainReviewModeResponses = {
     /**
-     * The plan, for a `direct` body with no `folds` key (`applied` false), or what the change did: `folded` and `discarded` per actor, `rooms_closed` for the co-editing rooms it ended, and `review` naming the mode the domain is in now. Beside an `actor` that is an account with a display name other than its login stands `actor_display`, and beside a list of names `actors` (`contested_paths`, `contested_addresses`) stands `actors_display`, a map from login to display name.
+     * The plan, for a `direct` body with no `folds` key (`applied` false), or what the change did: `folded` and `discarded` per actor, `rooms_closed` for the co-editing rooms it ended, and `review` naming the mode the domain is in now. Beside an `actor` that is an account or an agent of the loops with a display name other than its name stands `actor_display`, and beside a list of names `actors` (`contested_paths`, `contested_addresses`) stands `actors_display`, a map from each such name to its display name.
      */
     200: {
         [key: string]: unknown;
@@ -8611,7 +9377,7 @@ export type GetDomainSyncStatusResponses = {
      *
      * `kept_branches` lists share branches Crystalline keeps upstream instead of deleting them: a merged, declined or withdrawn share's branch that an open pull request is based on or comes from, one whose pull request cannot move because the target branch no longer exists, one GitHub refused to delete and a declined or withdrawn share's branch that a waiting move still needs. Each entry carries `branch`, `number`, `onto`, `why` (`merged`, `declined` or `withdrawn`), `kind` (`base`, `head`, `target_gone`, `delete_refused` or `awaited`), `blocked_by` (the pull request in the way, null when the open pull requests could not be listed or the delete was refused), `reason` (the forge's answer, null when there is none) and `message`, the sentence to show. Always present, empty when nothing is kept.
      *
-     * On a domain that reviews changes three more keys say where the drafts stand. `my_drafts` counts this account's own draft changes, `drafts` counts every actor's (with `actor_display`, the account's display name, when it has one other than its login), and `out_of_band` names the changed files in the folder the team reviewed that no draft accounts for - work written past review mode, which a client surfaces because sharing carries it along. All three are absent on a domain that takes changes directly.
+     * On a domain that reviews changes three more keys say where the drafts stand. `my_drafts` counts this account's own draft changes, `drafts` counts every actor's (with `actor_display`, the display name of the account or the agent of the loops, when it has one other than its name), and `out_of_band` names the changed files in the folder the team reviewed that no draft accounts for - work written past review mode, which a client surfaces because sharing carries it along. All three are absent on a domain that takes changes directly.
      *
      * `share_running` is true while a share of the domain runs: the status is then read from local state at once, without asking the forge. It is absent otherwise.
      *
@@ -10775,6 +11541,35 @@ export type ListMissedReflectionPagesResponses = {
 };
 
 export type ListMissedReflectionPagesResponse = ListMissedReflectionPagesResponses[keyof ListMissedReflectionPagesResponses];
+
+export type ListReflectionTakeoversData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/reflection/takeovers';
+};
+
+export type ListReflectionTakeoversErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+};
+
+export type ListReflectionTakeoversError = ListReflectionTakeoversErrors[keyof ListReflectionTakeoversErrors];
+
+export type ListReflectionTakeoversResponses = {
+    /**
+     * One row per domain, sorted by name. A domain that cannot be taken over right now says why in `refusal`.
+     */
+    200: ReflectionTakeovers;
+};
+
+export type ListReflectionTakeoversResponse = ListReflectionTakeoversResponses[keyof ListReflectionTakeoversResponses];
 
 export type SearchData = {
     body?: never;

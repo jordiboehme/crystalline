@@ -208,6 +208,8 @@ pub struct Feedback {
 pub struct OpenProposalRef {
     /// The proposal number.
     pub number: u64,
+    /// The web URL a human reviews the proposal at.
+    pub url: String,
     /// The branch carrying the proposed commits.
     pub branch: String,
     /// The commit that branch currently points at.
@@ -222,6 +224,20 @@ pub struct OpenProposalRef {
     /// of the same name is not touched by deleting ours.
     #[serde(default)]
     pub head_repo: Option<String>,
+}
+
+/// One commit that touched a file, as [`Provider::file_commits`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCommit {
+    /// The commit sha.
+    pub sha: String,
+    /// The author date as the forge sends it, empty when it sends none.
+    pub at: String,
+    /// The git author's name. The forge account linked to the author is left
+    /// out, because a history shows no login.
+    pub author_name: Option<String>,
+    /// The whole commit message.
+    pub message: String,
 }
 
 /// Forge-neutral access to the operations Crystalline needs to collaborate
@@ -263,6 +279,30 @@ pub trait Provider: Send + Sync {
         reference: &str,
         path: &str,
     ) -> Result<Option<Vec<u8>>, RemoteError>;
+
+    /// One page of the commits that touched `path` (relative to the
+    /// repository root; the caller joins the origin's subpath), starting at
+    /// `reference` (a branch or a commit sha), newest first. `page` counts
+    /// from 1 and the forge caps `per_page` (GitHub at 100). One forge call.
+    /// The list does not say which commit deleted a file.
+    ///
+    /// A path no commit touched is an empty list, not an error. An unknown
+    /// `reference` or an empty repository is an error. The default refuses,
+    /// so a forge that cannot list commits says so instead of answering an
+    /// empty history.
+    async fn file_commits(
+        &self,
+        origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let _ = (origin, reference, path, page, per_page);
+        Err(RemoteError::Refused(
+            "this forge cannot list the commits of a file".to_string(),
+        ))
+    }
 
     /// The tar.gz archive of the repository at a commit, as raw bytes.
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError>;
@@ -642,6 +682,20 @@ mod tests {
         let origin = sample_origin();
         let _pending_branch_head = provider.branch_head(&origin, None);
         let _pending_current_user = provider.current_user();
+    }
+
+    #[tokio::test]
+    async fn a_forge_without_a_commit_list_refuses_instead_of_answering_nothing() {
+        let origin = OriginSpec {
+            repo: "acme/kb".to_string(),
+            subpath: None,
+            branch: "main".to_string(),
+        };
+        let err = AlwaysOffline
+            .file_commits(&origin, "main", "a.md", 1, 30)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RemoteError::Refused(_)), "{err:?}");
     }
 
     #[tokio::test]

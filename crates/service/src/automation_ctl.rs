@@ -250,7 +250,8 @@ pub(crate) async fn skip_restore(engine: &Arc<Engine>, request: &Value) -> Value
         Ok(domain) => domain,
         Err(f) => return envelope_err_kind(f.message, crystalline_remote::INVALID_KIND),
     };
-    match engine.skip_reflection_restore(domain).await {
+    // The machine owner, who may do what an instance admin may.
+    match engine.skip_reflection_restore(domain, true).await {
         Ok(data) => envelope_ok(data),
         Err(e) => envelope_err(e.to_string()),
     }

@@ -21,6 +21,7 @@ from reverie.contract import Loop
 from reverie.ctl import CtlClient
 from reverie.log import Secret
 from reverie.main import cli
+from reverie.pricing import Meter
 from reverie.run import RunResult, run_one
 from reverie.threads import in_thread
 from tests.fakes.aws import FakeAWS
@@ -144,7 +145,7 @@ async def _ask(aws: FakeAWS, monkeypatch: pytest.MonkeyPatch) -> agent.AgentResu
         with override_allow_model_requests(True):
             model = agent.bedrock_model(CLAUDE, "eu-central-1", None)
             return await agent.run_agent(
-                model, toolset, "p", s, Loop.REFLECT, domain="eng"
+                model, toolset, "p", s, Loop.REFLECT, domain="eng", meter=Meter()
             )
 
 
@@ -189,17 +190,20 @@ def test_the_loops_do_not_wait_for_the_check(
         fake.domain(Loop.REFLECT, "eng")
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
 
-        def statuses() -> int:
-            return sum(c["cmd"] == "automation_status" for c in fake.ctl_calls)
+        beat = threading.Event()
+        write = log.event
+
+        def event(name: str, message: str, /, **fields: Any) -> None:
+            write(name, message, **fields)
+            if name == "beat":
+                beat.set()
+
+        monkeypatch.setattr(log, "event", event)
 
         def stop() -> None:
-            deadline = time.monotonic() + 5
-            # The start's status and the first beat's, while the check hangs.
-            while time.monotonic() < deadline and not (
-                statuses() >= 2 and aws.asked.is_set()
-            ):
-                time.sleep(0.02)
-            time.sleep(0.1)
+            # The first beat's line is written while the check hangs.
+            beat.wait(5)
+            aws.asked.wait(5)
             os.kill(os.getpid(), signal.SIGTERM)
 
         threading.Thread(target=stop, daemon=True).start()

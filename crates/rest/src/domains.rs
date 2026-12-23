@@ -81,7 +81,11 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                            session may start a sync of the domain by hand \
                            (an instance admin or a manager of the domain); \
                            a client shows the team sync card where either \
-                           this or `may_share` is true.\n\n\
+                           this or `may_share` is true. `history` says \
+                           whether the history routes answer this session \
+                           for an engram of the domain: true for a signed-in \
+                           person where the domain is connected to GitHub \
+                           and GitHub is switched on here.\n\n\
                            For an instance admin, `mounted` lists the \
                            domains this machine offers from connected \
                            servers (`crystalline connect`): each one's \
@@ -116,6 +120,7 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                     "rename_pending": null,
                     "may_share": false,
                     "may_sync": false,
+                    "history": false,
                     "when_to_use": ["Route here for eng questions."]
                 }]
             }),
@@ -148,6 +153,7 @@ pub async fn list(
         )
         .await?;
     if let Some(rows) = value.get_mut("domains").and_then(Value::as_array_mut) {
+        let reader = super::reflections::caller(&identity);
         for row in rows {
             if reads_only(&identity) {
                 row["read_only"] = json!(true);
@@ -178,6 +184,13 @@ pub async fn list(
                 None => false,
             };
             row["may_sync"] = json!(may_sync);
+            // The history routes' own decision, so a client offers a history
+            // exactly where they answer with one.
+            let history = row
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| state.engine.offers_history(name, &reader));
+            row["history"] = json!(history);
         }
     }
     // The servers this machine is connected to are its owner's business: an

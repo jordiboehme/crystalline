@@ -1423,7 +1423,11 @@ describe("comments on a reflection", () => {
           {
             at: "2026-09-30T10:00:00Z",
             kind: "comment",
-            author: { name: "scribe", agent: true },
+            author: {
+              name: "scribe/2.0 for ada",
+              agent: true,
+              display: "scribe for Ada Lovelace",
+            },
             text: "Checked.",
           },
         ],
@@ -1451,6 +1455,11 @@ describe("comments on a reflection", () => {
     expect(within(second).getByText("Waiting for people")).toBeVisible();
     expect(second.querySelector("[data-avatar]")).toHaveTextContent("S");
     expect(within(second).getByText("(agent)")).toBeVisible();
+    // The readable name, and the stored one in the tooltip.
+    expect(within(second).getByText("scribe for Ada Lovelace")).toHaveAttribute(
+      "title",
+      "scribe/2.0 for ada",
+    );
     // Threads are parted by hairlines, not drawn as boxes.
     expect(first).not.toHaveClass("border");
     expect(first.parentElement).toHaveClass("border-t");

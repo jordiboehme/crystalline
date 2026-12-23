@@ -26,14 +26,16 @@ use crystalline_core::provision::{harness_supports, parse_artifact_key};
 
 // --- sandbox --------------------------------------------------------------------
 
-/// A temp `HOME` (with `COPILOT_HOME` unset, so Copilot resolves under it too)
-/// and a temp receipt folder, held under [`HOME_LOCK`]. Dropping it restores
-/// both variables before the lock is released, also when an assertion fails.
+/// A temp `HOME` (with `COPILOT_HOME` and `XDG_CONFIG_HOME` unset, so Copilot
+/// and OpenCode resolve under it too) and a temp receipt folder, held under
+/// [`HOME_LOCK`]. Dropping it restores the variables before the lock is
+/// released, also when an assertion fails.
 struct Sandbox {
     _home: tempfile::TempDir,
     receipt_dir: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_copilot: Option<OsString>,
+    previous_xdg_config: Option<OsString>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -46,16 +48,19 @@ impl Sandbox {
         let receipt_dir = tempfile::tempdir().unwrap();
         let previous_home = std::env::var_os("HOME");
         let previous_copilot = std::env::var_os("COPILOT_HOME");
+        let previous_xdg_config = std::env::var_os("XDG_CONFIG_HOME");
         // SAFETY: guarded by HOME_LOCK; restored in Drop before the guard goes.
         unsafe {
             std::env::set_var("HOME", home.path());
             std::env::remove_var("COPILOT_HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
         }
         Sandbox {
             _home: home,
             receipt_dir,
             previous_home,
             previous_copilot,
+            previous_xdg_config,
             _guard: guard,
         }
     }
@@ -76,6 +81,10 @@ impl Drop for Sandbox {
             match self.previous_copilot.take() {
                 Some(v) => std::env::set_var("COPILOT_HOME", v),
                 None => std::env::remove_var("COPILOT_HOME"),
+            }
+            match self.previous_xdg_config.take() {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
             }
         }
     }

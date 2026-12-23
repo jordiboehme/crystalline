@@ -19,6 +19,7 @@
 //! both: the character score catches edited copies and survives reordering,
 //! the word score rejects text that merely shares its words.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 /// Fold text into the comparable form every similarity consumer uses: ASCII
@@ -85,7 +86,63 @@ pub fn dice_coefficient(a: &str, b: &str) -> f64 {
             intersection += 1;
         }
     }
-    2.0 * intersection as f64 / (ba.len() + bb.len()) as f64
+    dice(intersection, ba.len(), bb.len())
+}
+
+/// The Dice coefficient of two multisets of `a` and `b` members that share
+/// `intersection` of them. One function, so [`dice_coefficient`] and
+/// [`CharPairs::dice`] cannot round differently.
+fn dice(intersection: usize, a: usize, b: usize) -> f64 {
+    2.0 * intersection as f64 / (a + b) as f64
+}
+
+/// The adjacent character pairs of one text, kept for a text that is compared
+/// with many others: [`dice_coefficient`] derives them again for both sides of
+/// every comparison.
+///
+/// It takes eight bytes a character, so it is meant for titles and names, not
+/// for whole texts.
+///
+/// ```
+/// use crystalline_core::similarity::{CharPairs, dice_coefficient};
+///
+/// let (night, nacht) = (CharPairs::new("night"), CharPairs::new("nacht"));
+/// assert_eq!(night.dice(&nacht), dice_coefficient("night", "nacht"));
+/// ```
+#[derive(Debug, Clone)]
+pub struct CharPairs {
+    /// Sorted, with repeats, so two of them are intersected in one pass.
+    sorted: Vec<(char, char)>,
+}
+
+impl CharPairs {
+    /// The pairs of `text`, which callers normally [`normalize`] first.
+    pub fn new(text: &str) -> CharPairs {
+        let mut sorted = bigrams(text);
+        sorted.sort_unstable();
+        CharPairs { sorted }
+    }
+
+    /// Exactly what [`dice_coefficient`] returns for the two texts.
+    pub fn dice(&self, other: &CharPairs) -> f64 {
+        let (a, b) = (&self.sorted, &other.sorted);
+        if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
+        let (mut i, mut j, mut intersection) = (0, 0, 0);
+        while i < a.len() && j < b.len() {
+            match a[i].cmp(&b[j]) {
+                Ordering::Less => i += 1,
+                Ordering::Greater => j += 1,
+                Ordering::Equal => {
+                    intersection += 1;
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        dice(intersection, a.len(), b.len())
+    }
 }
 
 /// The lowest word bigram Dice score a pair may have and still count as a
@@ -313,6 +370,58 @@ mod tests {
         // `aa` twice versus once: the multiset intersection is 1, not 2.
         let sim = dice_coefficient("aaa", "aa");
         assert!((sim - 2.0 * 1.0 / 3.0).abs() < 1e-12, "{sim}");
+    }
+
+    /// Kept pairs give the same number to the last bit, for every pair of these
+    /// texts and in both directions.
+    #[test]
+    fn kept_pairs_score_exactly_like_dice_coefficient() {
+        let texts = [
+            "",
+            " ",
+            "a",
+            "A",
+            "é",
+            "aa",
+            "aaa",
+            "aaaaaaa",
+            "abab",
+            "baba",
+            "ababababa",
+            "ab",
+            "ba",
+            "AB",
+            "Release Checklist",
+            "release checklist",
+            "RELEASE CHECKLIST",
+            "release checklst",
+            "checklist release",
+            "?!",
+            "---",
+            "?!?!?!",
+            "a-b_c",
+            "Größe der Straße",
+            "GRÖSSE DER STRASSE",
+            "e\u{301}te\u{301}",
+            "été",
+            "東京",
+            "東京東京都",
+            "🦀🦀🦀",
+            "🦀 crab",
+            "line\nbreak\tand  spaces ",
+            PARAGRAPH,
+        ];
+        for a in texts {
+            for b in texts {
+                for (a, b) in [(a.to_string(), b.to_string()), (normalize(a), normalize(b))] {
+                    assert_eq!(
+                        CharPairs::new(&a).dice(&CharPairs::new(&b)).to_bits(),
+                        dice_coefficient(&a, &b).to_bits(),
+                        "{a:?} against {b:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

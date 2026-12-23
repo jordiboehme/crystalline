@@ -10,6 +10,8 @@ pub mod provision;
 pub mod registration;
 pub mod root_folder;
 pub mod root_pin;
+#[cfg(any(test, feature = "testing"))]
+mod test_guard;
 pub mod write_fence;
 
 pub use provision::Provision;
@@ -2556,13 +2558,18 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     path
 }
 
+/// The kinds of folder the test guard stands in for. Windows keeps the
+/// config and the state in one roaming folder, so its stand-in is one too.
+const CONFIG_KIND: &str = if cfg!(windows) { "roaming" } else { "config" };
+const STATE_KIND: &str = if cfg!(windows) { "roaming" } else { "state" };
+
 /// The application config directory, for example `~/.config/crystalline`.
 pub fn config_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(windows)]
     if let Some(root) = roaming_root(std::env::var_os("APPDATA").as_deref(), known_roaming_folder) {
-        return Ok(root.join(APP));
+        return Ok(guarded(CONFIG_KIND, root.join(APP)));
     }
-    Ok(base()?.config_dir().join(APP))
+    Ok(guarded(CONFIG_KIND, base()?.config_dir().join(APP)))
 }
 
 /// The global config file path, `<config_dir>/config.yaml`.
@@ -2576,11 +2583,19 @@ pub fn global_config_path() -> Result<PathBuf, ConfigError> {
 pub fn state_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(windows)]
     if let Some(root) = roaming_root(std::env::var_os("APPDATA").as_deref(), known_roaming_folder) {
-        return Ok(root.join(APP));
+        return Ok(guarded(STATE_KIND, root.join(APP)));
     }
     let b = base()?;
     let root = b.state_dir().unwrap_or_else(|| b.data_dir());
-    Ok(root.join(APP))
+    Ok(guarded(STATE_KIND, root.join(APP)))
+}
+
+/// `dir` as it is, except in a test binary, which is never given a folder of
+/// the person running it (`test_guard`).
+fn guarded(_kind: &str, dir: PathBuf) -> PathBuf {
+    #[cfg(any(test, feature = "testing"))]
+    let dir = test_guard::isolate(_kind, dir);
+    dir
 }
 
 /// The derived index database path, `<state_dir>/index.db`.

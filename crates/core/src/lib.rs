@@ -88,8 +88,8 @@ pub use engram::{
     is_retired_status, is_tentative_status, meta_value_text,
 };
 pub use harness::profile::{
-    CommandSpelling, EntryShape, HookDialect, HostSignal, McpStyle, PathSpec, PointerStyle,
-    SessionFormat, TimeoutUnit,
+    CommandSpelling, EntryShape, HarnessRoots, HookDialect, HostSignal, McpStyle, PathSpec,
+    PointerStyle, SessionFormat, TimeoutUnit,
 };
 pub use harness::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 pub use harness::{HarnessKind, HarnessPaths, HarnessProfile, artifact_base, harness_paths};

@@ -2283,6 +2283,70 @@ describe("the reading page follows the stream", () => {
     });
   });
 
+  it("names who changed it by the display name, not the login", async () => {
+    serve({ "/domains/eng/engrams/alpha": () => detailResponse() });
+    renderApp(engramRoute("eng", "alpha"));
+    await screen.findByRole("heading", { name: "Alpha" });
+    await connected();
+    act(() => {
+      stream().emit("engram", frame({ actor_display: "Ada Lovelace" }), "1:1");
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by Ada Lovelace$/,
+      );
+    });
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "claude-code/2.0-for-ada",
+          actor_display: "claude-code for Ada Lovelace",
+          checksum: "new2",
+        }),
+        "1:2",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by claude-code for Ada Lovelace \(agent\)$/,
+      );
+    });
+    expect(line()).toHaveAttribute("title", "claude-code/2.0-for-ada");
+    // Without a version only the server's word tells an agent from a login.
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "codex-for-agent:nightly",
+          actor_display: "Nightly",
+          actor_agent: true,
+          checksum: "new3",
+        }),
+        "1:3",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by Nightly \(agent\)$/,
+      );
+    });
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "bob-for-ada",
+          actor_display: "Bob Stone",
+          checksum: "new4",
+        }),
+        "1:4",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(/^Updated a moment ago by Bob Stone$/);
+    });
+  });
+
   it("redraws an attachment image when a files event brings new bytes, and leaves the others", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let a = "1".repeat(64);
@@ -3060,5 +3124,118 @@ describe("task boxes on the engram page", () => {
     });
     expect(box).toHaveAccessibleDescription("Sign in to change this page");
     expect(puts()).toEqual([]);
+  });
+});
+
+describe("the history section", () => {
+  /** The listing, whose row says whether the domain has a history. */
+  const listing = (history: boolean) => ({
+    "/domains": () => ({
+      behavior: [],
+      domains: domainsResponse().domains.map((row) => ({
+        ...row,
+        may_share: false,
+        history,
+      })),
+    }),
+  });
+
+  it.each([true, false])(
+    "follows the listing for a member who may not share (%s)",
+    async (history) => {
+      serve({
+        ...listing(history),
+        "/auth/me": () => meResponse({ user: userFixture({ role: "viewer" }) }),
+      });
+      renderApp("/d/eng/e/alpha");
+      await screen.findByRole("heading", { name: "Linked from" });
+      if (history) {
+        await screen.findByRole("button", { name: "History" });
+      } else {
+        // Every answer is there and drawn by then.
+        await act(() => new Promise((done) => setTimeout(done, 100)));
+        expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+      }
+      expect(
+        apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(["measure", "full"])(
+    "stands on the page and reads nothing before it is opened (%s)",
+    async (width) => {
+      localStorage.setItem(LAYOUT_WIDTH_KEY, width);
+      serve(listing(true));
+      renderApp("/d/eng/e/alpha");
+      const history = await screen.findByRole("button", { name: "History" });
+      expect(history).toHaveAttribute("aria-expanded", "false");
+      expect(
+        apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+      ).toEqual([]);
+      localStorage.removeItem(LAYOUT_WIDTH_KEY);
+    },
+  );
+
+  it("asks for the page by its permalink, and reads the page again after a restore", async () => {
+    let restored = false;
+    serve({
+      ...listing(true),
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse(
+          restored ? { content: "The old words.", checksum: "after" } : {},
+        ),
+      "/domains/eng/history": () => ({
+        connected: true,
+        more: false,
+        versions: [
+          {
+            commit: "c1",
+            at: null,
+            authors: ["Ann"],
+            server_backup: false,
+            message: null,
+            url: null,
+          },
+        ],
+      }),
+      "/domains/eng/history/version": () => ({
+        commit: "c1",
+        text: "The old words.",
+        before: null,
+        added: 1,
+        removed: 0,
+        writer: null,
+        restorable: true,
+      }),
+      "/domains/eng/history/restore": () => {
+        restored = true;
+        return {};
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "History" }));
+    await user.click(await screen.findByRole("button", { name: /Ann/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Restore this version" }),
+    );
+    // The question takes no answer in its first half second.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await user.click(screen.getByRole("button", { name: "Yes, restore it" }));
+    expect(
+      await within(await screen.findByRole("article")).findByText(
+        "The old words.",
+      ),
+    ).toBeVisible();
+    const sent = apiMock.mock.calls.find(([path]) =>
+      path.endsWith("/history/restore"),
+    );
+    expect(JSON.parse(sent?.[1]?.body as string)).toEqual({
+      engram: "alpha",
+      page: 1,
+      commit: "c1",
+      expected_checksum: "3f8a1c05e2",
+    });
   });
 });

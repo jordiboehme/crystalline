@@ -66,7 +66,7 @@ pub use store::{
     OnlyElsewhere, OutboundRef, Page, PathChecksum, RETIRED_STATUSES, ReadStore, RebuildKind,
     RecentFilter, ReflectionCovered, ReflectionDismissal, ReflectionReconcile, ReflectionRow,
     ReflectionStamp, ScoredPair, SearchHit, SearchMode, SearchOrder, SearchQuery, SectionVector,
-    Store, StoreInfo, StoredEngram, TagAlias, TagCount, Tx, Vocabulary, WorkClaim,
+    Store, StoreInfo, StoredEngram, TagAlias, TagCount, Tx, Vocabulary, WorkClaim, WrittenPath,
     is_current_status, is_retired_status, lookup_in_domain, merge_vocabularies,
     parse_metadata_filters, retired_factor, salience_prior,
 };

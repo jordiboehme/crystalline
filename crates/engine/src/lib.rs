@@ -3,6 +3,7 @@
 //! or in-process for a brief standalone open; the MCP tools, the control
 //! commands, the JSON API and the CLI data commands all funnel through it.
 
+pub mod agent_name;
 pub mod changes;
 pub mod collab;
 #[doc(hidden)]
@@ -49,6 +50,8 @@ pub use rename::{
 pub mod reflection_backup;
 #[doc(hidden)]
 pub mod review;
+#[doc(hidden)]
+pub mod run_writes;
 #[doc(hidden)]
 pub mod serving;
 pub mod settings;

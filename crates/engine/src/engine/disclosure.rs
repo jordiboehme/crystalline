@@ -729,6 +729,8 @@ impl Engine {
         by: Option<&str>,
         repo: Option<Option<RepositoryReaders>>,
     ) -> Result<()> {
+        #[cfg(any(test, feature = "testing"))]
+        self.take_disclosures_fault()?;
         let mut list = self
             .reflection_disclosures(id)
             .await?
@@ -776,12 +778,34 @@ impl Engine {
 
     /// Carry the confirmations of page `from` to `to`, for a page move.
     pub(super) async fn move_disclosures(&self, id: DomainId, from: &str, to: &str) -> Result<()> {
+        #[cfg(any(test, feature = "testing"))]
+        self.take_disclosures_fault()?;
         let mut all = self.reflection_disclosures(id).await?;
         let Some(list) = all.0.remove(from) else {
             return Ok(());
         };
         self.store_disclosures(id, to, &list).await?;
         self.store_disclosures(id, from, &[]).await
+    }
+
+    /// Arm a failure of the next change of a page's confirmations, which
+    /// comes after the page was written or moved. Disarmed by the one it
+    /// hits.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_next_disclosures(&self) {
+        self.fail_next_disclosures
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn take_disclosures_fault(&self) -> Result<()> {
+        if self
+            .fail_next_disclosures
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(EngineError::Internal("armed disclosure failure".into()));
+        }
+        Ok(())
     }
 
     /// Drop the confirmations of page `path`, for a page delete.

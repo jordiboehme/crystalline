@@ -1244,6 +1244,9 @@ const AUTOMATION_LEASE_SQL: &str = "SELECT instance_id, account, runner, token, 
 /// An [`AutomationLease`] from a row read by [`AUTOMATION_LEASE_SQL`]'s
 /// columns.
 fn automation_lease_of(r: &Row) -> Result<AutomationLease> {
+    let (written, written_checksums) = crate::store::read_written(serde_json::from_str(
+        &cell_text(r, 9).unwrap_or_else(|| "[]".to_string()),
+    )?);
     Ok(AutomationLease {
         holder: LeaseHolder {
             instance_id: cell_text(r, 0).unwrap_or_default(),
@@ -1256,7 +1259,8 @@ fn automation_lease_of(r: &Row) -> Result<AutomationLease> {
         taken_at: cell_text(r, 4).unwrap_or_default(),
         renewed_at: cell_text(r, 5).unwrap_or_default(),
         pr_url: cell_text(r, 8),
-        written: serde_json::from_str(&cell_text(r, 9).unwrap_or_else(|| "[]".to_string()))?,
+        written,
+        written_checksums,
     })
 }
 
@@ -2167,7 +2171,12 @@ impl ReadStore for TursoStore {
             vec![Value::Integer(domain.0)],
         )
         .await?;
-        let mut out: Vec<StoredEngram> = rows.iter().map(stored_engram_from_row).collect();
+        // Each row goes as soon as it is mapped, so the domain's texts are not
+        // held twice.
+        let mut out: Vec<StoredEngram> = rows
+            .into_iter()
+            .map(|row| stored_engram_from_row(&row))
+            .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
@@ -5088,7 +5097,7 @@ impl Store for TursoStore {
         domain: DomainId,
         account: &str,
         only: Option<&str>,
-        paths: &[String],
+        paths: &[crate::store::WrittenPath],
     ) -> Result<u64> {
         // One process owns a Turso database and the engine serializes its
         // store calls, so a read and a token-guarded write of each lease
@@ -5104,10 +5113,24 @@ impl Store for TursoStore {
             if lease.holder.account.as_deref() != Some(account) {
                 continue;
             }
-            let mut written = lease.written;
-            for path in paths {
-                if !written.contains(path) {
-                    written.push(path.clone());
+            // What the row holds, less the checksums this note replaces.
+            let kept: Vec<crate::store::WrittenPath> = lease
+                .written
+                .into_iter()
+                .filter(|path| !paths.iter().any(|noted| noted.path == *path))
+                .map(|path| crate::store::WrittenPath {
+                    checksum: lease
+                        .written_checksums
+                        .iter()
+                        .find(|known| known.path == path)
+                        .map(|known| known.checksum.clone()),
+                    path,
+                })
+                .collect();
+            let mut written = crate::store::written_entries(&kept);
+            for entry in crate::store::written_entries(paths) {
+                if !written.contains(&entry) {
+                    written.push(entry);
                 }
             }
             let n = self

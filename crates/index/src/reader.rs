@@ -244,6 +244,54 @@ mod locked {
     read_store_methods!(delegate_read_store! { [] [LockedReader] [locked_call] });
 }
 
+/// A test seam: a [`ReadStore`] that hands every call on to the reader it
+/// wraps and counts it by the method's name. The answers are the wrapped
+/// reader's own.
+#[cfg(any(test, feature = "testing"))]
+pub struct CountingReader {
+    inner: Arc<dyn ReadStore>,
+    calls: std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl CountingReader {
+    pub fn new(inner: Arc<dyn ReadStore>) -> CountingReader {
+        CountingReader {
+            inner,
+            calls: std::sync::Mutex::default(),
+        }
+    }
+
+    /// How often each method was called since the last take, methods never
+    /// called left out.
+    pub fn take(&self) -> std::collections::BTreeMap<&'static str, usize> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    fn note(&self, method: &'static str) {
+        *self.calls.lock().unwrap().entry(method).or_default() += 1;
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+macro_rules! counted_call {
+    ($self:ident, $name:ident, ($($arg:ident),*)) => {{
+        $self.note(stringify!($name));
+        $self.inner.$name($($arg),*).await
+    }};
+}
+
+#[cfg(any(test, feature = "testing"))]
+mod counting {
+    use super::*;
+    use crate::error::Result;
+    use crate::store::*;
+    use crate::sweep::{SpelledRef, UnresolvedRef};
+    use std::collections::{HashMap, HashSet};
+
+    read_store_methods!(delegate_read_store! { [] [CountingReader] [counted_call] });
+}
+
 /// What a backend's read connection does around one call.
 #[async_trait]
 pub(crate) trait ReaderBackend: ReadStore + Send + Sync + 'static {

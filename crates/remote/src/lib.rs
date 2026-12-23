@@ -17,6 +17,7 @@
 //! existing sync engine.
 
 pub mod archive;
+pub mod backup_message;
 pub mod changes;
 pub mod error;
 pub mod fanout;
@@ -29,6 +30,7 @@ pub mod provider;
 pub mod provision_bundle;
 pub mod reflections_backup;
 pub mod reflections_restore;
+pub mod reflections_takeover;
 pub mod sealed;
 pub mod server_client;
 pub mod server_token;
@@ -71,9 +73,9 @@ pub use ops::{
     subscribe, tip_stamps, unshared_base, unshared_layers, unshared_sources,
 };
 pub use provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
-    UpstreamChange, git_blob_sha,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent,
+    TreeWrite, UpstreamChange, git_blob_sha,
 };
 pub use provision_bundle::{
     BUNDLE_CAP, BUNDLE_COMMAND, BUNDLE_FAILURE_FILE, BundleLimits, BundleMeta, BundleRefresh,

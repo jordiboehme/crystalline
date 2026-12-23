@@ -4134,6 +4134,30 @@ fn write_ops() -> Vec<WriteOp> {
             min_role: Role::Admin,
             read_only_exempt: false,
         },
+        // The takeover of a Reflection: an instance admin only, whatever the
+        // caller holds on the domain. `eng` has no origin, so the allowed leg
+        // answers 409.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/reflection/takeover",
+            body: Some(serde_json::json!({"mode": "take_over", "home": null})),
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
+        WriteOp {
+            method: Method::DELETE,
+            path: "/api/v1/domains/eng/reflection/takeover",
+            body: None,
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/reflection/takeover/resolve",
+            body: Some(serde_json::json!({"choice": "keep_here"})),
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
         WriteOp {
             method: Method::POST,
             path: "/api/v1/domains/eng/reflection/mark-stale",
@@ -4533,6 +4557,18 @@ fn write_ops() -> Vec<WriteOp> {
             body: None,
             min_role: Role::Viewer,
             read_only_exempt: true,
+        },
+        // A restore is a save, and who may make it is the page's own business:
+        // an instance viewer can edit a Reflection. `eng` has no origin and so
+        // no versions, and every account gets the 404.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/history/restore",
+            body: Some(serde_json::json!({
+                "engram": "alpha", "commit": "abc", "expected_checksum": "x"
+            })),
+            min_role: Role::Viewer,
+            read_only_exempt: false,
         },
         // Redeeming, joining and leaving are viewer-level: a link binds to
         // whichever account presents it whatever its role, and a viewer opens

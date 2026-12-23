@@ -4,9 +4,13 @@ Point `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` and `AWS_ENDPOINT_URL_STS` at `url`. Ea
 model takes the next step of `script`, the last one again and again:
 
 - `"text"`: a whole answer (`text`), as an event stream or as JSON, as asked;
+- `"skills"`: a call of the tool `skills`, without arguments, as an event stream;
 - `"hang"`: no answer while the server runs;
 - `"cut"`: the connection is closed without an answer;
 - `(status, code, message)`: an AWS error.
+
+`cache` holds the cache fields of an answer's usage, such as `cacheReadInputTokens`. Without `counts`
+a streamed answer ends before its usage.
 """
 
 import json
@@ -45,11 +49,15 @@ class FakeAWS:
         text: str = "pong",
         stop: str = "end_turn",
         sts: tuple[int, str, str] | None = None,
+        cache: dict[str, int] | None = None,
+        counts: bool = True,
     ) -> None:
         self.script = list(script) or ["text"]
         self.text = text
         self.stop = stop
         self.sts = sts
+        self.cache = cache or {}
+        self.counts = counts
         self.paths: list[str] = []
         self.bodies: list[dict[str, Any]] = []
         self.asked = threading.Event()
@@ -83,9 +91,12 @@ class FakeAWS:
                     )
                 elif step == "text":
                     self._text()
+                elif step == "skills":
+                    self._skills()
 
             def _text(self) -> None:
                 usage = {"inputTokens": 8, "outputTokens": 1, "totalTokens": 9}
+                usage |= fake.cache
                 if not self.path.endswith("/converse-stream"):
                     content = [{"text": fake.text}]
                     answer = {
@@ -106,6 +117,28 @@ class FakeAWS:
                     ),
                     _frame("contentBlockStop", {"contentBlockIndex": 0}),
                     _frame("messageStop", {"stopReason": fake.stop}),
+                    _frame("metadata", {"usage": usage, "metrics": {"latencyMs": 1}}),
+                ]
+                if not fake.counts:
+                    frames.pop()
+                kind = "application/vnd.amazon.eventstream"
+                self._answer(200, b"".join(frames), kind)
+
+            def _skills(self) -> None:
+                use = {"toolUseId": f"tool-{fake._models}", "name": "skills"}
+                usage = {"inputTokens": 8, "outputTokens": 1, "totalTokens": 9}
+                frames = [
+                    _frame("messageStart", {"role": "assistant"}),
+                    _frame(
+                        "contentBlockStart",
+                        {"contentBlockIndex": 0, "start": {"toolUse": use}},
+                    ),
+                    _frame(
+                        "contentBlockDelta",
+                        {"contentBlockIndex": 0, "delta": {"toolUse": {"input": "{}"}}},
+                    ),
+                    _frame("contentBlockStop", {"contentBlockIndex": 0}),
+                    _frame("messageStop", {"stopReason": "tool_use"}),
                     _frame("metadata", {"usage": usage, "metrics": {"latencyMs": 1}}),
                 ]
                 kind = "application/vnd.amazon.eventstream"

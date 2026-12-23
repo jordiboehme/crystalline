@@ -23,7 +23,7 @@ import { Copy } from "lucide-react";
 import { Link } from "react-router";
 
 import type { EngramFrontmatter, VerifiedEntry } from "../api/engram";
-import { actorLogin, formatActor, formatDay, formatDayLong } from "../format";
+import { actorTitle, formatActor, formatDay, formatDayLong } from "../format";
 import { tagRoute } from "../paths";
 import { AttachmentsSection } from "./AttachmentsSection";
 import { Chip, FOCUS_RING, IconButton, RAIL_LABEL } from "./primitives";
@@ -63,8 +63,11 @@ export function DetailsPanel({
     actorDisplay,
   } = frontmatter;
   const validity = validityOf(frontmatter);
+  // The server sends a display name here only for a `human:` actor and for an
+  // agent, so `formatActor` may read every other one as an agent.
   const stamp = latestVerification(verified, actorDisplay);
   const verifier = verified[verified.length - 1]?.by;
+  const verifierDisplay = verifier ? actorDisplay?.[verifier] : undefined;
 
   return (
     <>
@@ -105,9 +108,11 @@ export function DetailsPanel({
           )}
           {generatedBy !== null && (
             <Row label="Captured by">
-              <span title={actorLogin(generatedBy)}>
+              <span
+                title={actorTitle(generatedBy, actorDisplay?.[generatedBy])}
+              >
                 {withModel(
-                  formatActor(generatedBy, actorDisplay?.[generatedBy]),
+                  formatActor(generatedBy, actorDisplay?.[generatedBy], true),
                   generatedModel,
                 )}
               </span>
@@ -115,7 +120,7 @@ export function DetailsPanel({
           )}
           {stamp !== null && (
             <Row label="Verified">
-              <span title={actorLogin(verifier)}>{stamp}</span>
+              <span title={actorTitle(verifier, verifierDisplay)}>{stamp}</span>
             </Row>
           )}
           <Row label="Address">
@@ -251,7 +256,7 @@ function latestVerification(
     return day;
   }
   const who = withModel(
-    formatActor(latest.by, displays?.[latest.by]),
+    formatActor(latest.by, displays?.[latest.by], true),
     latest.model,
   );
   return day === null ? who : `${who} on ${day}`;

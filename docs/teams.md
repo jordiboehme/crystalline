@@ -100,6 +100,33 @@ github:
   oauth_client_id: abc123                       # a self-hosted OAuth App, GitHub Enterprise Server only
 ```
 
+### The history of a page
+
+Many people and agents change a page, so sooner or later somebody asks who changed it, or wants an older text back. On a domain connected to GitHub the repository knows both. In Fluid, the details of an engram and of a Reflection page have a History section. Each version there has its date and time, names and, where it can be shown, the message of the change. A version opens with its changes against the version before, its full text and a link to the commit on GitHub.
+
+The section is only there while GitHub collaboration is on, the domain is connected and the reader is signed in. It is closed at first, and Crystalline asks GitHub nothing for it before somebody opens it, because GitHub limits how often a server may ask. The answers stay in the server's memory for all readers, so the next reader mostly costs no new question.
+
+**The names.** For an engram it is the author of the commit: who shared the change, which can be the server's own GitHub account. The name stands there as git has it, so it can be a login, also the login of an account here. The author is "Someone" when the commit names nobody and when the name shows an email address. The full text of a version also says who wrote it, when that is somebody else. For a Reflection page it is the people and agents who edited it, see [The names in a backup](reflection.md#the-names-in-a-backup). The message of a commit is shown only for an engram, and only when the domain is the whole repository: in a repository with other folders, a message can speak about things outside the domain. The link to GitHub is not shown to somebody who may read the Reflection and not the engrams.
+
+**Restore a version.** A restore saves the old text as a new edit by the person who restores it. It removes nothing from the history. But the history does not have the text of today when that is not on the connected branch yet. If you want to keep it, share it first; it shows in the history once it is on the connected branch. On a Reflection page, wait for the next backup.
+
+- Who may edit the page may restore it. A pact file needs curate, as every change to it does.
+- In a domain that reviews changes, the old text of an engram becomes your own draft, or replaces the text of the draft you have. The others see it when a proposal with it is merged. A Reflection has no drafts, so there the page changes at once.
+- An engram keeps the address it has today, and it names the person who restored it as its writer. Everything else comes from the old version. A Reflection page gets only its old text: its settings and the sources of its sections stay as they are.
+- The file of a restored engram holds the login name of the person who restored it, in `generated`, and every reader of the engram can see it there. After a share, everyone who can read the repository can read it too, and it cannot be taken back. Where `identity.actor` is set, that value stands there instead (see [Configure through environment variables](deployment.md#configure-through-environment-variables)).
+- A `MANIFEST.md` shows its history and cannot be restored from it, because it would change the domain's policies. A retired page has to be current again first. Nothing can be restored while the domain or the server is read-only.
+
+**What the history does not show:**
+
+- Changes that are not on the connected branch yet: your draft, a change nobody shared, an open proposal (its text is on GitHub already, for everyone who can read the repository). The section says when the page has such changes, on a Reflection page only to a curator. A change merged on GitHub shows after the next pull.
+- New versions of a Reflection page while it is held back from the backup, see [Sources from other domains](reflection.md#sources-from-other-domains).
+- What the page was before it moved to another path. The list starts anew there, and the older versions are on GitHub under the old path.
+- A page that is deleted. Its versions are still in the repository.
+- A commit that deleted the page. If the page came back later, such a commit can stand in the list without a text.
+- Versions older than the newest 2,000, and the text of a version over 5 MB.
+
+Text that was removed from a page stays readable here. If it was a password or a token, see [A secret in a page](security.md#a-secret-in-a-page).
+
 ### Read-only domains
 
 `read_only: on` in a domain's MANIFEST stops every change made through Crystalline. Agents over MCP, people in Fluid, the CLI and the REST API all get the same answer: "'<domain>' is read-only; its owner or a manager switches read_only off in the domain policies". `off` is the default.
@@ -120,7 +147,7 @@ The flag is shown everywhere. The routing block marks the domain "(read-only)", 
 
 ### Keep a team repository's Reflection safe
 
-A team domain's [Reflection](reflection.md) lives at one home, the team server. The home fills in `reflection_home` when Reflection is switched on there, and it backs the Reflection up to the `crystalline/reflections` branch. A share never carries a file under `reflections/` while Reflection is on. Pages and threads can hold comments from people who may not read the engrams, so they stay off the shared branch.
+A team domain's [Reflection](reflection.md) lives at one home, the team server. The home fills in `reflection_home` when Reflection is switched on there, and it backs the Reflection up to the `crystalline/reflections` branch. A share never carries a file under `reflections/` while Reflection is on. Pages and threads can hold comments from people who may not read the engrams, so they stay off the shared branch. To give the Reflection a new home, see [Move the home to another server](reflection.md#move-the-home-to-another-server).
 
 A plain clone of the repository, added as a local domain, skips these checks. Two guards cover it.
 
@@ -176,7 +203,7 @@ An instance without `service.public_url` cannot be the home. A run there goes on
 
 `evolve_engrams` and `crystalline evolve` in a session are not refused anywhere. They only read, and they open no pull request. What a person fixes from the findings travels with their own share, like any other edit.
 
-To move the home, remove the key at the instance that should run evolve (`configure` with the domain and `unset: ["evolve_home"]`, or delete the line from the MANIFEST there), then run evolve there. On a domain that takes changes directly the removal is in the folder at once, so that run claims the home and its pull request carries the new address. On a domain that reviews changes the removal is your draft: the folder still names the old home, so the old home keeps running and this instance keeps refusing. Share the draft. Once the team merges the proposal and this instance pulls it, the next run here claims the home through a proposal of its own.
+To move the home, remove the key at the instance that should run evolve (`configure` with the domain and `unset: ["evolve_home"]`, or delete the line from the MANIFEST there), then run evolve there. On a domain that takes changes directly the removal is in the folder at once, so that run claims the home and its pull request carries the new address. On a domain that reviews changes the removal is your draft: the folder still names the old home, so the old home keeps running and this instance keeps refusing. Share the draft. Once the team merges the proposal and this instance pulls it, the next run here claims the home through a proposal of its own. A [takeover of the Reflection](reflection.md#move-the-home-to-another-server) moves the evolve home too, when both homes were the same server.
 
 When two clones claim at the same time, the claim the team merges first wins. The other clone's next pull takes the team's home for that line without a conflict and drops its own claim, and that clone then refuses and names the home. Its other unshared work stays and shares as before.
 

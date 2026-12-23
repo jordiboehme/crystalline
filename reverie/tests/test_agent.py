@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from reverie.contract import (
 )
 from reverie.judge import EndKind, judge
 from reverie.log import Secret
+from reverie.pricing import Meter, Price
 from reverie.schedule import parse
 from tests.fakes.crystalline import TOOLS, FakeCrystalline
 
@@ -130,12 +132,15 @@ async def run(
     disallowed: list[str] | None = None,
     prompt: str = "the server's prompt",
     settings: LoopSettings | None = None,
+    meter: Meter | None = None,
 ) -> agent.AgentResult:
     toolset = agent.crystalline_toolset(
         fake.url, Secret(TOKEN), domain, loop, disallowed or []
     )
     s = settings or loop_settings(loop)
-    return await agent.run_agent(script.model, toolset, prompt, s, loop)
+    return await agent.run_agent(
+        script.model, toolset, prompt, s, loop, meter=meter or Meter()
+    )
 
 
 # --- the MCP session -----------------------------------------------------
@@ -199,15 +204,25 @@ async def test_forbidden_tool_call_is_refused_not_sent(fake: FakeCrystalline):
     assert all(tool != "share_changes" for _, _, tool in fake.mcp_requests)
 
 
-async def test_prompt_is_instructions_verbatim(fake: FakeCrystalline):
-    take(fake)
+@pytest.mark.parametrize("routing", [None, "ROUTING\n\nDomains:\neng: how we build"])
+async def test_prompt_is_the_system_prompt_verbatim(routing: str | None):
     prompt = "  Line one.\n\nLine two with trailing space. \n"
     script = Script([[TextPart(SUMMARY)]])
-    await run(fake, script, prompt=prompt)
-    assert script.infos[0].instructions is None
+    async with FakeCrystalline(token=TOKEN, instructions=routing) as fake:
+        take(fake)
+        await run(fake, script, prompt=prompt)
+    # The routing block goes beside it, as instructions.
+    instructions = script.infos[0].instructions
+    if routing is None:
+        assert not instructions
+    else:
+        assert instructions is not None and routing in instructions
     first = script.seen[0][0]
     assert isinstance(first, ModelRequest)
-    assert first.parts == [SystemPromptPart(prompt, timestamp=first.parts[0].timestamp)]
+    assert first.parts[0] == SystemPromptPart(
+        prompt, timestamp=first.parts[0].timestamp
+    )
+    assert len(first.parts) == 1
 
 
 async def test_fresh_toolset_per_run(fake: FakeCrystalline):
@@ -219,7 +234,9 @@ async def test_fresh_toolset_per_run(fake: FakeCrystalline):
     s = loop_settings()
     for toolset in (first, second):
         script = Script([[call("reflect", domain="eng")], [TextPart(SUMMARY)]])
-        result = await agent.run_agent(script.model, toolset, "p", s, Loop.REFLECT)
+        result = await agent.run_agent(
+            script.model, toolset, "p", s, Loop.REFLECT, meter=Meter()
+        )
         assert result.ended.kind is EndKind.EXITED_OK
     # The fake's MCP 2.3 server is stateless (no mcp-session-id): one `server/discover` per session.
     opened = [m for _, m, _ in fake.mcp_requests if m == "server/discover"]
@@ -423,13 +440,43 @@ async def test_run_agent_reraises_cancellation(fake: FakeCrystalline):
     )
     task = asyncio.create_task(
         agent.run_agent(
-            FunctionModel(slow), toolset, "p", loop_settings(), Loop.REFLECT
+            FunctionModel(slow),
+            toolset,
+            "p",
+            loop_settings(),
+            Loop.REFLECT,
+            meter=Meter(),
         )
     )
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_cancelling_during_a_tool_call_leaves_nothing_behind(
+    fake: FakeCrystalline,
+):
+    """The MCP client lives in tasks of its own: a cancelled run ends them and its request."""
+    import asyncio
+
+    take(fake)
+    fake.mcp_delays["tools/call"] = None
+    script = Script([[call("reflect", domain="eng")]])
+    before = asyncio.all_tasks()
+    task = asyncio.create_task(run(fake, script))
+    async with asyncio.timeout(10):
+        while not any(method == "tools/call" for _, method, _ in fake.mcp_requests):
+            await asyncio.sleep(0.01)
+    task.cancel()
+    # Well inside STOP_GRACE_S (5 s), so a stop never waits for a tool that does not answer.
+    async with asyncio.timeout(3):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The server's side of the hung request ends too, once the client left.
+        while asyncio.all_tasks() - before:
+            await asyncio.sleep(0.01)
+    assert len(script.infos) == 1
 
 
 async def test_cancellation_survives_a_failing_cleanup(fake: FakeCrystalline):
@@ -453,7 +500,12 @@ async def test_cancellation_survives_a_failing_cleanup(fake: FakeCrystalline):
     inner = agent.crystalline_toolset(fake.url, Secret(TOKEN), "eng", Loop.REFLECT, [])
     task = asyncio.create_task(
         agent.run_agent(
-            FunctionModel(slow), FailingExit(inner), "p", loop_settings(), Loop.REFLECT
+            FunctionModel(slow),
+            FailingExit(inner),
+            "p",
+            loop_settings(),
+            Loop.REFLECT,
+            meter=Meter(),
         )
     )
     await started.wait()
@@ -522,6 +574,60 @@ async def test_no_cap_no_cost_check(fake: FakeCrystalline):
     )
     result = await run(fake, script)
     assert result.ended.kind is EndKind.EXITED_OK
+
+
+def pricing_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_self: Price, _usage: object) -> Decimal:
+        raise RuntimeError("the price data is broken")
+
+    monkeypatch.setattr(Price, "cost", broken)
+
+
+async def test_an_error_while_pricing_ends_no_run_without_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    pricing_fails(monkeypatch)
+    take(fake)
+    meter = Meter()
+    script = Script(
+        [[call("read_reflection", domain="eng")], [TextPart(SUMMARY)]],
+        usage=RequestUsage(input_tokens=1000, output_tokens=10),
+    )
+    s = loop_settings(model_id=KNOWN_MODEL)
+    result = await run(fake, script, settings=s, meter=meter)
+    assert result.ended.kind is EndKind.EXITED_OK
+    assert meter.cost_error == "pricing failed (RuntimeError)"
+    assert (meter.requests, meter.input_tokens, meter.output_tokens) == (2, 2000, 20)
+
+
+async def test_an_error_while_pricing_ends_a_run_with_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    pricing_fails(monkeypatch)
+    take(fake)
+    meter = Meter()
+    script = Script([[call("read_reflection", domain="eng")], [TextPart(SUMMARY)]])
+    s = loop_settings(model_id=KNOWN_MODEL, max_cost_usd=5.0)
+    result = await run(fake, script, settings=s, meter=meter)
+    assert result.ended.kind is EndKind.EXITED_ERROR
+    assert "the price data is broken" in result.ended.detail
+    assert meter.requests == 1
+    assert meter.cost_error == "pricing failed (RuntimeError)"
+
+
+async def test_a_price_lookup_that_fails_ends_no_run_without_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    def broken(*_args: object) -> Price:
+        raise RuntimeError("the price data is broken")
+
+    monkeypatch.setattr(agent.pricing, "price_for", broken)
+    take(fake)
+    meter = Meter()
+    result = await run(fake, Script([[TextPart(SUMMARY)]]), meter=meter)
+    assert result.ended.kind is EndKind.EXITED_OK
+    assert meter.requests == 1
+    assert meter.cost_error == "pricing failed (RuntimeError)"
 
 
 # --- the model ------------------------------------------------------------
@@ -693,6 +799,35 @@ async def test_a_run_whose_handshake_never_ends_says_so(
     assert "did not answer the MCP handshake within 0.2 s" in result.ended.detail
 
 
+async def test_a_tool_call_without_an_answer_ends_at_the_read_limit(
+    fake: FakeCrystalline,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    """The session's read limit is the only one: FastMCP's HTTP client has none since 4.2.10."""
+    limits: list[float] = []
+    real = agent.MCPToolset
+
+    def shorter(*args: Any, **kwargs: Any) -> Any:
+        ours: Any = real(*args, **kwargs)
+        limits.append(ours.client._session_kwargs["read_timeout_seconds"])
+        return real(*args, **kwargs, read_timeout=0.3)
+
+    class Toolset:
+        def __class_getitem__(cls, _t: object) -> Any:
+            return shorter
+
+    monkeypatch.setattr(agent, "MCPToolset", Toolset)
+    take(fake)
+    fake.mcp_delays["tools/call"] = None
+    script = Script([[call("reflect", domain="eng")], [TextPart(SUMMARY)]])
+    result = await run(fake, script)
+    assert limits == [300]
+    # The model is told, and the run goes on.
+    assert result.ended.kind is EndKind.EXITED_OK
+    assert "reflect failed: there was no answer in time" in capsys.readouterr().out
+
+
 async def test_check_server_tools_unreachable_is_startup_error():
     from reverie.config import StartupError
 
@@ -707,7 +842,7 @@ async def test_bedrock_request_caches_verbatim_prompt_and_tools(
     """What Bedrock would receive, read from a real boto3 client before it sends.
 
     Without `max_tokens` Pydantic AI streams behind the scenes (`ConverseStream`,
-    pydantic_ai/models/bedrock.py:1383); the stub refuses the call after its parameters are kept.
+    pydantic_ai/models/bedrock.py:1450); the stub refuses the call after its parameters are kept.
     """
     import boto3
     from botocore.stub import Stubber
@@ -741,7 +876,7 @@ async def test_bedrock_request_caches_verbatim_prompt_and_tools(
     )
     with stub, override_allow_model_requests(True):
         result = await agent.run_agent(
-            model, toolset, prompt, loop_settings(), Loop.REFLECT
+            model, toolset, prompt, loop_settings(), Loop.REFLECT, meter=Meter()
         )
     assert result.ended.kind is EndKind.EXITED_ERROR
     assert sent, result.ended

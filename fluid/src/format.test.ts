@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  actorTitle,
   formatActor,
   formatBytes,
   formatDay,
@@ -35,6 +36,45 @@ describe("an actor, as a reader reads it", () => {
 
   it("shows an actor in no convention it knows as written", () => {
     expect(formatActor("teambot")).toBe("teambot");
+    expect(formatActor("teambot", null)).toBe("teambot");
+  });
+
+  it("names a plain login by its display name", () => {
+    expect(formatActor("ada", "Ada Lovelace")).toBe("Ada Lovelace");
+  });
+
+  it("names an agent by who it works for, without the version", () => {
+    expect(
+      formatActor("claude-code/2.1-for-ada", "claude-code for Ada Lovelace"),
+    ).toBe("claude-code for Ada Lovelace (agent)");
+    expect(formatActor("cli/1-for-agent:nightly", "Nightly")).toBe(
+      "Nightly (agent)",
+    );
+  });
+
+  it("says that a client without a version is an agent", () => {
+    expect(formatActor("codex-for-agent:nightly", "Nightly", true)).toBe(
+      "Nightly (agent)",
+    );
+    expect(formatActor("codex-for-ada", "codex for Ada Lovelace", true)).toBe(
+      "codex for Ada Lovelace (agent)",
+    );
+    // A login may read the same: only the server can tell.
+    expect(formatActor("bob-for-ada", "Bob Stone")).toBe("Bob Stone");
+  });
+
+  it("keeps the stored name of an agent for the tooltip", () => {
+    expect(
+      actorTitle("claude-code/2.1-for-ada", "claude-code for Ada Lovelace"),
+    ).toBe("claude-code/2.1-for-ada");
+    expect(actorTitle("claude-code/2.1")).toBeUndefined();
+    expect(actorTitle("human:ada", "Ada Lovelace")).toBe("ada");
+  });
+
+  it("keeps a job as it is beside a display name", () => {
+    expect(formatActor("process:indexer", "Ada Lovelace")).toBe(
+      "indexer (process)",
+    );
   });
 });
 

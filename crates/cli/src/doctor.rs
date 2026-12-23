@@ -63,7 +63,7 @@
 //! unresolved problem so the exit code still says something is wrong.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use crystalline_core::config::{self, DatabaseBackend, DomainEntry, GlobalConfig, OriginConfig};
@@ -91,6 +91,8 @@ use serde::{Deserialize, Serialize};
 use crate::cmd;
 use crate::hook_dialect;
 use crate::install;
+use crate::install_profile::has_no_session_hook;
+use crate::program_version::{VERSION_PROBE_LIMIT, version_line};
 use crate::receipt;
 use crate::skills_placement;
 
@@ -650,11 +652,12 @@ pub struct EnvironmentDoctor {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HarnessDoctor {
     /// The harness's stable identifier, `"claude-code"`, `"codex"`,
-    /// `"copilot"`, `"cursor"`, `"kiro"`, `"gemini"` or `"qwen"` - the same
-    /// spelling `crystalline install <name>` takes.
+    /// `"copilot"`, `"cursor"`, `"kiro"`, `"gemini"`, `"qwen"` or
+    /// `"opencode"` - the same spelling `crystalline install <name>` takes.
     pub name: String,
     /// The settings/hooks file this harness reads (`settings.json` for
-    /// Claude Code, `hooks.json` for Codex).
+    /// Claude Code, `hooks.json` for Codex). For a harness without a session
+    /// hook it is the MCP file, the only file install writes there.
     pub settings_path: String,
     /// Whether the settings file exists on disk.
     pub settings_present: bool,
@@ -666,7 +669,8 @@ pub struct HarnessDoctor {
     pub settings_parse_error: Option<String>,
     /// Whether the `SessionStart` routing hook is present, matcher-insensitive
     /// (a hand-written recipe counts, not only one `crystalline install`
-    /// wrote).
+    /// wrote). Always `false` for a harness that has no session hook
+    /// (OpenCode), where the human output says nothing about it.
     pub session_start_hook: bool,
     /// Whether the `Stop` capture-nudge hook is present.
     pub stop_hook: bool,
@@ -732,6 +736,9 @@ pub struct HarnessDoctor {
     /// files of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills_covered_by: Option<String>,
+    /// The id of that harness, for the command that updates its skills.
+    #[serde(skip)]
+    pub skills_covered_by_id: Option<String>,
     /// A line worth reading beside the rest (Cursor beside Claude Code).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -941,60 +948,16 @@ fn assess_desktop(
     doctor
 }
 
-/// How long doctor waits for the pinned binary's `--version`.
-const VERSION_PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// How long doctor waits for a running daemon's skill engram listing before
 /// it counts every skill engram copy as current.
 const SERVED_SKILLS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// Ask a binary for its version, giving up after `limit`. `None` when it
-/// does not answer in the form `<name> <version>`. Its output is read while
-/// it runs, so a child that prints a lot cannot block on a full pipe.
+/// does not answer in the form `<name> <version>`.
 fn binary_version(binary: &Path, limit: std::time::Duration) -> Option<String> {
-    let mut child = std::process::Command::new(binary)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        // Keep only the start; the rest is drained so the child never blocks.
-        let mut chunk = [0u8; 4096];
-        while let Ok(n) = std::io::Read::read(&mut stdout, &mut chunk) {
-            if n == 0 {
-                break;
-            }
-            if text.len() < 4096 {
-                text.extend_from_slice(&chunk[..n]);
-            }
-        }
-        String::from_utf8_lossy(&text).into_owned()
-    });
-    let deadline = std::time::Instant::now() + limit;
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(_) => break false,
-        }
-    };
-    // A killed child's own children may still hold the pipe open, so the
-    // reader is only waited for when the child exited by itself.
-    if !ok {
-        return None;
-    }
-    let text = reader.join().ok()?;
-    let version = text.lines().next()?.split_whitespace().last()?.to_string();
-    crystalline_core::version::version_at_least(&version, "0.0.0").then_some(version)
+    let line = version_line(binary, limit)?;
+    let version = line.split_whitespace().last()?;
+    crystalline_core::version::version_at_least(version, "0.0.0").then(|| version.to_string())
 }
 
 /// Read the Claude Desktop record and judge it. `None` when there is no
@@ -4729,11 +4692,8 @@ fn check_harnesses(cfg: &GlobalConfig) -> Option<Vec<HarnessDoctor>> {
         .ok()
         .and_then(|p| provision::load(&p).ok())
         .unwrap_or_default();
-    let (home, copilot_home) = skills_placement::real_roots();
-    let folders = skills_placement::Folders {
-        home: &home,
-        copilot_home: &copilot_home,
-    };
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let folders = skills_placement::Folders { roots: &roots };
     let mut harnesses: Vec<HarnessDoctor> = HarnessKind::ALL
         .into_iter()
         .map(|kind| {
@@ -4794,8 +4754,11 @@ fn add_skill_delivery(
     doctor.skills_list_seen_at = row.skills_list_seen_at.map(|at| at.rfc3339_secs_z());
     doctor.skills_list_seen_shown = row.skills_list_seen_at.map(|at| at.ymd_hm_utc());
     // A guard decides before the override (`session_decision`), so while
-    // one holds the override changes nothing.
-    let guarded = cfg.skills_serve() == config::SkillsServe::Never || !row.parts.mcp;
+    // one holds the override changes nothing. Only a session hook records a
+    // decision, so a harness without one never changes either.
+    let guarded = has_no_session_hook(kind.id())
+        || cfg.skills_serve() == config::SkillsServe::Never
+        || !row.parts.mcp;
     let recorded = row.skills_delivery_why.as_deref();
     doctor.skills_override_pending = !guarded
         && match ovr {
@@ -4847,9 +4810,13 @@ fn harness_has_trace(h: &HarnessDoctor) -> bool {
     if legacy {
         return h.settings_present || h.skills_installed > 0;
     }
+    // Without a session hook install leaves an entry in the person's own
+    // settings file and nothing else to know it by, so one that does not
+    // parse says nothing about us; the receipt row does.
+    let broken_mcp_counts = !has_no_session_hook(&h.name);
     h.session_start_hook
         || h.settings_parse_error.is_some()
-        || h.mcp_parse_error.is_some()
+        || (h.mcp_parse_error.is_some() && broken_mcp_counts)
         || h.mcp_entry.as_deref().is_some_and(|e| e != "missing")
         || h.pointer_present == Some(true)
         || h.skills_covered_by.is_some()
@@ -4873,13 +4840,38 @@ fn read_profile_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether the session hook of ours is in a profile harness's hook file. A
+/// dialect without a file has none, and `path` is then not read:
+/// `harness_paths` names the config folder there.
+fn check_profile_hook(
+    dialect: &crystalline_core::HookDialect,
+    path: &Path,
+) -> Result<bool, String> {
+    if dialect.file().is_none() {
+        return Ok(false);
+    }
+    Ok(read_profile_json(path)?.is_some_and(|r| hook_dialect::session_hook_present(dialect, &r)))
+}
+
 /// The MCP file of a profile harness: its path, the entry's state and the
 /// parse error, when there is one.
 fn check_profile_mcp(harness: HarnessKind) -> (Option<String>, Option<String>, Option<String>) {
-    let crystalline_core::McpStyle::JsonEntry { file, .. } = harness.profile().mcp else {
+    let crystalline_core::McpStyle::JsonEntry { files, .. } = harness.profile().mcp else {
         return (None, None, None);
     };
-    let path = file.resolve();
+    // The same choice as install, so doctor reports the file install takes.
+    let files: Vec<PathBuf> = files.iter().map(|f| f.resolve()).collect();
+    let path = match crate::install_profile::pick_mcp_file(harness, &files) {
+        Ok(Some(path)) => path,
+        Ok(None) => return (None, None, None),
+        Err(broken) => {
+            return (
+                Some(broken.path.display().to_string()),
+                None,
+                Some(broken.error),
+            );
+        }
+    };
     let shown = Some(path.display().to_string());
     match read_profile_json(&path) {
         Err(e) => (shown, None, Some(e)),
@@ -4954,20 +4946,13 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
     let profile = harness.profile();
     let is_profile = !profile.is_legacy();
     let paths = harness_paths(harness, false);
-    let settings_present = paths.settings.is_file();
 
     let subagent_applies = install::subagent_start_hook_applies(harness);
     let (session_start_hook, stop_hook, prompt_hook, subagent_start_hook, settings_parse_error) =
         if is_profile {
             // The profile harnesses have a session hook and nothing else.
-            match read_profile_json(&paths.settings) {
-                Ok(root) => (
-                    root.is_some_and(|r| hook_dialect::session_hook_present(&profile.hooks, &r)),
-                    false,
-                    None,
-                    None,
-                    None,
-                ),
+            match check_profile_hook(&profile.hooks, &paths.settings) {
+                Ok(present) => (present, false, None, None, None),
                 Err(e) => (false, false, None, None, Some(e)),
             }
         } else {
@@ -5013,6 +4998,13 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
     } else {
         (None, None, None)
     };
+    // Without a hook file `paths.settings` is the config folder, so the MCP
+    // file is the settings file shown here.
+    let settings_path = match &mcp_path {
+        Some(path) if has_no_session_hook(harness.id()) => PathBuf::from(path),
+        _ => paths.settings.clone(),
+    };
+    let settings_present = settings_path.is_file();
     let (pointer_path, pointer_present) = match profile.pointer {
         crystalline_core::PointerStyle::OwnedFile { path, .. } => {
             let path = path.resolve();
@@ -5115,7 +5107,7 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
 
     HarnessDoctor {
         name: harness.id().to_string(),
-        settings_path: paths.settings.display().to_string(),
+        settings_path: settings_path.display().to_string(),
         settings_present,
         settings_parse_error,
         session_start_hook,
@@ -5134,6 +5126,7 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
         skills_folder: is_profile.then(|| paths.skills_dir.display().to_string()),
         skills_covered_by: covered_by
             .map(|by| by.profile().skills_write.resolve().display().to_string()),
+        skills_covered_by_id: covered_by.map(|by| by.id().to_string()),
         note: None,
         skills_pending,
         skills_delivery: None,
@@ -6113,20 +6106,19 @@ fn mb(bytes: u64) -> String {
 /// duplicated in the renderer.
 fn hook_lines(h: &HarnessDoctor) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "    SessionStart hook: {}\n",
-        if h.session_start_hook {
-            "present"
-        } else {
-            "absent"
-        }
-    ));
-    // A profile harness has a session hook and no Stop or UserPromptSubmit
-    // one by design, so only the session hook, the MCP entry and (where the
-    // profile has one) the pointer file make up its setup.
+    let session_hook = (!has_no_session_hook(&h.name)).then_some(h.session_start_hook);
+    if let Some(present) = session_hook {
+        out.push_str(&format!(
+            "    SessionStart hook: {}\n",
+            if present { "present" } else { "absent" }
+        ));
+    }
+    // A profile harness has no Stop or UserPromptSubmit hook by design, so
+    // only the MCP entry and, where the profile has them, the session hook
+    // and the pointer file make up its setup.
     if is_profile_harness(&h.name) {
         let mcp = h.mcp_entry.as_deref().map(|e| e != "missing");
-        let parts: Vec<bool> = [Some(h.session_start_hook), mcp, h.pointer_present]
+        let parts: Vec<bool> = [session_hook, mcp, h.pointer_present]
             .into_iter()
             .flatten()
             .collect();
@@ -6203,7 +6195,7 @@ fn hook_lines(h: &HarnessDoctor) -> String {
 }
 
 /// Whether `name` is one of the profile harnesses (Cursor, Kiro, Gemini CLI,
-/// Qwen Code), the ones with an MCP file and no Stop or prompt hook.
+/// Qwen Code, OpenCode), the ones with an MCP file and no Stop or prompt hook.
 fn is_profile_harness(name: &str) -> bool {
     HarnessKind::from_id(name).is_some_and(|k| !k.profile().is_legacy())
 }
@@ -7265,7 +7257,7 @@ pub fn render_human(report: &DoctorReport) -> String {
             if h.settings_parse_error.is_none() {
                 let other_trace = h.mcp_entry.as_deref().is_some_and(|e| e != "missing")
                     || h.pointer_present == Some(true);
-                if !h.settings_present && !other_trace {
+                if !h.settings_present && !other_trace && !has_no_session_hook(&h.name) {
                     let _ = writeln!(out, "    not installed (no settings/hooks file yet)");
                 } else {
                     out.push_str(&hook_lines(h));
@@ -7310,10 +7302,27 @@ pub fn render_human(report: &DoctorReport) -> String {
             } else {
                 let _ = writeln!(out, "    skills: none installed");
             }
+            // What refreshes this install: its session hook, or without one
+            // the start of its MCP server, which can be a while off, so the
+            // command that does it now stands beside it. An install never
+            // updates the skills of a harness that covers this one.
+            let at_mcp_start = has_no_session_hook(&h.name).then(|| {
+                let name =
+                    HarnessKind::from_id(&h.name).map_or("the harness", |k| k.display_name());
+                let now = match &h.skills_covered_by_id {
+                    Some(by) => format!("its skills come with `crystalline install {by}`"),
+                    None => format!("or now with `crystalline install {}`", h.name),
+                };
+                format!("when {name} next starts the MCP server, {now}")
+            });
             if !h.skills_pending.is_empty() {
+                let when = match &at_mcp_start {
+                    Some(start) => format!("installed {start}"),
+                    None => "the next session start installs it".to_string(),
+                };
                 let _ = writeln!(
                     out,
-                    "    not installed yet: {} (new in this version, the next session start installs it)",
+                    "    not installed yet: {} (new in this version, {when})",
                     h.skills_pending.join(", ")
                 );
             }
@@ -7324,9 +7333,10 @@ pub fn render_human(report: &DoctorReport) -> String {
             if let Some(v) = &h.receipt_version
                 && v != env!("CARGO_PKG_VERSION")
             {
+                let when = at_mcp_start.as_deref().unwrap_or("at next session start");
                 let _ = writeln!(
                     out,
-                    "    installed by {v}, this binary is {} (refreshes at next session start)",
+                    "    installed by {v}, this binary is {} (refreshes {when})",
                     env!("CARGO_PKG_VERSION")
                 );
             }
@@ -12358,5 +12368,17 @@ mod tests {
             "{out}"
         );
         assert_eq!(failed.remaining_problems(), 1);
+    }
+
+    /// A harness without a session hook has no hook file: `harness_paths`
+    /// names its config folder, and doctor must not read that as a file.
+    #[test]
+    fn a_dialect_without_a_hook_file_reads_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            check_profile_hook(&crystalline_core::HookDialect::None, tmp.path()),
+            Ok(false)
+        );
+        assert!(check_profile_hook(&HarnessKind::Gemini.profile().hooks, tmp.path()).is_err());
     }
 }

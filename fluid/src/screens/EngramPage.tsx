@@ -89,6 +89,7 @@ import { ITEM_CLASSES, MENU_CLASSES, MENU_SEPARATOR } from "../components/menu";
 import { MoveDialog } from "../components/MoveDialog";
 import type { MovedState } from "../components/MoveDialog";
 import { ExploreBlock, GRAPH_PANEL_ID } from "../components/ExploreBlock";
+import { HistorySection } from "../components/HistorySection";
 import { LinkedFrom } from "../components/LinkedFrom";
 import { NeighborhoodGraph } from "../components/NeighborhoodGraph";
 import {
@@ -588,6 +589,34 @@ export default function EngramPage() {
       }}
     />
   );
+  const history = (
+    <HistorySection
+      key={`history:${engram.domain}/${engram.permalink}`}
+      domain={engram.domain}
+      page={{ kind: "engram", address: engram.permalink }}
+      checksum={engram.checksum ?? ""}
+      // Somebody else's draft is theirs to change, and a save needs the
+      // checksum to compare with.
+      mayEdit={
+        canWrite && engram.draftOwner === null && engram.checksum !== null
+      }
+      saves={
+        domainRow?.review !== "overlay"
+          ? "edit"
+          : engram.draft
+            ? "own-draft"
+            : "draft"
+      }
+      onChanged={() => {
+        void refreshAfterWrite(queryClient, {
+          queryKey: domainTreeKey(engram.domain),
+        });
+        void refreshAfterWrite(queryClient, {
+          queryKey: engramDetailKey(engram.domain, engram.permalink),
+        });
+      }}
+    />
+  );
   return (
     <div className="flex flex-col gap-6">
       {/*
@@ -988,6 +1017,9 @@ export default function EngramPage() {
             At full width there is no rail, so the Explore rows stand here,
             above the panels they open.
           */}
+          {fullWidth && (
+            <div className="print:hidden empty:hidden">{history}</div>
+          )}
           {fullWidth && <div className="print:hidden">{explore}</div>}
           {/*
             The panels' wrappers are always here, empty while closed, so the
@@ -1027,6 +1059,7 @@ export default function EngramPage() {
               body={engram.content}
               canDelete={canWrite}
             />
+            {history}
             <LinkedFrom
               key={`linked:${engram.domain}/${engram.permalink}`}
               domain={engram.domain}
@@ -1304,7 +1337,7 @@ function recentChangeText(change: RecentChange): string {
       ? "Moved here a moment ago"
       : "Updated a moment ago";
   return change.actor
-    ? `${verb} by ${formatActor(change.actor, change.actorDisplay)}`
+    ? `${verb} by ${formatActor(change.actor, change.actorDisplay, change.actorAgent)}`
     : verb;
 }
 

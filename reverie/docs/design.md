@@ -155,7 +155,8 @@ A beat for a loop, started by its schedule:
    every beat failed, evolve never started, and each beat left one more sweep running on the server, which finishes it
    after the client has left. After 30 s without an answer the runner logs `status_slow` once, so the wait shows in the
    log. A status over the limit ends the beat as failed, and the next beat asks again. Keep only the domains that are due, not running, not
-   backing off, not held, not `runs on` another instance, and in `domains` when that list is set.
+   backing off, not held, not `runs on` another instance, and in `domains` when that list is set. Then log `beat` with
+   these domains, before any run starts (D12).
 2. For each such domain, while fewer than `max_parallel` runs are active in the whole process and none is active for that
    loop and domain: start a run task (D3).
 
@@ -211,10 +212,15 @@ The values that differ per loop live in one table in the code, with the version 
 - Pydantic AI `Agent` with the Bedrock model `model_id` (an inference profile id such as `<geo>.anthropic.claude-<model>`;
   required, no default), the server's prompt, verbatim, as the system prompt, and one toolset: the filtered Crystalline
   MCP toolset of D3 step 3. No other tools. No prefix on tool names.
+- A reflect run also gets the routing block, which the server sends as the instructions of the MCP session: the domains
+  the run may read and what each is for. The skill the prompt has the agent read first says to start from it. It goes
+  after the prompt, as a system block of its own, and the cache point behind it covers both. An evolve run works on the
+  findings of one domain and gets no block. The server may send its short pointer or nothing; the run goes on either way.
+  Since 0.41.0.
 - Prompt caching on for the system prompt, the tool definitions and the messages.
 - `UsageLimits`: `request_limit = max_turns`, always passed. Reaching it is a failed run (D7).
 - The cost cap is checked by the runner after each model response, not by Pydantic AI's `cost_limit`, which only warns
-  when it has no price for the model (checked at Pydantic AI 2.82.0). Reaching it is a failed run (D7).
+  when it has no price for the model (checked at Pydantic AI 2.84.0). Reaching it is a failed run (D7).
 - The cost cap needs a price for the model. When Pydantic AI's price data does not know `model_id`, the prices come from
   `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK` (USD per million tokens; cache reads and
   writes at the model family's usual ratios, stated in the code). With a cap set and no price known, the runner refuses to
@@ -373,6 +379,20 @@ Since 0.40.4:
   request, so there only the known values and forms that can be nothing but a token are cut out.
 - The libraries' own lines come out in the same shape from WARN on. Their DEBUG lines stay off: botocore prints
   credentials there.
+
+Since 0.41.0:
+
+- The HTTP status is the field `http_status`. It was `status`, and Datadog reads a field of that name as the severity by
+  default, so an ERROR line could show as something else. `log.py` renames a field called `status`, `severity`, `host`,
+  `service` or `source` by a trailing `_`, as it does for the line's own keys.
+- `beat` is written after the status came and says what is due. A `@due` loop writes it when the result differs from the
+  last one, after a failed beat, and else once an hour. A cron loop writes it at every tick.
+- `start_checks_passed` speaks of the server only. The model's check runs beside it and has its own line.
+- Every run that took a lease has one line with its duration, tokens and cost: `run_outcome`, or `run_not_started` when no
+  agent started. `run.py` makes the meter and hands it to the agent, because a stop or a lost lease cancels the agent and
+  its result is lost. The meter counts with and without a cost cap. Without a cap no pricing error ends a run.
+- The same line has `routing_chars`, the size of the routing block, and never its text, which holds what the domains
+  say of themselves. It is not in `run_start`, because the MCP session opens after that line.
 
 Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.

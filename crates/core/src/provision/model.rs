@@ -1119,16 +1119,18 @@ pub struct DesiredSet {
 /// lives in `crate::provision::translate`; this gate answers only the coarse
 /// "at all" question the MCP path and the skip notices need.
 ///
-/// The four profile harnesses (Cursor, Kiro, Gemini CLI, Qwen Code) take
+/// The profile harnesses (Cursor, Kiro, Gemini CLI, Qwen Code, OpenCode) take
 /// skills only: they have no command or agent surface this crate speaks and
 /// register MCP servers by hand, so every other pair is `false`.
 pub fn harness_supports(harness: HarnessKind, kind: ArtifactType) -> bool {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => true,
         HarnessKind::Copilot => kind != ArtifactType::Commands,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            kind == ArtifactType::Skills
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => kind == ArtifactType::Skills,
     }
 }
 
@@ -1241,7 +1243,7 @@ pub fn desired_set(harness: HarnessKind, all: &[DomainArtifacts]) -> (DesiredSet
         }
 
         // The servers project unconditionally, whatever [`harness_supports`]
-        // says: it is false for mcps on the four profile harnesses (skills
+        // says: it is false for mcps on the profile harnesses (skills
         // only), and the engine reports the registration as unsupported there
         // instead of dropping the server from the desired set.
         for mcp in &domain_artifacts.mcps {
@@ -1390,7 +1392,7 @@ mod tests {
         ));
     }
 
-    /// The four profile harnesses provision skills and nothing else.
+    /// The profile harnesses provision skills and nothing else.
     #[test]
     fn the_profile_harnesses_support_skills_only() {
         for harness in [
@@ -1398,6 +1400,7 @@ mod tests {
             HarnessKind::Kiro,
             HarnessKind::Gemini,
             HarnessKind::Qwen,
+            HarnessKind::OpenCode,
         ] {
             for kind in [
                 ArtifactType::Skills,
@@ -1432,6 +1435,7 @@ mod tests {
             HarnessKind::Kiro,
             HarnessKind::Gemini,
             HarnessKind::Qwen,
+            HarnessKind::OpenCode,
         ] {
             let (desired, _) = desired_set(harness, std::slice::from_ref(&harbor));
             let keys: Vec<&str> = desired.files.keys().map(String::as_str).collect();

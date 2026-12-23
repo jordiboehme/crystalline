@@ -24,7 +24,8 @@ postgres = ["crystalline-index/postgres"]
 # default; crystalline-service's `testing` feature turns it on for that
 # package's test builds, which is how its integration tests reach them, and
 # crystalline-rest's dev-dependency turns it on for the event stream's tests.
-testing = []
+# It brings crystalline-index's own seams along (`Engine::with_counted_reads`).
+testing = ["crystalline-core/testing", "crystalline-index/testing"]
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -61,6 +62,10 @@ walkdir = { workspace = true }
 yrs = { workspace = true }
 
 [dev-dependencies]
+# The guard that keeps this crate's tests out of the user's own folders.
+crystalline-core = { workspace = true, features = ["testing"] }
+# The stand-in GitHub of the App router's test.
+axum = { workspace = true }
 # The fixed-key constructor for the vault tests.
 crystalline-remote = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

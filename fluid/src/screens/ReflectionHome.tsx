@@ -343,7 +343,12 @@ function OpenThreads({
           const people = new Map<string, HomeThreadPerson>();
           for (const thread of group.threads) {
             for (const person of thread.people) {
-              people.set(person.name, person);
+              // Two versions of one client have two stored names and read
+              // the same: such an agent stands here once.
+              const key = person.agent
+                ? `agent ${personLabel(person.name, person.display)}`
+                : person.name;
+              people.set(key, person);
             }
           }
           const quote = group.threads[0]?.quote ?? null;

@@ -122,6 +122,8 @@ export interface ReflectionStatus {
   governance: "github" | "crystalline";
   /** Whether the domain is private. */
   private: boolean;
+  /** Whether this caller gets the history of a page here. */
+  history: boolean;
   /** While `pending`: the engram paths still under `reflections/`. */
   pendingEngrams: string[];
 }
@@ -142,6 +144,7 @@ export function readReflectionStatus(
     member: record?.member === true,
     governance: record?.governance === "github" ? "github" : "crystalline",
     private: record?.private === true,
+    history: record?.history === true,
     pendingEngrams: asStrings(record?.pending_engrams),
   };
 }

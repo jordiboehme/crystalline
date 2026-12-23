@@ -224,6 +224,117 @@ pub(crate) enum Occupant {
     Unreadable { at: Spot },
 }
 
+/// See [`DomainView::files_io`].
+fn files_overlay_io(domain: &str, path: &str, source: std::io::Error) -> EngineError {
+    EngineError::Io {
+        path: format!("the files overlay of '{domain}' at '{path}'"),
+        source,
+    }
+}
+
+/// One actor's own files over a domain, as [`DomainView::draft_files`] names
+/// them. Owned, because reading them is blocking work.
+pub(crate) struct DraftFiles {
+    state_dir: std::path::PathBuf,
+    domain: String,
+    actor: String,
+}
+
+impl DraftFiles {
+    /// `base`, the folder's own rows, as this actor sees them: what they
+    /// deleted is absent and what they hold stands with their own bytes
+    /// described. Reads and hashes every file they hold.
+    pub(crate) fn over(&self, base: Vec<AttachmentRow>) -> Result<Vec<AttachmentRow>> {
+        let held = crate::overlay_files::entries(&self.state_dir, &self.domain, &self.actor);
+        if held.unreadable {
+            // A listing short by an unknown number is still the best answer
+            // there is - the alternative is refusing a read because one file
+            // could not be enumerated - but it is never passed off as complete.
+            tracing::warn!(
+                domain = self.domain.as_str(),
+                actor = self.actor.as_str(),
+                "part of this actor's files overlay could not be read; their attachment listing \
+                 is short by what could not be reached"
+            );
+        }
+        let held = held.entries;
+        if held.is_empty() {
+            return Ok(base);
+        }
+        let hidden: BTreeSet<&str> = held.iter().map(|entry| entry.path.as_str()).collect();
+        let mut rows: Vec<AttachmentRow> = base
+            .into_iter()
+            .filter(|row| !hidden.contains(row.path.as_str()))
+            .collect();
+        for entry in held.iter().filter(|entry| !entry.tombstone) {
+            rows.push(self.row(&entry.path)?);
+        }
+        rows.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(rows)
+    }
+
+    /// The row describing one of this actor's own overlay files: the bytes it
+    /// holds and the file's own modification instant, through the same builder
+    /// the folder's rows are built with.
+    ///
+    /// **This one does read the file**, because a row carries a checksum and a
+    /// checksum is a fact about bytes. It is the listing's builder for that
+    /// reason and nothing else's: a read hashes the bytes it is about to return
+    /// ([`DomainView::own_attachment`]) and the delete asks the file's
+    /// metadata, so neither of them comes through here.
+    fn row(&self, path: &str) -> Result<AttachmentRow> {
+        let io = |e| files_overlay_io(&self.domain, path, e);
+        let bytes = crate::overlay_files::read(&self.state_dir, &self.domain, &self.actor, path)
+            .map_err(io)?
+            .ok_or_else(|| {
+                EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
+            })?;
+        let abs = crate::overlay_files::file(&self.state_dir, &self.domain, &self.actor, path)
+            .map_err(io)?;
+        crate::engine::attachment_row(path, &bytes, crate::engine::asset_modified(&abs))
+    }
+}
+
+/// What a domain's OWN text says at the paths one actor's view has replaced or
+/// removed, which that view's listing no longer speaks for.
+///
+/// `V108`'s other half. An attachment is shared state and deleting one is a
+/// shared act, so the question "does anything reference this file" is asked
+/// of the union rather than of one reader: an author who drafts a reference
+/// away is never told the file is now unused, and neither is anybody else.
+#[derive(Debug, Default)]
+pub(crate) struct ShadowedFacts {
+    /// The attachment paths those documents reference or claim.
+    pub(crate) asset_refs: Vec<String>,
+    /// The skill names of the skill engrams among them: the owners of skill
+    /// folders the caller's drafts would otherwise hide from the sweep.
+    pub(crate) skill_names: Vec<String>,
+}
+
+impl ShadowedFacts {
+    /// Read off `base`, the domain's own documents at those paths: the file
+    /// for a file domain and the `actor = ''` row for a virtual one, never the
+    /// draft. A path only the actor's overlay holds has none and contributes
+    /// nothing, having no shared text to speak for it.
+    ///
+    /// Best effort by construction: the caller leaves out a base document that
+    /// no longer parses, which is the same answer the fact assembly gives it.
+    pub(crate) fn of(base: impl Iterator<Item = crystalline_core::Engram>) -> ShadowedFacts {
+        let mut out = ShadowedFacts::default();
+        for engram in base {
+            out.asset_refs
+                .extend(crystalline_core::find_asset_refs(&engram.body));
+            out.asset_refs.extend(asset_claim(&engram.frontmatter));
+            out.skill_names.extend(skill_name_of(&engram.frontmatter));
+        }
+        out.asset_refs.sort();
+        out.asset_refs.dedup();
+        out.skill_names.sort();
+        out.skill_names.dedup();
+        out
+    }
+}
+
 impl<'a> DomainView<'a> {
     /// The base view: the folder the team reviewed and nothing else.
     ///
@@ -323,9 +434,9 @@ impl<'a> DomainView<'a> {
         self.actor.as_deref()
     }
 
-    /// The base substrate, for the one operation that reads the domain's own
-    /// text at a path this view has replaced. `None` is unreachable from an
-    /// actor view - see the field.
+    /// The base substrate, for [`DomainView::own_text_at_path`], which asks
+    /// whether the domain is one of files. `None` is unreachable from an actor
+    /// view - see the field.
     fn substrate(&self) -> Option<&ContentSource> {
         self.base.as_ref()
     }
@@ -982,6 +1093,7 @@ impl<'a> DomainView<'a> {
         self.engine
             .commit_overlay_row(domain_id, actor, &record)
             .await?;
+        crate::run_writes::landed(domain, path, &record.content);
         // A draft moved: the owner's own sessions refetch, nobody else hears
         // it (`draft_of` is what the route filters on). `modified` whether
         // the draft is new or not: the counts a listing draws are the base's.
@@ -2119,59 +2231,6 @@ impl<'a> DomainView<'a> {
             .collect()
     }
 
-    /// The attachment paths the domain's OWN text references or claims at the
-    /// paths one actor's view has replaced or removed.
-    ///
-    /// `V108`'s other half. An attachment is shared state and deleting one is a
-    /// shared act, so the question "does anything reference this file" is asked
-    /// of the union rather than of one reader: an author who drafts a reference
-    /// away is never told the file is now unused, and neither is anybody else.
-    /// The base document is what is read here - [`Engine::load_engram`] takes
-    /// the file for a file domain and the `actor = ''` row for a virtual one -
-    /// so a path only this actor's overlay holds contributes nothing, having no
-    /// shared text to speak for it.
-    ///
-    /// Best effort by construction: a base document that no longer parses is
-    /// skipped, which is the same answer the fact assembly gives it.
-    pub(crate) async fn shadowed_asset_refs(
-        &self,
-        domain_id: DomainId,
-        entries: &[StoredEngram],
-    ) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for entry in entries {
-            let Some(engram) = self.base_engram_at(domain_id, &entry.path).await else {
-                continue;
-            };
-            out.extend(crystalline_core::find_asset_refs(&engram.body));
-            out.extend(asset_claim(&engram.frontmatter));
-        }
-        out.sort();
-        out.dedup();
-        out
-    }
-
-    /// The skill names of the domain's OWN skill engrams at the paths one
-    /// actor's view has replaced or removed: the owners of skill folders the
-    /// caller's drafts would otherwise hide from the sweep. Read from the base
-    /// text, like [`DomainView::shadowed_asset_refs`].
-    pub(crate) async fn shadowed_skill_names(
-        &self,
-        domain_id: DomainId,
-        entries: &[StoredEngram],
-    ) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for entry in entries {
-            let Some(engram) = self.base_engram_at(domain_id, &entry.path).await else {
-                continue;
-            };
-            out.extend(skill_name_of(&engram.frontmatter));
-        }
-        out.sort();
-        out.dedup();
-        out
-    }
-
     /// Every reference leaving one engram, judged as this view judges it.
     ///
     /// Two questions in one call and they are both the view's. WHOSE row the
@@ -2452,23 +2511,6 @@ impl<'a> DomainView<'a> {
             .is_some_and(|entry| entry.tombstone))
     }
 
-    /// The domain's OWN document at a path, read from the base substrate: the
-    /// file for a file domain and the `actor = ''` row for a virtual one.
-    ///
-    /// Spelled as a base-substrate read on a type whose other operations answer
-    /// for a reader, because that mixedness is deliberate and was unnamed
-    /// before: `V108` asks "does anything reference this file" of the union
-    /// rather than of one reader, so the paths come off this view and the text
-    /// comes off the base.
-    pub(crate) async fn base_engram_at(
-        &self,
-        domain_id: DomainId,
-        path: &str,
-    ) -> Option<crystalline_core::Engram> {
-        let source = self.substrate()?;
-        self.engine.load_engram(source, domain_id, path).await
-    }
-
     /// The state directory this view's files overlay lives under, resolved
     /// through the engine's one resolver so the `testing` refusal that guards
     /// the journal root guards this root the same way.
@@ -2482,10 +2524,7 @@ impl<'a> DomainView<'a> {
     /// copy of a row that already landed, and this tree is the only place a
     /// draft file's bytes exist at all.
     fn files_io(&self, path: &str, source: std::io::Error) -> EngineError {
-        EngineError::Io {
-            path: format!("the files overlay of '{}' at '{path}'", self.domain),
-            source,
-        }
+        files_overlay_io(&self.domain, path, source)
     }
 
     /// Every attachment this reader sees in the domain, metadata only on the
@@ -2506,61 +2545,23 @@ impl<'a> DomainView<'a> {
     #[doc(hidden)]
     pub async fn attachments(&self) -> Result<Vec<AttachmentRow>> {
         let base = self.engine.attachment_list(&self.domain).await?;
-        let Some(actor) = self.actor.as_deref() else {
-            return Ok(base);
-        };
-        let held = self.files()?;
-        if held.unreadable {
-            // A listing short by an unknown number is still the best answer
-            // there is - the alternative is refusing a read because one file
-            // could not be enumerated - but it is never passed off as complete.
-            tracing::warn!(
-                domain = self.domain.as_str(),
-                actor = actor,
-                "part of this actor's files overlay could not be read; their attachment listing \
-                 is short by what could not be reached"
-            );
+        match self.draft_files()? {
+            Some(files) => files.over(base),
+            None => Ok(base),
         }
-        let held = held.entries;
-        if held.is_empty() {
-            return Ok(base);
-        }
-        let state_dir = self.files_state_dir()?;
-        let hidden: BTreeSet<&str> = held.iter().map(|entry| entry.path.as_str()).collect();
-        let mut rows: Vec<AttachmentRow> = base
-            .into_iter()
-            .filter(|row| !hidden.contains(row.path.as_str()))
-            .collect();
-        for entry in held.iter().filter(|entry| !entry.tombstone) {
-            rows.push(self.overlay_attachment_row(&state_dir, actor, &entry.path)?);
-        }
-        rows.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(rows)
     }
 
-    /// The row describing one of this actor's own overlay files: the bytes it
-    /// holds and the file's own modification instant, through the same builder
-    /// the folder's rows are built with.
-    ///
-    /// **This one does read the file**, because a row carries a checksum and a
-    /// checksum is a fact about bytes. It is the listing's builder for that
-    /// reason and nothing else's: a read hashes the bytes it is about to return
-    /// ([`DomainView::own_attachment`]) and the delete asks the file's
-    /// metadata, so neither of them comes through here.
-    fn overlay_attachment_row(
-        &self,
-        state_dir: &Path,
-        actor: &str,
-        path: &str,
-    ) -> Result<AttachmentRow> {
-        let bytes = crate::overlay_files::read(state_dir, &self.domain, actor, path)
-            .map_err(|e| self.files_io(path, e))?
-            .ok_or_else(|| {
-                EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
-            })?;
-        let abs = crate::overlay_files::file(state_dir, &self.domain, actor, path)
-            .map_err(|e| self.files_io(path, e))?;
-        crate::engine::attachment_row(path, &bytes, crate::engine::asset_modified(&abs))
+    /// This actor's own files, owned, so that a caller can read them off the
+    /// runtime's workers; `None` on the base view, which has none.
+    pub(crate) fn draft_files(&self) -> Result<Option<DraftFiles>> {
+        let Some(actor) = self.actor.clone() else {
+            return Ok(None);
+        };
+        Ok(Some(DraftFiles {
+            state_dir: self.files_state_dir()?,
+            domain: self.domain.clone(),
+            actor,
+        }))
     }
 
     /// One attachment's bytes and its metadata row, as this reader sees them.

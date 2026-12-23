@@ -1,0 +1,5 @@
+[
+  {"name":"style","conclusion":"success","runner_id":11,"steps":8,"annotations":[]},
+  {"name":"test (macos-latest)","conclusion":"cancelled","runner_id":0,"steps":0,"annotations":["Canceling since a higher priority waiting request for ci-1 exists"]},
+  {"name":"ci-passed","conclusion":"failure","runner_id":12,"steps":6,"annotations":["Process completed with exit code 1.","not every gated job passed: test: failure "]}
+]

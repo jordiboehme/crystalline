@@ -96,7 +96,7 @@ pub struct ReflectionRefreshRequested {
     /// Who marked it, by login; null when the page record does not say.
     #[schema(example = "ada")]
     pub by: Option<String>,
-    /// The display name of `by`, when the account has one.
+    /// The name a person reads for `by`, when it is not `by` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Ada Lovelace")]
     pub by_display: Option<String>,
@@ -816,7 +816,10 @@ fn typed<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<Jso
     typed_value(value, what).map(Json)
 }
 
-fn typed_value<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<T, ApiError> {
+pub(super) fn typed_value<T: serde::de::DeserializeOwned>(
+    value: Value,
+    what: &str,
+) -> Result<T, ApiError> {
     serde_json::from_value(value)
         .map_err(|e| ApiError::hidden(format!("the {what} is unreadable: {e}")))
 }

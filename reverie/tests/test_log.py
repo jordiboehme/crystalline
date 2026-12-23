@@ -86,6 +86,18 @@ def test_a_field_never_replaces_the_time_or_the_name(
     assert data["name"] == "a name"
 
 
+RESERVED = ("status", "severity", "host", "service", "source")
+
+
+def test_a_field_with_a_name_log_viewers_read_is_renamed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log.event("one", "said", level="ERROR", **{k: "mine" for k in RESERVED})
+    data = json.loads(capsys.readouterr().out)
+    assert data["level"] == "ERROR"
+    assert all(k not in data and data[f"{k}_"] == "mine" for k in RESERVED)
+
+
 def test_the_event_name_is_redacted_too(capsys: pytest.CaptureFixture[str]) -> None:
     log.register_secret("cag_abc123")
     log.event("seen cag_abc123", "x")
@@ -268,3 +280,21 @@ def test_the_readme_names_every_event() -> None:
             if isinstance(name, ast.Constant):
                 assert f"| `{name.value}` |" in readme, f"{at}: {name.value}"
     assert "| `library_log` |" in readme
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0.4, "0s"),
+        (12.9, "12s"),
+        (59.99, "59s"),
+        (60, "1m 0s"),
+        (252.3, "4m 12s"),
+        (3599.9, "59m 59s"),
+        (3600, "1h 0m"),
+        (3899, "1h 4m"),
+        (90000, "25h 0m"),
+    ],
+)
+def test_a_time_reads_in_a_sentence(seconds: float, text: str) -> None:
+    assert log.lasted(seconds) == text

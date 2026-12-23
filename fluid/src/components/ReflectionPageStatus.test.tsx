@@ -156,6 +156,20 @@ describe("the not fresh line", () => {
     expect(screen.getByText(/^Not fresh: marked by Ann Lee at /)).toBeVisible();
   });
 
+  it("names an agent that marked the page, the stored name in the tooltip", () => {
+    status(PAGE, {
+      ...CLOCK,
+      refreshRequested: {
+        at: "2026-11-20T10:00:00Z",
+        by: "claude-code/2.0 for ann",
+        byDisplay: "claude-code for Ann Lee",
+      },
+    });
+    expect(
+      screen.getByText(/^Not fresh: marked by claude-code for Ann Lee at /),
+    ).toHaveAttribute("title", "claude-code/2.0 for ann");
+  });
+
   it("falls back to the page view while the clock loads, and to the name", () => {
     status(
       {

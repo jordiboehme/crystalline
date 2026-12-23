@@ -195,7 +195,7 @@ def test_a_403_names_what_to_check() -> None:
         "the server answered 403: is auth.mcp on, does the token belong to an agent of "
         "the loops, and is the host name in CRYSTALLINE_SERVICE_ALLOWED_HOSTS?"
     )
-    assert error.fields == {"cause": "http", "status": 403}
+    assert error.fields == {"cause": "http", "http_status": 403}
 
 
 def test_is_busy() -> None:

@@ -1125,6 +1125,11 @@ impl Engine {
         // Before the sweep, not after: a removal that is going to refuse must
         // not have closed somebody's co-editing room on the way to refusing.
         let entry = self.domain_entry(name)?;
+        // For the takeover's end below, which no longer finds it registered.
+        let root = match self.read_source(name) {
+            ContentSource::File { root } => Some(root),
+            ContentSource::Virtual => None,
+        };
         self.removal_engrams(name, &entry, purge).await?;
         // Beside the purge and for the same reason, and before the sweep for
         // the same one again: a removal that is going to refuse must not have
@@ -1208,6 +1213,8 @@ impl Engine {
         // may hold up the next registry change or join.
         drop(fence);
         drop(admin);
+        // A restore that runs is waited for, so not under the guards either.
+        self.drop_reflection_takeover(name, root).await;
         self.announce_skills_changed().await;
         Ok(report)
     }

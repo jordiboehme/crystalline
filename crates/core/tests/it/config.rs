@@ -396,8 +396,11 @@ fn the_state_and_config_folders_ignore_a_local_cache_appdata() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = std::env::var_os("APPDATA");
-    let local = std::env::var_os("LOCALAPPDATA").expect("Windows sets LOCALAPPDATA");
-    let private = std::path::Path::new(&local)
+    // Below a temporary folder, not the real `LOCALAPPDATA`: the test guard
+    // passes a temporary answer as it is, so a wrong one is still seen.
+    let local = tempfile::tempdir().unwrap();
+    let private = local
+        .path()
         .join("Packages")
         .join("Claude_pzs8sxrjxfjjc")
         .join("LocalCache")

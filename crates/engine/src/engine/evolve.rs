@@ -327,7 +327,7 @@ impl Engine {
     ///   and the graph is taken at depth 1 so cross-domain targets carry a
     ///   status for `V101` to read;
     /// - the attachment facts (`analyzes`, `analyzed_hash`, `asset_refs`) are
-    ///   read off the **parsed engram** `Engine::load_engram` returns - the
+    ///   read off the **parsed engram** `FactAssembly` works on - the
     ///   file for a file domain, the stored source for a virtual one - and
     ///   never off the index's `content` column, which for a file domain holds
     ///   the body alone. A claim lives in the frontmatter, so counting it off
@@ -1231,6 +1231,16 @@ impl Engine {
     /// `hidden` is the set of domains this caller may not see. Every node from
     /// one of them, and every edge with an end on one, leaves the graph before
     /// any detector reads it.
+    ///
+    /// **The CPU and file work runs on the blocking pool, one sweep at a
+    /// time** (see [`sweep_gate::SweepGate`]). The order is fixed: the walk
+    /// over the unshared files, which waits for the origin lock, then the
+    /// permit, then every read of the domain, the listing included. So a
+    /// sweep never waits for the permit with an origin lock in hand, never
+    /// waits for an origin lock with the permit in hand. All that a sweep holds
+    /// of the domain while it waits for the permit is what its walk found (how
+    /// many files are unshared and since when), which can be a moment old when
+    /// `V009` reads it.
     // Nine, and the two flags are read by different halves of the sweep; a
     // struct around them would sit between two private callers for no reader.
     #[allow(clippy::too_many_arguments)]
@@ -1244,10 +1254,20 @@ impl Engine {
         scope: &crate::scope::Scope,
         hidden: &HashSet<String>,
     ) -> Result<Option<DomainSweep>> {
-        let mut unparsed = 0usize;
+        // An unknown name is refused before it gets an origin lock of its own.
+        self.domain_entry(name)?;
+        // Before the permit: it waits for the origin lock, which a pull or a
+        // share holds across the network, and no other sweep may wait for that.
+        let share = self.share_facts(name).await?;
+        let permit = self.sweep_gate.enter().await?;
+
+        // Both waits can be long, and a pull rewrites the very domain. So all
+        // that says what the domain holds is read from here on, the listing
+        // first: an old listing over new files would count a moved engram as
+        // unparsed and miss a new one.
         let source = self.content_source(name)?;
-        // One view, built once and asked five times below - the listing, the
-        // entries, the base text behind them, the draft references and the
+        // One view, built once and asked for everything below that differs per
+        // caller - the listing, the entries, the draft references and the
         // actor key the lead vectors are read in - where each of those used to
         // derive the same actor for itself. The caller has already screened the
         // domain (`evolve_detect` resolves every name through
@@ -1280,13 +1300,6 @@ impl Engine {
         };
 
         let held = view.entries(domain_id).await?;
-        let drafts = DomainView::held_text(&held);
-        let drafts = &drafts;
-        // What the domain's own rows reference at the paths this caller's view
-        // replaced or removed, which is the other half of the union `V108` asks
-        // its question of. Read from the base text, never from the draft.
-        let shadowed_asset_refs = view.shadowed_asset_refs(domain_id, &held).await;
-        let shadowed_skill_names = view.shadowed_skill_names(domain_id, &held).await;
 
         // Traversed in the caller's dimension too, or every draft would come
         // back with no edges at all and `V104` would report the engrams
@@ -1335,9 +1348,22 @@ impl Engine {
         // **This is also `V108`'s input**, so the orphan rule reads the actor
         // view from here on: a file only this actor holds is theirs to be
         // orphaned or referenced. The union rule that keeps a reference dropped
-        // in a draft from orphaning a shared file is `shadowed_asset_refs`'
-        // above and is untouched by this.
-        let attachments = view.attachments().await?;
+        // in a draft from orphaning a shared file is
+        // [`ShadowedFacts`]' and is untouched by this.
+        //
+        // The same answer as [`DomainView::attachments`], with the caller's own
+        // files read and hashed on the blocking pool.
+        let shared = self.attachment_list(name).await?;
+        let attachments = match view.draft_files()? {
+            None => shared,
+            Some(files) => {
+                self.sweep_gate
+                    .run("files", name, Arc::clone(&permit), move || {
+                        files.over(shared)
+                    })
+                    .await??
+            }
+        };
         let store = self.reader();
         // Lead vectors for V301, only with a provider installed: without one
         // the rule stays silent whatever a previous run left embedded, so a
@@ -1351,7 +1377,7 @@ impl Engine {
         // version they are rewriting, and never speaks about a version they are
         // not reading. The listing above is shadowed with the same rows, so the
         // vector and the fact it attaches to are one engram's.
-        let mut lead_vectors: HashMap<i64, Vec<f32>> = if embedded {
+        let lead_vectors: HashMap<i64, Vec<f32>> = if embedded {
             store
                 .lead_vectors(domain_id, &self.model_id, overlay)
                 .await?
@@ -1376,106 +1402,33 @@ impl Engine {
             store.spelled_references(domain_id, &spellings).await?
         };
 
-        let verify_config = domain_verify_config(&source);
-        let mut facts: Vec<EngramFacts> = Vec::with_capacity(descs.len());
-        for d in &descs {
-            // This caller's own draft of the path when they hold one, and
-            // otherwise files-are-truth for a file domain, the stored content
-            // for a virtual one. Assembling the reviewed file's text under a
-            // draft's row would be the quietest way to get this wrong: every
-            // rule would then speak about text its author is not reading.
-            //
-            // An engram that no longer parses is counted and skipped rather
-            // than failing the whole sweep, since one broken file must not hide
-            // every finding behind it.
-            let held = drafts.get(&d.path);
-            let parsed = match held {
-                Some(text) => parse_engram(text).ok(),
-                None => self.load_engram(&source, d.domain_id, &d.path).await,
-            };
-            let Some(engram) = parsed else {
-                unparsed += 1;
-                continue;
-            };
-            let fm = &engram.frontmatter;
-            let status = match fm
-                .status
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(s) => s.to_ascii_lowercase(),
-                None => d.status.trim().to_ascii_lowercase(),
-            };
-            let title = if fm.title.trim().is_empty() {
-                d.title.clone()
-            } else {
-                fm.title.clone()
-            };
-            let tokens = engram.body.chars().count() / 4;
-            facts.push(EngramFacts {
-                id: d.id,
-                domain: d.domain.clone(),
-                permalink: d.permalink.clone(),
-                title,
-                path: d.path.clone(),
-                // Which dimension this fact came out of: the empty string for a
-                // row the domain's files or its database hold, and the caller's
-                // own actor key for their draft standing at that path. What
-                // `V301`'s path skip reads the dimension out of.
-                actor: match held {
-                    Some(_) => overlay.unwrap_or_default().to_string(),
-                    None => String::new(),
-                },
-                status,
-                engram_type: fm.engram_type.trim().to_ascii_lowercase(),
-                skill_name: crate::domain_view::skill_name_of(fm),
-                tags: fm.tags.clone(),
-                salience: yaml_number(fm.extra.get("salience")),
-                recorded_at: fm.recorded_at,
-                valid_from: fm.valid_from,
-                valid_to: fm.valid_to,
-                stale_on: fm.stale_on(),
-                verified_on: fm.latest_verified().map(|v| v.at.day()),
-                tokens,
-                token_budget: resolve_token_budget(verify_config.as_ref(), &d.path),
-                inbound: inbound.get(&d.id.0).copied().unwrap_or(0),
-                outbound: outbound.get(&d.id.0).copied().unwrap_or(0),
-                generated_by: fm.generated.as_ref().map(|g| g.by.clone()),
-                analyzes: asset_claim(fm),
-                analyzed_hash: fm
-                    .extra
-                    .get("analyzed_hash")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|h| !h.is_empty())
-                    .map(str::to_string),
-                resource: fm
-                    .resource
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|r| !r.is_empty())
-                    .map(str::to_string),
-                asset_refs: crystalline_core::find_asset_refs(&engram.body),
-                acks: ack_entries(fm),
-                // Filled in by the caller that has the store: the sweep is
-                // pure, so the lead embeddings are handed to it, never fetched
-                // from inside it. Removed rather than cloned - one engram is
-                // assembled once, and the vector is the largest field here.
-                lead_vector: lead_vectors.remove(&d.id.0),
-                // The parser's own bullets, so `V010` compares what an
-                // observation asserts rather than re-deriving it from the body.
-                observations: engram
-                    .observations
-                    .iter()
-                    .map(|o| FactObservation {
-                        line: o.line,
-                        text: o.content.clone(),
-                    })
-                    .collect(),
-                body: engram.body,
-            });
-        }
+        // Reading and parsing leave the worker: files and the caller's drafts
+        // as much as the stored texts, which only the store can hand over and
+        // so are read here first.
+        let texts = match &source {
+            ContentSource::File { .. } => HashMap::new(),
+            ContentSource::Virtual => self.stored_texts(domain_id).await?,
+        };
+        let assembly = FactAssembly {
+            source,
+            descs,
+            held,
+            texts,
+            actor: overlay.unwrap_or_default().to_string(),
+            inbound,
+            outbound,
+            lead_vectors,
+        };
+        let DomainFacts {
+            facts,
+            unparsed,
+            shadowed,
+        } = self
+            .sweep_gate
+            .run("parse", name, Arc::clone(&permit), move || {
+                assembly.assemble()
+            })
+            .await?;
 
         // `V302`'s input, only with the check on: the stored rows for the
         // configured model and, on a sweep that renders a queue, what the
@@ -1500,9 +1453,9 @@ impl Engine {
             renames_asked: names.asked.clone(),
             spelled_refs,
             attachments,
-            shadowed_asset_refs,
-            shadowed_skill_names,
-            share: self.share_facts(name).await,
+            shadowed_asset_refs: shadowed.asset_refs,
+            shadowed_skill_names: shadowed.skill_names,
+            share,
             contradictions: meaning.rows,
             contradiction_model: meaning.model.map(|m| m.id.to_string()).unwrap_or_default(),
             contradictions_uncounted: meaning.uncounted,
@@ -1533,8 +1486,33 @@ impl Engine {
                 ..SweepOptions::default()
             },
         };
-        let report = detect(&input);
+        // The input moves in, so its many small texts are freed there too, and
+        // so does the permit: the next sweep starts when this piece ended.
+        let report = self
+            .sweep_gate
+            .run("detect", name, permit, move || detect(&input))
+            .await?;
         Ok(Some(DomainSweep { report, unparsed }))
+    }
+
+    /// The stored texts [`FactAssembly`] parses for a virtual domain, by path:
+    /// the shared text of every engram, those behind the caller's drafts and
+    /// deletions included. One read, however many engrams the domain holds.
+    ///
+    /// Shared rows only. The caller's own drafts come with their overlay rows,
+    /// and nobody else's draft may get in here.
+    ///
+    /// A text that is gone since the listing is not in the map, and the
+    /// assembly counts its engram as unparsed. A read that fails is an error:
+    /// it would leave the whole domain without a finding, which reads as a
+    /// clean one.
+    async fn stored_texts(&self, domain_id: DomainId) -> Result<HashMap<String, String>> {
+        let rows = self.reader().all_engram_contents(domain_id).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.actor.is_empty())
+            .map(|row| (row.path, row.content))
+            .collect())
     }
 
     /// What a domain owes its team origin, for `V009`, or `None` for a domain
@@ -1550,15 +1528,25 @@ impl Engine {
     /// share or a pull rewrites both. Unlocked, a sweep landing mid-share reads
     /// one of them from before the write and the other from after, and answers
     /// a count for a delta that never existed.
-    pub(super) async fn share_facts(&self, name: &str) -> Option<ShareFacts> {
-        let lock = self.origin_lock(name);
-        let _guard = lock.lock().await;
-        let (_spec, root, state_dir) = self.origin_spec_for_domain(name).ok()?;
-        let work = origin::unshared_work(&root, &state_dir)?;
-        Some(ShareFacts {
-            unshared: work.count(),
-            oldest_change: work.oldest_change_date(),
-        })
+    ///
+    /// The walk hashes every file of the domain, so it runs on the blocking
+    /// pool and the owned guard goes with it: a request that is dropped
+    /// meanwhile leaves the lock taken until the walk ended. Never called with
+    /// the sweep permit in hand, since this waits for the lock. A walk that
+    /// panicked is an error, not a domain that owes nothing.
+    async fn share_facts(&self, name: &str) -> Result<Option<ShareFacts>> {
+        let guard = self.origin_lock(name).lock_owned().await;
+        let Ok((_spec, root, state_dir)) = self.origin_spec_for_domain(name) else {
+            return Ok(None);
+        };
+        self.sweep_gate
+            .run("walk", name, guard, move || {
+                origin::unshared_work(&root, &state_dir).map(|work| ShareFacts {
+                    unshared: work.count(),
+                    oldest_change: work.oldest_change_date(),
+                })
+            })
+            .await
     }
 
     /// How many substantive changes one team domain holds that the team has
@@ -1672,6 +1660,171 @@ impl Engine {
         }
         graph.nodes.sort_by_key(|n| n.id.0);
         Ok(graph)
+    }
+}
+
+/// Everything the per-engram facts of one domain are assembled from, owned, so
+/// the assembly can run on the blocking pool.
+struct FactAssembly {
+    source: ContentSource,
+    /// The listing as the caller reads it, their drafts included.
+    descs: Vec<EngramDescriptor>,
+    /// The caller's own overlay rows, deletions included.
+    held: Vec<crystalline_index::StoredEngram>,
+    /// The shared texts of a virtual domain by path; empty for a file domain,
+    /// whose files the assembly reads itself.
+    texts: HashMap<String, String>,
+    /// The caller's actor key, empty for the base view.
+    actor: String,
+    inbound: HashMap<i64, usize>,
+    outbound: HashMap<i64, usize>,
+    lead_vectors: HashMap<i64, Vec<f32>>,
+}
+
+/// What [`FactAssembly::assemble`] made of a domain.
+struct DomainFacts {
+    facts: Vec<EngramFacts>,
+    /// Engrams that no longer parse, or whose text was gone.
+    unparsed: usize,
+    shadowed: ShadowedFacts,
+}
+
+impl FactAssembly {
+    /// Read, parse and scan every engram of the domain. Blocking: seconds for
+    /// a large domain, so never on a runtime worker.
+    fn assemble(self) -> DomainFacts {
+        let FactAssembly {
+            source,
+            descs,
+            held,
+            mut texts,
+            actor,
+            inbound,
+            outbound,
+            mut lead_vectors,
+        } = self;
+        let drafts = DomainView::held_text(&held);
+        // The domain's own document at a path: the file for a file domain, the
+        // stored text for a virtual one, which is freed once it is parsed. No
+        // path is asked for twice: the listing asks where no draft stands, the
+        // shadowed facts below where one does.
+        let mut base_engram = |path: &str| match &source {
+            ContentSource::File { root } => read_engram_file(root, path),
+            ContentSource::Virtual => {
+                let text = texts.remove(path)?;
+                parse_engram(&text).ok()
+            }
+        };
+        let verify_config = domain_verify_config(&source);
+        let mut unparsed = 0usize;
+        let mut facts: Vec<EngramFacts> = Vec::with_capacity(descs.len());
+        for d in &descs {
+            // This caller's own draft of the path when they hold one, and
+            // otherwise files-are-truth for a file domain, the stored content
+            // for a virtual one. Assembling the reviewed file's text under a
+            // draft's row would be the quietest way to get this wrong: every
+            // rule would then speak about text its author is not reading.
+            //
+            // An engram that no longer parses is counted and skipped rather
+            // than failing the whole sweep, since one broken file must not hide
+            // every finding behind it.
+            let draft = drafts.get(&d.path);
+            let parsed = match draft {
+                Some(text) => parse_engram(text).ok(),
+                None => base_engram(&d.path),
+            };
+            let Some(engram) = parsed else {
+                unparsed += 1;
+                continue;
+            };
+            let fm = &engram.frontmatter;
+            let status = match fm
+                .status
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(s) => s.to_ascii_lowercase(),
+                None => d.status.trim().to_ascii_lowercase(),
+            };
+            let title = if fm.title.trim().is_empty() {
+                d.title.clone()
+            } else {
+                fm.title.clone()
+            };
+            let tokens = engram.body.chars().count() / 4;
+            facts.push(EngramFacts {
+                id: d.id,
+                domain: d.domain.clone(),
+                permalink: d.permalink.clone(),
+                title,
+                path: d.path.clone(),
+                // Which dimension this fact came out of: the empty string for a
+                // row the domain's files or its database hold, and the caller's
+                // own actor key for their draft standing at that path. What
+                // `V301`'s path skip reads the dimension out of.
+                actor: match draft {
+                    Some(_) => actor.clone(),
+                    None => String::new(),
+                },
+                status,
+                engram_type: fm.engram_type.trim().to_ascii_lowercase(),
+                skill_name: crate::domain_view::skill_name_of(fm),
+                tags: fm.tags.clone(),
+                salience: yaml_number(fm.extra.get("salience")),
+                recorded_at: fm.recorded_at,
+                valid_from: fm.valid_from,
+                valid_to: fm.valid_to,
+                stale_on: fm.stale_on(),
+                verified_on: fm.latest_verified().map(|v| v.at.day()),
+                tokens,
+                token_budget: resolve_token_budget(verify_config.as_ref(), &d.path),
+                inbound: inbound.get(&d.id.0).copied().unwrap_or(0),
+                outbound: outbound.get(&d.id.0).copied().unwrap_or(0),
+                generated_by: fm.generated.as_ref().map(|g| g.by.clone()),
+                analyzes: asset_claim(fm),
+                analyzed_hash: fm
+                    .extra
+                    .get("analyzed_hash")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_string),
+                resource: fm
+                    .resource
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_string),
+                asset_refs: crystalline_core::find_asset_refs(&engram.body),
+                acks: ack_entries(fm),
+                // Filled in by the caller that has the store: the sweep is
+                // pure, so the lead embeddings are handed to it, never fetched
+                // from inside it. Removed rather than cloned - one engram is
+                // assembled once, and the vector is the largest field here.
+                lead_vector: lead_vectors.remove(&d.id.0),
+                // The parser's own bullets, so `V010` compares what an
+                // observation asserts rather than re-deriving it from the body.
+                observations: engram
+                    .observations
+                    .iter()
+                    .map(|o| FactObservation {
+                        line: o.line,
+                        text: o.content.clone(),
+                    })
+                    .collect(),
+                body: engram.body,
+            });
+        }
+        // What the domain's own rows reference at the paths this caller's view
+        // replaced or removed, which is the other half of the union `V108` asks
+        // its question of. Read from the base text, never from the draft.
+        let shadowed = ShadowedFacts::of(held.iter().filter_map(|entry| base_engram(&entry.path)));
+        DomainFacts {
+            facts,
+            unparsed,
+            shadowed,
+        }
     }
 }
 

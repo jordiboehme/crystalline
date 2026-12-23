@@ -250,12 +250,17 @@ pub async fn domains(
                            `governance` is `github` when access to the \
                            domain follows the GitHub App (then `member` is \
                            always false), else `crystalline`; `private` says \
-                           whether the domain is private.",
+                           whether the domain is private. `history` says \
+                           whether the history routes answer this caller \
+                           for a page of this Reflection: true for a \
+                           signed-in person where the Reflection is `on` \
+                           here, the domain is connected to GitHub and \
+                           GitHub is switched on.",
             body = Object,
             example = json!({ "domain": "eng", "enabled": true, "state": "on",
                 "home": "here", "home_url": null, "host_label": null, "right": "curate",
                 "engrams_visible": true, "member": false, "collaborator": false,
-                "governance": "crystalline", "private": false,
+                "governance": "crystalline", "private": false, "history": true,
                 "pending_engrams": [] }),
         ),
         (
@@ -319,6 +324,11 @@ pub async fn status(
         .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?
         .is_some();
     answer["private"] = Value::Bool(private);
+    // The history routes' own decision. A Reflection that is not on here
+    // serves no page and so no history.
+    answer["history"] = Value::Bool(
+        answer["state"] == "on" && state.engine.offers_history(&domain, &caller(&identity)),
+    );
     Ok(Json(answer))
 }
 
@@ -464,8 +474,10 @@ pub struct ReflectionDoc {
                            the open threads; `live` is present while a \
                            co-editing room is open. A section's \
                            `disclosed.by_display` and a thread entry's \
-                           `author.display` are the account's display name, \
-                           present when it has one other than its login. \
+                           `author.display` are the name a person reads, \
+                           present when it is not the stored name: an \
+                           account's display name, or for an agent its client \
+                           and who it works for. \
                            `page` \
                            (`ReflectionPageView`, for a page, never for \
                            `PACT.md` or a page pact) holds the page's \
@@ -961,9 +973,13 @@ pub struct ThreadsQuery {
                            `found` for `_page`); \
                            `waiting_on` is `agent` when the last entry is a \
                            person's and `people` when it is an agent's; \
-                           `age_secs` counts from the last entry. A person's \
-                           `author` carries `display`, the account's display \
-                           name, when it has one other than its login.",
+                           `age_secs` counts from the last entry. An \
+                           `author` carries `display`, the name a person \
+                           reads, when it is not `name`: an account's display \
+                           name, for an agent (`claude-code/2.0 for ada`) its \
+                           client without the version and who it works for \
+                           (`claude-code for Ada Lovelace`), and for an agent \
+                           of the loops its display name.",
             body = Object,
             example = json!({ "threads": [ { "id": "t-3f9a2c1b",
                 "path": "guides/deploying.md",
@@ -1443,9 +1459,9 @@ pub async fn review(
                    by page. A thread carries its id, its \
                    first quote (`null` for a whole section), who it waits on, \
                    when it was opened and the people who wrote in it, never \
-                   its entries (a person in `people` carries `display`, the \
-                   account's display name, when it has one other than its \
-                   login). Pages and threads come oldest first. The same \
+                   its entries (one of `people` carries `display`, the name a \
+                   person reads, as an `author` of the threads does). \
+                   Pages and threads come oldest first. The same \
                    rights as the review: a reader without engram rights is \
                    not counted any update about engrams that no page cites.",
     params(("domain" = String, Path, description = "The domain.")),

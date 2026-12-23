@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EngramChange } from "../api/events";
+import { reflectionStatusKey } from "../api/reflectionDomains";
 import {
   keysFor,
   keysForDomain,
@@ -115,6 +116,9 @@ describe("the invalidation table", () => {
       ["share-plan", "eng"],
       ["domains"],
       ["sync-summary"],
+      // It says whether the pages have a history, which follows the
+      // connection of the domain.
+      reflectionStatusKey("eng"),
     ]) {
       expect(has(keys, key), JSON.stringify(key)).toBe(true);
     }
@@ -154,5 +158,11 @@ describe("the invalidation table", () => {
     );
     expect(has(keys, ["reflection-status", "eng"])).toBe(true);
     expect(has(keys, ["reflection-domains"])).toBe(true);
+  });
+
+  it("a MANIFEST.md change also reaches the list of takeovers, whose homes it names", () => {
+    const keys = keysForEngram(change({ path: "MANIFEST.md" }));
+    expect(has(keys, ["reflection-takeovers"])).toBe(true);
+    expect(has(keysForEngram(change()), ["reflection-takeovers"])).toBe(false);
   });
 });

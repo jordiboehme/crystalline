@@ -194,6 +194,29 @@ pub(super) struct UserRef {
     pub(super) login: String,
 }
 
+/// `GET .../commits` entry, trimmed to what a file's history shows.
+#[derive(Debug, Deserialize)]
+pub(super) struct CommitListItem {
+    pub(super) sha: String,
+    pub(super) commit: CommitDetail,
+}
+
+/// The git commit inside a [`CommitListItem`].
+#[derive(Debug, Deserialize)]
+pub(super) struct CommitDetail {
+    #[serde(default)]
+    pub(super) author: Option<CommitSignature>,
+    pub(super) message: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct CommitSignature {
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) date: Option<String>,
+}
+
 /// `GET .../pulls/{number}/reviews` entry.
 #[derive(Debug, Deserialize)]
 pub(super) struct ReviewResponse {
@@ -230,10 +253,12 @@ pub(super) struct IssueCommentResponse {
     pub(super) created_at: Option<String>,
 }
 
-/// `GET .../pulls?state=open` entry, trimmed to the head and base refs.
+/// `GET .../pulls?state=open` entry, trimmed to its address and the head and
+/// base refs.
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenProposalListItem {
     pub(super) number: u64,
+    pub(super) html_url: String,
     pub(super) head: HeadRef,
     pub(super) base: BaseRef,
 }

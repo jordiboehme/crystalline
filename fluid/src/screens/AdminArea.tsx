@@ -33,6 +33,7 @@ import {
   adminAgentsRoute,
   adminGeneralRoute,
   adminInvitesRoute,
+  adminReflectionsRoute,
   githubSettingsRoute,
   maintenanceRoute,
   usersRoute,
@@ -59,6 +60,7 @@ const PAGES: readonly AdminPage[] = [
     label: "GitHub connection",
     warm: PREFETCH.github,
   },
+  { to: adminReflectionsRoute(), label: "Take over Reflections" },
 ];
 
 export default function AdminArea() {

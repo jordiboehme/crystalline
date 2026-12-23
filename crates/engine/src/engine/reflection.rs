@@ -7,6 +7,7 @@ use crystalline_core::reflection as r;
 use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 use crystalline_core::relink::BodyGate;
 
+use super::backup_editors::BackupEditor;
 use super::fence::{DiskUndo, KeepText, OnRefusal, RowOp};
 use super::sources::SourceFacts;
 use super::*;
@@ -2700,6 +2701,10 @@ impl Engine {
             },
         )
         .await?;
+        // Before anything else can fail: the page is written by now.
+        if current.as_deref() != Some(final_text.as_str()) {
+            self.note_backup_editors(&p.domain, &p.path, &[BackupEditor::of(caller)]);
+        }
         self.record_disclosures(
             &p.domain,
             access.domain_id,
@@ -2949,17 +2954,19 @@ impl Engine {
     /// the switch-off is about to land. See
     /// [`Engine::close_reflection_rooms_if_switching_off`].
     pub(crate) async fn close_reflection_rooms(&self, domain: &str) {
+        self.end_reflection_rooms(domain, "switched_off").await;
+    }
+
+    /// Save and close every reflection room of `domain`, telling each socket
+    /// `reason`.
+    pub(crate) async fn end_reflection_rooms(&self, domain: &str, reason: &str) {
         if let Some(rooms) = self.collab_rooms() {
             // Boxed because the recursion is in the types only: `close_docs`
             // runs room saves, and a MANIFEST room's save can reach this
             // function. At run time it never recurses: `close_docs` closes
             // reflection rooms, whose saves never write the MANIFEST.
-            Box::pin(rooms.close_docs(
-                domain,
-                crystalline_core::ContentKind::Reflection,
-                "switched_off",
-            ))
-            .await;
+            Box::pin(rooms.close_docs(domain, crystalline_core::ContentKind::Reflection, reason))
+                .await;
         }
     }
 
@@ -3015,11 +3022,12 @@ impl Engine {
         // shows and retries) instead of writing ids and bookkeeping into it.
         // Before the domain's own write check, whose host gate would answer
         // a moved lock in the words of an engram write.
-        if !matches!(
-            self.reflection_state_as(domain, true).await?,
-            ReflectionState::On { .. }
-        ) || self.confirm_reflection_host(domain).await?.is_some()
-        {
+        // A takeover that is about to replace the folder lets the rooms save
+        // once more, so their text is in its copy of the old one.
+        let state = self.reflection_state_as(domain, true).await?;
+        let open = matches!(state, ReflectionState::On { .. })
+            || (state == ReflectionState::Restoring && self.takeovers.is_draining(domain));
+        if !open || self.confirm_reflection_host(domain).await?.is_some() {
             return Err(EngineError::Refused(format!(
                 "the Reflection of '{domain}' is not on here any more, so this room's text is not saved; this tab keeps a copy, and if the page closes the server keeps one too"
             )));
@@ -3116,6 +3124,12 @@ impl Engine {
                 OnRefusal::put_back(domain, undo),
             )
             .await?;
+            let typists: Vec<BackupEditor> = authors
+                .changed
+                .iter()
+                .map(|login| BackupEditor::person(login))
+                .collect();
+            self.note_backup_editors(domain, inner, &typists);
             // The typist when the save holds one person's words alone; a
             // save of several, or of somebody the room cannot name, is by
             // nobody in particular.
@@ -3423,13 +3437,15 @@ impl Engine {
         Ok(read_opt(&access.abs(inner))?.map(|text| sha256_hex(text.as_bytes())))
     }
 
-    /// `read_reflection` with a path.
-    pub async fn read_reflection(
+    /// The page at `inner` as it is stored, for a caller who may read it: the
+    /// gate of [`Engine::read_reflection`]. The text still names every source,
+    /// also the ones the caller may not see.
+    pub(super) async fn stored_reflection(
         &self,
         domain: &str,
         inner: &str,
         caller: &ReflectionCaller,
-    ) -> Result<Value> {
+    ) -> Result<(ReflectionAccess, String)> {
         let access = self
             .require_reflection(domain, caller, ReflectionRight::Read)
             .await?;
@@ -3437,6 +3453,17 @@ impl Engine {
         let text = read_opt(&access.abs(inner))?.ok_or_else(|| {
             EngineError::NotFound(format!("no reflection '{inner}' in domain '{domain}'"))
         })?;
+        Ok((access, text))
+    }
+
+    /// `read_reflection` with a path.
+    pub async fn read_reflection(
+        &self,
+        domain: &str,
+        inner: &str,
+        caller: &ReflectionCaller,
+    ) -> Result<Value> {
+        let (access, text) = self.stored_reflection(domain, inner, caller).await?;
         let prov = r::read_provenance(&text);
         // Only the engrams the page cites are read, one seek each (in their
         // own domain for a source of another): a page without sources asks
@@ -4024,6 +4051,16 @@ impl Engine {
         }));
         self.commit_reflection_rows(access.domain_id, &ops, OnRefusal::put_back(domain, undo))
             .await?;
+        // What was edited at the old path is part of the page at the new one.
+        // The pages that only follow the move are nobody's edit. Before
+        // anything else can fail: the files have moved by now.
+        let mover = [BackupEditor::of(caller)];
+        self.move_backup_editors(domain, from, to);
+        self.note_backup_editors(domain, to, &mover);
+        if staged.pact.is_some() {
+            self.move_backup_editors(domain, &mv.pact_from, &mv.pact_to);
+            self.note_backup_editors(domain, &mv.pact_to, &mover);
+        }
         self.move_disclosures(access.domain_id, from, to).await?;
         if staged.pact.is_some() {
             self.move_disclosures(access.domain_id, &mv.pact_from, &mv.pact_to)
@@ -4599,6 +4636,10 @@ impl Engine {
         ops.extend(pact.as_deref().map(RowOp::DeletePage));
         self.commit_reflection_rows(access.domain_id, &ops, OnRefusal::put_back(domain, undo))
             .await?;
+        self.forget_backup_editors(domain, inner);
+        if let Some(pact) = &pact {
+            self.forget_backup_editors(domain, pact);
+        }
         self.drop_disclosures(access.domain_id, inner).await?;
         if let Some(pact) = &pact {
             self.drop_disclosures(access.domain_id, pact).await?;
@@ -4788,6 +4829,9 @@ impl Engine {
             OnRefusal::put_back(domain, undo),
         )
         .await?;
+        if final_text != text {
+            self.note_backup_editors(domain, inner, &[BackupEditor::of(caller)]);
+        }
         self.mark_reflection_dirty(domain, BackupCause::Settled);
         self.announce_reflection(
             domain,

@@ -22,6 +22,7 @@ describe("reflection status", () => {
           member: true,
           governance: "github",
           private: true,
+          history: true,
           pending_engrams: [],
         },
         "eng",
@@ -37,6 +38,7 @@ describe("reflection status", () => {
       member: true,
       governance: "github",
       private: true,
+      history: true,
       pendingEngrams: [],
     });
   });
@@ -50,6 +52,7 @@ describe("reflection status", () => {
       right: "none",
       engramsVisible: false,
       member: false,
+      history: false,
     });
     // The first contract's word: no longer a right, so it draws nothing.
     expect(

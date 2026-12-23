@@ -555,3 +555,20 @@ describe("what a failure carries for a report", () => {
     expect(Date.parse(problem.at)).not.toBeNaN();
   });
 });
+
+describe("Retry-After on a failure", () => {
+  it.each([
+    ["120", 120],
+    ["soon", null],
+    [null, null],
+  ])("reads %s as %s seconds", async (header, seconds) => {
+    const response = problemResponse(503, "busy", "try later");
+    if (header !== null) {
+      response.headers.set("retry-after", header);
+    }
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const failure = await api("/x").catch((e: unknown) => e);
+    expect((failure as ApiProblem).retryAfter).toBe(seconds);
+    vi.unstubAllGlobals();
+  });
+});

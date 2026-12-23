@@ -1,15 +1,17 @@
 //! The backup branch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{
     BackupSources, GitHubConfig, OriginConfig, ReflectionConfig, ServiceConfig,
 };
+use crystalline_remote::backup_message::editors_of;
 use crystalline_remote::reflections_backup::{BACKUP_BRANCH, BackupOutcome};
-use crystalline_service::engine::ConfigureAction;
+use crystalline_service::engine::{ConfigureAction, DisplayNames};
 use crystalline_service::reflection_backup::BackupCause;
+use crystalline_service::{ReflectionCaller, Scope};
 
 use crate::docs::{agent, write};
 use crate::fixture::{Fx, engram, fixture_with, manifest};
@@ -91,11 +93,11 @@ async fn home_with(mock: Arc<MockProvider>, home: Home) -> Fx {
     Fx { engine, ..fx }
 }
 
-async fn home(mock: Arc<MockProvider>) -> Fx {
+pub(crate) async fn home(mock: Arc<MockProvider>) -> Fx {
     home_with(mock, CONNECTED).await
 }
 
-fn main_commit(mock: &MockProvider) {
+pub(crate) fn main_commit(mock: &MockProvider) {
     let files = BTreeMap::from([("runbooks/deploy.md".to_string(), b"engram".to_vec())]);
     let head = mock.add_commit(files);
     mock.set_branch("main", &head);
@@ -865,7 +867,7 @@ async fn the_backup_branch_carries_the_reflection_files_byte_for_byte() {
 /// [`home`] beside a shared `harbor` with one engram, keeper as an
 /// account, and the resolver installed. With `harbor_on_github`, `harbor`
 /// is connected to its own repository too.
-async fn home_beside_harbor(
+pub(crate) async fn home_beside_harbor(
     mock: Arc<MockProvider>,
     harbor_on_github: bool,
 ) -> (Fx, Arc<crystalline_service::rest::AuthStore>) {
@@ -1038,7 +1040,7 @@ async fn a_page_with_a_too_wide_source_is_held_back_until_it_is_settled() {
 
 /// The page of `eng` (connected to GitHub) whose `Team` section cites
 /// harbor's engram.
-fn citing_harbor(path: &str) -> crystalline_service::params::WriteReflectionParams {
+pub(crate) fn citing_harbor(path: &str) -> crystalline_service::params::WriteReflectionParams {
     let mut p = write(path, "# Wide\n\nFor people.\n\n## Team\n\nFive people.\n");
     p.sources = BTreeMap::from([(
         "Team".to_string(),
@@ -1975,4 +1977,618 @@ async fn a_lost_state_removes_held_pages_and_baselines_from_the_head() {
     assert!(!paths.iter().any(|p| p.contains(".reflected")), "{paths:?}");
     // A path outside this Reflection is never touched.
     assert!(paths.contains(&"notes/other.md".to_string()), "{paths:?}");
+}
+
+/// Display names by login, as the accounts would answer. With `during`, a
+/// write that lands while the backup waits for the names.
+#[derive(Default)]
+pub(crate) struct Names {
+    pub(crate) known: BTreeMap<String, String>,
+    during: std::sync::Mutex<Option<During>>,
+}
+
+type During = (
+    Arc<crystalline_service::Engine>,
+    crystalline_service::params::WriteReflectionParams,
+    ReflectionCaller,
+);
+
+#[async_trait::async_trait]
+impl DisplayNames for Names {
+    async fn display(&self, logins: &[String]) -> HashMap<String, String> {
+        let during = self.during.lock().unwrap().take();
+        if let Some((engine, p, caller)) = during {
+            engine.write_reflection(&p, &caller).await.unwrap();
+        }
+        logins
+            .iter()
+            .filter_map(|login| Some((login.clone(), self.known.get(login)?.clone())))
+            .collect()
+    }
+}
+
+/// Logins that differ from the names in every way.
+pub(crate) const ANNA: &str = "u4711@corp.example";
+pub(crate) const JORDI: &str = "jb-login";
+/// An account with no display name.
+pub(crate) const NAMELESS: &str = "nameless-login";
+
+pub(crate) fn names() -> Names {
+    Names {
+        known: BTreeMap::from([
+            (ANNA.to_string(), "Anna A".to_string()),
+            (JORDI.to_string(), "Jordi B".to_string()),
+        ]),
+        ..Default::default()
+    }
+}
+
+fn account(login: &str) -> Scope {
+    Scope::User {
+        account: login.to_string(),
+        admin: true,
+    }
+}
+
+fn signed_in(login: &str) -> ReflectionCaller {
+    ReflectionCaller::person(account(login), login)
+}
+
+/// The same person where the engine has no accounts to ask for rights.
+pub(crate) fn signed_in_owner(login: &str) -> ReflectionCaller {
+    ReflectionCaller::person(Scope::Unrestricted, login)
+}
+
+/// A connected home whose accounts answer [`names`].
+pub(crate) async fn home_with_names(mock: &Arc<MockProvider>) -> Fx {
+    main_commit(mock);
+    let fx = home(mock.clone()).await;
+    fx.engine.set_display_names(Arc::new(names()));
+    fx
+}
+
+pub(crate) async fn edit(fx: &Fx, path: &str, text: &str, caller: &ReflectionCaller) {
+    fx.engine
+        .write_reflection(&write(path, &format!("# Page\n\n{text}\n")), caller)
+        .await
+        .unwrap();
+}
+
+/// The message of the newest backup.
+fn message(mock: &MockProvider) -> String {
+    mock.commit_message(&mock.branch_commit(BACKUP_BRANCH).unwrap())
+        .unwrap()
+}
+
+/// Back `fx` up now, which must commit, and answer the message.
+pub(crate) async fn backed_up(fx: &Fx, mock: &MockProvider) -> String {
+    fx.engine.mark_reflection_dirty("eng", BackupCause::Settled);
+    let done = fx.engine.reflection_backup_tick(Instant::now()).await;
+    assert!(
+        matches!(done[..], [(_, Ok(BackupOutcome::Committed { .. }))]),
+        "{done:?}"
+    );
+    message(mock)
+}
+
+const SUBJECT: &str = "Back up the Reflection of eng";
+
+fn editors_file(fx: &Fx) -> std::path::PathBuf {
+    fx.tmp.path().join("origins/eng/reflections-editors.json")
+}
+
+/// The whole message, so nothing in it escapes the look: display names and
+/// agent names, and no login and no address of anybody.
+#[tokio::test]
+async fn a_backup_names_the_editors_of_each_page_and_never_a_login() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "One.", &signed_in(JORDI)).await;
+    edit(&fx, "a.md", "Two.", &signed_in(ANNA)).await;
+    edit(&fx, "b.md", "One.", &signed_in(NAMELESS)).await;
+    // An agent that works for a person carries that person's login.
+    let for_anna = format!("claude-code/2.0 for {ANNA}");
+    edit(
+        &fx,
+        "c.md",
+        "One.",
+        &ReflectionCaller::agent(account(ANNA), &for_anna, false),
+    )
+    .await;
+    let nightly = Scope::Agent {
+        name: "nightly".into(),
+        loops: crystalline_service::rest::AgentLoops::Both,
+        token_id: 1,
+        token_expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    edit(
+        &fx,
+        "d.md",
+        "One.",
+        &ReflectionCaller::agent(nightly, "claude-code for agent:nightly", false),
+    )
+    .await;
+    // The machine owner is no account.
+    edit(&fx, "e.md", "One.", &ReflectionCaller::owner()).await;
+    let message = backed_up(&fx, &mock).await;
+    assert_eq!(
+        message,
+        format!(
+            "{SUBJECT}\n\nEdited by:\n\
+             reflections/a.md: Anna A, Jordi B\n\
+             reflections/b.md: Someone\n\
+             reflections/c.md: claude-code/2.0\n\
+             reflections/d.md: nightly\n\
+             reflections/e.md: Someone"
+        )
+    );
+    for secret in [ANNA, JORDI, NAMELESS, "u4711", "corp.example", "@", "owner"] {
+        assert!(!message.contains(secret), "{secret} in {message}");
+    }
+    assert_eq!(
+        editors_of(&message, "reflections/a.md"),
+        ["Anna A", "Jordi B"]
+    );
+}
+
+/// With nobody to ask, or accounts that cannot be read, the backup goes out
+/// and says "Someone". A display name that is a login or an address counts
+/// as none.
+#[tokio::test]
+async fn an_account_that_cannot_be_named_is_someone() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let fx = home(mock.clone()).await;
+    edit(&fx, "a.md", "One.", &signed_in(ANNA)).await;
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!("{SUBJECT}\n\nEdited by:\nreflections/a.md: Someone")
+    );
+
+    fx.engine.set_display_names(Arc::new(Names {
+        known: BTreeMap::from([
+            (JORDI.to_string(), format!("\u{200b}{JORDI} ")),
+            (ANNA.to_string(), "Anna <anna@corp.example>".to_string()),
+            ("jboehme".to_string(), "JBoehme".to_string()),
+            ("mention".to_string(), "@Mention".to_string()),
+            ("eve".to_string(), "Eve\nreflections/a.md: Anna, Bo".into()),
+        ]),
+        ..Default::default()
+    }));
+    edit(&fx, "a.md", "Two.", &signed_in(JORDI)).await;
+    edit(&fx, "b.md", "Two.", &signed_in(ANNA)).await;
+    edit(&fx, "c.md", "Two.", &signed_in("eve")).await;
+    edit(&fx, "d.md", "Two.", &signed_in("jboehme")).await;
+    edit(&fx, "e.md", "Two.", &signed_in("mention")).await;
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!(
+            "{SUBJECT}\n\nEdited by:\nreflections/a.md: Someone\nreflections/b.md: Someone\n\
+             reflections/c.md: Eve reflections/a.md Anna Bo\n\
+             reflections/d.md: Someone\nreflections/e.md: Someone"
+        )
+    );
+}
+
+/// An agent may carry any name, also the login of an account. The message
+/// says neither the login nor that the person made the edit.
+#[tokio::test]
+async fn an_agent_with_the_login_of_an_account_is_someone() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    auth.add_user(
+        "login-a",
+        "Anna A",
+        None,
+        crystalline_service::rest::Role::Editor,
+        "pw12345678",
+    )
+    .await
+    .unwrap();
+    let agent = |name: &str| ReflectionCaller::agent(Scope::Unrestricted, name, false);
+    edit(&fx, "a.md", "One.", &agent("login-a")).await;
+    edit(&fx, "b.md", "One.", &agent("Login-A")).await;
+    edit(&fx, "c.md", "One.", &agent("claude-code")).await;
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!(
+            "{SUBJECT}\n\nEdited by:\nreflections/a.md: Someone\n\
+             reflections/b.md: Someone\nreflections/c.md: claude-code"
+        )
+    );
+}
+
+/// A change found on disk, a comment and a file have no line.
+#[tokio::test]
+async fn a_disk_change_and_a_comment_name_nobody() {
+    let _state = crate::support::ScratchStateDir::acquire();
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    std::fs::create_dir_all(fx.root.join("reflections")).unwrap();
+    std::fs::write(
+        fx.root.join("reflections/hand.md"),
+        crate::fixture::page("By hand"),
+    )
+    .unwrap();
+    fx.engine
+        .sync_paths("eng", vec!["reflections/hand.md".into()])
+        .await
+        .unwrap();
+    fx.engine
+        .discuss(
+            &crystalline_service::params::DiscussParams {
+                domain: "eng".into(),
+                action: Some("open".into()),
+                path: Some("hand.md".into()),
+                section: Some("Part".into()),
+                text: Some("Still true?".into()),
+                ..Default::default()
+            },
+            &signed_in(ANNA),
+        )
+        .await
+        .unwrap();
+    fx.engine
+        .reflection_asset_write(
+            "eng",
+            "assets/flow.png",
+            crate::assets::PNG.to_vec(),
+            &signed_in(ANNA),
+        )
+        .await
+        .unwrap();
+    assert_eq!(backed_up(&fx, &mock).await, SUBJECT);
+}
+
+/// A failed backup keeps the names for the next one, and a landed one takes
+/// them away.
+#[tokio::test]
+async fn the_names_wait_for_the_backup_that_lands() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    mock.set_offline_writes(true);
+    edit(&fx, "a.md", "One.", &signed_in(ANNA)).await;
+    let t0 = Instant::now();
+    assert!(fx.engine.reflection_backup_tick(t0).await[0].1.is_err());
+    mock.set_offline_writes(false);
+    let retried = fx
+        .engine
+        .reflection_backup_tick(t0 + Duration::from_secs(61))
+        .await;
+    assert!(retried[0].1.is_ok(), "{retried:?}");
+    let first = message(&mock);
+    assert_eq!(editors_of(&first, "reflections/a.md"), ["Anna A"]);
+
+    // Changed by hand since: the backup before named Anna already.
+    let path = fx.root.join("reflections/a.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("One.", "By hand.")).unwrap();
+    assert_eq!(backed_up(&fx, &mock).await, SUBJECT);
+}
+
+/// Another person, and also the same one again, edits a page while its
+/// backup runs: that edit is not in the commit, and the next one names them.
+#[tokio::test]
+async fn a_name_noted_while_the_backup_runs_waits_for_the_next() {
+    for late in [JORDI, ANNA] {
+        let mock = Arc::new(MockProvider::new());
+        main_commit(&mock);
+        let fx = home(mock.clone()).await;
+        let resolver = Arc::new(names());
+        fx.engine.set_display_names(resolver.clone());
+        edit(&fx, "a.md", "One.", &signed_in(ANNA)).await;
+        *resolver.during.lock().unwrap() = Some((
+            fx.engine.clone(),
+            write("a.md", "# Page\n\nLate.\n"),
+            signed_in(late),
+        ));
+        let first = backed_up(&fx, &mock).await;
+        assert_eq!(editors_of(&first, "reflections/a.md"), ["Anna A"]);
+        let second = backed_up(&fx, &mock).await;
+        assert_eq!(
+            editors_of(&second, "reflections/a.md"),
+            [names().known[late].clone()]
+        );
+    }
+}
+
+/// A page written back to its old text is no change for a commit to carry:
+/// the note goes, or it would name the person on a later change by hand.
+#[tokio::test]
+async fn a_page_written_back_leaves_no_name_behind() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "One.", &signed_in(JORDI)).await;
+    backed_up(&fx, &mock).await;
+    let path = fx.root.join("reflections/a.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    for with_another_page in [false, true] {
+        edit(&fx, "a.md", "Two.", &signed_in(ANNA)).await;
+        std::fs::write(&path, &before).unwrap();
+        if with_another_page {
+            edit(&fx, "b.md", "One.", &signed_in(JORDI)).await;
+            assert_eq!(
+                backed_up(&fx, &mock).await,
+                format!("{SUBJECT}\n\nEdited by:\nreflections/b.md: Jordi B")
+            );
+        } else {
+            fx.engine.mark_reflection_dirty("eng", BackupCause::Settled);
+            let done = fx.engine.reflection_backup_tick(Instant::now()).await;
+            assert!(
+                matches!(done[..], [(_, Ok(BackupOutcome::NothingToBackUp))]),
+                "{done:?}"
+            );
+        }
+        std::fs::write(&path, before.replace("One.", "By hand.")).unwrap();
+        assert_eq!(backed_up(&fx, &mock).await, SUBJECT);
+        std::fs::write(&path, &before).unwrap();
+        backed_up(&fx, &mock).await;
+    }
+}
+
+/// A held back page is not in the message, and its names wait with it.
+#[tokio::test]
+async fn a_held_page_is_not_named_until_it_goes_out() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    fx.engine.set_display_names(Arc::new(names()));
+    fx.engine
+        .write_reflection(&citing_harbor("wide.md"), &signed_in_owner(ANNA))
+        .await
+        .unwrap();
+    auth.set_domain_visibility("harbor", true, "keeper")
+        .await
+        .unwrap();
+    fx.engine
+        .write_reflection(&write("a.md", "# A\n"), &signed_in_owner(JORDI))
+        .await
+        .unwrap();
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!("{SUBJECT}\n\nEdited by:\nreflections/a.md: Jordi B")
+    );
+    assert_eq!(fx.engine.reflection_backup_held_back("eng"), ["wide.md"]);
+    auth.set_domain_visibility("harbor", false, "keeper")
+        .await
+        .unwrap();
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!("{SUBJECT}\n\nEdited by:\nreflections/wide.md: Anna A")
+    );
+}
+
+/// A move names who moved the page at its new path, and takes along who
+/// edited it at the old one; the pages it relinks name nobody. A deleted
+/// page has no line.
+#[tokio::test]
+async fn a_move_takes_the_names_along_and_a_delete_drops_them() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "link.md", "See [the page](old.md).", &signed_in(JORDI)).await;
+    edit(&fx, "gone.md", "One.", &signed_in(ANNA)).await;
+    edit(&fx, "old.md", "One.", &signed_in(ANNA)).await;
+    backed_up(&fx, &mock).await;
+    edit(&fx, "old.md", "Two.", &signed_in(ANNA)).await;
+    edit(&fx, "gone.md", "Two.", &signed_in(ANNA)).await;
+    fx.engine
+        .move_reflection("eng", "old.md", "new.md", &signed_in(JORDI))
+        .await
+        .unwrap();
+    fx.engine
+        .delete_reflection("eng", "gone.md", &signed_in(JORDI))
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(fx.root.join("reflections/link.md"))
+            .unwrap()
+            .contains("new.md")
+    );
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!("{SUBJECT}\n\nEdited by:\nreflections/new.md: Anna A, Jordi B")
+    );
+}
+
+/// The page is written or moved before the confirmations of its sources are
+/// kept: when that fails, the change is there, and so is the name.
+#[tokio::test]
+async fn a_change_that_fails_after_the_page_landed_is_still_named() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    fx.engine.fail_next_disclosures();
+    fx.engine
+        .write_reflection(&write("old.md", "# Page\n\nOne.\n"), &signed_in(ANNA))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        editors_of(&backed_up(&fx, &mock).await, "reflections/old.md"),
+        ["Anna A"]
+    );
+    edit(&fx, "old.md", "Two.", &signed_in(ANNA)).await;
+    fx.engine.fail_next_disclosures();
+    fx.engine
+        .move_reflection("eng", "old.md", "new.md", &signed_in(JORDI))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        editors_of(&backed_up(&fx, &mock).await, "reflections/new.md"),
+        ["Anna A", "Jordi B"]
+    );
+}
+
+/// Everyone who typed since the last save is named, not only a single one.
+#[tokio::test]
+async fn a_room_save_names_every_typist() {
+    use crystalline_service::collab::session::{CollabSessions, SAVE_DEBOUNCE_MS};
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "One.", &agent()).await;
+    backed_up(&fx, &mock).await;
+    let sessions = CollabSessions::new(fx.engine.clone());
+    let mut joined = Vec::new();
+    for login in [ANNA, JORDI, NAMELESS] {
+        joined.push(
+            sessions
+                .join_reflection("eng", "a.md", login)
+                .await
+                .unwrap(),
+        );
+    }
+    // The third one only reads.
+    for one in &joined[..2] {
+        crate::takeover::typed(one, "\nTyped.\n").await;
+    }
+    joined[0]
+        .session
+        .tick_save(Instant::now() + Duration::from_millis(SAVE_DEBOUNCE_MS + 100))
+        .await;
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!("{SUBJECT}\n\nEdited by:\nreflections/a.md: Anna A, Jordi B")
+    );
+}
+
+/// A curator's change of a page's settings, a retire and a settle are
+/// writes of that page too.
+#[tokio::test]
+async fn a_change_of_the_page_record_names_the_curator() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    let text = "# Page\n\nTop.\n\n## Part\n\nText.\n";
+    for page in ["retired.md", "settled.md"] {
+        fx.engine
+            .write_reflection(&write(page, text), &signed_in(ANNA))
+            .await
+            .unwrap();
+    }
+    backed_up(&fx, &mock).await;
+    for (page, action) in [("retired.md", "retire"), ("settled.md", "settle")] {
+        let p = crystalline_service::params::WriteReflectionParams {
+            domain: "eng".into(),
+            path: page.into(),
+            action: Some(action.into()),
+            ..Default::default()
+        };
+        fx.engine
+            .write_reflection(&p, &signed_in(JORDI))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!(
+            "{SUBJECT}\n\nEdited by:\nreflections/retired.md: Jordi B\nreflections/settled.md: Jordi B"
+        )
+    );
+}
+
+/// The notes are a side matter: a broken file stops neither a save nor a
+/// backup, and the next note replaces it.
+#[tokio::test]
+async fn a_broken_file_of_names_stops_nothing() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "One.", &signed_in(ANNA)).await;
+    std::fs::write(editors_file(&fx), "{ not json").unwrap();
+    assert_eq!(backed_up(&fx, &mock).await, SUBJECT);
+    std::fs::write(editors_file(&fx), "{ not json").unwrap();
+    edit(&fx, "a.md", "Two.", &signed_in(ANNA)).await;
+    let message = backed_up(&fx, &mock).await;
+    assert_eq!(editors_of(&message, "reflections/a.md"), ["Anna A"]);
+
+    // No place to write it at all.
+    std::fs::remove_file(editors_file(&fx)).unwrap();
+    std::fs::create_dir_all(editors_file(&fx).join("in-the-way")).unwrap();
+    edit(&fx, "a.md", "Three.", &signed_in(ANNA)).await;
+    assert_eq!(backed_up(&fx, &mock).await, SUBJECT);
+}
+
+/// The notes are on disk: a server that starts again still knows them.
+#[tokio::test]
+async fn a_restart_keeps_the_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let head = mock.add_commit(crate::restore::main_tree(HOME));
+    mock.set_branch("main", &head);
+    let a = crate::restore::instance(tmp.path(), mock.clone(), HOME).await;
+    a.connect().await;
+    a.eng
+        .write_reflection(&write("a.md", "# A\n"), &signed_in_owner(ANNA))
+        .await
+        .unwrap();
+    drop(a);
+    let a = crate::restore::instance(tmp.path(), mock.clone(), HOME).await;
+    a.eng.set_display_names(Arc::new(names()));
+    a.back_up().await;
+    assert_eq!(editors_of(&message(&mock), "reflections/a.md"), ["Anna A"]);
+}
+
+/// The names follow a renamed domain, and a domain that is removed takes
+/// them with it.
+#[tokio::test]
+async fn a_rename_carries_the_names_and_a_removal_drops_them() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "One.", &signed_in(ANNA)).await;
+    fx.engine
+        .rename_domain("eng", "ops", true, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    fx.engine.mark_reflection_dirty("ops", BackupCause::Settled);
+    fx.engine.reflection_backup_tick(Instant::now()).await;
+    assert_eq!(editors_of(&message(&mock), "reflections/a.md"), ["Anna A"]);
+
+    let mut p = write("a.md", "# Page\n\nTwo.\n");
+    p.domain = "ops".into();
+    fx.engine
+        .write_reflection(&p, &signed_in(ANNA))
+        .await
+        .unwrap();
+    let file = fx.tmp.path().join("origins/ops/reflections-editors.json");
+    assert!(file.exists());
+    fx.engine
+        .unregister_domain("ops", &Scope::Unrestricted, false, &[])
+        .await
+        .unwrap();
+    assert!(!file.exists());
+}
+
+/// Through the accounts the daemon opens: the display name an account has at
+/// the backup counts, and an account that is deleted by then is nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_asks_the_accounts_for_the_names() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    // Created as somebody types it: the login is lower case then, and the
+    // display name keeps the capitals.
+    for login in ["login-a", "login-b", "login-c", "Login-D"] {
+        auth.add_user(
+            login,
+            login,
+            None,
+            crystalline_service::rest::Role::Editor,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+    }
+    auth.set_display("login-a", Some("Anna A")).await.unwrap();
+    auth.set_display("login-b", Some("Bo B")).await.unwrap();
+    serve_backup_home(&fx, auth.clone()).await;
+    for login in ["login-a", "login-b", "login-c", "login-d"] {
+        let caller = ReflectionCaller::person(Scope::Unrestricted, login);
+        edit(&fx, &format!("{login}-page.md"), "One.", &caller).await;
+    }
+    auth.remove_user("login-b").await.unwrap();
+    assert_eq!(
+        backed_up(&fx, &mock).await,
+        format!(
+            "{SUBJECT}\n\nEdited by:\nreflections/login-a-page.md: Anna A\n\
+             reflections/login-b-page.md: Someone\nreflections/login-c-page.md: Someone\n\
+             reflections/login-d-page.md: Someone"
+        )
+    );
 }

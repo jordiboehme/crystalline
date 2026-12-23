@@ -35,9 +35,9 @@ use std::sync::Mutex;
 
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{
-    ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
-    UpstreamChange, git_blob_sha,
+    ChangeKind, CompareResult, Feedback, FileCommit, HeadProbe, OpenProposalRef, OriginSpec,
+    ProposalHandle, ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent,
+    TreeWrite, UpstreamChange, git_blob_sha,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -107,6 +107,11 @@ struct Inner {
     /// time `update_branch` answers a protected-branch refusal.
     dir_on_refusal: Option<std::path::PathBuf>,
     commits: HashMap<String, Commit>,
+    /// What `file_commits` lists per path, newest first.
+    file_commits: HashMap<String, Vec<FileCommit>>,
+    /// Every `file_commits` call as `(reference, path, page, per_page)`, in
+    /// order.
+    file_commits_calls: Vec<(String, String, u32, u32)>,
     branches: HashMap<String, String>,
     etags: HashMap<String, String>,
     blobs: HashMap<String, Vec<u8>>,
@@ -389,6 +394,22 @@ impl MockProvider {
             },
         );
         id
+    }
+
+    /// Makes `file_commits` answer `commits`, newest first, for `path`,
+    /// whatever the reference.
+    pub fn set_file_commits(&self, path: &str, commits: Vec<FileCommit>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_commits
+            .insert(path.to_string(), commits);
+    }
+
+    /// Every `file_commits` call so far as `(reference, path, page,
+    /// per_page)`, in order.
+    pub fn file_commits_calls(&self) -> Vec<(String, String, u32, u32)> {
+        self.inner.lock().unwrap().file_commits_calls.clone()
     }
 
     /// Creates `path` as a directory the next time `update_branch` answers a
@@ -867,6 +888,28 @@ impl Provider for MockProvider {
             .and_then(|c| c.files.get(path).cloned()))
     }
 
+    async fn file_commits(
+        &self,
+        _origin: &OriginSpec,
+        reference: &str,
+        path: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Vec<FileCommit>, RemoteError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .file_commits_calls
+            .push((reference.to_string(), path.to_string(), page, per_page));
+        let skip = page.saturating_sub(1) as usize * per_page as usize;
+        Ok(inner.file_commits.get(path).map_or_else(Vec::new, |all| {
+            all.iter()
+                .skip(skip)
+                .take(per_page as usize)
+                .cloned()
+                .collect()
+        }))
+    }
+
     async fn blob(&self, _origin: &OriginSpec, sha: &str) -> Result<Vec<u8>, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         inner.blob_reads.push(sha.to_string());
@@ -1210,6 +1253,7 @@ impl Provider for MockProvider {
                 .unwrap_or_else(|| Some(origin.repo.clone()));
             out.push(OpenProposalRef {
                 number: *number,
+                url: format!("https://github.test/pulls/{number}"),
                 branch,
                 head_sha,
                 base,

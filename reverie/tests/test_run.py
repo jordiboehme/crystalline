@@ -7,7 +7,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,6 +18,7 @@ import pytest_asyncio
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from reverie import ctl as ctl_module
 from reverie import log
@@ -30,7 +31,12 @@ from reverie.contract import (
 )
 from reverie.ctl import CtlClient, CtlRefused, Lease
 from reverie.log import Secret
-from reverie.run import RunResult, run_one
+from reverie.run import (
+    RunResult,
+    _Tally,  # pyright: ignore[reportPrivateUsage]
+    _tell_cut_short,  # pyright: ignore[reportPrivateUsage]
+    run_one,
+)
 from reverie.schedule import parse
 from tests.fakes.crystalline import FakeCrystalline
 
@@ -86,8 +92,11 @@ class Script:
         self,
         steps: Sequence[Step | None],
         on_block: Callable[[], None] | None = None,
+        *,
+        usage: RequestUsage | None = None,
     ) -> None:
         self.steps = list(steps)
+        self.usage = usage
         self.calls = 0
         self.blocked = asyncio.Event()
         self.cancelled = asyncio.Event()
@@ -109,7 +118,9 @@ class Script:
                 self.cancelled.set()
                 raise
             raise AssertionError("unreachable")
-        return ModelResponse(parts=list(step))
+        if self.usage is None:
+            return ModelResponse(parts=list(step))
+        return ModelResponse(parts=list(step), usage=self.usage)
 
     def factory(self) -> Callable[[LoopSettings], Model]:
         return lambda _s: self.model
@@ -681,11 +692,9 @@ async def test_stop_or_lost_lease_stands_when_cleanup_raises(
     monkeypatch: pytest.MonkeyPatch,
     how: str,
 ):
-    from pydantic_ai.toolsets import WrapperToolset
-
     import reverie.run as run_module
 
-    class FailingExit(WrapperToolset[None]):
+    class FailingExit(run_module.agent.LoggedCalls):
         async def __aexit__(self, *args: object) -> bool | None:
             await super().__aexit__(*args)
             raise RuntimeError("cleanup failed")
@@ -693,7 +702,7 @@ async def test_stop_or_lost_lease_stands_when_cleanup_raises(
     real = run_module.agent.crystalline_toolset
 
     def failing(*args: Any, **kwargs: Any) -> Any:
-        return FailingExit(real(*args, **kwargs))
+        return FailingExit(real(*args, **kwargs), loop=Loop.REFLECT, domain="eng")
 
     monkeypatch.setattr(run_module.agent, "crystalline_toolset", failing)
     due(fake)
@@ -1114,3 +1123,523 @@ async def test_the_agents_words_stay_as_written(
     assert words in summary
     for secret in (TOKEN, cag, key_id):
         assert secret not in summary
+
+
+# --- the duration and the cost of a run -------------------------------------
+
+# $2.20 in and $11 out per million tokens in the bundled price data.
+KNOWN = "eu.anthropic.claude-sonnet-5-5"
+USAGE = RequestUsage(input_tokens=100_000, output_tokens=1_000)
+COST = 0.231
+AFTER = r"after \d+s"
+
+
+def the_line(out: str) -> Json:
+    """The one line of the run that carries the numbers."""
+    lines = events(out, "run_outcome") + events(out, "run_not_started")
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert isinstance(line["duration_s"], int | float)
+    assert line["elapsed"] == f"{line['duration_s']:.3f}s"
+    return line
+
+
+def numbers(line: Json) -> tuple[Any, ...]:
+    return tuple(
+        line[key]
+        for key in (
+            "requests",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        )
+    )
+
+
+def says(line: Json, pattern: str) -> None:
+    assert re.fullmatch(pattern, line["message"]), line["message"]
+
+
+async def test_a_done_run_tells_its_duration_and_cost(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake, Loop.EVOLVE)
+    text = SUMMARY.replace("Done: 1", "Done: 3")
+    script = Script(
+        [[call("evolve_engrams", domain="eng")], [TextPart(text)]], usage=USAGE
+    )
+    await go(fake, http, script, loop=Loop.EVOLVE, model_id=KNOWN)
+    line = the_line(capsys.readouterr().out)
+    assert line["event"] == "run_outcome"
+    says(line, rf"the evolve run on eng ended: done, 3 items, {AFTER}, about \$0\.46")
+    assert numbers(line) == (2, 200_000, 2_000, 0, 0)
+    assert line["cost_usd"] == pytest.approx(2 * COST)
+    assert line["cost_error"] is None
+
+
+async def test_one_item_is_no_plural(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    script = Script([[TextPart(SUMMARY)]], usage=RequestUsage(input_tokens=100))
+    await go(fake, http, script, model_id=KNOWN)
+    line = the_line(capsys.readouterr().out)
+    says(line, rf"the reflect run on eng ended: done, 1 item, {AFTER}, under \$0\.01")
+    assert line["cost_usd"] == pytest.approx(0.00022)
+
+
+async def test_a_failed_run_tells_what_it_used_and_why(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    calls = 0
+
+    def fails_later(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("throttled")
+        return ModelResponse(parts=[call("reflect", domain="eng")], usage=USAGE)
+
+    await run_one(
+        Loop.REFLECT,
+        "eng",
+        CtlClient(fake.url, Secret(TOKEN), http),
+        settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+        lambda _s: FunctionModel(fails_later),
+        asyncio.Event(),
+    )
+    line = the_line(capsys.readouterr().out)
+    says(
+        line,
+        rf"the reflect run on eng ended: failed, {AFTER}, about \$0\.23 - .*throttled.*",
+    )
+    assert numbers(line) == (1, 100_000, 1_000, 0, 0)
+    assert line["cost_usd"] == pytest.approx(COST)
+
+
+async def test_a_run_at_its_cost_cap_tells_the_answer_that_reached_it(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    script = Script([[call("reflect", domain="eng")]], usage=USAGE)
+    await go(fake, http, script, model_id=KNOWN, max_cost_usd=0.4)
+    line = the_line(capsys.readouterr().out)
+    assert line["outcome"] == "failed" and line["requests"] == 2
+    assert line["cost_usd"] == pytest.approx(2 * COST)
+    assert line["detail"] == (
+        "CostCapReached: the run's cost $0.462000 reached its cap of $0.4"
+    )
+
+
+async def test_a_run_stopped_in_the_middle_tells_what_it_used(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    stopping = asyncio.Event()
+    script = Script(
+        [[call("reflect", domain="eng")], None], on_block=stopping.set, usage=USAGE
+    )
+    await asyncio.wait_for(
+        go(fake, http, script, stopping=stopping, model_id=KNOWN), 20
+    )
+    line = the_line(capsys.readouterr().out)
+    assert line["ended"] == "stopped"
+    # The second request was cut off, so its tokens are not known.
+    assert numbers(line) == (1, 100_000, 1_000, 0, 0)
+    # The session opened, and the server sent no routing block.
+    assert line["routing_chars"] == 0
+    assert line["cost_usd"] == pytest.approx(COST)
+    says(line, rf".* ended: failed, {AFTER}, about \$0\.23 - The run was stopped.*")
+
+
+async def test_a_run_stopped_while_the_session_opens_knows_no_routing_block(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    fake.mcp_delays["server/discover"] = None
+    stopping = asyncio.Event()
+    script = Script([[TextPart(SUMMARY)]])
+    going = asyncio.create_task(go(fake, http, script, stopping=stopping))
+    async with asyncio.timeout(20):
+        while not any(m == "server/discover" for _, m, _ in fake.mcp_requests):
+            await asyncio.sleep(0.01)
+        stopping.set()
+        await going
+    line = the_line(capsys.readouterr().out)
+    assert (line["event"], line["ended"]) == ("run_outcome", "stopped")
+    assert "routing_chars" in line and line["routing_chars"] is None
+    assert script.calls == 0
+
+
+async def test_a_run_that_lost_its_lease_tells_what_it_used(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+
+    def lose() -> None:
+        fake.domain(Loop.REFLECT, "eng").refuse_renew_after = 0
+
+    script = Script([[call("reflect", domain="eng")], None], on_block=lose, usage=USAGE)
+    await asyncio.wait_for(go(fake, http, script, model_id=KNOWN), 20)
+    line = the_line(capsys.readouterr().out)
+    assert line["ended"] == "lease_lost" and line["requests"] == 1
+    assert line["cost_usd"] == pytest.approx(COST)
+
+
+async def test_a_run_stopped_before_the_first_answer_cost_nothing(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    stopping = asyncio.Event()
+    script = Script([None], on_block=stopping.set)
+    # No price is known for this model: without an answer there is nothing to price.
+    await asyncio.wait_for(go(fake, http, script, stopping=stopping), 20)
+    line = the_line(capsys.readouterr().out)
+    assert numbers(line) == (0, 0, 0, 0, 0) and line["cost_usd"] == 0
+    says(line, rf".* ended: failed, {AFTER}, no cost - .*")
+
+
+async def test_a_run_without_a_known_price_goes_on(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    script = Script([[call("reflect", domain="eng")], [TextPart(SUMMARY)]], usage=USAGE)
+    assert await go(fake, http, script) is RunResult.RECORDED_OK
+    line = the_line(capsys.readouterr().out)
+    says(line, rf"the reflect run on eng ended: done, 1 item, {AFTER}, cost unknown")
+    assert "cost_usd" in line and line["cost_usd"] is None
+    assert line["cost_error"] == "no price known for the model"
+    assert numbers(line) == (2, 200_000, 2_000, 0, 0)
+
+
+async def test_a_cap_without_a_known_price_still_starts_no_agent(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    script = Script([[TextPart(SUMMARY)]], usage=USAGE)
+    result = await go(fake, http, script, max_cost_usd=1.0)
+    assert result is RunResult.RECORDED_FAILED and script.calls == 0
+    line = the_line(capsys.readouterr().out)
+    assert line["detail"] == (
+        "no price is known for the model 'eu.example.unknown-model-1'"
+    )
+    assert line["requests"] == 0 and line["cost_usd"] == 0
+
+
+async def test_two_runs_beside_each_other_keep_their_own_numbers(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    both = asyncio.Barrier(2)
+
+    async def one(domain: str, tokens: int) -> None:
+        due(fake, domain=domain)
+        asked = 0
+
+        async def answer(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+            nonlocal asked
+            asked += 1
+            # Each answer waits for the other run's, so both runs are in the middle.
+            await both.wait()
+            part = TextPart(SUMMARY) if asked == 2 else call("reflect", domain=domain)
+            return ModelResponse(parts=[part], usage=RequestUsage(input_tokens=tokens))
+
+        await run_one(
+            Loop.REFLECT,
+            domain,
+            CtlClient(fake.url, Secret(TOKEN), http),
+            settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+            lambda _s: FunctionModel(answer),
+            asyncio.Event(),
+        )
+
+    async with asyncio.timeout(20):
+        await asyncio.gather(one("a", 1_000), one("b", 50_000))
+    lines = events(capsys.readouterr().out, "run_outcome")
+    used = {e["domain"]: (e["requests"], e["input_tokens"]) for e in lines}
+    assert len(lines) == 2 and used == {"a": (2, 2_000), "b": (2, 100_000)}
+
+
+@pytest.mark.parametrize("why", ["share_refused", "no_model"])
+async def test_a_run_that_could_not_start_has_the_same_fields(
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    capsys: pytest.CaptureFixture[str],
+    why: str,
+):
+    due(fake)
+    reason = "no sharing identity"
+    if why == "share_refused":
+        fake.domain(Loop.REFLECT, "eng").share_refused = reason
+
+    def no_model(_s: LoopSettings) -> Model:
+        raise RuntimeError(reason)
+
+    await run_one(
+        Loop.REFLECT,
+        "eng",
+        CtlClient(fake.url, Secret(TOKEN), http),
+        settings_for(fake.url, Loop.REFLECT),
+        no_model,
+        asyncio.Event(),
+    )
+    line = the_line(capsys.readouterr().out)
+    assert line["event"] == "run_not_started"
+    says(
+        line,
+        rf"the reflect run on eng could not start \({AFTER}, no cost\): .*{reason}",
+    )
+    assert numbers(line) == (0, 0, 0, 0, 0) and line["cost_usd"] == 0
+    assert line["routing_chars"] is None
+
+
+async def test_a_price_that_fails_is_named_in_the_line(
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    from reverie.pricing import Price
+
+    def broken(_self: Price, _usage: object) -> None:
+        raise RuntimeError("PLANTED")
+
+    monkeypatch.setattr(Price, "cost", broken)
+    due(fake)
+    script = Script([[TextPart(SUMMARY)]], usage=USAGE)
+    assert await go(fake, http, script, model_id=KNOWN) is RunResult.RECORDED_OK
+    out = capsys.readouterr().out
+    line = the_line(out)
+    assert line["cost_usd"] is None and "PLANTED" not in out
+    assert line["cost_error"] == "pricing failed (RuntimeError)"
+
+
+# --- a run that crashed or was cancelled ---------------------------------------
+
+
+def crash_after_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import reverie.run as run_module
+
+    real = run_module.agent.run_agent
+
+    async def crashes(*args: Any, **kwargs: Any) -> Any:
+        await real(*args, **kwargs)
+        raise RuntimeError("PLANTED")
+
+    monkeypatch.setattr(run_module.agent, "run_agent", crashes)
+
+
+async def test_a_run_that_crashes_tells_what_it_used(
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    crash_after_the_agent(monkeypatch)
+    due(fake)
+    with pytest.raises(RuntimeError, match="PLANTED"):
+        await go(
+            fake,
+            http,
+            Script([[TextPart(SUMMARY)]], usage=USAGE),
+            model_id=KNOWN,
+        )
+    out = capsys.readouterr().out
+    line = the_line(out)
+    assert (line["event"], line["level"]) == ("run_outcome", "ERROR")
+    assert (line["ended"], line["outcome"]) == ("crashed", "failed")
+    says(
+        line,
+        rf"the reflect run on eng ended: failed, {AFTER}, about \$0\.23 - "
+        r"the run crashed, which is a bug: RuntimeError",
+    )
+    assert numbers(line) == (1, 100_000, 1_000, 0, 0)
+    assert line["cost_usd"] == pytest.approx(COST)
+    # The error's text is for `run_error`, which the caller writes.
+    assert "PLANTED" not in out
+    assert record_bodies(fake) == []
+    assert cmds(fake)[-1] == "automation_lease_release" and fake.leases == {}
+
+
+async def test_a_run_cancelled_after_the_stop_budget_tells_what_it_used(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    stopping, ignored, end = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def stubborn(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(parts=[call("reflect", domain="eng")], usage=USAGE)
+        stopping.set()
+        try:
+            await end.wait()
+        except asyncio.CancelledError:
+            ignored.set()
+            await end.wait()
+        raise AssertionError("unreachable")
+
+    going = asyncio.create_task(
+        run_one(
+            Loop.REFLECT,
+            "eng",
+            CtlClient(fake.url, Secret(TOKEN), http),
+            settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+            lambda _s: FunctionModel(stubborn),
+            stopping,
+        )
+    )
+    async with asyncio.timeout(20):
+        # The stop came and the agent does not end: the beats cancel the run then.
+        await ignored.wait()
+        going.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await going
+    end.set()
+    line = the_line(capsys.readouterr().out)
+    assert (line["event"], line["level"]) == ("run_outcome", "WARN")
+    assert (line["ended"], line["outcome"]) == ("stopped", "failed")
+    says(
+        line,
+        rf".* ended: failed, {AFTER}, about \$0\.23 - "
+        r"the run was cancelled before it was over",
+    )
+    assert numbers(line) == (1, 100_000, 1_000, 0, 0)
+    assert cmds(fake)[-1] == "automation_lease_release" and fake.leases == {}
+
+
+async def test_a_run_cancelled_before_its_agent_started_used_nothing(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    import threading
+
+    due(fake)
+    building, end = threading.Event(), threading.Event()
+
+    def slow(_s: LoopSettings) -> Model:
+        building.set()
+        end.wait(20)
+        raise RuntimeError("not needed any more")
+
+    going = asyncio.create_task(
+        run_one(
+            Loop.REFLECT,
+            "eng",
+            CtlClient(fake.url, Secret(TOKEN), http),
+            settings_for(fake.url, Loop.REFLECT),
+            slow,
+            asyncio.Event(),
+        )
+    )
+    async with asyncio.timeout(10):
+        while not building.is_set():
+            await asyncio.sleep(0)
+        going.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await going
+    end.set()
+    line = the_line(capsys.readouterr().out)
+    assert (line["event"], line["ended"]) == ("run_outcome", "stopped")
+    assert numbers(line) == (0, 0, 0, 0, 0) and line["cost_usd"] == 0
+    assert fake.leases == {}
+
+
+@pytest.mark.parametrize("event", ["run_outcome", "run_not_started"])
+async def test_a_crash_after_the_line_writes_no_second_one(
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    event: str,
+):
+    async def record(_self: Lease, _report: Json, _stopping: asyncio.Event) -> Json:
+        raise RuntimeError("a bug in the record")
+
+    monkeypatch.setattr(Lease, "record", record)
+    due(fake)
+
+    def factory(_s: LoopSettings) -> Model:
+        if event == "run_not_started":
+            raise RuntimeError("no model")
+        return Script([[TextPart(SUMMARY)]], usage=USAGE).model
+
+    with pytest.raises(RuntimeError, match="a bug in the record"):
+        await run_one(
+            Loop.REFLECT,
+            "eng",
+            CtlClient(fake.url, Secret(TOKEN), http),
+            settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+            factory,
+            asyncio.Event(),
+        )
+    line = the_line(capsys.readouterr().out)
+    assert line["event"] == event and line.get("ended") != "crashed"
+    assert fake.leases == {}
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(1)])
+def test_a_process_told_to_end_is_no_bug(
+    capsys: pytest.CaptureFixture[str], error: BaseException
+):
+    # Called directly: raised inside a task, asyncio would end the test's own loop.
+    _tell_cut_short(
+        Loop.REFLECT,
+        "eng",
+        loop_settings(Loop.REFLECT),
+        "eu-central-1",
+        _Tally(started=datetime.now(UTC)),
+        error,
+    )
+    line = the_line(capsys.readouterr().out)
+    assert (line["level"], line["ended"], line["outcome"]) == (
+        "WARN",
+        "stopped",
+        "failed",
+    )
+    assert line["detail"] == "the process was told to end before the run was over"
+    assert "bug" not in line["message"]
+
+
+@pytest.mark.parametrize(
+    "error", [GeneratorExit(), BaseExceptionGroup("two", [GeneratorExit()])]
+)
+def test_any_other_end_counts_as_a_crash(
+    capsys: pytest.CaptureFixture[str], error: BaseException
+):
+    # Neither is an Exception, and neither says that the process was told to end.
+    _tell_cut_short(
+        Loop.REFLECT,
+        "eng",
+        loop_settings(Loop.REFLECT),
+        "eu-central-1",
+        _Tally(started=datetime.now(UTC)),
+        error,
+    )
+    line = the_line(capsys.readouterr().out)
+    assert (line["level"], line["ended"], line["outcome"]) == (
+        "ERROR",
+        "crashed",
+        "failed",
+    )
+    assert line["detail"] == f"the run crashed, which is a bug: {type(error).__name__}"
+
+
+async def test_a_line_that_cannot_be_written_hides_no_crash(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    crash_after_the_agent(monkeypatch)
+    write = log.event
+
+    def event(name: str, message: str, /, **fields: Any) -> None:
+        if name == "run_outcome":
+            raise OSError("no room left")
+        write(name, message, **fields)
+
+    monkeypatch.setattr(log, "event", event)
+    due(fake)
+    with pytest.raises(RuntimeError, match="PLANTED"):
+        await go(fake, http, Script([[TextPart(SUMMARY)]]))
+    assert cmds(fake)[-1] == "automation_lease_release" and fake.leases == {}

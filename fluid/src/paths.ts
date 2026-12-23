@@ -221,8 +221,9 @@ export function graphRoute(
  * The Administration area, which opens on its General page.
  *
  * Every page an admin uses to look after the instance lives under it:
- * General, Users, Agents, Invites and the GitHub connection. Maintenance is
- * not one of them, since every role may open it; the area only links to it.
+ * General, Users, Agents, Invites, the GitHub connection and the takeover of
+ * Reflections. Maintenance is not one of them, since every role may open it;
+ * the area only links to it.
  */
 export function adminRoute(): string {
   return "/admin";
@@ -253,6 +254,11 @@ export function adminAgentsRoute(): string {
 /** The invites page of the Administration area. */
 export function adminInvitesRoute(): string {
   return "/admin/invites";
+}
+
+/** Taking the Reflections of several domains over from another server. */
+export function adminReflectionsRoute(): string {
+  return "/admin/reflections";
 }
 
 /**

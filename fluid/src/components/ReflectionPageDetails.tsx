@@ -25,6 +25,9 @@
  * in the meantime. A cleared one is sent as an empty value (the route
  * keeps a key it is not sent).
  *
+ * Under the settings stands the page's history on GitHub
+ * ({@link HistorySection}).
+ *
  * The column holds no lifecycle buttons: Retire and Delete are in the
  * page's More actions menu, and a retired page shows the retired banner
  * ({@link RetiredBanner}) with Restore and Delete.
@@ -51,6 +54,7 @@ import {
 } from "../api/reflectionPage";
 import { reflectionEditRoute, reflectionPageRoute } from "../paths";
 import { DestructiveAction } from "./DestructiveAction";
+import { HistorySection } from "./HistorySection";
 import {
   BUTTON,
   CHROME_LINK,
@@ -59,6 +63,7 @@ import {
   RAIL_LABEL,
 } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useGithubHistory } from "./useGithubHistory";
 
 /** The freshness presets the panel offers, as the server reads them. */
 const PRESETS: readonly { value: string; label: string }[] = [
@@ -117,13 +122,44 @@ export interface PageDetailsProps {
   lockedReason?: string | undefined;
 }
 
-export function ReflectionPageDetails(props: PageDetailsProps): ReactElement {
+/**
+ * The column. A pact file has no settings (`page` is null), so its column
+ * holds the history alone, and there is none where the page has no history.
+ */
+export function ReflectionPageDetails({
+  page,
+  checksum,
+  mayEdit,
+  onChanged,
+  ...settings
+}: Omit<PageDetailsProps, "page"> & {
+  page: PageView | null;
+  /** The checksum of the page as the reader sees it. */
+  checksum: string;
+  /** Whether this person may change the text of the page here. */
+  mayEdit: boolean;
+  /** Read the page again after a version was restored. */
+  onChanged: () => void;
+}): ReactElement | null {
+  const history = useGithubHistory(settings.domain, "reflection");
+  if (page === null && !history) {
+    return null;
+  }
   return (
     <aside
       aria-label="Page details"
       className="flex flex-col divide-y divide-hair text-sm print:hidden [&>*]:py-4 [&>*:first-child]:pt-0"
     >
-      <PageSettings {...props} />
+      {page !== null && <PageSettings {...settings} page={page} />}
+      <HistorySection
+        domain={settings.domain}
+        page={{ kind: "reflection", address: settings.path }}
+        checksum={checksum}
+        mayEdit={mayEdit}
+        // A Reflection has no drafts: a save is the page at once.
+        saves="edit"
+        onChanged={onChanged}
+      />
     </aside>
   );
 }

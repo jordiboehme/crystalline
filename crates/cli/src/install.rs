@@ -62,7 +62,7 @@
 //! instead of a receipt row. That flow lives in `install_desktop.rs`.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -114,14 +114,16 @@ pub(crate) fn session_start_command(harness: HarnessKind) -> &'static str {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => SESSION_START_COMMAND,
         HarnessKind::Copilot => SESSION_START_COMMAND_COPILOT,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            match harness.profile().session_format {
-                SessionFormat::Text => SESSION_START_COMMAND,
-                SessionFormat::Copilot => SESSION_START_COMMAND_COPILOT,
-                SessionFormat::Cursor => SESSION_START_COMMAND_CURSOR,
-                SessionFormat::HookSpecific => SESSION_START_COMMAND_HOOK_SPECIFIC,
-            }
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => match harness.profile().session_format {
+            SessionFormat::Text => SESSION_START_COMMAND,
+            SessionFormat::Copilot => SESSION_START_COMMAND_COPILOT,
+            SessionFormat::Cursor => SESSION_START_COMMAND_CURSOR,
+            SessionFormat::HookSpecific => SESSION_START_COMMAND_HOOK_SPECIFIC,
+        },
     }
 }
 
@@ -262,7 +264,7 @@ pub(crate) enum ReconcileMode {
 /// How a harness stores its hooks: merged into a shared settings file it
 /// does not own (the foreign-data-preserving group shape), written into a
 /// dedicated file named for Crystalline (the flat Copilot entry shape), or
-/// described by the harness's profile row (the four profile harnesses).
+/// described by the harness's profile row (the profile harnesses).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HooksStyle {
     Merged,
@@ -275,9 +277,11 @@ pub(crate) fn hooks_style(harness: HarnessKind) -> HooksStyle {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => HooksStyle::Merged,
         HarnessKind::Copilot => HooksStyle::Owned,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            HooksStyle::Profile
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => HooksStyle::Profile,
     }
 }
 
@@ -918,12 +922,14 @@ fn mcp_add_args(harness: HarnessKind, project: bool) -> Vec<String> {
         // Never reached: the profile harnesses get their MCP entry written
         // into a JSON file, never through `mcp add`. The plain stdio form
         // stands in so the function stays total.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            ["mcp", "add", "crystalline", "--"]
-                .into_iter()
-                .map(String::from)
-                .collect()
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => ["mcp", "add", "crystalline", "--"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
     };
     args.extend(mcp_server_command(harness));
     args
@@ -1166,7 +1172,11 @@ fn mcp_repair(stored: &StoredMcpEntry, harness: HarnessKind, project: bool) -> M
         }
         HarnessKind::Codex | HarnessKind::Copilot => true,
         // Never reached: `read_back_mcp` reads only Claude Code's entry.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => true,
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => true,
     };
     if !scope_ok
         || stored.transport != "stdio"
@@ -1302,7 +1312,11 @@ fn mcp_remove_args(harness: HarnessKind, project: bool) -> Vec<String> {
         HarnessKind::Codex | HarnessKind::Copilot => vec!["mcp", "remove", "crystalline"],
         // Never reached: the profile harnesses get their MCP entry removed
         // from a JSON file, never through `mcp remove`.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => {
             vec!["mcp", "remove", "crystalline"]
         }
     };
@@ -1377,7 +1391,7 @@ fn install_merged_hooks(harness: HarnessKind, path: &Path) -> anyhow::Result<Hoo
         write_settings(path, &root)?;
     }
     Ok(HooksReport {
-        path: path.display().to_string(),
+        path: Some(path.display().to_string()),
         session_start: if had_session_start {
             "already-present"
         } else {
@@ -1413,7 +1427,7 @@ fn uninstall_merged_hooks(harness: HarnessKind, path: &Path) -> anyhow::Result<H
         write_settings(path, &root)?;
     }
     Ok(HooksReport {
-        path: path.display().to_string(),
+        path: Some(path.display().to_string()),
         session_start: if had_session_start {
             "removed"
         } else {
@@ -1452,7 +1466,7 @@ fn install_owned_hooks(harness: HarnessKind, path: &Path) -> anyhow::Result<Hook
         write_settings(path, &root)?;
     }
     Ok(HooksReport {
-        path: path.display().to_string(),
+        path: Some(path.display().to_string()),
         session_start: if had_session_start {
             "already-present"
         } else {
@@ -1504,7 +1518,7 @@ fn uninstall_owned_hooks(path: &Path) -> anyhow::Result<HooksReport> {
         }
     }
     Ok(HooksReport {
-        path: path.display().to_string(),
+        path: Some(path.display().to_string()),
         session_start: if had_session_start {
             "removed"
         } else {
@@ -2008,7 +2022,10 @@ impl McpReport {
 /// the JSON; the legacy harnesses always carry both (spec decision 15).
 #[derive(Serialize)]
 pub(crate) struct HooksReport {
-    pub(crate) path: String,
+    /// The file the hooks live in, `None` for a harness without a session
+    /// hook, whose `session_start` is `not-needed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
     pub(crate) session_start: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stop: Option<&'static str>,
@@ -2177,6 +2194,7 @@ fn hook_label(status: &str) -> &str {
     match status {
         "already-present" => "already present",
         "absent" => "not present",
+        "not-needed" => "not needed",
         other => other,
     }
 }
@@ -2250,7 +2268,9 @@ fn render_human(header: String, parts: Parts<'_>) -> String {
                     hook_label(subagent_start)
                 ));
             }
-            out.push_str(&format!("  Settings file: {}\n", h.path));
+            if let Some(path) = &h.path {
+                out.push_str(&format!("  Settings file: {path}\n"));
+            }
         }
     }
     if let Some(p) = parts.pointer {
@@ -2485,13 +2505,10 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
     // A harness that reads another row's folder may now be covered by this
     // install, or a covered one handed back its own folder. Nothing to do,
     // and no file touched, on a machine with only the legacy harnesses.
-    let (home, copilot_home) = skills_placement::real_roots();
+    let roots = crystalline_core::HarnessRoots::of_user();
     let (_, rebalance_notices) = skills_placement::rebalance(
         &mut book,
-        &skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot_home,
-        },
+        &skills_placement::Folders { roots: &roots },
         None,
     );
     notices.extend(rebalance_notices);
@@ -2608,11 +2625,8 @@ pub fn run_uninstall(
     let mcp = uninstall_mcp(harness, project);
     let hooks = uninstall_hooks(harness, &paths.settings)?;
     let prior_skills = prior.as_ref().map(|p| p.skills.as_slice()).unwrap_or(&[]);
-    let (home, copilot_home) = skills_placement::real_roots();
-    let folders = skills_placement::Folders {
-        home: &home,
-        copilot_home: &copilot_home,
-    };
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let folders = skills_placement::Folders { roots: &roots };
     let skills = skills_to_remove(
         harness,
         !project,
@@ -2721,7 +2735,8 @@ pub(crate) fn print_uninstall(
 // --- session-start auto-reconcile ---------------------------------------------
 
 /// The session-start auto-update: called by `crystalline prompt system`
-/// before it emits the routing prompt. Every receipt entry that applies here
+/// before it emits the routing prompt, and by [`refresh_at_mcp_start`] for a
+/// harness without a session hook. Every receipt entry that applies here
 /// (all user-scope installs, plus project-scope installs recorded for
 /// exactly this working directory) and was last reconciled by a different
 /// binary version gets its hooks and skills parts re-run with the options
@@ -2757,6 +2772,27 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
         );
     }
     notices
+}
+
+/// Run [`auto_reconcile`] once at the start of `crystalline mcp --harness
+/// <id>` when that harness has no session hook that would do it (OpenCode).
+/// Every other harness, an unknown id and a registration without the flag
+/// do nothing here.
+///
+/// The notices go to stderr, since stdout belongs to MCP, and a stderr
+/// nobody reads is no error. A failed refresh of one install is one of those
+/// notices. A receipt that does not load and a lock that cannot be taken are
+/// passed over in silence, and a busy lock costs at most its 200 ms. The
+/// server starts either way.
+pub(crate) fn refresh_at_mcp_start(harness: Option<&str>) {
+    if !harness.is_some_and(install_profile::has_no_session_hook) {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut stderr = std::io::stderr();
+    for notice in auto_reconcile(env!("CARGO_PKG_VERSION"), &cwd) {
+        let _ = writeln!(stderr, "{notice}");
+    }
 }
 
 /// The body of [`auto_reconcile`] on a loaded book: refresh the entries
@@ -2814,15 +2850,9 @@ fn refresh_entries(
     // The rebalance runs even when no version differs, so a hand-over an
     // older binary missed heals here. It only looks at rows and paths, so the
     // no-op path stays the one receipt read above.
-    let (home, copilot_home) = skills_placement::real_roots();
-    let (rebalanced, rebalance_notices) = skills_placement::rebalance(
-        book,
-        &skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot_home,
-        },
-        None,
-    );
+    let roots = crystalline_core::HarnessRoots::of_user();
+    let (rebalanced, rebalance_notices) =
+        skills_placement::rebalance(book, &skills_placement::Folders { roots: &roots }, None);
     notices.extend(
         rebalance_notices
             .into_iter()
@@ -5681,10 +5711,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
 
@@ -5733,10 +5761,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
         let marker = vec![RecordedSkill {
@@ -5758,10 +5784,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let dir = home.join(".agents/skills");
         seed_managed(&dir);
         let mut book = receipt::Receipt::default();
@@ -5844,10 +5868,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         seed_managed(&agents);
         let edited = managed_skills()[0].0;
@@ -5923,10 +5945,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         let managed = managed_skills();
         let removed = managed[0].0;
@@ -5978,10 +5998,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let departed = user_row("claude-code", Vec::new());
         let mut book = receipt::Receipt::default();
         book.upsert(user_row("cursor", vec![marker_of("claude-code")]));
@@ -5999,10 +6017,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let mut book = receipt::Receipt::default();
         book.upsert(user_row("claude-code", Vec::new()));
         book.upsert(user_row("cursor", vec![marker_of("claude-code")]));
@@ -6022,10 +6038,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         let managed = managed_skills();
         let removed = managed[0].0;
@@ -6075,10 +6089,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let agents = home.join(".agents/skills");
         for co_writer in ["codex", "gemini"] {
             let mut book = receipt::Receipt::default();
@@ -6103,10 +6115,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let home = work.path().join("home");
         let copilot = home.join(".copilot");
-        let f = crate::skills_placement::Folders {
-            home: &home,
-            copilot_home: &copilot,
-        };
+        let roots = crate::skills_placement::test_roots(&home, &copilot);
+        let f = crate::skills_placement::Folders { roots: &roots };
         let managed = managed_skills();
         let removed = managed[0].0;
         // A file where the ~/.agents folder belongs makes every write fail.

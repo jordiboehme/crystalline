@@ -106,8 +106,12 @@ class FakeCrystalline:
         serve_skills: bool = True,
         version: str = "0.40.2",
         disallowed_tools: list[str] | None = None,
+        instructions: str | None = None,
     ) -> None:
         self.token = token
+        # What the MCP session gives as its instructions: the routing block (mcp.rs:
+        # http_arrival_info), its short pointer, or nothing.
+        self.instructions = instructions
         self.serve_skills = serve_skills
         self.version = version
         self.disallowed_tools = (
@@ -329,7 +333,7 @@ class FakeCrystalline:
     # --- MCP ---------------------------------------------------------------
 
     def _build_mcp(self) -> MCPServer[Any]:
-        mcp = MCPServer("fake-crystalline")
+        mcp = MCPServer("fake-crystalline", instructions=self.instructions)
 
         def make(name: str) -> Callable[..., str]:
             def tool(

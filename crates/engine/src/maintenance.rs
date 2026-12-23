@@ -804,6 +804,21 @@ mod tests {
         );
     }
 
+    /// No folder is set here on purpose: a test that forgets one must still
+    /// stay out of the state folder of whoever runs it
+    /// (`crystalline_core::config`'s test guard, on through this crate's
+    /// dev-dependency).
+    #[test]
+    fn a_test_that_sets_no_folder_gets_a_temporary_one() {
+        let path = path().unwrap();
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{}: the guard takes a test binary to be one in a `deps` folder; \
+             a cargo change of that layout breaks it",
+            path.display()
+        );
+    }
+
     #[test]
     fn load_returns_fresh_on_missing_or_corrupt_file() {
         let (dir, path) = scratch();

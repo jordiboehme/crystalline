@@ -6,7 +6,7 @@
 
 use crystalline_index::{
     AutomationRun, DomainId, DomainKind, DueKey, LeaseClaim, LeaseHolder, PathChecksum, Store,
-    TursoStore,
+    TursoStore, WrittenPath,
 };
 
 /// Run a body against Turso (always) and Postgres (when configured).
@@ -402,7 +402,14 @@ async fn lease_carries_written_and_pr_url(store: &dyn Store) {
             .await
             .unwrap(),
     );
-    let paths = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let paths = |p: &[&str]| {
+        p.iter()
+            .map(|s| WrittenPath {
+                path: s.to_string(),
+                checksum: None,
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         store
             .note_automation_written(d, "ada", None, &paths(&["b.md", "a.md"]))
@@ -452,7 +459,8 @@ async fn lease_carries_written_and_pr_url(store: &dyn Store) {
     let lease = store.automation_lease(d, "evolve").await.unwrap().unwrap();
     let mut written = lease.written.clone();
     written.sort();
-    assert_eq!(written, paths(&["a.md", "b.md", "c.md"]));
+    assert_eq!(written, ["a.md", "b.md", "c.md"]);
+    assert_eq!(lease.written_checksums, [], "no note named a checksum");
     assert_eq!(lease.pr_url.as_deref(), Some("https://forge.test/pull/1"));
     // The token, the written paths and the unshared files never serialize.
     let shown = serde_json::to_value(&lease).unwrap();
@@ -498,4 +506,68 @@ async fn lease_carries_written_and_pr_url(store: &dyn Store) {
 parity!(
     written_paths_and_the_pull_request_ride_on_the_lease,
     lease_carries_written_and_pr_url
+);
+
+/// Beside a written path rides the checksum of what was written there last:
+/// a later note of the path replaces it, one without a checksum takes it
+/// away, and the other paths keep theirs.
+async fn a_lease_keeps_the_newest_checksum_of_a_written_path(store: &dyn Store) {
+    let d = domain(store, "eng").await;
+    store
+        .take_automation_lease(d, "evolve", &holder("inst-a", "cli"), T0, BEFORE_T0)
+        .await
+        .unwrap();
+    let (one, two) = ("1".repeat(64), "2".repeat(64));
+    let known = |path: &str, checksum: &str| PathChecksum {
+        path: path.to_string(),
+        checksum: checksum.to_string(),
+    };
+    for (path, checksum, expected) in [
+        ("notes/a.md", Some(&one), vec![known("notes/a.md", &one)]),
+        (
+            "b.md",
+            Some(&one),
+            vec![known("b.md", &one), known("notes/a.md", &one)],
+        ),
+        (
+            "notes/a.md",
+            Some(&two),
+            vec![known("b.md", &one), known("notes/a.md", &two)],
+        ),
+        ("notes/a.md", None, vec![known("b.md", &one)]),
+    ] {
+        let noted = WrittenPath {
+            path: path.to_string(),
+            checksum: checksum.cloned(),
+        };
+        store
+            .note_automation_written(d, "ada", Some("evolve"), &[noted])
+            .await
+            .unwrap();
+        let mut lease = store.automation_lease(d, "evolve").await.unwrap().unwrap();
+        lease.written_checksums.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(lease.written_checksums, expected, "{path} {checksum:?}");
+        assert!(
+            lease
+                .written
+                .iter()
+                .all(|p| p.ends_with(".md") && !p.starts_with('/')),
+            "{:?}",
+            lease.written
+        );
+        let shown = serde_json::to_value(&lease).unwrap();
+        assert!(shown.get("written_checksums").is_none(), "{shown}");
+    }
+    let mut written = store
+        .automation_lease(d, "evolve")
+        .await
+        .unwrap()
+        .unwrap()
+        .written;
+    written.sort();
+    assert_eq!(written, ["b.md", "notes/a.md"], "each path once");
+}
+parity!(
+    the_newest_checksum_of_a_written_path_rides_on_the_lease,
+    a_lease_keeps_the_newest_checksum_of_a_written_path
 );

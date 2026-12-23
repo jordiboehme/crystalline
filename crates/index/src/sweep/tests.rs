@@ -1037,6 +1037,179 @@ fn v102_suggests_what_the_resolver_would_have_found() {
     );
 }
 
+/// A graph node that is not one of the swept engrams, titled and addressed as
+/// given.
+fn outside(id: i64, domain: &str, title: &str, permalink: &str) -> GraphNode {
+    let mut node = node_of(&fact(id, permalink));
+    node.domain = domain.to_string();
+    node.title = title.to_string();
+    node
+}
+
+/// The title each broken link of a sweep is offered, by the link's line.
+fn offered(sweep: &SweepInput) -> BTreeMap<usize, Option<String>> {
+    detect(sweep)
+        .findings
+        .iter()
+        .filter(|f| f.rule == "V102")
+        .map(|f| {
+            let nearest = f
+                .evidence
+                .split_once("nearest is `")
+                .map(|(_, rest)| rest.trim_end_matches('`').to_string());
+            (f.line.expect("every link here has a line"), nearest)
+        })
+        .collect()
+}
+
+/// Which title a broken link is offered, over everything that decides it: the
+/// better score wins wherever it stands, an equal score goes to the title that
+/// sorts first, the threshold itself is near enough, a title or a permalink
+/// may carry the score, an engram without a title is never offered, and an
+/// engram of the sweep speaks for itself where its graph node says something
+/// else.
+#[test]
+fn v102_offers_the_best_title_and_the_first_of_equals() {
+    let titled = |id: i64, title: &str, permalink: &str| {
+        let mut f = fact(id, permalink);
+        f.title = title.to_string();
+        f
+    };
+    let mut sweep = input(vec![
+        titled(1, "Writer", "writer"),
+        // A near match before the exact one.
+        titled(2, "Deployment Pipeline Runbooks", "p-2"),
+        titled(3, "Deployment Pipeline Runbook", "p-3"),
+        // Three spellings with one score, the first by sort in the middle.
+        titled(4, "release checklist", "p-4"),
+        titled(5, "RELEASE CHECKLIST", "p-5"),
+        titled(6, "Release Checklist", "p-6"),
+        // Ten pairs of characters, of which the link below shares nine.
+        titled(7, "abcdefghijk", "p-7"),
+        // Only the permalink is close.
+        titled(8, "Something Else Entirely", "incident-response-steps"),
+        // No title, and one that is punctuation only.
+        titled(9, "", "without-any-title"),
+        titled(10, "!!!", "punctuation-for-a-title"),
+        titled(11, "Größe der Straße 東京", "p-11"),
+        titled(12, "x", "x"),
+        // An equal score as a swept engram and as a node outside the sweep.
+        titled(13, "shared words here", "p-13"),
+        titled(14, "Zebra Crossing Rules", "p-14"),
+    ]);
+    // The node of a swept engram under an older title is not a candidate.
+    let stale = sweep.graph.nodes.iter_mut().find(|n| n.id.0 == 14).unwrap();
+    stale.title = "Yellow Submarine Manual".to_string();
+    sweep.graph.nodes.extend([
+        outside(20, DOMAIN, "Shared Words Here", "p-20"),
+        outside(21, DOMAIN, "Only In The Graph", "p-21"),
+        outside(22, "other", "Kept In Another Domain", "p-22"),
+        // Sorts before every release checklist, but in another domain.
+        outside(23, "other", "AAA Release Checklist", "release-checklist"),
+    ]);
+    sweep.known_domains.push("other".to_string());
+
+    let cases = [
+        (
+            None,
+            "Deployment Pipeline Runbook",
+            Some("Deployment Pipeline Runbook"),
+        ),
+        (None, "Release Checklst", Some("RELEASE CHECKLIST")),
+        (None, "abcdefghijx", Some("abcdefghijk")),
+        (None, "abcdefghixx", None),
+        (
+            None,
+            "Incident Response Steps",
+            Some("Something Else Entirely"),
+        ),
+        (None, "Without Any Title", None),
+        (None, "Punctuation For A Title", Some("!!!")),
+        (
+            None,
+            "GRößE der Straße, 東京",
+            Some("Größe der Straße 東京"),
+        ),
+        (None, "x", None),
+        (None, "?!", None),
+        (None, "", None),
+        (None, "shared words here", Some("Shared Words Here")),
+        (None, "Yellow Submarine Manual", None),
+        (None, "Zebra Crossing Rule", Some("Zebra Crossing Rules")),
+        (None, "Only In The Graph", Some("Only In The Graph")),
+        (None, "Kept In Another Domain", None),
+        (
+            Some("other"),
+            "Kept In Another Domain",
+            Some("Kept In Another Domain"),
+        ),
+        (
+            Some("other"),
+            "Release Checklist",
+            Some("AAA Release Checklist"),
+        ),
+        (Some("other"), "Only In The Graph", None),
+        // An unregistered prefix is read as part of a title at home.
+        (Some("only"), "In The Graph", Some("Only In The Graph")),
+    ];
+    let mut expected = BTreeMap::new();
+    for (n, (domain, target, title)) in cases.into_iter().enumerate() {
+        let line = n + 1;
+        let mut reference = unresolved(1, target);
+        reference.line = Some(line);
+        if let Some(domain) = domain {
+            reference.target_domain = Some(domain.to_string());
+            reference.raw = format!("{domain}:{target}");
+        }
+        sweep.unresolved.push(reference);
+        expected.insert(line, title.map(str::to_string));
+    }
+    assert_eq!(offered(&sweep), expected);
+
+    // The order of the engrams and nodes decides nothing.
+    sweep.engrams.reverse();
+    sweep.graph.nodes.reverse();
+    assert_eq!(offered(&sweep), expected);
+}
+
+/// The titles are normalised for the first broken link and kept: one link and
+/// fifty take the same work, and links that ask for no title take none.
+#[test]
+fn v102_normalises_the_titles_once_for_all_broken_links() {
+    let normalised = |links: Vec<UnresolvedRef>| {
+        let mut retired = fact(3, "retired-page");
+        retired.status = "superseded".to_string();
+        let mut sweep = input(vec![fact(1, "writer"), fact(2, "runbook"), retired]);
+        sweep
+            .graph
+            .nodes
+            .push(outside(9, DOMAIN, "Outside", "outside"));
+        sweep.unresolved = links;
+        let graph = Graph::build(&sweep);
+        let titles = Titles::new(&sweep, &graph);
+        detect_unresolved(&sweep, &graph, &titles, &mut SweepReport::default());
+        titles.normalised.get()
+    };
+    let broken = |count: usize| -> Vec<UnresolvedRef> {
+        (0..count)
+            .map(|n| unresolved(1, &format!("Ghost {n}")))
+            .collect()
+    };
+
+    assert_eq!(normalised(broken(1)), 4, "three engrams and one node");
+    assert_eq!(normalised(broken(50)), 4, "the same for fifty links");
+    assert_eq!(normalised(broken(0)), 0, "no broken link");
+    assert_eq!(
+        normalised(vec![
+            unresolved(1, "../pumps/p-12.md"),
+            unresolved(1, "?!"),
+            unresolved(3, "Ghost"),
+        ]),
+        0,
+        "a path, a target without a letter and a retired engram ask for no title"
+    );
+}
+
 #[test]
 fn v103_flags_a_one_sided_reciprocal() {
     let mut sweep = input(vec![fact(1, "release-summary"), fact(2, "raw-transcript")]);

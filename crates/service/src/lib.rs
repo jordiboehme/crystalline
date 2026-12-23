@@ -36,6 +36,7 @@ pub mod remote_ctl;
 pub mod route;
 pub mod runs_in;
 mod secret_start;
+mod server_lag;
 mod session_end;
 #[cfg(windows)]
 mod session_end_windows;
@@ -88,9 +89,9 @@ pub use client::{
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::engine::{
-    ConvergenceReport, Engine, EngineError, OVERLAY_NEEDS_IDENTITY, REMOTE_APPLY_REFUSAL,
-    REVIEW_NO_STACKING, RenameStep, SectionAuthors, ShareActor, WriteBlock, WrittenAttachment,
-    WrittenReflectionAsset,
+    BackupChoice, ConfirmedTakeover, ConvergenceReport, Engine, EngineError, HistoryPage,
+    OVERLAY_NEEDS_IDENTITY, REMOTE_APPLY_REFUSAL, REVIEW_NO_STACKING, RenameStep, SectionAuthors,
+    ShareActor, TakeoverMode, WriteBlock, WrittenAttachment, WrittenReflectionAsset,
 };
 pub use crystalline_engine::harness_cli::{
     CliCapture, CliRun, SystemMcpRunner, run_harness_cli, run_harness_cli_capture,

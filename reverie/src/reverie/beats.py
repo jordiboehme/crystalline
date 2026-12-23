@@ -10,7 +10,7 @@ cron loop that ticks once a day still starts what was due at its tick.
 import asyncio
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -58,6 +58,9 @@ START_TOOLS_LIMIT_S = 90
 BEAT_STATUS_LIMIT_S = 240
 # A status without an answer for this long is logged once, so the wait shows in the log.
 STATUS_SLOW_S = 30
+# A beat that finds the same as the last one writes its result only this often, so the log shows
+# that the loop lives and does not repeat itself.
+SAME_RESULT_EVERY = timedelta(hours=1)
 
 type Data = dict[str, Any]
 type ModelFactory = Callable[[LoopSettings], Model]
@@ -215,7 +218,8 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
         )
 
     await check_tools(settings)
-    log.event("start_checks_passed", "the start checks passed")
+    # The model has a check of its own (`bedrock_check_passed`).
+    log.event("start_checks_passed", "the server checks passed")
     return version
 
 
@@ -277,17 +281,6 @@ def start_refused(error: str, **fields: Any) -> None:
     )
 
 
-def _beat_failed(loop: Loop, error: str, level: log.Level, **fields: Any) -> None:
-    log.event(
-        "beat_failed",
-        f"could not read what is due for the {loop.value} loop: {error}",
-        level=level,
-        loop=loop.value,
-        error=error,
-        **fields,
-    )
-
-
 class Runner:
     """The beats of every enabled loop and the runs they start (D2).
 
@@ -316,6 +309,8 @@ class Runner:
         self._unbindable: set[tuple[Loop, str]] = set()
         # What was last logged of a domain's `runs_on` and `reason`, so each is logged once.
         self._told: dict[tuple[Loop, str, str], str | None] = {}
+        # The due domains each loop last wrote, and when; none after a failed beat.
+        self._found: dict[Loop, tuple[list[str], datetime]] = {}
         self._next_stale: dict[Loop, int | None] = {}
         # D8: the server version the checks passed, and the re-check of a new one.
         self._version = version
@@ -344,9 +339,6 @@ class Runner:
         s = self._settings.loops[loop]
         if not self._may_start():
             return []
-        log.event(
-            "beat", f"checking what is due for the {loop.value} loop", loop=loop.value
-        )
         try:
             # run.rs: watch_loop. A failed status is logged; the next beat asks again.
             status = await _read_status(self._ctl[loop], loop, BEAT_STATUS_LIMIT_S)
@@ -360,15 +352,19 @@ class Runner:
                 )
             )
             # The next beat tries again, but a refusal or a token that ran out stays.
-            stays = isinstance(e, CtlRefused) or fields.get("status") in (401, 403)
-            _beat_failed(loop, error, "ERROR" if stays else "WARN", **fields)
+            stays = isinstance(e, CtlRefused) or (
+                fields.get("http_status") in (401, 403)
+            )
+            self._beat_failed(loop, error, "ERROR" if stays else "WARN", **fields)
             # What the last status said is no reason to ask again soon.
             self._next_stale[loop] = None
             return []
+        due = due_domains(status, s.domains)
+        self._tell_found(loop, due)
         self._note(loop, status, s.domains)
 
         started: list[str] = []
-        for domain in due_domains(status, s.domains):
+        for domain in due:
             key = (loop, domain)
             if key in self._unbindable or key in self._active:
                 continue
@@ -384,6 +380,44 @@ class Runner:
             task.add_done_callback(lambda _t, key=key: self._done(key))
             started.append(domain)
         return started
+
+    def _tell_found(self, loop: Loop, due: list[str]) -> None:
+        """Log what a beat found when it changed, else once per SAME_RESULT_EVERY.
+
+        A cron loop beats rarely, so its result is always logged.
+        """
+        now = self._clock.now()
+        last = self._found.get(loop)
+        if (
+            isinstance(self._settings.loops[loop].parsed_schedule, Due)
+            and last is not None
+            and last[0] == due
+            and now - last[1] < SAME_RESULT_EVERY
+        ):
+            return
+        self._found[loop] = (due, now)
+        log.event(
+            "beat",
+            f"due for the {loop.value} loop: {', '.join(due)}"
+            if due
+            else f"nothing is due for the {loop.value} loop",
+            loop=loop.value,
+            due=due,
+        )
+
+    def _beat_failed(
+        self, loop: Loop, error: str, level: log.Level, **fields: Any
+    ) -> None:
+        # The next good beat tells its result again, also when it is the same.
+        self._found.pop(loop, None)
+        log.event(
+            "beat_failed",
+            f"could not read what is due for the {loop.value} loop: {error}",
+            level=level,
+            loop=loop.value,
+            error=error,
+            **fields,
+        )
 
     def _note(self, loop: Loop, status: list[Data], allow: frozenset[str]) -> None:
         """Log a domain's `runs_on`, `reason` and `notes` when they change; keep the next
@@ -678,7 +712,7 @@ class Runner:
             await self.beat(loop)
         except Exception as e:  # noqa: BLE001 (a beat's own bug must not end the loop)
             fields = log.bug_fields(e)
-            _beat_failed(loop, fields.pop("error"), "ERROR", **fields)
+            self._beat_failed(loop, fields.pop("error"), "ERROR", **fields)
 
     def _due_wait(self, loop: Loop) -> float:
         """The poll interval, or sooner when a page falls due before it (D1)."""

@@ -827,8 +827,9 @@ pub async fn remove(
             status = 200,
             description = "Every actor holding drafts here, by name and count, \
                            ordered by actor. Empty when nobody is. \
-                           `actor_display` is the account's display name, \
-                           absent when it has none other than its login.",
+                           `actor_display` is the display name of the account \
+                           or the agent of the loops, absent when it has none \
+                           other than `actor`.",
             body = Object,
             example = json!({ "actors": [{ "actor": "ada", "entries": 3,
                 "actor_display": "Ada Lovelace" }] }),
@@ -1061,8 +1062,9 @@ fn single_domain(
                            three more keys say where the drafts stand. \
                            `my_drafts` counts this account's own draft \
                            changes, `drafts` counts every actor's (with \
-                           `actor_display`, the account's display name, when \
-                           it has one other than its login), and \
+                           `actor_display`, the display name of the account \
+                           or the agent of the loops, when it has one other \
+                           than its name), and \
                            `out_of_band` names the changed files in the folder \
                            the team reviewed that no draft accounts for - work \
                            written past review mode, which a client surfaces \
@@ -1712,8 +1714,10 @@ pub async fn sync_now(
                    restored, the Reflection opens with its folder as it is, \
                    and the next backup removes from the head of the branch \
                    every file the folder does not hold (the branch history \
-                   keeps them). The same as `crystalline reflect restore \
-                   --skip <domain>`.",
+                   keeps them). The restore of a takeover from another \
+                   server is stopped by an instance admin only: the old \
+                   folder comes back, and the backup waits for a choice. The \
+                   same as `crystalline reflect restore --skip <domain>`.",
     params(("domain" = String, Path, description = "The registered team domain.")),
     responses(
         (
@@ -1731,7 +1735,8 @@ pub async fn sync_now(
         (
             status = 403,
             description = "The caller is neither an instance admin nor a \
-                           manager of this domain, the request did not echo \
+                           manager of this domain, a manager asked to stop a \
+                           takeover, the request did not echo \
                            its CSRF token, this instance is read-only, or the \
                            trusted-header identity names a disabled account.",
             body = ProblemDetail,
@@ -1760,7 +1765,8 @@ pub async fn skip_reflection_restore(
     // An instance admin, or a manager of the domain, as for a pull by hand.
     // A domain the caller may not see is the 404 an unregistered name gets,
     // decided first, so it says nothing about the domain.
-    if identity.require_admin().is_err() {
+    let instance_admin = identity.require_admin().is_ok();
+    if !instance_admin {
         require_domain_read(&state, &identity, &domain).await?;
         identity.require_account()?;
         if let Some(right) = pull_right(&state, &identity, &domain).await? {
@@ -1772,7 +1778,11 @@ pub async fn skip_reflection_restore(
         }
     }
     refuse_read_only(&state)?;
-    match state.engine.skip_reflection_restore(&domain).await {
+    let skipped = state
+        .engine
+        .skip_reflection_restore(&domain, instance_admin)
+        .await;
+    match skipped {
         Ok(answer) => Ok(Json(answer)),
         Err(EngineError::Refused(text)) => Err(ApiError::conflict(text)),
         Err(e) => Err(e.into()),
@@ -3629,11 +3639,12 @@ pub struct ReviewBody {
                            and `discarded` per actor, `rooms_closed` for the \
                            co-editing rooms it ended, and `review` naming the \
                            mode the domain is in now. Beside an `actor` that \
-                           is an account with a display name other than its \
-                           login stands `actor_display`, and beside a list of \
-                           names `actors` (`contested_paths`, \
+                           is an account or an agent of the loops with a \
+                           display name other than its name stands \
+                           `actor_display`, and beside a list of names \
+                           `actors` (`contested_paths`, \
                            `contested_addresses`) stands `actors_display`, a \
-                           map from login to display name.",
+                           map from each such name to its display name.",
             body = Object,
             example = json!({
                 "domain": "eng",

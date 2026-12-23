@@ -22,19 +22,19 @@ use crate::docs::{agent, person, write};
 use crate::fixture::{engram, manifest};
 use crate::support::MockProvider;
 
-const REPO: &str = "acme/kb";
-const HOME: &str = "https://kb.example.com";
-const OTHER: &str = "https://other.example.com";
+pub(crate) const REPO: &str = "acme/kb";
+pub(crate) const HOME: &str = "https://kb.example.com";
+pub(crate) const OTHER: &str = "https://other.example.com";
 
-const OVERVIEW: &str =
+pub(crate) const OVERVIEW: &str =
     "# Overview\n\nFor people.\n\n## Night\n\nDeploys run at night, when the harbour is quiet.\n";
 /// A page with a section id, so it reads as the Reflection's own.
-const OWN: &str = "# Own\n\nMine.\n\n## Part\n<!-- r:aaaa1111 -->\n\nText.\n";
+pub(crate) const OWN: &str = "# Own\n\nMine.\n\n## Part\n<!-- r:aaaa1111 -->\n\nText.\n";
 const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nnot really a picture";
 
 /// The tracked branch: a MANIFEST that switches the Reflection on with
 /// `home` as its home, and one engram.
-fn main_tree(home: &str) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn main_tree(home: &str) -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([
         (
             "MANIFEST.md".to_string(),
@@ -57,12 +57,12 @@ fn forge(home: &str) -> Arc<MockProvider> {
 
 /// One instance: its config file, its domains root and its origin state
 /// all under `dir`, `public_url` as its address.
-struct Instance {
-    eng: Arc<Engine>,
-    dir: PathBuf,
+pub(crate) struct Instance {
+    pub(crate) eng: Arc<Engine>,
+    pub(crate) dir: PathBuf,
 }
 
-async fn instance(dir: &Path, mock: Arc<MockProvider>, public_url: &str) -> Instance {
+pub(crate) async fn instance(dir: &Path, mock: Arc<MockProvider>, public_url: &str) -> Instance {
     let config_path = dir.join("config.yaml");
     let cfg = if config_path.exists() {
         crystalline_core::config::load_yaml(&config_path).unwrap()
@@ -93,22 +93,22 @@ async fn instance(dir: &Path, mock: Arc<MockProvider>, public_url: &str) -> Inst
 }
 
 impl Instance {
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         self.dir.join("domains").join("eng")
     }
 
-    fn state_dir(&self) -> PathBuf {
+    pub(crate) fn state_dir(&self) -> PathBuf {
         self.dir.join("origins").join("eng")
     }
 
-    async fn connect(&self) -> Value {
+    pub(crate) async fn connect(&self) -> Value {
         self.eng
             .origin_add(REPO, Some("eng"), None, None, None, None)
             .await
             .unwrap()
     }
 
-    async fn state(&self) -> String {
+    pub(crate) async fn state(&self) -> String {
         self.eng.reflection_status("eng", &person()).await.unwrap()["state"]
             .as_str()
             .unwrap()
@@ -116,7 +116,7 @@ impl Instance {
     }
 
     /// One backup pass with the domain marked, as the daemon runs it.
-    async fn back_up(&self) -> Vec<(String, Result<BackupOutcome, String>)> {
+    pub(crate) async fn back_up(&self) -> Vec<(String, Result<BackupOutcome, String>)> {
         self.eng.mark_reflection_dirty("eng", BackupCause::Settled);
         self.eng
             .reflection_backup_tick(Instant::now() + Duration::from_secs(120))
@@ -126,7 +126,7 @@ impl Instance {
 
 /// The first home: connects, writes a page, a thread, a file and the pact,
 /// and backs them up. Answers the backup branch's head.
-async fn first_home(tmp: &Path, mock: &Arc<MockProvider>) -> String {
+pub(crate) async fn first_home(tmp: &Path, mock: &Arc<MockProvider>) -> String {
     let a = instance(&tmp.join("a"), mock.clone(), HOME).await;
     let added = a.connect().await;
     assert_eq!(
@@ -182,7 +182,7 @@ async fn first_home(tmp: &Path, mock: &Arc<MockProvider>) -> String {
 }
 
 /// The four files the first home backed up, below `reflections/`.
-const BACKED_UP: [&str; 4] = [
+pub(crate) const BACKED_UP: [&str; 4] = [
     "PACT.md",
     "assets/flow.png",
     "overview.md",
@@ -693,7 +693,7 @@ async fn a_restore_that_cannot_finish_is_ended_by_hand() {
     assert_eq!(added["reflection_restore"]["state"], "pending", "{added}");
     assert_eq!(b.state().await, "restoring");
 
-    let skipped = b.eng.skip_reflection_restore("eng").await.unwrap();
+    let skipped = b.eng.skip_reflection_restore("eng", true).await.unwrap();
     assert_eq!(skipped["skipped"], true, "{skipped}");
     assert_eq!(b.state().await, "on");
     assert!(!b.state_dir().join("reflections-restore.pending").exists());
@@ -706,7 +706,11 @@ async fn a_restore_that_cannot_finish_is_ended_by_hand() {
             .is_none()
     );
     // Nothing waits any more, and nothing is decided again.
-    let again = b.eng.skip_reflection_restore("eng").await.unwrap_err();
+    let again = b
+        .eng
+        .skip_reflection_restore("eng", true)
+        .await
+        .unwrap_err();
     assert!(again.to_string().contains("no restore"), "{again}");
     assert!(
         b.eng

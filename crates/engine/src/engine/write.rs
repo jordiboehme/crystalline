@@ -1022,6 +1022,7 @@ impl Engine {
         };
 
         // The store locks above are all released.
+        crate::run_writes::landed(&p.domain, &path, &markdown);
         self.announce(Change::Engram(EngramChanged {
             domain: p.domain.clone(),
             permalink: permalink.clone(),

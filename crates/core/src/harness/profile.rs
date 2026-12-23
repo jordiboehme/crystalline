@@ -6,12 +6,13 @@
 //! `Legacy` styles: their install code predates the table and keeps its own
 //! paths in [`super::harness_paths`]. Their rows still hold the config root
 //! and the skills folder, so every harness answers those two questions from
-//! one place. The four profile harnesses (Cursor, Kiro, Gemini CLI, Qwen
-//! Code) are described completely here; the facts come from each harness's
+//! one place. The profile harnesses (Cursor, Kiro, Gemini CLI, Qwen Code and
+//! OpenCode) are described completely here; the facts come from each harness's
 //! own documentation and from the files a real install leaves on disk.
 //!
 //! Pure data and pure path joins: nothing here reads a file or the PATH.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::HarnessKind;
@@ -25,6 +26,43 @@ pub enum Base {
     /// Copilot's home folder: `$COPILOT_HOME` when it is set and non-empty,
     /// `~/.copilot` otherwise.
     CopilotHome,
+    /// The XDG config folder: `$XDG_CONFIG_HOME` when it is set and
+    /// non-empty, `~/.config` otherwise, on every platform.
+    XdgConfig,
+}
+
+/// The folders every [`PathSpec`] resolves under, one per [`Base`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessRoots {
+    /// The home folder.
+    pub home: PathBuf,
+    /// Copilot's home folder.
+    pub copilot_home: PathBuf,
+    /// The XDG config folder.
+    pub xdg_config: PathBuf,
+}
+
+impl HarnessRoots {
+    /// This user's real folders, with `COPILOT_HOME` and `XDG_CONFIG_HOME`
+    /// read from the environment.
+    pub fn of_user() -> HarnessRoots {
+        let home = config::expand_tilde("~");
+        let xdg = std::env::var_os("XDG_CONFIG_HOME");
+        HarnessRoots {
+            copilot_home: super::copilot_home(),
+            xdg_config: xdg_config_home(xdg.as_deref(), &home),
+            home,
+        }
+    }
+}
+
+/// The XDG config folder for a value of `XDG_CONFIG_HOME`: an empty value
+/// counts as not set. Pure, so a test needs no environment variable.
+fn xdg_config_home(value: Option<&OsStr>, home: &Path) -> PathBuf {
+    match value {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => home.join(".config"),
+    }
 }
 
 /// A user-scope path: a base folder plus a relative path below it. An empty
@@ -54,27 +92,36 @@ impl PathSpec {
         }
     }
 
-    /// The path below the two given roots. Pure, so a test can resolve a
-    /// spec against a temporary folder without touching the environment.
-    pub fn resolve_in(&self, home: &Path, copilot_home: &Path) -> PathBuf {
+    /// A path below the XDG config folder.
+    pub const fn xdg_config(rel: &'static str) -> PathSpec {
+        PathSpec {
+            base: Base::XdgConfig,
+            rel,
+        }
+    }
+
+    /// The path below the given roots. Pure, so a test can resolve a spec
+    /// against a temporary folder without touching the environment.
+    pub fn resolve_in(&self, roots: &HarnessRoots) -> PathBuf {
         let base = match self.base {
-            Base::Home => home,
-            Base::CopilotHome => copilot_home,
+            Base::Home => &roots.home,
+            Base::CopilotHome => &roots.copilot_home,
+            Base::XdgConfig => &roots.xdg_config,
         };
         if self.rel.is_empty() {
-            base.to_path_buf()
+            base.clone()
         } else {
             base.join(self.rel)
         }
     }
 
-    /// The path below this user's real home folder and Copilot home.
+    /// The path below this user's real folders.
     pub fn resolve(&self) -> PathBuf {
-        self.resolve_in(&config::expand_tilde("~"), &super::copilot_home())
+        self.resolve_in(&HarnessRoots::of_user())
     }
 }
 
-/// The shape of the MCP entry a JSON `mcpServers` map takes.
+/// The shape of the MCP entry a JSON server map takes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EntryShape {
     /// Cursor's stdio entry, which carries `"type": "stdio"` beside the
@@ -82,6 +129,9 @@ pub enum EntryShape {
     CursorStdio,
     /// The plain `command` plus `args` entry.
     Plain,
+    /// A `"type": "local"` entry whose `command` is one array: the program,
+    /// then its arguments.
+    CommandArray,
 }
 
 /// How a harness registers an MCP server.
@@ -89,12 +139,14 @@ pub enum EntryShape {
 pub enum McpStyle {
     /// Registered by the legacy install code through the harness's own CLI.
     Legacy,
-    /// One entry under `map_key` in a JSON (or JSONC) file the harness reads.
+    /// One entry in the server map of a JSON (or JSONC) file the harness
+    /// reads.
     JsonEntry {
-        /// The file that holds the map.
-        file: PathSpec,
-        /// The top-level key of the server map.
-        map_key: &'static str,
+        /// The files that can hold the map, in the order the harness reads
+        /// them: an entry in a later file wins.
+        files: &'static [PathSpec],
+        /// The keys that lead from the top of the file to the server map.
+        keys: &'static [&'static str],
         /// The shape of the entry written under the map.
         shape: EntryShape,
     },
@@ -268,6 +320,7 @@ pub fn profile(kind: HarnessKind) -> &'static HarnessProfile {
         HarnessKind::Kiro => &KIRO,
         HarnessKind::Gemini => &GEMINI,
         HarnessKind::Qwen => &QWEN,
+        HarnessKind::OpenCode => &OPENCODE,
     }
 }
 
@@ -316,8 +369,8 @@ static COPILOT: HarnessProfile = HarnessProfile {
 static CURSOR: HarnessProfile = HarnessProfile {
     config_root: PathSpec::home(".cursor"),
     mcp: McpStyle::JsonEntry {
-        file: PathSpec::home(".cursor/mcp.json"),
-        map_key: "mcpServers",
+        files: &[PathSpec::home(".cursor/mcp.json")],
+        keys: &["mcpServers"],
         shape: EntryShape::CursorStdio,
     },
     hooks: HookDialect::FlatEventMap {
@@ -347,8 +400,8 @@ static CURSOR: HarnessProfile = HarnessProfile {
 static KIRO: HarnessProfile = HarnessProfile {
     config_root: PathSpec::home(".kiro"),
     mcp: McpStyle::JsonEntry {
-        file: PathSpec::home(".kiro/settings/mcp.json"),
-        map_key: "mcpServers",
+        files: &[PathSpec::home(".kiro/settings/mcp.json")],
+        keys: &["mcpServers"],
         shape: EntryShape::Plain,
     },
     hooks: HookDialect::KiroOwned {
@@ -370,8 +423,8 @@ static KIRO: HarnessProfile = HarnessProfile {
 static GEMINI: HarnessProfile = HarnessProfile {
     config_root: PathSpec::home(".gemini"),
     mcp: McpStyle::JsonEntry {
-        file: PathSpec::home(".gemini/settings.json"),
-        map_key: "mcpServers",
+        files: &[PathSpec::home(".gemini/settings.json")],
+        keys: &["mcpServers"],
         shape: EntryShape::Plain,
     },
     // Gemini CLI reads hook timeouts in milliseconds: 10 would be 10 ms.
@@ -397,8 +450,8 @@ static GEMINI: HarnessProfile = HarnessProfile {
 static QWEN: HarnessProfile = HarnessProfile {
     config_root: PathSpec::home(".qwen"),
     mcp: McpStyle::JsonEntry {
-        file: PathSpec::home(".qwen/settings.json"),
-        map_key: "mcpServers",
+        files: &[PathSpec::home(".qwen/settings.json")],
+        keys: &["mcpServers"],
         shape: EntryShape::Plain,
     },
     // Qwen Code's timeout unit is unverified: its hooks are documented as
@@ -415,6 +468,35 @@ static QWEN: HarnessProfile = HarnessProfile {
     pointer: PointerStyle::None,
     skills_write: PathSpec::home(".qwen/skills"),
     skills_reads: &[PathSpec::home(".qwen/skills")],
+    imports_hooks_from: &[],
+    command_spelling: CommandSpelling::Bare,
+    onboarding_verified: false,
+    project: None,
+};
+
+static OPENCODE: HarnessProfile = HarnessProfile {
+    config_root: PathSpec::xdg_config("opencode"),
+    // OpenCode reads both files, and a server in the later one replaces the
+    // one of the same name in the earlier one.
+    mcp: McpStyle::JsonEntry {
+        files: &[
+            PathSpec::xdg_config("opencode/opencode.json"),
+            PathSpec::xdg_config("opencode/opencode.jsonc"),
+        ],
+        keys: &["mcp", "servers"],
+        shape: EntryShape::CommandArray,
+    },
+    // OpenCode puts the instructions of an MCP server into its system
+    // prompt, so the routing block arrives without a hook.
+    hooks: HookDialect::None,
+    session_format: SessionFormat::Text,
+    pointer: PointerStyle::None,
+    skills_write: PathSpec::xdg_config("opencode/skills"),
+    skills_reads: &[
+        PathSpec::xdg_config("opencode/skills"),
+        PathSpec::home(".claude/skills"),
+        PathSpec::home(".agents/skills"),
+    ],
     imports_hooks_from: &[],
     command_spelling: CommandSpelling::Bare,
     onboarding_verified: false,
@@ -508,21 +590,57 @@ mod tests {
 
     #[test]
     fn a_path_spec_resolves_against_the_given_roots() {
-        let home = Path::new("/h");
-        let copilot = Path::new("/c");
+        let roots = HarnessRoots {
+            home: PathBuf::from("/h"),
+            copilot_home: PathBuf::from("/c"),
+            xdg_config: PathBuf::from("/x"),
+        };
         assert_eq!(
-            PathSpec::home(".cursor/mcp.json").resolve_in(home, copilot),
+            PathSpec::home(".cursor/mcp.json").resolve_in(&roots),
             PathBuf::from("/h/.cursor/mcp.json")
         );
         assert_eq!(
-            PathSpec::copilot_home("skills").resolve_in(home, copilot),
+            PathSpec::copilot_home("skills").resolve_in(&roots),
             PathBuf::from("/c/skills")
         );
         assert_eq!(
-            PathSpec::copilot_home("").resolve_in(home, copilot),
+            PathSpec::copilot_home("").resolve_in(&roots),
             PathBuf::from("/c"),
             "an empty rel is the base itself, without a trailing separator"
         );
+    }
+
+    #[test]
+    fn an_xdg_path_lies_below_the_xdg_config_root() {
+        let roots = HarnessRoots {
+            home: PathBuf::from("/h"),
+            copilot_home: PathBuf::from("/c"),
+            xdg_config: PathBuf::from("/x"),
+        };
+        assert_eq!(
+            PathSpec::xdg_config("tool/tool.json").resolve_in(&roots),
+            PathBuf::from("/x/tool/tool.json")
+        );
+        assert_eq!(
+            PathSpec::xdg_config("").resolve_in(&roots),
+            PathBuf::from("/x")
+        );
+    }
+
+    #[test]
+    fn the_xdg_config_root_is_the_variable_or_dot_config_in_the_home() {
+        let home = Path::new("/h");
+        assert_eq!(
+            xdg_config_home(Some(OsStr::new("/x")), home),
+            PathBuf::from("/x")
+        );
+        for not_set in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                xdg_config_home(not_set, home),
+                PathBuf::from("/h/.config"),
+                "{not_set:?}"
+            );
+        }
     }
 
     #[test]

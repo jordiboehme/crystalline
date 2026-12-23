@@ -297,7 +297,7 @@ impl Shared {
         if self.exit_code() != 0 || self.ready_logged.swap(true, Ordering::SeqCst) {
             return;
         }
-        log_ready(&ready_facts(
+        let facts = ready_facts(
             &self.engine.config(),
             &self.engine.auth_mcp_state(),
             self.engine.github_app_configured(),
@@ -305,7 +305,11 @@ impl Shared {
             http,
             self.pid,
             self.started.elapsed(),
-        ));
+        );
+        log_ready(
+            &facts,
+            tokio::runtime::Handle::current().metrics().num_workers(),
+        );
     }
 
     /// The status the process exits with.
@@ -856,6 +860,9 @@ pub async fn run_serve(
         ready_logged: AtomicBool::new(false),
         update: update.clone(),
     });
+    // A warning when the server was late (no free worker or no CPU), so a
+    // statement logged as slow then is not blamed on the database.
+    tokio::spawn(crate::server_lag::run_server_lag(shared.watch()));
     // The extension's bounded life: started now, so a stub that dies before
     // it ever attaches (Desktop quitting mid-spawn) still ends this daemon.
     if exit_when_idle {
@@ -946,6 +953,11 @@ pub async fn run_serve(
         Some(store) => Some(store),
         None => open_domain_access(&engine, &loaded.effective, pg_start.as_ref()).await?,
     };
+    // Before the backup task runs: a backup with nobody to ask names every
+    // person Someone.
+    if let Some(auth) = &accounts {
+        install_display_names(&engine, auth);
+    }
     // Who may read each env-defined team domain on an instance with a GitHub
     // App, recorded before anything is served so a private one is closed
     // from its first request on. A private record that cannot be written
@@ -1534,6 +1546,36 @@ fn warn_shadowed_domains(env: &overlay::EnvOverlay, registry: &GlobalConfig) {
     }
 }
 
+/// The display names a Reflection backup shows, read from the accounts.
+struct AccountNames(Arc<crate::rest::AuthStore>);
+
+#[async_trait::async_trait]
+impl crate::engine::DisplayNames for AccountNames {
+    async fn display(&self, logins: &[String]) -> HashMap<String, String> {
+        match self
+            .0
+            .display_names(logins.iter().map(String::as_str))
+            .await
+        {
+            Ok(names) => names,
+            // The backup goes out all the same, and a login never stands in
+            // for a name.
+            Err(e) => {
+                tracing::warn!(
+                    "reflection backup: the display names cannot be read, so its editors are named Someone: {e:#}"
+                );
+                HashMap::new()
+            }
+        }
+    }
+}
+
+/// Let the backups of `engine` ask `auth` for display names. The first store
+/// stays, as with the domain access.
+fn install_display_names(engine: &Engine, auth: &Arc<crate::rest::AuthStore>) {
+    engine.set_display_names(Arc::new(AccountNames(auth.clone())));
+}
+
 /// Open the accounts store the daemon keeps for domain access and the HTTP
 /// surface: in the owned Postgres database with the owner's connection
 /// settings, else the accounts file as [`crate::client::install_domain_access`]
@@ -1818,7 +1860,7 @@ fn ready_facts(
 
 /// The one INFO `ready` line after a start, on the foreground and the
 /// `--daemon` path alike.
-fn log_ready(facts: &ReadyFacts) {
+fn log_ready(facts: &ReadyFacts, workers: usize) {
     tracing::info!(
         target: "crystalline_service::daemon",
         version = env!("CARGO_PKG_VERSION"),
@@ -1830,6 +1872,7 @@ fn log_ready(facts: &ReadyFacts) {
         read_only = facts.read_only,
         http = facts.http.as_str(),
         domains = facts.domains,
+        workers = workers,
         elapsed = ?facts.elapsed,
         "ready"
     );
@@ -3525,6 +3568,8 @@ fn http_base(
     engine.set_domain_access(Arc::new(
         crate::scope::DomainAccess::new(auth.clone()).with_governor(engine.knowledge_governor()),
     ));
+
+    install_display_names(&engine, &auth);
 
     // And the same rule answers where this instance's pages are, for an HTTP
     // caller from its own headers and for a local one from the address this
@@ -5260,7 +5305,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || log_ready(&facts));
+        tracing::subscriber::with_default(subscriber, || log_ready(&facts, 3));
         let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert!(text.contains(" INFO "), "{text}");
         assert!(text.contains(" ready "), "{text}");
@@ -5275,6 +5320,7 @@ mod tests {
             "http=\"0.0.0.0:7411\"".to_string(),
             "domains=1".to_string(),
             "elapsed=1.5s".to_string(),
+            "workers=3".to_string(),
         ] {
             assert!(text.contains(&field), "{field} missing: {text}");
         }

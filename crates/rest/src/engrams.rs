@@ -350,11 +350,15 @@ fn listing_order(sort: Option<&str>, dir: Option<&str>) -> Result<SearchOrder, A
                            that page, so a client shows whose work it is. Both \
                            keys are absent on every ordinary read. \
                            `draft_owner_display` is the draft owner's display \
-                           name and `actor_display` maps each person's actor \
-                           (`human:<login>`) in the frontmatter's \
-                           `generated.by` and `verified[].by` to theirs; each \
-                           is absent when no such name has a display name \
-                           other than its login.",
+                           name. `actor_display` maps an actor in the \
+                           frontmatter's `generated.by` and `verified[].by` \
+                           to the name a person reads: a person's actor \
+                           (`human:<login>`) to the display name, an agent's \
+                           (`<client>/<version>-for-<login>`) to the client \
+                           without its version and who it works for, an agent \
+                           of the loops (`...-for-agent:<name>`) to its \
+                           display name. Each is absent when it would only \
+                           repeat the name.",
             body = Object,
             headers(
                 ("etag" = String, description = "The quoted \
@@ -2025,7 +2029,7 @@ pub async fn remove(
 /// comparison happened. See `engine::stale_edit_message`, which is its only
 /// source; the phrase is the seam this layer classifies on, so it is spelled
 /// once here rather than at each use.
-const STALE_EDIT: &str = "stale edit";
+pub(super) const STALE_EDIT: &str = "stale edit";
 
 /// The detail read of an engram, answered with `status` and its `ETag`.
 ///
