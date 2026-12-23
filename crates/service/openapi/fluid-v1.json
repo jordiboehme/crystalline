@@ -21035,7 +21035,7 @@
           },
           "can_cancel": {
             "type": "boolean",
-            "description": "Whether the cancel route has something to cancel: the new home is not\non GitHub as far as this server knows."
+            "description": "Whether the cancel route has something to cancel: true while the change\nis not on the connected branch, as far as this server knows."
           },
           "differs": {
             "type": "array",
@@ -21189,7 +21189,7 @@
         "properties": {
           "can_cancel": {
             "type": "boolean",
-            "description": "Whether the cancel route has something to cancel: the new home is not\non GitHub as far as this server knows."
+            "description": "Whether the cancel route has something to cancel: true while the change\nis not on the connected branch, as far as this server knows."
           },
           "domain": {
             "type": "string",

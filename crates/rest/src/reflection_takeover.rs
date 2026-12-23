@@ -102,8 +102,8 @@ pub struct ReflectionTakeover {
     /// when it waits for something else.
     #[schema(required)]
     next_try: Option<String>,
-    /// Whether the cancel route has something to cancel: the new home is not
-    /// on GitHub as far as this server knows.
+    /// Whether the cancel route has something to cancel: true while the change
+    /// is not on the connected branch, as far as this server knows.
     can_cancel: bool,
     /// Preview: the home the MANIFEST on GitHub names now.
     home: Option<String>,
@@ -158,8 +158,8 @@ pub struct ReflectionTakeoverRow {
     /// When the server tries again, RFC 3339.
     #[schema(required)]
     next_try: Option<String>,
-    /// Whether the cancel route has something to cancel: the new home is not
-    /// on GitHub as far as this server knows.
+    /// Whether the cancel route has something to cancel: true while the change
+    /// is not on the connected branch, as far as this server knows.
     can_cancel: bool,
 }
 

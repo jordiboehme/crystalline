@@ -3480,8 +3480,8 @@ export type ReflectionTakeover = {
      */
     backup_at?: string | null;
     /**
-     * Whether the cancel route has something to cancel: the new home is not
-     * on GitHub as far as this server knows.
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
      */
     can_cancel: boolean;
     /**
@@ -3563,8 +3563,8 @@ export type ReflectionTakeover = {
  */
 export type ReflectionTakeoverRow = {
     /**
-     * Whether the cancel route has something to cancel: the new home is not
-     * on GitHub as far as this server knows.
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
      */
     can_cancel: boolean;
     /**
