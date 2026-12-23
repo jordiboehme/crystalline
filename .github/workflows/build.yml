@@ -220,7 +220,7 @@ jobs:
       # osv-scanner can name the crates inside a shipped binary or container
       # image long after the release. The install action fetches a prebuilt
       # binary and checks it against the SHA-256 in its manifest.
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-auditable@0.7.8
 
@@ -461,7 +461,7 @@ jobs:
       # before, never the unpinned cargo-binstall download.
       - name: Install cargo-deb
         if: matrix.musl
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deb@3.8.0
           fallback: cargo-install
