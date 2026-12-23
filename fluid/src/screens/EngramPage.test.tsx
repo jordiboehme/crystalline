@@ -2283,6 +2283,21 @@ describe("the reading page follows the stream", () => {
     });
   });
 
+  it("names who changed it by the display name, not the login", async () => {
+    serve({ "/domains/eng/engrams/alpha": () => detailResponse() });
+    renderApp(engramRoute("eng", "alpha"));
+    await screen.findByRole("heading", { name: "Alpha" });
+    await connected();
+    act(() => {
+      stream().emit("engram", frame({ actor_display: "Ada Lovelace" }), "1:1");
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by Ada Lovelace$/,
+      );
+    });
+  });
+
   it("redraws an attachment image when a files event brings new bytes, and leaves the others", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let a = "1".repeat(64);

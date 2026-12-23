@@ -109,7 +109,9 @@ export function relativeTime(value: string, now: Date): string | null {
  * `human:name`, an automated job is `process:name` and an agent is
  * `name/version`. Each is turned around so the name comes first and the kind
  * follows it. An actor in none of those conventions is somebody else's
- * convention rather than a malformed one, so it is shown exactly as written.
+ * convention rather than a malformed one, so it is shown exactly as written,
+ * unless it comes with a display name: then it is the login of an account, as
+ * a change event names one.
  */
 export function formatActor(by: string, display?: string | null): string {
   const lower = by.toLowerCase();
@@ -123,7 +125,7 @@ export function formatActor(by: string, display?: string | null): string {
   if (slash > 0) {
     return `${by.slice(0, slash)} (agent, ${by.slice(slash + 1)})`;
   }
-  return by;
+  return personLabel(by, display);
 }
 
 /**

@@ -35,6 +35,20 @@ describe("an actor, as a reader reads it", () => {
 
   it("shows an actor in no convention it knows as written", () => {
     expect(formatActor("teambot")).toBe("teambot");
+    expect(formatActor("teambot", null)).toBe("teambot");
+  });
+
+  it("names a plain login by its display name", () => {
+    expect(formatActor("ada", "Ada Lovelace")).toBe("Ada Lovelace");
+  });
+
+  it("keeps an agent and a job as they are beside a display name", () => {
+    expect(formatActor("claude-code/2.1", "Ada Lovelace")).toBe(
+      "claude-code (agent, 2.1)",
+    );
+    expect(formatActor("process:indexer", "Ada Lovelace")).toBe(
+      "indexer (process)",
+    );
   });
 });
 
