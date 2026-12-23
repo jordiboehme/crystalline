@@ -497,7 +497,7 @@ When the domain is not connected or its Reflection is off, the button is not the
 
 Then the server does this, in this order:
 
-1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. On a domain that takes changes directly this is a commit of its own. On a domain that reviews changes, or when the branch refuses the commit, it is a pull request of its own.
+1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. When the MANIFEST says `sharing: direct`, this is a commit of its own. Otherwise, or when the branch refuses the commit, it is a pull request of its own.
 2. A pull request must be merged. The server looks for the merge about every five minutes.
 3. It closes the open editors, which save first. It copies the old `reflections/` folder aside and puts the backup in its place.
 
