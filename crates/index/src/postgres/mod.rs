@@ -2393,7 +2393,12 @@ impl ReadStore for PostgresStore {
         .fetch_all(conn.as_mut())
         .await
         .map_err(IndexError::from)?;
-        let mut out: Vec<StoredEngram> = rows.iter().map(stored_engram_from_row).collect();
+        // Each row goes as soon as it is mapped, so the domain's texts are not
+        // held twice.
+        let mut out: Vec<StoredEngram> = rows
+            .into_iter()
+            .map(|row| stored_engram_from_row(&row))
+            .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }

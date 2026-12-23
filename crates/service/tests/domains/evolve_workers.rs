@@ -617,10 +617,10 @@ async fn a_text_gone_after_the_listing_counts_as_unparsed() {
     assert_eq!(dangling(&value), ["charter"], "{value}");
 }
 
-/// A sweep of a virtual domain sends the store as many reads for fifty engrams
-/// as for five, and one of them brings all the texts. The caller's drafts do
-/// not change that: their own text wins, a draft at a path of its own is
-/// swept, and nobody else sees either.
+/// A sweep of a virtual domain sends the store as many content reads for fifty
+/// engrams as for five, and one of them brings all the texts. Only the reads of
+/// content are compared. The caller's drafts do not change that: their own text
+/// wins, a draft at a path of its own is swept, and nobody else sees either.
 async fn a_status_reads_a_virtual_domain_once_on(store: Arc<Mutex<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");

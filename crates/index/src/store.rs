@@ -1643,9 +1643,9 @@ pub(crate) fn folder_range(prefix: &str) -> (String, String) {
 }
 
 /// A stored engram's addressing plus its full markdown content and checksum.
-/// Returned by [`ReadStore::all_engram_contents`] to materialize a whole domain for
-/// `domain export`, and shaped so an export writes each engram back to disk
-/// verbatim.
+/// Returned by [`ReadStore::all_engram_contents`] to materialize a whole domain
+/// for `domain export` and for the evolve sweep of a virtual domain, and shaped
+/// so an export writes each engram back to disk verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredEngram {
     /// The domain-relative file path, forward-slashed, with the `.md` suffix.
