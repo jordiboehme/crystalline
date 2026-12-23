@@ -90,8 +90,9 @@ decision='
   def matrix: (capture("^(?<job>.+) \\([^()]*\\)$") | .job) // null;
 
   def cancelled_with($matrices):
+    # The brackets are needed: jq 1.8 binds `A and B as $m` as `(A and B) as $m`.
     .conclusion == "cancelled"
-    and (.name | matrix) as $m | $m != null and any($matrices[]; . == $m)
+    and ((.name | matrix) as $m | $m != null and any($matrices[]; . == $m))
     and any(.annotations[]; startswith("The strategy configuration was canceled because "))
     and all(.annotations[]; startswith("The strategy configuration was canceled because ")
                             or . == "The operation was canceled.");
