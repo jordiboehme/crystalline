@@ -6,8 +6,8 @@
 //! `Legacy` styles: their install code predates the table and keeps its own
 //! paths in [`super::harness_paths`]. Their rows still hold the config root
 //! and the skills folder, so every harness answers those two questions from
-//! one place. The four profile harnesses (Cursor, Kiro, Gemini CLI, Qwen
-//! Code) are described completely here; the facts come from each harness's
+//! one place. The profile harnesses (Cursor, Kiro, Gemini CLI, Qwen Code and
+//! OpenCode) are described completely here; the facts come from each harness's
 //! own documentation and from the files a real install leaves on disk.
 //!
 //! Pure data and pure path joins: nothing here reads a file or the PATH.
@@ -320,6 +320,7 @@ pub fn profile(kind: HarnessKind) -> &'static HarnessProfile {
         HarnessKind::Kiro => &KIRO,
         HarnessKind::Gemini => &GEMINI,
         HarnessKind::Qwen => &QWEN,
+        HarnessKind::OpenCode => &OPENCODE,
     }
 }
 
@@ -467,6 +468,35 @@ static QWEN: HarnessProfile = HarnessProfile {
     pointer: PointerStyle::None,
     skills_write: PathSpec::home(".qwen/skills"),
     skills_reads: &[PathSpec::home(".qwen/skills")],
+    imports_hooks_from: &[],
+    command_spelling: CommandSpelling::Bare,
+    onboarding_verified: false,
+    project: None,
+};
+
+static OPENCODE: HarnessProfile = HarnessProfile {
+    config_root: PathSpec::xdg_config("opencode"),
+    // OpenCode reads both files, and a server in the later one replaces the
+    // one of the same name in the earlier one.
+    mcp: McpStyle::JsonEntry {
+        files: &[
+            PathSpec::xdg_config("opencode/opencode.json"),
+            PathSpec::xdg_config("opencode/opencode.jsonc"),
+        ],
+        keys: &["mcp", "servers"],
+        shape: EntryShape::CommandArray,
+    },
+    // OpenCode puts the instructions of an MCP server into its system
+    // prompt, so the routing block arrives without a hook.
+    hooks: HookDialect::None,
+    session_format: SessionFormat::Text,
+    pointer: PointerStyle::None,
+    skills_write: PathSpec::xdg_config("opencode/skills"),
+    skills_reads: &[
+        PathSpec::xdg_config("opencode/skills"),
+        PathSpec::home(".claude/skills"),
+        PathSpec::home(".agents/skills"),
+    ],
     imports_hooks_from: &[],
     command_spelling: CommandSpelling::Bare,
     onboarding_verified: false,

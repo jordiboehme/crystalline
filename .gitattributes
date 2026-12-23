@@ -3,5 +3,6 @@
 * text=auto eol=lf
 # The exceptions: fixtures whose point is their exact bytes (CRLF line
 # endings, a binary file), so git keeps them as they are.
+crates/core/tests/fixtures/harness/opencode-settings-crlf.json -text
 crates/core/tests/fixtures/harness/qwen-settings-crlf.json -text
 crates/core/tests/fixtures/served-skill/** -text

@@ -334,6 +334,10 @@ mod tests {
     #[test]
     fn each_harness_gets_its_documented_minimal_entry() {
         assert_eq!(
+            desired_entry(HarnessKind::OpenCode, "crystalline").to_value(),
+            serde_json::json!({"type": "local", "command": ["crystalline", "mcp", "--harness", "opencode"]})
+        );
+        assert_eq!(
             desired_entry(HarnessKind::Cursor, TEST_PROGRAM).to_value(),
             serde_json::json!({"type": "stdio", "command": TEST_PROGRAM, "args": ["mcp", "--harness", "cursor"]})
         );

@@ -1,5 +1,5 @@
-//! Install and uninstall for the profile harnesses (Cursor, Kiro, Gemini CLI
-//! and Qwen Code): everything their profile row describes, written once.
+//! Install and uninstall for the profile harnesses (Cursor, Kiro, Gemini CLI,
+//! Qwen Code and OpenCode): everything their profile row describes, written once.
 //!
 //! The legacy three keep their own path in [`crate::install`]; `run_install`
 //! and `run_uninstall` there hand a profile harness over to this module.
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crystalline_core::harness::pointer;
 use crystalline_core::jsonc_edit::{self, Edit, JsonIn, JsoncError, SegBuf};
+use crystalline_core::version::version_at_least;
 use crystalline_core::{
     HarnessKind, HarnessRoots, HookDialect, McpStyle, PathSpec, PointerStyle, config,
 };
@@ -31,6 +32,7 @@ use crate::install::{
     ReconcileMode, SkillsReport, UninstallReport,
 };
 use crate::mcp_json::{self, EntryRow};
+use crate::program_version::{VERSION_PROBE_LIMIT, version_line};
 use crate::receipt::{self, InstallRecord, Receipt};
 use crate::skills_placement::{self, Folders, Placement};
 
@@ -109,6 +111,48 @@ fn refuse_project(harness: HarnessKind, project: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Refuse a harness whose installed version is too old for what install
+/// writes, before anything is read or written. A harness that is not
+/// installed or does not say its version is not held back.
+fn refuse_old_version(harness: HarnessKind) -> anyhow::Result<()> {
+    let oldest = match harness {
+        // OpenCode 1 reads another entry format and no `mcp.servers`.
+        HarnessKind::OpenCode => 2,
+        HarnessKind::ClaudeCode
+        | HarnessKind::Codex
+        | HarnessKind::Copilot
+        | HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen => return Ok(()),
+    };
+    let Some(line) = version_line(harness.cli(), VERSION_PROBE_LIMIT) else {
+        return Ok(());
+    };
+    let Some(version) = version_in(&line, harness.cli()) else {
+        return Ok(());
+    };
+    if !version_at_least(version, &format!("{oldest}.0.0")) {
+        let name = harness.display_name();
+        anyhow::bail!(
+            "{name} {version} is installed, but Crystalline needs {name} {oldest} or later. Update {name} and run the install again."
+        );
+    }
+    Ok(())
+}
+
+/// The version in a `--version` answer that is `1.2.3` or `<cli> v1.2.3`,
+/// without the `v`; `None` for any other text.
+fn version_in<'a>(line: &'a str, cli: &str) -> Option<&'a str> {
+    let line = line.trim();
+    let version = line
+        .strip_prefix(cli)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .unwrap_or(line);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    version_at_least(version, "0.0.0").then_some(version)
 }
 
 /// The text of a file and its parsed value: `Ok(None)` for a file that does
@@ -273,13 +317,14 @@ fn uninstall_mcp(run: &mut Run, force: bool) -> McpReport {
 /// another file is a notice.
 fn uninstall_entry(run: &mut Run, row: EntryRow, files: &[PathBuf], force: bool) -> McpReport {
     // The order of the statuses, and among equals the first file that is
-    // there, the one an install would take.
+    // there. (An install takes the last one that holds the entry.)
     let order = |(path, report): &(&PathBuf, McpReport)| {
         let rank = match report.status {
             "failed" => 0,
             "kept-customised" => 1,
-            "removed" | "removed-forced" => 2,
-            _ => 3,
+            "removed-forced" => 2,
+            "removed" => 3,
+            _ => 4,
         };
         (rank, !path.exists())
     };
@@ -292,6 +337,11 @@ fn uninstall_entry(run: &mut Run, row: EntryRow, files: &[PathBuf], force: bool)
     let Some((_, first)) = outcomes.next() else {
         return McpReport::new("not-present", None);
     };
+    let too = if matches!(first.status, "removed" | "removed-forced") {
+        " too"
+    } else {
+        ""
+    };
     for (path, other) in outcomes {
         let path = path.display();
         match (other.status, other.error) {
@@ -301,9 +351,12 @@ fn uninstall_entry(run: &mut Run, row: EntryRow, files: &[PathBuf], force: bool)
             ("kept-customised", _) => run.notices.push(format!(
                 "The MCP entry in {path} has your own changes, so it was kept. Run the uninstall with --force to remove it."
             )),
-            ("removed" | "removed-forced", _) => run
+            ("removed-forced", _) => run.notices.push(format!(
+                "The MCP entry in {path} had your own changes. It was removed{too}."
+            )),
+            ("removed", _) => run
                 .notices
-                .push(format!("The MCP entry in {path} was removed too.")),
+                .push(format!("The MCP entry in {path} was removed{too}.")),
             _ => {}
         }
     }
@@ -357,7 +410,7 @@ struct HookOutcome {
 fn hook_outcome(path: &Path, status: &'static str, written: bool, installed: bool) -> HookOutcome {
     HookOutcome {
         report: HooksReport {
-            path: path.display().to_string(),
+            path: Some(path.display().to_string()),
             session_start: status,
             stop: None,
             prompt: None,
@@ -376,16 +429,30 @@ fn hook_failed(path: &Path, error: String) -> HookOutcome {
     }
 }
 
+/// The outcome for a harness without a session hook: nothing to do, and
+/// nothing went wrong.
+fn hook_not_needed() -> HookOutcome {
+    HookOutcome {
+        report: HooksReport {
+            path: None,
+            session_start: "not-needed",
+            stop: None,
+            prompt: None,
+            subagent_start: None,
+            written: false,
+        },
+        installed: false,
+        error: None,
+    }
+}
+
 /// Add the session hook running `program`, or rewrite an older spelling of
 /// ours in place.
 fn install_hook(run: &mut Run, program: &str) -> HookOutcome {
     let harness = run.harness;
     let dialect = &harness.profile().hooks;
     let Some(path) = run.hook_file() else {
-        return hook_failed(
-            Path::new(""),
-            "this harness has no session hook".to_string(),
-        );
+        return hook_not_needed();
     };
     let command = hook_dialect::session_command(harness, program);
     let text = match read_text(&path) {
@@ -446,7 +513,7 @@ fn install_hook(run: &mut Run, program: &str) -> HookOutcome {
 fn uninstall_hook(run: &mut Run) -> HookOutcome {
     let dialect = &run.harness.profile().hooks;
     let Some(path) = run.hook_file() else {
-        return hook_outcome(Path::new(""), "absent", false, false);
+        return hook_not_needed();
     };
     let (text, root) = match read_parsed(&path) {
         Ok(Some(found)) => found,
@@ -625,12 +692,19 @@ fn install_skills(
 // --- notices -------------------------------------------------------------------------
 
 /// The version-skew notice for the program a profile harness runs. The bare
-/// spelling is the legacy PATH check; an absolute one, which an install takes
-/// from PATH (or this binary), is asked directly.
+/// spelling is the legacy PATH check, whose sentences speak of the hooks; an
+/// absolute one, which an install takes from PATH (or this binary), and the
+/// bare one of a harness without a hook are asked directly.
 fn program_notice(harness: HarnessKind, program: &str) -> Option<String> {
-    if program == "crystalline" {
+    let bare = program == "crystalline";
+    if bare && harness.profile().hooks.file().is_some() {
         return install::path_binary_notice();
     }
+    let runs = if bare {
+        "`crystalline` from your PATH".to_string()
+    } else {
+        format!("{program}, the crystalline on your PATH")
+    };
     let mine = env!("CARGO_PKG_VERSION");
     let out = crystalline_core::thread_env::strip_from(&mut std::process::Command::new(program))
         .arg("--version")
@@ -645,11 +719,11 @@ fn program_notice(harness: HarnessKind, program: &str) -> Option<String> {
     match version {
         Some(v) if v == mine => None,
         Some(v) => Some(format!(
-            "{} runs {program}, the crystalline on your PATH, which is version {v}, not this binary's {mine}. Upgrade it, or put this binary first on your PATH and run the install again.",
+            "{} runs {runs}, which is version {v}, not this binary's {mine}. Upgrade it, or put this binary first on your PATH and run the install again.",
             harness.display_name()
         )),
         None => Some(format!(
-            "{} runs {program}, the crystalline on your PATH, but it did not answer --version. Check which crystalline your PATH finds and run the install again.",
+            "{} runs {runs}, but it did not answer --version. Check which crystalline your PATH finds and run the install again.",
             harness.display_name()
         )),
     }
@@ -702,7 +776,8 @@ fn harness_notes(harness: HarnessKind, book: &Receipt, hook_done: bool) -> Vec<S
         HarnessKind::ClaudeCode
         | HarnessKind::Codex
         | HarnessKind::Copilot
-        | HarnessKind::Gemini => {}
+        | HarnessKind::Gemini
+        | HarnessKind::OpenCode => {}
     }
     notes
 }
@@ -741,6 +816,7 @@ fn save_receipt(
 pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<()> {
     let harness = opts.harness;
     refuse_project(harness, opts.project)?;
+    refuse_old_version(harness)?;
     let mut run = Run::new(harness);
     let receipt_path = receipt::receipt_path().ok();
     let mut book = receipt_path
@@ -749,7 +825,11 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
         .unwrap_or_default();
     let prior = book.find(harness.id(), "user", None).cloned();
 
-    let (program, program_warning) = if opts.skip_mcp && opts.skip_hooks {
+    // Without a session hook there is nothing to skip: the part is reported
+    // as not needed either way.
+    let has_hook = run.hook_file().is_some();
+    let writes_hook = has_hook && !opts.skip_hooks;
+    let (program, program_warning) = if opts.skip_mcp && !writes_hook {
         (String::new(), None)
     } else {
         program_for(&run, false)
@@ -757,7 +837,7 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
 
     // A failed MCP part carries its reason in its own report line.
     let mcp = (!opts.skip_mcp).then(|| install_mcp(&mut run, &program));
-    let hook = (!opts.skip_hooks).then(|| install_hook(&mut run, &program));
+    let hook = (writes_hook || !has_hook).then(|| install_hook(&mut run, &program));
     if let Some(error) = hook.as_ref().and_then(|h| h.error.clone()) {
         run.notices
             .push(format!("The session hook was not installed: {error}."));
@@ -1248,8 +1328,74 @@ mod tests {
             assert_eq!(report.path, Some(files[1].display().to_string()));
             assert_eq!(text(&files[1]), second, "unchanged");
             assert!(!text(&files[0]).contains("crystalline"));
-            assert!(run.notices[0].contains("was removed too"));
+            assert_eq!(
+                run.notices,
+                [format!(
+                    "The MCP entry in {} was removed.",
+                    files[0].display()
+                )],
+                "nothing else was removed, so there is no \"too\""
+            );
         }
+    }
+
+    /// An entry with the person's changes that --force took out matters more
+    /// than one that was ours, whichever file it was in.
+    #[test]
+    fn a_forced_removal_is_the_report_and_names_the_persons_changes() {
+        for (first, second, forced, other) in [
+            (OURS, THEIRS, 1, "The MCP entry in {} was removed too."),
+            (THEIRS, OURS, 0, "The MCP entry in {} was removed too."),
+            (
+                THEIRS,
+                THEIRS,
+                0,
+                "The MCP entry in {} had your own changes. It was removed too.",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = candidates(tmp.path(), Some(first), Some(second));
+            let mut run = run_in(HarnessKind::Gemini, tmp.path());
+            let report = uninstall_entry(&mut run, TWO_FILES, &files, true);
+            assert_eq!(report.status, "removed-forced");
+            assert_eq!(report.path, Some(files[forced].display().to_string()));
+            let shown = files[1 - forced].display().to_string();
+            assert_eq!(run.notices, [other.replace("{}", &shown)]);
+        }
+    }
+
+    #[test]
+    fn a_version_answer_is_the_bare_version_or_the_name_and_the_version() {
+        for (line, version) in [
+            ("1.1.4", Some("1.1.4")),
+            ("v2.5.1", Some("2.5.1")),
+            ("opencode v2.5.1", Some("2.5.1")),
+            ("opencode 2.0.0-beta.1\r", Some("2.0.0-beta.1")),
+            ("local", None),
+            ("", None),
+            ("opencode", None),
+            ("hello 1.2.3", None),
+            ("1.2", None),
+        ] {
+            assert_eq!(version_in(line, "opencode"), version, "{line:?}");
+        }
+    }
+
+    /// A harness without a session hook: nothing is written and nothing
+    /// failed, for an install, an uninstall and the session refresh.
+    #[test]
+    fn a_harness_without_a_session_hook_needs_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = run_in(HarnessKind::OpenCode, tmp.path());
+        for outcome in [
+            install_hook(&mut run, "crystalline"),
+            uninstall_hook(&mut run),
+        ] {
+            assert_eq!(outcome.report.session_start, "not-needed");
+            assert!(outcome.report.path.is_none() && outcome.error.is_none());
+            assert!(!outcome.installed && !outcome.report.written);
+        }
+        assert!(!tmp.path().join(".config").exists());
     }
 
     #[test]

@@ -108,9 +108,11 @@ fn translate_command(harness: HarnessKind, file: &ArtifactFile) -> Translated {
         },
         HarnessKind::Copilot => Translated::Unsupported,
         // The profile harnesses provision skills only.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            Translated::Unsupported
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => Translated::Unsupported,
     }
 }
 
@@ -133,9 +135,14 @@ fn translate_agent(harness: HarnessKind, file: &ArtifactFile) -> Translated {
             render_agent(file, &stem, harness, AgentTarget::Markdown)
         }
         // The profile harnesses provision skills only.
-        (_, HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen) => {
-            Translated::Unsupported
-        }
+        (
+            _,
+            HarnessKind::Cursor
+            | HarnessKind::Kiro
+            | HarnessKind::Gemini
+            | HarnessKind::Qwen
+            | HarnessKind::OpenCode,
+        ) => Translated::Unsupported,
     }
 }
 
