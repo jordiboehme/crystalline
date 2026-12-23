@@ -248,6 +248,7 @@ mod tests {
             std::fs::create_dir_all(at("ct-9-1").join(name)).unwrap();
         }
         std::fs::create_dir(at("ct-9-2")).unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut kept = vec!["ct-8-0", "ct-8-1", "ct-8-2"];
         #[cfg(unix)]
         {

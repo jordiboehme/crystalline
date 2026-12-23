@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{BackupSources, ReflectionConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::TursoStore;
 use crystalline_remote::provider::ProposalState;
 use crystalline_remote::reflections_backup::{BACKUP_BRANCH, BackupOutcome};
 use crystalline_service::collab::session::{CollabSessions, Joined};
@@ -1608,7 +1608,7 @@ async fn an_instance_that_does_not_hold_the_domain_is_refused_on_postgres() {
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .unwrap();
-        let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+        let store: Arc<Mutex<dyn crystalline_index::Store>> = Arc::new(Mutex::new(store));
         let cfg = crystalline_core::config::load_yaml(&b.dir.join("config.yaml")).unwrap();
         let eng = Engine::new(store, cfg, None, Some(b.dir.join("config.yaml")))
             .with_origin_provider(mock.clone())
