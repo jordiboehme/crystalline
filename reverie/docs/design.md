@@ -220,7 +220,7 @@ The values that differ per loop live in one table in the code, with the version 
 - Prompt caching on for the system prompt, the tool definitions and the messages.
 - `UsageLimits`: `request_limit = max_turns`, always passed. Reaching it is a failed run (D7).
 - The cost cap is checked by the runner after each model response, not by Pydantic AI's `cost_limit`, which only warns
-  when it has no price for the model (checked at Pydantic AI 2.82.0). Reaching it is a failed run (D7).
+  when it has no price for the model (checked at Pydantic AI 2.84.0). Reaching it is a failed run (D7).
 - The cost cap needs a price for the model. When Pydantic AI's price data does not know `model_id`, the prices come from
   `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK` (USD per million tokens; cache reads and
   writes at the model family's usual ratios, stated in the code). With a cap set and no price known, the runner refuses to

@@ -2,7 +2,7 @@
 
 Names read in the installed source: `botocore/exceptions.py` `ClientError` (`response`,
 `operation_name`); `botocore/credentials.py` `create_credential_resolver` (the order of the
-chain); `pydantic_ai/models/bedrock.py:223` `_map_api_errors`, which keeps botocore's exception
+chain); `pydantic_ai/models/bedrock.py:224` `_map_api_errors`, which keeps botocore's exception
 as the cause of its own.
 """
 
@@ -341,7 +341,7 @@ def model_failure(e: BaseException, model: str = "") -> Failure | None:
 def _ask(model: BedrockConverseModel) -> None:
     """The smallest request, by the operation a run uses, so it needs the same IAM action.
 
-    Pydantic AI streams when it knows the model's maximum output (models/bedrock.py:1383).
+    Pydantic AI streams when it knows the model's maximum output (models/bedrock.py:1450).
     """
     client = cast("Any", model).client
     request: Data = {
