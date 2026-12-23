@@ -11,7 +11,9 @@
 //! is in a release build. A built `crystalline` program that carries the
 //! feature through a test build's feature unification is left alone: only a
 //! test binary, which cargo puts in a `deps` folder, is redirected. A test
-//! that starts such a program sets the program's folders itself.
+//! that starts such a program sets the program's folders itself. Doctests
+//! and examples do not run from `deps` either, so one that needs a config or
+//! state folder sets it itself too.
 //!
 //! The folder is `ct-<pid>-<n>` in the temporary folder. A process that
 //! makes one removes those of the same user that are older than a day.
