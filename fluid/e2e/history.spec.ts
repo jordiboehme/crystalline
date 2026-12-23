@@ -282,6 +282,14 @@ function toggle(page: Page): Locator {
   return page.getByRole("button", { name: "History", exact: true });
 }
 
+/** "Yes, restore it", once it takes an answer: not in its first half second. */
+async function answerable(dialog: Locator): Promise<Locator> {
+  const yes = dialog.getByRole("button", { name: "Yes, restore it" });
+  await expect(yes).toBeVisible();
+  await dialog.page().waitForTimeout(600);
+  return yes;
+}
+
 test("an editor reads a version, restores it, and works by keyboard alone", async ({
   page,
 }) => {
@@ -346,9 +354,7 @@ test("an editor reads a version, restores it, and works by keyboard alone", asyn
 
   // One question, then an ordinary save.
   await dialog.getByRole("button", { name: "Restore this version" }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Yes, restore it" }),
-  ).toBeFocused();
+  await expect(await answerable(dialog)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toHaveCount(0);
   await expect(article).toContainText("The bell rings every hour.");
@@ -387,7 +393,7 @@ test("a page that changed is not written, and is loaded again", async ({
   const moved = now.content.replace("silent today", "being painted");
   const saved = await saveEngram(page, permalink, moved, now.checksum);
   expect(saved.ok(), await saved.text()).toBeTruthy();
-  await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+  await (await answerable(dialog)).click();
   await expect(dialog.getByRole("alert")).toHaveText(
     "The page changed since you opened this version. Nothing was restored.",
   );
@@ -512,6 +518,100 @@ for (const [how, width] of [
   });
 }
 
+test.describe("by touch and by a held key", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  /** The dialog of a version, and how many restores were sent. */
+  async function openVersion(page: Page) {
+    await signIn(page);
+    const permalink = await createEngram(page, "The bell is silent today.\n");
+    const fake = await fakeHistory(page, {
+      restore: (route) => answer(route, { checksum: "x" }),
+    });
+    await page.goto(`d/${DOMAIN}/e/${permalink}`);
+    await toggle(page).click();
+    await section(page)
+      .getByRole("listitem")
+      .getByRole("button")
+      .first()
+      .click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator(".cm-deletedChunk")).toBeVisible();
+    return {
+      dialog,
+      offer: dialog.getByRole("button", { name: "Restore this version" }),
+      restores: () =>
+        fake.asked.filter((one) => one.startsWith("/restore")).length,
+    };
+  }
+
+  test("two taps as Safari sends them ask, and do not answer", async ({
+    page,
+  }) => {
+    const { dialog, offer, restores } = await openVersion(page);
+    const box = await offer.boundingBox();
+    if (box === null) throw new Error("no button to restore");
+    const at = { x: box.x + box.width - 6, y: box.y + box.height / 2 };
+    // Safari on a phone gives every tap a click with `detail` 1, also the
+    // second of a double tap, where Chromium counts to 2. So both clicks are
+    // made here. The second says it came 300 ms after the first, whatever
+    // time this machine takes.
+    const hit = await page.evaluate(async ({ x, y }) => {
+      const tap = (timeStamp?: number) => {
+        const click = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+          clientX: x,
+          clientY: y,
+        });
+        if (timeStamp !== undefined) {
+          Object.defineProperty(click, "timeStamp", { value: timeStamp });
+        }
+        const under = document.elementFromPoint(x, y);
+        under?.dispatchEvent(click);
+        return { name: under?.textContent, timeStamp: click.timeStamp };
+      };
+      const first = tap();
+      while (document.elementFromPoint(x, y)?.textContent === first.name) {
+        await new Promise(requestAnimationFrame);
+      }
+      return [first.name, tap(first.timeStamp + 300).name];
+    }, at);
+    expect(hit).toEqual(["Restore this version", "Yes, restore it"]);
+    // A restore would be sent, and the dialog gone, long before this.
+    await page.waitForTimeout(1000);
+    expect(restores()).toBe(0);
+    await expect(
+      dialog.getByRole("button", { name: "Yes, restore it" }),
+    ).toHaveAttribute("aria-disabled", "false");
+
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(dialog).toHaveCount(0);
+    expect(restores()).toBe(1);
+  });
+
+  test("a held Enter asks, and does not answer", async ({ page }) => {
+    const { dialog, offer, restores } = await openVersion(page);
+    await offer.focus();
+    await page.keyboard.down("Enter");
+    const yes = await answerable(dialog);
+    await expect(yes).toBeFocused();
+    // Down again without an up is a repeat, here past the first half second.
+    for (let n = 0; n < 5; n += 1) {
+      await page.keyboard.down("Enter");
+    }
+    await page.waitForTimeout(1000);
+    expect(restores()).toBe(0);
+    await expect(yes).toHaveAttribute("aria-disabled", "false");
+
+    await page.keyboard.up("Enter");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    expect(restores()).toBe(1);
+  });
+});
+
 test("a failed restore leaves its answers in view on a small phone", async ({
   page,
 }) => {
@@ -534,7 +634,7 @@ test("a failed restore leaves its answers in view on a small phone", async ({
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Restore this version" }).click();
   const box = await dialog.boundingBox();
-  await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+  await (await answerable(dialog)).click();
   await expect(dialog.getByRole("alert")).toBeInViewport({ ratio: 1 });
   for (const name of ["Cancel", "Yes, restore it"]) {
     await expect(dialog.getByRole("button", { name })).toBeInViewport({
@@ -621,7 +721,7 @@ test("a Reflection page restores a version, and a held page says why", async ({
     await panel.getByRole("button", { name: /Server backup/ }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Restore this version" }).click();
-    await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+    await (await answerable(dialog)).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("article")).toContainText(
       "The bell rings every hour.",
@@ -757,7 +857,7 @@ test.describe("pictures of every state", () => {
         await shot("11-dialog-confirm");
         fake.restore = (route) =>
           answer(route, { problem: 412, detail: "stale edit" });
-        await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+        await (await answerable(dialog)).click();
         await expect(dialog.getByRole("alert")).toBeVisible();
         await shot("12-dialog-stale");
 
@@ -789,7 +889,7 @@ test.describe("pictures of every state", () => {
         await shot("18b-dialog-long-confirm-640");
         fake.restore = (route) =>
           answer(route, { problem: 503, detail: "GitHub does not answer." });
-        await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+        await (await answerable(dialog)).click();
         await expect(dialog.getByRole("alert")).toBeVisible();
         await shot("18c-dialog-long-failed-640");
         await page.setViewportSize({ width, height: width > 600 ? 800 : 844 });
@@ -841,7 +941,7 @@ test.describe("pictures of every state", () => {
         await dialog
           .getByRole("button", { name: "Restore this version" })
           .click();
-        await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+        await (await answerable(dialog)).click();
         await expect(dialog).toHaveCount(0);
         await shot("17-restored");
       });

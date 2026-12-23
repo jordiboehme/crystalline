@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import {
   act,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -714,6 +715,33 @@ describe("a restore", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(calls(RESTORE)).toHaveLength(1);
+  });
+
+  it("takes no answer in the first half second", async () => {
+    mount();
+    const dialog = await openVersion();
+    const offer = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
+    // The clicks say themselves when they came, so the test needs no speed.
+    const click = (button: HTMLElement, timeStamp: number) => {
+      const event = createEvent.click(button, { detail: 1 });
+      Object.defineProperty(event, "timeStamp", { value: timeStamp });
+      fireEvent(button, event);
+    };
+    const before = performance.now();
+    click(offer, before);
+    const yes = within(dialog).getByRole("button", { name: "Yes, restore it" });
+    const opened = performance.now();
+    click(yes, before + 499);
+    // A restore that was sent would say so on the button.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(calls(RESTORE)).toHaveLength(0);
+    expect(yes).toHaveAttribute("aria-disabled", "false");
+    click(yes, opened + 500);
+    await waitFor(() => {
+      expect(calls(RESTORE)).toHaveLength(1);
+    });
   });
 
   it("goes back to the button on Cancel and writes nothing", async () => {

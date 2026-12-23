@@ -363,6 +363,9 @@ function VersionText({
   );
 }
 
+/** So long the question takes no yes: nobody has read it yet. */
+const UNREAD_MS = 500;
+
 /** The one question before a restore, in the place of the dialog's buttons. */
 function Question({
   saves,
@@ -382,7 +385,9 @@ function Question({
   const id = useId();
   const what = useId();
   const yes = useRef<HTMLButtonElement>(null);
+  const openedAt = useRef(Infinity);
   useEffect(() => {
+    openedAt.current = performance.now();
     yes.current?.focus();
   }, []);
   return (
@@ -426,10 +431,17 @@ function Question({
           type="button"
           aria-disabled={pending}
           className={`${BUTTON.primary} aria-disabled:opacity-50`}
+          // This button lies where the one that asked was and has the focus,
+          // so the rest of a double click, a double tap or a held key lands
+          // here. None of them is an answer.
+          onKeyDown={(event) => {
+            if (event.repeat) event.preventDefault();
+          }}
           onClick={(event) => {
-            // The button lies where the one that asked was, so the rest of a
-            // double click lands here. It is no answer. By keyboard it is 0.
-            if (!pending && event.detail <= 1) onYes();
+            // The time, because Safari on a phone counts every tap as a first
+            // one; the count, for a system with a slow double click.
+            const unread = event.timeStamp - openedAt.current < UNREAD_MS;
+            if (!pending && !unread && event.detail <= 1) onYes();
           }}
         >
           {pending ? "Restoring" : "Yes, restore it"}
