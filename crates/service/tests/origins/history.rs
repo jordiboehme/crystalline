@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crystalline_core::Generated;
 use crystalline_core::threads::Author;
+use crystalline_core::time::{self, OffsetStamp};
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::FileCommit;
 use crystalline_service::engine::EngineError;
@@ -15,7 +17,7 @@ use crystalline_service::{Engine, HistoryPage, ReflectionCaller, Scope};
 use serde_json::{Value, json};
 
 use super::origin::{commit_files, engine_with, engram, manifest, manifest_sharing_direct};
-use crate::support::MockProvider;
+use crate::support::{MockProvider, sha256_hex};
 
 pub(super) const ALPHA: &str = "notes/alpha.md";
 
@@ -113,6 +115,30 @@ fn account(name: &str) -> ReflectionCaller {
 }
 
 const PAGE: HistoryPage<'static> = HistoryPage::Engram("alpha");
+
+/// `text` without its `generated` line, and who and when that line names.
+pub(super) fn stamped(text: &str) -> (String, Option<Generated>) {
+    let generated = crystalline_core::parse_engram(text)
+        .unwrap()
+        .frontmatter
+        .generated;
+    let rest = crystalline_core::emit::remove_frontmatter_field(text, "generated");
+    (rest, generated)
+}
+
+/// `text` is `old` with nothing changed but its stamp: `who`, no model, and a
+/// time from `since` on.
+pub(super) fn assert_restored(text: &str, old: &[u8], who: &str, since: OffsetStamp) {
+    let (rest, generated) = stamped(text);
+    assert_eq!(rest, std::str::from_utf8(old).unwrap());
+    let generated = generated.unwrap();
+    assert_eq!((generated.by.as_str(), &generated.model), (who, &None));
+    assert!(generated.at.unwrap() >= since, "{text}");
+}
+
+fn seconds_ago() -> OffsetStamp {
+    (time::now() - time::seconds(1)).to_offset_utc()
+}
 
 impl Team {
     async fn history(&self, n: u32) -> Value {
@@ -787,13 +813,64 @@ async fn a_restore_writes_the_old_text_at_todays_address() {
 
     let page = team.read("alpha", &person()).await;
     let checksum = page["checksum"].as_str().unwrap().to_string();
+    let since = seconds_ago();
     let receipt = restore(old.clone(), checksum).await.unwrap();
     assert_eq!(receipt["permalink"], "alpha", "{receipt}");
-    assert_eq!(file(), engram("Alpha", "alpha", "old"));
+    let saved = String::from_utf8(file()).unwrap();
+    assert_restored(
+        &saved,
+        &engram("Alpha", "alpha", "old"),
+        "human:jordi",
+        since,
+    );
+    assert_eq!(
+        receipt["checksum"],
+        sha256_hex(saved.as_bytes()),
+        "{receipt}"
+    );
     let after = team.read("alpha", &person()).await;
     assert!(after["content"].as_str().unwrap().contains("old"));
     assert_eq!(team.history(1).await["newer_here"], true);
     assert_eq!(team.version(1, &old).await["restorable"], false);
+}
+
+/// The stamp of the old text goes, in whatever shape it was written, and the
+/// restored version has nothing left to restore.
+#[tokio::test]
+async fn a_restored_engram_names_who_restored_it() {
+    let plain = String::from_utf8(engram("Alpha", "alpha", "old")).unwrap();
+    for stamp in [
+        "generated: { by: claude-code/2.1, model: claude-opus-5, at: 2026-08-29T09:00:00+00:00 }\n",
+        "generated:\n  by: human:ada\n  at: 2026-08-29T09:00:00+00:00\n",
+        "timestamp: 2026-08-29T09:00:00+00:00\n",
+    ] {
+        let was = plain.replace(
+            "recorded_at: 2026-01-01\n",
+            &format!("recorded_at: 2026-01-01\n{stamp}"),
+        );
+        assert_ne!(was, plain);
+        let mock = Arc::new(MockProvider::new());
+        let old = commit(&mock, ALPHA, was.into_bytes());
+        let now = commit(&mock, ALPHA, engram("Alpha", "alpha", "now"));
+        list(&mock, ALPHA, &[&now, &old]);
+        let team = connect(mock, &now, None).await;
+        let checksum = team.read("alpha", &person()).await["checksum"].clone();
+        let since = seconds_ago();
+        team.eng
+            .restore_page_version(
+                "team",
+                PAGE,
+                1,
+                &old,
+                checksum.as_str().unwrap(),
+                &ReflectionCaller::person(Scope::Unrestricted, "bob"),
+            )
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(team.root.join(ALPHA)).unwrap();
+        assert_restored(&text, plain.as_bytes(), "human:bob", since);
+        assert_eq!(team.version(1, &old).await["restorable"], false, "{stamp}");
+    }
 }
 
 #[tokio::test]
@@ -815,15 +892,18 @@ async fn where_changes_are_reviewed_a_restore_is_a_draft() {
         .as_str()
         .unwrap()
         .to_string();
+    let since = seconds_ago();
     team.eng
         .restore_page_version("team", PAGE, 1, &shas[0], &checksum, &ada)
         .await
         .unwrap();
     let hers = team.read("alpha", &ada).await;
     assert_eq!(hers["draft"], true, "{hers}");
-    assert_eq!(
-        hers["content"],
-        String::from_utf8(engram("Alpha", "alpha", "one")).unwrap()
+    assert_restored(
+        hers["content"].as_str().unwrap(),
+        &engram("Alpha", "alpha", "one"),
+        "human:ada",
+        since,
     );
     let page = team.read("alpha", &bob).await;
     assert!(page["content"].as_str().unwrap().contains("three"));

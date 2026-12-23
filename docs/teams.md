@@ -112,7 +112,7 @@ The section is only there while GitHub collaboration is on, the domain is connec
 
 - Who may edit the page may restore it. A pact file needs curate, as every change to it does.
 - In a domain that reviews changes, the old text of an engram becomes your own draft, or replaces the text of the draft you have. The others see it when a proposal with it is merged. A Reflection has no drafts, so there the page changes at once.
-- An engram keeps the address it has today. Everything else comes from the old version, also the name of its writer in the details. A Reflection page gets only its old text: its settings and the sources of its sections stay as they are.
+- An engram keeps the address it has today, and it names the person who restored it as its writer. Everything else comes from the old version. A Reflection page gets only its old text: its settings and the sources of its sections stay as they are.
 - A `MANIFEST.md` shows its history and cannot be restored from it, because it would change the domain's policies. A retired page has to be current again first. Nothing can be restored while the domain or the server is read-only.
 
 **What the history does not show:**

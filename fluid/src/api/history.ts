@@ -46,7 +46,7 @@ export interface PageVersion {
   before: string | null;
   added: number | null;
   removed: number | null;
-  /** Who the old text names as its writer. Never who restored it. */
+  /** Who the text names as its writer: for a restored one, who restored it. */
   writer: string | null;
   restorable: boolean;
   /** Why a text is missing. */

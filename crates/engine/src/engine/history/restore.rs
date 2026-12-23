@@ -15,8 +15,9 @@ const NO_ENGRAM: &str = "this version is no engram, so it cannot be restored";
 impl Engine {
     /// Save the text `page` had in `commit` as its text now. Refused as stale
     /// when the page is not at `expected_checksum` any more. An engram keeps
-    /// today's permalink; a Reflection page keeps today's settings and the
-    /// sources its sections have.
+    /// today's permalink and names `caller` as its writer, as an edit does; a
+    /// Reflection page keeps today's settings and the sources its sections
+    /// have.
     #[allow(clippy::too_many_arguments)] // one address of a version, and who asks
     pub async fn restore_page_version(
         &self,
@@ -53,6 +54,10 @@ impl Engine {
         let text = text(&page, &stored)?;
         match page.kind {
             Kind::Engram { permalink, .. } => {
+                // The save leaves the stamp of the text it gets alone, and
+                // this one names who wrote the old version.
+                let actor = self.actor(Some(&format!("human:{}", caller.author.name)));
+                let text = touch_generated(&text, &actor, None, time::now().to_offset_utc());
                 let p = SaveParams {
                     domain: page.domain,
                     identifier: permalink,
@@ -166,8 +171,13 @@ pub(super) fn text(page: &Page, old: &str) -> Result<String> {
             } else {
                 set_frontmatter_field(old, "permalink", permalink)
             };
-            // Who wrote it last and when is no difference worth a save.
-            let said = |text: &str| remove_frontmatter_field(text, "generated");
+            // Who wrote it last and when is no difference worth a save. Set
+            // first, so a stamp over several lines or an old `timestamp` is
+            // one line too.
+            let now = time::now().to_offset_utc();
+            let said = |text: &str| {
+                remove_frontmatter_field(&touch_generated(text, "", None, now), "generated")
+            };
             if said(&text) == said(content) {
                 return Err(EngineError::Refused(SAME.into()));
             }

@@ -13,7 +13,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::github_governed::{PASSWORD, client, login, with_session};
-use super::history::{ALPHA, Team, commit, connect, connect_with, list, three_versions};
+use super::history::{ALPHA, Team, commit, connect, connect_with, list, stamped, three_versions};
 use super::origin::engram;
 use crate::support::{MockProvider, ScratchStateDir, maintenance_guard};
 
@@ -186,14 +186,19 @@ async fn the_list_a_version_and_a_restore() {
     let (status, receipt) = s.restore(&ada, body.clone()).await;
     assert_eq!(status, 200, "{receipt}");
     assert_eq!(receipt["permalink"], "alpha", "{receipt}");
-    assert_eq!(s.file(), text("one").into_bytes());
+    let saved = |who: &str| {
+        let (rest, generated) = stamped(std::str::from_utf8(&s.file()).unwrap());
+        assert_eq!(generated.unwrap().by, who);
+        rest
+    };
+    assert_eq!(saved("human:ada"), text("one"));
     // The page number may be left out.
     body.as_object_mut().unwrap().remove("page");
     body["commit"] = json!(shas[1]);
     body["expected_checksum"] = s.checksum(&ada).await;
     let (status, receipt) = s.restore(&ada, body).await;
     assert_eq!(status, 200, "{receipt}");
-    assert_eq!(s.file(), text("one\ntwo").into_bytes());
+    assert_eq!(saved("human:ada"), text("one\ntwo"));
 }
 
 /// A version without a text to show.
@@ -505,7 +510,8 @@ async fn a_restore_by_full_address_marks_the_domain_it_saved_in() {
     let (status, _, receipt) = s.ask(Some(&ada), Method::POST, path, Some(&body)).await;
     assert_eq!(status, 200, "{receipt}");
     assert_eq!(receipt["domain"], "team");
-    assert_eq!(s.file(), text("one").into_bytes());
+    let saved = String::from_utf8(s.file()).unwrap();
+    assert_eq!(stamped(&saved).0, text("one"));
     let pending = crystalline_service::maintenance::load().pending_domains;
     assert!(pending.contains(&"team".to_string()), "{pending:?}");
     assert!(!pending.contains(&"here".to_string()), "{pending:?}");
@@ -556,7 +562,9 @@ async fn where_changes_are_reviewed_a_restore_is_the_callers_draft() {
     assert_eq!(receipt["draft"], true, "{receipt}");
     let path = "/api/v1/domains/team/engrams/alpha";
     let (_, hers) = s.get(&ada, path).await;
-    assert_eq!(hers["content"], text("one"));
+    let (hers, generated) = stamped(hers["content"].as_str().unwrap());
+    assert_eq!(hers, text("one"));
+    assert_eq!(generated.unwrap().by, "human:ada");
     let (_, shared) = s.get(&bob, path).await;
     assert_eq!(shared["content"], text("one\n2\nthree"));
     assert_eq!(s.file(), text("one\n2\nthree").into_bytes());
