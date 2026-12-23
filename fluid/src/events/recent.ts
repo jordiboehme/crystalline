@@ -13,8 +13,10 @@ export interface RecentChange {
   /** `moved_away` is what the page at the OLD address sees, with `to` set. */
   kind: "updated" | "moved_here" | "moved_away";
   actor: string | null;
-  /** The display name of `actor`, when it is an account with one. */
+  /** The name a person reads for `actor`, when it is another one. */
   actorDisplay?: string | null;
+  /** Whether `actorDisplay` names an agent. */
+  actorAgent?: boolean;
   /** `Date.now()` when the frame arrived. */
   at: number;
   to: string | null;
@@ -47,6 +49,7 @@ export class RecentChanges {
         kind: "moved_here",
         actor: change.actor,
         ...(change.actorDisplay ? { actorDisplay: change.actorDisplay } : {}),
+        ...(change.actorAgent ? { actorAgent: true } : {}),
         at,
         to: null,
       });
@@ -54,6 +57,7 @@ export class RecentChanges {
         kind: "moved_away",
         actor: change.actor,
         ...(change.actorDisplay ? { actorDisplay: change.actorDisplay } : {}),
+        ...(change.actorAgent ? { actorAgent: true } : {}),
         at,
         to: change.permalink,
       });
@@ -62,6 +66,7 @@ export class RecentChanges {
         kind: "updated",
         actor: change.actor,
         ...(change.actorDisplay ? { actorDisplay: change.actorDisplay } : {}),
+        ...(change.actorAgent ? { actorAgent: true } : {}),
         at,
         to: null,
       });

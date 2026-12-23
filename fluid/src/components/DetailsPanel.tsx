@@ -63,6 +63,8 @@ export function DetailsPanel({
     actorDisplay,
   } = frontmatter;
   const validity = validityOf(frontmatter);
+  // The server sends a display name here only for a `human:` actor and for an
+  // agent, so `formatActor` may read every other one as an agent.
   const stamp = latestVerification(verified, actorDisplay);
   const verifier = verified[verified.length - 1]?.by;
   const verifierDisplay = verifier ? actorDisplay?.[verifier] : undefined;
@@ -110,7 +112,7 @@ export function DetailsPanel({
                 title={actorTitle(generatedBy, actorDisplay?.[generatedBy])}
               >
                 {withModel(
-                  formatActor(generatedBy, actorDisplay?.[generatedBy]),
+                  formatActor(generatedBy, actorDisplay?.[generatedBy], true),
                   generatedModel,
                 )}
               </span>
@@ -254,7 +256,7 @@ function latestVerification(
     return day;
   }
   const who = withModel(
-    formatActor(latest.by, displays?.[latest.by]),
+    formatActor(latest.by, displays?.[latest.by], true),
     latest.model,
   );
   return day === null ? who : `${who} on ${day}`;

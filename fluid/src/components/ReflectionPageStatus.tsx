@@ -127,7 +127,7 @@ export function ReflectionPageStatus({
       )}
       {line?.kind === "overdue" && line.hint !== null && <p>{line.hint}</p>}
       {mark !== null && (
-        <p>
+        <p title={mark.by ?? undefined}>
           {mark.by === null
             ? `Not fresh: marked at ${formatInstant(mark.at)}`
             : `Not fresh: marked by ${personLabel(mark.by, mark.byDisplay)} at ${formatInstant(mark.at)}`}

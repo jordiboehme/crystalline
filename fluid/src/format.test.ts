@@ -52,6 +52,17 @@ describe("an actor, as a reader reads it", () => {
     );
   });
 
+  it("says that a client without a version is an agent", () => {
+    expect(formatActor("codex-for-agent:nightly", "Nightly", true)).toBe(
+      "Nightly (agent)",
+    );
+    expect(formatActor("codex-for-ada", "codex for Ada Lovelace", true)).toBe(
+      "codex for Ada Lovelace (agent)",
+    );
+    // A login may read the same: only the server can tell.
+    expect(formatActor("bob-for-ada", "Bob Stone")).toBe("Bob Stone");
+  });
+
   it("keeps the stored name of an agent for the tooltip", () => {
     expect(
       actorTitle("claude-code/2.1-for-ada", "claude-code for Ada Lovelace"),

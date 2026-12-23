@@ -755,8 +755,8 @@ fn audience_admits(audience: &DomainAudience, scope: &Scope) -> bool {
 
 /// The event's JSON, with `actor_display` beside `actor` when the actor is
 /// an account (its login, or `human:<login>`) with a display name other than
-/// its login, or an agent. Resolved when the frame is written, so a rename
-/// shows on the next event.
+/// its login, or an agent, and then `actor_agent` too. Resolved when the frame
+/// is written, so a rename shows on the next event.
 async fn data_with_actor_display(state: &RestState, change: &Change) -> serde_json::Result<String> {
     let data = change.data()?;
     let mut value: serde_json::Value = serde_json::from_str(&data)?;
@@ -767,12 +767,15 @@ async fn data_with_actor_display(state: &RestState, change: &Change) -> serde_js
         return Ok(data);
     };
     let actor = actor.to_string();
-    let Some(display) = crate::display_names::change_actor(&state.auth, &actor).await else {
+    let Some(shown) = crate::display_names::change_actor(&state.auth, &actor).await else {
         return Ok(data);
     };
+    if shown.agent {
+        obj.insert("actor_agent".to_string(), serde_json::Value::Bool(true));
+    }
     obj.insert(
         "actor_display".to_string(),
-        serde_json::Value::String(display),
+        serde_json::Value::String(shown.display),
     );
     serde_json::to_string(&value)
 }

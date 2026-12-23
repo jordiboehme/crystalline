@@ -1337,7 +1337,7 @@ function recentChangeText(change: RecentChange): string {
       ? "Moved here a moment ago"
       : "Updated a moment ago";
   return change.actor
-    ? `${verb} by ${formatActor(change.actor, change.actorDisplay)}`
+    ? `${verb} by ${formatActor(change.actor, change.actorDisplay, change.actorAgent)}`
     : verb;
 }
 

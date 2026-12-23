@@ -140,6 +140,23 @@ describe("DetailsPanel", () => {
     );
   });
 
+  test("an agent whose client has no version is still an agent", () => {
+    draw({
+      generatedBy: "codex-for-agent:nightly",
+      verified: [
+        { by: "codex-for-ada", model: null, at: "2026-02-01T10:00:00+01:00" },
+      ],
+      actorDisplay: {
+        "codex-for-agent:nightly": "Nightly",
+        "codex-for-ada": "codex for Ada King",
+      },
+    });
+    expect(screen.getByText("Nightly (agent)")).toBeVisible();
+    expect(
+      screen.getByText("codex for Ada King (agent) on 2026-02-01"),
+    ).toBeVisible();
+  });
+
   test("shows the model beside the writer", () => {
     draw({
       generatedBy: "claude-code/2.1.271",

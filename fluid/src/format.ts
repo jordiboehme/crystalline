@@ -107,20 +107,32 @@ export function relativeTime(value: string, now: Date): string | null {
  *
  * The conventions are written for sorting rather than for reading: a person is
  * `human:name`, an automated job is `process:name` and an agent is
- * `name/version`, with `-for-login` after it when it works for somebody. An
- * agent's display name comes from the server and already says for whom. Each is turned around so the name comes first and the kind
- * follows it. An actor in none of those conventions is somebody else's
- * convention rather than a malformed one, so it is shown exactly as written,
- * unless it comes with a display name: then it is the login of an account, as
- * a change event names one.
+ * `name/version`, with `-for-login` after it when it works for somebody. Each
+ * is turned around so the name comes first and the kind follows it. An
+ * agent's display name comes from the server and already says for whom. An
+ * actor in none of those conventions is somebody else's convention rather
+ * than a malformed one, so it is shown exactly as written, unless it comes
+ * with a display name: then it is the login of an account, as a change event
+ * names one.
+ *
+ * `agent` says that the display name is an agent's. A client without a
+ * version (`codex-for-ada`) reads like a login, and only the server can tell
+ * the two apart.
  */
-export function formatActor(by: string, display?: string | null): string {
+export function formatActor(
+  by: string,
+  display?: string | null,
+  agent = false,
+): string {
   const lower = by.toLowerCase();
   if (lower.startsWith("human:")) {
     return `${personLabel(by.slice(6), display)} (human)`;
   }
   if (lower.startsWith("process:")) {
     return `${by.slice(8)} (process)`;
+  }
+  if (agent && display) {
+    return `${display} (agent)`;
   }
   const slash = by.indexOf("/");
   if (slash > 0) {

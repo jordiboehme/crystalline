@@ -248,7 +248,7 @@ pub(crate) async fn enrich_fields(auth: &AuthStore, answer: &mut Value, keys: &[
 
 /// Add display names to an answer about draft holders (the sync status's
 /// `drafts`, the domain's `actors`, a review-mode plan): `actor_display`
-/// beside every string `actor`, and `actors_display`, a map from login to
+/// beside every string `actor`, and `actors_display`, a map from name to
 /// display name, beside every list of names `actors`. A draft holder is an
 /// account, an agent of the loops or the machine owner; accounts and agents
 /// share one namespace, so a name is only ever one of them.
@@ -322,12 +322,24 @@ fn annotate_actors(v: &mut Value, displays: &Displays) {
     }
 }
 
+/// The name shown for a change's `actor`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ChangeActor {
+    pub(crate) display: String,
+    /// Whether it is an agent's.
+    pub(crate) agent: bool,
+}
+
 /// The name shown for a change's `actor`, or `None` when it is shown as it
 /// is: a person actor (`human:<login>`), an account's own name on a change
 /// announced by scope, or an agent's stored name.
-pub(crate) async fn change_actor(auth: &AuthStore, actor: &str) -> Option<String> {
+pub(crate) async fn change_actor(auth: &AuthStore, actor: &str) -> Option<ChangeActor> {
+    let person = |display: String| ChangeActor {
+        display,
+        agent: false,
+    };
     if let Some(login) = human_login(actor) {
-        return one(auth, login).await;
+        return one(auth, login).await.map(person);
     }
     let mut wanted = Wanted::default();
     wanted.either(actor);
@@ -336,9 +348,12 @@ pub(crate) async fn change_actor(auth: &AuthStore, actor: &str) -> Option<String
     wanted.agents.insert(actor.to_string());
     let shown = Shown::read(auth, &wanted).await;
     if shown.accounts.contains(actor) {
-        return shown.people.get(actor).cloned();
+        return shown.people.get(actor).cloned().map(person);
     }
-    shown.agents.get(actor).cloned()
+    shown.agents.get(actor).cloned().map(|display| ChangeActor {
+        display,
+        agent: true,
+    })
 }
 
 /// The login inside an OKF actor that names a person (`human:<login>`).
@@ -590,5 +605,83 @@ mod tests {
             v["page"]["refresh_requested"]["by_display"],
             "claude-code for Ada Lovelace"
         );
+    }
+
+    /// Accounts ada ("Ada Lovelace"), `bob-for-ada` ("Bob Stone"), `cli-for-ada`
+    /// (no display name of its own) and the agent nightly ("Night Shift").
+    async fn store() -> (tempfile::TempDir, AuthStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthStore::open(&dir.path().join("web-auth.db"))
+            .await
+            .unwrap();
+        for (name, display) in [
+            ("ada", "Ada Lovelace"),
+            ("bob-for-ada", "Bob Stone"),
+            ("cli-for-ada", "cli-for-ada"),
+        ] {
+            auth.add_user(name, display, None, crate::Role::Editor, "pw12345678")
+                .await
+                .unwrap();
+        }
+        auth.add_agent(
+            "nightly",
+            Some("Night Shift"),
+            crate::AgentLoops::Both,
+            "ada",
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+        (dir, auth)
+    }
+
+    #[tokio::test]
+    async fn a_draft_holder_may_be_an_agent_of_the_loops() {
+        let (_dir, auth) = store().await;
+        let mut answer = json!({
+            "actors": [ { "actor": "ada" }, { "actor": "nightly" }, { "actor": "owner" } ],
+            "contested_paths": [ { "path": "a.md", "actors": ["ada", "nightly", "owner"] } ],
+        });
+        enrich_actors(&auth, &mut answer).await;
+        assert_eq!(answer["actors"][0]["actor_display"], "Ada Lovelace");
+        assert_eq!(answer["actors"][1]["actor_display"], "Night Shift");
+        assert!(answer["actors"][2].get("actor_display").is_none());
+        assert_eq!(
+            answer["contested_paths"][0]["actors_display"],
+            json!({ "ada": "Ada Lovelace", "nightly": "Night Shift" })
+        );
+    }
+
+    /// A login may read like the name of ada's agent. It is an account all
+    /// the same, also when it has no display name of its own.
+    #[tokio::test]
+    async fn an_account_whose_login_reads_like_an_agent_is_no_agent() {
+        let (_dir, auth) = store().await;
+        let mut read = json!({ "frontmatter": {
+            "generated": { "by": "bob-for-ada" },
+            "verified": [ { "by": "cli-for-ada" }, { "by": "codex-for-ada" } ],
+        } });
+        enrich_engram(&auth, &mut read).await;
+        assert_eq!(
+            read["actor_display"],
+            json!({ "codex-for-ada": "codex for Ada Lovelace" })
+        );
+
+        let shown = |display: &str, agent| {
+            Some(ChangeActor {
+                display: display.to_string(),
+                agent,
+            })
+        };
+        for (actor, expected) in [
+            ("bob-for-ada", shown("Bob Stone", false)),
+            ("cli-for-ada", None),
+            ("human:bob-for-ada", shown("Bob Stone", false)),
+            ("codex-for-ada", shown("codex for Ada Lovelace", true)),
+            ("codex-for-agent:nightly", shown("Night Shift", true)),
+        ] {
+            assert_eq!(change_actor(&auth, actor).await, expected, "{actor}");
+        }
     }
 }

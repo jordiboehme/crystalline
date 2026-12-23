@@ -2313,6 +2313,38 @@ describe("the reading page follows the stream", () => {
       );
     });
     expect(line()).toHaveAttribute("title", "claude-code/2.0-for-ada");
+    // Without a version only the server's word tells an agent from a login.
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "codex-for-agent:nightly",
+          actor_display: "Nightly",
+          actor_agent: true,
+          checksum: "new3",
+        }),
+        "1:3",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(
+        /^Updated a moment ago by Nightly \(agent\)$/,
+      );
+    });
+    act(() => {
+      stream().emit(
+        "engram",
+        frame({
+          actor: "bob-for-ada",
+          actor_display: "Bob Stone",
+          checksum: "new4",
+        }),
+        "1:4",
+      );
+    });
+    await waitFor(() => {
+      expect(line()).toHaveTextContent(/^Updated a moment ago by Bob Stone$/);
+    });
   });
 
   it("redraws an attachment image when a files event brings new bytes, and leaves the others", async () => {

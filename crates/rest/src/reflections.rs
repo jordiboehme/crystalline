@@ -1460,7 +1460,8 @@ pub async fn review(
                    first quote (`null` for a whole section), who it waits on, \
                    when it was opened and the people who wrote in it, never \
                    its entries (one of `people` carries `display`, the name a \
-                   person reads, as an `author` of the threads does). Pages and threads come oldest first. The same \
+                   person reads, as an `author` of the threads does). \
+                   Pages and threads come oldest first. The same \
                    rights as the review: a reader without engram rights is \
                    not counted any update about engrams that no page cites.",
     params(("domain" = String, Path, description = "The domain.")),

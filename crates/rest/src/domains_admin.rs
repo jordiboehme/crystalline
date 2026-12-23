@@ -1062,8 +1062,9 @@ fn single_domain(
                            three more keys say where the drafts stand. \
                            `my_drafts` counts this account's own draft \
                            changes, `drafts` counts every actor's (with \
-                           `actor_display`, the account's display name, when \
-                           it has one other than its login), and \
+                           `actor_display`, the display name of the account \
+                           or the agent of the loops, when it has one other \
+                           than its name), and \
                            `out_of_band` names the changed files in the folder \
                            the team reviewed that no draft accounts for - work \
                            written past review mode, which a client surfaces \
@@ -3638,11 +3639,12 @@ pub struct ReviewBody {
                            and `discarded` per actor, `rooms_closed` for the \
                            co-editing rooms it ended, and `review` naming the \
                            mode the domain is in now. Beside an `actor` that \
-                           is an account with a display name other than its \
-                           login stands `actor_display`, and beside a list of \
-                           names `actors` (`contested_paths`, \
+                           is an account or an agent of the loops with a \
+                           display name other than its name stands \
+                           `actor_display`, and beside a list of names \
+                           `actors` (`contested_paths`, \
                            `contested_addresses`) stands `actors_display`, a \
-                           map from login to display name.",
+                           map from each such name to its display name.",
             body = Object,
             example = json!({
                 "domain": "eng",

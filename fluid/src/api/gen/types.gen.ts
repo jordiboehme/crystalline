@@ -864,6 +864,12 @@ export type DiscloseReflectionBody = {
 export type DomainChanged = {
     actor?: string | null;
     /**
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
+    /**
      * The name a person reads for `actor`: the display name of an account
      * that has one other than its login, or for an agent its client without
      * the version and who it works for (an agent of the loops: its display
@@ -1096,6 +1102,12 @@ export type EngramChanged = {
      * found on disk and for a write nobody signed.
      */
     actor?: string | null;
+    /**
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
     /**
      * The name a person reads for `actor`: the display name of an account
      * that has one other than its login, or for an agent its client without
@@ -3049,6 +3061,12 @@ export type ReflectionChanged = {
      * change found on disk.
      */
     actor?: string | null;
+    /**
+     * True when `actor_display` names an agent; absent otherwise. The text
+     * of `actor` alone cannot always say so: a login may read like the
+     * stored name of an agent.
+     */
+    actor_agent?: boolean | null;
     /**
      * The name a person reads for `actor`: the display name of an account
      * that has one other than its login, or for an agent its client without
@@ -9309,7 +9327,7 @@ export type SetDomainReviewModeError = SetDomainReviewModeErrors[keyof SetDomain
 
 export type SetDomainReviewModeResponses = {
     /**
-     * The plan, for a `direct` body with no `folds` key (`applied` false), or what the change did: `folded` and `discarded` per actor, `rooms_closed` for the co-editing rooms it ended, and `review` naming the mode the domain is in now. Beside an `actor` that is an account with a display name other than its login stands `actor_display`, and beside a list of names `actors` (`contested_paths`, `contested_addresses`) stands `actors_display`, a map from login to display name.
+     * The plan, for a `direct` body with no `folds` key (`applied` false), or what the change did: `folded` and `discarded` per actor, `rooms_closed` for the co-editing rooms it ended, and `review` naming the mode the domain is in now. Beside an `actor` that is an account or an agent of the loops with a display name other than its name stands `actor_display`, and beside a list of names `actors` (`contested_paths`, `contested_addresses`) stands `actors_display`, a map from each such name to its display name.
      */
     200: {
         [key: string]: unknown;
@@ -9359,7 +9377,7 @@ export type GetDomainSyncStatusResponses = {
      *
      * `kept_branches` lists share branches Crystalline keeps upstream instead of deleting them: a merged, declined or withdrawn share's branch that an open pull request is based on or comes from, one whose pull request cannot move because the target branch no longer exists, one GitHub refused to delete and a declined or withdrawn share's branch that a waiting move still needs. Each entry carries `branch`, `number`, `onto`, `why` (`merged`, `declined` or `withdrawn`), `kind` (`base`, `head`, `target_gone`, `delete_refused` or `awaited`), `blocked_by` (the pull request in the way, null when the open pull requests could not be listed or the delete was refused), `reason` (the forge's answer, null when there is none) and `message`, the sentence to show. Always present, empty when nothing is kept.
      *
-     * On a domain that reviews changes three more keys say where the drafts stand. `my_drafts` counts this account's own draft changes, `drafts` counts every actor's (with `actor_display`, the account's display name, when it has one other than its login), and `out_of_band` names the changed files in the folder the team reviewed that no draft accounts for - work written past review mode, which a client surfaces because sharing carries it along. All three are absent on a domain that takes changes directly.
+     * On a domain that reviews changes three more keys say where the drafts stand. `my_drafts` counts this account's own draft changes, `drafts` counts every actor's (with `actor_display`, the display name of the account or the agent of the loops, when it has one other than its name), and `out_of_band` names the changed files in the folder the team reviewed that no draft accounts for - work written past review mode, which a client surfaces because sharing carries it along. All three are absent on a domain that takes changes directly.
      *
      * `share_running` is true while a share of the domain runs: the status is then read from local state at once, without asking the forge. It is absent otherwise.
      *

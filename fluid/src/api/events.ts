@@ -28,8 +28,10 @@ export interface EngramChange {
   checksum: string | null;
   /** Who changed it, as a label; null for a change found on disk. */
   actor: string | null;
-  /** The display name of `actor`, when it is an account with one. */
+  /** The name a person reads for `actor`, when it is another one. */
   actorDisplay?: string | null;
+  /** Whether `actorDisplay` names an agent. */
+  actorAgent?: boolean;
   /** Set when the change is somebody's draft: the owner's own sessions only. */
   draftOf: string | null;
 }
@@ -94,6 +96,7 @@ export function readEngramChange(value: unknown): EngramChange | null {
     ...(asString(record?.actor_display) === null
       ? {}
       : { actorDisplay: asString(record?.actor_display) }),
+    ...(record?.actor_agent === true ? { actorAgent: true } : {}),
     draftOf: asString(record?.draft_of),
   };
 }

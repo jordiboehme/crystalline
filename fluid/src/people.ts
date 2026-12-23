@@ -5,8 +5,9 @@
  * person's display name beside it (`display`, or `<field>_display`) when the
  * account has one other than its login. An agent's comes as the client and
  * the person it works for, or as the agent's own display name. A name with
- * neither (the machine owner, a removed account) is shown as it is. These two helpers are the one place that choice is made, so every
- * screen names a person the same way.
+ * neither (the machine owner, a removed account) is shown as it is. These two
+ * helpers are the one place that choice is made, so every screen names a
+ * person the same way.
  */
 
 /** The display name when there is one that differs from the login, else the login. */
