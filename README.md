@@ -210,7 +210,7 @@ Every other connection exists only after you turn it on:
 
 Nothing else leaves the machine.
 
-The developer shares nothing with anyone. Data retention is entirely user-controlled: deleting a domain or an engram deletes the data on your machine, what you shared to a GitHub repository stays in that repository's history, and uninstalling Crystalline leaves your markdown untouched.
+The developer shares nothing with anyone. Data retention is entirely user-controlled: deleting an engram deletes its file. Removing a domain leaves its Markdown files on your disk, only a virtual domain is deleted with its engrams. What was shared or backed up to a GitHub repository stays in that repository's history. Uninstalling Crystalline leaves your Markdown untouched.
 
 Questions: jordi@boehme-lopez.de.
 
