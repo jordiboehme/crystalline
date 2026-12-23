@@ -112,6 +112,8 @@ candle-transformers = { workspace = true, optional = true, features = ["metal"] 
 candle-metal-kernels = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The guard that keeps this crate's tests out of the user's own folders.
+crystalline-core = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # The capture subscriber the log-level tests write into.
 tracing-subscriber = { workspace = true }

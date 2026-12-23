@@ -12,6 +12,13 @@ description = "Format, parsing and static verification primitives for Crystallin
 name = "crystalline_core"
 path = "src/lib.rs"
 
+[features]
+# The test guard over the config and state folders (`config::test_guard`):
+# a test binary gets temporary folders instead of those of the person running
+# it. Off in every release build; crystalline-engine's `testing` feature and
+# dev-dependency turn it on for test builds.
+testing = []
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

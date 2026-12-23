@@ -47,6 +47,8 @@ walkdir = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# The guard that keeps this crate's tests out of the user's own folders.
+crystalline-core = { workspace = true, features = ["testing"] }
 axum = { workspace = true }
 tempfile = { workspace = true }
 # `test-util` adds the paused clock the device flow's cadence tests run on;

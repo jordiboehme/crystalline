@@ -10,6 +10,8 @@ pub mod provision;
 pub mod registration;
 pub mod root_folder;
 pub mod root_pin;
+#[cfg(any(test, feature = "testing"))]
+mod test_guard;
 pub mod write_fence;
 
 pub use provision::Provision;
@@ -2560,9 +2562,9 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 pub fn config_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(windows)]
     if let Some(root) = roaming_root(std::env::var_os("APPDATA").as_deref(), known_roaming_folder) {
-        return Ok(root.join(APP));
+        return Ok(guarded("config", root.join(APP)));
     }
-    Ok(base()?.config_dir().join(APP))
+    Ok(guarded("config", base()?.config_dir().join(APP)))
 }
 
 /// The global config file path, `<config_dir>/config.yaml`.
@@ -2576,11 +2578,19 @@ pub fn global_config_path() -> Result<PathBuf, ConfigError> {
 pub fn state_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(windows)]
     if let Some(root) = roaming_root(std::env::var_os("APPDATA").as_deref(), known_roaming_folder) {
-        return Ok(root.join(APP));
+        return Ok(guarded("state", root.join(APP)));
     }
     let b = base()?;
     let root = b.state_dir().unwrap_or_else(|| b.data_dir());
-    Ok(root.join(APP))
+    Ok(guarded("state", root.join(APP)))
+}
+
+/// `dir` as it is, except in a test binary, which is never given a folder of
+/// the person running it (`test_guard`).
+fn guarded(_kind: &str, dir: PathBuf) -> PathBuf {
+    #[cfg(any(test, feature = "testing"))]
+    let dir = test_guard::isolate(_kind, dir);
+    dir
 }
 
 /// The derived index database path, `<state_dir>/index.db`.
