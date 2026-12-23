@@ -53,7 +53,7 @@ export interface VersionDialogProps {
   checksum: string;
   mayEdit: boolean;
   saves: "edit" | "draft" | "own-draft";
-  /** Whether the page has text that is not on GitHub. */
+  /** Whether the page has text that the history does not have. */
   newerHere: boolean;
   /** The row, which gets the focus back. */
   returnFocusTo: HTMLElement;
@@ -88,10 +88,13 @@ export default function HistoryVersionDialog({
     retry: false,
   });
   /**
-   * The height of the dialog when the question came, null without one. It
-   * stays: the text gives the question its room, and nothing moves.
+   * The question, null without one: the time of the click that asked it, and
+   * the height of the dialog then. The height stays: the text gives the
+   * question its room, and nothing moves.
    */
-  const [asking, setAsking] = useState<number | null>(null);
+  const [asking, setAsking] = useState<{ at: number; height: number } | null>(
+    null,
+  );
   const dialog = useRef<HTMLDivElement>(null);
   const restore = useMutation({
     mutationFn: () =>
@@ -131,7 +134,7 @@ export default function HistoryVersionDialog({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
         <Dialog.Content
           ref={dialog}
-          style={asking === null ? undefined : { height: asking }}
+          style={asking === null ? undefined : { height: asking.height }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             (returnFocusTo.isConnected
@@ -195,6 +198,7 @@ export default function HistoryVersionDialog({
           )}
           {asking !== null && reload === null ? (
             <Question
+              askedAt={asking.at}
               saves={saves}
               newerHere={newerHere}
               pending={restore.isPending}
@@ -239,8 +243,11 @@ export default function HistoryVersionDialog({
                       ref={offer}
                       type="button"
                       className={BUTTON.secondary}
-                      onClick={() => {
-                        setAsking(dialog.current?.offsetHeight ?? 0);
+                      onClick={(event) => {
+                        setAsking({
+                          at: event.timeStamp,
+                          height: dialog.current?.offsetHeight ?? 0,
+                        });
                       }}
                     >
                       Restore this version
@@ -368,6 +375,7 @@ const UNREAD_MS = 500;
 
 /** The one question before a restore, in the place of the dialog's buttons. */
 function Question({
+  askedAt,
   saves,
   newerHere,
   pending,
@@ -375,6 +383,8 @@ function Question({
   onYes,
   onNo,
 }: {
+  /** The time stamp of the click that asked. */
+  askedAt: number;
   saves: VersionDialogProps["saves"];
   newerHere: boolean;
   pending: boolean;
@@ -385,9 +395,7 @@ function Question({
   const id = useId();
   const what = useId();
   const yes = useRef<HTMLButtonElement>(null);
-  const openedAt = useRef(Infinity);
   useEffect(() => {
-    openedAt.current = performance.now();
     yes.current?.focus();
   }, []);
   return (
@@ -404,7 +412,7 @@ function Question({
         <p id={what} className="text-ink-3">
           {WHAT_HAPPENS[saves]} Nothing is removed from the history.
           {newerHere &&
-            " The text the page has now is not on GitHub yet, so this history does not keep it."}
+            " The text the page has now is not in this history yet, so you cannot bring it back from here."}
         </p>
         {error !== null && (
           <ProblemNotice
@@ -440,7 +448,10 @@ function Question({
           onClick={(event) => {
             // The time, because Safari on a phone counts every tap as a first
             // one; the count, for a system with a slow double click.
-            const unread = event.timeStamp - openedAt.current < UNREAD_MS;
+            // A time before the question tells nothing, so it stops nobody.
+            // For a click without a time React gives the time of now.
+            const since = event.timeStamp - askedAt;
+            const unread = since >= 0 && since < UNREAD_MS;
             if (!pending && !unread && event.detail <= 1) onYes();
           }}
         >

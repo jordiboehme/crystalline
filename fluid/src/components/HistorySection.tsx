@@ -200,7 +200,7 @@ function Versions({
     <>
       {first.newerHere && (
         <p className="mb-2 text-muted">
-          This page has changes that are not on GitHub yet.
+          This page has changes that are not in this history yet.
         </p>
       )}
       {first.held !== null && <p className={HELD}>{first.held}</p>}
@@ -210,7 +210,7 @@ function Versions({
         {said}
       </p>
       {rows.length === 0 && !history.hasNextPage && (
-        <p className="text-muted">There is no version on GitHub yet.</p>
+        <p className="text-muted">This history has no version yet.</p>
       )}
       <ul ref={list} className="-mx-2 flex flex-col">
         {rows.map((row) => (

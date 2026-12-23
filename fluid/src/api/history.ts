@@ -35,7 +35,7 @@ export interface HistoryList {
   connected: boolean;
   versions: PageVersionRow[];
   more: boolean;
-  /** Whether the page has changes that are not on GitHub. */
+  /** Whether the page has changes that the connected branch does not have. */
   newerHere: boolean;
   /** Why a Reflection page is not in the backup. */
   held: string | null;

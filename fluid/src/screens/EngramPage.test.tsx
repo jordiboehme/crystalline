@@ -3156,6 +3156,8 @@ describe("the history section", () => {
     await user.click(
       await screen.findByRole("button", { name: "Restore this version" }),
     );
+    // The question takes no answer in its first half second.
+    await new Promise((resolve) => setTimeout(resolve, 600));
     await user.click(screen.getByRole("button", { name: "Yes, restore it" }));
     expect(
       await within(await screen.findByRole("article")).findByText(

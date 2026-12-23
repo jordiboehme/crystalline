@@ -175,9 +175,13 @@ async function confirm(dialog: HTMLElement) {
   );
 }
 
+/** Every event comes a second after the one before, as from a slow reader. */
+let clock = 0;
+const eventTime = vi.spyOn(Event.prototype, "timeStamp", "get");
 beforeEach(() => {
   apiMock.mockReset();
   localStorage.clear();
+  eventTime.mockImplementation(() => (clock += 1000));
 });
 
 describe("the list", () => {
@@ -321,7 +325,7 @@ describe("the list", () => {
     await open();
     expect(
       await screen.findByText(
-        "This page has changes that are not on GitHub yet.",
+        "This page has changes that are not in this history yet.",
       ),
     ).toBeVisible();
     expect(screen.getByText("It is held.")).toBeVisible();
@@ -331,7 +335,7 @@ describe("the list", () => {
     const first = mount({ [LIST]: () => list({ versions: [] }) });
     await open();
     expect(
-      await screen.findByText("There is no version on GitHub yet."),
+      await screen.findByText("This history has no version yet."),
     ).toBeVisible();
     first.unmount();
     mount({
@@ -717,30 +721,57 @@ describe("a restore", () => {
     expect(calls(RESTORE)).toHaveLength(1);
   });
 
-  it("takes no answer in the first half second", async () => {
-    mount();
-    const dialog = await openVersion();
-    const offer = await within(dialog).findByRole("button", {
-      name: "Restore this version",
-    });
-    // The clicks say themselves when they came, so the test needs no speed.
+  describe("the time of the answer", () => {
+    // The clicks say themselves when they came, so the tests need no speed.
     const click = (button: HTMLElement, timeStamp: number) => {
       const event = createEvent.click(button, { detail: 1 });
       Object.defineProperty(event, "timeStamp", { value: timeStamp });
       fireEvent(button, event);
     };
-    const before = performance.now();
-    click(offer, before);
-    const yes = within(dialog).getByRole("button", { name: "Yes, restore it" });
-    const opened = performance.now();
-    click(yes, before + 499);
-    // A restore that was sent would say so on the button.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(calls(RESTORE)).toHaveLength(0);
-    expect(yes).toHaveAttribute("aria-disabled", "false");
-    click(yes, opened + 500);
-    await waitFor(() => {
-      expect(calls(RESTORE)).toHaveLength(1);
+    const ask = async (timeStamp: number) => {
+      mount();
+      const dialog = await openVersion();
+      click(
+        await within(dialog).findByRole("button", {
+          name: "Restore this version",
+        }),
+        timeStamp,
+      );
+      return within(dialog).getByRole("button", { name: "Yes, restore it" });
+    };
+    const sleep = (ms: number) =>
+      act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+    const sent = () =>
+      waitFor(() => {
+        expect(calls(RESTORE)).toHaveLength(1);
+      });
+
+    it("is not in the first half second after the question", async () => {
+      const yes = await ask(1000);
+      click(yes, 1000);
+      click(yes, 1499);
+      // A restore that was sent would say so on the button.
+      await sleep(50);
+      expect(calls(RESTORE)).toHaveLength(0);
+      expect(yes).toHaveAttribute("aria-disabled", "false");
+      click(yes, 1500);
+      await sent();
+    });
+
+    it.each([
+      ["no time", 1000, 0],
+      ["a time before the question", 1000, 999],
+      ["a time, and the question has none", 0, 1000],
+    ])("counts a click with %s", async (_, asked, answered) => {
+      click(await ask(asked), answered);
+      await sent();
+    });
+
+    it("is measured where no click has a time", async () => {
+      const yes = await ask(0);
+      await sleep(600);
+      click(yes, 0);
+      await sent();
     });
   });
 
@@ -777,7 +808,7 @@ describe("a restore", () => {
     ).toHaveTextContent(words);
   });
 
-  it("warns that text which is not on GitHub is not in the history", async () => {
+  it("warns that the text of now cannot be brought back from the history", async () => {
     mount({ [LIST]: () => list({ newer_here: true }) });
     const dialog = await openVersion();
     await userEvent.click(
@@ -787,7 +818,9 @@ describe("a restore", () => {
     );
     expect(
       within(dialog).getByRole("group", { name: /Restore/ }),
-    ).toHaveTextContent(/not on GitHub yet, so this history does not keep it/);
+    ).toHaveTextContent(
+      "The text the page has now is not in this history yet, so you cannot bring it back from here.",
+    );
   });
 
   it.each([

@@ -717,7 +717,9 @@ test("a Reflection page restores a version, and a held page says why", async ({
     const panel = page.getByRole("complementary", { name: "Page details" });
     await panel.getByRole("button", { name: "History" }).click();
     await expect(panel).toContainText("because a check found an address");
-    await expect(panel).toContainText("changes that are not on GitHub yet");
+    await expect(panel).toContainText(
+      "changes that are not in this history yet",
+    );
     await panel.getByRole("button", { name: /Server backup/ }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Restore this version" }).click();
