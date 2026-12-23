@@ -2,9 +2,9 @@
 //!
 //! A statement is timed from the outside: while no worker thread is free, or
 //! the machine gives the process no CPU, its answer waits too, and the database
-//! layer logs it as slow although the database was not. A small task sleeps [`STEP`] again and again and looks at
-//! how late it woke. Late by [`LATE`] or more is one warning, so an operator
-//! can set the two lines side by side.
+//! layer logs it as slow although the database was not. A small task sleeps
+//! [`STEP`] again and again and looks at how late it woke. Late by [`LATE`] or
+//! more is one warning, so an operator can set the two lines side by side.
 
 use std::time::{Duration, Instant};
 
@@ -189,6 +189,18 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(lines.lock().unwrap().len(), 1);
+
+        // A second jump, past the quiet time: a loop that made up for missed
+        // looks would have counted some of them as left out by now.
+        tokio::time::advance(MS * 700).await;
+        tokio::task::yield_now().await;
+        {
+            let lines = lines.lock().unwrap();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert_eq!(lines[1].late.as_millis(), 600);
+            assert_eq!(lines[1].left_out, 0, "{lines:?}");
+            assert_eq!(lines[1].longest, Duration::ZERO, "{lines:?}");
+        }
 
         shutdown.send(true).unwrap();
         task.await.unwrap();
