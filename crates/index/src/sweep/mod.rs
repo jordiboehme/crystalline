@@ -2211,9 +2211,9 @@ fn ellipsize(text: &str) -> String {
 /// it will not assert.
 ///
 /// A fourth silence comes from the caller rather than from here, and is stated
-/// so nobody hunts for it as a bug: the service assembles `share` only after it
-/// has engrams for the domain in hand, so a team domain with nothing indexed
-/// yet - freshly connected, mid-reindex, or every engram unparseable - never
+/// so nobody hunts for it as a bug: the engine assembles `share` first, before
+/// it lists the domain, and drops it when the listing is empty. So a team
+/// domain with nothing indexed yet - freshly connected or mid-reindex - never
 /// reaches this rule at all. That is the wanted behaviour rather than a gap. A
 /// domain the archive cannot yet read is a domain whose delta nobody has
 /// reviewed, and a nudge to publish it would be a nudge made in the dark.

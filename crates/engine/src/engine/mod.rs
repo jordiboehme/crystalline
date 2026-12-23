@@ -5539,6 +5539,19 @@ impl Engine {
         self
     }
 
+    /// Count every read this engine sends to its reader, by the name of the
+    /// store method. The answers stay the reader's own.
+    // Not in this crate's own unit tests (`cfg(test)`): the counting reader is
+    // behind the `testing` feature of crystalline-index.
+    #[cfg(feature = "testing")]
+    pub fn with_counted_reads(
+        mut self,
+    ) -> (Engine, Arc<crystalline_index::reader::CountingReader>) {
+        let counted = Arc::new(crystalline_index::reader::CountingReader::new(self.reader));
+        self.reader = counted.clone();
+        (self, counted)
+    }
+
     /// Inject a fake [`ConnectAuth`] for the `configure` tool's connect
     /// actions, bypassing the real device flow and token validation.
     /// Test-only: production code always leaves this at the default

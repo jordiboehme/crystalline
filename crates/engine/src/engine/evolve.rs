@@ -1237,8 +1237,10 @@ impl Engine {
     /// over the unshared files, which waits for the origin lock, then the
     /// permit, then every read of the domain, the listing included. So a
     /// sweep never waits for the permit with an origin lock in hand, never
-    /// waits for an origin lock with the permit in hand, and a waiting sweep
-    /// holds nothing of the domain that could go stale.
+    /// waits for an origin lock with the permit in hand. All that a sweep holds
+    /// of the domain while it waits for the permit is what its walk found (how
+    /// many files are unshared and since when), which can be a moment old when
+    /// `V009` reads it.
     // Nine, and the two flags are read by different halves of the sweep; a
     // struct around them would sit between two private callers for no reader.
     #[allow(clippy::too_many_arguments)]
@@ -1405,7 +1407,7 @@ impl Engine {
         // so are read here first.
         let texts = match &source {
             ContentSource::File { .. } => HashMap::new(),
-            ContentSource::Virtual => self.stored_texts(domain_id, &descs, &held).await,
+            ContentSource::Virtual => self.stored_texts(domain_id).await?,
         };
         let assembly = FactAssembly {
             source,
@@ -1494,29 +1496,23 @@ impl Engine {
     }
 
     /// The stored texts [`FactAssembly`] parses for a virtual domain, by path:
-    /// the shared text of every engram in the listing the caller holds no
-    /// draft of, and the shared text behind each of their drafts and deletions.
+    /// the shared text of every engram, those behind the caller's drafts and
+    /// deletions included. One read, however many engrams the domain holds.
     ///
-    /// A text that is gone or cannot be read is left out, and the assembly
-    /// counts its engram as unparsed.
-    async fn stored_texts(
-        &self,
-        domain_id: DomainId,
-        descs: &[EngramDescriptor],
-        held: &[crystalline_index::StoredEngram],
-    ) -> HashMap<String, String> {
-        let paths: HashSet<&str> = descs
-            .iter()
-            .map(|d| d.path.as_str())
-            .chain(held.iter().map(|entry| entry.path.as_str()))
-            .collect();
-        let mut texts = HashMap::with_capacity(paths.len());
-        for path in paths {
-            if let Ok(Some(text)) = self.reader().engram_content(domain_id, path).await {
-                texts.insert(path.to_string(), text);
-            }
-        }
-        texts
+    /// Shared rows only. The caller's own drafts come with their overlay rows,
+    /// and nobody else's draft may get in here.
+    ///
+    /// A text that is gone since the listing is not in the map, and the
+    /// assembly counts its engram as unparsed. A read that fails is an error:
+    /// it would leave the whole domain without a finding, which reads as a
+    /// clean one.
+    async fn stored_texts(&self, domain_id: DomainId) -> Result<HashMap<String, String>> {
+        let rows = self.reader().all_engram_contents(domain_id).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.actor.is_empty())
+            .map(|row| (row.path, row.content))
+            .collect())
     }
 
     /// What a domain owes its team origin, for `V009`, or `None` for a domain

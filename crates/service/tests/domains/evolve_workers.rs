@@ -616,3 +616,113 @@ async fn a_text_gone_after_the_listing_counts_as_unparsed() {
     assert_eq!(value["engrams_scanned"], 2, "{value}");
     assert_eq!(dangling(&value), ["charter"], "{value}");
 }
+
+/// A sweep of a virtual domain sends the store as many reads for fifty engrams
+/// as for five, and one of them brings all the texts. The caller's drafts do
+/// not change that: their own text wins, a draft at a path of its own is
+/// swept, and nobody else sees either.
+async fn a_status_reads_a_virtual_domain_once_on(store: Arc<Mutex<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_path = tmp.path().join("config.yaml");
+    let mut cfg = GlobalConfig::default();
+    let domains = [("small", 5), ("large", 50)];
+    for (name, _) in domains {
+        cfg.domains
+            .insert(name.to_string(), DomainEntry::virtual_domain());
+    }
+    let build = |cfg: &GlobalConfig| {
+        crystalline_core::config::save_yaml(&config_path, cfg).unwrap();
+        Engine::new(store.clone(), cfg.clone(), None, Some(config_path.clone()))
+            .with_state_dir(tmp.path().join("state"))
+    };
+    let engine = build(&cfg);
+    for (name, engrams) in domains {
+        for n in 1..=engrams {
+            let body = if n == 1 { CHARTER } else { RUNBOOK };
+            write(
+                &engine,
+                name,
+                &format!("Page {n}"),
+                body,
+                &Scope::Unrestricted,
+            )
+            .await;
+        }
+    }
+    for entry in cfg.domains.values_mut() {
+        entry.review = Some(ReviewMode::Overlay);
+    }
+    let (engine, reads) = build(&cfg).with_counted_reads();
+    let (alice, bob) = (account("alice"), account("bob"));
+    for (name, _) in domains {
+        let edited = engine
+            .edit_engram_as(
+                &EditParams {
+                    identifier: "page-2".to_string(),
+                    domain: name.to_string(),
+                    operation: "append".to_string(),
+                    content: Some("See [[How Alice Would Restart It]].".to_string()),
+                    ..EditParams::default()
+                },
+                None,
+                &alice,
+            )
+            .await
+            .unwrap();
+        assert_eq!(edited["draft"], true, "{edited}");
+        write(
+            &engine,
+            name,
+            "Sketch",
+            "What [[Alice Has Not Written Yet]] will say.",
+            &alice,
+        )
+        .await;
+    }
+
+    for (who, scope, own, broken) in [
+        ("no drafts", &bob, 0, vec!["page-1"]),
+        ("two drafts", &alice, 1, vec!["page-1", "page-2", "sketch"]),
+    ] {
+        let mut content_reads = Vec::new();
+        for (name, engrams) in domains {
+            reads.take();
+            let status = engine
+                .automation_status(Loop::Evolve, &[name.to_string()], scope)
+                .await
+                .unwrap();
+            let seen = reads.take();
+            let count = |method: &str| seen.get(method).copied().unwrap_or(0);
+            assert_eq!(
+                count("all_engram_contents"),
+                1,
+                "{name}, {who}: {seen:?}, {status}"
+            );
+            content_reads.push(count("all_engram_contents") + count("engram_content"));
+
+            let value = sweep(&engine, name, scope).await.unwrap();
+            assert_eq!(dangling(&value), broken, "{name}, {who}: {value}");
+            assert_eq!(value["engrams_scanned"], engrams + own, "{name}, {who}");
+            assert_eq!(value["unparsed"], 0, "{name}, {who}: {value}");
+        }
+        assert_eq!(content_reads[0], content_reads[1], "{who}: five and fifty");
+    }
+}
+
+#[tokio::test]
+async fn a_status_reads_a_virtual_domain_once() {
+    let store = TursoStore::open_in_memory().await.unwrap();
+    a_status_reads_a_virtual_domain_once_on(Arc::new(Mutex::new(store))).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_status_reads_a_virtual_domain_once_on_postgres() {
+    let Some(scratch) = crate::support::scratch_schema("cte") else {
+        return;
+    };
+    let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .expect("open the postgres test schema");
+    a_status_reads_a_virtual_domain_once_on(Arc::new(Mutex::new(store))).await;
+}

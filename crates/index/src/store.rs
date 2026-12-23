@@ -3101,7 +3101,8 @@ pub trait ReadStore: Send + Sync {
     async fn engram_content(&self, domain: DomainId, path: &str) -> Result<Option<String>>;
 
     /// Every engram in a domain with its path, permalink, content and checksum,
-    /// ordered by path. Streams a whole domain for `domain export`.
+    /// ordered by path. Base rows only: no actor's draft or deletion is among
+    /// them. For `domain export` and for the evolve sweep of a virtual domain.
     async fn all_engram_contents(&self, domain: DomainId) -> Result<Vec<StoredEngram>>;
 
     // --- lookups -------------------------------------------------------------

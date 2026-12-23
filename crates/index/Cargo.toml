@@ -48,8 +48,8 @@ rds-iam = [
     "dep:aws-smithy-runtime-api",
 ]
 # The test seams another crate's tests read (a fixed RDS IAM token for one
-# database user, `postgres::iam_testing`) and nothing else. Off in every
-# released binary.
+# database user, `postgres::iam_testing`, and the reader that counts its calls,
+# `reader::CountingReader`) and nothing else. Off in every released binary.
 testing = []
 
 [dependencies]
