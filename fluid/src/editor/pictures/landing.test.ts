@@ -288,6 +288,24 @@ describe("dropLanding past a short parse", () => {
     });
   });
 
+  it("reads a line that starts with inline code as text, not as a fence", () => {
+    const doc = `${PREFIX}\n\nintro\n\`\`\`make\`\`\` builds it\nlast\n\nbelow\n\nend\n`;
+    const state = shortState(doc);
+    const intro = doc.indexOf("intro");
+    expect(syntaxTree(state).length).toBeLessThan(intro);
+    const landing = (text: string) => {
+      const line = state.doc.lineAt(doc.indexOf(text));
+      return { line: line.number, pos: line.to, caret: line.to };
+    };
+    // The line is part of its paragraph, from the first line and from itself.
+    expect(dropLanding(state, intro)).toEqual(landing("last\n"));
+    expect(dropLanding(state, doc.indexOf("```make"))).toEqual(
+      landing("last\n"),
+    );
+    // A block below it ends at its own last line, not at the page's end.
+    expect(dropLanding(state, doc.indexOf("below"))).toEqual(landing("below"));
+  });
+
   it("reads the end of a list the tree stops inside from the text", () => {
     // The parse stops after the first item, and the list node then ends
     // there, a little before the tree does.

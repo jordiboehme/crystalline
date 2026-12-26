@@ -343,8 +343,9 @@ interface RawRef {
 
 /**
  * A fence marker, as `crate::parse::fence_marker` reads one: at most three
- * spaces of indent, then three or more backticks or tildes. Returns the
- * character, its run length and the offset the run starts at.
+ * spaces of indent, then three or more backticks or tildes. A backtick run with
+ * another backtick after it on the line is inline code, not a marker; after
+ * tildes a backtick is allowed. Returns the character and its run length.
  */
 export function fenceMarker(
   line: string,
@@ -362,7 +363,10 @@ export function fenceMarker(
   while (rest[count] === first) {
     count += 1;
   }
-  return count < 3 ? null : { char: first, count };
+  if (count < 3 || (first === "`" && rest.includes("`", count))) {
+    return null;
+  }
+  return { char: first, count };
 }
 
 /** What ends a bare link destination: an ASCII space or control character. */
