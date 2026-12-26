@@ -352,7 +352,7 @@ fn engram_names_rule(lp: Loop, changes_engrams: bool) -> &'static str {
     match (lp, changes_engrams) {
         (Loop::Reflect, false) => "",
         _ => {
-            "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Never remove or replace a name an engram already holds.\n"
+            "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from, if there is one. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Keep a name that an engram already holds, unless the fact itself changed, for example when a service has a new owner.\n"
         }
     }
 }
@@ -1178,9 +1178,7 @@ mod tests {
     /// itself stays. A run that may not change engrams is not told.
     #[test]
     fn a_run_that_changes_engrams_names_no_person_in_them() {
-        let rule = "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Never remove or replace a name an engram already holds.";
-        assert!(rule.contains("A name that is the knowledge itself stays"));
-        assert!(rule.contains("Never remove or replace"));
+        let rule = "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from, if there is one. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Keep a name that an engram already holds, unless the fact itself changed, for example when a service has a new owner.";
         for (lp, after) in [
             (
                 Loop::Reflect,
