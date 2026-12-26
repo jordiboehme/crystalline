@@ -743,12 +743,13 @@ pub(crate) async fn resolve_quiet(
 /// Every value a cookie called `name` arrived with, in the order the `Cookie`
 /// headers list them.
 ///
-/// `CookieJar` keeps one cookie per name, the last one listed. Two instances
-/// on one host whose cookie paths overlap (a root instance beside a prefixed
-/// one, or `/team` beside `/team/kb`) both put a cookie of that name on the
-/// same request, and the browser lists the longest path first, which is this
-/// instance's. So every reader tries each value in this order and takes the
-/// first one that resolves. At the root one value arrives and nothing changes.
+/// `CookieJar` keeps one cookie per name, the first one listed since axum-extra
+/// 0.12.7 and the last one before. Two instances on one host whose cookie paths
+/// overlap (a root instance beside a prefixed one, or `/team` beside `/team/kb`)
+/// both put a cookie of that name on the same request, and the browser lists the
+/// longest path first, which is this instance's. So every reader tries each
+/// value in this order and takes the first one that resolves. At the root one
+/// value arrives and nothing changes.
 pub(crate) fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(header::COOKIE)
