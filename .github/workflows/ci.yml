@@ -288,6 +288,9 @@ jobs:
   #   alone compiles and lints so the cache stays seeded, and partition 2 has
   #   nothing to add (same build, same key) and skips every step, which only
   #   saves its runner minutes.
+  # On Linux x64 clippy, the format check and rustdoc are the `lint` job
+  # below, so that leg starts with its tests. The format check and rustdoc run
+  # nowhere else.
   # `ci-passed` needs `test` as a whole, so every leg of this matrix, both
   # partitions included, has to pass before the proof is uploaded.
   test:
@@ -346,8 +349,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ env.IDLE != 'true' }}
         with:
-          # Named, so fluid-smoke-build and mcpb read this very entry (same
-          # job key as before). Both Windows partitions share it (the key adds the OS,
+          # Named, so lint, fluid-smoke-build and mcpb read this very entry
+          # (same job key as before). Both Windows partitions share it (the key adds the OS,
           # not the partition) and they build the same thing, so only
           # partition 1 saves: two saves of one key would race for nothing.
           shared-key: test
@@ -360,7 +363,10 @@ jobs:
       # which the compile alone never produces. Without clippy here, the first
       # pull request after a lockfile or toolchain change rebuilt every
       # dependency in check mode. A clippy failure turns main red, which is
-      # right: the pull request ran the same clippy on the same tree.
+      # right: the pull request ran the same clippy on the same tree. Linux x64
+      # runs it here too, although its pull request clippy is the `lint` job:
+      # that job only reads the cache, so this step is what puts clippy's data
+      # into the entry it restores.
       - name: Compile the tests only (the pull request tested this tree)
         if: ${{ needs.changes.outputs.tested == 'true' && env.IDLE != 'true' }}
         run: cargo nextest run --workspace --no-run --locked
@@ -369,33 +375,11 @@ jobs:
         if: ${{ needs.changes.outputs.tested == 'true' && env.IDLE != 'true' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Formatting does not depend on the OS, so one leg checks it.
-      - name: cargo fmt --check
-        if: ${{ matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true' }}
-        run: cargo fmt --all --check
-
-      - name: cargo doc (no private intra-doc links)
-        if: ${{ matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true' }}
-        env:
-          RUSTDOCFLAGS: -D rustdoc::private_intra_doc_links
-        run: cargo doc --no-deps --workspace --locked
-
-      # On Windows partition 2 clippy would only repeat partition 1's lint.
+      # On Windows partition 2 clippy would only repeat partition 1's lint, and
+      # on Linux x64 it would only repeat the `lint` job's.
       - name: cargo clippy
-        if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition != '2/2' }}
+        if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition != '2/2' && matrix.os != 'ubuntu-latest' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      # The feature-gated code paths: without the default features candle,
-      # sqlx and the embedded Fluid bundle are gone, and a test or helper that
-      # only the gated legs use must carry its own cfg. One Linux leg is
-      # enough, the cfg does not depend on the OS. Only the four workspace
-      # crates that have features of their own are checked.
-      - name: cargo clippy (no default features)
-        if: ${{ matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true' }}
-        run: |
-          for crate in crystalline-index crystalline-engine crystalline-service crystalline; do
-            cargo clippy -p "$crate" --no-default-features --all-targets --locked -- -D warnings
-          done
 
       # The postgres backend's tests, on the x86_64 ubuntu leg only (not the
       # arm one): every test of the workspace run below that reads
@@ -485,6 +469,57 @@ jobs:
       - name: cargo test --doc
         if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition != '1/2' }}
         run: cargo test --workspace --doc --locked
+
+  # The lint and doc checks, on Linux x64 only. They are a job of their own
+  # because they took 11 to 14 minutes before the first test of the Linux x64
+  # leg started (measured 2026-12-23), and that leg is the longest of a run.
+  # The other legs of `test` keep their own clippy, for the code behind a cfg
+  # of their OS. On a push to main whose tree a pull request tested, this job
+  # is skipped and the `test` leg runs clippy for the cache.
+  lint:
+    name: cargo lint and docs
+    timeout-minutes: 45
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The ubuntu test leg's entry (same profile, same target dir). Read
+          # only: one job per platform saves it. The key hashes RUSTFLAGS, so
+          # this job sets none.
+          shared-key: test
+          save-if: false
+
+      # Formatting does not depend on the OS, so one leg checks it.
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo doc (no private intra-doc links)
+        env:
+          RUSTDOCFLAGS: -D rustdoc::private_intra_doc_links
+        run: cargo doc --no-deps --workspace --locked
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The feature-gated code paths: without the default features candle,
+      # sqlx and the embedded Fluid bundle are gone, and a test or helper that
+      # only the gated legs use must carry its own cfg. One Linux leg is
+      # enough, the cfg does not depend on the OS. Only the four workspace
+      # crates that have features of their own are checked.
+      - name: cargo clippy (no default features)
+        run: |
+          for crate in crystalline-index crystalline-engine crystalline-service crystalline; do
+            cargo clippy -p "$crate" --no-default-features --all-targets --locked -- -D warnings
+          done
 
   # Runs chosen tests many times on one runner, on a manual dispatch only:
   # `gh workflow run ci.yml --ref <branch> -f os=windows-latest -f count=20
@@ -1646,6 +1681,7 @@ jobs:
     needs:
       - changes
       - test
+      - lint
       - fluid
       - fluid-unit
       - fluid-unit-total
