@@ -502,6 +502,15 @@ mod tests {
     }
 
     #[test]
+    fn a_section_below_a_line_that_starts_with_inline_code_is_found() {
+        let page = "# Build\n\n```make``` builds it.\n\n## After\n<!-- r:7f3a9c2e -->\n\nText.\n";
+        let sections = split_sections(page);
+        let ids: Vec<Option<&str>> = sections.iter().map(|s| s.id.as_deref()).collect();
+        assert_eq!(ids, [Some(TOP_SECTION), Some("7f3a9c2e")]);
+        assert_eq!(sections[1].heading, "After");
+    }
+
+    #[test]
     fn a_heading_rename_keeps_the_id_and_the_hash_follows_the_text() {
         let renamed = PAGE.replace("## Night deploys", "## Deploys at night");
         let before = split_sections(PAGE);

@@ -228,6 +228,8 @@ describe("firstTitle", () => {
     expect(firstTitle("Deploying\n===\n\nText.\n")).toBe("Deploying");
     expect(firstTitle("```\n# not a title\n```\n\n# Real\n")).toBe("Real");
     expect(firstTitle("~~~\n# never closed\n")).toBeNull();
+    expect(firstTitle("```make``` builds it\n\n# Real\n")).toBe("Real");
+    expect(firstTitle("~~~ `info`\n# never closed\n")).toBeNull();
     expect(firstTitle("## Only a section\n")).toBeNull();
   });
 });

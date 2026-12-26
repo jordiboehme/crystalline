@@ -107,9 +107,13 @@ function heading(line: string): { level: number; text: string } | null {
   return { level: match[1]?.length ?? 0, text: (match[2] ?? "").trim() };
 }
 
-/** A fence marker: its character and length, or null (`fence_marker`). */
+/**
+ * A fence marker: its character and length, or null (`fence_marker`). A
+ * backtick run with another backtick after it is inline code. The lookahead
+ * is `[^`]*`, not `.*`: `.*` takes seconds on a very long run.
+ */
 function fenceMarker(line: string): { char: string; count: number } | null {
-  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  const match = /^ {0,3}(`{3,}(?![^`]*`)|~{3,})/.exec(line);
   const run = match?.[1];
   return run === undefined ? null : { char: run[0] ?? "", count: run.length };
 }

@@ -148,6 +148,24 @@ describe("splitManifest, the edges the core parser defines", () => {
     expect(split.config[0]?.body).toBe("- skills: skills");
   });
 
+  it("finds the section below a line that starts with inline code", () => {
+    const split = splitManifest(
+      "# T\n\n```make``` builds it\n\n## Contacts\n\nAsk the team.\n",
+      keys,
+    );
+    expect(split.sections.map((section) => section.heading)).toEqual([
+      "Contacts",
+    ]);
+  });
+
+  // A pattern that tries every shorter run again needs seconds here.
+  it("reads a very long line of backticks at once", () => {
+    const line = `${"`".repeat(100_000)}x\``;
+    const started = performance.now();
+    splitManifest(`# T\n\n${line}\n`, keys);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("keeps the first of two configuration headings, as the parser does", () => {
     const source = [
       "# T",

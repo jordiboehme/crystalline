@@ -413,6 +413,44 @@ async fn a_heading_fragment_link_resolves_after_the_reparse(store: Arc<Mutex<dyn
     assert_eq!(linked_ids(&*store, linker).await, want);
 }
 
+/// An engram whose text starts a line with inline code in three backticks,
+/// above its observation.
+const INLINE_CODE: &str = "---\ntype: engram\ntitle: Build\npermalink: build\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Build\n\n```make``` builds it, and the rest of the page follows.\n\n- [fact] the build needs a clean tree #purge\n";
+
+/// An index built by generation 12 read the inline code as the start of a
+/// code block that never ends, so it holds no observation. The next sync
+/// reparses and has it.
+async fn an_observation_below_inline_code_is_there_after_the_reparse(store: Arc<Mutex<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("build.md"), INLINE_CODE).unwrap();
+    sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    let domain = store
+        .upsert_domain("d", Some(&root.to_string_lossy()), DomainKind::File)
+        .await
+        .unwrap();
+
+    // Staged as generation 12 wrote it: nothing below the inline code.
+    let stamp = store.file_stamps(domain).await.unwrap()["build.md"].clone();
+    let engram = parse_engram(INLINE_CODE).unwrap();
+    let mut record = EngramRecord::from_engram(&engram, "build.md", stamp);
+    record.observations.clear();
+    store.upsert_engram(domain, &record).await.unwrap();
+    store.set_parse_generation(domain, 12).await.unwrap();
+    assert_eq!(wrapped_counts(&*store, "d").await, (0, 0));
+
+    let report = sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    assert_eq!(report.updated, 1, "the file was reparsed: {report:?}");
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+    assert_eq!(wrapped_counts(&*store, "d").await, (1, 0));
+}
+
 // --- backend runner ------------------------------------------------------------
 
 macro_rules! parity {
@@ -464,6 +502,10 @@ parity!(
 parity!(
     heading_fragment_link_resolves_after_the_reparse,
     a_heading_fragment_link_resolves_after_the_reparse
+);
+parity!(
+    observation_below_inline_code_is_there_after_the_reparse,
+    an_observation_below_inline_code_is_there_after_the_reparse
 );
 
 // --- fix round 1 -------------------------------------------------------------------

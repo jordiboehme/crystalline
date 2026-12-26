@@ -395,7 +395,7 @@ function continuesBullet(line: string): boolean {
   if (trimmed === "" || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
     return false;
   }
-  if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+  if (/^(?:`{3,}(?![^`]*`)|~{3,})/.test(trimmed)) {
     return false;
   }
   return !(
