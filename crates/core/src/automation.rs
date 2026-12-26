@@ -227,12 +227,12 @@ pub fn webhook_signature(secret: &[u8], timestamp: &str, body: &[u8]) -> String 
     out
 }
 
-/// The reflect loop's shipped prompt, with `{skills}`, `{capture_rule}`, `{domain}` and
-/// `{max_items}` to fill in.
+/// The reflect loop's shipped prompt, with `{skills}`, `{capture_rule}`,
+/// `{engram_names_rule}`, `{domain}` and `{max_items}` to fill in.
 const REFLECT_PROMPT: &str = include_str!("automation/reflect-prompt.md");
 
-/// The evolve loop's shipped prompt, with `{skills}`, `{domain}` and
-/// `{max_items}` to fill in.
+/// The evolve loop's shipped prompt, with `{skills}`, `{engram_names_rule}`,
+/// `{domain}` and `{max_items}` to fill in.
 const EVOLVE_PROMPT: &str = include_str!("automation/evolve-prompt.md");
 
 /// The MCP tools that only read, by name. A headless run that called none
@@ -345,6 +345,18 @@ fn capture_rule(lp: Loop, skills_loaded: bool, changes_engrams: bool) -> &'stati
     }
 }
 
+/// The rule that keeps the names of people out of what a run writes into
+/// engrams, as a line of its own in both prompts. Empty for a reflect run
+/// that may not change engrams.
+fn engram_names_rule(lp: Loop, changes_engrams: bool) -> &'static str {
+    match (lp, changes_engrams) {
+        (Loop::Reflect, false) => "",
+        _ => {
+            "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Never remove or replace a name an engram already holds.\n"
+        }
+    }
+}
+
 /// What a reflect run may do with a person's feedback, as the prompt's
 /// feedback step says it: a run that may not change engrams is not told to
 /// take it into them.
@@ -392,6 +404,10 @@ fn headless_prompt_for(
         .replace(
             "{capture_rule}\n",
             capture_rule(lp, skills_loaded, changes_engrams),
+        )
+        .replace(
+            "{engram_names_rule}\n",
+            engram_names_rule(lp, changes_engrams),
         )
         .replace("{feedback_ways}", feedback_ways(changes_engrams))
         .replace("{max_items}", &max_items.to_string())
@@ -1134,21 +1150,73 @@ mod tests {
     }
 
     /// The summary becomes the text of a pull request, so neither prompt may
-    /// let it name a person (a real run named one by login).
+    /// let it name a person (a real run named one by login, and one sentence
+    /// inside an earlier paragraph was not followed). The rule is a paragraph
+    /// of its own right before the block, with an example.
     #[test]
     fn a_prompt_keeps_people_out_of_the_summary() {
+        let rule = "The free text becomes the description of a pull request that many people read, so it names no person. Before you send the block, read your free text once more. Replace every name and login of a person, also one you read in `changed_by`, in a thread or on a page, with \"a person\" or with what they did, for example \"the person who asked in the thread\". Pages, engrams, domains and folders keep their names.\nWrong: \"harbor: took over ada's new opening time.\"\nRight: \"harbor: took over a person's new opening time.\"";
         for lp in [Loop::Reflect, Loop::Evolve] {
-            let prompt = headless_prompt(lp, "work", 7, false);
-            let ending = prompt
-                .lines()
-                .find(|line| line.starts_with("An item counts as done"))
-                .expect("the paragraph before the summary block");
-            assert!(
-                ending.ends_with(
-                    "Do not name people in the summary, neither by name nor by login. Write \"a person\" instead."
-                ),
-                "{lp}: {ending}"
-            );
+            for loaded in [false, true] {
+                let prompt = headless_prompt(lp, "work", 7, loaded);
+                assert!(
+                    prompt
+                        .trim_end()
+                        .ends_with(&format!("\n\n{rule}\n\n{BLOCK}")),
+                    "{lp} {loaded}: {prompt}"
+                );
+                assert!(
+                    !prompt.contains("Do not name people in the summary"),
+                    "{lp} {loaded}"
+                );
+            }
+        }
+    }
+
+    /// What a run writes into an engram stays there and is shared, so both
+    /// loops are told to name no person in it. A name that is the knowledge
+    /// itself stays. A run that may not change engrams is not told.
+    #[test]
+    fn a_run_that_changes_engrams_names_no_person_in_them() {
+        let rule = "- In text you write into an engram, never say who said, asked for or changed something, neither by name nor by login, also not in a `[source]` line. Write what is true now and name the page it comes from. Wrong: `- [source] ada changed the harbor page`. Right: `- [source] changed on the Reflection page harbor`. A name that is the knowledge itself stays, for example who owns a service. Never remove or replace a name an engram already holds.";
+        assert!(rule.contains("A name that is the knowledge itself stays"));
+        assert!(rule.contains("Never remove or replace"));
+        for (lp, after) in [
+            (
+                Loop::Reflect,
+                "- Before the first `write_engram`, `edit_engram` or `split_engram`",
+            ),
+            (Loop::Evolve, "- Make every change through"),
+        ] {
+            for loaded in [false, true] {
+                let prompt = headless_prompt(lp, "work", 7, loaded);
+                assert_eq!(prompt.matches(rule).count(), 1, "{lp} {loaded}");
+                assert!(!prompt.contains("{engram_names_rule}"), "{lp} {loaded}");
+                // With the skills loaded reflect has no capture rule.
+                let after = match (lp, loaded) {
+                    (Loop::Reflect, true) => "- Make every change through",
+                    _ => after,
+                };
+                let lines: Vec<&str> = prompt.lines().collect();
+                let at = lines.iter().position(|line| *line == rule).expect("rule");
+                assert!(lines[at - 1].starts_with(after), "{lp} {loaded}");
+                assert_rules_list_is_whole(&prompt);
+            }
+        }
+        for loaded in [false, true] {
+            let reads = runner_setup_for(Loop::Reflect, "work", 7, loaded, false).prompt;
+            assert!(!reads.contains(rule), "{loaded}: {reads}");
+            assert!(!reads.contains("{engram_names_rule}"), "{loaded}");
+            assert_rules_list_is_whole(&reads);
+        }
+    }
+
+    /// No empty line between the rules of a run, where a rule was left out.
+    fn assert_rules_list_is_whole(prompt: &str) {
+        let (_, rest) = prompt.split_once("Rules for this run:\n").expect("rules");
+        let (rules, _) = rest.split_once("\n\nThe work:").expect("the work");
+        for line in rules.lines() {
+            assert!(line.starts_with("- "), "{line:?} in {rules}");
         }
     }
 
@@ -1247,6 +1315,7 @@ mod tests {
             reads.prompt,
             served
                 .replace(&format!("{rule}\n"), "")
+                .replace(engram_names_rule(Loop::Reflect, true), "")
                 .replace(takes, answers)
         );
         let writes = runner_setup(Loop::Reflect, "work", 7, false);

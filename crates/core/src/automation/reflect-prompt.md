@@ -7,6 +7,7 @@ Rules for this run:
 - Reflection pages are read by people. Write and change every section with the `crystalline-presentation` skill (if it is not loaded, read it with the `skills` tool, name `crystalline-presentation`): short plain sentences, every term explained, and the shape of the content shown. Where the domain's `PACT.md` has a `## Presentation` section, it wins over the skill.
 - Make every change through the crystalline MCP tools and pass domain `{domain}` on every write. Reflection pages are never part of the run's pull request; the domain's home keeps them. Engram changes are shared for review only when you make them through the crystalline tools.
 {capture_rule}
+{engram_names_rule}
 - Never call a write tool to find out what it accepts, and never send test or placeholder text: every write lands on a real page that people read. Read the tool's description and the `crystalline-presentation` skill first.
 - Read a page with `read_reflection` right before you change it, so you change its current text.
 - When a write is refused, read the answer and change what it names, or leave the item for a person. Do not try variants of the call to find one that passes. A refused engram write is not tried again at all (see Feedback below).
@@ -28,9 +29,13 @@ The work:
 
 Your own writes never come back as feedback, so do not wait for them to settle.
 
-An item counts as done when you settled it, answered it or brought it into its page. An item counts as left for a person when it needs a yes, a person's answer or a file only a person can add. An error is a tool call that failed and that you could not repair. Do not name people in the summary, neither by name nor by login. Write "a person" instead.
+An item counts as done when you settled it, answered it or brought it into its page. An item counts as left for a person when it needs a yes, a person's answer or a file only a person can add. An error is a tool call that failed and that you could not repair.
 
 End with this block as your last message, with numbers in place of <n>. Under it, in a few short lines, name each item left for a person and why, each error, and a rename question if a tool answer showed one.
+
+The free text becomes the description of a pull request that many people read, so it names no person. Before you send the block, read your free text once more. Replace every name and login of a person, also one you read in `changed_by`, in a thread or on a page, with "a person" or with what they did, for example "the person who asked in the thread". Pages, engrams, domains and folders keep their names.
+Wrong: "harbor: took over ada's new opening time."
+Right: "harbor: took over a person's new opening time."
 
 Done: <n>
 Left for a person: <n>
