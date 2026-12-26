@@ -28,8 +28,3 @@ overrides:
   # GHSA-rfgr-cjwv-66j6: @hey-api/openapi-ts (build time only) resolves semver 7.8.4,
   # the fix is in 7.8.6, in the same major.
   "semver@>=7.0.0 <7.8.6": ^7.8.6
-minimumReleaseAgeExclude:
-  - "@tanstack/react-virtual@3.15.0"
-  - "@tanstack/virtual-core@3.21.0"
-  - prettier@3.10.3
-  - vite@8.4.3
