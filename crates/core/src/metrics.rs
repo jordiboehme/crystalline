@@ -412,6 +412,21 @@ pub fn http_request(method: &str, route: &str, status: u16, https: bool, elapsed
     );
 }
 
+/// The server looked at its own clock and woke `late` after it wanted to.
+pub fn lateness(late: Duration) {
+    record(&LATENESS, late.as_secs_f64(), &[]);
+}
+
+/// One run of a periodic job ended. `job` is one of a fixed set of names,
+/// and `domain` is the domain of a run that was about exactly one.
+pub fn job(job: &'static str, domain: Option<&str>, elapsed: Duration) {
+    record(
+        &JOB,
+        elapsed.as_secs_f64(),
+        &[("job", job.into()), ("domain", domain.into())],
+    );
+}
+
 /// How a tool call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolError {

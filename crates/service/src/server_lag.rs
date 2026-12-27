@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use crystalline_core::metrics;
 use tokio::sync::watch;
 
 use crate::daemon::wait_true;
@@ -28,6 +29,11 @@ const QUIET: Duration = Duration::from_secs(10);
 /// lid does not show here. The limit is for a clock that does count it
 /// (Windows) and for a virtual machine that was paused.
 const ASLEEP: Duration = Duration::from_secs(60);
+
+/// Whether a wake-up this late says the machine slept (see [`ASLEEP`]).
+fn asleep(late: Duration) -> bool {
+    late > ASLEEP
+}
 
 /// What one line says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +57,7 @@ struct Lateness {
 impl Lateness {
     /// The line for a wake-up at `now` that was `late`, if it gets one.
     fn woke(&mut self, now: Instant, late: Duration) -> Option<Line> {
-        if late < LATE || late > ASLEEP {
+        if late < LATE || asleep(late) {
             return None;
         }
         if self
@@ -90,6 +96,9 @@ async fn watch_lateness(mut shutdown: watch::Receiver<bool>, mut report: impl Fn
         }
         let now = tokio::time::Instant::now();
         let late = now.saturating_duration_since(due);
+        if !asleep(late) {
+            metrics::lateness(late);
+        }
         if let Some(line) = seen.woke(now.into_std(), late) {
             report(line);
         }
@@ -201,6 +210,31 @@ mod tests {
             assert_eq!(lines[1].left_out, 0, "{lines:?}");
             assert_eq!(lines[1].longest, Duration::ZERO, "{lines:?}");
         }
+
+        shutdown.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// Every look is measured, the small ones too. A gap the warning takes
+    /// for a sleeping machine is not.
+    #[tokio::test(start_paused = true)]
+    async fn every_look_is_measured_except_one_over_a_sleep() {
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let (shutdown, rx) = watch::channel(false);
+        let task = tokio::spawn(watch_lateness(rx, |_| {}));
+        tokio::task::yield_now().await;
+
+        for jump in [STEP + MS * 3, STEP + ASLEEP + MS * 1_000, STEP] {
+            tokio::time::advance(jump).await;
+            tokio::task::yield_now().await;
+        }
+
+        let seen: Vec<f64> = recording
+            .points("crystalline.server.lateness")
+            .iter()
+            .map(|point| point.value)
+            .collect();
+        assert_eq!(seen, [0.003, 0.0]);
 
         shutdown.send(true).unwrap();
         task.await.unwrap();

@@ -165,6 +165,8 @@ impl Engine {
         p: &EvolveParams,
         scope: &crate::scope::Scope,
     ) -> Result<SweptFindings> {
+        // The clock is read only when the sweep is measured.
+        let started = crystalline_core::metrics::on().then(tokio::time::Instant::now);
         let hidden = self.hidden_for(scope).await?;
         let p = &self.localized(p, &hidden).await;
         let today = match p.today.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -210,6 +212,17 @@ impl Engine {
             }
             named
         };
+
+        // From here on this is a sweep, measured however it ends. The domain
+        // is named when the caller asked for exactly one, and only now that
+        // the name is known to be one of theirs.
+        let _measured = started.map(|started| {
+            let domain = match (p.domains.is_empty(), named.as_slice()) {
+                (false, [name]) => Some(name.clone()),
+                _ => None,
+            };
+            crate::timing::Measured::new("evolve sweep", domain, started)
+        });
 
         // A read-only domain's findings are findings nobody could act on, so
         // the sweep leaves it out, a named one included, and says which. They
@@ -1843,5 +1856,64 @@ fn truncation_in_scope(line: &str, families: &[Family], rules: &[&str]) -> bool 
                 && (rules.is_empty() || rules.contains(&info.id))
         }
         None => true,
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use crystalline_core::config::DomainEntry;
+    use crystalline_core::metrics;
+    use crystalline_index::TursoStore;
+
+    /// Sweep for each list of domains in turn over an engine that knows
+    /// `one` and `two`, and give the tags of every sweep measured.
+    async fn swept(domains: bool, asked: &[&[&str]]) -> Vec<Vec<(&'static str, String)>> {
+        let recording = metrics::testing::record_all(metrics::Options { domains });
+        let root = tempfile::tempdir().unwrap();
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let mut config = GlobalConfig::default();
+        for name in ["one", "two"] {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            config
+                .domains
+                .insert(name.to_string(), DomainEntry::file(dir));
+        }
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None);
+        for names in asked {
+            let params = EvolveParams {
+                domains: names.iter().map(|n| n.to_string()).collect(),
+                ..EvolveParams::default()
+            };
+            // An unknown name is an error, and no sweep.
+            let _ = engine
+                .evolve_findings(&params, &crate::scope::Scope::Unrestricted)
+                .await;
+        }
+        recording
+            .points("crystalline.job.duration")
+            .iter()
+            .map(|point| point.tags.clone())
+            .collect()
+    }
+
+    fn sweep(domain: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut tags = vec![("job", "evolve sweep".to_string())];
+        tags.extend(domain.map(|name| ("domain", name.to_string())));
+        tags
+    }
+
+    #[tokio::test]
+    async fn evolve_findings_names_the_domain_only_when_one_was_asked_for() {
+        assert_eq!(
+            swept(true, &[&["two"], &["one", "two"], &[], &["nobody"]]).await,
+            [sweep(Some("two")), sweep(None), sweep(None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn evolve_findings_keeps_the_domain_to_itself_without_the_option() {
+        assert_eq!(swept(false, &[&["two"]]).await, [sweep(None)]);
     }
 }

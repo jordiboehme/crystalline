@@ -1468,6 +1468,7 @@ impl Engine {
             return Ok(EmbedOutcome::AlreadyRunning);
         };
         let started = tokio::time::Instant::now();
+        let _measured = crate::timing::Measured::new("embed pass", None, started);
         let backlog = self.background_embed_backlog().await;
         let page_size = page_size.max(1);
         let mut embedded = 0usize;
@@ -1938,5 +1939,60 @@ mod settle_tests {
             settle_action(&SnapshotChoice::Missing, false, false),
             SettleAction::Nothing
         );
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use crystalline_core::metrics;
+    use crystalline_index::TursoStore;
+
+    /// A provider that is never asked, since the backlog is empty.
+    struct Idle;
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for Idle {
+        async fn embed(&self, _: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+            Ok(Vec::new())
+        }
+        fn model_id(&self) -> &str {
+            "idle"
+        }
+        fn dims(&self) -> usize {
+            1
+        }
+        fn max_input_tokens(&self) -> usize {
+            128
+        }
+    }
+
+    /// A pass is a job once it holds the gate: one that is turned away, or
+    /// that has no provider, is none.
+    #[tokio::test]
+    async fn an_embed_pass_is_measured_only_once_it_has_the_gate() {
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(
+            Arc::new(Mutex::new(store)),
+            GlobalConfig::default(),
+            None,
+            None,
+        );
+        let jobs = || recording.points("crystalline.job.duration");
+
+        engine.embed_pending().await.unwrap();
+        assert!(jobs().is_empty(), "no provider");
+
+        engine.set_provider(Arc::new(Idle));
+        let held = EmbedPass::claim(&engine.embed_gate).unwrap();
+        engine.embed_pending().await.unwrap();
+        assert!(jobs().is_empty(), "turned away");
+
+        drop(held);
+        engine.embed_pending().await.unwrap();
+        let points = jobs();
+        assert_eq!(points.len(), 1, "{points:?}");
+        assert_eq!(points[0].tags, [("job", "embed pass".to_string())]);
     }
 }
