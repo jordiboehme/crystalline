@@ -51,8 +51,9 @@ const SHAPING_PREFIXES: &[&str] = &[crate::overlay::DOMAIN_ENV_PREFIX, "CRYSTALL
 /// Variables only a client reads for itself: the install channel marker, the
 /// Claude Desktop launcher's version, the binary path the extension pins for
 /// its launcher and the Apple Silicon acceleration switch. The process
-/// tuning variables sit here too: the read connections, the log format and
-/// the embedding threads change how a daemon runs, never what it serves.
+/// tuning variables sit here too: the read connections, the log format, the
+/// embedding threads and the metrics change how a daemon runs, never what it
+/// serves.
 /// The thread marker in particular is set by every process of this binary,
 /// so as a shaping variable it would be "set here" in every shell.
 const CLIENT_ONLY: &[&str] = &[
@@ -64,6 +65,9 @@ const CLIENT_ONLY: &[&str] = &[
     crate::logging::LOG_FORMAT_VAR,
     crate::logging::EMBED_THREADS_VAR,
     crate::logging::EMBED_THREADS_FROM_VAR,
+    crate::metrics::METRICS_VAR,
+    crate::metrics::DOMAINS_VAR,
+    crate::metrics::USAGE_VAR,
 ];
 
 /// Test seams, never shaping.
@@ -280,6 +284,18 @@ mod tests {
                 is_shaping(name) || is_client_only(name),
                 "{name} is neither shaping nor client only: add it to SHAPING_NAMES or CLIENT_ONLY in shaping.rs"
             );
+        }
+    }
+
+    #[test]
+    fn the_new_variables_are_no_unknown_settings() {
+        for name in [
+            "CRYSTALLINE_METRICS",
+            "CRYSTALLINE_METRICS_DOMAINS",
+            "CRYSTALLINE_METRICS_USAGE",
+        ] {
+            assert!(is_client_only(name), "{name}");
+            assert!(set(&[(name, "true")]).is_empty(), "{name}");
         }
     }
 

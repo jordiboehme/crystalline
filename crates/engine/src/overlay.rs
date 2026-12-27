@@ -378,6 +378,12 @@ pub const RESERVED_VARS: &[&str] = &[
     "CRYSTALLINE_LOG_FORMAT",
     "CRYSTALLINE_EMBED_THREADS",
     "CRYSTALLINE_EMBED_THREADS_FROM",
+    // Read straight from the environment when the daemon starts
+    // (`crystalline_service::metrics`): whether metrics are sent and what
+    // they may hold.
+    "CRYSTALLINE_METRICS",
+    "CRYSTALLINE_METRICS_DOMAINS",
+    "CRYSTALLINE_METRICS_USAGE",
 ];
 
 /// An error parsing the environment overlay. The message names the offending
@@ -1864,6 +1870,18 @@ mod tests {
             "CRYSTALLINE_TEST_UPDATE_METHOD",
         ] {
             assert!(is_reserved(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_new_variables_are_no_unknown_settings() {
+        for name in [
+            "CRYSTALLINE_METRICS",
+            "CRYSTALLINE_METRICS_DOMAINS",
+            "CRYSTALLINE_METRICS_USAGE",
+        ] {
+            assert!(is_reserved(name), "{name}");
+            assert!(overlay(&[(name, "true")]).unwrap().is_empty(), "{name}");
         }
     }
 

@@ -20,8 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
-use opentelemetry::KeyValue;
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
+
+/// What `crystalline-service` needs to describe this server and to get a
+/// [`Meter`] for [`install`], so only this crate names `opentelemetry`.
+pub use opentelemetry::{KeyValue, metrics::MeterProvider};
 
 /// What a metric is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

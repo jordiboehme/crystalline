@@ -109,6 +109,13 @@ jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 # no log lines of its own (`internal-logs` stays off). Only crystalline-core
 # names it.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics"] }
+# The sending side of the metrics, named only by crystalline-service. The
+# blocking reqwest client is the one that works on the SDK's own sending
+# thread: never turn on `reqwest-client`, `hyper-client` or `grpc-tonic`, the
+# async clients win over it. `internal-logs` stays off, the library's error
+# text can hold the receiver's whole address.
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "metrics"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The span-preserving JSONC editor install uses on harness files it shares

@@ -32,6 +32,7 @@ pub mod logging;
 pub mod mcp;
 pub mod mcp_gate;
 pub(crate) mod mcp_skills;
+pub mod metrics;
 pub mod remote_ctl;
 pub mod route;
 pub mod runs_in;
