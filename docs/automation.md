@@ -222,25 +222,32 @@ The lease token is a bearer secret. Whoever holds it can renew, share and record
 
 A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), for a failed run its `failure_kind`, the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB, the pull request and what the run used. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
 
-A runner can say what the run used. It adds the list `usage` to the `report` it sends with `automation_run_record`, with one entry per model:
+A runner can say what the run used, so that `status` and the [metrics](deployment.md#what-do-the-loops-do-and-what-do-they-cost) can show tokens and cost. It adds the list `usage` to the `report` it sends with `automation_run_record`, with one entry per model. `token` is the lease token that `automation_lease_take` gave back. This is the whole body of the request to `POST /api/v1/ctl`:
 
 ```json
 {
-  "started_at": "2026-10-22T06:00:00Z",
-  "outcome": "done",
-  "done": 4,
-  "summary": "Answered four threads.",
-  "usage": [
-    {
-      "model": "claude-sonnet-5-6",
-      "input": 300,
-      "output": 1200,
-      "cache_read": 60000,
-      "cache_write": 8000,
-      "cost_microusd": 12346,
-      "billing": "api"
-    }
-  ]
+  "v": 1,
+  "cmd": "automation_run_record",
+  "loop": "reflect",
+  "domain": "eng",
+  "token": "the-lease-token",
+  "report": {
+    "started_at": "2026-10-22T06:00:00Z",
+    "outcome": "done",
+    "done": 4,
+    "summary": "Answered four threads.",
+    "usage": [
+      {
+        "model": "claude-sonnet-5-6",
+        "input": 300,
+        "output": 1200,
+        "cache_read": 60000,
+        "cache_write": 8000,
+        "cost_microusd": 12346,
+        "billing": "api"
+      }
+    ]
+  }
 }
 ```
 
@@ -309,7 +316,7 @@ Each workflow has a note with its setup steps. In short:
 4. There is nothing to paste: the node Fetch the prompt asks the server for the prompt with `automation_prompt` at the start of every run, so after an upgrade the agent gets the new prompt at once. When the server refuses it (a token that may not run the loop, an unknown domain, a server older than 0.34.0), the node Prompt refused stops the workflow with the server's error, and no lease is taken. The node Same forbidden tools? then compares the server's `disallowed_tools` with the list the node Crystalline MCP excludes. When a later release forbids one more tool, the node Forbidden tools changed stops the workflow before a lease is taken and names the list to set on Crystalline MCP and in Same forbidden tools?.
 5. Import `renew-lease.json`, pick the credential on its HTTP Request node and pick that workflow on the node Keep the lease fresh.
 
-The MCP Client Tool leaves out the eleven tools a headless run may not call. n8n cannot set that list from the answer, so the workflow keeps it as a fixed list, and the node Same forbidden tools? compares it with the `disallowed_tools` that Fetch the prompt answers on every run. When they differ, update both lists: the excluded tools of the MCP Client Tool and the list in Same forbidden tools?. The HTTP Request nodes send the ctl verbs the CLI sends: `automation_prompt`, `automation_status`, `automation_lease_take`, `automation_lease_renew`, `automation_share` and `automation_run_record`, each a `POST /api/v1/ctl` with a body such as `{"v": 1, "cmd": "automation_status", "loop": "reflect", "domains": ["eng"]}`. The answer is `{"v": 1, "ok": true, "data": ...}`, or `ok: false` with an `error` such as `already running`.
+The MCP Client Tool leaves out the eleven tools a headless run may not call. n8n cannot set that list from the answer, so the workflow keeps it as a fixed list, and the node Same forbidden tools? compares it with the `disallowed_tools` that Fetch the prompt answers on every run. When they differ, update both lists: the excluded tools of the MCP Client Tool and the list in Same forbidden tools?. The HTTP Request nodes send the ctl verbs the CLI sends: `automation_prompt`, `automation_status`, `automation_lease_take`, `automation_lease_renew`, `automation_share` and `automation_run_record`, each a `POST /api/v1/ctl` with a body such as `{"v": 1, "cmd": "automation_status", "loop": "reflect", "domains": ["eng"]}`. The answer is `{"v": 1, "ok": true, "data": ...}`, or `ok: false` with an `error` such as `already running`. The workflows report no tokens and no cost. To add them, put `usage` into the report of the node that records the run, as [The lease and the run record](#the-lease-and-the-run-record) shows.
 
 An instance has one webhook URL (`automation.webhook.url`) for both loops and every domain whose trigger is on. So only one of the two loop workflows takes the webhook, and the other runs on its schedule. Its signature check drops an event for the other loop, and a webhook for another domain only starts a status check of the domain in Settings.
 

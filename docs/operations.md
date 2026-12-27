@@ -55,6 +55,11 @@ At the default level these lines are written. The table lists them by message.
 | `engram could not be read` | warn | A file in a domain could not be read or parsed. Fields: `domain`, `path`, `error`, `failures`. After many such files one line says how many more there are | The `path` and the `error`. Open the file |
 | `engram readable again` | info | A file that failed before can be read now | Nothing |
 | `unreadable engram gone` | info | A file that failed before was deleted | Nothing |
+| `metrics could not be sent` | warn | The receiver of the metrics is down, slow or refuses them. Fields: `endpoint`, `suppressed`. At most one line every 10 minutes. The server itself is not affected | Whether the receiver runs, and whether it takes OTLP over HTTP at that address |
+| `metrics are sent again` | info | The receiver takes the metrics again. Field: `endpoint` | Nothing |
+| `the last metrics were not sent in time` | warn | The server stopped and the receiver did not take the last numbers within 2 seconds | Nothing, when it comes once. Else the receiver |
+| `metrics on` | info | Metrics are on. Fields: `endpoint`, `domains`, `usage`. It does not say that the receiver answers | Nothing |
+| `metrics off` | info | An address for metrics is set, but `CRYSTALLINE_METRICS` is not. Field: `reason` | Set `CRYSTALLINE_METRICS=otlp` when you want metrics. See [Metrics](deployment.md#metrics) |
 | `schema migrated` | info | A start changed the database schema. Fields: `backend`, `from`, `to`, `elapsed` | A migration that took very long, or one at a time you did not plan an update |
 | `ready` | info | The start is done. Fields: `version`, `pid`, `backend`, `embedding`, `auth`, `github`, `read_only`, `http`, `domains`, `workers`, `elapsed` | The `version`. It is the version of the instance for your report. Check `auth` and `github` too |
 
