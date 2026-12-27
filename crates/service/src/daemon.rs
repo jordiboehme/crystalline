@@ -158,6 +158,21 @@ async fn test_parent_gone() -> &'static str {
 /// does not get them.
 const LAST_METRICS_WAIT: Duration = Duration::from_secs(2);
 
+/// Run `finish`, which blocks and ends by itself within `wait`, and answer
+/// what it says. A little after `wait` this gives up on it too, because it
+/// may never have started when every blocking thread is busy.
+async fn last_metrics_ended(
+    finish: impl FnOnce() -> bool + Send + 'static,
+    wait: Duration,
+) -> bool {
+    const LONGER: Duration = Duration::from_millis(250);
+    let finish = tokio::task::spawn_blocking(finish);
+    matches!(
+        tokio::time::timeout(wait + LONGER, finish).await,
+        Ok(Ok(true))
+    )
+}
+
 /// Record the number a test asked for, so its daemon has something to send
 /// ([`crystalline_core::metrics::sample`]). Only a debug build has it, and
 /// without the variable it does nothing.
@@ -1426,7 +1441,10 @@ pub async fn run_serve(
     // everything. It blocks, and gives up on a receiver that does not answer.
     if let Some(metrics) = metrics {
         departure.step("sending the last metrics");
-        let _ = tokio::task::spawn_blocking(move || metrics.finish(LAST_METRICS_WAIT)).await;
+        let finish = move || metrics.finish(LAST_METRICS_WAIT);
+        if !last_metrics_ended(finish, LAST_METRICS_WAIT).await {
+            tracing::warn!("the last metrics were not sent in time");
+        }
     }
 
     // Release every host lock this instance holds so a successor daemon acquires
@@ -5091,6 +5109,29 @@ mod tests {
     }
 
     use super::*;
+
+    /// The stop may not wait for a free blocking thread: with none left the
+    /// last metrics never start to be sent.
+    #[test]
+    fn the_wait_for_the_last_metrics_ends_when_every_blocking_thread_is_busy() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let wait = Duration::from_millis(50);
+        runtime.block_on(async {
+            assert!(last_metrics_ended(|| true, wait).await);
+            assert!(!last_metrics_ended(|| false, wait).await);
+
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+            let ended = last_metrics_ended(|| true, wait);
+            let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            drop(free);
+            assert_eq!(ended, Ok(false));
+        });
+    }
 
     /// A domain the watcher already watches, handed to it again because
     /// this daemon took its lock back from another instance, gets one

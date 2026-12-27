@@ -19,7 +19,11 @@ const SAMPLED: &str = "crystalline.users.visits";
 
 const ON: (&str, &str) = ("CRYSTALLINE_METRICS", "otlp");
 const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+const HEADERS: &str = "OTEL_EXPORTER_OTLP_HEADERS";
 const INTERVAL: &str = "OTEL_METRIC_EXPORT_INTERVAL";
+
+/// What the stop logs when its 2 seconds were not enough.
+const LOST: &str = "the last metrics were not sent in time";
 
 /// Long enough for a busy machine. Only a test that fails waits this long.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -95,22 +99,26 @@ fn an_inherited_endpoint_alone_sends_nothing() {
     assert!(!log.contains("sending the last metrics"), "{log}");
 }
 
-/// How long a new daemon needs to be ready, and then to stop. `busy` waits
-/// for the moment to stop it.
-fn start_and_stop(vars: &[(&str, &str)], busy: impl Fn(&Serve)) -> [Duration; 2] {
+/// How long a new daemon needs to be ready, and then to stop, and what it
+/// logged. `busy` waits for the moment to stop it.
+fn start_and_stop(vars: &[(&str, &str)], busy: impl Fn(&Serve)) -> ([Duration; 2], String) {
     let env = Env::new("mxbad");
     let begin = Instant::now();
     let mut serve = serve(&env, "info", vars);
     serve.wait_ready();
     let ready = begin.elapsed();
     busy(&serve);
-    [ready, stop(&mut serve)]
+    let stopped = stop(&mut serve);
+    ([ready, stopped], serve.log())
 }
 
 /// The stop waits at most 2 seconds for the receiver, the start not at all.
 /// Each time is compared with a daemon without metrics on the same machine.
 /// Other work on the machine can only add time, so the best of three tries
 /// counts: a daemon that really waits is late in all of them.
+///
+/// A receiver that does not answer in the 2 seconds does not get the last
+/// numbers, and the log says so. One that refuses may have done so in time.
 #[test]
 fn a_bad_receiver_does_not_hold_the_start_or_the_stop() {
     const MORE: Duration = Duration::from_secs(3);
@@ -121,16 +129,21 @@ fn a_bad_receiver_does_not_hold_the_start_or_the_stop() {
     ] {
         let mut best = [Duration::MAX; 2];
         for _ in 0..3 {
-            let without = start_and_stop(&[], |_| {});
+            let (without, _) = start_and_stop(&[], |_| {});
             let receiver = Receiver::start(behaviour);
             let vars = [ON, (ENDPOINT, &receiver.url()), (INTERVAL, "500")];
-            let with = start_and_stop(&vars, |serve| {
+            let (with, log) = start_and_stop(&vars, |serve| {
                 // A sending is under way, or was given up.
                 wait_until("tried to send", serve, || match behaviour {
                     Behaviour::Refuse => serve.log().contains("metrics could not be sent"),
                     _ => receiver.requests() > 0,
                 });
             });
+            let lost: Vec<&str> = log.lines().filter(|line| line.contains(LOST)).collect();
+            if !matches!(behaviour, Behaviour::Refuse) {
+                assert_eq!(lost.len(), 1, "{behaviour:?}: {log}");
+            }
+            assert!(!lost.concat().contains("127.0.0.1"), "{lost:?}");
             eprintln!("{behaviour:?}: [start, stop] {with:?}, without metrics {without:?}");
             for (best, (with, without)) in best.iter_mut().zip(with.into_iter().zip(without)) {
                 *best = (*best).min(with.saturating_sub(without));
@@ -148,34 +161,50 @@ fn a_bad_receiver_does_not_hold_the_start_or_the_stop() {
     }
 }
 
+/// On a busy machine the 2 seconds of the stop can be too short even for a
+/// receiver that works. The daemon says so then, and gets a second try.
 #[test]
 fn the_last_numbers_are_sent_at_stop() {
-    let env = Env::new("mxlast");
-    let receiver = Receiver::start(Behaviour::Take);
-    let mut serve = serve(
-        &env,
-        "info",
-        &[ON, (ENDPOINT, &receiver.url()), (INTERVAL, "60000")],
-    );
-    serve.wait_ready();
-    assert_eq!(receiver.requests(), 0, "nothing is sent before the stop");
-    stop(&mut serve);
-    assert_eq!(receiver.requests(), 1);
-    let sent: Vec<f64> = receiver.points(SAMPLED).iter().map(|p| p.value).collect();
-    assert_eq!(sent, [7.0]);
+    for last_try in [false, true] {
+        let env = Env::new("mxlast");
+        let receiver = Receiver::start(Behaviour::Take);
+        let mut serve = serve(
+            &env,
+            "info",
+            &[ON, (ENDPOINT, &receiver.url()), (INTERVAL, "60000")],
+        );
+        serve.wait_ready();
+        assert_eq!(receiver.requests(), 0, "nothing is sent before the stop");
+        stop(&mut serve);
+        let log = serve.log();
+        if log.contains(LOST) && !last_try {
+            continue;
+        }
+        assert!(!log.contains(LOST), "{log}");
+        assert_eq!(receiver.requests(), 1, "{log}");
+        let sent: Vec<f64> = receiver.points(SAMPLED).iter().map(|p| p.value).collect();
+        assert_eq!(sent, [7.0]);
+        return;
+    }
 }
 
 /// The HTTP client logs the address it connects to, and could sign in with
-/// the user and the password of the address.
+/// the user and the password of the address. The path of the address and the
+/// headers do reach the receiver, but are not logged either.
 #[test]
 fn a_password_in_the_address_is_neither_logged_nor_sent() {
     let env = Env::new("mxpw");
     let receiver = Receiver::start(Behaviour::Take);
-    let address = receiver.url().replace("//", "//kb-agent:hunter2@");
+    let address = receiver.url().replace("//", "//kb-agent:hunter2@") + "/tenant-7";
     let mut serve = serve(
         &env,
         "trace",
-        &[ON, (ENDPOINT, &address), (INTERVAL, "500")],
+        &[
+            ON,
+            (ENDPOINT, &address),
+            (HEADERS, "x-key=open-sesame"),
+            (INTERVAL, "500"),
+        ],
     );
     // Twice, so a connection that is used again is covered too.
     wait_until("sent twice", &serve, || receiver.requests() > 1);
@@ -187,6 +216,14 @@ fn a_password_in_the_address_is_neither_logged_nor_sent() {
     assert!(log.contains("hyper_util"), "the client's own lines: {log}");
     let sent = receiver.raw();
     assert!(!receiver.points(SAMPLED).is_empty());
+    let in_log = |secret: &str| -> Vec<&str> {
+        let lines = log.lines();
+        lines.filter(|line| line.contains(secret)).collect()
+    };
+    let was_sent = |text: &str| {
+        let text = text.as_bytes();
+        sent.windows(text.len()).any(|part| part == text)
+    };
     let base64 = base64::engine::general_purpose::STANDARD;
     for secret in [
         "kb-agent".to_string(),
@@ -194,11 +231,13 @@ fn a_password_in_the_address_is_neither_logged_nor_sent() {
         base64.encode("kb-agent:hunter2"),
         base64.encode("hunter2"),
     ] {
-        let lines: Vec<&str> = log.lines().filter(|l| l.contains(&secret)).collect();
+        let lines = in_log(&secret);
         assert!(lines.is_empty(), "{secret} in the log: {lines:#?}");
-        let in_sent = sent
-            .windows(secret.len())
-            .any(|part| part == secret.as_bytes());
-        assert!(!in_sent, "{secret} was sent");
+        assert!(!was_sent(&secret), "{secret} was sent");
+    }
+    for private in ["tenant-7", "open-sesame"] {
+        let lines = in_log(private);
+        assert!(lines.is_empty(), "{private} in the log: {lines:#?}");
+        assert!(was_sent(private), "{private} did not reach the receiver");
     }
 }

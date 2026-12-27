@@ -308,7 +308,8 @@ fn the_release_signs_and_checks_both_signatures() {
 /// Every `CRYSTALLINE_TEST_UPDATE_*` name any crate under crates/ holds is
 /// in the seam loop of release.yml's `check-signature` job, which fails a release
 /// whose binary carries one. A seam added to the code and not to the loop
-/// would ship unseen.
+/// would ship unseen. The seam that records a metric for a test is in the loop
+/// too.
 #[test]
 fn the_release_checks_every_updater_seam() {
     let workflow: serde_yaml_ng::Value =
@@ -380,6 +381,7 @@ fn the_release_checks_every_updater_seam() {
             "release.yml's seam loop misses {name}"
         );
     }
+    assert!(looped.contains(&"CRYSTALLINE_TEST_METRICS_SAMPLE"));
 }
 
 /// The macOS signing step in build.yml reads the Team ID from the

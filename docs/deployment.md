@@ -1158,7 +1158,7 @@ A user or a password in the address is not sent. The start logs a warning about 
 
 Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
 
-A receiver that is down, slow or does not answer does not hold up the server. The start does not wait for it. The log has one warning `metrics could not be sent`, at most one every 10 minutes, and one line `metrics are sent again` when it works again. When the daemon stops, it sends the last numbers and waits at most 2 seconds for the receiver.
+A receiver that is down, slow or does not answer does not hold up the server. The start does not wait for it. The log has one warning `metrics could not be sent`, at most one every 10 minutes, and one line `metrics are sent again` when it works again. When the daemon stops, it sends the last numbers and waits at most 2 seconds for the receiver. A standby, and a server that is stopped while it still starts, do not send last numbers.
 
 Only the daemon (`crystalline serve`) sends metrics. The other commands never do.
 
