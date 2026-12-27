@@ -8,8 +8,8 @@
 //! fails, never panics in a release build and never waits on I/O.
 //!
 //! Gauges are read when metrics are sent, on the sending thread. What they
-//! read is kept here, either as a reading somebody set or as a closure that
-//! is asked.
+//! read is kept in `gauges`, either as a reading somebody set or as a
+//! closure that is asked. `testing` keeps what a test recorded.
 //!
 //! This module only names the `opentelemetry` API. What sends the numbers is
 //! in `crystalline-service`.
@@ -17,10 +17,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::{Mutex, PoisonError};
 
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
+
+use self::gauges::Gauges;
+
+mod gauges;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 /// What `crystalline-service` needs to describe this server and to get a
 /// [`Meter`] for [`install`], so only this crate names `opentelemetry`.
@@ -40,6 +47,13 @@ pub enum Kind {
     /// A value that is read when metrics are sent and makes sense added up
     /// over servers.
     ObservableUpDownCounter,
+}
+
+impl Kind {
+    /// Whether the value is read when metrics are sent.
+    fn is_observable(self) -> bool {
+        matches!(self, Kind::ObservableGauge | Kind::ObservableUpDownCounter)
+    }
 }
 
 /// One metric.
@@ -387,33 +401,6 @@ fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     });
 }
 
-/// Change the readings of a gauge in one step, so a sending never sees half
-/// of it. `change` runs under the lock of all gauges: it must not call
-/// another function of this module.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first gauge with a reading uses it")
-)]
-fn change_gauge(spec: &Spec, change: impl FnOnce(&mut Readings)) {
-    with_state(|state| change(state.gauges.lock().readings.entry(spec.name).or_default()));
-}
-
-/// Ask `read` for points of a gauge at each sending, until the returned
-/// [`Watch`] is dropped. `None` while metrics are off. `read` runs on the
-/// sending thread: it must not panic or wait.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first gauge with a closure uses it")
-)]
-fn watch_gauge(
-    spec: &Spec,
-    read: impl Fn() -> Vec<(Vec<Tag<'static>>, f64)> + Send + Sync + 'static,
-) -> Option<Watch> {
-    let mut watch = None;
-    with_state(|state| watch = Some(state.gauges.watch(spec, Arc::new(read))));
-    watch
-}
-
 /// Run `act` with the state, only when metrics are on.
 fn with_state(act: impl FnOnce(&State)) {
     if !on() {
@@ -459,10 +446,7 @@ enum Output {
 impl Output {
     fn record(&self, spec: &Spec, value: f64, tags: Vec<Tag<'_>>) {
         debug_assert!(
-            !matches!(
-                spec.kind,
-                Kind::ObservableGauge | Kind::ObservableUpDownCounter
-            ),
+            !spec.kind.is_observable(),
             "{} is read when metrics are sent, it cannot be recorded",
             spec.name
         );
@@ -540,254 +524,21 @@ impl Instrument {
     }
 }
 
-/// What a gauge says for one set of tags until it is changed.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "each gauge with a reading uses one of them")
-)]
-enum Reading {
-    /// The value at every sending.
-    Value(f64),
-    /// The value at the next sending, then nothing.
-    Once(f64),
-    /// The value until that moment, then nothing.
-    Until(Instant, f64),
-    /// The seconds since that moment.
-    Since(Instant),
-}
-
-impl Reading {
-    fn value(self, now: Instant) -> Option<f64> {
-        match self {
-            Reading::Value(value) | Reading::Once(value) => Some(value),
-            Reading::Until(end, value) => (now < end).then_some(value),
-            Reading::Since(start) => Some(now.saturating_duration_since(start).as_secs_f64()),
-        }
-    }
-}
-
-/// The readings of one gauge, by the tags as they were given. The `domain`
-/// is still in there when it is not sent, so two domains do not overwrite
-/// each other.
-type Readings = BTreeMap<Vec<Tag<'static>>, Reading>;
-
-type Read = dyn Fn() -> Vec<(Vec<Tag<'static>>, f64)> + Send + Sync;
-
-/// What the gauges say when metrics are sent.
-#[derive(Default)]
-struct Gauges(Mutex<GaugeSources>);
-
-#[derive(Default)]
-struct GaugeSources {
-    readings: BTreeMap<&'static str, Readings>,
-    /// By id. The name is the one of the gauge.
-    watches: BTreeMap<u64, (&'static str, Arc<Read>)>,
-    next_watch: u64,
-}
-
-impl Gauges {
-    fn lock(&self) -> MutexGuard<'_, GaugeSources> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn watch(self: &Arc<Self>, spec: &Spec, read: Arc<Read>) -> Watch {
-        let mut sources = self.lock();
-        let id = sources.next_watch;
-        sources.next_watch += 1;
-        sources.watches.insert(id, (spec.name, read));
-        Watch {
-            gauges: Arc::clone(self),
-            id,
-        }
-    }
-
-    /// The points of one gauge now. Sources that end up with the same tags
-    /// are added up: two pools of one name, or two domains when the domain is
-    /// not sent.
-    fn points(&self, spec: &Spec, domains: bool) -> Vec<(Vec<Tag<'static>>, f64)> {
-        let now = Instant::now();
-        let mut found = Vec::new();
-        let mut watches = Vec::new();
-        {
-            let mut sources = self.lock();
-            if let Some(readings) = sources.readings.get_mut(spec.name) {
-                for (tags, reading) in readings.iter() {
-                    found.extend(reading.value(now).map(|value| (tags.clone(), value)));
-                }
-                readings.retain(|_, reading| !matches!(reading, Reading::Once(_)));
-            }
-            for (name, read) in sources.watches.values() {
-                if *name == spec.name {
-                    watches.push(Arc::clone(read));
-                }
-            }
-        }
-        // Outside the lock: a closure may let go of the last handle on what
-        // it reads, and that drops a `Watch`, which takes the lock.
-        for read in watches {
-            found.extend(read());
-        }
-
-        let mut points: BTreeMap<Vec<Tag<'static>>, f64> = BTreeMap::new();
-        for (given, value) in found {
-            *points.entry(tags(spec, domains, &given)).or_default() += value;
-        }
-        points.into_iter().collect()
-    }
-}
-
-/// Keeps a closure registered for a gauge until it is dropped.
-#[must_use = "the closure is only asked until this is dropped"]
-struct Watch {
-    gauges: Arc<Gauges>,
-    id: u64,
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        // The closure is dropped after the lock is free, because what it
-        // holds may drop another `Watch`.
-        let _read = self.gauges.lock().watches.remove(&self.id);
-    }
-}
-
-/// The metrics a test recorded, without a receiver.
-#[cfg(any(test, feature = "testing"))]
-pub mod testing {
-    use super::*;
-
-    /// One value with its tags, in the order of [`Spec::tags`].
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct Point {
-        pub value: f64,
-        pub tags: Vec<(&'static str, String)>,
-    }
-
-    impl Point {
-        pub(super) fn new(value: f64, tags: Vec<Tag<'_>>) -> Self {
-            let tags = tags
-                .into_iter()
-                .filter_map(|(name, value)| match value {
-                    TagValue::Text(text) => Some((name, text.into_owned())),
-                    TagValue::Number(number) => Some((name, number.to_string())),
-                    TagValue::Absent => None,
-                })
-                .collect();
-            Point { value, tags }
-        }
-    }
-
-    /// Held by the one test that records or turns metrics on.
-    static ALONE: Mutex<()> = Mutex::new(());
-    static CURRENT: Mutex<Option<Arc<State>>> = Mutex::new(None);
-
-    pub(super) fn alone() -> MutexGuard<'static, ()> {
-        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The state of the running recording.
-    pub(super) fn current() -> Option<Arc<State>> {
-        CURRENT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn set_current(state: Option<Arc<State>>) {
-        *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = state;
-    }
-
-    /// Turn metrics on and keep every point of this process until the
-    /// [`Recording`] is dropped. A second call waits for that, so one test
-    /// holds at most one. It starts empty, gauges included. With
-    /// `cargo test`, tests that run beside it in the same process record into
-    /// it too; `cargo nextest` gives each test its own process.
-    pub fn record_all(options: Options) -> Recording {
-        let alone = alone();
-        let state = Arc::new(State {
-            domains: options.domains,
-            output: Output::Test(Mutex::default()),
-            gauges: Arc::default(),
-        });
-        set_current(Some(Arc::clone(&state)));
-        ON.store(true, Ordering::Relaxed);
-        Recording {
-            state,
-            _alone: alone,
-        }
-    }
-
-    /// What was recorded since [`record_all`].
-    #[must_use = "metrics are off again when this is dropped"]
-    pub struct Recording {
-        state: Arc<State>,
-        _alone: MutexGuard<'static, ()>,
-    }
-
-    impl Recording {
-        /// The points of the metric `name`. For a histogram or a counter,
-        /// one per call in the order of the calls. For a gauge, what a
-        /// sending would read now; as with a sending, a value that is told
-        /// once is gone afterwards.
-        ///
-        /// # Panics
-        ///
-        /// When there is no metric `name`.
-        pub fn points(&self, name: &str) -> Vec<Point> {
-            let spec = SPECS
-                .iter()
-                .find(|spec| spec.name == name)
-                .unwrap_or_else(|| panic!("there is no metric {name}"));
-            if matches!(
-                spec.kind,
-                Kind::ObservableGauge | Kind::ObservableUpDownCounter
-            ) {
-                return self
-                    .state
-                    .gauges
-                    .points(spec, self.state.domains)
-                    .into_iter()
-                    .map(|(tags, value)| Point::new(value, tags))
-                    .collect();
-            }
-            let Output::Test(points) = &self.state.output else {
-                return Vec::new();
-            };
-            points
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .filter(|(recorded, _)| *recorded == name)
-                .map(|(_, point)| point.clone())
-                .collect()
-        }
-    }
-
-    impl Drop for Recording {
-        fn drop(&mut self) {
-            ON.store(STATE.get().is_some(), Ordering::Relaxed);
-            set_current(None);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use opentelemetry::metrics::{
         AsyncInstrumentBuilder, Callback, HistogramBuilder, InstrumentBuilder, InstrumentProvider,
         ObservableGauge, ObservableUpDownCounter, SyncInstrument,
     };
 
+    use super::gauges::{Reading, change_gauge, watch_gauge};
     use super::testing::{Point, record_all};
     use super::*;
 
-    const NO_DOMAINS: Options = Options { domains: false };
-    const DOMAINS: Options = Options { domains: true };
+    pub(super) const NO_DOMAINS: Options = Options { domains: false };
+    pub(super) const DOMAINS: Options = Options { domains: true };
 
-    fn point(value: f64, tags: &[(&'static str, &str)]) -> Point {
+    pub(super) fn point(value: f64, tags: &[(&'static str, &str)]) -> Point {
         Point {
             value,
             tags: tags.iter().map(|(k, v)| (*k, v.to_string())).collect(),
@@ -944,116 +695,6 @@ mod tests {
                 point(0.5, &[("error.type", "timeout")]),
             ]
         );
-    }
-
-    /// Without the option two domains are one series, and their numbers are
-    /// added up instead of the last one winning.
-    #[test]
-    fn readings_that_differ_only_in_the_domain_are_added_up() {
-        for (options, expected) in [
-            (NO_DOMAINS, vec![point(7.0, &[("loop", "evolve")])]),
-            (
-                DOMAINS,
-                vec![
-                    point(3.0, &[("loop", "evolve"), ("domain", "docs")]),
-                    point(4.0, &[("loop", "evolve"), ("domain", "team")]),
-                ],
-            ),
-        ] {
-            let recording = record_all(options);
-            for (domain, due) in [("docs", 9.0), ("docs", 3.0), ("team", 4.0)] {
-                change_gauge(&LOOP_DUE, |readings| {
-                    let tags = vec![
-                        ("loop", "evolve".into()),
-                        ("domain", TagValue::from(domain).into_owned()),
-                    ];
-                    readings.insert(tags, Reading::Value(due));
-                });
-            }
-            assert_eq!(recording.points(LOOP_DUE.name), expected);
-        }
-    }
-
-    #[test]
-    fn a_reading_lasts_as_long_as_it_says() {
-        let recording = record_all(NO_DOMAINS);
-        let read = |reading: Reading| {
-            change_gauge(&USERS_ACCOUNTS, |readings| {
-                readings.insert(vec![], reading);
-            });
-            let values = || recording.points(USERS_ACCOUNTS.name).pop().map(|p| p.value);
-            (values(), values())
-        };
-        let now = Instant::now();
-        let hour = Duration::from_secs(3600);
-
-        assert_eq!(read(Reading::Value(8.0)), (Some(8.0), Some(8.0)));
-        assert_eq!(read(Reading::Once(8.0)), (Some(8.0), None));
-        assert_eq!(
-            read(Reading::Until(now + hour, 8.0)),
-            (Some(8.0), Some(8.0))
-        );
-        assert_eq!(read(Reading::Until(now, 8.0)), (None, None));
-        let (Some(first), Some(second)) = read(Reading::Since(now)) else {
-            panic!("a moment has an age");
-        };
-        assert!(0.0 < first && first < second && second < 3600.0);
-    }
-
-    #[test]
-    fn a_watch_is_asked_until_it_is_dropped() {
-        let recording = record_all(NO_DOMAINS);
-        let used = |count: f64| {
-            watch_gauge(&POOL_CONNECTIONS, move || {
-                vec![(vec![("db.client.connection.state", "used".into())], count)]
-            })
-        };
-        let connections = || recording.points(POOL_CONNECTIONS.name);
-        let tags = [("db.client.connection.state", "used")];
-
-        let first = used(2.0);
-        let second = used(5.0);
-        assert_eq!(connections(), [point(7.0, &tags)]);
-        drop(first);
-        assert_eq!(connections(), [point(5.0, &tags)]);
-        drop(second);
-        assert_eq!(connections(), []);
-    }
-
-    /// A store that goes away while its pool is read drops its watch on the
-    /// sending thread.
-    #[test]
-    fn a_watch_may_be_dropped_while_it_is_read() {
-        let recording = record_all(NO_DOMAINS);
-        let own: Arc<Mutex<Option<Watch>>> = Arc::default();
-        let inside = Arc::clone(&own);
-        let watch = watch_gauge(&USERS_ACCOUNTS, move || {
-            drop(inside.lock().unwrap().take());
-            vec![(vec![], 1.0)]
-        });
-        *own.lock().unwrap() = watch;
-
-        assert_eq!(recording.points(USERS_ACCOUNTS.name).len(), 1);
-        assert_eq!(recording.points(USERS_ACCOUNTS.name).len(), 0);
-    }
-
-    #[test]
-    fn a_recording_starts_empty_and_turns_metrics_off_again() {
-        let recording = record_all(NO_DOMAINS);
-        record(&LATENESS, 1.0, &[]);
-        change_gauge(&USERS_ACCOUNTS, |readings| {
-            readings.insert(vec![], Reading::Value(3.0));
-        });
-        assert_eq!(recording.points(LATENESS.name).len(), 1);
-        drop(recording);
-
-        let alone = testing::alone();
-        assert_eq!(on(), STATE.get().is_some());
-        drop(alone);
-
-        let recording = record_all(NO_DOMAINS);
-        assert_eq!(recording.points(LATENESS.name), []);
-        assert_eq!(recording.points(USERS_ACCOUNTS.name), []);
     }
 
     /// One instrument as a meter was asked for it.
