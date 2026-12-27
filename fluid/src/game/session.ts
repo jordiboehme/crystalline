@@ -2496,6 +2496,8 @@ export function createSession(opts: SessionOptions): Session {
           break;
         case "none":
           break;
+        default:
+          space satisfies never;
       }
     }
     // After the use, so that the bob switches with the press.

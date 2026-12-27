@@ -11,6 +11,7 @@ import {
   READY_USES,
   aimedUse,
   boardAfter,
+  promptOf,
   propFocus,
   propUsesOf,
   useKey,
@@ -212,6 +213,11 @@ describe("aimedUse", () => {
 describe("READY_USES", () => {
   it("offers only what does something", () => {
     expect([...READY_USES]).toEqual(["board"]);
+  });
+
+  it("has words of its own for everything it offers", () => {
+    // Mutation caught: a kind made ready with the placeholder prompt.
+    for (const kind of READY_USES) expect(promptOf(kind)).not.toBe("SPACE USE");
   });
 });
 

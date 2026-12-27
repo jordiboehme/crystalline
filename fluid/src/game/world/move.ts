@@ -527,10 +527,18 @@ export interface RideEye {
   speed: number;
   /** How much of the heavy bob (300G) the eye has, 0 to 1. */
   weight: number;
+  /** Whether a heavy bob from before a ride is still going out. */
+  fading: boolean;
 }
 
 /** The eye of a player on the floor who has not ridden, with the light bob. */
-export const ON_FOOT: RideEye = { lift: 0, before: 0, speed: 0, weight: 0 };
+export const ON_FOOT: RideEye = {
+  lift: 0,
+  before: 0,
+  speed: 0,
+  weight: 0,
+  fading: false,
+};
 
 /** The full speed of the lift per tick, and how much its speed may change in one. */
 const LIFT_SPEED = DT / (HOVER_RISE_S - HOVER_EASE_S);
@@ -556,12 +564,13 @@ function stoppingSpeed(rest: number): number {
 /**
  * One tick of the eye. It heads up while `hovering`, else down, over
  * `HOVER_RISE_S`, starting and stopping softly; asked to turn round half
- * way it slows down first, so it turns within a few ticks and never jolts
- * or passes either end.
+ * way it slows down first, so it turns within a few ticks and passes
+ * neither end.
  *
  * The bob follows `heavy` at once for a player on foot. Around a ride it is
- * eased: out as the eye rises, in only once the eye is down again, since
- * the end of the sinking and the deep bob together would be a jolt.
+ * eased: out from the start of the rise, on the floor too when the ride was
+ * shorter than that, and in only once the eye is down again, since the end
+ * of the sinking and the deep bob together would be a jolt.
  */
 export function stepRideEye(
   eye: RideEye,
@@ -578,16 +587,17 @@ export function stepRideEye(
   const lift = move >= rest - LIFT_SLACK ? end : next;
 
   let weight = eye.weight;
-  if (lift > 0) {
-    if (!heavy) weight = Math.max(0, weight - WEIGHT_STEP);
-  } else if (!heavy) {
-    weight = 0;
-  } else {
+  let fading = false;
+  if (!heavy) {
+    const easing = lift > 0 || eye.lift > 0 || eye.fading;
+    weight = easing ? Math.max(0, weight - WEIGHT_STEP) : 0;
+    fading = weight > 0;
+  } else if (lift === 0) {
     // Just down, or still coming in after that; else a walker's switch.
     const easing = eye.lift > 0 || weight > 0;
     weight = easing ? Math.min(1, weight + WEIGHT_STEP) : 1;
   }
-  return { lift, before: eye.lift, speed: lift - eye.lift, weight };
+  return { lift, before: eye.lift, speed: lift - eye.lift, weight, fading };
 }
 
 /**

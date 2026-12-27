@@ -1335,6 +1335,37 @@ describe("the ride's eye", () => {
     expect(stepRideEye(half, false, false).weight).toBe(0);
   });
 
+  it.each([1, 2, 3, 4, 5])(
+    "keeps the eye smooth for a heavy walker who gets off after %i ticks",
+    (ridden) => {
+      // Mutation caught: what is left of the heavy bob dropped at once when
+      // the eye is down again (3.5 cm after one tick at the crest).
+      for (let phase = 0; phase < 24; phase++) {
+        const p: Player = {
+          ...at(3, 3),
+          vz: -7 * HEAVY_FACTOR,
+          bob: (phase / 24) * 2 * Math.PI,
+        };
+        let ride = stepRideEye(ON_FOOT, false, true);
+        const height = () => hoverEye(p, ride.lift, 0, true, ride.weight);
+        let before = height();
+        let moved = 0;
+        for (let i = 0; i < 60; i++) {
+          ride = stepRideEye(ride, i < ridden, false);
+          const now = height() - before;
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          before += now;
+          moved = now;
+        }
+        expect(height()).toBe(headBob(p));
+        // On foot again, 300G switches at once as ever.
+        ride = stepRideEye(ride, false, true);
+        expect(ride.weight).toBe(1);
+        expect(stepRideEye(ride, false, false).weight).toBe(0);
+      }
+    },
+  );
+
   it("fades the heavy bob out during the rise", () => {
     let eye = stepRideEye(ON_FOOT, false, true);
     for (let i = 0; i < 10; i++) {

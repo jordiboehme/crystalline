@@ -81,6 +81,7 @@ import {
   ARRIVAL_DISTANCE,
   REACH,
   focusOf,
+  isReadingKind,
   wallFacingSpawn,
   wallPoint,
 } from "./world/interact";
@@ -7729,8 +7730,12 @@ describe("what Space means", () => {
     },
   );
 
-  it("can offer every small thing in reach in every canned room", () => {
-    // Mutation caught: a small thing whose host always takes Space.
+  it("can offer every small thing where a terminal or a reading wants Space too", () => {
+    // Mutation caught: the exception for small things taken out, so their
+    // host always takes Space. Only spots where a terminal or a reading has
+    // it from a player looking level count, at the thing or a little beside
+    // it (a lit blade is as high as the eye); anywhere else the thing is on
+    // offer without the exception.
     const rooms = [
       gallery,
       heroHallRoom(),
@@ -7740,39 +7745,58 @@ describe("what Space means", () => {
       generateRoom(CANNED_WORKSHOP),
       generateRoom(CANNED_HUB),
       generateDeck(CANNED_DECK, 0),
+      ...Array.from({ length: 10 }, (_, i) =>
+        generateRoom({ ...CANNED_WORKSHOP, permalink: `small-${String(i)}` }),
+      ),
     ];
-    let seen = 0;
-    for (const room of rooms) {
+    const seen: string[] = [];
+    for (const [r, room] of rooms.entries()) {
       const blockers = blockersFor(room);
       for (const use of propUsesOf(room)) {
         if (use.mid === null) continue;
-        const spots: [number, number][] = [];
+        /** What Space means at `spot` with `pitch`, `aside` radians beside the thing. */
+        const targetAt = (
+          spot: readonly [number, number],
+          pitch: number,
+          aside = 0,
+        ) => {
+          const at = looking(spot, [use.point.x, 0, use.point.z], 0);
+          return spaceTarget(
+            viewOf(room, { ...at, yaw: at.yaw + aside, pitch }),
+          );
+        };
+        const contested: [number, number][] = [];
         for (const out of [0.8, 1.2, 1.6, 2])
           for (let turn = 0; turn < 24; turn++) {
             const a = (turn / 24) * 2 * Math.PI;
             const x = use.point.x + Math.cos(a) * out;
             const z = use.point.z + Math.sin(a) * out;
             const free = freeSpot(room, blockers, x, z);
-            if (free?.x === x && free.z === z) spots.push([x, z]);
+            if (free?.x !== x || free.z !== z) continue;
+            const wanted = [0, 0.35, -0.35].some((aside) => {
+              const level = targetAt([x, z], 0, aside);
+              return (
+                level.kind === "fixture" &&
+                (level.focus.kind === "terminal" ||
+                  isReadingKind(level.focus.kind))
+              );
+            });
+            if (wanted) contested.push([x, z]);
           }
-        if (spots.length === 0) continue;
-        seen++;
-        const offers = spots.some((spot) => {
-          const level = looking(spot, [use.point.x, 0, use.point.z], 0);
+        if (contested.length === 0) continue;
+        const name = `${use.kind} ${String(use.index)} in room ${String(r)}`;
+        seen.push(name);
+        const offers = contested.some((spot) => {
           for (let deg = -30; deg <= 30; deg += 2) {
-            const player = { ...level, pitch: (deg * Math.PI) / 180 };
-            const target = spaceTarget(viewOf(room, player));
+            const target = targetAt(spot, (deg * Math.PI) / 180);
             if (target.kind === "prop" && target.use.index === use.index)
               return true;
           }
           return false;
         });
-        expect(
-          offers,
-          `${use.kind} ${String(use.index)} in ${room.title}`,
-        ).toBe(true);
+        expect(offers, name).toBe(true);
       }
     }
-    expect(seen).toBeGreaterThanOrEqual(3);
+    expect(seen.length).toBeGreaterThanOrEqual(3);
   });
 });
