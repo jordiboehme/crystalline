@@ -412,6 +412,42 @@ pub fn http_request(method: &str, route: &str, status: u16, https: bool, elapsed
     );
 }
 
+/// How a tool call failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolError {
+    /// It was answered with a JSON-RPC error of this code.
+    Code(i32),
+    /// It was answered with a result that is marked as an error.
+    Result,
+}
+
+/// A tool call over MCP ended. `tool` is the name of a tool that exists and
+/// `None` for a call of any other name, which is sent as `_OTHER`: a client
+/// may write anything there. `error` is `None` when the call went well.
+pub fn tool_call(tool: Option<&str>, error: Option<ToolError>, elapsed: Duration) {
+    if !on() {
+        return;
+    }
+    let code;
+    let error = match error {
+        None => None,
+        Some(ToolError::Result) => Some("_OTHER"),
+        Some(ToolError::Code(number)) => {
+            code = number.to_string();
+            Some(code.as_str())
+        }
+    };
+    record(
+        &TOOL_CALL,
+        elapsed.as_secs_f64(),
+        &[
+            ("mcp.method.name", "tools/call".into()),
+            ("gen_ai.tool.name", tool.unwrap_or("_OTHER").into()),
+            ("error.type", error.into()),
+        ],
+    );
+}
+
 /// Record one value of a histogram or add `value` to a counter.
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     with_state(|state| {
@@ -675,6 +711,26 @@ mod tests {
         assert!(on());
         let _watch = all().expect("a watch while metrics are on");
         assert_eq!(points(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_tool_call_names_its_tool_and_its_error() {
+        let recording = record_all(NO_DOMAINS);
+        let time = Duration::from_millis(1500);
+        tool_call(Some("read_engram"), None, time);
+        tool_call(None, Some(ToolError::Code(-32602)), time);
+        tool_call(Some("read_engram"), Some(ToolError::Result), time);
+        let method = ("mcp.method.name", "tools/call");
+        let read = ("gen_ai.tool.name", "read_engram");
+        let other = ("gen_ai.tool.name", "_OTHER");
+        assert_eq!(
+            recording.points(TOOL_CALL.name),
+            [
+                point(1.5, &[method, read]),
+                point(1.5, &[method, other, ("error.type", "-32602")]),
+                point(1.5, &[method, read, ("error.type", "_OTHER")]),
+            ]
+        );
     }
 
     #[test]

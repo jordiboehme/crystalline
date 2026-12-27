@@ -1160,6 +1160,8 @@ Every sending names the service, its version (`service.version`) and an id of th
 
 A receiver that is down, slow or does not answer does not hold up the server. The start does not wait for it. The log has one warning `metrics could not be sent`, at most one every 10 minutes, and one line `metrics are sent again` when it works again. When the daemon stops, it sends the last numbers and waits at most 2 seconds for the receiver. A standby, and a server that is stopped while it still starts, do not send last numbers.
 
+Every tool call over MCP is measured once, also when the client goes away before the answer. A call of a tool that does not exist is counted under the name `_OTHER`. A call the protocol layer refuses before Crystalline sees it is not measured, for example one with `"arguments": null` or a malformed `_meta`.
+
 Only the daemon (`crystalline serve`) sends metrics. The other commands never do.
 
 ## Private domains
