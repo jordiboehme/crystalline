@@ -2395,23 +2395,92 @@ async fn each_try_is_one_measured_request() {
     );
 }
 
-/// The caller stopped waiting, which says nothing about GitHub.
-#[tokio::test]
-async fn a_request_its_caller_gives_up_is_not_measured() {
-    let recording = record_metrics();
-    let (asked, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+/// A server that says when `GET /user` came and answers it once it may.
+async fn held_user_fake() -> (
+    GitHubProvider,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    Arc<tokio::sync::Semaphore>,
+) {
+    let (asked, arrived) = tokio::sync::mpsc::unbounded_channel();
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    let may = answer.clone();
     let app = Router::new().route(
         "/user",
         get(move || {
             asked.send(()).unwrap();
-            std::future::pending::<StatusCode>()
+            let may = may.clone();
+            async move {
+                may.acquire().await.unwrap().forget();
+                Json(serde_json::json!({"login": "ada"}))
+            }
         }),
     );
     let provider = GitHubProvider::new(Some(spawn(app).await), None);
+    (provider, arrived, answer)
+}
+
+/// Lets `time` pass on tokio's clock without waiting for it.
+async fn let_pass(time: std::time::Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+/// A caller that leaves early says nothing about GitHub. One that waited for
+/// four seconds left because GitHub was slow.
+#[tokio::test]
+async fn a_request_its_caller_gives_up_is_a_timeout_once_it_was_slow() {
+    let recording = record_metrics();
+    let (provider, mut arrived, _answer) = held_user_fake().await;
+    for (seconds, expected) in [
+        (0, vec![]),
+        (3, vec![]),
+        (4, vec!["GET enterprise error.type=timeout"]),
+    ] {
+        let mut call = provider.current_user();
+        tokio::select! {
+            answer = &mut call => panic!("nobody answers: {answer:?}"),
+            arrived = arrived.recv() => arrived.unwrap(),
+        }
+        let_pass(std::time::Duration::from_secs(seconds)).await;
+        drop(call);
+        assert_eq!(measured(&recording), expected, "after {seconds} s");
+    }
+    let took = recording.points("http.client.request.duration")[0].value;
+    assert!((4.0..60.0).contains(&took), "{took}");
+}
+
+#[tokio::test]
+async fn a_slow_answer_is_measured_once() {
+    let recording = record_metrics();
+    let (provider, mut arrived, answer) = held_user_fake().await;
+    let mut call = provider.current_user();
     tokio::select! {
-        answer = provider.current_user() => panic!("nobody answers: {answer:?}"),
+        answer = &mut call => panic!("not yet: {answer:?}"),
         arrived = arrived.recv() => arrived.unwrap(),
     }
+    let_pass(std::time::Duration::from_secs(5)).await;
+    answer.add_permits(1);
+    assert_eq!(call.await.unwrap(), "ada");
+    assert_eq!(measured(&recording), ["GET enterprise 200"]);
+}
+
+/// The panic drops the request, and that is not GitHub's doing.
+#[tokio::test]
+async fn a_request_dropped_by_a_panic_is_not_measured() {
+    let recording = record_metrics();
+    let (provider, mut arrived, _answer) = held_user_fake().await;
+    let task = tokio::spawn(async move {
+        let mut call = provider.current_user();
+        tokio::select! {
+            answer = &mut call => panic!("nobody answers: {answer:?}"),
+            arrived = arrived.recv() => arrived.unwrap(),
+        }
+        let_pass(std::time::Duration::from_secs(5)).await;
+        std::panic::panic_any("the caller panics");
+    });
+    let panic = task.await.unwrap_err().into_panic();
+    assert_eq!(panic.downcast_ref(), Some(&"the caller panics"));
     assert_eq!(measured(&recording), Vec::<String>::new());
 }
 

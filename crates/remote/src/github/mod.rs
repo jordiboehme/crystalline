@@ -25,7 +25,7 @@ pub mod auth;
 mod types;
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -35,6 +35,7 @@ use crystalline_core::time::{self, Stamp};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 use crate::error::{GitHubAnswer, RemoteError};
 use crate::github::app::{CommitIdentities, CommitIdentity};
@@ -1373,22 +1374,18 @@ impl AnswerFacts {
 /// hop) did get an answer, so it is a [`RemoteError::Api`] instead.
 ///
 /// Each call is one measured request. Its time ends when the headers of the
-/// answer are here, after any redirect: the body is read later or never. A
-/// request whose caller stopped waiting is dropped and not measured.
+/// answer are here, after any redirect: the body is read later or never. For a
+/// request whose caller stopped waiting see [`SLOW_WHEN_DROPPED`].
 pub(crate) async fn execute(
     client: &reqwest::Client,
     request: reqwest::Request,
     api_url: &str,
 ) -> Result<Response, RemoteError> {
     let method = request.method().clone();
-    // The request takes its URL with it.
-    let measured = metrics::on().then(|| {
-        let host = request.url().host_str().unwrap_or_default().to_string();
-        (host, Instant::now())
-    });
+    let measured = metrics::on().then(|| Measured::from_now(&request));
     let answer = client.execute(request).await;
-    if let Some((host, started)) = measured {
-        measure(&method, &host, &answer, started.elapsed());
+    if let Some(measured) = measured {
+        measured.end(&answer);
     }
     let mut response = answer.map_err(|e| {
         if e.is_redirect() {
@@ -1403,25 +1400,63 @@ pub(crate) async fn execute(
     Ok(response)
 }
 
-/// Records a request and, when it was answered, what the answer says is left
-/// of the rate limit.
-fn measure(
-    method: &Method,
-    host: &str,
-    answer: &Result<Response, reqwest::Error>,
-    elapsed: Duration,
-) {
-    let outcome = answer
-        .as_ref()
-        .map(|response| response.status().as_u16())
-        .map_err(failure_kind);
-    metrics::github_request(method.as_str(), host, outcome, elapsed);
-    if let Ok(response) = answer
-        && let Some(resource) = header(response, "x-ratelimit-resource")
-        && let Some(remaining) = header(response, "x-ratelimit-remaining")
-        && let Ok(remaining) = remaining.parse()
-    {
-        metrics::github_rate_limit(&resource, remaining);
+/// A request that is dropped before its answer counts as a timeout from this
+/// time on. The callers that limit their wait give up after 5 or 10 seconds,
+/// and their limit may start a little before the request itself: whoever
+/// leaves after 4 seconds, GitHub was slow. One dropped earlier says nothing
+/// about GitHub and is not measured.
+const SLOW_WHEN_DROPPED: Duration = Duration::from_secs(4);
+
+/// A request on its way, recorded once: when it ends, or when it is dropped
+/// before that.
+struct Measured {
+    method: Method,
+    host: String,
+    started: Instant,
+    ended: bool,
+}
+
+impl Measured {
+    fn from_now(request: &reqwest::Request) -> Self {
+        Measured {
+            method: request.method().clone(),
+            host: request.url().host_str().unwrap_or_default().to_string(),
+            started: Instant::now(),
+            ended: false,
+        }
+    }
+
+    fn record(&self, outcome: Result<u16, &'static str>) {
+        let elapsed = self.started.elapsed();
+        metrics::github_request(self.method.as_str(), &self.host, outcome, elapsed);
+    }
+
+    /// Records the request and, when it was answered, what the answer says is
+    /// left of the rate limit.
+    fn end(mut self, answer: &Result<Response, reqwest::Error>) {
+        self.ended = true;
+        let outcome = answer
+            .as_ref()
+            .map(|response| response.status().as_u16())
+            .map_err(failure_kind);
+        self.record(outcome);
+        if let Ok(response) = answer
+            && let Some(resource) = header(response, "x-ratelimit-resource")
+            && let Some(remaining) = header(response, "x-ratelimit-remaining")
+            && let Ok(remaining) = remaining.parse()
+        {
+            metrics::github_rate_limit(&resource, remaining);
+        }
+    }
+}
+
+impl Drop for Measured {
+    fn drop(&mut self) {
+        // A panic is no timeout, however long the request took.
+        let gave_up = !self.ended && !std::thread::panicking();
+        if gave_up && self.started.elapsed() >= SLOW_WHEN_DROPPED {
+            self.record(Err("timeout"));
+        }
     }
 }
 
