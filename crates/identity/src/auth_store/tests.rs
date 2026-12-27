@@ -7952,6 +7952,31 @@ mod postgres {
         }
     }
 
+    /// A database may ask for `repeatable read` by default. The accounts
+    /// connection does not follow it: its single statements rely on looking
+    /// at a row again after they waited for it.
+    #[tokio::test]
+    async fn the_accounts_connection_reads_committed_whatever_the_default_is() {
+        let Some(url) = pg_url() else { return };
+        let joint = if url.contains('?') { '&' } else { '?' };
+        let url = format!(
+            "{url}{joint}options=-c%20default_transaction_isolation%3Drepeatable%5C%20read"
+        );
+        let (store, _guard) = pg_test_store(&url, "usi").await;
+        let level = store
+            .db
+            .query_first(
+                "SELECT current_setting('transaction_isolation'), reset_val
+                 FROM pg_settings WHERE name = 'default_transaction_isolation'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell_text(&level, 1).as_deref(), Some("repeatable read"));
+        assert_eq!(cell_text(&level, 0).as_deref(), Some("read committed"));
+    }
+
     /// Accounts tables a 0.41.0 left at v4 gain the table on the next open.
     #[tokio::test]
     async fn a_ledger_at_v4_gains_the_use_table() {
@@ -9532,6 +9557,62 @@ async fn the_uses_of_an_account_go_with_it() {
     }
     add_test_agent(&store, "nightly").await;
     assert!(!note(&store, "nightly", "web", USED).await);
+    assert_eq!(uses(&store).await, bob);
+}
+
+/// Remove the account row alone, as nothing but a stopped removal or an older
+/// binary does: its use rows stay behind.
+async fn vanish(store: &AuthStore, name: &str) {
+    store
+        .db
+        .execute(
+            "DELETE FROM users WHERE name = ?1",
+            vec![Value::Text(name.to_string())],
+        )
+        .await
+        .unwrap();
+}
+
+/// A use noted after the removal writes nothing and starts no visit, also
+/// when a row was left behind and a visit would be due.
+#[tokio::test]
+async fn a_row_left_behind_is_never_written_again() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    vanish(&store, "ada").await;
+    for later in [60, 32 * 60] {
+        assert!(!note(&store, "ada", "web", USED + later).await);
+        assert!(!note(&store, "ada", "glean", USED + later).await);
+    }
+    let rows = store
+        .db
+        .query(
+            "SELECT last_active_at, last_visit_at FROM account_use",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    for column in [0, 1] {
+        assert_eq!(rows[0].get_value(column).unwrap(), Value::Integer(USED));
+    }
+}
+
+/// A new account starts without the times an older binary left behind under
+/// its name. Making one that exists already takes nothing from it.
+#[tokio::test]
+async fn a_new_account_does_not_take_over_uses() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    assert!(note(&store, "bob", "web", USED).await);
+    let bob = [used("bob", "web", USED, USED)];
+    vanish(&store, "ada").await;
+    use_cast(&store, &["ada"]).await;
+    assert_eq!(uses(&store).await, bob);
+    let made = store.add_first_admin("bob", "Bob", "pw12345678").await;
+    assert!(!made.unwrap());
     assert_eq!(uses(&store).await, bob);
 }
 

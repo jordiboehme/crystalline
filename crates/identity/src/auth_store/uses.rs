@@ -38,12 +38,21 @@ impl AuthStore {
     /// Each step is one statement with its condition in it, so of several
     /// servers that note the same person at the same moment exactly one
     /// starts the visit: the database lets the second one wait for the first
-    /// and look at the row again. The last activity never moves back, also
-    /// when the clock of one server is behind.
+    /// and look at the row again. That needs read committed, which the
+    /// Postgres session asks for by itself. The last activity never moves
+    /// back, also when the clock of one server is behind.
     ///
     /// A name that is no account (an agent, a removed account) writes
-    /// nothing and starts no visit. `program` is stored as it is, an empty
-    /// one too: the caller gives it a clean name.
+    /// nothing and starts no visit, also when a row of it was left behind.
+    /// One order on Postgres still gives a false visit: another server is
+    /// removing the account and has deleted this row, but not committed yet.
+    /// The insert still sees the account, waits for the deleted row, and
+    /// writes it anew once the removal is through. That row is left behind:
+    /// nobody is told of it, nothing writes it again, and the next prune or
+    /// a new account of the name removes it.
+    ///
+    /// `program` is stored as it is, an empty one too: the caller gives it a
+    /// clean name.
     pub async fn note_account_use(
         &self,
         account: &str,
@@ -65,7 +74,8 @@ impl AuthStore {
             .db
             .execute(
                 "UPDATE account_use SET last_active_at = ?3, last_visit_at = ?3
-                 WHERE account = ?1 AND program = ?2 AND last_active_at < ?4",
+                 WHERE account = ?1 AND program = ?2 AND last_active_at < ?4
+                 AND EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
                 row(visit_before),
             )
             .await
@@ -89,7 +99,8 @@ impl AuthStore {
         self.db
             .execute(
                 "UPDATE account_use SET last_active_at = ?3
-                 WHERE account = ?1 AND program = ?2 AND last_active_at < ?4",
+                 WHERE account = ?1 AND program = ?2 AND last_active_at < ?4
+                 AND EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
                 row(now),
             )
             .await

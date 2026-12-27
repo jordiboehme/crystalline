@@ -174,7 +174,7 @@ const PRUNE_AGENT_TOKENS: &str = "DELETE FROM agent_tokens
 /// On Postgres, the orphans of one name, swept before an account or an
 /// agent of that name is created: the hourly prune leaves a window, and an orphan is
 /// exactly what the next account to take the name would inherit.
-const SWEEP_ORPHANS_OF: [&str; 7] = [
+const SWEEP_ORPHANS_OF: [&str; 6] = [
     "DELETE FROM sessions WHERE user_name = ?1
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
     "DELETE FROM mcp_tokens WHERE \"user\" = ?1
@@ -187,9 +187,13 @@ const SWEEP_ORPHANS_OF: [&str; 7] = [
      AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.name = ?1)",
     "DELETE FROM invites WHERE created_by = ?1
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
-    "DELETE FROM account_use WHERE account = ?1
-     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
 ];
+
+/// The uses of one name, swept at the same moment on both backends: no lookup
+/// on Turso prunes them, and an older binary that removes an account does not
+/// know the table and leaves them behind.
+const SWEEP_USES_OF: &str = "DELETE FROM account_use WHERE account = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)";
 
 /// How old a `last_seen_at` or `last_used` stamp must be before Postgres
 /// writes it again, so the hot path does not write a row on every request.
@@ -4174,11 +4178,16 @@ impl AuthStore {
             .unwrap();
     }
 
-    /// On Postgres, drop the credentials an account of `name` left behind
-    /// when it vanished other than through [`AuthStore::remove_user`], right
-    /// before an account of that name is created ([`SWEEP_ORPHANS_OF`]).
-    /// Nothing on Turso, whose lookups prune every time.
+    /// Drop what an account of `name` left behind when it vanished other
+    /// than through [`AuthStore::remove_user`], right before an account of
+    /// that name is created: its uses ([`SWEEP_USES_OF`]) and, on Postgres,
+    /// its credentials ([`SWEEP_ORPHANS_OF`]), which every lookup on Turso
+    /// prunes.
     async fn sweep_orphans_of(&self, name: &str) -> Result<()> {
+        self.db
+            .execute(SWEEP_USES_OF, vec![Value::Text(name.to_string())])
+            .await
+            .with_context(|| format!("sweeping the uses '{name}' left behind"))?;
         if !self.db.is_postgres() {
             return Ok(());
         }
