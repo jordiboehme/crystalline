@@ -267,7 +267,11 @@
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
  * `prop` when a cloud is sent off, a blade switched or the big gun fired,
- * placed at it.
+ * placed at it. `terminal` carries `dial` at a terminal that shows a handle
+ * (`handleOf`). `escape` for each press at the escape hatch, placed at it,
+ * with `tones` when the light dome's picture starts anew; `klaxon` off when
+ * an open hatch is dropped (a new room, the room gone dark, the session
+ * over).
  * `hover` on as a ride on the hoverboard starts and off once as it ends,
  * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
@@ -319,6 +323,7 @@ import {
 } from "./paths";
 import { createBlink } from "./render/blink";
 import { flashAt, FLASH_PAUSE_S } from "./render/flash";
+import { handleOf } from "./render/handles";
 import { createLights, type LightState } from "./render/lights";
 import { poseKey } from "./render/models/common";
 import { REST_POSE, type MoverPose } from "./render/parts";
@@ -352,6 +357,7 @@ import {
   ESCAPE_KEY,
   OUTSIDE_IDS,
   escapeFocus,
+  escapeFront,
   stepEscape,
 } from "./world/escape";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
@@ -1538,6 +1544,16 @@ export function createSession(opts: SessionOptions): Session {
   };
 
   /**
+   * Forgets the hatch's lid and the words behind it. An open hatch's klaxon
+   * ends with it; a shut one has ended it already.
+   */
+  const dropEscape = () => {
+    if (escape?.target === 1) cue({ kind: "klaxon", on: false });
+    escape = undefined;
+    dropCrawl();
+  };
+
+  /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
    * generated from, or null for a room with none (the airlock, a deck, the
@@ -1598,18 +1614,14 @@ export function createSession(opts: SessionOptions): Session {
       player = { ...at, vx: 0, vz: 0, pitch: 0, bob: 0 };
       doors = new Map();
       boxes = new Map();
-      escape = undefined;
-      dropCrawl();
+      dropEscape();
       doorOpen = new Map();
       failed = new Map();
       faults = new Map();
       faultNow = new Map();
     }
     // The room gone dark has no hatch, so its lid is forgotten too.
-    if (room.escape === undefined) {
-      escape = undefined;
-      dropCrawl();
-    }
+    if (room.escape === undefined) dropEscape();
     previous = player;
     prefetched = new Set();
     computers = computersOf(room, place);
@@ -2013,11 +2025,17 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Opens the CRT reader with `reading`, or does nothing for null: the
    * session goes modal, forgets the keys held, releases the pointer lock,
-   * clears the prompt and beeps. At a computer tower, with `tower` its use
+   * clears the prompt and beeps; with `dial`, at a terminal that shows a
+   * handle, the beep may come with a dial. At a computer tower, with `tower`
+   * its use
    * point, its start-up sounds in place of the beep, and while that still
    * plays the screen comes up with no sound of its own.
    */
-  const openReading = (reading: Reading | null, tower?: WallPoint) => {
+  const openReading = (
+    reading: Reading | null,
+    tower?: WallPoint,
+    dial = false,
+  ) => {
     if (reading === null) return;
     readerOpen = true;
     input.clear();
@@ -2026,7 +2044,8 @@ export function createSession(opts: SessionOptions): Session {
       document.exitPointerLock?.();
     }
     setPrompt(null);
-    if (tower === undefined) cue({ kind: "terminal" });
+    if (tower === undefined)
+      cue({ kind: "terminal", ...(dial ? { dial } : {}) });
     else if (!startingUp("tower")) startUp("tower", tower);
     hud.reader(reading);
   };
@@ -2763,7 +2782,12 @@ export function createSession(opts: SessionOptions): Session {
           const { kind, index } = space.focus;
           if (isBrokenWay(room, index, failed)) pressedWay = index;
           if (kind === "terminal" || isReadingKind(kind)) {
-            openReading(fixtureReading(room, index, place));
+            const fixture = room.fixtures[index];
+            openReading(
+              fixtureReading(room, index, place),
+              undefined,
+              fixture !== undefined && handleOf(fixture) !== null,
+            );
           } else if (kind === "door") {
             pressedDoor = index;
           } else if (kind === "hatch") {
@@ -2778,13 +2802,25 @@ export function createSession(opts: SessionOptions): Session {
         case "box":
           pressedBox = space.index;
           break;
-        case "escape":
-          escape = {
-            open: escape?.open ?? 0,
-            target: escape?.target === 1 ? 0 : 1,
-          };
-          if (escape.target === 1) fillCrawl();
+        case "escape": {
+          // The picture behind starts anew only from a lid fully shut.
+          const fromShut = (escape?.open ?? 0) === 0;
+          const opens = escape?.target !== 1;
+          escape = { open: escape?.open ?? 0, target: opens ? 1 : 0 };
+          if (opens) fillCrawl();
+          if (room.escape === undefined) break;
+          const w = escapeFront(room.escape);
+          cue({
+            kind: "escape",
+            open: opens,
+            tones:
+              opens &&
+              fromShut &&
+              OUTSIDE_IDS[room.escape.outside] === "light-dome",
+            ...placeCue(player, w.x, w.z),
+          });
           break;
+        }
         case "gravity":
           // On the board it is always the way to 300G: a ride is never
           // heavy.
@@ -3035,9 +3071,10 @@ export function createSession(opts: SessionOptions): Session {
       opts.onLift?.(null);
       opts.onPause?.(false);
       hud.connector(false, loadingLabel);
-      // Before `disposed`, which drops every cue: the hum must not outlast
-      // the session.
+      // Before `disposed`, which drops every cue: neither the hum nor the
+      // klaxon may outlast the session.
       stopHover();
+      dropEscape();
       disposed = true;
       setHeavy(false);
       generation++;

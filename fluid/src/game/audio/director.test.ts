@@ -10,8 +10,8 @@ import {
   createDirector,
 } from "./director";
 import { createMixer, type Mixer } from "./mixer";
-import { hoverPatch } from "./effects";
-import { DTMF } from "./modem";
+import { hoverPatch, klaxonPatch } from "./effects";
+import { DIAL_BURST_QUIET_MS, DTMF } from "./modem";
 import { midiHz } from "./patch";
 import {
   FakeAudioContext,
@@ -752,5 +752,198 @@ describe("createDirector's hum of the board", () => {
       expect(hums(ctx, mixer), String(over)).toHaveLength(over ? 0 : 1);
       director.dispose();
     }
+  });
+});
+
+describe("createDirector's hatch", () => {
+  const open = (tones = false): Cue => ({
+    kind: "escape",
+    open: true,
+    tones,
+    pan: 0.5,
+    gain: 0.8,
+  });
+  const shut: Cue = {
+    kind: "escape",
+    open: false,
+    tones: false,
+    pan: 0.5,
+    gain: 0.8,
+  };
+  const off: Cue = { kind: "klaxon", on: false };
+  /** The levels of the patches into `name` that play `patch`'s first pitch. */
+  const playing = (
+    ctx: FakeAudioContext,
+    mixer: Mixer,
+    name: Parameters<Mixer["bus"]>[0],
+    hz: number,
+  ) => {
+    const voices = ctx
+      .ofKind("oscillator")
+      .filter((o) => o.frequency.events[0]?.[1] === hz);
+    const feeds = (node: FakeNode, into: FakeNode): boolean =>
+      node.connections.some((to) => to === into || feeds(to as FakeNode, into));
+    return levelsInto(ctx, bus(mixer, name)).filter((level) =>
+      voices.some((v) => feeds(v, level)),
+    );
+  };
+  const klaxons = (ctx: FakeAudioContext, mixer: Mixer) =>
+    playing(ctx, mixer, "effects", klaxonPatch().voices[0]!.pitch[0]!.value);
+  const sounding = (levels: FakeGain[]) => levels.filter((l) => !stopped(l));
+  /** Every patch level into the effects bus. */
+  const effects = (ctx: FakeAudioContext, mixer: Mixer) =>
+    levelsInto(ctx, bus(mixer, "effects"));
+
+  function hatch() {
+    const made = setup();
+    disposers.push(() => made.director.dispose());
+    return made;
+  }
+
+  // Mutation caught: a second klaxon on a second open, or no latch.
+  it("starts one klaxon, however often it is opened", () => {
+    const { ctx, mixer, director } = hatch();
+    director.cue(open());
+    // The latch, placed, and the klaxon.
+    expect(ctx.ofKind("panner")).toHaveLength(1);
+    expect((ctx.ofKind("panner")[0] as FakePanner).pan.value).toBe(0.5);
+    expect(klaxons(ctx, mixer)).toHaveLength(1);
+    director.cue(open());
+    expect(klaxons(ctx, mixer)).toHaveLength(1);
+    expect(sounding(klaxons(ctx, mixer))).toHaveLength(1);
+  });
+
+  // Mutation caught: a klaxon that outlives the hatch, or a thud when the
+  // room was only left.
+  it("ends the klaxon with the thud on a close and without it on leaving", () => {
+    const { ctx, mixer, director } = hatch();
+    director.cue(open());
+    const [first] = klaxons(ctx, mixer);
+    ctx.currentTime = 2;
+    director.cue(shut);
+    expect(fadeOf(first!)).toEqual([0, 2 + RIDE_FADE_S]);
+    // The thud, placed.
+    expect(ctx.ofKind("panner")).toHaveLength(2);
+    director.cue(open());
+    const [, second] = klaxons(ctx, mixer);
+    expect(stopped(second!)).toBe(false);
+    const before = ctx.nodes.length;
+    director.cue(off);
+    expect(fadeOf(second!)).toEqual([0, 2 + RIDE_FADE_S]);
+    expect(ctx.nodes).toHaveLength(before);
+    director.cue(off);
+    expect(ctx.nodes).toHaveLength(before);
+  });
+
+  // Mutation caught: the klaxon left playing after the route went.
+  it("ends the klaxon on dispose", () => {
+    const { ctx, mixer, director } = setup();
+    director.cue(open());
+    const [alarm] = klaxons(ctx, mixer);
+    director.dispose();
+    expect(stopped(alarm!)).toBe(true);
+  });
+
+  // Mutation caught: a text change, which sends a room cue while the hatch
+  // stays open, stopping the klaxon or starting a second.
+  it("sounds on through a room cue", () => {
+    const { ctx, mixer, director } = hatch();
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue(open());
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue({ kind: "room", ambience: "dim", seed: 2 });
+    expect(klaxons(ctx, mixer)).toHaveLength(1);
+    expect(sounding(klaxons(ctx, mixer))).toHaveLength(1);
+  });
+
+  // Mutation caught: mute dropping the cue, or a klaxon that stops when
+  // sound comes back.
+  it("runs on into a silent master under mute", () => {
+    const { ctx, mixer, director } = hatch();
+    expect(director.toggleMute()).toBe(true);
+    director.cue(open());
+    expect(sounding(klaxons(ctx, mixer))).toHaveLength(1);
+    expect(director.toggleMute()).toBe(false);
+    expect(klaxons(ctx, mixer)).toHaveLength(1);
+    expect(sounding(klaxons(ctx, mixer))).toHaveLength(1);
+  });
+
+  // Mutation caught: a klaxon owed and never started, or one already over
+  // starting on a click.
+  it("starts an owed klaxon once a click makes the context", () => {
+    for (const over of [false, true]) {
+      const ctx = new FakeAudioContext();
+      const mixer = createMixer({ make: () => ctx });
+      const director = createDirector(mixer);
+      disposers.push(() => director.dispose());
+      director.cue(open());
+      if (over) director.cue(off);
+      expect(ctx.nodes).toHaveLength(0);
+      window.dispatchEvent(new MouseEvent("click"));
+      expect(klaxons(ctx, mixer), String(over)).toHaveLength(over ? 0 : 1);
+      director.dispose();
+    }
+  });
+
+  // Mutation caught: the klaxon left out of `held()`, or dropped at the cap.
+  it("counts under VOICE_CAP and is never the one dropped", () => {
+    const { ctx, mixer, director } = hatch();
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue(open());
+    for (let n = 0; n < 40; n++)
+      director.cue({ kind: "step", foot: 0, run: false, n });
+    // The latch plays through a panner, and is no step: it is still there.
+    const [panner] = ctx.ofKind("panner");
+    const live = [
+      ...levelsInto(ctx, bus(mixer, "ambience")),
+      ...effects(ctx, mixer),
+      ...levelsInto(ctx, panner!),
+    ].filter((l) => !stopped(l));
+    expect(live).toHaveLength(VOICE_CAP);
+    expect(sounding(klaxons(ctx, mixer))).toHaveLength(1);
+  });
+
+  // Mutation caught: tones on the effects bus, tones without being asked, or
+  // the old ones left to run so that the lamps go out of step.
+  it("plays the five tones only when asked, in the one slot", () => {
+    const { ctx, mixer, director } = hatch();
+    const tones = () => levelsInto(ctx, bus(mixer, "signature"));
+    const placed = () => ctx.ofKind("panner").length;
+    director.cue(open(false));
+    expect(placed()).toBe(1);
+    director.cue(shut);
+    director.cue(open(true));
+    // The latch, the thud, the latch and the tones, each placed.
+    expect(placed()).toBe(4);
+    const panner = ctx.ofKind("panner").at(-1)!;
+    expect(panner.connections).toContain(bus(mixer, "signature"));
+    expect(tones()).toHaveLength(0);
+    // A second opening with tones cuts the first short.
+    const [first] = levelsInto(ctx, panner);
+    director.cue(shut);
+    director.cue(open(true));
+    expect(stopped(first!)).toBe(true);
+    const last = ctx.ofKind("panner").at(-1)!;
+    expect(sounding(levelsInto(ctx, last))).toHaveLength(1);
+  });
+
+  // Mutation caught: a burst at every terminal, one at none that shows a
+  // handle, two within 20 s, or one without the beep.
+  it("dials at most once in 20 s, on the modem bus, with the beep", () => {
+    const { ctx, mixer, director } = hatch();
+    const bursts = () => levelsInto(ctx, bus(mixer, "modem"));
+    ctx.currentTime = 5;
+    director.cue({ kind: "terminal" });
+    expect(bursts()).toHaveLength(0);
+    director.cue({ kind: "terminal", dial: true });
+    expect(bursts()).toHaveLength(1);
+    expect(effects(ctx, mixer)).toHaveLength(2);
+    ctx.currentTime = 5 + DIAL_BURST_QUIET_MS / 1000 - 0.1;
+    director.cue({ kind: "terminal", dial: true });
+    expect(bursts()).toHaveLength(1);
+    expect(effects(ctx, mixer)).toHaveLength(3);
+    ctx.currentTime = 5 + DIAL_BURST_QUIET_MS / 1000;
+    director.cue({ kind: "terminal", dial: true });
+    expect(bursts()).toHaveLength(2);
   });
 });

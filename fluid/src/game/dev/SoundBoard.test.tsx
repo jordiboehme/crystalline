@@ -44,7 +44,12 @@ afterEach(() => {
 const SIGNATURES = ["wheeze takeoff", "wheeze landing", "five tones"];
 
 /** The modem's sounds (M4 C26, C27), on theirs. */
-const MODEMS = ["modem handshake", "modem reconnect", "modem hang-up"];
+const MODEMS = [
+  "modem handshake",
+  "modem reconnect",
+  "modem hang-up",
+  "modem dial burst",
+];
 
 describe("SOUNDS", () => {
   // Mutation caught: a new prop sound left off the board, or listed under
@@ -80,6 +85,9 @@ describe("SOUNDS", () => {
       "step walk",
       "step run",
       "hatch",
+      "escape open",
+      "escape close",
+      "klaxon",
       "portal",
       "terminal",
       "fault door",

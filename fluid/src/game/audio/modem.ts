@@ -8,6 +8,9 @@
  *   for each digit, the answer tone with its phase-reversal clicks, the
  *   alternating bursts and the screech, `HANDSHAKE_MS` in all
  *   (`handshakePatch`).
+ * - **The dial at a terminal.** A terminal that shows a handle dials a few
+ *   keys and hisses (`dialBurstPatch`), at most once per
+ *   `DIAL_BURST_QUIET_MS`.
  * - **NO CARRIER.** A drop of the stream plays the hang-up click
  *   (`hangupPatch`) and its return about a second of handshake
  *   (`reconnectPatch`), at most once per `CARRIER_QUIET_MS` for the pair
@@ -39,6 +42,16 @@ export const DTMF: Record<string, readonly [number, number]> = {
 
 /** How long the launch's dial-in lasts, in milliseconds (M4 C26). */
 export const HANDSHAKE_MS = 5000;
+
+/** The quiet time after a terminal's dial that played. */
+export const DIAL_BURST_QUIET_MS = 20_000;
+
+/** The keys a terminal dials: three, which is nobody's number. */
+const BURST_KEYS = ["*", "7", "#"] as const;
+
+/** When the dial's noise starts and when the whole burst ends, in seconds. */
+const HISS_AT_S = 0.52;
+const DIAL_BURST_S = 1.2;
 
 /** The quiet time after a NO CARRIER that played (M4 C27). */
 export const CARRIER_QUIET_MS = 60_000;
@@ -177,6 +190,42 @@ function screech(at: number, length: number): Voice[] {
   ];
 }
 
+/** The row and column tones of the `i`th key dialled. */
+function keyPair(key: string, i: number): Voice[] {
+  const [row, column] = DTMF[key] as readonly [number, number];
+  const at = i * (KEY_ON_S + KEY_OFF_S);
+  return [
+    tone(row, at, KEY_ON_S, KEY_GAIN),
+    tone(column, at, KEY_ON_S, KEY_GAIN),
+  ];
+}
+
+/**
+ * A terminal's dial: the keys `*`, `7` and `#`, then a short burst of line
+ * noise, 1.2 s in all.
+ */
+export function dialBurstPatch(): Patch {
+  return {
+    name: "modem dial burst",
+    voices: [
+      ...BURST_KEYS.flatMap(keyPair),
+      {
+        wave: "noise",
+        pitch: [],
+        filter: {
+          type: "bandpass",
+          cutoff: [{ at: HISS_AT_S, value: SCREECH_BAND.hz }],
+          q: SCREECH_BAND.q,
+        },
+        env: { a: 0.02, d: 0.1, s: 0.8, r: FADE_S },
+        length: DIAL_BURST_S - HISS_AT_S - FADE_S,
+        at: HISS_AT_S,
+        gain: 0.5,
+      },
+    ],
+  };
+}
+
 /**
  * Dial tones for the number's digits (the `-` skipped), the answer tone
  * and the handshake, `HANDSHAKE_MS` in all. The keypad's pairs come
@@ -184,14 +233,7 @@ function screech(at: number, length: number): Voice[] {
  */
 export function handshakePatch(number: string): Patch {
   const digits = dialled(number);
-  const keys = digits.flatMap((digit, i): Voice[] => {
-    const [row, column] = DTMF[digit] as readonly [number, number];
-    const at = i * (KEY_ON_S + KEY_OFF_S);
-    return [
-      tone(row, at, KEY_ON_S, KEY_GAIN),
-      tone(column, at, KEY_ON_S, KEY_GAIN),
-    ];
-  });
+  const keys = digits.flatMap(keyPair);
   const answerAt = answerAtS(number);
   const burstsAt = burstsAtS(number);
   const burstsS = BURST_S * BURSTS.length * BURST_PAIRS;

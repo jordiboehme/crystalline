@@ -16,7 +16,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProblem, api } from "../api/client";
 import type { ChangeEvent, EngramChange } from "../api/events";
 import { COALESCE_MS } from "../events/ChangeStreamProvider";
-import type { Cue, PropSound, SoundSink } from "./audio/cues";
+import {
+  placeCue,
+  type Cue,
+  type PropSound,
+  type SoundSink,
+} from "./audio/cues";
 import { propPatch } from "./audio/effects";
 import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
@@ -108,6 +113,7 @@ import {
   escapeFits,
   type OutsideId,
 } from "./world/escape";
+import { handleOf } from "./render/handles";
 import { spotView } from "./dev/spots";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
@@ -994,6 +1000,48 @@ const atHatch = (room: RoomSpec): RoomSpec => {
   return { ...room, spawn: at.spawn };
 };
 
+/**
+ * A built room with nothing but a way (a terminal or a lift) and a hatch on
+ * the next edge but one, the player between them, facing the wall.
+ */
+const besideHatch =
+  (overlay: "reader" | "lift") =>
+  (r: RoomSpec): RoomSpec => {
+    const bare: RoomSpec = {
+      ...r,
+      fixtures: [],
+      props: [],
+      curios: [],
+      heroes: [],
+      decor: [],
+      scaffold: [],
+      decals: [],
+    };
+    const run = dressingSites(bare).runs.find(
+      (edges) => edges.length > 3 && edges[0]?.side === "w",
+    );
+    const [first, second] = run?.slice(1) ?? [];
+    if (first === undefined || second === undefined)
+      throw new Error("no wall for the two");
+    const terminal = r.fixtures.find((f) => f.kind === "terminal");
+    const lift = liftsHallRoom().fixtures.find((f) => f.kind === "lift");
+    const way = overlay === "reader" ? terminal : lift;
+    if (way === undefined) throw new Error(`no way for the ${overlay}`);
+    const from = wallPoint(first);
+    const to = wallPoint(second);
+    const at = (k: number) => ({
+      x: from.x + from.inward[0] * 1.6 + (to.x - from.x) * k,
+      z: from.z + from.inward[1] * 1.6 + (to.z - from.z) * k,
+    });
+    const { x, z } = at(0.5);
+    return {
+      ...bare,
+      fixtures: [{ ...way, slot: first }],
+      escape: { slot: second, variant: 0, outside: 0, seed: 1 },
+      spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: Math.PI / 2 },
+    };
+  };
+
 /** The lid's fraction in the last frame drawn, undefined while untouched. */
 const lidOpen = () => lastDoors().get(ESCAPE_KEY);
 
@@ -1071,41 +1119,7 @@ describe("the escape hatch", () => {
       // opens and the player glides on, out of its reach and in front of
       // the hatch on the next edge. Mutation caught: a press taken there
       // under the overlay, or kept for the moment it closes.
-      facing.edit = (r) => {
-        const bare: RoomSpec = {
-          ...r,
-          fixtures: [],
-          props: [],
-          curios: [],
-          heroes: [],
-          decor: [],
-          scaffold: [],
-          decals: [],
-        };
-        const run = dressingSites(bare).runs.find(
-          (edges) => edges.length > 3 && edges[0]?.side === "w",
-        );
-        const [first, second] = run?.slice(1) ?? [];
-        if (first === undefined || second === undefined)
-          throw new Error("no wall for the two");
-        const terminal = r.fixtures.find((f) => f.kind === "terminal");
-        const lift = liftsHallRoom().fixtures.find((f) => f.kind === "lift");
-        const way = overlay === "reader" ? terminal : lift;
-        if (way === undefined) throw new Error(`no way for the ${overlay}`);
-        const from = wallPoint(first);
-        const to = wallPoint(second);
-        const at = (k: number) => ({
-          x: from.x + from.inward[0] * 1.6 + (to.x - from.x) * k,
-          z: from.z + from.inward[1] * 1.6 + (to.z - from.z) * k,
-        });
-        const { x, z } = at(0.5);
-        return {
-          ...bare,
-          fixtures: [{ ...way, slot: first }],
-          escape: { slot: second, variant: 0, outside: 0, seed: 1 },
-          spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: Math.PI / 2 },
-        };
-      };
+      facing.edit = besideHatch(overlay);
       const onLift = vi.fn();
       const session = start({
         load: () =>
@@ -1202,6 +1216,226 @@ describe("the escape hatch", () => {
     frames(60);
     expect(lidOpen()).toBe(1);
     expect(eyeHeight()).toBeGreaterThan(1.8);
+  });
+});
+
+describe("the escape hatch's sounds", () => {
+  const hall = galleryRoom();
+  /** The gallery with view `id` behind its hatch, the player in front of it. */
+  const withView = (id: OutsideId): RoomSpec => {
+    const room = atHatch(hall);
+    return {
+      ...room,
+      escape: { ...room.escape!, outside: OUTSIDE_IDS.indexOf(id) },
+    };
+  };
+  const hatchCues = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "escape" || c.kind === "klaxon");
+  /** `open` and `tones` of every press at the hatch. */
+  const presses = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "escape" ? [[c.open, c.tones]] : []));
+  const offs = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "klaxon").length;
+  const OFF = { kind: "klaxon", on: false };
+
+  function stand(room = withView("garden"), options = {}) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, undefined, HALL_ADDRESS);
+    frames(1);
+    cues.length = 0;
+    return { session, cues };
+  }
+
+  it("sends one cue for every press, placed at the hatch", () => {
+    // Mutation caught: a cue on every tick the lid moves or Space is held,
+    // or a latch that sounds from nowhere.
+    const room = withView("garden");
+    const { cues } = stand(room);
+    key("keydown", "Space");
+    frames(40);
+    key("keyup", "Space");
+    const camera = lastCamera();
+    const w = wallPoint(room.escape!.slot);
+    const at = placeCue(
+      {
+        x: camera.eye[0],
+        z: camera.eye[2],
+        yaw: camera.yaw,
+        pitch: 0,
+        vx: 0,
+        vz: 0,
+        bob: 0,
+      },
+      w.x,
+      w.z,
+    );
+    expect(hatchCues(cues)).toEqual([
+      { kind: "escape", open: true, tones: false, ...at },
+    ]);
+    cues.length = 0;
+    tapSpace();
+    frames(20);
+    expect(hatchCues(cues)).toEqual([
+      { kind: "escape", open: false, tones: false, ...at },
+    ]);
+  });
+
+  it("asks for the tones only as the light dome's picture starts anew", () => {
+    // Mutation caught: tones at every view, at a close, or on a lid opened
+    // again while it was still closing, whose lamps go on where they were.
+    const dome = stand(withView("light-dome"));
+    tapSpace();
+    frames(30);
+    tapSpace();
+    frames(4);
+    expect(lidOpen()).toBeGreaterThan(0);
+    tapSpace();
+    frames(30);
+    tapSpace();
+    frames(30);
+    expect(lidOpen()).toBe(0);
+    tapSpace();
+    expect(presses(dome.cues)).toEqual([
+      [true, true],
+      [false, false],
+      [true, false],
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it("ends the klaxon once when the room is left, and only an open hatch's", () => {
+    // Mutation caught: a klaxon that follows the player through a door, or an
+    // off for every room left.
+    const { session, cues } = stand();
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    tapSpace();
+    frames(30);
+    tapSpace();
+    frames(30);
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(offs(cues)).toBe(0);
+    tapSpace();
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
+    frames(1);
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(hatchCues(cues).slice(-1)).toEqual([OFF]);
+    expect(offs(cues)).toBe(1);
+  });
+
+  it("ends it through a door and with the session", async () => {
+    const { cues, sink } = recordSound();
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    tapSpace();
+    session.go(engramAt("station", "workshop"));
+    // The klaxon sounds on while the next room loads.
+    expect(offs(cues)).toBe(0);
+    await flush();
+    expect(offs(cues)).toBe(1);
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    tapSpace();
+    session.dispose();
+    expect(offs(cues)).toBe(2);
+  });
+
+  it("ends it when a lift takes the player away", async () => {
+    facing.edit = besideHatch("lift");
+    const { cues, sink } = recordSound();
+    const onLift =
+      vi.fn<(open: { stops: { here?: boolean }[] } | null) => void>();
+    const session = start({
+      sound: sink,
+      onLift,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+    key("keydown", past ? "KeyA" : "KeyD");
+    frames(2);
+    tapSpace();
+    key("keyup", past ? "KeyA" : "KeyD");
+    const stops = onLift.mock.calls.at(-1)![0]!.stops;
+    session.closeLift();
+    frames(20);
+    tapSpace();
+    frames(20);
+    expect(lidOpen()).toBe(1);
+    expect(offs(cues)).toBe(0);
+    session.ride(stops.findIndex((s) => s.here !== true));
+    await flush();
+    frames(Math.ceil(LIFT_RIDE_MS / TICK_MS) + 5);
+    expect(offs(cues)).toBe(1);
+    expect(lidOpen()).toBeUndefined();
+  });
+
+  it("sends nothing at a pause", () => {
+    const { session, cues } = stand(withView("garden"), { onPause: vi.fn() });
+    tapSpace();
+    frames(20);
+    cues.length = 0;
+    session.pause();
+    frames(20);
+    session.resume();
+    frames(20);
+    expect(hatchCues(cues)).toEqual([]);
+  });
+});
+
+describe("the dial at a terminal", () => {
+  const seeds = Array.from({ length: 400 }, (_, i) => i + 1);
+  type Terminal = Extract<Fixture, { kind: "terminal" }>;
+  const shows = (terminal: Terminal, seed: number) =>
+    handleOf({ ...terminal, seed }) !== null;
+
+  /** A session at a terminal whose screen shows a handle, or does not. */
+  async function atTerminal(handle: boolean) {
+    facing.edit = (r) => {
+      const terminal = r.fixtures.find(
+        (f): f is Terminal => f.kind === "terminal",
+      )!;
+      const seed = seeds.find((s) => shows(terminal, s) === handle)!;
+      return {
+        ...r,
+        fixtures: [{ ...terminal, seed }],
+        props: [],
+        curios: [],
+        heroes: [],
+        decor: [],
+        spawn: wallFacingSpawn(terminal.slot),
+      };
+    };
+    const { cues, sink } = recordSound();
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    cues.length = 0;
+    tapSpace();
+    expect(hud.reader).toHaveBeenCalled();
+    return cues.filter((c) => c.kind === "terminal");
+  }
+
+  it("is asked for where the screen shows a handle, and nowhere else", async () => {
+    // Mutation caught: a dial at every screen, or at none.
+    expect(await atTerminal(true)).toEqual([{ kind: "terminal", dial: true }]);
+    expect(await atTerminal(false)).toEqual([{ kind: "terminal" }]);
   });
 });
 
@@ -5893,7 +6127,7 @@ describe("live changes (M4 C13 to C19)", () => {
 
   describe("the escape hatch across a re-check", () => {
     /** Stands in the hall with a hatch in every room built, its lid open. */
-    async function openLid() {
+    async function openLid(extra: Parameters<typeof start>[0] = {}) {
       facing.edit = (r) => {
         // The dark room: `roomFor` built it without one, and it stays so.
         if (r.title === NOT_FOUND) return r;
@@ -5910,7 +6144,7 @@ describe("live changes (M4 C13 to C19)", () => {
           },
         });
       };
-      const session = await standIn(undefined, { client: null });
+      const session = await standIn(undefined, { client: null, ...extra });
       frames(2);
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
       tapSpace();
@@ -5941,6 +6175,39 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(2000);
       expect(shown().escape).toBeDefined();
       expect(lidOpen() ?? 0).toBe(0);
+    });
+
+    /** Every klaxon cue sent from now on. */
+    const klaxons = async (
+      act: () => void,
+      frame: Partial<EngramChange> = {},
+    ) => {
+      const { cues, sink } = recordSound();
+      const session = await openLid({ sound: sink });
+      cues.length = 0;
+      act();
+      session.changed(frameOf(frame));
+      await run(2000);
+      return cues.filter((c) => c.kind === "klaxon" || c.kind === "escape");
+    };
+
+    it("sounds on through a text change", async () => {
+      // Mutation caught: the klaxon stopped by the `room` cue's company.
+      expect(
+        await klaxons(() => answers.set("hall", engramOf(retexted()))),
+      ).toEqual([]);
+    });
+
+    it("is silenced once by a reshape", async () => {
+      expect(
+        await klaxons(() => answers.set("hall", engramOf(redoored()))),
+      ).toEqual([{ kind: "klaxon", on: false }]);
+    });
+
+    it("is silenced once when the room goes dark", async () => {
+      expect(
+        await klaxons(() => answers.delete("hall"), { kind: "deleted" }),
+      ).toEqual([{ kind: "klaxon", on: false }]);
     });
 
     it("is gone with its lid when the room goes dark", async () => {

@@ -27,6 +27,10 @@
  * - **The hoverboard**: a soft swell up onto it and down off it, and
  *   between them its hum, two low sines that beat slowly (a looping patch,
  *   stopped by the director).
+ * - **The escape hatch**: a latch and a rush of air falling away as it opens,
+ *   a heavy thud as it shuts, and while it is open a soft klaxon (a looping
+ *   patch, stopped by the director): two tones that take turns, the second
+ *   above the first.
  * - **The props**: a blade's hum with a short edge of noise, rising as it
  *   comes out and falling as it goes in, the flying cloud's whoosh, the big
  *   gun's shot, and three start-ups: the pack's fall into a rumble, the
@@ -262,6 +266,98 @@ export function hatchPatch(): Patch {
         },
       ),
     ],
+  };
+}
+
+/** When the lid meets the wall after the press that shuts it: its travel. */
+const SHUT_S = 0.22;
+
+/**
+ * The escape hatch's lid: opening, the latch and the air rushing out, its
+ * band falling from 3500 to 250 Hz; shutting, a heavy thud as the lid meets
+ * the wall, a low sine under a dull slap of noise.
+ */
+export function escapePatch(open: boolean): Patch {
+  if (open) {
+    return {
+      name: "escape open",
+      voices: [
+        clunk(0, 0.4, 190),
+        voice(
+          "noise",
+          0.5,
+          1.2,
+          { a: 0.05, d: 0.3, s: 0.55, r: 0.45 },
+          {
+            at: 0.08,
+            filter: {
+              type: "bandpass",
+              cutoff: sweep(3500, 250, 0.08, 1.28),
+              q: 1.4,
+            },
+          },
+        ),
+      ],
+    };
+  }
+  return {
+    name: "escape close",
+    voices: [
+      voice(
+        "sine",
+        0.8,
+        0.18,
+        { a: 0.003, d: 0.12, s: 0.35, r: 0.3 },
+        { at: SHUT_S, pitch: sweep(75, 36, SHUT_S, SHUT_S + 0.3) },
+      ),
+      voice(
+        "noise",
+        0.45,
+        0.08,
+        { a: 0.002, d: 0.05, s: 0.3, r: 0.12 },
+        {
+          at: SHUT_S,
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(500, 90, SHUT_S, SHUT_S + 0.15),
+            q: 1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/** How long the klaxon takes to come round. */
+const KLAXON_S = 0.6;
+/** Its voices' gain: it runs as long as the hatch is open. */
+const KLAXON_GAIN = 0.05;
+
+/**
+ * The klaxon of an open hatch: G4 and C5 on soft triangles, each swelling and
+ * fading once in `KLAXON_S` and the upper one half of that behind, so that
+ * they take turns, rising. The swell is the voice's tremolo at its full
+ * depth, so no note has an edge, and the loop is the context's own: it
+ * stands still in a pause.
+ */
+export function klaxonPatch(): Patch {
+  const tone = (hz: number, at: number): Voice =>
+    voice(
+      "triangle",
+      KLAXON_GAIN,
+      KLAXON_S,
+      { a: 0.15, d: 0, s: 1, r: 0.1 },
+      {
+        at,
+        pitch: [{ at, value: hz }],
+        filter: { type: "lowpass", cutoff: [{ at, value: 1500 }], q: 0.7 },
+        tremolo: { rate: 1 / KLAXON_S, depth: 1 },
+      },
+    );
+  return {
+    name: "klaxon",
+    loop: true,
+    voices: [tone(midiHz(67), 0), tone(midiHz(72), KLAXON_S / 2)],
   };
 }
 

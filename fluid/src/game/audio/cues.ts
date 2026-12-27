@@ -63,7 +63,13 @@ export type PropSound =
  * - `travel`: a way taken, by what it went through.
  * - `fault`: a broken way started a run, which one it is (`run`), placed.
  * - `terminal`: a screen came up (the reader, the level select, the lift's
- *   stops) or a room's text changed under the player.
+ *   stops) or a room's text changed under the player; with `dial` the screen
+ *   is a terminal's that shows a handle, which may dial.
+ * - `escape`: Space turned the escape hatch's lid to open or to shut,
+ *   placed; `tones` when the light dome's picture starts anew with it. An
+ *   open lid starts a klaxon that runs until it is shut or `klaxon` off.
+ * - `klaxon`: the room was left with the hatch open: the klaxon ends, with
+ *   no thud of a lid.
  * - `ride`: a lift ride left (`depart`) or ended (`arrive`).
  * - `box`: the police box took off (the cut into the console room) or
  *   landed (the step out onto a bridge).
@@ -93,7 +99,15 @@ export type Cue =
       pan: number;
       gain: number;
     }
-  | { kind: "terminal" }
+  | { kind: "terminal"; dial?: true }
+  | {
+      kind: "escape";
+      open: boolean;
+      tones: boolean;
+      pan: number;
+      gain: number;
+    }
+  | { kind: "klaxon"; on: false }
   | { kind: "ride"; phase: "depart" | "arrive" }
   | { kind: "box"; phase: "takeoff" | "landing" }
   | { kind: "gravity"; on: boolean }

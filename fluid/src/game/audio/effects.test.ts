@@ -4,11 +4,13 @@ import { LIFT_RIDE_MS } from "../timing";
 import type { DoorSound, PropSound } from "./cues";
 import {
   doorPatch,
+  escapePatch,
   faultPatch,
   gravityPatch,
   hatchPatch,
   hoverPatch,
   hoverStartPatch,
+  klaxonPatch,
   portalPatch,
   propPatch,
   ridePatch,
@@ -57,6 +59,9 @@ function everyEffect(): Patch[] {
     ...WAYS.flatMap((w) => [1, 2, 3].map((run) => faultPatch(w, run))),
     ridePatch("depart"),
     ridePatch("arrive"),
+    escapePatch(true),
+    escapePatch(false),
+    klaxonPatch(),
   ];
 }
 
@@ -326,5 +331,47 @@ describe("effects", () => {
     const hz = hoverPatch().voices[0]!.pitch[0]!.value;
     expect(valueAt(rise, end)).toBeCloseTo(hz, 6);
     expect(valueAt(fall, 0)).toBeCloseTo(hz, 6);
+  });
+});
+
+describe("the escape hatch", () => {
+  // Mutation caught: one patch for both ways, or one that runs on.
+  it("opens with a latch and a rush of air that falls, and shuts with a thud", () => {
+    const open = escapePatch(true);
+    const close = escapePatch(false);
+    for (const p of [open, close]) {
+      expect(p.loop).toBeUndefined();
+      expect(patchLength(p)).toBeLessThanOrEqual(2);
+    }
+    expect(open.voices).not.toEqual(close.voices);
+    const air = open.voices.find(
+      (v) => v.wave === "noise" && v.filter?.type === "bandpass",
+    )!;
+    const band = air.filter!.cutoff;
+    expect(band.at(-1)!.value).toBeLessThan(band[0]!.value / 4);
+    expect(air.length).toBeGreaterThan(0.5);
+    // The thud is low, and lands as the lid meets the wall.
+    const thud = close.voices.find((v) => v.wave === "sine")!;
+    expect(thud.pitch[0]!.value).toBeLessThan(90);
+    expect(thud.at).toBeGreaterThan(0.15);
+    expect(thud.at).toBeLessThan(0.3);
+  });
+
+  // Mutation caught: a klaxon that plays once, a sharp attack, or one as
+  // loud as the steps.
+  it("loops two rising tones every 0.6 s, soft and without a sharp edge", () => {
+    const klaxon = klaxonPatch();
+    expect(klaxon.loop).toBe(true);
+    const [low, high, ...more] = klaxon.voices;
+    expect(more).toEqual([]);
+    expect(high!.pitch[0]!.value).toBeGreaterThan(low!.pitch[0]!.value);
+    expect([low!.at, high!.at]).toEqual([0, 0.3]);
+    const step = Math.max(...stepPatch(0, false, 0).voices.map((v) => v.gain));
+    for (const v of klaxon.voices) {
+      // A swell every 0.6 s: the two take turns.
+      expect(v.tremolo).toEqual({ rate: 1 / 0.6, depth: 1 });
+      expect(v.env.a).toBeGreaterThanOrEqual(0.1);
+      expect(v.gain).toBeLessThan(step / 2);
+    }
   });
 });

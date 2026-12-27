@@ -9,11 +9,13 @@ import { AMBIENCES, dronePatch } from "../audio/ambience";
 import type { DoorSound, PropSound } from "../audio/cues";
 import {
   doorPatch,
+  escapePatch,
   faultPatch,
   gravityPatch,
   hatchPatch,
   hoverPatch,
   hoverStartPatch,
+  klaxonPatch,
   portalPatch,
   propPatch,
   ridePatch,
@@ -21,7 +23,12 @@ import {
   terminalPatch,
 } from "../audio/effects";
 import type { Bus } from "../audio/mixer";
-import { handshakePatch, hangupPatch, reconnectPatch } from "../audio/modem";
+import {
+  dialBurstPatch,
+  handshakePatch,
+  hangupPatch,
+  reconnectPatch,
+} from "../audio/modem";
 import type { Patch } from "../audio/patch";
 import { landingPatch, takeoffPatch, tonesPatch } from "../audio/signature";
 
@@ -58,6 +65,9 @@ export const SOUNDS: Record<string, () => Patch> = {
     ]),
   ),
   hatch: hatchPatch,
+  "escape open": () => escapePatch(true),
+  "escape close": () => escapePatch(false),
+  klaxon: klaxonPatch,
   portal: portalPatch,
   terminal: terminalPatch,
   "fault door": () => faultPatch("door", 1),
@@ -83,6 +93,7 @@ export const SOUNDS: Record<string, () => Patch> = {
   "modem handshake": () => handshakePatch("555-0142"),
   "modem reconnect": reconnectPatch,
   "modem hang-up": hangupPatch,
+  "modem dial burst": dialBurstPatch,
 };
 
 /** The signature sounds' patch names (M4 C24). */
@@ -92,7 +103,9 @@ const SIGNATURES: ReadonlySet<string> = new Set(
 
 /** The modem's patch names (M4 C26, C27). */
 const MODEMS: ReadonlySet<string> = new Set(
-  [handshakePatch(""), reconnectPatch(), hangupPatch()].map((p) => p.name),
+  [handshakePatch(""), reconnectPatch(), hangupPatch(), dialBurstPatch()].map(
+    (p) => p.name,
+  ),
 );
 
 /**
