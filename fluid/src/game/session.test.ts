@@ -95,7 +95,8 @@ import {
 } from "./world/reading";
 import { FLIGHT_S } from "./world/flight";
 import { propUsesOf } from "./world/propUse";
-import { curioMid } from "./world/curios";
+import { poseKey } from "./render/models/common";
+import { curioMid, SWORD_HILT_MID } from "./world/curios";
 import { wallAnchor } from "./world/sites";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
@@ -5719,7 +5720,8 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
       const said = renderer.setGone.mock.invocationCallOrder.at(-1) ?? 0;
       const built = renderer.setRoom.mock.invocationCallOrder.at(-1) ?? 0;
-      expect(said < built || lastGone().length === 0).toBe(true);
+      expect(said).toBeGreaterThan(0);
+      expect(said).toBeLessThan(built);
     });
 
     it.each([
@@ -7898,6 +7900,21 @@ describe("the flying cloud", () => {
     expect(poseOf(0)).toBeNull();
   });
 
+  it("stays gone once reduced motion has seen it", () => {
+    // Mutation caught: the pose worked out again from the start time when the
+    // setting is switched off, so the cloud is back in mid air.
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    sendOff();
+    frames(20);
+    reduced.on = true;
+    frames(1);
+    reduced.on = false;
+    frames(1);
+    expect(poseOf(0)).toBeNull();
+    expect(lastGone()).toEqual([0]);
+  });
+
   it("is back on the next visit", () => {
     const { session } = sendOff();
     frames(10);
@@ -8098,6 +8115,28 @@ describe("the swords", () => {
     tapSpace();
     expect(stretch()).toBe(0);
     tapSpace();
+    expect(bladeOf(0)?.stretch ?? 1).toBe(1);
+  });
+
+  it("does not run again once reduced motion has seen it", () => {
+    // Mutation caught: the stretch worked out again from the start time when
+    // the setting is switched off, in mid run or right after a press.
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    stand();
+    tapSpace();
+    frames(5);
+    reduced.on = true;
+    frames(1);
+    reduced.on = false;
+    frames(1);
+    expect(stretch()).toBe(0);
+    // A press under it, drawn once (the press may fall on the next tick).
+    reduced.on = true;
+    tapSpace();
+    frames(1);
+    reduced.on = false;
+    frames(1);
     expect(bladeOf(0)?.stretch ?? 1).toBe(1);
   });
 
@@ -8340,6 +8379,43 @@ describe("what Space means", () => {
       // The exception is for what hangs on a wall: the switch stays first.
       expect(aimed("gravity")).toBe("gravity");
     });
+  });
+
+  it("finds a sword whose blade is in by its hilt, beside a terminal", () => {
+    // Mutations caught: the hilt left out, taken for a lit blade too, or
+    // instead of the middle of the whole sword.
+    const terminal: Fixture = {
+      ...gallery.fixtures.find((f) => f.kind === "terminal")!,
+      slot: { x: 8, y: 8, side: "n" },
+    };
+    const w = wallPoint(terminal.slot);
+    const sword: Curio = {
+      ...gallery.curios.find((c) => c.kind === "light-sword")!,
+      variant: 1,
+      x: (w.x + w.inward[0] * 0.3) / CELL,
+      y: (w.z + w.inward[1] * 0.3) / CELL,
+      h: 0.78,
+    };
+    const room: RoomSpec = {
+      ...gallery,
+      fixtures: [terminal],
+      heroes: [],
+      props: [],
+      curios: [sword],
+      decor: [],
+    };
+    const spot = [w.x + w.inward[0] * 1.5, w.z + w.inward[1] * 1.5] as const;
+    const seen = (height: number, retracted: ReadonlySet<string>) => {
+      const at = [sword.x * CELL, height, sword.y * CELL] as const;
+      const player = looking(spot, at, EYE_HEIGHT);
+      return spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+    };
+    const hilt = sword.h + SWORD_HILT_MID;
+    const drawn = new Set([poseKey("curios", 0)]);
+    expect(seen(hilt, drawn)).toBe("SPACE EXTEND");
+    expect(seen(curioMid(sword), drawn)).toBe("SPACE EXTEND");
+    expect(seen(hilt, NO_KEYS)).toMatch(/^SPACE READ/);
+    expect(seen(curioMid(sword), NO_KEYS)).toBe("SPACE RETRACT");
   });
 
   it.each([

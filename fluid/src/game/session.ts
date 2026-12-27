@@ -118,23 +118,25 @@
  * ends; the blink state is told with it (`setHeavy`), so the console's
  * readout always says which of the two holds. Space at a hoverboard
  * (`propFocus` over the uses `propUsesOf` gives on every entry, ranked
- * after the gravity console and before the computers) gets on it: the board is not drawn, its shadow and its box are
- * gone (`gone`, always the same set for the renderer, the blockers and
- * `settleSpot`), the eye rises and floats (`hoverEye`), the player glides
- * and makes no footstep. Space at a flying cloud sends it off for the rest
- * of the visit (`sent`): it is `gone` at once too, while it is drawn on its
- * way out for `FLIGHT_S` (`flightPose`). Space at a lit sword draws its
- * blade in, or out again (`blades`). Both run on the station's clock and
- * are worked out for each frame (`extrasAt`); with reduced motion the cloud
- * is gone and the blade switched at once. Space gets off the board again
- * only when nothing at all is in focus, so a ride never keeps the player from a door or a terminal; no
- * prompt says so but the notice at the start. `stopHover` is the one way
- * off: the board is back at rest and a player who stands there is put
- * beside it (`freeSpot`). 300G and the ride end each other. A ride belongs
- * to one visit: a new room ends it once it is entered, so a load that fails
- * keeps it; a text change, the dark room and a lost GPU keep it, and a
- * reshape does while the new room has a board. It goes on under an overlay
- * and holds still in a pause, since the float runs on the station's clock.
+ * after the gravity console and before the computers) gets on it: the board
+ * is not drawn, its shadow and its box are gone (`gone`, always the same set
+ * for the renderer, the blockers and `settleSpot`), the eye rises and floats
+ * (`hoverEye`), the player glides and makes no footstep. Space at a flying
+ * cloud sends it off for the rest of the visit (`sent`): it is `gone` at once
+ * too, while it is drawn on its way out for `FLIGHT_S` (`flightPose`). Space
+ * at a lit sword draws its blade in, or out again (`blades`). Both run on the
+ * station's clock and are worked out for each frame (`extrasAt`); with
+ * reduced motion the cloud is gone and the blade switched at once, and both
+ * stay so when the setting is switched off again. Space gets
+ * off the board again only when nothing at all is in focus, so a ride never
+ * keeps the player from a door or a terminal; no prompt says so but the
+ * notice at the start. `stopHover` is the one way off: the board is back at
+ * rest and a player who stands there is put beside it (`freeSpot`). 300G and
+ * the ride end each other. A ride belongs to one visit: a new room ends it
+ * once it is entered, so a load that fails keeps it; a text change, the dark
+ * room and a lost GPU keep it, and a reshape does while the new room has a
+ * board. It goes on under an overlay and holds still in a pause, since the
+ * float runs on the station's clock.
  * A cloud stays away through the same; a blade is out again after a
  * reshape.
  *
@@ -833,7 +835,14 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
     box === null
   ) {
     const wall = wallPoint(fixture.slot);
-    const small = aimedUse(view.uses, player, view.eye, wall, view.busy);
+    const small = aimedUse(
+      view.uses,
+      player,
+      view.eye,
+      wall,
+      view.busy,
+      view.retracted,
+    );
     if (small !== null) return propTarget(small);
   }
   if (focus !== null && !reads)
@@ -1288,11 +1297,24 @@ export function createSession(opts: SessionOptions): Session {
     renderer?.setGone(gone);
   };
 
+  /**
+   * Reduced motion, once a frame has seen it: what was on its way is at its
+   * end for good, so nothing comes back when the setting is switched off.
+   */
+  const stopWhatRuns = () => {
+    for (const [index, since] of sent)
+      if (since !== -Infinity) sent = new Map(sent).set(index, -Infinity);
+    for (const [index, blade] of blades)
+      if (blade.from !== blade.to)
+        blades = new Map(blades).set(index, { ...blade, from: blade.to });
+  };
+
   /** What a frame at `seconds` on the station's clock adds to the room itself. */
   const extrasAt = (seconds: number): FrameExtras => {
     if (room === null || (gone.size === 0 && blades.size === 0))
       return UNTOUCHED;
     const still = keepStill();
+    if (still) stopWhatRuns();
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
     for (const [index, since] of sent) {
@@ -1312,7 +1334,11 @@ export function createSession(opts: SessionOptions): Session {
     return { ...UNTOUCHED, poses };
   };
 
-  /** The clouds sent off, as they are found in `next` once it is shown for the same visit. */
+  /**
+   * The clouds sent off, as they are found in `next` once it is shown for
+   * the same visit. A reshape without a cloud forgets it, so one that a
+   * later reshape brings back is there again.
+   */
   const sentAfter = (next: RoomSpec): ReadonlyMap<number, number> => {
     const after = new Map<number, number>();
     for (const [index, since] of sent) {
@@ -2201,8 +2227,9 @@ export function createSession(opts: SessionOptions): Session {
    * they stand, or on the nearest free floor (`settleSpot`), their view
    * kept; the doors start shut and the malfunctions are cleared, since
    * the fixtures' indices changed. A ride goes on when the new room has a
-   * hoverboard, whose place is then free floor, as a sent cloud's is. A
-   * lift overlay opened during the dip closes: its stops belong to the room replaced, as with a `go`.
+   * hoverboard, whose place is then free floor, as a sent cloud's is. A lift
+   * overlay opened during the dip closes: its stops belong to the room
+   * replaced, as with a `go`.
    */
   const swapIn = (built: ReturnType<typeof roomFor>) => {
     const was = player;

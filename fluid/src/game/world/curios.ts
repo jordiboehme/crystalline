@@ -1369,6 +1369,13 @@ export function curioMid(c: Curio): number {
 }
 
 /**
+ * The height of the middle of a lit sword's hilt over its surface, in
+ * metres: all that is left to look at once the blade is in. It follows the
+ * model (a test compares them).
+ */
+export const SWORD_HILT_MID = 0.165;
+
+/**
  * The surface classes curio `kind` of `variant` stands on: its
  * `variantClasses` entry when it has one, else its kind's `classes`.
  */

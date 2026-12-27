@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { poseKey } from "../render/models/common";
+import { HILT, SWORD } from "../render/models/curios/gear";
 import { galleryRoom, heroHallRoom } from "./canned";
-import { curioBox, curioMid } from "./curios";
+import { curioBox, curioMid, SWORD_HILT_MID } from "./curios";
 import { heroFootprint } from "./footprints";
 import { REACH, type WallPoint } from "./interact";
 import { EYE_HEIGHT, spawnPlayer, type Player } from "./move";
@@ -295,6 +296,14 @@ describe("a blade", () => {
     expect(bladeStretch(inward, 5, true)).toBe(0);
     expect(bladeStretch(switchBlade(inward, 5, true), 5, true)).toBe(1);
   });
+
+  it("is at its end for good when switched at once", () => {
+    // Mutation caught: a blade that runs after all once the setting is off.
+    const inward = switchBlade(undefined, 5, true);
+    expect(bladeStretch(inward, 5, false)).toBe(0);
+    const outward = switchBlade(inward, 6, true);
+    expect(bladeStretch(outward, 6, false)).toBe(1);
+  });
 });
 
 describe("bladesAfter", () => {
@@ -346,5 +355,21 @@ describe("boardAfter", () => {
     expect(boardAfter(room(other, board), 0)).toBe(1);
     expect(boardAfter(room(other, board), 7)).toBe(1);
     expect(boardAfter(room(other), 0)).toBeNull();
+  });
+});
+
+describe("a sword's hilt", () => {
+  it("is aimed at in the middle of the model's hilt, on its stand", () => {
+    // Mutation caught: a height that drifts from what is drawn.
+    expect(SWORD_HILT_MID).toBeCloseTo(SWORD.standBase + HILT.length / 2, 9);
+  });
+
+  it("is part of a lit sword's use alone", () => {
+    for (const u of propUsesOf(galleryRoom())) {
+      const c = u.list === "curios" ? galleryRoom().curios[u.index]! : null;
+      expect(u.hilt).toBe(
+        u.kind === "sword" ? c!.h + SWORD_HILT_MID : undefined,
+      );
+    }
   });
 });

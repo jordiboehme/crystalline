@@ -5,9 +5,9 @@
  * local `(a, d, h)` terms. The crate carries the maker's round C and its
  * word on all four of its sides, on the top crate when it stands on a
  * stack. The console sets its two readouts in three groups that share the
- * common pixels and two buttons in two more, slants its deck up to the back over a waist-high
- * pillar, and carries the dial's one needle above the pillar and the mark
- * on the pillar below the deck.
+ * common pixels and two buttons in two more, slants its deck up to the back
+ * over a waist-high pillar, and carries the dial's one needle above the
+ * pillar and the mark on the pillar below the deck.
  */
 
 import { describe, expect, it } from "vitest";

@@ -19,10 +19,11 @@
  *   the back an upright white facia stands above the deck and carries one
  *   large round dial (a dark rim, a white face, twelve dark ticks and a
  *   red needle) and a small dark screen with the readout
- *   in amber pixels: `1G` at rest, `300G` while it is on. A row of six chunky square buttons
- *   stands stepped along the slant; two of them carry lit lamp caps, green
- *   and red. The mark is on the pillar's front, below the deck. The
- *   console stands wall-side, backed to the wall and facing the room (C13).
+ *   in amber pixels: `1G` at rest, `300G` while it is on. A row of six chunky
+ *   square buttons stands stepped along the slant; two of them carry lit lamp
+ *   caps, green and red. The mark is on the pillar's front, below the deck.
+ *   The console stands wall-side, backed to the wall and facing the room
+ *   (C13).
  *
  * The kit has no pitched frame: a part is either upright or flat, and only
  * a side profile (`profileAlong`) can slant. So the deck is a profile and

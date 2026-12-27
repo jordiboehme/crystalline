@@ -9,12 +9,13 @@
  * `signature`:
  *
  * - **One-shots.** A step, a door, a portal's or a hatch's travel, a
- *   fault, a terminal, a prop that was used; and on the signature bus the police box's wheeze
- *   (`box`, its take-off or its landing) and the five tones (`jump`, and
- *   `answer`, placed like a door; M4 C24, C25). A placed cue (a door, a
- *   fault, a prop, an answer) plays through a stereo panner at its pan into its
- *   bus, its voices scaled by its gain. The tones never overlap: an
- *   answer while they sound is dropped, a jump cuts them short. At most
+ *   fault, a terminal, a prop that was used; and on the signature bus the
+ *   police box's wheeze (`box`, its take-off or its landing) and the five
+ *   tones (`jump`, and `answer`, placed like a door; M4 C24, C25). A placed
+ *   cue (a door, a fault, a prop, an answer) plays through a stereo panner at
+ *   its pan into its bus, its voices scaled by its gain. The tones never
+ *   overlap: an answer while they sound is dropped, a jump cuts them short.
+ *   At most
  *   `VOICE_CAP` patches play at once, the drone, the ride's hum and the
  *   board's counted; one more drops the oldest step or fault first (a 30 ms
  *   fade), and only when none is left the oldest other one-shot. The drone

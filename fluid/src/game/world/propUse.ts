@@ -13,7 +13,7 @@
  * after, is the session's (`spaceTarget`).
  */
 
-import { curioMid } from "./curios";
+import { curioMid, SWORD_HILT_MID } from "./curios";
 import type { WallPoint } from "./interact";
 import type { Player } from "./move";
 import { propKey } from "./propKey";
@@ -81,6 +81,8 @@ export interface PropUse {
   wall: boolean;
   /** The middle of a small thing in metres of height; null for a large one. */
   mid: number | null;
+  /** A lit sword's hilt in metres of height, aimed at too while its blade is in. */
+  hilt?: number;
 }
 
 /** The key of a use among what is busy; a hero's or a curio's is its `poseKey`. */
@@ -130,6 +132,7 @@ export function propUsesOf(room: RoomSpec): PropUse[] {
       point: facingPoint(c.x * CELL, c.y * CELL, c.turn),
       wall: false,
       mid: curioMid(c),
+      ...(kind === "sword" ? { hilt: c.h + SWORD_HILT_MID } : {}),
     });
   }
   return uses;
@@ -180,7 +183,8 @@ function offView(
  * view's middle, within `AIM` of it and nearer to it than `rival`, the wall
  * point of the fixture in focus behind it. It must be in reach like any
  * other (`nearestFaced`) and not `busy`. `eye` is the height the view is
- * drawn from, in metres.
+ * drawn from, in metres. A sword in `retracted` is looked at by its hilt as
+ * well as by the middle of the whole sword, whichever is nearer.
  *
  * A small thing lies on a terminal's desk or a machine's bench, so without
  * this the fixture would always take its Space.
@@ -191,13 +195,16 @@ export function aimedUse(
   eye: number,
   rival: WallPoint | null,
   busy: ReadonlySet<string>,
+  retracted: ReadonlySet<string> = new Set(),
 ): PropUse | null {
   let best: PropUse | null = null;
   let bestOff =
     rival === null ? Infinity : offView(player, eye, rival, FIXTURE_MID);
   for (const u of uses) {
     if (u.mid === null || propFocus([u], player, busy) === null) continue;
-    const off = offView(player, eye, u.point, u.mid);
+    let off = offView(player, eye, u.point, u.mid);
+    if (u.hilt !== undefined && retracted.has(propUseKey(u)))
+      off = Math.min(off, offView(player, eye, u.point, u.hilt));
     if (off > AIM || off >= bestOff) continue;
     best = u;
     bestOff = off;
@@ -259,10 +266,12 @@ export function switchBlade(
   seconds: number,
   still: boolean,
 ): Blade {
-  if (blade === undefined) return { to: 0, from: 1, at: seconds };
+  if (blade === undefined) return { to: 0, from: still ? 0 : 1, at: seconds };
+  const to = blade.to === 1 ? 0 : 1;
+  // Switched at once: the blade is there, and does not run later either.
   return {
-    to: blade.to === 1 ? 0 : 1,
-    from: bladeStretch(blade, seconds, still),
+    to,
+    from: still ? to : bladeStretch(blade, seconds, still),
     at: seconds,
   };
 }
