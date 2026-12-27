@@ -91,8 +91,10 @@ describe("propFocus", () => {
 });
 
 describe("useKey", () => {
-  it("is the pose's key for a hero", () => {
-    expect(useKey(useAt(0, 0, 3))).toBe(poseKey("heroes", 3));
+  it.each(["heroes", "curios"] as const)("is the pose's key in %s", (list) => {
+    const use = { ...useAt(0, 0, 3), list };
+    expect(useKey(use)).toBe(poseKey(list, 3));
+    expect(useKey(use)).toBe(`${list}:3`);
   });
 });
 

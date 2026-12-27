@@ -84,10 +84,12 @@ import { computerFocus, computersOf, roomReading } from "./world/reading";
 import { wallAnchor } from "./world/sites";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
+  EYE_HEIGHT,
   MAX_PITCH,
   PLAYER_RADIUS,
   blockersFor,
   freeSpot,
+  headBob,
   type Player,
 } from "./world/move";
 import {
@@ -144,6 +146,24 @@ vi.mock("./world/station", async (importOriginal) => {
             };
       if (facing.edit === null) return faced;
       return { ...faced, room: facing.edit(faced.room) };
+    },
+  };
+});
+
+/** The player and the weight of the heavy bob the last frame was drawn with. */
+const eyeCall = vi.hoisted(() => ({
+  player: null as Player | null,
+  weight: 0,
+}));
+
+vi.mock("./world/move", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./world/move")>();
+  return {
+    ...actual,
+    hoverEye: (...args: Parameters<typeof actual.hoverEye>) => {
+      eyeCall.player = args[0];
+      eyeCall.weight = args[4] ?? 0;
+      return actual.hoverEye(...args);
     },
   };
 });
@@ -5402,6 +5422,54 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(lampLevels().size).toBeGreaterThan(1);
     });
 
+    /**
+     * A heavy walker's session, with a console in the first room only, and
+     * no poster there: the dark room needs a free wall for its hatch, or it
+     * is not dressed again and keeps the console.
+     */
+    async function heavyWalker() {
+      let builds = 0;
+      facing.edit = (r) =>
+        ++builds === 1
+          ? withConsole({
+              ...r,
+              fixtures: r.fixtures.filter((f) => f.kind !== "poster"),
+            })
+          : r;
+      const session = await standIn();
+      frames(2);
+      tapSpace();
+      key("keydown", "KeyA");
+      frames(3);
+      expect(eyeCall.weight).toBe(1);
+      expect(eyeHeight()).toBe(EYE_HEIGHT + headBob(eyeCall.player!, true));
+      return session;
+    }
+
+    it.each([
+      ["a reshape", () => engramOf(redoored())],
+      ["the dark room", (): LoadedStation => ({ kind: "missing" })],
+    ])(
+      "gives a heavy walker the plain bob at once when %s takes the console away",
+      async (_what, answer) => {
+        // Mutation caught: the heavy bob faded out over half a second, as
+        // around a ride, for a walker who never rode.
+        const session = await heavyWalker();
+        answers.set("hall", answer());
+        session.changed(frameOf());
+        const count = rooms.length;
+        for (let i = 0; i < 100 && rooms.length === count; i++) await run(30);
+        expect(rooms).toHaveLength(count + 1);
+        expect(
+          rooms.at(-1)?.room.props.some((p) => p.kind === "gravity-console"),
+        ).toBe(false);
+        frames(2);
+        expect(eyeCall.weight).toBe(0);
+        expect(eyeHeight()).toBe(EYE_HEIGHT + headBob(eyeCall.player!));
+        key("keyup", "KeyA");
+      },
+    );
+
     it("keeps the player heavy through a reshape that keeps the console", async () => {
       // Mutation caught: heavy cleared on every reshape.
       await reshaped(true);
@@ -6525,6 +6593,19 @@ describe("the gravity console (spec D-9)", () => {
     expect(unlit.size).toBeGreaterThan(1);
   });
 
+  it("switches the bob with the press, both ways", () => {
+    // Mutation caught: the bob eased for a player who never rode, or a tick
+    // late.
+    const session = start({ client: null });
+    session.showRoom(withProp("gravity-console"));
+    frames(1);
+    expect(eyeCall.weight).toBe(0);
+    tapSpace();
+    expect(eyeCall.weight).toBe(1);
+    tapSpace();
+    expect(eyeCall.weight).toBe(0);
+  });
+
   it("makes the walk slower while heavy and plain again after the second Space", () => {
     // Mutation caught: the flag never reaching the movement step, or never
     // cleared by the second use.
@@ -6883,6 +6964,28 @@ describe("riding the hoverboard", () => {
     // And on again, with one more hum.
     tapSpace();
     expect(hovers(cues)).toEqual([true, false, true]);
+  });
+
+  it("turns the eye round soon after a quick second Space", () => {
+    // Mutation caught: the eye going all the way up before it sinks.
+    for (const up of [1, 5, 10, 15]) {
+      const { cues, sink } = recordSound();
+      const session = start({ client: null, sound: sink });
+      session.showRoom(open());
+      midTick();
+      frames(1);
+      tapSpace();
+      let last = smooth(up - 1, 0);
+      key("keydown", "Space");
+      last = smooth(1, last);
+      key("keyup", "Space");
+      expect(hovers(cues)).toEqual([true, false]);
+      last = smooth(6, last);
+      expect(last).toBeLessThan(up === 1 ? 1e-9 : 0);
+      smooth(20, last);
+      expect(eyeHeight()).toBe(EYE_HEIGHT);
+      session.dispose();
+    }
   });
 
   it("opens a terminal in focus and rides on", async () => {

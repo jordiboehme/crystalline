@@ -23,7 +23,7 @@
  * Riding the hoverboard (`Intent.hover`) is the same step with other
  * numbers: a little faster than a walk, slow to get going and slow to
  * stop, with a stride that stands still, so there is no head bob and no
- * footstep. The eye rides higher and floats (`stepLift`, `hoverEye`), and
+ * footstep. The eye rides higher and floats (`stepRideEye`, `hoverEye`), and
  * `freeSpot` finds the player a place when the board comes back under them.
  */
 
@@ -115,6 +115,13 @@ export const HOVER_GLIDE = 0.93;
 export const HOVER_LIFT = 0.35;
 /** How long the eye takes to rise to it, and to sink back, in seconds. */
 export const HOVER_RISE_S = 0.5;
+/**
+ * How long of that the eye takes to get to its full speed, and to stop, in
+ * seconds: 5 ticks, which is how long it takes to turn half way too. At
+ * 0.1 the start is so hard that, with the heavy bob on top, one tick's move
+ * of the eye differs from the next by more than 1 cm.
+ */
+const HOVER_EASE_S = 0.14;
 /** How far the board floats up and down about its height, in metres. */
 export const HOVER_FLOAT = 0.03;
 /** How long one float up and down takes, in seconds. */
@@ -510,22 +517,86 @@ export function headBob(p: Player, heavy = false): number {
   return Math.sin(p.bob) * 0.045 * (heavy ? HEAVY_BOB_DEPTH : 1) * speed;
 }
 
+/** The eye around a ride on the hoverboard, from tick to tick (`stepRideEye`). */
+export interface RideEye {
+  /** How far up the eye is: 0 on foot, 1 on the board. */
+  lift: number;
+  /** `lift` a tick ago; a frame is drawn between the two. */
+  before: number;
+  /** How much `lift` changed in the last tick, below 0 while sinking. */
+  speed: number;
+  /** How much of the heavy bob (300G) the eye has, 0 to 1. */
+  weight: number;
+}
+
+/** The eye of a player on the floor who has not ridden, with the light bob. */
+export const ON_FOOT: RideEye = { lift: 0, before: 0, speed: 0, weight: 0 };
+
+/** The full speed of the lift per tick, and how much its speed may change in one. */
+const LIFT_SPEED = DT / (HOVER_RISE_S - HOVER_EASE_S);
+const LIFT_GAIN = (LIFT_SPEED * DT) / HOVER_EASE_S;
+/** The heavy bob comes and goes evenly over `HOVER_RISE_S`. */
+const WEIGHT_STEP = DT / HOVER_RISE_S;
+/** A lift this near its end is there: rounding only. */
+const LIFT_SLACK = 1e-9;
+
 /**
- * One tick of the rise onto the board: 0 on foot to 1 on the board over
- * `HOVER_RISE_S`, and back. It runs evenly; `hoverEye` eases it.
+ * The fastest a lift may go now and still stop within `rest`, losing at
+ * most `LIFT_GAIN` a tick: with `n` ticks to go, `rest` is `n` steps, each
+ * `LIFT_GAIN` shorter than the one before.
  */
-export function stepLift(lift: number, hovering: boolean): number {
-  const step = DT / HOVER_RISE_S;
-  return Math.max(0, Math.min(1, lift + (hovering ? step : -step)));
+function stoppingSpeed(rest: number): number {
+  const n = Math.max(
+    1,
+    Math.ceil((Math.sqrt(1 + (8 * rest) / LIFT_GAIN) - 1) / 2 - LIFT_SLACK),
+  );
+  return rest / n + (LIFT_GAIN * (n - 1)) / 2;
 }
 
 /**
- * The eye's height over `EYE_HEIGHT` at `lift` (`stepLift`), in metres:
- * the lift eased in and out, the float on the clock's `seconds` (left out
- * when `still`, for reduced motion) and the walk's head bob, the float
- * coming in and the bob going out with the lift. The bob is `weight` of the
- * heavy one (300G), 0 to 1, eased by the caller around a ride, so the eye
- * goes over from one bob into the other. On foot it is `headBob`.
+ * One tick of the eye. It heads up while `hovering`, else down, over
+ * `HOVER_RISE_S`, starting and stopping softly; asked to turn round half
+ * way it slows down first, so it turns within a few ticks and never jolts
+ * or passes either end.
+ *
+ * The bob follows `heavy` at once for a player on foot. Around a ride it is
+ * eased: out as the eye rises, in only once the eye is down again, since
+ * the end of the sinking and the deep bob together would be a jolt.
+ */
+export function stepRideEye(
+  eye: RideEye,
+  hovering: boolean,
+  heavy: boolean,
+): RideEye {
+  const way = hovering ? 1 : -1;
+  const end = hovering ? 1 : 0;
+  const rest = Math.abs(end - eye.lift);
+  const gained = eye.speed * way + LIFT_GAIN;
+  const move = Math.min(LIFT_SPEED, gained, stoppingSpeed(rest));
+  // Held to its ends: braking right at one can round past it.
+  const next = Math.max(0, Math.min(1, eye.lift + move * way));
+  const lift = move >= rest - LIFT_SLACK ? end : next;
+
+  let weight = eye.weight;
+  if (lift > 0) {
+    if (!heavy) weight = Math.max(0, weight - WEIGHT_STEP);
+  } else if (!heavy) {
+    weight = 0;
+  } else {
+    // Just down, or still coming in after that; else a walker's switch.
+    const easing = eye.lift > 0 || weight > 0;
+    weight = easing ? Math.min(1, weight + WEIGHT_STEP) : 1;
+  }
+  return { lift, before: eye.lift, speed: lift - eye.lift, weight };
+}
+
+/**
+ * The eye's height over `EYE_HEIGHT` at `lift` and `weight` (`RideEye`), in
+ * metres: the lift, the float on the clock's `seconds` (left out when
+ * `still`, for reduced motion) and the walk's head bob, the float coming in
+ * and the bob going out with the lift. The bob is `weight` of the heavy one
+ * (300G), so the eye goes over from one bob into the other. On foot it is
+ * `headBob`.
  */
 export function hoverEye(
   p: Player,
@@ -534,12 +605,11 @@ export function hoverEye(
   still: boolean,
   weight = 0,
 ): number {
-  const eased = lift * lift * (3 - 2 * lift);
   const float = still
     ? 0
     : HOVER_FLOAT * Math.sin((seconds / HOVER_PERIOD_S) * 2 * Math.PI);
   const bob = headBob(p) * (1 - weight) + headBob(p, true) * weight;
-  return (HOVER_LIFT + float) * eased + bob * (1 - eased);
+  return (HOVER_LIFT + float) * lift + bob * (1 - lift);
 }
 
 /**

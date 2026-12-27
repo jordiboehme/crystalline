@@ -337,13 +337,15 @@ import {
 import {
   EYE_HEIGHT,
   MAX_PITCH,
+  ON_FOOT,
   blockersFor,
   freeSpot,
   hoverEye,
   lookDelta,
-  stepLift,
   stepPlayer,
+  stepRideEye,
   type Player,
+  type RideEye,
 } from "./world/move";
 import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
@@ -814,22 +816,8 @@ export function createSession(opts: SessionOptions): Session {
   let propUses: PropUse[] = [];
   /** The hoverboard being ridden, by hero index; null on foot. */
   let hovering: number | null = null;
-  /** How far the eye has risen onto the board (`stepLift`), now and a tick ago. */
-  let lift = 0;
-  let previousLift = 0;
-  /**
-   * Which way `lift` is going. It turns only at either end, so the eye
-   * never turns round in the middle of its fastest move: a rider who gets
-   * off while still rising goes all the way up first.
-   */
-  let rising = false;
-  /**
-   * How much of the heavy bob the eye has, 0 to 1. It follows `heavy` at
-   * once for a player on the floor. Around a ride it is eased at the lift's
-   * rate: out as the eye rises, in once it is down again, since the end of
-   * the sinking and the deep bob together would be a jolt.
-   */
-  let weight = 0;
+  /** The eye around a ride: how high it is and which bob it has (`stepRideEye`). */
+  let rideEye: RideEye = ON_FOOT;
   /**
    * The heroes that are not in their place, by index (the board ridden): a
    * new set on every change. `applyGone` hands it on.
@@ -1204,7 +1192,7 @@ export function createSession(opts: SessionOptions): Session {
    * Gets off, the one way every ride ends; on foot it does nothing. The
    * hum stops, the board is back in its place, and a player who stands
    * there is moved to a free point beside it. The eye sinks from tick to
-   * tick (`lift`).
+   * tick (`rideEye`).
    */
   const stopHover = () => {
     if (hovering === null) return;
@@ -1284,11 +1272,7 @@ export function createSession(opts: SessionOptions): Session {
     // it only while the console is still there.
     if (!keep || gravityConsoles.length === 0) heavy = false;
     propUses = propUsesOf(room);
-    if (!sameVisit) {
-      lift = 0;
-      weight = 0;
-    }
-    previousLift = lift;
+    rideEye = sameVisit ? { ...rideEye, before: rideEye.lift } : ON_FOOT;
     if (hovering !== null) {
       const board = sameVisit ? boardAfter(room, hovering) : null;
       if (board === null) {
@@ -2330,10 +2314,6 @@ export function createSession(opts: SessionOptions): Session {
       room,
       blockers,
     );
-    previousLift = lift;
-    if (lift === 0 || lift === 1) rising = hovering !== null;
-    lift = stepLift(lift, rising);
-    if (!heavy || lift === 0) weight = stepLift(weight, heavy);
     if (!still) {
       for (let k = stepsBetween(previous.bob, player.bob); k > 0; k--) {
         cue({ kind: "step", foot: steps % 2 === 0 ? 0 : 1, run, n: steps });
@@ -2393,7 +2373,6 @@ export function createSession(opts: SessionOptions): Session {
       // On the board it is always the way to 300G: a ride is never heavy.
       stopHover();
       heavy = !heavy;
-      if (lift === 0) weight = heavy ? 1 : 0;
       cue({ kind: "gravity", on: heavy });
       flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
     } else if (used && propAt !== null) {
@@ -2404,6 +2383,8 @@ export function createSession(opts: SessionOptions): Session {
       // Nothing at all in focus: a rider gets off.
       stopHover();
     }
+    // After the use, so that the bob switches with the press.
+    rideEye = stepRideEye(rideEye, hovering !== null, heavy);
     // The way's latch holds until the player has once stood
     // `UP_LATCH_CLEAR` from its wall point (M3 C28, 0.22 R1).
     if (wayLatched !== null) {
@@ -2550,10 +2531,10 @@ export function createSession(opts: SessionOptions): Session {
               EYE_HEIGHT +
                 hoverEye(
                   player,
-                  lerp(previousLift, lift),
+                  lerp(rideEye.before, rideEye.lift),
                   (t - started) / 1000,
                   reducedMotion?.matches ?? false,
-                  weight,
+                  rideEye.weight,
                 ),
               lerp(previous.z, player.z),
             ],

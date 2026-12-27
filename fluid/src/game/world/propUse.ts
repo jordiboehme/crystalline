@@ -11,6 +11,7 @@
 
 import type { WallPoint } from "./interact";
 import type { Player } from "./move";
+import { propKey } from "./propKey";
 import { heroPoint, nearestFaced } from "./reading";
 import type { RoomSpec } from "./types";
 
@@ -35,7 +36,7 @@ export interface PropUse {
 
 /** The key of a use among what is busy; a hero's or a curio's is its `poseKey`. */
 export function useKey(use: PropUse): string {
-  return `${use.list}:${String(use.index)}`;
+  return propKey(use.list, use.index);
 }
 
 /** Every prop use of the room: its hoverboards, each used from any side. */

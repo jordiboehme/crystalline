@@ -39,6 +39,7 @@ import {
   HOVER_RISE_S,
   HOVER_RUN_FACTOR,
   MAX_PITCH,
+  ON_FOOT,
   PLAYER_RADIUS,
   RUN_FACTOR,
   blockersFor,
@@ -48,10 +49,11 @@ import {
   hoverEye,
   lookDelta,
   spawnPlayer,
-  stepLift,
   stepPlayer,
+  stepRideEye,
   type Intent,
   type Player,
+  type RideEye,
 } from "./move";
 import { wallAnchor } from "./sites";
 import type { Box, Decor, Hero, Prop, RoomSpec } from "./types";
@@ -1246,24 +1248,102 @@ describe("the ride's eye", () => {
   const still = at(3, 3);
   const walking: Player = { ...at(3, 3), vz: -7, bob: 1.1 };
 
-  it("rises over HOVER_RISE_S and sinks back, held at both ends", () => {
-    let lift = 0;
-    let ticks = 0;
-    while (lift < 1 && ticks < 100) {
-      const next = stepLift(lift, true);
-      expect(next).toBeGreaterThan(lift);
-      lift = next;
+  /** The eye after `ticks` more ticks of riding or not, heavy or not. */
+  const stepped = (
+    from: RideEye,
+    ticks: number,
+    hovering: boolean,
+    heavy = false,
+  ) => {
+    let eye = from;
+    for (let i = 0; i < ticks; i++) eye = stepRideEye(eye, hovering, heavy);
+    return eye;
+  };
+  const UP = stepped(ON_FOOT, 40, true);
+
+  it("rises in about HOVER_RISE_S and sinks back, held at both ends", () => {
+    for (const [from, on, end] of [
+      [ON_FOOT, true, 1],
+      [UP, false, 0],
+    ] as const) {
+      let eye = from;
+      let ticks = 0;
+      while (eye.lift !== end && ticks < 100) {
+        const next = stepRideEye(eye, on, false);
+        expect((next.lift - eye.lift) * (on ? 1 : -1)).toBeGreaterThan(0);
+        expect(next.before).toBe(eye.lift);
+        eye = next;
+        ticks++;
+      }
+      expect(Math.abs(ticks / 35 - HOVER_RISE_S)).toBeLessThan(0.05);
+      // Held there, and at rest: the next tick has no move left over.
+      eye = stepped(eye, 2, on);
+      expect(eye).toMatchObject({ lift: end, before: end, speed: 0 });
+    }
+  });
+
+  it("turns round within a few ticks, wherever the rider changes their mind", () => {
+    // Mutations caught: the eye going on to the end before it turns, a turn
+    // on the spot (up to 5 cm from one tick's move to the next), an end
+    // overshot.
+    for (const rising of [true, false])
+      for (const after of [1, 5, 10, 15]) {
+        let eye = stepped(rising ? ON_FOOT : UP, after, rising);
+        let moved = (eye.lift - eye.before) * HOVER_LIFT;
+        let turnedAt = 0;
+        for (let i = 1; i <= 40; i++) {
+          eye = stepRideEye(eye, !rising, false);
+          const now = (eye.lift - eye.before) * HOVER_LIFT;
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          expect(eye.lift).toBeGreaterThanOrEqual(0);
+          expect(eye.lift).toBeLessThanOrEqual(1);
+          if (turnedAt === 0 && (rising ? now < 0 : now > 0)) turnedAt = i;
+          moved = now;
+        }
+        expect(turnedAt).toBeGreaterThan(0);
+        expect(turnedAt).toBeLessThanOrEqual(6);
+        expect(eye.lift).toBe(rising ? 0 : 1);
+      }
+  });
+
+  it("switches the bob at once both ways for a player on foot", () => {
+    // Mutation caught: the bob eased for a walker who never rode.
+    const heavy = stepRideEye(ON_FOOT, false, true);
+    expect(heavy.weight).toBe(1);
+    expect(stepRideEye(heavy, false, true).weight).toBe(1);
+    expect(stepRideEye(heavy, false, false).weight).toBe(0);
+  });
+
+  it("brings the heavy bob in only after the sinking, over HOVER_RISE_S", () => {
+    let eye = UP;
+    while (eye.lift > 0) {
+      expect(eye.weight).toBe(0);
+      eye = stepRideEye(eye, false, true);
+    }
+    let ticks = 1;
+    while (eye.weight < 1 && ticks < 100) {
+      const next = stepRideEye(eye, false, true);
+      expect(next.weight).toBeGreaterThan(eye.weight);
+      eye = next;
       ticks++;
     }
     expect(ticks).toBe(Math.ceil(HOVER_RISE_S * 35));
-    expect(stepLift(1, true)).toBe(1);
-    expect(stepLift(0, false)).toBe(0);
-    while (lift > 0 && ticks > -100) {
-      lift = stepLift(lift, false);
-      ticks--;
+    // Off again half way in: the player is on foot, so at once.
+    const half = stepped(UP, 26, false, true);
+    expect(half.weight).toBeGreaterThan(0);
+    expect(half.weight).toBeLessThan(1);
+    expect(stepRideEye(half, false, false).weight).toBe(0);
+  });
+
+  it("fades the heavy bob out during the rise", () => {
+    let eye = stepRideEye(ON_FOOT, false, true);
+    for (let i = 0; i < 10; i++) {
+      const next = stepRideEye(eye, true, false);
+      expect(next.weight).toBeLessThan(eye.weight);
+      expect(next.weight).toBeGreaterThan(0);
+      eye = next;
     }
-    expect(lift).toBe(0);
-    expect(ticks).toBe(0);
+    expect(stepped(eye, 10, true).weight).toBe(0);
   });
 
   it("goes from the bob to the board and back without a jump", () => {
@@ -1275,14 +1355,14 @@ describe("the ride's eye", () => {
     for (const quiet of [false, true])
       for (const p of [walking, { ...walking, bob: -1.5 }, still]) {
         for (let phase = 0; phase < 8; phase++) {
-          let lift = 0;
+          let ride = ON_FOOT;
           let tick = phase * 14;
-          let before = hoverEye(p, lift, tick / 35, quiet);
+          let before = hoverEye(p, ride.lift, tick / 35, quiet);
           let moved = 0;
           for (const on of [true, false])
             for (let i = 0; i < 25; i++) {
-              lift = stepLift(lift, on);
-              const eye = hoverEye(p, lift, ++tick / 35, quiet);
+              ride = stepRideEye(ride, on, false);
+              const eye = hoverEye(p, ride.lift, ++tick / 35, quiet);
               const now = eye - before;
               expect(Math.abs(now - moved)).toBeLessThan(0.01);
               expect(Math.abs(now)).toBeLessThan(0.04);
@@ -1317,31 +1397,34 @@ describe("the ride's eye", () => {
   });
 
   it("sinks into a heavy walk without a jump, whatever the stride", () => {
-    // The same 1 cm rule, with 300G switched on up on the board and the
-    // stride going on under it: the heavy bob is eased in once the eye is
-    // down. Mutations caught: the heavy bob taken whole at once (3 cm for a
-    // heavy walk), or eased in while the board still sinks (the deep bob
-    // comes on top of the end of the lift).
+    // The same 1 cm rule, with 300G switched on up on the board or in the
+    // middle of the rise and the stride going on under it. Mutations
+    // caught: the heavy bob taken whole at once (3 cm for a heavy walk), or
+    // eased in while the board still sinks (the deep bob comes on top of
+    // the end of the lift).
     const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 1.4);
-    for (let phase = 0; phase < 24; phase++) {
-      let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };
-      let lift = 1;
-      let weight = 0;
-      let before = hoverEye(p, lift, 0, true, weight);
-      let moved = 0;
-      for (let i = 0; i < 60; i++) {
-        p = { ...p, bob: p.bob + stride };
-        lift = stepLift(lift, false);
-        if (lift === 0) weight = stepLift(weight, true);
-        const eye = hoverEye(p, lift, 0, true, weight);
-        expect(Math.abs(eye - before - moved)).toBeLessThan(0.01);
-        moved = eye - before;
-        before = eye;
+    for (const risen of [5, 8, 12, 40])
+      for (let phase = 0; phase < 24; phase++) {
+        let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };
+        let ride = stepped(ON_FOOT, risen - 1, true);
+        const height = () => hoverEye(p, ride.lift, 0, true, ride.weight);
+        /** One tick of the stride and the ride, and how far the eye moved. */
+        const move = (hovering: boolean, heavy: boolean) => {
+          const before = height();
+          p = { ...p, bob: p.bob + stride };
+          ride = stepRideEye(ride, hovering, heavy);
+          return height() - before;
+        };
+        let moved = move(true, false);
+        for (let i = 0; i < 60; i++) {
+          const now = move(false, true);
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          moved = now;
+        }
+        expect(height()).toBe(headBob(p, true));
+        expect(hoverEye(p, 0, 0, true, 0)).toBe(headBob(p));
+        expect(hoverEye(p, 1, 0, true, 1)).toBe(HOVER_LIFT);
       }
-      expect(before).toBe(headBob(p, true));
-      expect(hoverEye(p, 0, 0, true, 0)).toBe(headBob(p));
-      expect(hoverEye(p, 1, 0, true, 1)).toBe(HOVER_LIFT);
-    }
   });
 });
 

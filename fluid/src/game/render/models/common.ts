@@ -12,6 +12,7 @@
  * import cycle through the dispatcher.
  */
 
+import { propKey } from "../../world/propKey";
 import type { Rect } from "../../world/types";
 import {
   FLAG,
@@ -79,7 +80,7 @@ export type MoverPart =
  * (`Poses` in `render/parts.ts`).
  */
 export function poseKey(list: "heroes" | "curios", index: number): string {
-  return `${list}:${String(index)}`;
+  return propKey(list, index);
 }
 
 /**
