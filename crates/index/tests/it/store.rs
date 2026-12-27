@@ -1678,7 +1678,7 @@ parity!(
 
 /// A record for an engram that lands without a resolve pass of its own, as a
 /// base write's row does before the cross-domain bind runs.
-fn titled_record(path: &str, permalink: &str, title: &str) -> EngramRecord {
+pub fn titled_record(path: &str, permalink: &str, title: &str) -> EngramRecord {
     EngramRecord {
         title: title.to_string(),
         ..record(path, permalink, &format!("# {title}\n"), "sha")

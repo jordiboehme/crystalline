@@ -46,6 +46,10 @@ pub use embed::{
     prune_model_cache, remove_stale_model_lock_dirs, retire_older_snapshots, run_embedding_pass,
     run_embedding_pass_with_page, stale_model_lock_dirs, update_local_model,
 };
+/// The size of the write pool, for the tests that fill it.
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub use error::WRITE_POOL_SIZE;
 pub use error::{IndexError, Result, SCHEMA_TOO_NEW_OPENING, is_schema_too_new_text};
 #[cfg(feature = "postgres")]
 pub use factory::open_store_with;

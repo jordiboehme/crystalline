@@ -3,16 +3,14 @@
 use std::time::Duration;
 
 use crystalline_core::metrics::{Options, testing};
+/// How many connections the write pool of a Postgres store opens at most.
+#[cfg(feature = "postgres")]
+pub use crystalline_index::WRITE_POOL_SIZE;
 
 pub const WAIT: &str = "db.client.connection.wait_time";
 pub const USE: &str = "db.client.connection.use_time";
 #[cfg(feature = "postgres")]
 pub const TIMEOUTS: &str = "db.client.connection.timeouts";
-
-/// How many connections the write pool of a Postgres store opens at most. The
-/// crate keeps its own constant to itself.
-#[cfg(feature = "postgres")]
-pub const WRITE_POOL_SIZE: u32 = 4;
 
 /// Metrics on, before the store opens: a pool is only counted then.
 pub struct Recording(testing::Recording);

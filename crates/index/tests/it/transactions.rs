@@ -4,9 +4,12 @@
 //! still live is refused. Turso (in-memory) always runs; Postgres runs when
 //! `CRYSTALLINE_TEST_POSTGRES_URL` is set.
 
+use std::sync::Arc;
+
 use crystalline_index::{DomainKind, ReadStore, Store, TursoStore};
 
 use crate::db_metrics::{Recording, USE, WAIT, record_all};
+use crate::store::titled_record;
 
 /// The message a nested `begin` is refused with, on both backends.
 const NESTED: &str = "a transaction is already open";
@@ -155,6 +158,43 @@ async fn a_dropped_transaction_is_measured_once(
     assert_eq!(recording.pools(USE), [pool, pool, pool]);
 }
 
+/// A transaction whose task panics is one use, and so is one that returns
+/// early because a statement in it failed.
+async fn a_transaction_that_ends_badly_is_measured_once(store: Arc<dyn Store>, pool: &str) {
+    let domain = store
+        .upsert_domain("notes", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    for name in ["one", "two"] {
+        let engram = titled_record(&format!("{name}.md"), name, name);
+        store.upsert_engram(domain, &engram).await.unwrap();
+    }
+    let recording = record_all();
+
+    let panics = tokio::spawn({
+        let store = Arc::clone(&store);
+        async move {
+            let _tx = store.begin().await.unwrap();
+            panic!("in the middle of a transaction");
+        }
+    });
+    assert!(panics.await.unwrap_err().is_panic());
+    assert_eq!(recording.pools(USE), [pool]);
+
+    let fails = async {
+        let tx = store.begin().await?;
+        store.rename_engram(domain, "one.md", "two.md").await?;
+        tx.commit().await
+    };
+    let failed = fails.await.unwrap_err().to_string();
+    assert!(failed.to_lowercase().contains("unique"), "{failed}");
+    assert_eq!(recording.pools(USE), [pool, pool]);
+
+    // Neither left a transaction open.
+    store.begin().await.unwrap().commit().await.unwrap();
+    assert_eq!(recording.pools(USE), [pool, pool, pool]);
+}
+
 #[tokio::test]
 async fn a_transaction_is_one_use() {
     let recording = record_all();
@@ -167,6 +207,12 @@ async fn a_dropped_transaction_still_ends_its_use() {
     let recording = record_all();
     let store = TursoStore::open_in_memory().await.unwrap();
     a_dropped_transaction_is_measured_once(&recording, &store, "write turso").await;
+}
+
+#[tokio::test]
+async fn a_transaction_that_ends_badly_is_one_use() {
+    let store = Arc::new(TursoStore::open_in_memory().await.unwrap());
+    a_transaction_that_ends_badly_is_measured_once(store, "write turso").await;
 }
 
 /// Turso writes on its one connection: there is no pool to wait for, and a
@@ -266,6 +312,15 @@ mod postgres {
         let recording = record_all();
         let store = open(&scratch).await;
         super::a_dropped_transaction_is_measured_once(&recording, &store, WRITE).await;
+    }
+
+    #[tokio::test]
+    async fn a_transaction_that_ends_badly_is_one_use_on_postgres() {
+        let Some(scratch) = crate::pg::scratch("txb") else {
+            return;
+        };
+        let store = std::sync::Arc::new(open(&scratch).await);
+        super::a_transaction_that_ends_badly_is_measured_once(store, WRITE).await;
     }
 
     /// Outside a transaction each statement borrows a connection: one wait
