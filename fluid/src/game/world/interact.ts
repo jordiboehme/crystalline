@@ -132,8 +132,9 @@ const OPEN_ENOUGH = 0.9;
  * - `SPACE READ <first line>` at a screen.
  *
  * The session adds the prompts of what is not a fixture: `SPACE GRAVITY`
- * at a gravity console (it switches heavy gravity), `SPACE READ <title>`
- * at a computer and `SPACE OPEN` or `SPACE CLOSE` at a police box.
+ * at a gravity console (it switches heavy gravity), `SPACE RIDE` at a
+ * hoverboard, `SPACE READ <title>` at a computer and `SPACE OPEN` or
+ * `SPACE CLOSE` at a police box.
  */
 export type Interactable = {
   kind:

@@ -523,19 +523,23 @@ export function stepLift(lift: number, hovering: boolean): number {
  * The eye's height over `EYE_HEIGHT` at `lift` (`stepLift`), in metres:
  * the lift eased in and out, the float on the clock's `seconds` (left out
  * when `still`, for reduced motion) and the walk's head bob, the float
- * coming in and the bob going out with the lift. On foot it is `headBob`.
+ * coming in and the bob going out with the lift. The bob is `weight` of the
+ * heavy one (300G), 0 to 1, eased by the caller around a ride, so the eye
+ * goes over from one bob into the other. On foot it is `headBob`.
  */
 export function hoverEye(
   p: Player,
   lift: number,
   seconds: number,
   still: boolean,
+  weight = 0,
 ): number {
   const eased = lift * lift * (3 - 2 * lift);
   const float = still
     ? 0
     : HOVER_FLOAT * Math.sin((seconds / HOVER_PERIOD_S) * 2 * Math.PI);
-  return (HOVER_LIFT + float) * eased + headBob(p) * (1 - eased);
+  const bob = headBob(p) * (1 - weight) + headBob(p, true) * weight;
+  return (HOVER_LIFT + float) * eased + bob * (1 - eased);
 }
 
 /**

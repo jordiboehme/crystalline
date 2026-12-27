@@ -1315,6 +1315,34 @@ describe("the ride's eye", () => {
       }
     expect(headBob(walking)).not.toBe(0);
   });
+
+  it("sinks into a heavy walk without a jump, whatever the stride", () => {
+    // The same 1 cm rule, with 300G switched on up on the board and the
+    // stride going on under it: the heavy bob is eased in once the eye is
+    // down. Mutations caught: the heavy bob taken whole at once (3 cm for a
+    // heavy walk), or eased in while the board still sinks (the deep bob
+    // comes on top of the end of the lift).
+    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 1.4);
+    for (let phase = 0; phase < 24; phase++) {
+      let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };
+      let lift = 1;
+      let weight = 0;
+      let before = hoverEye(p, lift, 0, true, weight);
+      let moved = 0;
+      for (let i = 0; i < 60; i++) {
+        p = { ...p, bob: p.bob + stride };
+        lift = stepLift(lift, false);
+        if (lift === 0) weight = stepLift(weight, true);
+        const eye = hoverEye(p, lift, 0, true, weight);
+        expect(Math.abs(eye - before - moved)).toBeLessThan(0.01);
+        moved = eye - before;
+        before = eye;
+      }
+      expect(before).toBe(headBob(p, true));
+      expect(hoverEye(p, 0, 0, true, 0)).toBe(headBob(p));
+      expect(hoverEye(p, 1, 0, true, 1)).toBe(HOVER_LIFT);
+    }
+  });
 });
 
 describe("freeSpot", () => {

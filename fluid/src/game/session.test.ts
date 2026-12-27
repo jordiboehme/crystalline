@@ -87,6 +87,7 @@ import {
   MAX_PITCH,
   PLAYER_RADIUS,
   blockersFor,
+  freeSpot,
   type Player,
 } from "./world/move";
 import {
@@ -474,6 +475,70 @@ const engramAt = (domain: string, permalink: string): StationAddress => ({
 /** The domain of the address the session stands at, null for none. */
 const domainNow = (session: Session): string | null =>
   session.current === null ? null : domainOf(session.current);
+
+/** `room` with a hoverboard `ahead` metres in front of its spawn. */
+function withBoard(room: RoomSpec, ahead = 1.2): RoomSpec {
+  const board: Hero = {
+    kind: "hoverboard",
+    variant: 0,
+    x: room.spawn.x + 0.5 - (Math.sin(room.spawn.yaw) * ahead) / CELL,
+    y: room.spawn.y + 0.5 - (Math.cos(room.spawn.yaw) * ahead) / CELL,
+    turn: 0,
+    seed: 1,
+  };
+  return { ...room, heroes: [...room.heroes, board] };
+}
+
+/** The index of the last hoverboard of `room`: the one `withBoard` added. */
+const boardOf = (room: RoomSpec) =>
+  room.heroes.findLastIndex((h) => h.kind === "hoverboard");
+
+/** Every `hover` cue of `cues` in order: on is true. */
+const hovers = (cues: readonly Cue[]) =>
+  cues.flatMap((c) => (c.kind === "hover" ? [c.on] : []));
+
+/** Space pressed and released over one tick. */
+function tapSpace() {
+  key("keydown", "Space");
+  frames(1);
+  key("keyup", "Space");
+}
+
+/**
+ * Glides the rider about 0.8 m ahead (three ticks of W, then the long
+ * glide) and waits until they as good as stand: from `ON_BOARD` metres in
+ * front of it to right over the board's own place.
+ */
+function glideOver() {
+  key("keydown", "KeyW");
+  frames(3);
+  key("keyup", "KeyW");
+  frames(100);
+}
+
+/** How far ahead `withBoard` puts the board for `glideOver` to reach it. */
+const ON_BOARD = 0.85;
+
+/** The eye's height in the last frame drawn. */
+const eyeHeight = () => lastCamera().eye[1];
+
+/** The heroes that were gone the last time the renderer was told. */
+const lastGone = () => [...(renderer.setGone.mock.calls.at(-1)?.[0] ?? [])];
+
+/** Whether the last frame left hero `index` out (a null pose), or posed it. */
+const poseOf = (index: number) =>
+  renderer.draw.mock.calls.at(-1)?.[6].poses.get(`heroes:${String(index)}`);
+
+/** Whether the player's circle at (x, z) overlaps a blocker of `room`. */
+const inBlocker = (room: RoomSpec, [x, z]: readonly [number, number]) =>
+  blockersFor(room).some(
+    (b) =>
+      Math.hypot(
+        x - Math.max(b.x0, Math.min(x, b.x1)),
+        z - Math.max(b.z0, Math.min(z, b.z1)),
+      ) <
+      PLAYER_RADIUS - 1e-6,
+  );
 
 /** The door fractions the last frame was drawn with. */
 const lastDoors = () =>
@@ -5346,6 +5411,175 @@ describe("live changes (M4 C13 to C19)", () => {
     });
   });
 
+  describe("the hoverboard across a re-check", () => {
+    /**
+     * On the board in `station/hall`, the board standing `ahead` metres
+     * from the spawn; the rooms built after the first have it in the very
+     * same place when `keep`, else none.
+     */
+    async function riding(keep: boolean, ahead = 1.2) {
+      const { cues, sink } = recordSound();
+      let board: Hero | undefined;
+      facing.edit = (r) => {
+        if (board === undefined) {
+          const first = withBoard(r, ahead);
+          board = first.heroes.at(-1);
+          return first;
+        }
+        const others = r.heroes.filter((h) => h.kind !== "hoverboard");
+        return { ...r, heroes: keep ? [...others, board] : others };
+      };
+      const session = await standIn(placeOf(), { sound: sink });
+      tapSpace();
+      frames(30);
+      expect(hovers(cues)).toEqual([true]);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      if (ahead === ON_BOARD) {
+        glideOver();
+        expect(inBlocker(shown(), eyeAt())).toBe(true);
+      }
+      return { session, cues };
+    }
+
+    /** How far the rider is from `spot`, in metres. */
+    const movedFrom = (spot: readonly [number, number]) =>
+      Math.hypot(eyeAt()[0] - spot[0], eyeAt()[1] - spot[1]);
+
+    /** The order in which the renderer was handed its last room and its last gone set. */
+    const goneAfterRoom = () =>
+      (renderer.setGone.mock.invocationCallOrder.at(-1) ?? 0) >
+      (renderer.setRoom.mock.invocationCallOrder.at(-1) ?? 0);
+
+    /** What a ride that goes on looks like, one tick later. */
+    const expectRiding = (cues: readonly Cue[]) => {
+      frames(1);
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(boardOf(shown()))).toBeNull();
+      expect(lastGone()).toEqual([boardOf(shown())]);
+      // `setRoom` paints every shadow again: the set must come after it.
+      expect(goneAfterRoom()).toBe(true);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+    };
+
+    it("keeps the ride through a text change", async () => {
+      // Mutation caught: the ride ended by every entry, or the board's
+      // shadow back on the floor after the room was built again.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      const count = rooms.length;
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(rooms).toHaveLength(count + 1);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+    });
+
+    it("keeps the ride when the room goes dark, over the board's own place", async () => {
+      // Mutation caught: the dark room's floor looked at with the board in
+      // its place, which moves the player who floats there.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(2000);
+      expect(notices.map((n) => n.text)).toContain(NOT_FOUND);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+    });
+
+    it("keeps the ride through a reshape with a board, at the same height", async () => {
+      // Mutation caught: the ride ended and begun again (two swells), the
+      // eye back on the floor for half a second, the player put off the
+      // board's own place.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      const count = rooms.length;
+      const from = drawn.length;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(rooms).toHaveLength(count + 1);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+      for (const d of drawn.slice(from))
+        expect(d.camera.eye[1]).toBeGreaterThan(1.9);
+      // The ride can still be ended, and the board is back then.
+      tapSpace();
+      frames(2);
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+    });
+
+    it("puts a rider clear of a thing the reshape stood too near, without launching them", async () => {
+      // Mutation caught: the push-out of the next tick kept as speed, which
+      // on the board is a glide of metres.
+      const { sink } = recordSound();
+      let first: RoomSpec["spawn"] | null = null;
+      facing.edit = (r) => {
+        const next = withBoard(r);
+        if (first === null) {
+          first = r.spawn;
+          return next;
+        }
+        const crate: Prop = {
+          kind: "crate",
+          variant: 0,
+          anchor: "floor",
+          x: first.x + 0.5 + 0.55 / CELL,
+          y: first.y + 0.5,
+          turn: 0,
+          seed: 1,
+        };
+        return { ...next, props: [...next.props, crate] };
+      };
+      const session = await standIn(placeOf(), { sound: sink });
+      tapSpace();
+      frames(30);
+      const spot = eyeAt();
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(inBlocker(shown(), spot)).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      expect(movedFrom(spot)).toBeLessThan(0.4);
+    });
+
+    it("ends the ride on a reshape without a board, with no notice of its own", async () => {
+      // Mutation caught: a hum with no board left to get off.
+      const { session, cues } = await riding(false);
+      const said = notices.length;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(boardOf(shown())).toBe(-1);
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(lastGone()).toEqual([]);
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+      expect(eyeHeight()).toBeCloseTo(1.6, 6);
+      expect(new Set(notices.slice(said).map((n) => n.text))).toEqual(
+        new Set([RECONFIGURING, null]),
+      );
+    });
+
+    it("keeps the ride when the renderer refuses the new room", async () => {
+      // Mutation caught: the ride put aside before the room was taken.
+      const { session, cues } = await riding(false);
+      const index = boardOf(shown());
+      renderer.setRoom.mockImplementation(() => {
+        throw new Error("no");
+      });
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(notices.map((n) => n.text)).toContain("?LOAD ERROR");
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(index)).toBeNull();
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+    });
+  });
+
   describe("fix round 1", () => {
     /** A promise that rejects once asked, as a load the server fails. */
     function failing(): { promise: Promise<LoadedStation>; fail(): void } {
@@ -6542,5 +6776,545 @@ describe("the gravity console (spec D-9)", () => {
       expect.objectContaining({ title: CANNED_WORKSHOP.title }),
     );
     expect(gravityCues(cues)).toEqual([]);
+  });
+});
+
+describe("riding the hoverboard", () => {
+  /** An open hall: its only hero a board 1.2 m north of the player. */
+  const hall = heroHallRoom();
+  const open = (ahead = 1.2, spawn = { x: 11, y: 14, yaw: 0 }): RoomSpec =>
+    withBoard(
+      { ...hall, spawn, heroes: [], decor: [], curios: [], props: [] },
+      ahead,
+    );
+
+  /** `room` with its spawn turned round, and a board in front of the player then. */
+  const turnedAway = (room: RoomSpec): RoomSpec =>
+    withBoard({
+      ...room,
+      spawn: { ...room.spawn, yaw: room.spawn.yaw + Math.PI },
+    });
+
+  /** Turns the player round by the keys: 37 ticks at 3 radians a second. */
+  function turnRound() {
+    key("keydown", "ArrowLeft");
+    frames(37);
+    key("keyup", "ArrowLeft");
+  }
+
+  /** Shows `room` with the player on its board, the eye fully up. */
+  function ride(
+    room: RoomSpec,
+    options: Parameters<typeof start>[0] = {},
+    at: StationAddress = HALL_ADDRESS,
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, undefined, at);
+    frames(2);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    frames(20);
+    expect(hovers(cues)).toEqual([true]);
+    return { session, cues };
+  }
+
+  /** Off the board and back on the floor, one hum stopped. */
+  const expectEnded = (cues: readonly Cue[]) => {
+    expect(hovers(cues)).toEqual([true, false]);
+    frames(1);
+    expect(eyeHeight()).toBeCloseTo(1.6, 1);
+    expect(eyeHeight()).toBeLessThan(1.7);
+    expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rides on Space", () => {
+    // Mutation caught: the board drawn, or its shadow left, under the
+    // rider; the eye on the floor; footsteps on the board; a prompt that
+    // stands for the whole ride.
+    const room = open();
+    const i = boardOf(room);
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    session.showRoom(room);
+    frames(1);
+    expect(poseOf(i)).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    expect(hud.notice).toHaveBeenLastCalledWith("SPACE GETS OFF");
+    expect(poseOf(i)).toBeNull();
+    expect(lastGone()).toEqual([i]);
+    const heights = [eyeHeight()];
+    for (let t = 0; t < 19; t++) {
+      frames(1);
+      heights.push(eyeHeight());
+    }
+    // It rises evenly enough to be a rise, not a jump.
+    expect(heights[0]).toBeCloseTo(1.6, 2);
+    expect(heights[9]).toBeGreaterThan(1.7);
+    expect(heights[9]).toBeLessThan(1.85);
+    expect(heights.at(-1)).toBeGreaterThan(1.91);
+    expect(heights.at(-1)).toBeLessThan(1.99);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    // Straight over the board's own place, farther than a walk would get.
+    const from = eyeAt()[1];
+    key("keydown", "KeyW");
+    frames(35);
+    key("keyup", "KeyW");
+    expect(from - eyeAt()[1]).toBeGreaterThan(3);
+    expect(cues.filter((c) => c.kind === "step")).toEqual([]);
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("gets off on Space when nothing is in focus", () => {
+    const room = open();
+    const { cues } = ride(room);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(poseOf(boardOf(room))).toBeUndefined();
+    expect(lastGone()).toEqual([]);
+    frames(20);
+    expect(eyeHeight()).toBe(1.6);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    // And on again, with one more hum.
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false, true]);
+  });
+
+  it("opens a terminal in focus and rides on", async () => {
+    // Mutation caught: getting off ranked before what the player faces.
+    const { cues, sink } = recordSound();
+    facing.kind = "terminal";
+    facing.edit = turnedAway;
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt(CANNED_WORKSHOP.domain, CANNED_WORKSHOP.permalink));
+    await flush();
+    // The terminal pushes the player a little off the cell's middle first.
+    frames(20);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    turnRound();
+    expect(hud.prompt.mock.calls.at(-1)?.[0]).toMatch(/^SPACE READ/);
+    tapSpace();
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(hovers(cues)).toEqual([true]);
+    frames(30);
+    expect(eyeHeight()).toBeGreaterThan(1.9);
+    session.closeReader();
+    // Facing nothing, the same key gets off.
+    turnRound();
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("does not get off again while Space is held down", () => {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    session.showRoom(open());
+    frames(1);
+    key("keydown", "Space");
+    for (let t = 0; t < 40; t++) {
+      frames(1);
+      key("keydown", "Space", true);
+    }
+    expect(hovers(cues)).toEqual([true]);
+    key("keyup", "Space");
+    frames(5);
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("gets off at another board, and never changes boards in one press", () => {
+    // Mutation caught: a second board offered to a rider (two starts).
+    const { cues } = ride(withBoard(open(), 1.8));
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("puts the board back under a player who stands there", () => {
+    // Mutation caught: the board's box back with the player inside it.
+    for (const turn of [0, 1])
+      for (const aside of [0, 0.1, 0.4]) {
+        const placed = open(ON_BOARD);
+        const room = {
+          ...placed,
+          heroes: placed.heroes.map((h) => ({ ...h, turn })),
+          spawn: { ...placed.spawn, x: placed.spawn.x + aside / CELL },
+        };
+        const { session } = ride(room);
+        glideOver();
+        const spot = eyeAt();
+        expect(inBlocker(room, spot)).toBe(true);
+        tapSpace();
+        frames(2);
+        expect(inBlocker(room, eyeAt())).toBe(false);
+        // Beside it, and standing there: the way out is no push that sends
+        // the player on.
+        const beside = freeSpot(room, blockersFor(room), spot[0], spot[1])!;
+        frames(20);
+        expect(eyeAt()[0]).toBeCloseTo(beside.x, 2);
+        expect(eyeAt()[1]).toBeCloseTo(beside.z, 2);
+        session.dispose();
+      }
+  });
+
+  /** The open hall with a gravity console `dx` east and `dz` south of the player, behind them unless given. */
+  const withConsole = (dx = 0, dz = 1.2): RoomSpec => {
+    const room = open();
+    const console_: Prop = {
+      kind: "gravity-console",
+      variant: 0,
+      anchor: "floor",
+      x: room.spawn.x + 0.5 + dx / CELL,
+      y: room.spawn.y + 0.5 + dz / CELL,
+      turn: 0,
+      seed: 1,
+    };
+    return { ...room, props: [console_] };
+  };
+  const gravities = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "gravity" ? [c.on] : []));
+
+  /**
+   * Half a tick on, so every frame after it is drawn between two ticks. On
+   * the tick itself rounding decides whether a frame gets one, and the bob,
+   * which is not drawn between ticks, would then make a double step.
+   */
+  function midTick() {
+    now += TICK_MS / 2;
+    const cb = pending;
+    pending = null;
+    cb?.(now);
+  }
+
+  /**
+   * Runs `n` ticks and checks the eye never jumps: how much one tick's move
+   * differs from the one before it stays under 1 cm. `last` is the move
+   * before, as the call before this one answered it.
+   */
+  function smooth(n: number, last: number): number {
+    for (let t = 0; t < n; t++) {
+      const before = eyeHeight();
+      frames(1);
+      const moved = eyeHeight() - before;
+      expect(Math.abs(moved - last)).toBeLessThan(0.01);
+      last = moved;
+    }
+    return last;
+  }
+
+  it("ends the ride by 300G, the eye going over into the heavy bob without a jump", () => {
+    // Mutation caught: both at once, a hum left over, the heavy bob taken
+    // whole while the board sinks.
+    // The console stands to the left, out of view until the player turns a
+    // little, so it can be used while the board still rises.
+    for (const up of [7, 9, 12, 16]) {
+      const { cues, sink } = recordSound();
+      const session = start({ client: null, sound: sink });
+      const room = withConsole(-1.93, -0.52);
+      session.showRoom(room);
+      midTick();
+      frames(1);
+      key("keydown", "KeyA");
+      frames(1);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+      tapSpace();
+      key("keyup", "KeyA");
+      key("keydown", "ArrowLeft");
+      let last = smooth(up, 0);
+      key("keyup", "ArrowLeft");
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE GRAVITY");
+      key("keydown", "KeyS");
+      key("keydown", "Space");
+      last = smooth(1, last);
+      key("keyup", "Space");
+      smooth(30, last);
+      key("keyup", "KeyS");
+      expect(hud.notice).toHaveBeenLastCalledWith("GRAVITY 300G");
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(gravities(cues)).toEqual([true]);
+      expect(poseOf(boardOf(room))).toBeUndefined();
+      session.dispose();
+      expect(hovers(cues)).toEqual([true, false]);
+    }
+  });
+
+  it("ends 300G by riding, with no gravity cue and no jump of the eye", () => {
+    // Mutation caught: the heavy step or the lit lamp kept on the board,
+    // the heavy bob cut off at once (seen at the crest of the stride, where
+    // it is 3 cm over the light one).
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    const room = withConsole();
+    session.showRoom({ ...room, spawn: { ...room.spawn, yaw: Math.PI } });
+    midTick();
+    frames(1);
+    tapSpace();
+    expect(gravities(cues)).toEqual([true]);
+    turnRound();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    key("keydown", "KeyD");
+    for (let t = 0; t < 12 && eyeHeight() < 1.65; t++) frames(1);
+    const before = eyeHeight();
+    expect(before).toBeGreaterThan(1.65);
+    frames(1);
+    let last = eyeHeight() - before;
+    key("keydown", "Space");
+    last = smooth(1, last);
+    key("keyup", "Space");
+    smooth(30, last);
+    key("keyup", "KeyD");
+    expect(hud.notice).toHaveBeenLastCalledWith("SPACE GETS OFF");
+    expect(gravities(cues)).toEqual([true]);
+    expect(hovers(cues)).toEqual([true]);
+    const lamps = new Set<number | undefined>();
+    for (let t = 0; t < 60; t++) {
+      frames(1);
+      lamps.add(
+        renderer.draw.mock.calls.at(-1)?.[5][
+          bankSlot("status") * BLINK_GROUPS + 2
+        ],
+      );
+    }
+    expect(lamps.size).toBeGreaterThan(1);
+    // Off again: a plain walk, not the heavy one.
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(gravities(cues)).toEqual([true]);
+  });
+
+  describe("ends the ride with the room", () => {
+    it("through a door, once its room is entered", async () => {
+      // Mutation caught: the ride ended as the load starts, or carried
+      // into the next room.
+      const gallery = galleryRoom();
+      const door = gallery.fixtures.find(
+        (f) => f.kind === "door" && f.style === "sliding" && f.address !== null,
+      );
+      if (door === undefined) throw new Error("no sliding door");
+      const load = deferred<LoadedStation>();
+      const { cues } = ride(
+        turnedAway({
+          ...gallery,
+          heroes: [],
+          props: [],
+          decor: [],
+          curios: [],
+          spawn: wallFacingSpawn(door.slot),
+        }),
+        { load: () => load.promise },
+      );
+      turnRound();
+      key("keydown", "KeyW");
+      const up = () => hud.connector.mock.calls.at(-1)?.[0] === true;
+      for (let t = 0; t < 80 && !up(); t++) frames(1);
+      key("keyup", "KeyW");
+      expect(up()).toBe(true);
+      frames(10);
+      expect(hovers(cues)).toEqual([true]);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      load.resolve(
+        await stationLoad(HALL_ADDRESS, new AbortController().signal),
+      );
+      await flush();
+      expectEnded(cues);
+    });
+
+    it("through a lift, once it has landed", async () => {
+      const deck = generateDeck(CANNED_DECK, 0);
+      const lift = deck.fixtures.find((f) => f.kind === "lift");
+      if (lift?.kind !== "lift") throw new Error("no lift");
+      const { session, cues } = ride(
+        turnedAway({
+          ...deck,
+          heroes: [],
+          props: [],
+          decor: [],
+          curios: [],
+          spawn: wallFacingSpawn(lift.slot),
+        }),
+        { load: stationLoad, onLift: () => undefined },
+        { kind: "deck", domain: CANNED_DECK.domain, folder: "", section: 0 },
+      );
+      turnRound();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE LIFT");
+      tapSpace();
+      session.ride(lift.stops.findIndex((s) => s.to.kind === "bridge"));
+      await flush();
+      frames(5);
+      expect(hovers(cues)).toEqual([true]);
+      frames(Math.ceil(LIFT_RIDE_MS / TICK_MS) + 1);
+      expect(session.current?.kind).toBe("bridge");
+      expectEnded(cues);
+    });
+
+    it("by the level select's jump", async () => {
+      const { session, cues } = ride(open(), { load: stationLoad });
+      session.jump("ops");
+      expect(hovers(cues)).toEqual([true]);
+      await flush();
+      expect(domainNow(session)).toBe("ops");
+      expectEnded(cues);
+    });
+
+    it("into the police box", () => {
+      const front = boxFront(
+        hall.heroes[hall.heroes.findIndex((h) => h.kind === "police-box")]!,
+      );
+      const dist = REACH - 0.4;
+      const box = hall.heroes.filter((h) => h.kind === "police-box");
+      const { cues } = ride(
+        turnedAway({
+          ...hall,
+          heroes: box,
+          decor: [],
+          curios: [],
+          spawn: {
+            x: (front.x + front.inward[0] * dist) / CELL - 0.5,
+            y: (front.z + front.inward[1] * dist) / CELL - 0.5,
+            yaw: Math.atan2(front.inward[0], front.inward[1]),
+          },
+        }),
+        {
+          load: okBridge,
+          consoleRoom: { domains: () => Promise.resolve([row(HALL)]) },
+        },
+      );
+      turnRound();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      walkIn();
+      expect(isConsole(lastRoom())).toBe(true);
+      expectEnded(cues);
+    });
+  });
+
+  it("keeps the ride when the load fails", async () => {
+    // Mutation caught: the ride ended by `leave` instead of by the entry.
+    const answers: (() => Promise<LoadedStation>)[] = [
+      () => Promise.resolve({ kind: "missing" }),
+      () => Promise.resolve({ kind: "offline" }),
+      () => Promise.reject(new Error("boom")),
+      () => stationLoad(HALL_ADDRESS, new AbortController().signal),
+    ];
+    let next = 0;
+    const room = open();
+    const { session, cues } = ride(room, { load: () => answers[next++]!() });
+    for (let i = 0; i < answers.length; i++) {
+      // The last one is a room the renderer refuses.
+      if (i === answers.length - 1)
+        renderer.setRoom.mockImplementation(() => {
+          throw new Error("no");
+        });
+      session.go(engramAt("eng", `n${String(i)}`));
+      await flush();
+      frames(3);
+      expect(hud.connector).toHaveBeenLastCalledWith(false, expect.anything());
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(boardOf(room))).toBeNull();
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+    }
+    expect(next).toBe(answers.length);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("holds the ride in a pause", () => {
+    // Mutation caught: the float run on the wall clock, so the eye jumps by
+    // up to 6 cm on resume.
+    const { session, cues } = ride(open(), { onPause: () => undefined });
+    // Up to the top of the float, where half a period more is the bottom.
+    let best = 0;
+    for (let t = 0; t < 120 && eyeHeight() >= best; t++) {
+      best = eyeHeight();
+      frames(1);
+    }
+    const before = eyeHeight();
+    const seen = cues.length;
+    session.pause();
+    now += 1600;
+    frames(20);
+    now += 3200 * 4 - 20 * TICK_MS;
+    session.resume();
+    frames(1);
+    expect(Math.abs(eyeHeight() - before)).toBeLessThan(0.003);
+    expect(cues).toHaveLength(seen);
+  });
+
+  it("leaves the float out with reduced motion, read as it changes", () => {
+    let reduced = true;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return query.includes("reduced-motion") && reduced;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    ride(open());
+    const spread = () => {
+      const seen: number[] = [];
+      for (let t = 0; t < 115; t++) {
+        frames(1);
+        seen.push(eyeHeight());
+      }
+      return Math.max(...seen) - Math.min(...seen);
+    };
+    expect(spread()).toBe(0);
+    expect(eyeHeight()).toBeCloseTo(1.95, 9);
+    reduced = false;
+    expect(spread()).toBeGreaterThan(0.05);
+    reduced = true;
+    expect(spread()).toBe(0);
+  });
+
+  it("tells a restored GPU which board is gone", () => {
+    // Mutation caught: the shadow back on the floor under a rider after a
+    // lost context.
+    const canvas = document.createElement("canvas");
+    const factory = vi.fn<RendererFactory>(() => ({
+      renderer,
+      color: "rgba8",
+    }));
+    const room = open();
+    const { cues } = ride(room, { canvas, factory });
+    const second = stubRenderer();
+    factory.mockImplementation(() => ({ renderer: second, color: "rgba8" }));
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(second.setGone).toHaveBeenCalledTimes(1);
+    expect([...second.setGone.mock.calls[0]![0]]).toEqual([boardOf(room)]);
+    expect(second.setGone.mock.invocationCallOrder[0]).toBeGreaterThan(
+      second.setRoom.mock.invocationCallOrder[0]!,
+    );
+    renderer = second;
+    frames(2);
+    expect(poseOf(boardOf(room))).toBeNull();
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("stops the hum on dispose, once", () => {
+    // Mutation caught: the last cue sent after `disposed` is set (dropped).
+    const { session, cues } = ride(open());
+    session.dispose();
+    session.dispose();
+    expect(hovers(cues)).toEqual([true, false]);
+    const { session: walker, cues: none } = (() => {
+      const { cues: c, sink } = recordSound();
+      const s = start({ client: null, sound: sink });
+      s.showRoom(open());
+      return { session: s, cues: c };
+    })();
+    frames(2);
+    walker.dispose();
+    expect(hovers(none)).toEqual([]);
   });
 });

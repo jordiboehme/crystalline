@@ -1,0 +1,135 @@
+/**
+ * The renderer's textures over a room's life, on a WebGL2 context that only
+ * keeps a log: every call answers a fresh object or a yes, and what is
+ * uploaded to and deleted from is written down in order. Nothing is drawn;
+ * a look at the picture is the stills' job. The text layers need a 2D
+ * canvas, which jsdom has not, so they are blank here.
+ */
+
+import { describe, expect, it, vi } from "vitest";
+
+import { heroHallRoom } from "../world/canned";
+import { createRenderer } from "./renderer";
+import { contactShadows } from "./shadows";
+
+vi.mock("./text", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./text")>()),
+  drawPictogramLayer: () => new Uint8Array(0),
+  drawTextLayers: () => [],
+}));
+
+/**
+ * One thing that happened to a texture. An upload says what it was: the
+ * hall's whole shadow, the one without its board, or something else (a
+ * name, so a failing check does not print fifty thousand texels).
+ */
+type Entry =
+  | { did: "create" | "delete"; texture: object }
+  | { did: "upload"; texture: object; what: string };
+
+const hall = heroHallRoom();
+const gone = new Set([hall.heroes.findIndex((h) => h.kind === "hoverboard")]);
+const whole = contactShadows(hall).texels;
+const without = contactShadows(hall, gone).texels;
+
+const same = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+const nameOf = (bytes: unknown): string =>
+  !(bytes instanceof Uint8Array)
+    ? "nothing"
+    : same(bytes, whole)
+      ? "whole"
+      : same(bytes, without)
+        ? "without the board"
+        : "other";
+
+/** A context that logs what happens to its textures, and that log. */
+function loggingGl() {
+  const log: Entry[] = [];
+  let bound: object = {};
+  const special: Record<string, unknown> = {
+    createTexture: () => {
+      const texture = {};
+      log.push({ did: "create", texture });
+      return texture;
+    },
+    deleteTexture: (texture: object) => {
+      log.push({ did: "delete", texture });
+    },
+    bindTexture: (_target: unknown, texture: object | null) => {
+      bound = texture ?? {};
+    },
+    texSubImage2D: (...args: unknown[]) => {
+      log.push({ did: "upload", texture: bound, what: nameOf(args.at(-1)) });
+    },
+    getExtension: () => null,
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+  };
+  const gl = new Proxy(special, {
+    get: (known, name) => {
+      if (typeof name !== "string") return undefined;
+      if (name in known) return known[name];
+      // A constant is its own name; anything else is a call that answers
+      // an object nobody else holds.
+      return /^[A-Z0-9_]+$/.test(name) ? name : () => ({});
+    },
+  }) as unknown as WebGL2RenderingContext;
+  return { gl, log };
+}
+
+const make = () => {
+  const { gl, log } = loggingGl();
+  const renderer = createRenderer(gl, { color: "rgba8", maxLayers: 256 });
+  return { renderer, log };
+};
+
+describe("setGone", () => {
+  it("paints the new shadow before it lets the old one go", () => {
+    // Mutations caught: the old texture deleted first (a failure in between
+    // would leave the room drawn with a dead texture), the old one never
+    // deleted, the gone heroes not handed to the painter.
+    expect(same(without, whole)).toBe(false);
+    const { renderer, log } = make();
+    renderer.setRoom(hall);
+    const old = log.at(-1);
+    expect(old).toMatchObject({ did: "upload", what: "whole" });
+    log.length = 0;
+    renderer.setGone(gone);
+    expect(log.map((e) => e.did)).toEqual(["create", "upload", "delete"]);
+    expect(log[1]).toEqual({
+      did: "upload",
+      texture: log[0]?.texture,
+      what: "without the board",
+    });
+    expect(log[2]?.texture).toBe(old?.texture);
+    expect(log[0]?.texture).not.toBe(old?.texture);
+    log.length = 0;
+    renderer.setGone(new Set());
+    expect(log[1]).toMatchObject({ did: "upload", what: "whole" });
+  });
+
+  it("does nothing without a room, nor once disposed", () => {
+    // Mutation caught: a shadow painted for a room that is not there.
+    const { renderer, log } = make();
+    log.length = 0;
+    renderer.setGone(gone);
+    expect(log).toEqual([]);
+    renderer.setRoom(hall);
+    renderer.dispose();
+    log.length = 0;
+    renderer.setGone(gone);
+    expect(log).toEqual([]);
+  });
+
+  it("is forgotten by the next setRoom, the same room included", () => {
+    // Mutation caught: `setRoom` painting without the heroes that were gone.
+    const { renderer, log } = make();
+    renderer.setRoom(hall);
+    renderer.setGone(gone);
+    log.length = 0;
+    renderer.setRoom(hall);
+    expect(log.at(-1)).toMatchObject({ did: "upload", what: "whole" });
+  });
+});

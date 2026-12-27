@@ -107,10 +107,28 @@
  * among the furniture, props, heroes and curios (`computerFocus` over the
  * use points `computersOf` gives on every entry) opens the reader with the
  * room's reading (`roomReading`): the computer comes last, only when no
- * fixture and no police box is in focus, so it never takes Space from
- * anything offered before it (spec 3a, 0.22 R13). While the CRT
- * reader is open it reads the keys itself: the session ignores its own
- * commands and all movement until the host calls `closeReader`.
+ * fixture, no police box, no gravity console and no prop use is in focus,
+ * so it never takes Space from anything offered before it (spec 3a, 0.22
+ * R13). While the CRT reader is open it reads the keys itself: the session
+ * ignores its own commands and all movement until the host calls
+ * `closeReader`.
+ *
+ * Space at a gravity console switches 300G on and off (`heavy`): a slower
+ * walk with a deeper bob, until the console is used again or the visit
+ * ends. Space at a hoverboard (`propFocus` over the uses `propUsesOf` gives
+ * on every entry, ranked after the gravity console and before the
+ * computers) gets on it: the board is not drawn, its shadow and its box are
+ * gone (`gone`, always the same set for the renderer, the blockers and
+ * `settleSpot`), the eye rises and floats (`hoverEye`), the player glides
+ * and makes no footstep. Space gets off again only when nothing at all is
+ * in focus, so a ride never keeps the player from a door or a terminal; no
+ * prompt says so but the notice at the start. `stopHover` is the one way
+ * off: the board is back at rest and a player who stands there is put
+ * beside it (`freeSpot`). 300G and the ride end each other. A ride belongs
+ * to one visit: a new room ends it once it is entered, so a load that fails
+ * keeps it; a text change, the dark room and a lost GPU keep it, and a
+ * reshape does while the new room has a board. It goes on under an overlay
+ * and holds still in a pause, since the float runs on the station's clock.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -218,6 +236,8 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
+ * `hover` on as a ride on the hoverboard starts and off once as it ends,
+ * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
  * (`answers`, M4 C25): once per visit, after the player has faced it
  * (`focusOf`, never while modal) for `ANSWER_WAIT_MS` without looking
@@ -246,6 +266,7 @@ import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import { createCheatReader } from "./core/cheat";
 import { createInput } from "./core/input";
 import { createLoop, type Clock } from "./core/loop";
+import { reducedMotionQuery } from "./core/reducedMotion";
 import { concerns, movedTo, watchOf } from "./data/changes";
 import { prefetchPlace } from "./data/source";
 import { loadStation, type LoadedStation } from "./data/station";
@@ -263,6 +284,7 @@ import {
 } from "./paths";
 import { BLINK_GROUPS, bankSlot, createBlink } from "./render/blink";
 import { createLights, type LightState } from "./render/lights";
+import { poseKey } from "./render/models/common";
 import {
   createRenderer,
   type FrameExtras,
@@ -316,14 +338,23 @@ import {
   EYE_HEIGHT,
   MAX_PITCH,
   blockersFor,
-  headBob,
+  freeSpot,
+  hoverEye,
   lookDelta,
+  stepLift,
   stepPlayer,
   type Player,
 } from "./world/move";
 import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
 import { readerBody } from "./ui/crt";
+import {
+  boardAfter,
+  propFocus,
+  propUsesOf,
+  useKey,
+  type PropUse,
+} from "./world/propUse";
 import {
   computerFocus,
   gravityConsolesOf,
@@ -357,7 +388,8 @@ export type ReaderState = Reading;
  * Where the session writes what the player sees besides the room.
  *
  * - `prompt`: the line for what the player faces (`SPACE READ Scope`, or
- *   `SPACE GRAVITY` at a gravity console), null when nothing.
+ *   `SPACE GRAVITY` at a gravity console, `SPACE RIDE` at a hoverboard),
+ *   null when nothing.
  * - `status`: the room, its condition and the mouse hint.
  * - `frame`: the frame time and the render targets' colour format, with
  *   `BUILD <ms> MS` appended once a room has been built: the time the last
@@ -632,6 +664,9 @@ export const RECONFIGURING = "STATION RECONFIGURING";
 /** No fixture held shut. */
 const NONE_SHUT: ReadonlySet<number> = new Set();
 
+/** Every hero in its place. */
+const NONE_GONE: ReadonlySet<number> = new Set();
+
 /** The notice for a refused or missing GPU. */
 const NO_DEVICE = "?DEVICE NOT PRESENT ERROR";
 
@@ -682,8 +717,8 @@ const CLAIMED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The use key: doors, the hatch, a lift, a police box's doors, and every
- * fixture that is read.
+ * The use key: doors, the hatch, a lift, a police box's doors, every
+ * fixture that is read, the gravity console and the hoverboard.
  */
 const USE_KEY = "Space";
 
@@ -775,6 +810,35 @@ export function createSession(opts: SessionOptions): Session {
   let gravityConsoles: ComputerPoint[] = [];
   /** Whether heavy gravity is on: set by a Space at a gravity console, per visit. */
   let heavy = false;
+  /** The room's prop uses (`propUsesOf`), worked out on every entry. */
+  let propUses: PropUse[] = [];
+  /** The hoverboard being ridden, by hero index; null on foot. */
+  let hovering: number | null = null;
+  /** How far the eye has risen onto the board (`stepLift`), now and a tick ago. */
+  let lift = 0;
+  let previousLift = 0;
+  /**
+   * Which way `lift` is going. It turns only at either end, so the eye
+   * never turns round in the middle of its fastest move: a rider who gets
+   * off while still rising goes all the way up first.
+   */
+  let rising = false;
+  /**
+   * How much of the heavy bob the eye has, 0 to 1. It follows `heavy` at
+   * once for a player on the floor. Around a ride it is eased at the lift's
+   * rate: out as the eye rises, in once it is down again, since the end of
+   * the sinking and the deep bob together would be a jolt.
+   */
+  let weight = 0;
+  /**
+   * The heroes that are not in their place, by index (the board ridden): a
+   * new set on every change. `applyGone` hands it on.
+   */
+  let gone: ReadonlySet<number> = NONE_GONE;
+  /** What the frames add to the room itself, a new one on every change. */
+  let extras: FrameExtras = UNTOUCHED;
+  /** The viewer's reduced-motion preference, read as each frame is drawn. */
+  const reducedMotion = reducedMotionQuery();
   let latched: number | null = null;
   let readerOpen = false;
   /** Whether the level select is open (only with `onLevels`). */
@@ -1098,6 +1162,60 @@ export function createSession(opts: SessionOptions): Session {
   };
 
   /**
+   * Hands `gone` to everything that must agree on it: the blockers, the
+   * contact shadow (`setRoom` paints it whole, so this runs again after
+   * every one that a ride outlives) and the poses, which hide the heroes.
+   */
+  const applyGone = () => {
+    if (room === null) return;
+    blockers = blockersFor(room, gone);
+    renderer?.setGone(gone);
+    extras = {
+      ...UNTOUCHED,
+      poses: new Map([...gone].map((i) => [poseKey("heroes", i), null])),
+    };
+  };
+
+  /** Gets on the hoverboard at hero `index`; 300G ends, with no cue of its own. */
+  const startHover = (index: number) => {
+    if (hovering !== null) return;
+    heavy = false;
+    hovering = index;
+    gone = new Set([index]);
+    applyGone();
+    cue({ kind: "hover", on: true });
+    flash("SPACE GETS OFF", LOOK_NOTICE_MS);
+  };
+
+  /**
+   * Moves a player whose circle overlaps a blocker to a free point near
+   * by. Left to the next tick, the push would count as their speed, and a
+   * rider would glide on with it for metres.
+   */
+  const standFree = () => {
+    if (room === null || player === null) return;
+    const spot =
+      freeSpot(room, blockers, player.x, player.z) ??
+      settleSpot(room, player.x, player.z, gone);
+    player = { ...player, x: spot.x, z: spot.z };
+  };
+
+  /**
+   * Gets off, the one way every ride ends; on foot it does nothing. The
+   * hum stops, the board is back in its place, and a player who stands
+   * there is moved to a free point beside it. The eye sinks from tick to
+   * tick (`lift`).
+   */
+  const stopHover = () => {
+    if (hovering === null) return;
+    hovering = null;
+    gone = NONE_GONE;
+    applyGone();
+    cue({ kind: "hover", on: false });
+    standFree();
+  };
+
+  /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
    * generated from, or null for a room with none (the airlock, a deck, the
@@ -1112,8 +1230,10 @@ export function createSession(opts: SessionOptions): Session {
    * (the cut in sets both again once it has entered). `landing` is the
    * landing the room was entered with (`land`'s), kept with `arrival` for
    * the re-check (F35); every entry leaves the dark room behind unless
-   * `darkNow` enters the darkened one (C19). Every entry sends a `room`
-   * cue with the room's ambience.
+   * `darkNow` enters the darkened one (C19). `sameVisit` (`keep` unless
+   * given, true for a reshape) keeps a ride on the hoverboard and the eye's
+   * height, as long as `built` has a board (`boardAfter`). Every entry
+   * sends a `room` cue with the room's ambience.
    *
    * The renderer is asked first. When it refuses the room, nothing of the
    * session has changed yet: the player stays in the room they were in,
@@ -1131,6 +1251,7 @@ export function createSession(opts: SessionOptions): Session {
     spawn?: { x: number; z: number; yaw: number },
     landing: "box" | null = null,
     darkNow = false,
+    sameVisit = keep,
   ): boolean => {
     if (!present(built)) {
       fail(LOAD_ERROR);
@@ -1162,6 +1283,23 @@ export function createSession(opts: SessionOptions): Session {
     // Heavy gravity ends with the visit; a reshape of the same room keeps
     // it only while the console is still there.
     if (!keep || gravityConsoles.length === 0) heavy = false;
+    propUses = propUsesOf(room);
+    if (!sameVisit) {
+      lift = 0;
+      weight = 0;
+    }
+    previousLift = lift;
+    if (hovering !== null) {
+      const board = sameVisit ? boardAfter(room, hovering) : null;
+      if (board === null) {
+        stopHover();
+        previous = player;
+      } else {
+        hovering = board;
+        gone = new Set([board]);
+        applyGone();
+      }
+    }
     latched = null;
     boxLatched = null;
     exitLatched = false;
@@ -1839,11 +1977,12 @@ export function createSession(opts: SessionOptions): Session {
       // spot the player kept may now be inside one: they step to the
       // nearest free floor, their view kept (as a reshape's swap does).
       if (player !== null && room !== null) {
-        const spot = settleSpot(room, player.x, player.z);
+        const spot = settleSpot(room, player.x, player.z, gone);
         if (spot.x !== player.x || spot.z !== player.z) {
           player = { ...player, x: spot.x, z: spot.z, vx: 0, vz: 0 };
           previous = player;
         }
+        if (hovering !== null) standFree();
       }
       dark = true;
       placeNotice = FAILED[loaded.kind];
@@ -1898,14 +2037,21 @@ export function createSession(opts: SessionOptions): Session {
    * The dip's swap (C17): enters the rebuilt room with the player where
    * they stand, or on the nearest free floor (`settleSpot`), their view
    * kept; the doors start shut and the malfunctions are cleared, since
-   * the fixtures' indices changed. A lift overlay opened during the dip
-   * closes: its stops belong to the room replaced, as with a `go`.
+   * the fixtures' indices changed. A ride goes on when the new room has a
+   * hoverboard, whose place is then free floor. A lift overlay opened during
+   * the dip closes: its stops belong to the room replaced, as with a `go`.
    */
   const swapIn = (built: ReturnType<typeof roomFor>) => {
     const was = player;
     if (was === null) return;
     closeLift();
-    const spot = settleSpot(built.room, was.x, was.z);
+    const board = hovering === null ? null : boardAfter(built.room, hovering);
+    const spot = settleSpot(
+      built.room,
+      was.x,
+      was.z,
+      board === null ? NONE_GONE : new Set([board]),
+    );
     // A reshape is the same visit: the weight stays while a console does.
     const wasHeavy = heavy;
     if (
@@ -1917,12 +2063,15 @@ export function createSession(opts: SessionOptions): Session {
         false,
         { x: spot.x, z: spot.z, yaw: was.yaw },
         entryLanding,
+        false,
+        true,
       )
     )
       return;
     heavy = wasHeavy && gravityConsoles.length > 0;
     if (player !== null) {
       player = { ...player, pitch: was.pitch };
+      if (hovering !== null) standFree();
       previous = player;
     }
     lastReshape = now();
@@ -2002,6 +2151,7 @@ export function createSession(opts: SessionOptions): Session {
         if (room !== null) {
           const t0 = now();
           renderer.setRoom(room);
+          if (gone.size > 0) renderer.setGone(gone);
           lastBuildMs = now() - t0;
         }
         sizeCanvas();
@@ -2070,6 +2220,14 @@ export function createSession(opts: SessionOptions): Session {
     const w = wallPoint(fixture.slot);
     cue({ kind: "answer", ...placeCue(player, w.x, w.z) });
   };
+
+  /** The prop uses not on offer now: a rider is offered no board at all. */
+  const busyUses = (): ReadonlySet<string> =>
+    new Set(
+      hovering === null
+        ? []
+        : propUses.filter((u) => u.kind === "board").map(useKey),
+    );
 
   const tick = () => {
     ticks++;
@@ -2167,10 +2325,15 @@ export function createSession(opts: SessionOptions): Session {
         lookDy: lookDelta(look.dy, inverted),
         run,
         heavy,
+        hover: hovering !== null,
       },
       room,
       blockers,
     );
+    previousLift = lift;
+    if (lift === 0 || lift === 1) rising = hovering !== null;
+    lift = stepLift(lift, rising);
+    if (!heavy || lift === 0) weight = stepLift(weight, heavy);
     if (!still) {
       for (let k = stepsBetween(previous.bob, player.bob); k > 0; k--) {
         cue({ kind: "step", foot: steps % 2 === 0 ? 0 : 1, run, n: steps });
@@ -2188,16 +2351,23 @@ export function createSession(opts: SessionOptions): Session {
         ? null
         : boxFocus(room, player, boxes);
     const focus = reads && boxAt !== null ? null : offered;
-    // A computer comes last (spec 3a): only with no fixture and no box in
-    // focus.
-    // A gravity console comes first of the two: its Space is the switch,
-    // not the room's reading.
+    // Then what is not a fixture: a gravity console first (its Space is
+    // the switch, not the room's reading), then a prop with a use of its
+    // own, and a computer last (spec 3a).
     const gravityAt =
       modal() || focus !== null || boxAt !== null
         ? null
         : computerFocus(gravityConsoles, player, room.title);
-    const computerAt =
+    const propAt =
       modal() || focus !== null || boxAt !== null || gravityAt !== null
+        ? null
+        : propFocus(propUses, player, busyUses());
+    const computerAt =
+      modal() ||
+      focus !== null ||
+      boxAt !== null ||
+      gravityAt !== null ||
+      propAt !== null
         ? null
         : computerFocus(computers, player, room.title);
     let pressedDoor: number | null = null;
@@ -2220,11 +2390,19 @@ export function createSession(opts: SessionOptions): Session {
     } else if (used && boxAt !== null) {
       pressedBox = boxAt.index;
     } else if (used && gravityAt !== null) {
+      // On the board it is always the way to 300G: a ride is never heavy.
+      stopHover();
       heavy = !heavy;
+      if (lift === 0) weight = heavy ? 1 : 0;
       cue({ kind: "gravity", on: heavy });
       flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
+    } else if (used && propAt !== null) {
+      startHover(propAt.index);
     } else if (used && computerAt !== null) {
       openReading(roomReading(room, place));
+    } else if (used) {
+      // Nothing at all in focus: a rider gets off.
+      stopHover();
     }
     // The way's latch holds until the player has once stood
     // `UP_LATCH_CLEAR` from its wall point (M3 C28, 0.22 R1).
@@ -2289,6 +2467,7 @@ export function createSession(opts: SessionOptions): Session {
         : (focus?.prompt ??
             boxAt?.prompt ??
             (gravityAt === null ? null : "SPACE GRAVITY") ??
+            (propAt === null ? null : "SPACE RIDE") ??
             computerAt?.prompt ??
             null),
     );
@@ -2368,7 +2547,14 @@ export function createSession(opts: SessionOptions): Session {
           {
             eye: [
               lerp(previous.x, player.x),
-              EYE_HEIGHT + headBob(player, heavy),
+              EYE_HEIGHT +
+                hoverEye(
+                  player,
+                  lerp(previousLift, lift),
+                  (t - started) / 1000,
+                  reducedMotion?.matches ?? false,
+                  weight,
+                ),
               lerp(previous.z, player.z),
             ],
             yaw: lerp(previous.yaw, player.yaw),
@@ -2379,7 +2565,7 @@ export function createSession(opts: SessionOptions): Session {
           doorOpen,
           faultNow,
           blink.gains,
-          UNTOUCHED,
+          extras,
         );
       },
     },
@@ -2456,6 +2642,9 @@ export function createSession(opts: SessionOptions): Session {
       opts.onLift?.(null);
       opts.onPause?.(false);
       hud.connector(false, loadingLabel);
+      // Before `disposed`, which drops every cue: the hum must not outlast
+      // the session.
+      stopHover();
       disposed = true;
       heavy = false;
       generation++;
