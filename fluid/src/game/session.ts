@@ -618,7 +618,8 @@ export type PlaceLoader = (
  * - `ride` rides the lift last opened to its stop `stop` (an index into
  *   the stops `onLift` was given): closes the overlay and travels there,
  *   the connector naming the stop, landing no sooner than `LIFT_RIDE_MS`
- *   after the call. An index with no stop does nothing.
+ *   after the call. An index with no stop does nothing, nor does any
+ *   while there is no renderer.
  * - `closeLift` tells the session the lift overlay was closed, which gives
  *   it the keys back.
  * - `dispose` stops everything and frees the GPU objects. It takes the
@@ -2189,10 +2190,11 @@ export function createSession(opts: SessionOptions): Session {
    * `LIFT_RIDE_MS` (`settle`). A failed stop is a notice only (C29): no
    * `travelling`, so no way is marked. Picking the stop the lift already
    * stands at (`stop.here`) just closes the overlay: no ride, no reload of
-   * the room the player is already standing in.
+   * the room the player is already standing in. Without a renderer nobody
+   * sets out: no tick would land the ride and end its hum.
    */
   const rideLift = (index: number) => {
-    if (disposed) return;
+    if (disposed || renderer === null) return;
     const lift = liftAt === null ? undefined : room?.fixtures[liftAt];
     const stop = lift?.kind === "lift" ? lift.stops[index] : undefined;
     if (stop === undefined) return;
@@ -2525,7 +2527,8 @@ export function createSession(opts: SessionOptions): Session {
       renderer = null;
       deviceNotice = NO_DEVICE;
       // No tick follows that could end them: every held sound but the
-      // room's own drone ends here.
+      // room's own drone ends here, and a lift's open stops close.
+      closeLift();
       arrive();
       stopHover();
       dropEscape();

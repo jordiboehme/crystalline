@@ -16,10 +16,10 @@
  * - **Lid** (a `wing` mover). A disc over the collar's front, cut in three
  *   so that a yellow band runs across its middle in the same face, with
  *   `MARKS.escapeWord` on it in red (in a dark room both shine a little by
- *   themselves, `NIGHT`, or nobody could read them); and a plug behind it that fills the
- *   mouth of the bore, so the open lid is seen to be thick. Variant 1 has
- *   `MARKS.quarantineWord` over the six numbers on the plug's inner face,
- *   in black. The hinge is on the left, so the lid opens to the left and
+ *   themselves, `NIGHT`, or nobody could read them); and a plug behind it
+ *   that fills the mouth of the bore, so the open lid is seen to be thick.
+ *   Variant 1 has `MARKS.quarantineWord` over the six numbers on the
+ *   plug's inner face, in black. The hinge is on the left, so the lid opens to the left and
  *   its inner face then looks to the right, at a player in front.
  * - **Light** (a `beacon` mover). An amber lens on a small box over the
  *   collar. The lens at rest is part of the room, dark; the mover is a

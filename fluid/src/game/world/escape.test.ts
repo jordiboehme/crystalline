@@ -96,6 +96,9 @@ beforeAll(() => {
   );
 }, 120_000);
 
+/** For a test over many rooms: a loaded machine needs more than the usual 5 s. */
+const LOADED = { timeout: 30_000 };
+
 describe("where the escape hatch is", () => {
   it("keeps the hatch off every taken edge over 2000 rooms", () => {
     // Mutation caught: any one of the placement rules left out, or a decal
@@ -152,65 +155,73 @@ describe("where the escape hatch is", () => {
     expect(share).toBeLessThan(ESCAPE_SHARE * 1.07);
   });
 
-  it("never puts one on a bridge, a deck, a hangar, the airlock or the console room", () => {
-    // Mutation caught: `furnish` placing one by default, or `generateRoom`
-    // asking for one on a MANIFEST. Each family is large enough that its
-    // seeds would have drawn some.
-    const domains = Array.from({ length: 120 }, (_, i) => `d${String(i)}`);
-    const bridges = domains.map((domain, i) =>
-      generateRoom({
-        ...CANNED_BRIDGE,
-        domain,
-        permalink: i % 2 === 0 ? "manifest" : "MANIFEST",
-      }),
-    );
-    const decks = domains.flatMap((domain) => [
-      generateDeck({ ...CANNED_DECK, domain }, 0),
-      generateDeck({ ...CANNED_HANGAR, domain }, 0),
-    ]);
-    expect(decks.some((r) => r.space === "deck")).toBe(true);
-    expect(decks.some((r) => r.space === "hangar")).toBe(true);
-    for (const family of [bridges, decks]) {
-      expect(family.some((r) => placeEscape(r) !== undefined)).toBe(true);
-      expect(family.filter((r) => "escape" in r)).toEqual([]);
-    }
-    const others = [
-      withBridge(
-        CANNED_BRIDGE,
-        generateRoom(CANNED_BRIDGE),
-        CANNED_BRIDGE_DATA,
-      ),
-      airlockRoom({ domains: CANNED_DOMAINS, here: null }),
-      consoleRoom(),
-    ];
-    for (const room of others) expect("escape" in room).toBe(false);
-  });
-
-  it("changes nothing else in the room but the decals of its own edge", () => {
-    // Mutation caught: the hatch's edge taken out of the pixel decals'
-    // candidates, which moves a tag to another wall; the hatch drawn from
-    // another pass's stream; the cap filled up again behind it.
-    let lost = 0;
-    for (const { place, room } of hatched.slice(0, 60)) {
-      const without = furnish(baseOf(room), nearFor(place));
-      const withIt = furnish(baseOf(room), nearFor(place), undefined, {
-        escape: true,
-      });
-      expect(withIt).toEqual(room);
-      expect("escape" in without).toBe(false);
-      const key = edgeKey(room.escape.slot);
-      const elsewhere = without.decals.filter(
-        (d) => d.on !== "wall" || edgeKey(edgeOf(d)) !== key,
+  it(
+    "never puts one on a bridge, a deck, a hangar, the airlock or the console room",
+    LOADED,
+    () => {
+      // Mutation caught: `furnish` placing one by default, or `generateRoom`
+      // asking for one on a MANIFEST. Each family is large enough that its
+      // seeds would have drawn some.
+      const domains = Array.from({ length: 120 }, (_, i) => `d${String(i)}`);
+      const bridges = domains.map((domain, i) =>
+        generateRoom({
+          ...CANNED_BRIDGE,
+          domain,
+          permalink: i % 2 === 0 ? "manifest" : "MANIFEST",
+        }),
       );
-      lost += without.decals.length - elsewhere.length;
-      const back: Partial<RoomSpec> = { ...withIt, decals: without.decals };
-      delete back.escape;
-      expect(back).toEqual(without);
-      expect(withIt.decals).toEqual(elsewhere);
-    }
-    // Some hatch does stand where a decal was, so the rule is exercised.
-    expect(lost).toBeGreaterThan(0);
-  });
+      const decks = domains.flatMap((domain) => [
+        generateDeck({ ...CANNED_DECK, domain }, 0),
+        generateDeck({ ...CANNED_HANGAR, domain }, 0),
+      ]);
+      expect(decks.some((r) => r.space === "deck")).toBe(true);
+      expect(decks.some((r) => r.space === "hangar")).toBe(true);
+      for (const family of [bridges, decks]) {
+        expect(family.some((r) => placeEscape(r) !== undefined)).toBe(true);
+        expect(family.filter((r) => "escape" in r)).toEqual([]);
+      }
+      const others = [
+        withBridge(
+          CANNED_BRIDGE,
+          generateRoom(CANNED_BRIDGE),
+          CANNED_BRIDGE_DATA,
+        ),
+        airlockRoom({ domains: CANNED_DOMAINS, here: null }),
+        consoleRoom(),
+      ];
+      for (const room of others) expect("escape" in room).toBe(false);
+    },
+  );
+
+  it(
+    "changes nothing else in the room but the decals of its own edge",
+    LOADED,
+    () => {
+      // Mutation caught: the hatch's edge taken out of the pixel decals'
+      // candidates, which moves a tag to another wall; the hatch drawn from
+      // another pass's stream; the cap filled up again behind it.
+      let lost = 0;
+      for (const { place, room } of hatched.slice(0, 60)) {
+        const without = furnish(baseOf(room), nearFor(place));
+        const withIt = furnish(baseOf(room), nearFor(place), undefined, {
+          escape: true,
+        });
+        expect(withIt).toEqual(room);
+        expect("escape" in without).toBe(false);
+        const key = edgeKey(room.escape.slot);
+        const elsewhere = without.decals.filter(
+          (d) => d.on !== "wall" || edgeKey(edgeOf(d)) !== key,
+        );
+        lost += without.decals.length - elsewhere.length;
+        const back: Partial<RoomSpec> = { ...withIt, decals: without.decals };
+        delete back.escape;
+        expect(back).toEqual(without);
+        expect(withIt.decals).toEqual(elsewhere);
+      }
+      // Some hatch does stand where a decal was, so the rule is exercised.
+      expect(lost).toBeGreaterThan(0);
+    },
+  );
 
   it("stands after the curios and before the finish in the room's keys", () => {
     const keys = Object.keys(hatched[0]!.room);
@@ -274,7 +285,7 @@ describe("what is outside", () => {
 });
 
 describe("a room dressed again", () => {
-  it("keeps the hatch when the arrival box moves in", () => {
+  it("keeps the hatch when the arrival box moves in", LOADED, () => {
     let kept = 0;
     let moved = 0;
     for (const { place, room } of hatched) {

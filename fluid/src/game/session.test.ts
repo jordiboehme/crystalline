@@ -1815,8 +1815,8 @@ describe("a GPU that does not come back", () => {
     expect(heldOffs(cues)).toHaveLength(2);
   });
 
-  it("ends the hum of a lift ride, which no tick will land", async () => {
-    // Mutation caught: the ride's hum left on, since its landing is a tick's.
+  /** Stands at a lift with its stops open; `pick` rides to one that is not here. */
+  async function atOpenLift() {
     facing.edit = besideHatch("lift");
     const { options, cues, lose } = losing();
     const onLift =
@@ -1836,11 +1836,46 @@ describe("a GPU that does not come back", () => {
     tapSpace();
     key("keyup", past ? "KeyA" : "KeyD");
     const stops = onLift.mock.calls.at(-1)![0]!.stops;
-    session.ride(stops.findIndex((s) => s.here !== true));
+    const pick = () => session.ride(stops.findIndex((s) => s.here !== true));
+    return { options, cues, lose, onLift, pick };
+  }
+
+  it("ends the hum of a lift ride, which no tick will land", async () => {
+    // Mutation caught: the ride's hum left on, since its landing is a tick's.
+    const { cues, lose, pick } = await atOpenLift();
+    pick();
     expect(cues.at(-1)).toEqual({ kind: "ride", phase: "depart" });
     lose();
     expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
     expect(heldOffs(cues)).toEqual(["ride"]);
+  });
+
+  it("closes a lift's open stops and rides to none of them", async () => {
+    // Mutations caught: the stops left open over the notice, a pick that
+    // sets out all the same, whose hum no tick ever ends.
+    const { cues, lose, onLift, pick } = await atOpenLift();
+    lose();
+    expect(onLift).toHaveBeenLastCalledWith(null);
+    pick();
+    await flush();
+    expect(cues.filter((c) => c.kind === "ride")).toEqual([]);
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+  });
+
+  it("leaves the stops open while the GPU may still come back, and rides once it has", async () => {
+    // Mutation caught: a ride that sets out with no screen, or stops that a
+    // short loss closes.
+    const { options, cues, onLift, pick } = await atOpenLift();
+    options.canvas.dispatchEvent(
+      new Event("webglcontextlost", { cancelable: true }),
+    );
+    pick();
+    expect(onLift).not.toHaveBeenLastCalledWith(null);
+    expect(cues.filter((c) => c.kind === "ride")).toEqual([]);
+    options.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    pick();
+    expect(onLift).toHaveBeenLastCalledWith(null);
+    expect(cues.at(-1)).toEqual({ kind: "ride", phase: "depart" });
   });
 });
 
