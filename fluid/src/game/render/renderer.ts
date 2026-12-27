@@ -112,12 +112,14 @@ export interface Camera {
 /**
  * What a frame adds to the room itself: `poses`, where the props that can
  * move are drawn (`Poses` in `parts.ts`, by `poseKey`; empty for a room
- * nobody touched), and `flash`, 0 to 1, the strength of a soft full-picture
- * flash in `FLASH_TINT` (`flash.ts`), drawn by the last pass.
+ * nobody touched), `flash`, 0 to 1, the strength of a soft full-picture
+ * flash in `FLASH_TINT` (`flash.ts`), drawn by the last pass, and `still`,
+ * true with reduced motion, when a beacon burns instead of flashing.
  */
 export interface FrameExtras {
   poses: Poses;
   flash: number;
+  still: boolean;
 }
 
 /**
@@ -143,7 +145,8 @@ export interface FrameExtras {
  * - `draw` renders one frame: `levels` holds the zones' current light
  *   levels (the 0 to 255 light scale, in `room.lights` order), `seconds` the
  *   time for the portal's swirl, `doors` each door's open fraction by its
- *   leaves' mover key (`door:<fixtureIndex>`), 0 closed to 1 open (a key
+ *   leaves' mover key (`door:<fixtureIndex>`, a police box's `boxKey`, the
+ *   escape hatch's `ESCAPE_KEY`), 0 closed to 1 open (a key
  *   that is missing is a closed door, and a fraction outside 0..1 is
  *   clamped), and `faults` the frames of running malfunctions by fixture
  *   index (from `faultFrames` in `world/malfunction.ts`). A fixture with
@@ -702,6 +705,7 @@ export function createRenderer(
           faults.get(m.fixture),
           seconds,
           extras.poses.get(m.key),
+          extras.still,
         );
         if (d === null) continue;
         set(d);

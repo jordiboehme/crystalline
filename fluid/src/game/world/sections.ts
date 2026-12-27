@@ -7,8 +7,9 @@
  *
  * The rules are the reader's own (`ui/crt.ts`), because a terminal names its
  * section by heading and occurrence and the reader must find the same one:
- * a fence opens on a line starting with ```` ``` ```` or `~~~` and closes only
- * on a line starting with the same marker, so a `~~~` inside a backtick fence
+ * a fence opens on a line starting with ```` ``` ```` or `~~~` (a backtick run
+ * only when no backtick follows it on the line) and closes only on a line
+ * starting with the same marker, so a `~~~` inside a backtick fence
  * is content and the reverse too, and a fence left open runs to the end.
  */
 
@@ -17,7 +18,12 @@ import type { Section } from "./types";
 /** How many lines a terminal screen shows. */
 export const SECTION_LINES = 6;
 
-const FENCE = /^\s*(```|~~~)/;
+/**
+ * The start of a fence, its marker's first three characters captured. A
+ * backtick run opens one only when no backtick follows it on the line:
+ * ```` ```make``` builds it ```` is code inside a line of text.
+ */
+const FENCE = /^\s*(?=`{3,}(?![^`]*`)|~~~)(```|~~~)/;
 const SECTION = /^##\s+(.+?)\s*#*\s*$/;
 
 /** The `## ` sections of a markdown body, in document order. */

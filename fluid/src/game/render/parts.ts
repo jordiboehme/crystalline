@@ -16,7 +16,9 @@
  * A disc's frame gain is scaled by its rest gain, so a sealed disc's run
  * flickers about its dim rest glow and starts and ends with no jump.
  * A wing (a police box's door leaf) turns about its hinge by its swing
- * times its door's fraction, clamped to 0..1; no fault frame names it. The
+ * times its door's fraction, clamped to 0..1; no fault frame names it. So
+ * does the escape hatch's lid, and its beacon reads the same fraction: it
+ * is drawn only while the hatch is open, and flashes. The
  * rotor slides by its slide times `rotorPhase`, a cosine ease over
  * `ROTOR_PERIOD` seconds that starts and ends at rest, whatever the doors
  * and frames say. Every part but a wing is drawn at yaw 0, and
@@ -40,6 +42,7 @@
  */
 
 import type { FaultFrame } from "../world/malfunction";
+import { BLINK_LOW } from "./blink";
 import type { V3 } from "./geometry";
 import type { MoverPart } from "./models/common";
 
@@ -118,6 +121,12 @@ export function rotorPhase(seconds: number): number {
   return 0.5 - 0.5 * Math.cos((2 * Math.PI * seconds) / ROTOR_PERIOD);
 }
 
+/** How far the hatch must be open for its beacon to be lit. */
+const BEACON_FROM = 0.05;
+
+/** How long one flash of a beacon and the pause after it take, in seconds. */
+const BEACON_PERIOD = 1;
+
 /**
  * Point `p` turned by `yaw` radians about the vertical through `pivot`:
  * the scene shader's `uModelYaw` turn on the CPU, the same numbers as
@@ -158,7 +167,8 @@ export function restDraw(seconds: number): MoverDraw {
  * running fault frame of its fixture (undefined while none runs), the
  * frame's time in seconds (which alone drives a rotor) and the pose the
  * session gives it (`Poses`: undefined at rest, null not drawn), which only
- * a prop reads. See the module doc for each part; null means the part is not
+ * a prop reads. `still` is reduced motion: a beacon then burns steadily.
+ * See the module doc for each part; null means the part is not
  * drawn.
  */
 export function moverDraw(
@@ -167,6 +177,7 @@ export function moverDraw(
   frame: FaultFrame | undefined,
   seconds: number,
   pose: MoverPose | null = REST_POSE,
+  still = false,
 ): MoverDraw | null {
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
   const at = (k: number): V3 => [
@@ -223,6 +234,11 @@ export function moverDraw(
         yaw: m.swing * clamp01(doorOpen),
         time: seconds,
       };
+    case "beacon": {
+      if (doorOpen < BEACON_FROM) return null;
+      const lit = still || seconds % BEACON_PERIOD < BEACON_PERIOD / 2;
+      return plain([0, 0, 0], lit ? 1 : BLINK_LOW);
+    }
     case "rotor":
       return plain(at(rotorPhase(seconds)), 1);
     case "prop":

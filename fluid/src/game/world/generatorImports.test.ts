@@ -32,6 +32,8 @@ const GENERATOR_FILES = [
   "./hangarShape.ts",
   "./airlock.ts",
   "./bridge.ts",
+  "./escape.ts",
+  "./wallPoint.ts",
 ] as const;
 
 const SOURCES = import.meta.glob<string>(
@@ -56,6 +58,8 @@ const SOURCES = import.meta.glob<string>(
     "./hangarShape.ts",
     "./airlock.ts",
     "./bridge.ts",
+    "./escape.ts",
+    "./wallPoint.ts",
   ],
   { query: "?raw", import: "default", eager: true },
 );

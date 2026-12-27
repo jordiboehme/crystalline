@@ -217,6 +217,9 @@ const READABLE = new Set([
   "ENCOM",
   // The spray tag on a rough room's wall (0.25.1).
   "COWABUNGA!",
+  // The escape hatch's lid, outside and inside.
+  "DO NOT OPEN",
+  "QUARANTINE",
 ]);
 
 /**
@@ -296,6 +299,8 @@ const MARKS_ONLY = [
   "ACCESS CODE 6",
   "ENCOM",
   "COWABUNGA!",
+  "DO NOT OPEN",
+  "QUARANTINE",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */
@@ -424,6 +429,7 @@ describe("readable text in the recipes", () => {
       "decals",
       "airlock",
       "machines",
+      "escape",
       "layers",
     ])
       expect(

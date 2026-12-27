@@ -3,7 +3,7 @@
  * hero, prop or curio, so browser shots start every malfunction, or
  * every model, already facing it.
  *
- * Four patterns. `<kind>:<n>` (`SPOT_KINDS` pins the fixture kinds it
+ * Five patterns. `<kind>:<n>` (`SPOT_KINDS` pins the fixture kinds it
  * accepts to `Fixture["kind"]`, so a new kind is a type error here until it
  * is added) is `wallFacingSpawn`'s cell-centre spot, backed off clear of
  * the fixture's own footprint when it has one (`spotFor`). `prop:<kind>:<n>`
@@ -16,14 +16,15 @@
  * `decor:<kind>:<n>` (2.7 Task 1) frames the n-th decor piece of that kind
  * (in `room.decor` order) instead, from its footprint (`decorFootprint`),
  * the same `frameSpot` a prop is framed with; null for a pipe run, whose
- * footprint is null (it hangs from the ceiling).
+ * footprint is null (it hangs from the ceiling). `escape:0` frames the
+ * room's escape hatch, in reach of Space, with `:close` and `:side`.
  *
  * The prop pattern takes an optional view suffix (`SpotView`, 2.6d C20),
  * for judging a model from more than its front: `:back` from behind,
  * `:side` from its right side, `:quarter` from halfway between its front
  * and its right, and `:close` a hero or prop from nearer (`CLOSE_BASE`,
  * `CLOSE_SCALE`) and a curio from the nearest side that sees it
- * (`CURIO_CLOSE_NEAR`). All three patterns give
+ * (`CURIO_CLOSE_NEAR`). All patterns give
  * null for a bad spot: an unknown kind or view, no such ordinal, no
  * ordinal at all, or a negative one.
  *
@@ -53,6 +54,7 @@ import {
   propFootprint,
   turnedBox,
 } from "../world/footprints";
+import { escapeFront } from "../world/escape";
 import { HERO_CATALOGUE, HERO_KINDS } from "../world/heroes";
 import { wallFacingSpawn, wallPoint } from "../world/interact";
 import { isFloor } from "../world/layout";
@@ -65,6 +67,7 @@ import {
 import { PROP_KINDS } from "../world/props";
 import { edgeOf, wallAnchor } from "../world/sites";
 import type {
+  EscapeHatch,
   Box,
   Curio,
   Fixture,
@@ -141,6 +144,9 @@ const PROP_SPOT = /^prop:([a-z0-9-]+):(\d+)(?::(back|side|quarter|close))?$/;
 
 /** `decor:<kind>:<n>` (2.7 Task 1): the n-th decor piece of that kind. */
 const DECOR_SPOT = /^decor:([a-z-]+):(\d+)$/;
+
+/** `escape:0[:<view>]`: the escape hatch, of which a room has at most one. */
+const ESCAPE_SPOT = /^escape:0(?::(close|side))?$/;
 
 /** How far a close frame starts from a hero's or prop's face, in metres, before its size is added (2.6d C20). */
 export const CLOSE_BASE = 0.6;
@@ -657,6 +663,47 @@ function frameCurio(
   return closest?.found ?? fallback;
 }
 
+/** The escape hatch's middle above the floor, where its views aim. */
+const ESCAPE_MID = 1.35;
+
+/**
+ * The view on the escape hatch, by suffix: how far off the wall, and how
+ * far to the hatch's right (the viewer's), all within its lane or beside
+ * it. `side` looks at the inner face of the open lid, which hangs on the
+ * left and stands into the room.
+ */
+const ESCAPE_VIEWS: Record<string, readonly [d: number, a: number]> = {
+  "": [1.8, 0],
+  close: [1.05, 0],
+  side: [1.2, 0.9],
+};
+
+/**
+ * Where to stand for the escape hatch, and the pitch down to its middle;
+ * null for a view it has not.
+ */
+function frameEscape(
+  e: EscapeHatch,
+  view: string,
+): { spawn: RoomSpec["spawn"]; pitch: number } | null {
+  const spot = ESCAPE_VIEWS[view];
+  if (spot === undefined) return null;
+  const [d, a] = spot;
+  const w = escapeFront(e);
+  const [ix, iz] = w.inward;
+  // The viewer's right, looking at the wall: +x at a north wall.
+  const x = w.x + ix * d + iz * a;
+  const z = w.z + iz * d - ix * a;
+  return {
+    spawn: {
+      x: x / CELL - 0.5,
+      y: z / CELL - 0.5,
+      yaw: Math.atan2(x - w.x, z - w.z),
+    },
+    pitch: -Math.atan2(EYE_HEIGHT - ESCAPE_MID, Math.hypot(d, a)),
+  };
+}
+
 /**
  * Dev-only spawn points, with a pitch, for judging a fixture, hero, prop or
  * curio up close. `spotView(room, "<kind>:<n>")` is the n-th fixture of that
@@ -686,7 +733,11 @@ function frameCurio(
  * "decor:<kind>:<n>")` (2.7 Task 1) is the n-th decor piece of that kind (in
  * `room.decor` order), framed from its front (`frameSpot` on
  * `decorFootprint`), pitch 0; null for a piece with no footprint (a pipe
- * run, which hangs from the ceiling). Null for a bad
+ * run, which hangs from the ceiling). `spotView(room, "escape:0")` is the
+ * room's escape hatch seen from the front with a small pitch down to it, in
+ * reach of Space (`:close` nearer, `:side` from its right, for the inner
+ * face of the open lid; no other view); null in a room without one. Null
+ * for a bad
  * spot: an unknown kind in every one of the four families, an unknown
  * view, no such ordinal, no ordinal at all, or a negative one. The gallery reads this from `?at=`;
  * browser shots start every malfunction, every model or every curio there.
@@ -715,6 +766,11 @@ export function spotView(
     const spawn = frameSpot(room, box, HERO_FRONT[d.turn] ?? [0, -1]);
     return spawn === null ? null : { spawn, pitch: 0 };
   }
+  const hatch = ESCAPE_SPOT.exec(spot);
+  if (hatch !== null)
+    return room.escape === undefined
+      ? null
+      : frameEscape(room.escape, hatch[1] ?? "");
   const prop = PROP_SPOT.exec(spot);
   if (prop === null) return null;
   const [, kind, n, suffix] = prop;

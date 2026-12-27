@@ -97,7 +97,10 @@
  * 9. **The cap** (C17): past `DECAL_CAP`, floor stains are dropped first
  *    (the last placed first), then face decals (bands too), then smears,
  *    then streaks; stencils, chevron strips, arrows and the pixel wall
- *    decals never. The list is then sorted by kind (stencil, chevrons,
+ *    decals never. Then the wall decals on the escape hatch's edge
+ *    (`room.escape`) are left out. They go last, after every draw and the
+ *    cap, so a hatch takes the decals of its own edge away and moves no
+ *    other. The list is then sorted by kind (stencil, chevrons,
  *    arrow, streak, rust, grime, then tag, scribble, plate) and within a
  *    kind by `seed`, `y`, `x`.
  *
@@ -884,7 +887,7 @@ export function placeDecals(room: DecalBase, cap = DECAL_CAP): Decal[] {
     },
   );
 
-  // 9. The cap, then the order.
+  // 9. The cap, then the hatch's edge, then the order.
   const drops = [stains, faces, smears, streaks];
   let over =
     fixed.length +
@@ -897,11 +900,14 @@ export function placeDecals(room: DecalBase, cap = DECAL_CAP): Decal[] {
     list.length -= cut;
     over -= cut;
   }
-  return [...fixed, ...streaks, ...smears, ...stains, ...faces, ...pixels].sort(
-    (a, b) =>
-      KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
-      a.seed - b.seed ||
-      a.y - b.y ||
-      a.x - b.x,
-  );
+  const hatch = room.escape && edgeKey(room.escape.slot);
+  return [...fixed, ...streaks, ...smears, ...stains, ...faces, ...pixels]
+    .filter((d) => d.on !== "wall" || edgeKey(edgeOf(d)) !== hatch)
+    .sort(
+      (a, b) =>
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+        a.seed - b.seed ||
+        a.y - b.y ||
+        a.x - b.x,
+    );
 }

@@ -63,16 +63,26 @@ export interface ModelContext {
 }
 
 /**
- * The eight kinds of moving part: a way's door `leaf`, a door's `spark`
+ * The nine kinds of moving part: a way's door `leaf`, a door's `spark`
  * cluster and hazard `lamp` lens, a hatch's `lid` and a portal's swirl
  * `disc`, a police box's door `wing` (a leaf that swings on its hinge
- * instead of sliding), the console room's `rotor` (the mechanism that
+ * instead of sliding) and the escape hatch's lid, which hangs the same
+ * way, the hatch's `beacon` (a light that flashes while it is open), the
+ * console room's `rotor` (the mechanism that
  * rises and falls on the clock) and a `prop` (a hero, a curio or a part of
  * one that the session may move: the hoverboard, the flying cloud, a lit
  * sword's blade).
  */
 export type MoverPart =
-  "leaf" | "spark" | "lamp" | "lid" | "disc" | "wing" | "rotor" | "prop";
+  | "leaf"
+  | "spark"
+  | "lamp"
+  | "lid"
+  | "disc"
+  | "wing"
+  | "beacon"
+  | "rotor"
+  | "prop";
 
 /**
  * The key of a `prop` mover: the room's list the prop is in and its index
@@ -91,10 +101,12 @@ export function poseKey(list: "heroes" | "curios", index: number): string {
  * - `key` names the part and its fixture: `door:<i>` for a leaf (both
  *   leaves of a door share it, as they open together, and it is the key
  *   the door's open fraction comes under), `spark:<i>`, `lamp:<i>`,
- *   `lid:<i>` and `disc:<i>`; a prop's is `poseKey`.
- * - `part` says which of the eight it is, `fixture` the index `i` in
+ *   `lid:<i>` and `disc:<i>`; a prop's is `poseKey`, the escape hatch's
+ *   lid and beacon share `ESCAPE_KEY`.
+ * - `part` says which of the nine it is, `fixture` the index `i` in
  *   `room.fixtures` (the key the fault frames come under), -1 for a
- *   hero's or a curio's mover, which no fault frame names.
+ *   hero's, a curio's or the escape hatch's mover, which no fault frame
+ *   names.
  * - A leaf or lid is drawn offset by `axis * travel * open`: `axis` the
  *   world unit direction it slides, `travel` how many metres it slides
  *   when fully open. A spark, lamp or disc has travel 0 and axis the

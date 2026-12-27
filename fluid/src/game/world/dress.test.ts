@@ -798,7 +798,23 @@ describe("density", () => {
   it("puts an optional prop on about two thirds of the free edges left after the mandatory ones", () => {
     let optional = 0;
     let left = 0;
-    for (const { room } of CLEAN_WORKSHOPS) {
+    // The five types of one permalink draw the same edges, and one room's
+    // share swings between a half and nine tenths, so twenty more
+    // permalinks are counted: the share is the rule's, not one seed's.
+    const sample = [
+      ...CLEAN_WORKSHOPS.map(({ room }) => room),
+      ...Array.from({ length: 20 }, (_, i) =>
+        Object.values(ARCHETYPE_TYPES).map((type) =>
+          generateRoom({
+            ...CANNED_WORKSHOP,
+            type,
+            status: "stable",
+            permalink: `pipe-shop-${String(i)}`,
+          }),
+        ),
+      ).flat(),
+    ];
+    for (const room of sample) {
       const candidates = dressCandidates(room);
       expect(capProps(candidates, PROP_CAP)).toHaveLength(candidates.length);
       const walls = candidates.filter(
@@ -808,9 +824,7 @@ describe("density", () => {
       optional += walls.length - mandatory;
       left += dressingSites(room).free.size - mandatory;
     }
-    // The room seed does not depend on the type, so the five rooms draw
-    // the same edges; the share is still that of the rule.
-    expect(left).toBeGreaterThanOrEqual(50);
+    expect(left).toBeGreaterThanOrEqual(1500);
     const share = optional / left;
     expect(share).toBeGreaterThanOrEqual(0.55);
     expect(share).toBeLessThanOrEqual(0.78);

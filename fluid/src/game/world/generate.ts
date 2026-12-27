@@ -49,30 +49,36 @@
  *    dressing runs after steps 1 to 7 and the heroes and only ever adds
  *    decoration, so a prop never moves a fixture, and the room states its
  *    entrance, bays and corridor so the dressing never has to work them
- *    out again. The curios and the decals (steps 9 and 11) read the props
+ *    out again. The curios, the hatch and the decals (steps 9, 10 and 12)
+ *    read the props
  *    afterwards.
  * 9. The curios (`placeCurios`, `curios.ts`), after the dressing, since
  *    shelves and cabinets are props; they read everything before them and
  *    move nothing, skipping, by `near` (`nearFor`, 2.6f C5 to C8), what the
  *    rooms its ways lead to draw.
- * 10. The finish (`finishFor`, `finish.ts`, 2.7 C8, C11): the room's accent
+ * 10. The escape hatch (`placeEscape`, `escape.ts`), in about one room in
+ *    fifteen, on a wall edge nothing else took, with free floor in front
+ *    of it. Only `generateRoom` asks for one, and not for a MANIFEST's
+ *    room, the bridge. It moves nothing else.
+ * 11. The finish (`finishFor`, `finish.ts`, 2.7 C8, C11): the room's accent
  *    and the wall pattern of its hall, each bay and its corridor, by seed
  *    alone, so it moves nothing else.
- * 11. The decals (`placeDecals`, `decals.ts`, 2.7 C13 to C19), on the
+ * 12. The decals (`placeDecals`, `decals.ts`, 2.7 C13 to C19), on the
  *    finished room: chevrons, arrows, grime, streaks, rust and the deck and
- *    bay stencils, never over text and never under a footprint. They read
- *    everything and move nothing.
+ *    bay stencils, never over text, never on the hatch's edge and never
+ *    under a footprint. They read everything and move nothing.
  *
- * Steps 8 to 11 are `furnish`: every generator that lays a room out ends
+ * Steps 8 to 12 are `furnish`: every generator that lays a room out ends
  * there, `generateRoom` with the place's neighbours and the deck hub
  * (`world/deck.ts`, M3 C9) with none. `lightsFor` is shared the same way,
  * so a hand-laid deck is lit as a generated room is.
  *
  * The forced-hero seam (2.6e C15): `withHeroes` stands a given set of
- * heroes in a room the generator built and re-runs steps 8, 9 and 11
+ * heroes in a room the generator built and re-runs steps 8, 9 and 12
  * round them, exactly as `generateRoom` runs them round its own draws: the
  * heroes sorted by `HERO_ORDER`, the dressing, the curios with the room's
- * own draws and neighbours, then the decals. Handed the room's own heroes,
+ * own draws and neighbours, then the decals. The room's hatch stays where
+ * it is when its edge and lane are still free. Handed the room's own heroes,
  * it gives the room back unchanged. The dev switches (`dev/demo.ts`) and the
  * arrival box (`world/arrival.ts`) both go through it; the generator
  * itself never calls it.
@@ -92,7 +98,9 @@ import {
 import { dressRoom } from "./dress";
 import { curioDraws, placeCurios } from "./curios";
 import { placeDecals } from "./decals";
+import { placeEscape, refitEscape } from "./escape";
 import { finishFor } from "./finish";
+import { isManifestPermalink } from "./folders";
 import { decorFootprint } from "./footprints";
 import { HERO_ORDER, heroDraws, placeHeroes } from "./heroes";
 import { nearOf, type Neighbour } from "./neighbours";
@@ -735,11 +743,13 @@ export function generateRoom(place: PlaceInput): RoomSpec {
     dropped,
     inboundMore,
   };
-  return furnish(base, nearFor(place));
+  return furnish(base, nearFor(place), NO_RESERVE, {
+    escape: !isManifestPermalink(place.permalink),
+  });
 }
 
 /**
- * The furnishing of a laid-out room (steps 8 to 11 of the module doc): the
+ * The furnishing of a laid-out room (steps 8 to 12 of the module doc): the
  * tail every generator shares once its floor plan, fixtures, furniture,
  * scaffold and lights are set in `base`. The heroes stand first
  * (`placeHeroes` with the room's own draws and sites, skipping what `near`
@@ -747,13 +757,15 @@ export function generateRoom(place: PlaceInput): RoomSpec {
  * `dressRoom` adds the props, keeping off what the heroes reserve and what
  * `reserved` names (none by default: `NO_RESERVE` leaves the sites the
  * hero pass reads as they were), then the curios on
- * the dressed room, the finish by the room's seed and its bay count, and
+ * the dressed room, the escape hatch when `opts.escape` asks for one (no
+ * room has one by default), the finish by the room's seed and its bay
+ * count, and
  * the decals on the finished room. A room with no neighbours passes
  * `NO_NEAR`.
  *
  * The heroes replace `base.heroes` in place, and the lights, `dropped` and
  * `inboundMore` move to the end, so the keys (and the goldens) read
- * fixtures, decor, scaffold, heroes, props, curios, finish, decals,
+ * fixtures, decor, scaffold, heroes, props, curios, escape, finish, decals,
  * lights, whatever builder laid the base out. `generateRoom` ends here;
  * the deck hub (`world/deck.ts`) is laid out by hand and ends here too.
  */
@@ -761,6 +773,7 @@ export function furnish(
   base: RoomBase,
   near: Near,
   reserved: Reserved = NO_RESERVE,
+  opts: { escape: boolean } = { escape: false },
 ): RoomSpec {
   // The heroes stand before the dressing, which keeps off what they
   // reserve. They keep off `reserved.boxes` as they keep off a lane.
@@ -781,10 +794,13 @@ export function furnish(
   // room; they read everything and move nothing.
   const { lights, dropped: left, inboundMore: more, ...head } = room;
   const tail = { lights, dropped: left, inboundMore: more };
+  const curios = placeCurios(dressed, curioDraws(dressed), near);
+  const escape = opts.escape ? placeEscape({ ...dressed, curios }) : undefined;
   const body = {
     ...head,
     props: dressed.props,
-    curios: placeCurios(dressed, curioDraws(dressed), near),
+    curios,
+    ...(escape === undefined ? {} : { escape }),
     finish: finishFor(base.seed, base.bays.length),
   };
   return { ...body, decals: placeDecals({ ...body, ...tail }), ...tail };
@@ -797,7 +813,9 @@ export function furnish(
  * props dressed afresh (`dressRoom`, which keeps off what the heroes
  * reserve), the curios placed afresh on those props with the room's
  * own draws (`curioDraws`) and its neighbours (`nearFor(place)`), as
- * `generateRoom` places them, and then the decals laid afresh
+ * `generateRoom` places them, the escape hatch, if the room has one, kept
+ * where it is or placed again when it no longer fits (`refitEscape`), and
+ * then the decals laid afresh
  * (`placeDecals`), which keep off the new heroes and props. Nothing else
  * of the room moves: the layout, the fixtures, the furniture, the
  * scaffold, the finish and the lights are the room's own, and the fields
@@ -817,5 +835,6 @@ export function withHeroes(
     ...dressed,
     curios: placeCurios(dressed, curioDraws(dressed), nearFor(place)),
   };
-  return { ...placed, decals: placeDecals(placed) };
+  const refitted = refitEscape(placed);
+  return { ...refitted, decals: placeDecals(refitted) };
 }

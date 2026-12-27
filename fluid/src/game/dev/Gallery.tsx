@@ -36,6 +36,8 @@
  * elsewhere (2.6d C20): `:back` from behind, `:side` from the right side,
  * `:quarter` from halfway between the front and the right, and `:close` a hero
  * or prop from nearer (`?at=prop:<kind>:<n>[:back|:side|:quarter|:close]`);
+ * `?at=escape:0[:close|:side]` puts the player in front of the hall's
+ * escape hatch (the gallery's and the variants hall's), in reach of Space.
  * `?at=<kind>:<n>` still puts the player in front of the n-th fixture of
  * that kind, facing it, instead of the room's own entrance, to judge a
  * malfunctioning fixture without walking across the hall. `?fault=missing`

@@ -17,6 +17,7 @@ import { airlockRoom } from "../world/airlock";
 import { INTERIOR_CATALOGUE, consoleRoom } from "../world/consoleRoom";
 import { CURIO_CATALOGUE, CURIO_KINDS } from "../world/curios";
 import { generateDeck } from "../world/deck";
+import { ESCAPE_KEY } from "../world/escape";
 import { plainFinish } from "../world/finish";
 import { generateRoom } from "../world/generate";
 import { gantryBeams, gantryLegEdges } from "../world/hangarShape";
@@ -208,7 +209,10 @@ for (const [name, place] of ROOMS) {
         }
       });
       expect(keys.length).toBeGreaterThan(0);
-      expect(new Set(built.movers.map((m) => m.key))).toEqual(new Set(keys));
+      // A way's movers name their fixture; what else moves (a hero to be
+      // picked up, the escape hatch's lid) is no way.
+      const ways = built.movers.filter((m) => m.fixture >= 0);
+      expect(new Set(ways.map((m) => m.key))).toEqual(new Set(keys));
     });
 
     it("hangs one lamp panel per light zone", () => {
@@ -232,6 +236,23 @@ for (const [name, place] of ROOMS) {
 }
 
 describe("buildRoomMesh details", () => {
+  it("builds the escape hatch into the wall, its lid and light as movers, and nothing without one", () => {
+    // Mutation caught: the hatch left out of the room, or its movers under
+    // another key than the one the session opens.
+    const room = galleryRoom();
+    const { escape, ...rest } = room;
+    if (escape === undefined) throw new Error("no hatch in the gallery");
+    const withIt = buildRoomMesh(room, LOOK);
+    const without = buildRoomMesh(rest, LOOK);
+    const parts = (m: typeof withIt) =>
+      m.movers.filter((x) => x.key === ESCAPE_KEY).map((x) => x.part);
+    expect(parts(withIt)).toEqual(["wing", "beacon"]);
+    expect(parts(without)).toEqual([]);
+    expect(withIt.movers.length).toBe(without.movers.length + 2);
+    expect(withIt.static.count).toBeGreaterThan(without.static.count);
+    expect(worstWinding(withIt.static)).toBeGreaterThan(0.999);
+  });
+
   it("hangs no lamp panel in the airlock, whose iris light is its lamp, and winds its whole shell and ring (M3 C24)", () => {
     // Mutation caught: the airlock's zone hanging a rectangular lamp panel
     // under its iris light, or a ring piece or shell face wound the wrong
@@ -899,14 +920,14 @@ describe("the hangar in the room mesh (M3 C15)", () => {
     // Mutation caught: the hangar's structure (or its stripe skip) built
     // for every deck. The count is the plain deck's static triangles,
     // first taken at c0799a87, the commit before the hangar was drawn, and
-    // taken again at GAME_VERSION 4, which moved the deck's seeds.
+    // taken again at GAME_VERSION 5, which moved the deck's seeds.
     const room = generateDeck(CANNED_DECK, 1);
     expect(room.hangar).toBeUndefined();
     const mesh = buildRoomMesh(room, LOOK).static;
     for (const v of all(mesh))
       expect(v.pos[1]).toBeLessThanOrEqual(room.ceiling + EPS);
     expect(room.ceiling).toBe(4);
-    expect(mesh.count / 3).toBe(2052);
+    expect(mesh.count / 3).toBe(2054);
   });
 });
 

@@ -12,4 +12,4 @@
  * without a second bump, since no released station saw the rooms in
  * between. A golden move in a release that did not bump this is a bug.
  */
-export const GAME_VERSION = 4;
+export const GAME_VERSION = 5;

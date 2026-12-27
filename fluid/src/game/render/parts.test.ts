@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { LAMP_ON, REST_FRAME, type FaultFrame } from "../world/malfunction";
+import { BLINK_LOW } from "./blink";
 import { DISC_SEALED_GAIN, LAMP_IDLE } from "./models";
 import {
   moverDraw,
@@ -297,6 +298,41 @@ describe("wing and rotor parts (2.6e C16)", () => {
   });
 });
 
+describe("a beacon", () => {
+  const beacon = info("beacon");
+  const gainAt = (open: number, seconds: number, still = false) =>
+    moverDraw(beacon, open, undefined, seconds, undefined, still)?.gain;
+
+  it("is dark while the hatch is shut and flashes once a second while it is open", () => {
+    // Mutation caught: a light that burns over a shut hatch, two flashes a
+    // second, or one that goes fully out between them.
+    expect(moverDraw(beacon, 0, undefined, 0)).toBeNull();
+    expect(moverDraw(beacon, 0.049, undefined, 0)).toBeNull();
+    for (const open of [0.05, 0.5, 1]) {
+      expect(gainAt(open, 0)).toBe(1);
+      expect(gainAt(open, 0.49)).toBe(1);
+      expect(gainAt(open, 0.5)).toBe(BLINK_LOW);
+      expect(gainAt(open, 0.99)).toBe(BLINK_LOW);
+      expect(gainAt(open, 1)).toBe(1);
+    }
+    let edges = 0;
+    for (let tick = 1; tick <= 350; tick++)
+      if (gainAt(1, tick / 35) !== gainAt(1, (tick - 1) / 35)) edges++;
+    expect(edges).toBe(20);
+  });
+
+  it("burns steadily with reduced motion, and is still dark when shut", () => {
+    for (const s of [0, 0.3, 0.5, 0.8, 7.6]) expect(gainAt(1, s, true)).toBe(1);
+    expect(gainAt(0, 0.3, true)).toBeUndefined();
+  });
+
+  it("stays where it is, whatever the door does", () => {
+    expect(moverDraw(beacon, 1, undefined, T, undefined, true)).toEqual(
+      restDraw(T),
+    );
+  });
+});
+
 describe("a prop part", () => {
   const prop: MoverInfo = {
     part: "prop",
@@ -356,6 +392,7 @@ describe("a prop part", () => {
       "lid",
       "disc",
       "wing",
+      "beacon",
       "rotor",
     ] as const) {
       const m = info(part, 1, [3, 0, 4]);

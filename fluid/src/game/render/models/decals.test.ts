@@ -212,9 +212,9 @@ function coplanarOverlap(p: Flat, q: Flat, tolerance: number): boolean {
   );
 }
 
-/** The derelict hub the cap cuts (`hub-3` since GAME_VERSION 4, Task 10's `hub-1` before), at 160 decals. */
+/** The derelict hub the cap cuts (`hub-4` since GAME_VERSION 5, `hub-3` before; the first over the cap with no tag of its own), at 160 decals. */
 const cappedHub = () =>
-  generateRoom({ ...CANNED_HUB, status: "archived", permalink: "hub-3" });
+  generateRoom({ ...CANNED_HUB, status: "archived", permalink: "hub-4" });
 
 describe("the decal recipe", () => {
   it("lifts every decal off its surface and maps it to its kind's tile (2.7 C21)", () => {
@@ -375,7 +375,14 @@ describe("the decal recipe", () => {
     // two coplanar at `DECAL_LIFT` and fighting for the same depth.
     let crossing = 0;
     for (const status of ["deprecated", "archived"])
-      for (const p of [CANNED_BRIDGE, CANNED_WORKSHOP, CANNED_HUB]) {
+      for (const p of [
+        CANNED_BRIDGE,
+        CANNED_WORKSHOP,
+        CANNED_HUB,
+        // The first reseeded workshop with a decal across the band both
+        // ways (GAME_VERSION 5): the canned places have none.
+        { ...CANNED_WORKSHOP, permalink: "pipe-shop-5" },
+      ]) {
         const room = generateRoom({ ...p, status });
         crossing += room.decals.filter(
           (d) =>

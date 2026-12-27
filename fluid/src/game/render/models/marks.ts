@@ -156,6 +156,11 @@ export const MARKS = {
 
   /** The airlock's outer hatch's stencil (M3 C24): the lift's own word for the place. */
   airlockWord: LIFT_WORDS.airlock,
+  /** The escape hatch's warning, red on the yellow band across its lid. */
+  escapeWord: "DO NOT OPEN",
+  /** The word inside a rare hatch's lid, black, over `numbers`. */
+  quarantineWord: "QUARANTINE",
+
   /** The airlock's floor stencils inside its hazard ring (M3 C24). */
   cycleWord: "CYCLE",
 } as const;

@@ -101,7 +101,9 @@ import { propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
 import { FLASH_PAUSE_S, FLASH_PEAK } from "./render/flash";
 import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
-import { wallAnchor } from "./world/sites";
+import { dressingSites, wallAnchor } from "./world/sites";
+import { ESCAPE_KEY, escapeFits } from "./world/escape";
+import { spotView } from "./dev/spots";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
   EYE_HEIGHT,
@@ -979,6 +981,141 @@ describe("a room the renderer refuses", () => {
   });
 });
 
+/** `room` with the player where `?at=escape:0` puts them. */
+const atHatch = (room: RoomSpec): RoomSpec => {
+  const at = spotView(room, "escape:0");
+  if (at === null) throw new Error("no hatch");
+  return { ...room, spawn: at.spawn };
+};
+
+/** The lid's fraction in the last frame drawn, undefined while untouched. */
+const lidOpen = () => lastDoors().get(ESCAPE_KEY);
+
+describe("the escape hatch", () => {
+  const hall = galleryRoom();
+  /** A session in the gallery, in front of its hatch. */
+  const stand = (options: Parameters<typeof start>[0] = {}) => {
+    const session = start({ client: null, ...options });
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    return session;
+  };
+
+  it("opens and closes on Space, and only on Space", () => {
+    // Mutation caught: the press drained by nothing, the lid's key not in
+    // the door map, or a lid that opens or falls shut by itself.
+    stand();
+    frames(60);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    expect(lidOpen()).toBeGreaterThan(0);
+    frames(5);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+    expect(lidOpen()).toBeLessThan(1);
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    key("keydown", "ArrowDown");
+    frames(60);
+    key("keyup", "ArrowDown");
+    expect(lidOpen()).toBe(1);
+    key("keydown", "ArrowUp");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE CLOSE";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowUp");
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(0);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("turns back halfway when pressed again", () => {
+    stand();
+    tapSpace();
+    frames(5);
+    const half = lidOpen() ?? 0;
+    expect(half).toBeLessThan(1);
+    tapSpace();
+    expect(lidOpen()).toBeLessThan(half);
+    frames(60);
+    expect(lidOpen()).toBe(0);
+  });
+
+  it("stays as it is while the game is paused", () => {
+    // Mutation caught: a press under a modal overlay that opens it.
+    const session = stand();
+    session.pause();
+    tapSpace();
+    frames(20);
+    expect(lidOpen()).toBeUndefined();
+    session.resume();
+    frames(20);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    expect(lidOpen()).toBeGreaterThan(0);
+  });
+
+  it("is shut again in the next room, also when that has a hatch", () => {
+    // Mutation caught: the lid's state carried through a door.
+    const session = stand();
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("works from the hoverboard", () => {
+    // Mutation caught: Space on the board that always gets off it.
+    const session = start({ client: null });
+    const at = atHatch(hall);
+    session.showRoom(
+      {
+        ...withBoard({
+          ...at,
+          spawn: { ...at.spawn, yaw: at.spawn.yaw + Math.PI },
+        }),
+        props: [],
+        curios: [],
+      },
+      undefined,
+      HALL_ADDRESS,
+    );
+    frames(2);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    frames(20);
+    key("keydown", "ArrowLeft");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE OPEN";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowLeft");
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    expect(eyeHeight()).toBeGreaterThan(1.8);
+  });
+});
+
 describe("the frame's extras", () => {
   it("hands the renderer no pose and no flash while nothing is used", () => {
     // Mutation caught: the last argument left out (the renderer would read
@@ -986,7 +1123,34 @@ describe("the frame's extras", () => {
     start({ client: null }).showCanned(CANNED_BRIDGE);
     frames(1);
     const call = renderer.draw.mock.calls.at(-1);
-    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0 });
+    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0, still: false });
+  });
+
+  it("tells the renderer to hold still with reduced motion, used things or not", () => {
+    // Mutation caught: the untouched room's extras handed on without it, or
+    // the flag left out once something is used.
+    const motion = { on: true };
+    stubReducedMotion(motion);
+    try {
+      const room = heroHallRoom();
+      start({ client: null }).showRoom(
+        withBoard({ ...room, heroes: [], decor: [], curios: [], props: [] }),
+        undefined,
+        HALL_ADDRESS,
+      );
+      const still = () => renderer.draw.mock.calls.at(-1)?.[6].still;
+      frames(2);
+      expect(still()).toBe(true);
+      tapSpace();
+      frames(2);
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(1);
+      expect(still()).toBe(true);
+      motion.on = false;
+      frames(2);
+      expect(still()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -5316,19 +5480,24 @@ describe("live changes (M4 C13 to C19)", () => {
 
     it("moves the player to the nearest free cell when their spot is blocked", async () => {
       const a = built(placeOf());
-      // The fewest new doors whose re-dressing covers a spot of `a`'s free
-      // floor with a blocker.
-      const doors = [1, 2, 3, 4].find(
-        (n) => blockedInB(a, built(redoored(n))) !== null,
-      );
-      if (doors === undefined)
+      // The first change whose re-dressing covers a spot of `a`'s free
+      // floor with a blocker: a few new doors, or another type, whose room
+      // has other furniture (no count of doors does since GAME_VERSION 5).
+      const changed = [
+        ...[1, 2, 3, 4].map((n) => redoored(n)),
+        ...["decision", "runbook", "reference", "guide"].map((type) =>
+          placeOf({ type }),
+        ),
+      ].find((p) => blockedInB(a, built(p)) !== null);
+      if (changed === undefined)
         throw new Error("no spot blocked in the new room only");
-      const b = built(redoored(doors));
+      const b = built(changed);
+      expect(diffRooms(a, b)).toBe("shape");
       const spot = blockedInB(a, b);
       if (spot === null)
         throw new Error("no spot blocked in the new room only");
       const session = standAt(spot);
-      answers.set("hall", engramOf(redoored(doors)));
+      answers.set("hall", engramOf(changed));
       session.changed(frameOf());
       await run(2000);
       expect(shown()).toEqual(b);
@@ -5439,6 +5608,64 @@ describe("live changes (M4 C13 to C19)", () => {
     await run(2000);
     expect(rooms.length).toBe(count);
     expect(notices.some((n) => n.text === RECONFIGURING)).toBe(false);
+  });
+
+  describe("the escape hatch across a re-check", () => {
+    /** Stands in the hall with a hatch in every room built, its lid open. */
+    async function openLid() {
+      facing.edit = (r) => {
+        // The dark room: `roomFor` built it without one, and it stays so.
+        if (r.title === NOT_FOUND) return r;
+        const bare = { ...r, props: [], curios: [], heroes: [], decals: [] };
+        const slot = dressingSites(bare).runs.flat().find(escapeFits(bare));
+        if (slot === undefined) throw new Error("no edge for a hatch");
+        return atHatch({
+          ...bare,
+          escape: { slot, variant: 0, outside: 0, seed: 1 },
+        });
+      };
+      const session = await standIn();
+      frames(2);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      tapSpace();
+      frames(60);
+      expect(lidOpen()).toBe(1);
+      return session;
+    }
+
+    it("stays open through a text change", async () => {
+      // Mutation caught: the lid falling shut each time somebody saves.
+      const session = await openLid();
+      const count = rooms.length;
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(rooms.length).toBeGreaterThan(count);
+      expect(shown().escape).toBeDefined();
+      expect(lidOpen()).toBe(1);
+    });
+
+    it("is shut after a reshape", async () => {
+      // Mutation caught: an open lid on a hatch that hangs somewhere else.
+      const session = await openLid();
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(shown().escape).toBeDefined();
+      expect(lidOpen() ?? 0).toBe(0);
+    });
+
+    it("is gone with its lid when the room goes dark", async () => {
+      // Mutation caught: the lid's fraction kept for a room without one.
+      const session = await openLid();
+      answers.delete("hall");
+      session.changed(frameOf({ kind: "deleted" }));
+      await run(2000);
+      expect(hud.notice).toHaveBeenLastCalledWith(NOT_FOUND);
+      expect(shown().escape).toBeUndefined();
+      expect(lidOpen()).toBeUndefined();
+      expect(hud.prompt.mock.calls.at(-1)?.[0]).not.toBe("SPACE CLOSE");
+    });
   });
 
   describe("the gravity console across a reshape", () => {
@@ -8722,6 +8949,7 @@ describe("what Space means", () => {
       busy: NO_KEYS,
       retracted: NO_KEYS,
       computers,
+      escape: undefined,
       riding: false,
     };
   };
@@ -8822,6 +9050,8 @@ describe("what Space means", () => {
       lift: (v: SpaceView) => with_(v, { fixtures: [fixture("lift")] }),
       terminal: (v: SpaceView) => with_(v, { fixtures: [fixture("terminal")] }),
       box: (v: SpaceView) => with_(v, { heroes: [box] }),
+      escape: (v: SpaceView) =>
+        with_(v, { escape: { slot, variant: 0, outside: 0, seed: 1 } }),
       reading: (v: SpaceView) => with_(v, { fixtures: [fixture("machine")] }),
       gravity: (v: SpaceView) => with_(v, { props: [console_] }),
       prop: (v: SpaceView) => with_(v, { heroes: [board] }),
@@ -8840,6 +9070,7 @@ describe("what Space means", () => {
         heroes: [...v.room.heroes, ...(more.heroes ?? [])],
         props: [...v.room.props, ...(more.props ?? [])],
         curios: [...v.room.curios, ...(more.curios ?? [])],
+        ...(more.escape === undefined ? {} : { escape: more.escape }),
       };
       return {
         ...v,
@@ -8857,7 +9088,13 @@ describe("what Space means", () => {
       ["way", "box", "fixture", /^SPACE OPEN/, "box"],
       ["lift", "box", "fixture", /^SPACE LIFT$/, "box"],
       ["terminal", "box", "fixture", /^SPACE READ/, "box"],
+      ["way", "escape", "fixture", /^SPACE OPEN/, "escape"],
+      ["terminal", "escape", "fixture", /^SPACE READ/, "escape"],
+      ["box", "escape", "box", /^SPACE OPEN$/, "escape"],
       ["box", "reading", "box", /^SPACE OPEN$/, "fixture"],
+      ["escape", "reading", "escape", /^SPACE OPEN$/, "fixture"],
+      ["escape", "gravity", "escape", /^SPACE OPEN$/, "gravity"],
+      ["escape", "blade", "escape", /^SPACE OPEN$/, "prop"],
       ["reading", "gravity", "fixture", /^SPACE READ/, "gravity"],
       ["gravity", "prop", "gravity", /^SPACE GRAVITY$/, "prop"],
       ["gravity", "blade", "gravity", /^SPACE GRAVITY$/, "prop"],
@@ -8906,7 +9143,19 @@ describe("what Space means", () => {
       expect(targetOf("ride")).toEqual({ kind: "offBoard", prompt: null });
     });
 
-    it("keeps a way and the police box from a small thing looked right at", () => {
+    it("words the hatch by where its lid is going", () => {
+      // Mutation caught: the prompt read off the fraction, so a press while
+      // the lid moves says the opposite of what the next one does.
+      const v = PARTS.escape(viewOf(empty, player));
+      const at = (open: number, target: 0 | 1) =>
+        spaceTarget({ ...v, escape: { open, target } });
+      expect(spaceTarget(v)).toEqual({ kind: "escape", prompt: "SPACE OPEN" });
+      expect(at(0.1, 1).prompt).toBe("SPACE CLOSE");
+      expect(at(1, 1).prompt).toBe("SPACE CLOSE");
+      expect(at(0.9, 0).prompt).toBe("SPACE OPEN");
+    });
+
+    it("keeps a way, the hatch and the police box from a small thing looked right at", () => {
       // Mutation caught: the exception for small things taken before the
       // ways, or before the box, also with a terminal in front of the box.
       const handheld: Curio = {
@@ -8931,6 +9180,9 @@ describe("what Space means", () => {
       expect(aimed("box")).toBe("box");
       expect(aimed("box", "reading")).toBe("box");
       expect(aimed("box", "terminal")).toBe("fixture");
+      expect(aimed("escape")).toBe("escape");
+      expect(aimed("escape", "reading")).toBe("escape");
+      expect(aimed("escape", "terminal")).toBe("fixture");
       // The exception is for what hangs on a wall: the switch stays first.
       expect(aimed("gravity")).toBe("gravity");
     });

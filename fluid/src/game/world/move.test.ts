@@ -634,7 +634,10 @@ describe("sliding around corners", () => {
   const offsets = [-0.06, 0, 0.06];
 
   it("slides past each jamb of a bay doorway", () => {
-    const X = hub.hall.x1 * CELL;
+    // Undressed: a prop may stand beside a doorway and stop the slide
+    // short, as one does since GAME_VERSION 5.
+    const bare: RoomSpec = { ...hub, props: [] };
+    const X = bare.hall.x1 * CELL;
     const jambs: [{ x: number; z: number }, Diagonal][] = [
       [{ x: X, z: 3 * CELL }, [1, -1]],
       [{ x: X, z: 5 * CELL }, [1, 1]],
@@ -643,7 +646,7 @@ describe("sliding around corners", () => {
     ];
     for (const [corner, dir] of jambs) {
       for (const offset of offsets) {
-        const p = diagonalInto(hub, corner, dir, offset);
+        const p = diagonalInto(bare, corner, dir, offset);
         expect(distance(p, corner)).toBeGreaterThan(1);
       }
     }
@@ -1500,9 +1503,11 @@ describe("freeSpot", () => {
     // A ride can end anywhere the circle fits once the board is gone. In a
     // generated room the board stands in a corner cell, where the way out
     // at its nearest side can lead into the wall and straight back.
+    // The canned bridge has a neighbour that draws the board since
+    // GAME_VERSION 5, so none of its rooms has one: these are workshops.
     // Mutation caught: the walk's push-out alone, which gives up there.
-    const corner = generateRoom({ ...CANNED_BRIDGE, permalink: "ride-14" });
-    const beside = generateRoom({ ...CANNED_BRIDGE, permalink: "ride-63" });
+    const corner = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-163" });
+    const beside = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-98" });
     let tried = 0;
     for (const r of [hall, corner, beside]) {
       const at0 = r.heroes.findIndex((h) => h.kind === "hoverboard");

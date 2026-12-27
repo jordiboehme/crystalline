@@ -17,8 +17,9 @@
  * centre of the nearest floor cell whose centre is inside no blocker.
  *
  * `darkened` is the room whose engram went (a 404 or a 403 on a re-check):
- * the same room with every light zone at a quarter of its level and
- * failing, and a hatch to the domain's bridge on the first wall edge in
+ * the same room without its escape hatch, with every light zone at a
+ * quarter of its level and failing, and a hatch to the domain's bridge on
+ * the first wall edge in
  * `wallSlots` order that `freeEdgeTest` (`bridge.ts`) passes and whose
  * arrival point (`ARRIVAL_DISTANCE` in front of the wall) lies in no
  * blocker; the props, curios and decals are then re-dressed round it as
@@ -187,7 +188,8 @@ function arrivalClear(slot: WallSlot, blockers: readonly Box[]): boolean {
 
 /**
  * The room gone dark in place, with a hatch to the bridge (M4 C19): a new
- * room, `room` itself untouched. Every light zone at `round(level / 4)`,
+ * room, `room` itself untouched. No escape hatch; every light zone at
+ * `round(level / 4)`,
  * `failing`; the hatch labelled `LIFT_WORDS.bridge`, addressed to the
  * MANIFEST of `domain` (the domain's bridge), seeded
  * `seedFor(room.seed, "dark-hatch")`, on the first free wall edge, then the
@@ -195,6 +197,7 @@ function arrivalClear(slot: WallSlot, blockers: readonly Box[]): boolean {
  */
 export function darkened(room: RoomSpec, domain: string): RoomSpec {
   const dark: RoomSpec = structuredClone(room);
+  delete dark.escape;
   dark.lights = dark.lights.map((zone) => ({
     ...zone,
     level: Math.round(zone.level / 4),

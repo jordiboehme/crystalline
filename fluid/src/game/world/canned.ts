@@ -112,6 +112,7 @@ import type {
   Curio,
   CurioKind,
   Decal,
+  EscapeHatch,
   Decor,
   DecorKind,
   Fixture,
@@ -775,6 +776,7 @@ export function galleryRoom(): RoomSpec {
     heroes: [],
     props,
     curios: [],
+    escape: cannedEscape(seed, 0, layout.bays[1]!),
     finish: plainFinish(layout.bays.length),
     decals: galleryDecals(seed, bay3, bay4),
     lights,
@@ -782,6 +784,23 @@ export function galleryRoom(): RoomSpec {
     inboundMore: 0,
   };
   return { ...base, curios: galleryCurios(seed, base) };
+}
+
+/**
+ * The escape hatch of a showcase hall, laid by hand on the sixth row of
+ * `bay`'s west wall, where neither a prop nor a decal is: variant 0 in the
+ * gallery's second bay, variant 1 (the one with the numbers) in the
+ * variants hall's one bay. The view behind it is the one its variant's
+ * number names in `OUTSIDE_IDS`. `canned.test.ts` pins that both edges are
+ * free and that a generated room could have its hatch there too.
+ */
+function cannedEscape(seed: number, variant: 0 | 1, bay: Rect): EscapeHatch {
+  return {
+    slot: { x: bay.x0, y: bay.y0 + 5, side: "w" },
+    variant,
+    outside: variant,
+    seed: seedFor(seed, "escape"),
+  };
 }
 
 /**
@@ -2133,6 +2152,7 @@ export function variantsHallRoom(): RoomSpec {
     heroes: [],
     props: [],
     curios: [],
+    escape: cannedEscape(seed, 1, layout.bays[0]!),
     finish: {
       accent: 0,
       hallWalls: 0,

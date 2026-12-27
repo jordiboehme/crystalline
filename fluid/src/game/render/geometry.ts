@@ -96,6 +96,7 @@ import {
   type Mover,
 } from "./models";
 import { buildDecals } from "./models/decals";
+import { buildEscape } from "./models/escape";
 import { buildHangar, hangarEdges } from "./models/hangar";
 import { buildCurioMovers } from "./models/curios";
 import { buildHeroMovers } from "./models/heroes";
@@ -644,7 +645,8 @@ function scaffold(b: Builder, box: Box, ceiling: number, s: Surface) {
 /**
  * The whole room: the shell built on the grid, a lamp panel per light zone,
  * the hazard baseboards and scaffold frames of a room under construction,
- * every fixture and piece of furniture as its detailed model, and last
+ * every fixture and piece of furniture as its detailed model, the escape
+ * hatch if the room has one, and last
  * the room's decals (`buildDecals`, 2.7 C21). Text
  * quads take their layer and row from `layerPlan(room)`. Pure and
  * deterministic: the same room and look give the same floats.
@@ -840,6 +842,8 @@ export function buildRoomMesh(room: RoomSpec, look: Look): RoomMesh {
     movers.push(...buildInteriorMovers(piece, i, look)),
   );
   for (const d of room.decor) buildDecor(kitAt, d, propCtx);
+  if (room.escape !== undefined)
+    movers.push(...buildEscape(kitAt, room.escape, look));
   buildDecals(kitAt, b, room);
   return { static: b.build(), movers };
 }

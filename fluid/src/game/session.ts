@@ -46,6 +46,12 @@
  * `door:<index>` keys, in the same map the renderer draws every mover's
  * fraction from.
  *
+ * Space at the room's escape hatch (`world/escape.ts`) opens and closes its
+ * lid. It ranks after a way and a police box and before what is only read.
+ * The lid moves on Space alone and belongs to the visit: a text change
+ * keeps it, and a new room, a reshape and the room gone dark shut it. Its
+ * fraction is under `ESCAPE_KEY` in the same map, for the lid and its light.
+ *
  * With `SessionOptions.consoleRoom` (the game route only), walking through
  * a box's open doors (`boxEntry`) cuts into the console room
  * (`world/consoleRoom.ts`): instantly, with no connector, no load and no
@@ -336,6 +342,7 @@ import {
   dipFactor,
   settleSpot,
 } from "./world/diff";
+import { ESCAPE_KEY, escapeFocus, stepEscape } from "./world/escape";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
 import {
   arrivalSpawn,
@@ -756,7 +763,8 @@ const CLAIMED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The use key: doors, the hatch, a lift, a police box's doors, every
+ * The use key: doors, the hatch, a lift, a police box's doors, the escape
+ * hatch's lid, every
  * fixture that is read, the gravity console and the props that do something.
  */
 const USE_KEY = "Space";
@@ -765,7 +773,10 @@ const USE_KEY = "Space";
 const COMMAND_KEYS = [USE_KEY, "KeyF", "KeyI", "KeyM", "KeyN"] as const;
 
 /** A frame's extras in a room nobody touched: every prop at rest, no flash. */
-const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0 };
+const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0, still: false };
+
+/** The same with reduced motion. */
+const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
 
 /** The renderer on a real WebGL2 context. */
 const defaultFactory: RendererFactory = (canvas, options) => {
@@ -784,6 +795,7 @@ const defaultFactory: RendererFactory = (canvas, options) => {
 export type SpaceTarget =
   | { kind: "fixture"; focus: Interactable; prompt: string }
   | { kind: "box"; index: number; prompt: string }
+  | { kind: "escape"; prompt: string }
   | { kind: "gravity"; prompt: string }
   | { kind: "prop"; use: PropUse; prompt: string }
   | { kind: "computer"; computer: ComputerPoint; prompt: string }
@@ -800,6 +812,8 @@ export interface SpaceView {
   doors: ReadonlyMap<number, DoorState>;
   failed: ReadonlyMap<number, string>;
   boxes: BoxDoors;
+  /** The escape hatch's lid; undefined while nobody has touched it. */
+  escape: DoorState | undefined;
   /** The room's use points, and the keys of the uses not on offer now. */
   consoles: readonly ComputerPoint[];
   uses: readonly PropUse[];
@@ -822,19 +836,20 @@ const NO_TARGET: SpaceTarget = { kind: "none", prompt: null };
  *
  * 1. a way or a terminal (`focusOf`): they are what a room is for;
  * 2. a police box;
- * 3. what is only read off a wall: a placard, a poster, a machine, a screen
+ * 3. the escape hatch, whose Space opens and closes its lid;
+ * 4. what is only read off a wall: a placard, a poster, a machine, a screen
  *    (0.22 R13);
- * 4. a gravity console: its Space is the switch, not the room's reading;
- * 5. a prop with a use of its own, the nearest;
- * 6. a computer that reads the room (spec 3a);
- * 7. with nothing at all in focus, getting off the hoverboard, so a ride
+ * 5. a gravity console: its Space is the switch, not the room's reading;
+ * 6. a prop with a use of its own, the nearest;
+ * 7. a computer that reads the room (spec 3a);
+ * 8. with nothing at all in focus, getting off the hoverboard, so a ride
  *    never keeps the player from anything.
  *
  * One exception: a small prop the player looks right at (`aimedUse`) goes
  * before a terminal and what is only read, since it lies on their desk or
  * bench, and before the use of a large prop (the gun, a cloud, the board),
  * whose bench or floor it can share. It never goes before a way, a police
- * box or a gravity console.
+ * box, the escape hatch or a gravity console.
  */
 export function spaceTarget(view: SpaceView): SpaceTarget {
   const { room, player } = view;
@@ -849,11 +864,13 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   const focus = focusOf(room, player, view.doors, view.failed);
   const reads = focus !== null && isReadingKind(focus.kind);
   const box = boxFocus(room, player, view.boxes);
+  const hatch = escapeFocus(room, player);
   const fixture = focus === null ? undefined : room.fixtures[focus.index];
   if (
     fixture !== undefined &&
     (reads || fixture.kind === "terminal") &&
-    box === null
+    box === null &&
+    !hatch
   ) {
     const small = aimedAt(wallPoint(fixture.slot));
     if (small !== null) return propTarget(small);
@@ -861,6 +878,11 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   if (focus !== null && !reads)
     return { kind: "fixture", focus, prompt: focus.prompt };
   if (box !== null) return { kind: "box", ...box };
+  if (hatch)
+    return {
+      kind: "escape",
+      prompt: view.escape?.target === 1 ? "SPACE CLOSE" : "SPACE OPEN",
+    };
   if (focus !== null) return { kind: "fixture", focus, prompt: focus.prompt };
   if (nearestFaced(view.consoles, player) !== null)
     return { kind: "gravity", prompt: "SPACE GRAVITY" };
@@ -937,6 +959,8 @@ export function createSession(opts: SessionOptions): Session {
    * (`boxKey`).
    */
   let boxes = new Map<number, DoorState>();
+  /** The escape hatch's lid, undefined until Space first opens it. */
+  let escape: DoorState | undefined;
   let doorOpen = new Map<string, number>();
   let player: Player | null = null;
   let previous: Player | null = null;
@@ -1352,7 +1376,7 @@ export function createSession(opts: SessionOptions): Session {
     if (still) stopWhatRuns();
     const glow = flashAt(seconds - flashFrom);
     if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
-      return UNTOUCHED;
+      return still ? UNTOUCHED_STILL : UNTOUCHED;
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
     for (const [index, since] of sent) {
@@ -1369,7 +1393,7 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
-    return { poses, flash: glow };
+    return { poses, flash: glow, still };
   };
 
   /**
@@ -1524,11 +1548,14 @@ export function createSession(opts: SessionOptions): Session {
       player = { ...at, vx: 0, vz: 0, pitch: 0, bob: 0 };
       doors = new Map();
       boxes = new Map();
+      escape = undefined;
       doorOpen = new Map();
       failed = new Map();
       faults = new Map();
       faultNow = new Map();
     }
+    // The room gone dark has no hatch, so its lid is forgotten too.
+    if (room.escape === undefined) escape = undefined;
     previous = player;
     prefetched = new Set();
     computers = computersOf(room, place);
@@ -2662,6 +2689,7 @@ export function createSession(opts: SessionOptions): Session {
           doors,
           failed,
           boxes,
+          escape,
           consoles: gravityConsoles,
           uses: propUses,
           busy: busyUses(),
@@ -2694,6 +2722,12 @@ export function createSession(opts: SessionOptions): Session {
         }
         case "box":
           pressedBox = space.index;
+          break;
+        case "escape":
+          escape = {
+            open: escape?.open ?? 0,
+            target: escape?.target === 1 ? 0 : 1,
+          };
           break;
         case "gravity":
           // On the board it is always the way to 300G: a ride is never
@@ -2741,6 +2775,7 @@ export function createSession(opts: SessionOptions): Session {
     const faultsBefore = faults;
     doors = stepDoors(room, player, doors, pressedDoor, failed, shut);
     boxes = stepBoxDoors(room, boxes, pressedBox);
+    escape = stepEscape(escape);
     for (const c of doorCues(room, player, targetsBefore, doorTargets()))
       cue(c);
     faults = stepFaults(room, player, faults, failed, pressedWay, doors);
@@ -2750,6 +2785,7 @@ export function createSession(opts: SessionOptions): Session {
     for (const [index, state] of doors)
       doorOpen.set(doorKey(index), state.open);
     for (const [index, state] of boxes) doorOpen.set(boxKey(index), state.open);
+    if (escape !== undefined) doorOpen.set(ESCAPE_KEY, escape.open);
     // The walk-in latch holds until the player has stepped
     // `BOX_LATCH_CLEAR` away from the latched box's front, whatever its
     // doors do meanwhile, so a player who steps out of the arrival box

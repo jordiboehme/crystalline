@@ -64,6 +64,7 @@ import { VARIANT_COUNTS } from "./variants";
 import { ACCENT_STRIPE } from "../render/geometry";
 import { DECAL_TILES } from "../render/textures";
 import { bayNumber, deckNumber } from "./decals";
+import { escapeFits } from "./escape";
 import { CELL } from "./units";
 import type {
   Box,
@@ -795,6 +796,49 @@ describe("row", () => {
     ]);
     expect(curios).toHaveLength(1);
     expect(curios[0]?.kind).toBe("pocket-console");
+  });
+});
+
+describe("the showcase halls' escape hatches", () => {
+  const halls = [
+    ["the gallery", galleryRoom(), 0],
+    ["the variants hall", variantsHallRoom(), 1],
+  ] as const;
+
+  it("hang on a free bay wall, with no prop and no decal on the edge", () => {
+    // Mutation caught: a hatch on a prop's or a decal's edge, on the hall's
+    // wall, or both of one variant.
+    for (const [name, room, variant] of halls) {
+      const e = room.escape!;
+      expect(e.variant, name).toBe(variant);
+      expect(escapeFits(room)(e.slot), name).toBe(true);
+      const k = edgeKey(e.slot);
+      const taken = [
+        ...room.props.filter((p) => p.anchor !== "floor"),
+        ...room.decals.filter((d) => d.on === "wall"),
+      ].map((p) => edgeKey(anchorEdge(p)));
+      expect(taken, name).not.toContain(k);
+      expect(
+        room.bays.some(
+          (b) =>
+            e.slot.x >= b.x0 &&
+            e.slot.x < b.x1 &&
+            e.slot.y >= b.y0 &&
+            e.slot.y < b.y1,
+        ),
+        name,
+      ).toBe(true);
+    }
+  });
+
+  it("sit after the curios and before the finish, and only there", () => {
+    for (const [name, room] of halls) {
+      const keys = Object.keys(room);
+      expect(keys.indexOf("escape"), name).toBe(keys.indexOf("curios") + 1);
+      expect(keys.indexOf("finish"), name).toBe(keys.indexOf("escape") + 1);
+    }
+    expect(heroHallRoom().escape).toBeUndefined();
+    expect(liftsHallRoom().escape).toBeUndefined();
   });
 });
 

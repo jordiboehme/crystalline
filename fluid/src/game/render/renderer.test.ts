@@ -8,8 +8,9 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { heroHallRoom } from "../world/canned";
-import { BLINK_CHANNELS } from "./blink";
+import { galleryRoom, heroHallRoom } from "../world/canned";
+import { ESCAPE_KEY } from "../world/escape";
+import { BLINK_CHANNELS, BLINK_LOW } from "./blink";
 import { FLASH_TINT } from "./flash";
 import { createRenderer } from "./renderer";
 import { contactShadows } from "./shadows";
@@ -136,6 +137,52 @@ describe("setGone", () => {
   });
 });
 
+describe("the escape hatch's light", () => {
+  it("is drawn only while the lid is open, flashing, and steady when told to hold still", () => {
+    // Mutation caught: `extras.still` not handed on to the movers.
+    const { gl } = loggingGl();
+    let gains: number[] = [];
+    const answers: Record<string, unknown> = {
+      getUniformLocation: (_program: unknown, name: string) => name,
+      uniform1f: (name: string, v: number) => {
+        if (name === "uGain") gains.push(v);
+      },
+      checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+    };
+    const spy = new Proxy(gl, {
+      get: (target, name): unknown =>
+        answers[name as string] ?? Reflect.get(target, name),
+    });
+    const room = galleryRoom();
+    const renderer = createRenderer(spy, { color: "rgba8", maxLayers: 256 });
+    renderer.setRoom(room);
+    renderer.resize(320, 200);
+    const lows = (open: number, seconds: number, still: boolean) => {
+      gains = [];
+      renderer.draw(
+        { eye: [2, 1.6, 2], yaw: 0, pitch: 0 },
+        new Float32Array(room.lights.length),
+        seconds,
+        new Map([[ESCAPE_KEY, open]]),
+        new Map(),
+        new Float32Array(BLINK_CHANNELS),
+        { poses: new Map(), flash: 0, still },
+      );
+      return {
+        drawn: gains.length,
+        low: gains.filter((g) => g === BLINK_LOW).length,
+      };
+    };
+    const shut = lows(0, 0.7, false);
+    const lit = lows(1, 0.2, false);
+    const dim = lows(1, 0.7, false);
+    const still = lows(1, 0.7, true);
+    expect(lit.drawn).toBe(shut.drawn + 1);
+    expect(dim).toEqual({ drawn: lit.drawn, low: lit.low + 1 });
+    expect(still).toEqual(lit);
+  });
+});
+
 describe("the flash", () => {
   /** A renderer on a context that writes down the flash's uniforms. */
   const flashing = () => {
@@ -165,7 +212,7 @@ describe("the flash", () => {
         new Map(),
         new Map(),
         new Float32Array(BLINK_CHANNELS),
-        { poses: new Map(), flash },
+        { poses: new Map(), flash, still: false },
       );
     return { draw, sent };
   };
