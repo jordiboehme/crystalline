@@ -73,6 +73,8 @@ class Meter:
     """
 
     requests: int = 0
+    unmeasured: int = 0
+    """The answers among them without token counts."""
     input_tokens: int = 0
     """With the cache reads and writes."""
     output_tokens: int = 0
@@ -93,6 +95,8 @@ class Meter:
         whole run.
         """
         self.requests += 1
+        if usage.unmeasured_requests:
+            self.unmeasured += 1
         self.input_tokens += usage.input_tokens
         self.output_tokens += usage.output_tokens
         self.cache_read_tokens += usage.cache_read_tokens
@@ -114,21 +118,20 @@ class Meter:
 
     def report(self, model_id: str) -> list[dict[str, Any]]:
         """The `usage` of the run record: an entry for the run's one model, none without an
-        answer. `input` is without the cached tokens, and the cost is in millionths of a US
-        dollar, left out when it is unknown.
+        answer. `input` is without the cached tokens. When no answer had token counts, they
+        are left out: they are unknown, not zero. The cost is in millionths of a US dollar,
+        left out when it is unknown.
         """
         if self.requests == 0:
             return []
-        read, written = self.cache_read_tokens, self.cache_write_tokens
-        entry: dict[str, Any] = {
-            "model": model_id,
-            "input": max(self.input_tokens - read - written, 0),
-            "output": self.output_tokens,
-            "cache_read": read,
-            "cache_write": written,
-            # Bedrock is paid per call.
-            "billing": "api",
-        }
+        # Bedrock is paid per call.
+        entry: dict[str, Any] = {"model": model_id, "billing": "api"}
+        if self.unmeasured < self.requests:
+            read, written = self.cache_read_tokens, self.cache_write_tokens
+            entry["input"] = max(self.input_tokens - read - written, 0)
+            entry["output"] = self.output_tokens
+            entry["cache_read"] = read
+            entry["cache_write"] = written
         if self.cost_error is None:
             millionths = (self.cost * _MTOK).to_integral_value(rounding=ROUND_HALF_UP)
             entry["cost_microusd"] = int(millionths)

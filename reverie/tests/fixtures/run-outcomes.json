@@ -906,6 +906,18 @@
       "kept": [{"model": "us.anthropic.claude-sonnet-5-6", "output": 50, "cache_read": 0, "cache_write": 0, "billing": "api"}]
     },
     {
+      "name": "a run of only unmeasured answers has no token numbers",
+      "meter": { "requests": 2, "unmeasured": 2, "cost_error": "no token counts in the answer" },
+      "sent": [{"model": "us.anthropic.claude-sonnet-5-6", "billing": "api"}],
+      "kept": [{"model": "us.anthropic.claude-sonnet-5-6", "billing": "api"}]
+    },
+    {
+      "name": "a run with some unmeasured answers sends the known sum",
+      "meter": { "requests": 2, "unmeasured": 1, "input_tokens": 1000, "output_tokens": 50, "cost_error": "no token counts in the answer" },
+      "sent": [{"model": "us.anthropic.claude-sonnet-5-6", "input": 1000, "output": 50, "cache_read": 0, "cache_write": 0, "billing": "api"}],
+      "kept": [{"model": "us.anthropic.claude-sonnet-5-6", "input": 1000, "output": 50, "cache_read": 0, "cache_write": 0, "billing": "api"}]
+    },
+    {
       "name": "a run with no answer sends nothing",
       "meter": {},
       "sent": [],
