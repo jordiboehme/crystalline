@@ -131,18 +131,17 @@
  * it: one soft green flash over the picture (`flashAt`, handed to each frame)
  * and its sound. For `FLASH_PAUSE_S` no gun is on offer, whatever place the
  * player is in by then; a new place drops the flash and keeps the pause, both
- * run on the station's clock, and reduced motion leaves the flash out. Space
- * gets off the board again only when nothing at all is in focus, so a ride
- * never keeps the player from a door or a terminal; no prompt says so but the
- * notice at the start. `stopHover` is the one way off: the board is back at
- * rest and a player who stands there is put beside it (`freeSpot`). 300G and
- * the ride end each other. A ride belongs to one visit: a new room ends it
- * once it is entered, so a load that fails keeps it; a text change, the dark
- * room and a lost GPU keep it, and a reshape does while the new room has a
- * board. It goes on under an overlay and holds still in a pause, since the
- * float runs on the station's clock.
- * A cloud stays away through the same; a blade is out again after a
- * reshape.
+ * run on the station's clock, and reduced motion leaves the flash out. A new
+ * session starts with the pause. Space gets off the board again only when
+ * nothing at all is in focus, so a ride never keeps the player from a door or
+ * a terminal; no prompt says so but the notice at the start. `stopHover` is
+ * the one way off: the board is back at rest and a player who stands there is
+ * put beside it (`freeSpot`). 300G and the ride end each other. A ride
+ * belongs to one visit: a new room ends it once it is entered, so a load that
+ * fails keeps it; a text change, the dark room and a lost GPU keep it, and a
+ * reshape does while the new room has a board. It goes on under an overlay
+ * and holds still in a pause, since the float runs on the station's clock. A
+ * cloud stays away through the same; a blade is out again after a reshape.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -345,6 +344,7 @@ import {
   type DoorState,
   type Interactable,
   type Travel,
+  type WallPoint,
 } from "./world/interact";
 import {
   armFault,
@@ -822,7 +822,9 @@ const NO_TARGET: SpaceTarget = { kind: "none", prompt: null };
  *
  * One exception: a small prop the player looks right at (`aimedUse`) goes
  * before a terminal and what is only read, since it lies on their desk or
- * bench. It never goes before a way or a police box.
+ * bench, and before the use of a large prop (the gun, a cloud, the board),
+ * whose bench or floor it can share. It never goes before a way, a police
+ * box or a gravity console.
  */
 export function spaceTarget(view: SpaceView): SpaceTarget {
   const { room, player } = view;
@@ -831,6 +833,9 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
     use,
     prompt: promptOf(use.kind, view.retracted.has(propUseKey(use))),
   });
+  /** The small thing looked right at, nearer to the view's middle than `rival`. */
+  const aimedAt = (rival: WallPoint): PropUse | null =>
+    aimedUse(view.uses, player, view.eye, rival, view.busy, view.retracted);
   const focus = focusOf(room, player, view.doors, view.failed);
   const reads = focus !== null && isReadingKind(focus.kind);
   const box = boxFocus(room, player, view.boxes);
@@ -840,15 +845,7 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
     (reads || fixture.kind === "terminal") &&
     box === null
   ) {
-    const wall = wallPoint(fixture.slot);
-    const small = aimedUse(
-      view.uses,
-      player,
-      view.eye,
-      wall,
-      view.busy,
-      view.retracted,
-    );
+    const small = aimedAt(wallPoint(fixture.slot));
     if (small !== null) return propTarget(small);
   }
   if (focus !== null && !reads)
@@ -858,7 +855,11 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   if (nearestFaced(view.consoles, player) !== null)
     return { kind: "gravity", prompt: "SPACE GRAVITY" };
   const use = propFocus(view.uses, player, view.busy);
-  if (use !== null) return propTarget(use);
+  if (use !== null) {
+    // Only a large prop has no `mid`: a small thing keeps the nearest's rule.
+    const small = use.mid === null ? aimedAt(use.point) : null;
+    return propTarget(small ?? use);
+  }
   const computer = computerFocus(view.computers, player, room.title);
   if (computer !== null) return { kind: "computer", prompt: computer.prompt };
   return view.riding ? { kind: "offBoard", prompt: null } : NO_TARGET;
@@ -952,9 +953,11 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * The big gun's last shot, in seconds on the station's clock: its pause
    * counts from here. It is the session's, so no other gun and no other
-   * place gets round it.
+   * place gets round it. It starts at 0, where the clock starts: a new
+   * session cannot know when the one before it fired (a reload, the page
+   * left and opened again), so it starts with the pause.
    */
-  let firedAt = -Infinity;
+  let firedAt = 0;
   /** The shot whose flash is showing; every entry drops it. */
   let flashFrom = -Infinity;
   /**
@@ -1328,8 +1331,8 @@ export function createSession(opts: SessionOptions): Session {
   const extrasAt = (seconds: number): FrameExtras => {
     const still = keepStill();
     if (still) stopWhatRuns();
-    const flash = flashAt(seconds - flashFrom);
-    if (room === null || (gone.size === 0 && blades.size === 0 && flash === 0))
+    const glow = flashAt(seconds - flashFrom);
+    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
       return UNTOUCHED;
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
@@ -1347,7 +1350,7 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
-    return { poses, flash };
+    return { poses, flash: glow };
   };
 
   /**

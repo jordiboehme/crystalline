@@ -15,6 +15,7 @@ import {
   stepPatch,
   terminalPatch,
 } from "./effects";
+import { FLASH_RISE_S } from "../render/flash";
 import { patchLength, valueAt, type Patch, type Voice } from "./patch";
 
 const DOORS: readonly DoorSound[] = [
@@ -203,8 +204,7 @@ describe("effects", () => {
     }
     // The thud: low, sharp and on the flash's peak.
     const thud = after.find((v) => v.env.a <= 0.01 && hz(v, v.at) < 200);
-    expect(thud?.at).toBeGreaterThan(0.08);
-    expect(thud?.at).toBeLessThanOrEqual(0.14);
+    expect(thud?.at).toBe(FLASH_RISE_S);
     // The tail: starts no earlier than the thud, falls and outlasts it.
     const tail = after.find((v) => v.length > 0.5);
     expect(tail?.at).toBeGreaterThanOrEqual(thud!.at);

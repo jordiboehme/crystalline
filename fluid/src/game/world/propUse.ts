@@ -163,7 +163,7 @@ export function propFocus(
 /** How near to the view's middle a small thing must be to be looked right at, in radians. */
 export const AIM = (8 * Math.PI) / 180;
 
-/** The height of a fixture's middle, in metres: where on its wall one looks at it. */
+/** The height of a fixture's or a large prop's middle, in metres: where one looks at it. */
 const FIXTURE_MID = 1.3;
 
 /** The angle between the view of `player`, pitch included, and a point in metres. */
@@ -187,14 +187,14 @@ function offView(
 
 /**
  * The small use the player looks right at, or null: the one nearest to the
- * view's middle, within `AIM` of it and nearer to it than `rival`, the wall
- * point of the fixture in focus behind it. It must be in reach like any
+ * view's middle, within `AIM` of it and nearer to it than `rival`, the use
+ * point of the fixture or the large prop it competes with. It must be in reach like any
  * other (`nearestFaced`) and not `busy`. `eye` is the height the view is
  * drawn from, in metres. A sword in `retracted` is looked at by its hilt as
  * well as by the middle of the whole sword, whichever is nearer.
  *
- * A small thing lies on a terminal's desk or a machine's bench, so without
- * this the fixture would always take its Space.
+ * A small thing lies on a terminal's desk, a machine's bench or the gun's,
+ * so without this what it lies on would take its Space.
  */
 export function aimedUse(
   uses: readonly PropUse[],
