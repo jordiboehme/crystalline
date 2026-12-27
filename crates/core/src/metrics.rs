@@ -795,18 +795,20 @@ pub fn runner_asked(lp: Loop) {
 }
 
 /// Whether there is an agent that runs `lp`. Without one there is no series.
-/// Until the first question the gauge tells the seconds since the start of
-/// the metrics. More agents change nothing.
+/// Until the first question the gauge tells the seconds since the loop got
+/// its agent, or since this process first heard of it. Saying it again, or
+/// that there are more agents, does not set the seconds back.
 pub fn loop_has_agent(lp: Loop, yes: bool) {
-    with_state(|state| {
-        let started = Reading::Since(state.started);
-        change_gauge(&LOOP_LAST_SEEN, |readings| {
-            if yes {
-                readings.entry(loop_tags(lp)).or_insert(started);
-            } else {
-                readings.remove(&loop_tags(lp));
-            }
-        });
+    if !on() {
+        return;
+    }
+    let came = Reading::Since(Instant::now());
+    change_gauge(&LOOP_LAST_SEEN, |readings| {
+        if yes {
+            readings.entry(loop_tags(lp)).or_insert(came);
+        } else {
+            readings.remove(&loop_tags(lp));
+        }
     });
 }
 
@@ -855,7 +857,6 @@ struct State {
     domains: bool,
     output: Output,
     gauges: Arc<Gauges>,
-    started: Instant,
     /// The model ids that were sent, at most [`MODELS_MAX`].
     models: Mutex<BTreeSet<String>>,
 }
@@ -871,7 +872,6 @@ impl State {
             domains: options.domains,
             output: Output::Meter(instruments),
             gauges,
-            started: Instant::now(),
             models: Mutex::default(),
         }
     }
@@ -1485,11 +1485,18 @@ mod tests {
         loop_has_agent(Loop::Reflect, false);
         assert_eq!(seen(), [], "no agent, no series");
 
-        // One that never asked counts from the start of the metrics.
+        // One that never asked counts from when it came, however long the
+        // server runs already.
+        std::thread::sleep(pause);
+        let came = Instant::now();
+        loop_has_agent(Loop::Reflect, true);
+        assert!(age("reflect") <= came.elapsed().as_secs_f64());
+        assert_eq!(seen().len(), 1, "evolve has none");
+
+        // Hearing of agents again does not set that back.
         std::thread::sleep(pause);
         loop_has_agent(Loop::Reflect, true);
         assert!(age("reflect") >= pause.as_secs_f64());
-        assert_eq!(seen().len(), 1, "evolve has none");
 
         let before = Instant::now();
         runner_asked(Loop::Reflect);
@@ -1508,6 +1515,12 @@ mod tests {
         loop_has_agent(Loop::Reflect, false);
         assert_eq!(seen().len(), 1);
         age("evolve");
+
+        // The first agent after the last one was removed starts at zero.
+        std::thread::sleep(pause);
+        let came = Instant::now();
+        loop_has_agent(Loop::Reflect, true);
+        assert!(age("reflect") <= came.elapsed().as_secs_f64());
     }
 
     #[test]
