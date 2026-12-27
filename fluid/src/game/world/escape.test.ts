@@ -254,6 +254,8 @@ describe("what is outside", () => {
   it("shows the same outside for the same room, gags about 1 in 12", () => {
     expect(OUTSIDE_IDS).toHaveLength(19);
     expect(new Set(OUTSIDE_IDS).size).toBe(19);
+    // A room stores the place in the list, so a view keeps its place.
+    expect(OUTSIDE_IDS[6]).toBe("sun-ring");
     expect(OUTSIDE_WEIGHTS).toEqual([
       ...Array.from({ length: 14 }, () => 4),
       ...Array.from({ length: 5 }, () => 1),

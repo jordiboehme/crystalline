@@ -305,7 +305,7 @@ export function escapePatch(open: boolean): Patch {
     voices: [
       voice(
         "sine",
-        0.8,
+        0.5,
         0.18,
         { a: 0.003, d: 0.12, s: 0.35, r: 0.3 },
         { at: SHUT_S, pitch: sweep(75, 36, SHUT_S, SHUT_S + 0.3) },

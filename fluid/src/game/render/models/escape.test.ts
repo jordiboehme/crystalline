@@ -47,15 +47,21 @@ const hatch = (variant: 0 | 1, side: Side = "n"): EscapeHatch => ({
 });
 
 /** The hatch built whole: its fixed mesh, its movers and every part of each. */
-function build(variant: 0 | 1, side: Side = "n") {
+function build(variant: 0 | 1, side: Side = "n", dark = false) {
   const e = hatch(variant, side);
   const b = createBuilder();
   const parts: Part[] = [];
-  const movers = buildEscape(recordingKitAt(b, parts), e, LOOK, PANE_LAYER);
+  const movers = buildEscape(
+    recordingKitAt(b, parts),
+    e,
+    LOOK,
+    PANE_LAYER,
+    dark,
+  );
   const [lid, light] = movers;
   if (lid === undefined || light === undefined) throw new Error("no movers");
   const lidParts: Part[] = [];
-  escapeLid(recordingKitAt(createBuilder(), lidParts), e, LOOK);
+  escapeLid(recordingKitAt(createBuilder(), lidParts), e, LOOK, dark);
   escapeLight(recordingKitAt(createBuilder(), parts), e, LOOK);
   parts.push(...lidParts);
   return {
@@ -80,9 +86,13 @@ const isBlack = (t: readonly number[]) => t[0]! < 0.05;
 
 describe("the escape hatch's model", () => {
   it("is sound, flush and light, in both variants on every wall", () => {
-    for (const variant of [0, 1] as const)
+    for (const [variant, dark] of [
+      [0, false],
+      [1, false],
+      [1, true],
+    ] as const)
       for (const side of SIDES) {
-        const { f, body, parts, movers } = build(variant, side);
+        const { f, body, parts, movers } = build(variant, side, dark);
         const meshes = [body, ...movers.map((m) => m.mesh)];
         for (const m of meshes) expect(worstWinding(m)).toBeGreaterThan(0.999);
         const at = meshes.flatMap(positions).map((p) => toLocal(f, p));
@@ -193,6 +203,38 @@ describe("the escape hatch's model", () => {
         const face = Math.max(...band.points.map((q) => toLocal(f, q)[1]));
         for (const [, d] of depths) expect(d).toBeCloseTo(face + DECAL_LIFT, 6);
       }
+  });
+
+  it("lets the word and its band glow a little in a dark room, and only there", () => {
+    // Mutations caught: a lid nobody can read in the dark, one that glows in
+    // a bright room or shines like a lamp, the whole lid lit.
+    for (const variant of [0, 1] as const) {
+      const [lit, dark] = [build(variant), build(variant, "n", true)];
+      expect(lit.lidParts.every((p) => p.flag === FLAG.lit)).toBe(true);
+      const glow = dark.lidParts.filter((p) => p.flag === FLAG.emissive);
+      const bands = glow.filter((p) => p.method === "extrude");
+      const words = glow.filter((p) => p.method === "panel");
+      expect(bands).toHaveLength(1);
+      expect(words).toHaveLength(inkOf(lit.lidParts, isRed).length);
+      expect(glow).toHaveLength(bands.length + words.length);
+      /** How bright a glowing part is drawn; a screen shines 1.4 times its tint. */
+      const light = (p: Part) => {
+        const [r, g, b] = p.tint!;
+        return 1.4 * (0.2126 * r + 0.7152 * g + 0.0722 * b);
+      };
+      // Bright enough to read, well under the bloom, the word dark on it.
+      for (const p of glow)
+        for (const c of p.tint!)
+          expect(c * 1.4).toBeLessThan(LOOK.bloom.threshold * 0.6);
+      expect(light(bands[0]!)).toBeGreaterThan(0.15);
+      for (const p of words) {
+        expect(p.tint![0]).toBeGreaterThan(5 * p.tint![1]);
+        expect(light(bands[0]!) / light(p)).toBeGreaterThan(3);
+      }
+      // The same shapes in the same places, and nothing else changed.
+      expect(positions(dark.lid.mesh)).toEqual(positions(lit.lid.mesh));
+      expect(dark.body).toEqual(lit.body);
+    }
   });
 
   it("carries the quarantine word over the numbers inside the lid of variant 1 only", () => {

@@ -1038,7 +1038,7 @@ describe("heavy gravity (the gravity console)", () => {
 
   // Mutation caught: the bob left as it is while heavy.
   it("bobs slower and deeper", () => {
-    // Period about 1.6 times: phase gained over the second second.
+    // Period about twice as long: phase gained over the second second.
     const gain = (heavy: boolean) => {
       const first = runIn(
         open,
@@ -1049,8 +1049,8 @@ describe("heavy gravity (the gravity console)", () => {
       const second = runIn(open, first, { ...idle, forward: 1, heavy }, 15);
       return second.bob - first.bob;
     };
-    expect(gain(false) / gain(true)).toBeGreaterThan(1.55);
-    expect(gain(false) / gain(true)).toBeLessThan(1.7);
+    expect(gain(false) / gain(true)).toBeGreaterThan(1.95);
+    expect(gain(false) / gain(true)).toBeLessThan(2.1);
     let deep = 0;
     let shallow = 0;
     const p = runIn(
@@ -1439,7 +1439,7 @@ describe("the ride's eye", () => {
     // caught: the heavy bob taken whole at once (3 cm for a heavy walk), or
     // eased in while the board still sinks (the deep bob comes on top of
     // the end of the lift).
-    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 1.6);
+    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 2);
     for (const risen of [5, 8, 12, 40])
       for (let phase = 0; phase < 24; phase++) {
         let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };

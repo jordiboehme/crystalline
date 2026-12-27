@@ -296,8 +296,8 @@ export function wheelStation(ctx: Ctx, t: number): void {
   rect(ctx, "#ffd36a", 50, 57, 8, 2.5);
 }
 
-/** A world shaped like a ring, a thin bright band right round its sun. */
-export function ringWorld(ctx: Ctx, t: number): void {
+/** A ring right round a sun, a thin bright band with land and sea on it. */
+export function sunRing(ctx: Ctx, t: number): void {
   starfield(ctx, "ring", 90);
   const turn = -0.42;
   ctx.save();

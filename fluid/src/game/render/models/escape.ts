@@ -15,7 +15,8 @@
  *   as the bore, cut back at the corners so that the collar hides them.
  * - **Lid** (a `wing` mover). A disc over the collar's front, cut in three
  *   so that a yellow band runs across its middle in the same face, with
- *   `MARKS.escapeWord` on it in red; and a plug behind it that fills the
+ *   `MARKS.escapeWord` on it in red (in a dark room both shine a little by
+ *   themselves, `NIGHT`, or nobody could read them); and a plug behind it that fills the
  *   mouth of the bore, so the open lid is seen to be thick. Variant 1 has
  *   `MARKS.quarantineWord` over the six numbers on the plug's inner face,
  *   in black. The hinge is on the left, so the lid opens to the left and
@@ -76,6 +77,12 @@ const BAND = 0.09;
 const YELLOW: Rgb = [0.92, 0.72, 0.08];
 const RED: Rgb = [0.72, 0.04, 0.03];
 const BLACK: Rgb = [0.01, 0.01, 0.012];
+/**
+ * How much of its colour the band and the word keep where they shine by
+ * themselves: enough to read from where the hatch is used, far under the
+ * bloom.
+ */
+const NIGHT = 0.2;
 /**
  * The pane's tint, a plain grey. A screen shines 1.4 times as bright as its
  * picture, and in white a sunny view lost its colours in the glow: with
@@ -153,10 +160,20 @@ function buildBody(kitAt: KitAt, f: Frame, s: Surfaces, pane: number): void {
   k.cylinder(0, 0.07, 1.9, 1.97, 0.036, 8, s.tinted(shade(LAMP_TINT, 0.25)));
 }
 
-/** The lid, shut, built into the kits `kitAt` makes. */
-export function escapeLid(kitAt: KitAt, e: EscapeHatch, look: Look): void {
+/**
+ * The lid, shut, built into the kits `kitAt` makes; in a `dark` room its
+ * band and its word glow.
+ */
+export function escapeLid(
+  kitAt: KitAt,
+  e: EscapeHatch,
+  look: Look,
+  dark = false,
+): void {
   const f = frameForSlot(e.slot);
   const s = surfaces(look);
+  const sign = (tint: Rgb) =>
+    dark ? s.glow(shade(tint, NIGHT)) : s.tinted(tint);
   const k = kitAt(f);
   const front = PROUD + LID_THICK;
   // The disc's rim, cut where the band's edges cross it.
@@ -176,14 +193,14 @@ export function escapeLid(kitAt: KitAt, e: EscapeHatch, look: Look): void {
     [...band, ...under, rim(LID, 1 - cut / (2 * Math.PI)), rim(LID, 0)],
     PROUD,
     front,
-    s.tinted(YELLOW),
+    sign(YELLOW),
   );
   markLines(
     k,
     MARKS.escapeWord,
     [-0.35, 0.35, CENTRE - 0.06, CENTRE + 0.06],
     front + DECAL_LIFT,
-    s.tinted(RED),
+    sign(RED),
   );
   k.extrude(
     discOutline(0, CENTRE, PLUG, SEGMENTS),
@@ -236,13 +253,15 @@ export function escapeLight(kitAt: KitAt, e: EscapeHatch, look: Look): void {
 /**
  * Builds the hatch into the room's own mesh and returns what moves: the
  * lid and the light, both under `ESCAPE_KEY`, so one fraction drives both.
- * `pane` is the texture layer of the view outside (`layerPlan`).
+ * `pane` is the texture layer of the view outside (`layerPlan`), and `dark`
+ * whether the room is a dark one (derelict; one gone dark has no hatch).
  */
 export function buildEscape(
   kitAt: KitAt,
   e: EscapeHatch,
   look: Look,
   pane: number,
+  dark = false,
 ): Mover[] {
   const f = frameForSlot(e.slot);
   buildBody(kitAt, f, surfaces(look), pane);
@@ -252,7 +271,7 @@ export function buildEscape(
     build: typeof escapeLid,
   ): Mover => {
     const b = createBuilder();
-    build((g) => createKit(b, g), e, look);
+    build((g) => createKit(b, g), e, look, dark);
     return {
       key: ESCAPE_KEY,
       part,

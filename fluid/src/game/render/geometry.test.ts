@@ -265,6 +265,17 @@ describe("buildRoomMesh details", () => {
     expect(worstWinding(withIt.static)).toBeGreaterThan(0.999);
   });
 
+  it("lights the hatch's word in a dark room alone", () => {
+    // Mutation caught: the room's condition not handed on to the hatch.
+    const glows = (condition: RoomSpec["condition"]) =>
+      buildRoomMesh({ ...galleryRoom(), condition }, LOOK)
+        .movers.filter((m) => m.key === ESCAPE_KEY && m.part === "wing")
+        .some((m) => all(m.mesh).some((v) => v.flag === FLAG.emissive));
+    expect(
+      (["clean", "construction", "dim", "derelict"] as const).map(glows),
+    ).toEqual([false, false, false, true]);
+  });
+
   it("hangs no lamp panel in the airlock, whose iris light is its lamp, and winds its whole shell and ring (M3 C24)", () => {
     // Mutation caught: the airlock's zone hanging a rectangular lamp panel
     // under its iris light, or a ring piece or shell face wound the wrong

@@ -101,7 +101,7 @@ export const HEAVY_FACTOR = 0.42;
  */
 const HEAVY_KEPT = 0.78;
 /** How much longer the heavy stride's period is than a light one's at the same input. */
-const HEAVY_BOB_PERIOD = 1.6;
+const HEAVY_BOB_PERIOD = 2;
 /** How much deeper the heavy head bob is. */
 const HEAVY_BOB_DEPTH = 1.6;
 /** How much faster than a walk the hoverboard glides: 8.4 m/s. */

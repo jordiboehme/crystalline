@@ -15,6 +15,11 @@ export const FLASH_RISE_S = 0.12;
 export const FLASH_FALL_S = 0.9;
 /** How much of the picture the flash takes at its strongest. */
 export const FLASH_PEAK = 0.4;
+/**
+ * The same in a dark room (a derelict one, or one gone dark), where the
+ * green is so much brighter than the room that half of it is enough.
+ */
+export const FLASH_PEAK_DARK = 0.2;
 /** How long after a shot the next one is possible, in seconds. */
 export const FLASH_PAUSE_S = 3;
 /** The flash's colour: a soft green. */
@@ -35,10 +40,14 @@ function climb(u: number): number {
   return slope * (u - EASE / 2);
 }
 
-/** 0 to FLASH_PEAK at `t` seconds after the shot, with a smooth start and end. */
-export function flashAt(t: number): number {
+/**
+ * How strong the flash is `t` seconds after the shot, with a smooth start
+ * and end: 0 to `FLASH_PEAK`, or to `FLASH_PEAK_DARK` in a `dark` room.
+ */
+export function flashAt(t: number, dark = false): number {
   if (t <= 0 || t >= FLASH_RISE_S + FLASH_FALL_S) return 0;
-  if (t < FLASH_RISE_S) return FLASH_PEAK * climb(t / FLASH_RISE_S);
+  const peak = dark ? FLASH_PEAK_DARK : FLASH_PEAK;
+  if (t < FLASH_RISE_S) return peak * climb(t / FLASH_RISE_S);
   const u = (t - FLASH_RISE_S) / FLASH_FALL_S;
-  return FLASH_PEAK * (1 - u * u * (3 - 2 * u));
+  return peak * (1 - u * u * (3 - 2 * u));
 }

@@ -84,7 +84,7 @@ export const OUTSIDE_IDS = [
   "wedge-ship",
   "slab-giant",
   "wheel-station",
-  "ring-world",
+  "sun-ring",
   "light-dome",
   "falling-whale",
   "giant-eye",

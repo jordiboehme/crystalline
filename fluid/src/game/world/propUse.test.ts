@@ -313,6 +313,21 @@ describe("aimedUse", () => {
     expect(seen(small(0, -REACH - 0.01))).toBeNull();
     expect(seen(small(0, -REACH + 0.01))).not.toBeNull();
   });
+
+  it("takes a sword by its hilt too, whether its blade is in or out", () => {
+    // Mutation caught: only the middle of the whole sword aimed at, so who
+    // looks at the hilt is offered nothing.
+    const plain: PropUse = { ...small(0, -1.1), kind: "sword", mid: 1.35 };
+    const sword: PropUse = { ...plain, hilt: 0.945 };
+    const seen = (height: number, use: PropUse = sword) =>
+      aimedUse([use], aim({ ...use, mid: height }), EYE_HEIGHT, null, NONE);
+    expect(seen(1.35)).toBe(sword);
+    expect(seen(0.945)).toBe(sword);
+    expect(seen(0.845)).toBe(sword);
+    expect(seen(0.945, plain)).toBeNull();
+    // Under the hilt's own cone of AIM there is nothing.
+    expect(seen(0.6)).toBeNull();
+  });
 });
 
 describe("promptOf", () => {

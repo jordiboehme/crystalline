@@ -104,7 +104,7 @@ import {
 import { FLIGHT_S } from "./world/flight";
 import { propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
-import { FLASH_PAUSE_S, FLASH_PEAK } from "./render/flash";
+import { FLASH_PAUSE_S, FLASH_PEAK, FLASH_PEAK_DARK } from "./render/flash";
 import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
 import { dressingSites, wallAnchor } from "./world/sites";
 import {
@@ -6581,6 +6581,29 @@ describe("live changes (M4 C13 to C19)", () => {
       },
     );
 
+    it("flashes the big gun at half the strength once the room has gone dark", async () => {
+      // Mutation caught: only the room's condition asked, which stays as it
+      // was when the room goes dark in place.
+      facing.edit = (r) => withGun({ ...r, heroes: [] });
+      const session = await standIn(placeOf());
+      const peak = async () => {
+        await run(FLASH_PAUSE_S * 1000 + 100);
+        expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+        const from = renderer.draw.mock.calls.length;
+        tapSpace();
+        await run(1000);
+        const shown = renderer.draw.mock.calls.slice(from);
+        return Math.max(...shown.map((c) => c[6].flash));
+      };
+      expect(await peak()).toBeGreaterThan(0.3);
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(2000);
+      const dark = await peak();
+      expect(dark).toBeGreaterThan(0.15);
+      expect(dark).toBeLessThanOrEqual(FLASH_PEAK_DARK);
+    });
+
     it("forgets the cloud when the reshape has none", async () => {
       // Mutation caught: whatever stands at the cloud's index hidden.
       const { session } = await cloudless("no cloud");
@@ -8937,6 +8960,29 @@ describe("the flying cloud", () => {
   });
 });
 
+/**
+ * `room` with a gun `ahead` metres north of its spawn, a rack turned so
+ * that its front faces the player, behind them when `ahead` is below 0.
+ */
+function withGun(
+  room: RoomSpec,
+  ahead = 1.6,
+  kind: "gun-rack" | "gun-bench" = "gun-rack",
+): RoomSpec {
+  const gun = {
+    kind,
+    variant: 0,
+    x: room.spawn.x + 0.5,
+    y: room.spawn.y + 0.5 - ahead / CELL,
+    seed: 1,
+  };
+  const toPlayer = Math.sign(ahead);
+  const turn = [0, 1, 2, 3].find(
+    (turn) => heroPoint({ ...gun, turn }, true)!.inward[1] * toPlayer > 0.5,
+  )!;
+  return { ...room, heroes: [...room.heroes, { ...gun, turn }] };
+}
+
 describe("the big gun", () => {
   const hall = heroHallRoom();
   const empty: RoomSpec = {
@@ -8948,28 +8994,6 @@ describe("the big gun", () => {
     props: [],
   };
 
-  /**
-   * `room` with a gun `ahead` metres north of its spawn, a rack turned so
-   * that its front faces the player, behind them when `ahead` is below 0.
-   */
-  function withGun(
-    room: RoomSpec,
-    ahead = 1.6,
-    kind: "gun-rack" | "gun-bench" = "gun-rack",
-  ): RoomSpec {
-    const gun = {
-      kind,
-      variant: 0,
-      x: room.spawn.x + 0.5,
-      y: room.spawn.y + 0.5 - ahead / CELL,
-      seed: 1,
-    };
-    const toPlayer = Math.sign(ahead);
-    const turn = [0, 1, 2, 3].find(
-      (turn) => heroPoint({ ...gun, turn }, true)!.inward[1] * toPlayer > 0.5,
-    )!;
-    return { ...room, heroes: [...room.heroes, { ...gun, turn }] };
-  }
   const gunRoom = withGun(empty);
 
   afterEach(() => {
@@ -9048,6 +9072,30 @@ describe("the big gun", () => {
       expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
     },
   );
+
+  it("flashes at half the strength in a dark room", () => {
+    // Mutation caught: the flash of a bright room in the dark, where the
+    // same green is much brighter than the room.
+    const peakIn = (condition: RoomSpec["condition"]) => {
+      const { session } = stand({ ...gunRoom, condition });
+      tapSpace();
+      let peak = 0;
+      for (let t = 0; t < 40; t++) {
+        frames(1);
+        peak = Math.max(peak, flash()!);
+      }
+      session.dispose();
+      return peak;
+    };
+    for (const lit of ["clean", "construction", "dim"] as const) {
+      const peak = peakIn(lit);
+      expect(peak).toBeGreaterThan(0.3);
+      expect(peak).toBeLessThanOrEqual(FLASH_PEAK);
+    }
+    const dark = peakIn("derelict");
+    expect(dark).toBeGreaterThan(0.15);
+    expect(dark).toBeLessThanOrEqual(FLASH_PEAK_DARK);
+  });
 
   it("fires at most four times in 10 s of Space, never sooner than 3 s apart", () => {
     // Mutation caught: no pause, or one that a press restarts.
@@ -9873,9 +9921,9 @@ describe("what Space means", () => {
     expect(seen([x, 1.2, z])).toBe("SPACE FIRE");
   });
 
-  it("finds a sword whose blade is in by its hilt, beside a terminal", () => {
-    // Mutations caught: the hilt left out, taken for a lit blade too, or
-    // instead of the middle of the whole sword.
+  it("finds a sword by its hilt, the blade in or out, beside a terminal", () => {
+    // Mutations caught: the hilt left out, taken only once the blade is in,
+    // or instead of the middle of the whole sword.
     const terminal: Fixture = {
       ...gallery.fixtures.find((f) => f.kind === "terminal")!,
       slot: { x: 8, y: 8, side: "n" },
@@ -9906,7 +9954,7 @@ describe("what Space means", () => {
     const drawn = new Set([poseKey("curios", 0)]);
     expect(seen(hilt, drawn)).toBe("SPACE EXTEND");
     expect(seen(curioMid(sword), drawn)).toBe("SPACE EXTEND");
-    expect(seen(hilt, NO_KEYS)).toMatch(/^SPACE READ/);
+    expect(seen(hilt, NO_KEYS)).toBe("SPACE RETRACT");
     expect(seen(curioMid(sword), NO_KEYS)).toBe("SPACE RETRACT");
   });
 

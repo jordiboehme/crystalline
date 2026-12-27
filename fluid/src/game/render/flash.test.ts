@@ -5,6 +5,7 @@ import {
   FLASH_FALL_S,
   FLASH_PAUSE_S,
   FLASH_PEAK,
+  FLASH_PEAK_DARK,
   FLASH_RISE_S,
   FLASH_TINT,
   flashAt,
@@ -21,6 +22,17 @@ describe("the flash", () => {
     expect([FLASH_RISE_S, FLASH_FALL_S, FLASH_PEAK, FLASH_PAUSE_S]).toEqual([
       0.12, 0.9, 0.4, 3,
     ]);
+    expect(FLASH_PEAK_DARK).toBe(0.2);
+  });
+
+  it("is the same pulse at the lower peak in a dark room", () => {
+    // Mutations caught: the peak left at 0.4 in the dark, another length.
+    expect(flashAt(FLASH_RISE_S, true)).toBeCloseTo(FLASH_PEAK_DARK, 9);
+    for (const t of [-1, ...TIMES, 60])
+      expect(flashAt(t, true)).toBeCloseTo(
+        (flashAt(t) * FLASH_PEAK_DARK) / FLASH_PEAK,
+        9,
+      );
   });
 
   it("is a soft green", () => {

@@ -353,6 +353,8 @@ describe("the escape hatch", () => {
     // The thud is low, and lands as the lid meets the wall.
     const thud = close.voices.find((v) => v.wave === "sine")!;
     expect(thud.pitch[0]!.value).toBeLessThan(90);
+    // Mutation caught: the thud louder than it was tuned to be.
+    expect(thud.gain).toBe(0.5);
     expect(thud.at).toBeGreaterThan(0.15);
     expect(thud.at).toBeLessThan(0.3);
   });

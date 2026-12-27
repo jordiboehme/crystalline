@@ -139,10 +139,11 @@
  * station's clock and are worked out for each frame (`extrasAt`); with
  * reduced motion the cloud is gone and the blade switched at once, and both
  * stay so when the setting is switched off again. Space at the big gun fires
- * it: one soft green flash over the picture (`flashAt`, handed to each frame)
- * and its sound. For `FLASH_PAUSE_S` no gun is on offer, whatever place the
- * player is in by then; a new place drops the flash and keeps the pause,
- * both run on the station's clock, and reduced motion leaves the flash out.
+ * it: one soft green flash over the picture (`flashAt`, handed to each frame,
+ * weaker in a dark room) and its sound. For `FLASH_PAUSE_S` no gun is on
+ * offer, whatever place the player is in by then; a new place drops the
+ * flash and keeps the pause, both run on the station's clock, and reduced
+ * motion leaves the flash out.
  * A new session starts with the pause. Space at a field pack or a handheld
  * plays its start-up, and neither kind is on offer again until that sound
  * has ended (`startedUp`, on the station's clock, kept through a change of
@@ -878,7 +879,7 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   });
   /** The small thing looked right at, nearer to the view's middle than `rival`. */
   const aimedAt = (rival: WallPoint): PropUse | null =>
-    aimedUse(view.uses, player, view.eye, rival, view.busy, view.retracted);
+    aimedUse(view.uses, player, view.eye, rival, view.busy);
   const focus = focusOf(room, player, view.doors, view.failed);
   const reads = focus !== null && isReadingKind(focus.kind);
   const box = boxFocus(room, player, view.boxes);
@@ -1398,7 +1399,10 @@ export function createSession(opts: SessionOptions): Session {
   const extrasAt = (seconds: number): FrameExtras => {
     const still = keepStill();
     if (still) stopWhatRuns();
-    const glow = flashAt(seconds - flashFrom);
+    const glow = flashAt(
+      seconds - flashFrom,
+      dark || room?.condition === "derelict",
+    );
     if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
       return still ? UNTOUCHED_STILL : UNTOUCHED;
     const poses = new Map<string, MoverPose | null>();
