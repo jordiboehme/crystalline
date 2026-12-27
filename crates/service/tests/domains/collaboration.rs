@@ -1,6 +1,6 @@
 //! Shared-database collaboration tests: two instances over one database.
 //!
-//! Each body shares a single `Arc<Mutex<dyn Store>>` between two engines with
+//! Each body shares a single `Arc<StoreLock<dyn Store>>` between two engines with
 //! distinct instance ids, which is exactly two workers against one shared
 //! database: the host lock, the non-host refusal, the database-served read, the
 //! virtual-domain cross-instance write and the stale-checksum conflict, and the
@@ -12,11 +12,10 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::engine::{Engine, EngineError};
 use crystalline_service::params::*;
-use tokio::sync::Mutex;
 
 /// Run a body against Turso (always) and Postgres (when configured). The body is
 /// handed one shared store; it clones the `Arc` for each of the two engines.
@@ -26,7 +25,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -38,7 +37,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -102,7 +101,7 @@ fn edit_params(
     }
 }
 
-async fn collaboration_flow(store: Arc<Mutex<dyn Store>>) {
+async fn collaboration_flow(store: Arc<StoreLock<dyn Store>>) {
     // One config both instances share: a file domain (real directory) and a
     // virtual domain. Two engines over the one store are two workers on one DB.
     let tmp = tempfile::tempdir().unwrap();
@@ -320,7 +319,7 @@ both_backends!(
 /// reindex loops were collapsed, so this pins the branch at its new home: B's
 /// forced reindex of a domain A hosts writes no report for it, leaves its rows
 /// alone and leaves it unmarked.
-async fn a_forced_reindex_skips_a_domain_another_instance_hosts(store: Arc<Mutex<dyn Store>>) {
+async fn a_forced_reindex_skips_a_domain_another_instance_hosts(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let eng_dir = tmp.path().join("eng");
     std::fs::create_dir_all(&eng_dir).unwrap();

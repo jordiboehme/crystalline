@@ -14,14 +14,13 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::MAX_PARTICIPANTS;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, Role};
 use futures::{SinkExt, StreamExt};
-use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
@@ -108,8 +107,13 @@ async fn serve(opts: Options_) -> Fixture {
     // `service.read_only` is resolved by the daemon rather than by the engine's
     // constructor, so the fixture applies it the way `serve` does.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_read_only(opts.read_only),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_read_only(opts.read_only),
     );
     engine.sync(None).await.unwrap();
 
@@ -900,7 +904,7 @@ async fn serve_reflection_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -1444,8 +1448,13 @@ async fn serve_review() -> Review {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 

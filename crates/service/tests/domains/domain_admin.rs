@@ -6,11 +6,10 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::{ListDomainsParams, ReadParams, SearchParams, ValidateParams};
-use tokio::sync::Mutex;
 
 const OFF_RECORD: &str = "---\ntype: engram\ntitle: Gamma\npermalink: gamma\ntags:\n  - eng\nstatus: weird\n---\n\n# Gamma\n\nNo date.\n";
 const OVERRIDES: &str = "verify:\n  rules:\n    T001: warning\n    T002: off\n";
@@ -49,11 +48,16 @@ async fn engine() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            // The removal verbs sweep the overlay journal under the state
-            // directory, and that sweep removes a folder tree: without this
-            // every test here would be deleting under the developer's own.
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        // The removal verbs sweep the overlay journal under the state
+        // directory, and that sweep removes a folder tree: without this
+        // every test here would be deleting under the developer's own.
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -605,10 +609,15 @@ async fn engine_with_github() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_token_store_dir(root.join("tokens"))
-            .with_connect_auth(Arc::new(crate::support::StubConnectAuth::accepting("octo")))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_token_store_dir(root.join("tokens"))
+        .with_connect_auth(Arc::new(crate::support::StubConnectAuth::accepting("octo")))
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -688,8 +697,13 @@ async fn the_domain_listing_is_sorted_by_name() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
 
     let listing = engine
@@ -738,8 +752,13 @@ async fn engine_over(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open(path).await.unwrap();
     Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     )
 }
 

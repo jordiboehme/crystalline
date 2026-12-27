@@ -2097,7 +2097,7 @@ impl ReindexHooks for NoReindexHooks {}
 /// one [`Store::checkpoint_wal`], for both callers: a reindex is a
 /// snapshot-preparation verb whichever process runs it.
 pub async fn reindex_domains(
-    store: &tokio::sync::Mutex<dyn Store>,
+    store: &crate::StoreLock<dyn Store>,
     targets: &[(String, PathBuf)],
     chunk_params: &ChunkParams,
     rebuild: Option<RebuildKind>,

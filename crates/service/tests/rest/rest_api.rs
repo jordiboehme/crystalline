@@ -12,12 +12,11 @@ use crystalline_core::config::{
 };
 use crystalline_core::metrics::testing::record_all;
 use crystalline_core::metrics::{Action, Options as Metrics};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::usage::{Counted, action_of};
 use crystalline_service::rest::{AuthStore, Role};
-use tokio::sync::Mutex;
 
 /// The startup-effective auth settings a test varies. Everything else is
 /// the shared fixture below.
@@ -127,7 +126,7 @@ async fn build_engine_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -5364,7 +5363,7 @@ async fn anonymous_instance(local: &str, name: &str, aliases: &[&str]) -> Fixtur
     let config_path = tmp.path().join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         Some(config_path),

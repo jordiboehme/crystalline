@@ -1064,7 +1064,7 @@ mod tests {
         let config_path = tmp.path().join("config.yaml");
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(config_path),

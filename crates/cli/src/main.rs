@@ -8034,8 +8034,8 @@ mod tests {
                 crystalline_index::HostClaim::Acquired { token } => token,
                 other => panic!("{other:?}"),
             };
-            let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-                std::sync::Arc::new(tokio::sync::Mutex::new(store));
+            let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+                std::sync::Arc::new(crystalline_index::StoreLock::new(store));
             (
                 store,
                 domain,

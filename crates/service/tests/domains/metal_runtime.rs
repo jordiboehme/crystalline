@@ -15,12 +15,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
 use crystalline_index::device::ModelSlot;
 use crystalline_index::nli::{ContradictionScorer, NliModel, NliProfile, StubScorer, nli_model};
-use crystalline_index::{DeviceReport, EmbeddingProvider, IndexError, TursoStore};
+use crystalline_index::{DeviceReport, EmbeddingProvider, IndexError, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::engine::{ContradictionOutcome, ScorerLoader};
 use crystalline_service::params::{SearchParams, WriteParams};
-use tokio::sync::Mutex;
 
 use crate::support::TopicEmbedder;
 
@@ -148,7 +147,7 @@ async fn engine_on(provider: Arc<dyn EmbeddingProvider>) -> (tempfile::TempDir, 
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         Some(provider),
         Some(config_path),

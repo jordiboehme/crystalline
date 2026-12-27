@@ -31,6 +31,7 @@ pub mod reader;
 pub mod reflection;
 mod snippet;
 mod store;
+mod store_lock;
 pub mod sweep;
 mod sync;
 pub mod turso;
@@ -98,6 +99,7 @@ pub use store::{
     resolve_pending_probe_sql, resolve_pending_sql, resolve_references_to_sql,
     resolve_spelled_references_sql, spelled_references_sql, unbind_shadowed_by_title_sql,
 };
+pub use store_lock::{StoreGuard, StoreLock};
 pub use sweep::{
     AckCounts, AckEntry, Class, EngramFacts, FactObservation, Family, Finding, MIN_CONTENT_LINES,
     RULES, RuleInfo, SHARE_STALE_DAYS, ShareFacts, SpelledRef, SweepInput, SweepOptions,

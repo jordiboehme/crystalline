@@ -1981,7 +1981,7 @@ mod job_tests {
         let recording = metrics::testing::record_all(metrics::Options { domains: false });
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,

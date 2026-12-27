@@ -1880,7 +1880,7 @@ mod job_tests {
                 .domains
                 .insert(name.to_string(), DomainEntry::file(dir));
         }
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None);
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None);
         for names in asked {
             let params = EvolveParams {
                 domains: names.iter().map(|n| n.to_string()).collect(),

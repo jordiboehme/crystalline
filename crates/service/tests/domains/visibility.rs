@@ -15,14 +15,13 @@ use std::sync::Arc;
 
 use crystalline_core::ServedSkill;
 use crystalline_core::config::{DomainEntry, GlobalConfig, Provision, ReviewMode};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::params::{
     BrowseParams, ContextParams, EvolveParams, InferParams, ListDomainsParams, MoveParams,
     ReadParams, RecentParams, SearchParams, ValidateParams, VocabularyParams,
 };
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::{DomainAccess, Engine, Scope};
-use tokio::sync::Mutex;
 
 const OPEN_MANIFEST: &str = "---\ntype: manifest\ntitle: open\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# open\n\n## Scope\n\n- The shared domain\n\n## When to Use\n\n- Route here for shared questions\n";
 const LAB_MANIFEST: &str = "---\ntype: manifest\ntitle: lab\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# lab\n\n## Scope\n\n- The private domain\n\n## When to Use\n\n- Route here for confidential lab questions\n";
@@ -151,8 +150,13 @@ async fn fixture_full(
     let store = TursoStore::open_in_memory().await.unwrap();
     // A state directory, so a reviewing domain reaches its overlay journal.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 

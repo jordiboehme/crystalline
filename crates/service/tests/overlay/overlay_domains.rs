@@ -20,7 +20,7 @@ use crystalline_core::config::{
     ServiceConfig,
 };
 use crystalline_core::parse_engram;
-use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, TursoStore};
+use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, StoreLock, TursoStore};
 use crystalline_remote::ops::DiscardTarget;
 use crystalline_service::collab::session::CollabSessions;
 use crystalline_service::daemon::http_router;
@@ -30,7 +30,6 @@ use crystalline_service::params::{DeleteParams, EditParams, ReadParams, WritePar
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{Engine, Scope, ShareActor, SimilarProbe};
 use crystalline_service::{FoldChoice, ReviewModeConfirm};
-use tokio::sync::Mutex;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
@@ -68,7 +67,7 @@ struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
     engine: Arc<Engine>,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     state: PathBuf,
     /// Where this engine keeps its per-domain origin state, so a test can
     /// record a base snapshot the way a first pull would have.
@@ -247,8 +246,8 @@ async fn build_fixture_deciding(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
 
     let state = root.join("state");
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store.clone(), cfg, provider, Some(config_path));
     let engine = if pinned {
         engine.with_state_dir(state.clone())
@@ -6603,8 +6602,8 @@ async fn a_case_only_move_of_a_team_file_folds_to_the_new_spelling() {
 async fn rebuilt_index(f: &Fixture) -> Arc<Engine> {
     let config_path = f.root.join("config.yaml");
     let config: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let rebuilt = Arc::new(
         Engine::new(store, config, None, Some(config_path))
             .with_state_dir(f.state.clone())

@@ -8,11 +8,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, EmbeddingsConfig, GlobalConfig};
-use crystalline_index::{EmbeddingProvider, Store, TursoStore};
+use crystalline_index::{EmbeddingProvider, Store, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::engine::WatchEvent;
 use crystalline_service::params::{DeleteParams, MoveParams, WriteParams};
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 pub struct Fx {
@@ -152,7 +151,7 @@ pub async fn fixture_wired_with(
 ) -> Fx {
     let store = TursoStore::open_in_memory().await.unwrap();
     fixture_on(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         files,
         tweak,
         provider,
@@ -165,7 +164,7 @@ pub async fn fixture_wired_with(
 /// [`fixture_wired_with`] over a store the caller opened, so one body can
 /// run on Turso and on Postgres.
 pub async fn fixture_on(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     files: &[(&str, &str)],
     tweak: impl FnOnce(&mut GlobalConfig, &std::path::Path),
     provider: Option<Arc<dyn EmbeddingProvider>>,
@@ -188,7 +187,7 @@ pub async fn fixture_on(
 /// `instance_id`, so its first sync claims the host lock of `eng` (or finds
 /// it held by another instance and skips the domain).
 pub async fn instance_on(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     instance_id: &str,
     files: &[(&str, &str)],
 ) -> Fx {
@@ -198,7 +197,7 @@ pub async fn instance_on(
 /// [`instance_on`] for an instance whose `service.public_url` is `url`, so
 /// it names itself by that URL's host.
 pub async fn instance_at(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     instance_id: &str,
     url: &str,
     files: &[(&str, &str)],
@@ -221,7 +220,7 @@ pub async fn instance_at(
 /// [`instance_on`] with the daemon's watch channel wired, so a test sees the
 /// domains the engine hands its watcher.
 pub async fn instance_watched(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     instance_id: &str,
     files: &[(&str, &str)],
 ) -> (Fx, UnboundedReceiver<WatchEvent>) {
@@ -242,7 +241,7 @@ pub async fn instance_watched(
 /// The instance `old` was, started again on the same folder, config and
 /// state directory: a daemon restart. The old engine is dropped first, and
 /// the new one runs the startup sync, which claims the host lock again.
-pub async fn restart_on(store: Arc<Mutex<dyn Store>>, instance_id: &str, old: Fx) -> Fx {
+pub async fn restart_on(store: Arc<StoreLock<dyn Store>>, instance_id: &str, old: Fx) -> Fx {
     let Fx { tmp, engine, root } = old;
     drop(engine);
     let base = tmp.path().to_path_buf();
@@ -262,7 +261,7 @@ pub async fn restart_on(store: Arc<Mutex<dyn Store>>, instance_id: &str, old: Fx
 }
 
 async fn build(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     instance: Option<(&str, UnboundedSender<WatchEvent>)>,
     files: &[(&str, &str)],
     tweak: impl FnOnce(&mut GlobalConfig, &std::path::Path),

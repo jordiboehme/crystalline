@@ -6,11 +6,10 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::params::{EditParams, EvolveParams, WriteParams};
 use crystalline_service::{Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 // Three texts on one topic. `A` and `PARAPHRASE` share the topic marker words
 // (retry, queue, backoff, dead-letter, ttl - what `TopicEmbedder` reads) and
@@ -40,7 +39,7 @@ async fn engine(with_provider: bool) -> (tempfile::TempDir, Arc<Engine>) {
     let provider: Option<Arc<dyn crystalline_index::EmbeddingProvider>> =
         with_provider.then(|| Arc::new(crate::support::TopicEmbedder) as Arc<_>);
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         provider,
         Some(config_path),
@@ -541,7 +540,7 @@ async fn review_engine() -> (tempfile::TempDir, Arc<Engine>) {
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             Some(Arc::new(crate::support::TopicEmbedder) as Arc<_>),
             Some(config_path),

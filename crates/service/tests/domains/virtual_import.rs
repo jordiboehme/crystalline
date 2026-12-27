@@ -9,11 +9,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::engine::Engine;
 use crystalline_service::params::ReadParams;
-use tokio::sync::Mutex;
 
 /// Run a body against Turso (always) and Postgres (when configured).
 macro_rules! both_backends {
@@ -22,7 +21,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -34,7 +33,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -50,7 +49,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00page\x00three";
 /// a link to a file that is not there.
 const REPORT: &str = "---\ntype: document\ntitle: Report\n---\n\n# Report\n\n![p3](report.pdf.assets/page-3.png)\n\n![gone](missing.png)\n";
 
-fn virtual_engine(store: Arc<Mutex<dyn Store>>) -> Engine {
+fn virtual_engine(store: Arc<StoreLock<dyn Store>>) -> Engine {
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
@@ -87,7 +86,7 @@ async fn stored_text_in(engine: &Engine, domain: &str, identifier: &str) -> Stri
     read["content"].as_str().unwrap().to_string()
 }
 
-async fn stores_linked_pictures(store: Arc<Mutex<dyn Store>>) {
+async fn stores_linked_pictures(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let src = tempfile::tempdir().unwrap();
     converted_tree(src.path());
@@ -160,7 +159,7 @@ both_backends!(
     stores_linked_pictures
 );
 
-async fn completes_files(store: Arc<Mutex<dyn Store>>) {
+async fn completes_files(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let src = tempfile::tempdir().unwrap();
     converted_tree(src.path());
@@ -189,7 +188,7 @@ both_backends!(a_virtual_import_completes_files, completes_files);
 /// Imported into another virtual domain they are stored at the same paths,
 /// the completed note comes back byte for byte, and no file is reported as
 /// left unlinked.
-async fn export_round_trip(store: Arc<Mutex<dyn Store>>) {
+async fn export_round_trip(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let src = tempfile::tempdir().unwrap();
     converted_tree(src.path());

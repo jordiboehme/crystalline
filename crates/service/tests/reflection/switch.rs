@@ -1233,10 +1233,10 @@ async fn fixture_holding_the_store(
     files: &[(&str, &str)],
 ) -> (
     crate::fixture::Fx,
-    std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
 ) {
-    let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-        std::sync::Arc::new(tokio::sync::Mutex::new(
+    let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+        std::sync::Arc::new(crystalline_index::StoreLock::new(
             crystalline_index::TursoStore::open_in_memory()
                 .await
                 .unwrap(),
@@ -1247,7 +1247,7 @@ async fn fixture_holding_the_store(
 
 /// The engram rows and the reflection rows the index holds of `eng`.
 async fn rows_of(
-    store: &std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    store: &std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
 ) -> (Vec<String>, Vec<String>) {
     let store = store.lock().await;
     let did = store.domain_id("eng").await.unwrap().unwrap();
@@ -1624,7 +1624,7 @@ async fn a_cached_state_follows_an_engram_moved_into_the_folder_on_postgres() {
         .expect("open the postgres test schema");
     let notes = engram("N", "notes/n", "- [fact] n");
     let fx = fixture_on(
-        std::sync::Arc::new(tokio::sync::Mutex::new(store)),
+        std::sync::Arc::new(crystalline_index::StoreLock::new(store)),
         &[PENDING_FILES[0], ("notes/n.md", &notes)],
         |_, _| {},
         None,
@@ -1849,8 +1849,8 @@ async fn a_poll_and_a_gate_answer_without_the_store_lock() {
 /// the domain, so the host check answers from memory too.
 #[tokio::test]
 async fn a_poll_and_a_gate_on_an_instance_answer_without_the_store_lock() {
-    let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-        std::sync::Arc::new(tokio::sync::Mutex::new(
+    let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+        std::sync::Arc::new(crystalline_index::StoreLock::new(
             crystalline_index::TursoStore::open_in_memory()
                 .await
                 .unwrap(),

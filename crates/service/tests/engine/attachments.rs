@@ -11,11 +11,10 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::params::{DeleteParams, WriteParams};
 use crystalline_service::{Engine, EngineError};
-use tokio::sync::Mutex;
 
 const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\nA rule about alpha.\n";
 
@@ -100,7 +99,7 @@ async fn named_fixture(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -141,7 +140,7 @@ async fn move_fixture() -> (
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -1888,8 +1887,13 @@ async fn an_attachment_read_in_review_mode_answers_the_reviewed_folder_for_every
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 
@@ -2021,8 +2025,13 @@ async fn review_fixture(
     let state = root.join("state");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(state.clone()),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(state.clone()),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, review_dir, direct_dir, state, scratch)
@@ -2502,7 +2511,7 @@ async fn an_engine_with_no_state_dir_reaches_no_files_overlay_in_a_test_build() 
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -2776,8 +2785,13 @@ async fn a_reflection_file_is_never_markdown() {
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-        .with_state_dir(root.join("state"));
+    let engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    )
+    .with_state_dir(root.join("state"));
     engine.sync(None).await.unwrap();
     let owner = crystalline_service::ReflectionCaller::person(Scope::Unrestricted, "jordi");
 

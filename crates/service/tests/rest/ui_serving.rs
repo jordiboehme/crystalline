@@ -25,7 +25,7 @@ use crystalline_core::base::BasePath;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router_with_assets;
 use crystalline_service::rest::{AuthStore, Role};
@@ -34,7 +34,6 @@ use crystalline_service::ui::{
     wants_spa,
 };
 use rust_embed::RustEmbed;
-use tokio::sync::Mutex;
 
 /// A bundle-shaped fixture: the unhashed entry point, two hashed chunks, a
 /// root-level file that is not the entry point, and two sourcemaps that the
@@ -522,8 +521,13 @@ async fn serve<E: RustEmbed + 'static>(opts: Options) -> Server {
     // `service.read_only` is resolved by the daemon rather than by the engine's
     // constructor, so the fixture applies it the way `serve` does.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_read_only(opts.read_only),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_read_only(opts.read_only),
     );
     engine.sync(None).await.unwrap();
 

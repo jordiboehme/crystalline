@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use crate::support;
 use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::changes::{
     Change, ChangeKind, DomainAudience, DomainChanged, EngramChanged, Envelope,
 };
 use crystalline_service::params::*;
 use crystalline_service::{Engine, Scope};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::broadcast;
 
 /// Run a body against Turso (always) and Postgres (when configured), each with a
 /// fresh, isolated store handed to the engine as a trait object.
@@ -24,7 +24,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -36,7 +36,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -67,15 +67,15 @@ fn seed(root: &Path, rel: &str, contents: &str) {
 async fn engine_fixture(
     review: bool,
 ) -> (tempfile::TempDir, Arc<Engine>, support::ScratchStateDir) {
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     engine_fixture_on(store, review).await
 }
 
 /// [`engine_fixture`] over a store the caller picked, so a body runs on both
 /// backends.
 async fn engine_fixture_on(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     review: bool,
 ) -> (tempfile::TempDir, Arc<Engine>, support::ScratchStateDir) {
     let scratch = support::ScratchStateDir::acquire();
@@ -1366,7 +1366,7 @@ async fn a_joined_edit_names_the_writer_and_stays_the_owners_draft() {
 
 /// Item 12: a MANIFEST that starts declaring a name rebinds a link in
 /// another domain, and that domain hears it without a refetch.
-async fn a_domain_name_change_announces_the_linking_domain_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_domain_name_change_announces_the_linking_domain_body(store: Arc<StoreLock<dyn Store>>) {
     let (tmp, engine, _scratch) = engine_fixture_on(store, false).await;
     seed(
         &tmp.path().join("notes"),
@@ -1410,7 +1410,9 @@ both_backends!(
 /// A push that fails after its replace committed has still changed what links
 /// mean, so the linking domain is announced all the same. The seam fails the
 /// push right after the replace.
-async fn a_push_that_fails_after_its_replace_still_announces_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_push_that_fails_after_its_replace_still_announces_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let (tmp, engine, _scratch) = engine_fixture_on(store, false).await;
     seed(
         &tmp.path().join("notes"),
@@ -1463,7 +1465,7 @@ both_backends!(
 /// Item 12: a retag that writes two engrams and then fails on the MANIFEST's
 /// alias still announces the two it wrote.
 #[cfg(unix)]
-async fn a_retag_that_fails_halfway_announces_what_it_wrote_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_retag_that_fails_halfway_announces_what_it_wrote_body(store: Arc<StoreLock<dyn Store>>) {
     use std::os::unix::fs::PermissionsExt;
     let (tmp, engine, _scratch) = engine_fixture_on(store, false).await;
     let notes = tmp.path().join("notes");
@@ -1508,7 +1510,7 @@ both_backends!(
 /// Item 13: writing the engram a link in another domain waits for binds that
 /// link at once, and that domain hears it.
 async fn a_new_engram_binds_a_waiting_link_in_another_domain_and_announces_it_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (tmp, engine, _scratch) = engine_fixture_on(store, false).await;
     seed(
@@ -1554,7 +1556,7 @@ both_backends!(
 /// A draft is one actor's: another domain's links never bind to it.
 /// The store, not the call site, keeps a draft from being bound to: the
 /// bind reads the base candidates alone (`ReferenceCandidates::Base`).
-async fn a_draft_write_binds_nothing_elsewhere_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_draft_write_binds_nothing_elsewhere_body(store: Arc<StoreLock<dyn Store>>) {
     let (tmp, engine, _scratch) = engine_fixture_on(store, true).await;
     seed(
         &tmp.path().join("oak"),
@@ -1628,7 +1630,7 @@ fn notes_heard(heard: &[Change]) -> bool {
 /// `notes/guide` waits for `[[oak:<target>]]`, and `oak/runbook` (Runbook)
 /// stands beside it, both synced.
 async fn waiting_for(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     target: &str,
 ) -> (tempfile::TempDir, Arc<Engine>, support::ScratchStateDir) {
     let (tmp, engine, scratch) = engine_fixture_on(store, false).await;
@@ -1650,7 +1652,7 @@ async fn waiting_for(
 /// An edit that retitles an engram binds a link elsewhere that waited for
 /// the new title, and that domain hears it.
 async fn an_edit_that_retitles_binds_a_waiting_link_in_another_domain_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (_tmp, engine, _scratch) = waiting_for(store, "Restart runbook").await;
     let mut rx = engine.changes().subscribe();
@@ -1677,7 +1679,7 @@ both_backends!(
 /// A save (the path a co-editing room's text lands through) that retitles
 /// an engram binds a link elsewhere that waited for the new title.
 async fn a_save_that_retitles_binds_a_waiting_link_in_another_domain_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (_tmp, engine, _scratch) = waiting_for(store, "Restart runbook").await;
     let read = engine
@@ -1716,7 +1718,7 @@ both_backends!(
 
 /// A move to the permalink a link elsewhere waited for binds that link.
 async fn a_move_to_a_waited_for_permalink_binds_a_link_in_another_domain_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (_tmp, engine, _scratch) = waiting_for(store, "restart-runbook").await;
     let mut rx = engine.changes().subscribe();
@@ -1745,7 +1747,7 @@ both_backends!(
 
 /// A restore brings a deleted engram back, and a link elsewhere that lost
 /// it binds again at once.
-async fn a_restore_binds_a_waiting_link_in_another_domain_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_restore_binds_a_waiting_link_in_another_domain_body(store: Arc<StoreLock<dyn Store>>) {
     let (tmp, engine, _scratch) = waiting_for(store, "gamma").await;
     let content = engram("Gamma", "gamma", "Restored.");
     engine
@@ -1933,8 +1935,8 @@ async fn an_upload_of_the_same_bytes_again_announces_nothing_and_marks_nothing_p
     cfg.domains.insert(REVIEW.to_string(), entry);
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine =
         Engine::new(store.clone(), cfg, None, Some(config_path)).with_state_dir(root.join("state"));
     let engine = Arc::new(support::as_this_machine(engine, &store).await);

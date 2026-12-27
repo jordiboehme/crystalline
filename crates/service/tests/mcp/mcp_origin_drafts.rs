@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::support::MockProvider;
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::mcp::McpServer;
 use crystalline_service::params::EditParams;
 use crystalline_service::{Engine, Scope};
@@ -22,7 +22,6 @@ use rmcp::model::CallToolRequestParams;
 use rmcp::service::{Peer, RunningService};
 use rmcp::{RoleClient, RoleServer};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 fn engram(title: &str, permalink: &str, body: &str) -> Vec<u8> {
     format!(
@@ -80,7 +79,7 @@ impl Team {
             ..GlobalConfig::default()
         };
         let eng = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(tmp.path().join("config.yaml")),

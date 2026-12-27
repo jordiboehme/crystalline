@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::support::mcp_session::{ServedSession, chooses_lifecycle};
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::session::{
     AgentPeer, CollabSessions, Frame, Joined, MAX_PARTICIPANTS,
@@ -29,7 +29,7 @@ use crystalline_service::mcp::McpServer;
 use crystalline_service::params::{EditParams, ReadParams, WriteParams};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::broadcast;
 use yrs::sync::awareness::AwarenessUpdateEntry;
 use yrs::sync::{Awareness, AwarenessUpdate, Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
@@ -44,7 +44,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -56,7 +56,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -108,8 +108,13 @@ async fn engine_fixture(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)
@@ -2046,8 +2051,13 @@ async fn a_checksum_read_from_a_virtual_room_that_cannot_save_guards_the_row_wri
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine
         .write_engram(&wholesale_capture("Alpha", "A rule about alpha.", false))
@@ -3894,8 +3904,13 @@ async fn a_virtual_manifest_replaced_in_its_room_reaches_the_routing_cache() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine
         .write_engram(&wholesale_capture(
@@ -3953,7 +3968,7 @@ async fn a_virtual_manifest_replaced_in_its_room_reaches_the_routing_cache() {
 /// the index has never seen has no document anybody can have open, so the
 /// answer is `None`, and asking left no row behind.
 async fn a_live_preview_for_a_domain_with_no_row_answers_none_and_registers_nothing_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let cold = tmp.path().join("cold");
@@ -4110,7 +4125,7 @@ async fn an_agent_move_over_mcp_closes_the_persons_room_with_moved() {
 /// room's last save and the move's rows both pass the file domain's host-lock
 /// fence, and the room is closed with `moved` after its save landed.
 async fn a_move_closes_the_room_after_its_save_on_either_backend_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     use crystalline_service::collab::control::Control;
     let tmp = tempfile::tempdir().unwrap();

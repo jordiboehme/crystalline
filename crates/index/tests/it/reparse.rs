@@ -18,10 +18,9 @@ use std::sync::Arc;
 use crystalline_core::{PARSE_GENERATION, parse_engram};
 use crystalline_index::{
     ChunkParams, DomainId, DomainKind, EngramRecord, FileStamp, ReparseSeam, ReparseStep, Store,
-    TursoStore, apply_scan, reparse_stored_domain, reparse_stored_domain_with, scan_paths,
-    sync_domain_with,
+    StoreLock, TursoStore, apply_scan, reparse_stored_domain, reparse_stored_domain_with,
+    scan_paths, sync_domain_with,
 };
-use tokio::sync::Mutex;
 
 // --- fixtures ------------------------------------------------------------------
 
@@ -112,7 +111,7 @@ async fn staged_file_domain(store: &dyn Store, root: &Path) -> DomainId {
 /// The upgrade, on a file domain: the next plain sync reparses every file
 /// once, the wrapped bullet becomes one observation and one relation, the
 /// files keep every byte and the domain is stamped current.
-async fn a_file_domain_behind_is_reparsed_by_its_next_sync(store: Arc<Mutex<dyn Store>>) {
+async fn a_file_domain_behind_is_reparsed_by_its_next_sync(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -145,7 +144,7 @@ async fn a_file_domain_behind_is_reparsed_by_its_next_sync(store: Arc<Mutex<dyn 
 /// A run that dies before its commit leaves the old generation, so the next
 /// sync does the whole reparse again. The interruption is the one the reindex
 /// suite injects: the domain's root cannot be walked.
-async fn an_interrupted_file_reparse_repeats_on_the_next_sync(store: Arc<Mutex<dyn Store>>) {
+async fn an_interrupted_file_reparse_repeats_on_the_next_sync(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -174,7 +173,7 @@ async fn an_interrupted_file_reparse_repeats_on_the_next_sync(store: Arc<Mutex<d
 /// A domain at the current generation is never walked whole: the sync is the
 /// ordinary prefiltered one, so rows nothing changed stay as they are, even
 /// the staged fragments here.
-async fn a_current_file_domain_is_not_reparsed(store: Arc<Mutex<dyn Store>>) {
+async fn a_current_file_domain_is_not_reparsed(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -238,7 +237,9 @@ fn sha256(text: &str) -> String {
 /// The upgrade, on a virtual domain: every engram is reparsed from its stored
 /// content, which stays byte for byte what it was, checksum and modification
 /// time included, and the domain is stamped current. A second call is a no-op.
-async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(store: Arc<Mutex<dyn Store>>) {
+async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let store = store.lock().await;
     let domain = staged_virtual_domain(&*store).await;
     let before = store.all_engram_contents(domain).await.unwrap();
@@ -283,7 +284,7 @@ async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(store: Arc<
 /// repeats it. The failure injected is a permalink collision: the wrapped
 /// engram's stored document claims the other engram's permalink, which its
 /// stored row (written by hand) did not.
-async fn an_interrupted_virtual_reparse_repeats(store: Arc<Mutex<dyn Store>>) {
+async fn an_interrupted_virtual_reparse_repeats(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let domain = store
         .upsert_domain("v", None, DomainKind::Virtual)
@@ -361,7 +362,7 @@ async fn linked_ids(store: &dyn Store, linker: crystalline_index::EngramId) -> V
 /// which nothing answers, and `[[C# Basics]]` as the title it is. The next
 /// sync reparses: the fragment link binds to `b`, and the title link still
 /// binds to the same engram.
-async fn a_heading_fragment_link_resolves_after_the_reparse(store: Arc<Mutex<dyn Store>>) {
+async fn a_heading_fragment_link_resolves_after_the_reparse(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -420,7 +421,9 @@ const INLINE_CODE: &str = "---\ntype: engram\ntitle: Build\npermalink: build\nta
 /// An index built by generation 12 read the inline code as the start of a
 /// code block that never ends, so it holds no observation. The next sync
 /// reparses and has it.
-async fn an_observation_below_inline_code_is_there_after_the_reparse(store: Arc<Mutex<dyn Store>>) {
+async fn an_observation_below_inline_code_is_there_after_the_reparse(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -459,7 +462,7 @@ macro_rules! parity {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -471,7 +474,7 @@ macro_rules! parity {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -517,7 +520,7 @@ parity!(
 /// good, since a permission fix moves neither its mtime nor its size. Unix
 /// only: the test makes the file unreadable through its permission bits.
 #[cfg(unix)]
-async fn an_unreadable_file_leaves_the_domain_behind(store: Arc<Mutex<dyn Store>>) {
+async fn an_unreadable_file_leaves_the_domain_behind(store: Arc<StoreLock<dyn Store>>) {
     use std::os::unix::fs::PermissionsExt;
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -547,7 +550,7 @@ async fn an_unreadable_file_leaves_the_domain_behind(store: Arc<Mutex<dyn Store>
 
 /// A targeted pass (the watcher's) parses only the paths it was handed, so it
 /// never stamps the domain, even when it reparses a file of a domain behind.
-async fn a_targeted_pass_never_stamps(store: Arc<Mutex<dyn Store>>) {
+async fn a_targeted_pass_never_stamps(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
@@ -585,7 +588,7 @@ async fn a_targeted_pass_never_stamps(store: Arc<Mutex<dyn Store>>) {
 /// stored content moved on since the caller read it is refused, and the newer
 /// content stays. On Turso the store is the only writer, so this is the
 /// sequential case; the Postgres race below is the concurrent one.
-async fn a_stale_compare_keeps_the_newer_content(store: Arc<Mutex<dyn Store>>) {
+async fn a_stale_compare_keeps_the_newer_content(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let domain = staged_virtual_domain(&*store).await;
     let old = store

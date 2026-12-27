@@ -312,7 +312,7 @@ mod tests {
                 async move {
                     let store = TursoStore::open_in_memory().await.unwrap();
                     Engine::new(
-                        Arc::new(tokio::sync::Mutex::new(store)),
+                        Arc::new(crystalline_index::StoreLock::new(store)),
                         config,
                         provider,
                         None,

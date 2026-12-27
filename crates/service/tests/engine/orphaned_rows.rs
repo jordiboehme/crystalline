@@ -22,13 +22,12 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::params::{
     BrowseParams, ContextParams, EvolveParams, ListDomainsParams, ReadParams, RecentParams,
     SearchParams, VocabularyParams,
 };
 use crystalline_service::{Engine, Scope};
-use tokio::sync::Mutex;
 
 const KEEP_MANIFEST: &str = "---\ntype: manifest\ntitle: keep\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# keep\n\n## Scope\n\n- The domain still registered\n\n## When to Use\n\n- Route here for current work\n";
 const GONE_MANIFEST: &str = "---\ntype: manifest\ntitle: gone\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# gone\n\n## Scope\n\n- The domain that was removed\n\n## When to Use\n\n- Route here for retired work\n";
@@ -63,7 +62,7 @@ fn write_domain(
 /// `Engine::refresh_domain` re-reads the file whenever a name misses the
 /// snapshot: a removal that only forgot in memory would resurrect itself the
 /// first time anything named it.
-async fn fixture() -> (tempfile::TempDir, Arc<Engine>, Arc<Mutex<dyn Store>>) {
+async fn fixture() -> (tempfile::TempDir, Arc<Engine>, Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let keep = write_domain(&root, "keep", KEEP_MANIFEST, KEEP_NOTE);
@@ -80,8 +79,8 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>, Arc<Mutex<dyn Store>>) {
         .insert("gone".to_string(), DomainEntry::file(gone));
     crystalline_core::config::save_yaml(&config_path, &both).unwrap();
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let indexed = Engine::new(store.clone(), both.clone(), None, Some(config_path.clone()))
         .with_state_dir(root.join("state"));
     indexed.sync(None).await.unwrap();
@@ -125,8 +124,8 @@ async fn clean_fixture() -> (tempfile::TempDir, Arc<Engine>) {
         .insert("keep".to_string(), DomainEntry::file(keep));
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Arc::new(
         Engine::new(store, cfg, None, Some(config_path)).with_state_dir(root.join("state")),
     );
@@ -866,7 +865,7 @@ async fn a_domain_the_config_file_gains_is_registered_and_served() {
 /// Stamp `name` as last seen registered `ago` before now, the way a daemon
 /// sweep that ran then would have left it. Returns the instant written.
 async fn plant_stamp(
-    store: &Arc<Mutex<dyn Store>>,
+    store: &Arc<StoreLock<dyn Store>>,
     name: &str,
     ago: crystalline_core::time::Delta,
 ) -> String {
@@ -883,7 +882,7 @@ async fn plant_stamp(
 /// The engram count the index holds for `name`, and `None` when the domain has
 /// no row at all - the difference between "cleared" and "gone", which
 /// collection must never blur.
-async fn engrams_of(store: &Arc<Mutex<dyn Store>>, name: &str) -> Option<i64> {
+async fn engrams_of(store: &Arc<StoreLock<dyn Store>>, name: &str) -> Option<i64> {
     store
         .lock()
         .await
@@ -896,7 +895,7 @@ async fn engrams_of(store: &Arc<Mutex<dyn Store>>, name: &str) -> Option<i64> {
 }
 
 /// The `last_registered` stamp the index holds for `name`.
-async fn stamp_of(store: &Arc<Mutex<dyn Store>>, name: &str) -> Option<String> {
+async fn stamp_of(store: &Arc<StoreLock<dyn Store>>, name: &str) -> Option<String> {
     store
         .lock()
         .await
@@ -1505,7 +1504,7 @@ async fn an_on_demand_dry_run_lists_the_orphan_and_removes_nothing() {
 /// `ago` before now, the way a peer over a shared database leaves one. Returns
 /// nothing: the lock is read back through `domain_stats` like any other column.
 async fn plant_host_lock(
-    store: &Arc<Mutex<dyn Store>>,
+    store: &Arc<StoreLock<dyn Store>>,
     name: &str,
     root: &std::path::Path,
     ago: crystalline_core::time::Delta,

@@ -9,15 +9,14 @@
 use std::sync::Arc;
 
 use crystalline_core::config::GlobalConfig;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::{DomainAccess, Engine, Scope};
-use tokio::sync::Mutex;
 
 async fn engine() -> Arc<Engine> {
     let store = TursoStore::open_in_memory().await.unwrap();
     Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         None,

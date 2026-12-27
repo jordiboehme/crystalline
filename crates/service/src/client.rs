@@ -2391,7 +2391,7 @@ pub async fn origin_add(
 /// holds the ownership of the state directory. Either way a skipped adoption
 /// says so in a log line and answers an empty list.
 pub async fn adopt_domain_names_direct(
-    store: Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    store: Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
     db: Option<&Path>,
     config_path: Option<&Path>,
 ) -> anyhow::Result<Value> {
@@ -3953,7 +3953,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(tmp.path().join("config.yaml")),
@@ -5017,7 +5017,7 @@ mod tests {
                     .await
                     .unwrap();
                 Arc::new(Engine::new(
-                    Arc::new(tokio::sync::Mutex::new(store)),
+                    Arc::new(crystalline_index::StoreLock::new(store)),
                     crystalline_core::config::GlobalConfig::default(),
                     None,
                     Some(config_path),
@@ -5553,7 +5553,7 @@ mod tests {
             .await
             .unwrap();
         Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             Some(tmp.join("config.yaml")),

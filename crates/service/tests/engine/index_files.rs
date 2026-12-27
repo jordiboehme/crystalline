@@ -10,11 +10,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, IndexConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::*;
-use tokio::sync::Mutex;
 
 fn engram(title: &str, body: &str) -> String {
     format!(
@@ -41,7 +40,7 @@ async fn engine_with(root: &Path, mut cfg: GlobalConfig, read_only: bool) -> Eng
     cfg.domains
         .insert("notes".to_string(), DomainEntry::file(root.to_path_buf()));
     let store = TursoStore::open_in_memory().await.unwrap();
-    Engine::new(Arc::new(Mutex::new(store)), cfg, None, None).with_read_only(read_only)
+    Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None).with_read_only(read_only)
 }
 
 fn write_params(title: &str, folder: Option<&str>) -> WriteParams {
@@ -365,7 +364,7 @@ async fn a_virtual_domain_generates_no_files() {
     cfg.domains
         .insert("ideas".to_string(), DomainEntry::virtual_domain());
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None);
+    let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None);
 
     engine
         .write_engram(&WriteParams {

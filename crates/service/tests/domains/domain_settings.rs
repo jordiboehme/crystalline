@@ -5,13 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{AuthConfig, DomainEntry, GlobalConfig, ReviewMode};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::PolicyEdit;
 use crystalline_service::params::DeleteParams;
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EngineError, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 /// Every policy key and every section declared.
 pub const EVERY_SECTION: &str = "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\ngenerated_indexes: shared\nsharing: direct\ndomain_name: engineering\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n\n## Provisioning\n\n- skills: skills\n\n## Tag Aliases\n\n- k8s -> kubernetes\n";
@@ -39,9 +38,14 @@ pub async fn settings_engine(
     std::fs::create_dir_all(root.join("tokens")).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_token_store_dir(root.join("tokens"))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_token_store_dir(root.join("tokens"))
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -287,7 +291,7 @@ async fn nobody_may_change_anything_on_a_read_only_instance() {
     cfg.domains
         .insert("eng".to_string(), DomainEntry::file(eng));
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None)
+    let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
         .with_token_store_dir(tmp.path().join("tokens"))
         .with_state_dir(tmp.path().join("state"))
         .with_read_only(true);
@@ -1195,7 +1199,7 @@ async fn a_manager_changes_nothing_on_a_read_only_instance() {
     cfg.domains
         .insert("eng".to_string(), DomainEntry::file(eng));
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None)
+    let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
         .with_token_store_dir(tmp.path().join("tokens"))
         .with_state_dir(tmp.path().join("state"))
         .with_read_only(true);

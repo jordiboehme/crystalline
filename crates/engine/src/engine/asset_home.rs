@@ -1027,7 +1027,7 @@ mod tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(root));
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None);
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None);
         engine.sync(None).await.unwrap();
         engine
     }
@@ -1248,7 +1248,7 @@ mod tests {
         let mut entry = DomainEntry::file(&root);
         entry.review = Some(crystalline_core::config::ReviewMode::Overlay);
         config.domains.insert("eng".to_string(), entry);
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
             .with_state_dir(tmp.path().join("state"));
         engine.sync(None).await.unwrap();
         let ada = crate::scope::Scope::User {

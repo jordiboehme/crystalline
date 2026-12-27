@@ -2,7 +2,7 @@
 //!
 //! Every data operation (the MCP tools, the CLI data commands and the ctl
 //! sync and reindex) runs through one [`Engine`]. It owns a single boxed
-//! [`Store`] (`dyn Store`) behind a [`tokio::sync::Mutex`] so the backend's
+//! [`Store`] (`dyn Store`) behind a [`StoreLock`] so the backend's
 //! single-connection model is honoured across the daemon's many tasks, the
 //! optional embedding provider (built once), the resolved config and the chunk
 //! parameters. The concrete backend is chosen at open time by the store factory
@@ -50,7 +50,7 @@ use crystalline_index::{
     EMBED_PAGE_SIZE, EdgeKind, EmbeddingProvider, EngramDescriptor, EngramFacts, EngramId,
     EngramRecord, EngramSummary, FactObservation, Family, FileStamp, Finding, GraphNode,
     GraphSlice, HostClaim, InboundQuery, IndexError, PathChange, RULES, RebuildKind, RecentFilter,
-    ReindexHooks, SearchMode, SearchOrder, SearchQuery, ShareFacts, Store, StoredEngram,
+    ReindexHooks, SearchMode, SearchOrder, SearchQuery, ShareFacts, Store, StoreLock, StoredEngram,
     SweepInput, SweepOptions, SweepReport, SyncReport, apply_scan, chunk_engram,
     configured_model_id, detect, is_retired_status, lookup_in_domain, order_jobs_for_batching,
     parse_metadata_filters, provider_from_config, rank, reindex_domains, resolve_forward_refs,
@@ -64,7 +64,6 @@ use crystalline_remote::{
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 
 use crate::changes::{
     Change, ChangeKind, DomainAudience, DomainChanged, EngramChanged, MovedFrom,
@@ -946,7 +945,7 @@ struct RoomScreenGate {
 
 /// The shared service engine.
 pub struct Engine {
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     // The reads that need no writer guard: the store's read connections, or
     // the writer under its lock when it has none. See `Engine::reader`.
     reader: Arc<dyn ReadStore>,
@@ -2749,7 +2748,7 @@ async fn hold_the_load(
 /// when it has some, else [`LockedReader`] over the writer. The store was
 /// just opened, so nothing holds its lock; a lock held anyway reads through
 /// the writer.
-fn reader_for(store: &Arc<Mutex<dyn Store>>) -> Arc<dyn ReadStore> {
+fn reader_for(store: &Arc<StoreLock<dyn Store>>) -> Arc<dyn ReadStore> {
     if let Ok(guard) = store.try_lock()
         && let Some(pool) = guard.read_pool()
     {
@@ -2766,7 +2765,7 @@ impl Engine {
     /// startup snapshot; pass `None` when the caller never re-reads (a
     /// one-shot standalone CLI command already sees a fresh config).
     pub fn new(
-        store: Arc<Mutex<dyn Store>>,
+        store: Arc<StoreLock<dyn Store>>,
         config: GlobalConfig,
         provider: Option<Arc<dyn EmbeddingProvider>>,
         config_path: Option<PathBuf>,
@@ -5631,7 +5630,7 @@ impl Engine {
     }
 
     /// The shared store handle, for the daemon's watcher and embed loop.
-    pub fn store(&self) -> Arc<Mutex<dyn Store>> {
+    pub fn store(&self) -> Arc<StoreLock<dyn Store>> {
         self.store.clone()
     }
 
@@ -11325,7 +11324,7 @@ pub async fn open_standalone(
 /// fence), which this crate does not know about.
 pub async fn open_standalone_with_store(
     loaded: LoadedConfig,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     want_embeddings: bool,
 ) -> anyhow::Result<Engine> {
     // A configuration document the caller attached is where this engine
@@ -11669,7 +11668,7 @@ pub const REFUSED_ANONYMOUS_WALK: &str = "this process does not sync file domain
 /// A host lock a command without a daemon claimed, kept until the process
 /// gives it back ([`release_command_locks_everywhere`]).
 struct CommandLease {
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     domain: DomainId,
     instance_id: String,
     lease: crystalline_index::HostLease,
@@ -11685,7 +11684,7 @@ static COMMAND_LEASES: std::sync::Mutex<Vec<CommandLease>> = std::sync::Mutex::n
 /// of the process end's give-back. Not for production code.
 #[doc(hidden)]
 pub fn note_command_lock(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     domain: DomainId,
     instance_id: &str,
     lease: crystalline_index::HostLease,
@@ -14406,7 +14405,7 @@ mod lock_tests {
                 DomainEntry::file(format!("/roots/{name}")),
             );
         }
-        Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
     }
 
     /// The single-domain origin operations take a caller-supplied name, so an
@@ -14642,7 +14641,12 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(root));
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
         engine
     }
@@ -14791,7 +14795,7 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(&root));
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
             .with_instance_id("inst-a".to_string());
         engine.sync(None).await.unwrap();
         assert!(engine.hosted.read().unwrap().contains_key("eng"));
@@ -15459,7 +15463,12 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(&root));
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
 
         let abs = root.join("alpha.md");
@@ -15630,7 +15639,7 @@ mod share_actor_tests {
             ..GlobalConfig::default()
         };
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             config,
             None,
             Some(tmp.path().join("config.yaml")),
@@ -15695,7 +15704,7 @@ mod share_actor_tests {
         )])
         .unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("config.yaml")),
@@ -16759,7 +16768,7 @@ mod announce_tests {
     async fn pending_announcements_are_made_on_an_early_return() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16789,7 +16798,7 @@ mod announce_tests {
     async fn a_listing_in_a_report_is_dropped_and_the_rest_is_announced() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16827,7 +16836,7 @@ mod announce_tests {
     async fn thirty_two_paths_announce_each_and_thirty_three_collapse() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16858,7 +16867,7 @@ mod announce_tests {
     async fn a_large_batch_of_draft_drops_collapses_to_one_domain_event() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16905,7 +16914,7 @@ mod hidden_copy_tests {
         config
             .domains
             .insert("notes".to_string(), DomainEntry::file(root));
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None);
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None);
         let remote = dir.join("remote");
         crystalline_remote::update_sources(&remote, |file| {
             file.upsert(SourceRecord {
@@ -16991,7 +17000,7 @@ mod manifest_skill_tests {
             .domains
             .insert("notes".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
             .with_state_dir(tmp.path().join("state"));
         engine.sync(Some("notes")).await.unwrap();
         let view = DomainView::for_actor(&engine, "notes", &HashSet::new(), "ada").unwrap();
@@ -17049,7 +17058,7 @@ mod pending_cache_tests {
         std::fs::write(root.join("MANIFEST.md"), "---\ntitle: eng\n---\n").unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -17107,7 +17116,7 @@ mod pending_cache_tests {
         std::fs::write(root.join("MANIFEST.md"), "---\ntitle: eng\n---\n").unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -17173,8 +17182,13 @@ mod pending_cache_tests {
         let cfg = GlobalConfig::default();
         let config_path = tmp.path().join("config.yaml");
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(tmp.path().join("state"));
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(tmp.path().join("state"));
         engine.pending_cache.lock().unwrap().insert(
             "gone".to_string(),
             entry(&root, false, std::time::Duration::ZERO),

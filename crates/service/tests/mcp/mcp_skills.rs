@@ -15,7 +15,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::mcp::{HarnessGate, McpServer};
 use crystalline_service::skills_seen::SkillsListRecorder;
@@ -27,7 +27,6 @@ use rmcp::model::{
 };
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 /// The skills served through the skills extension, in served order: the
 /// shipped ones without `crystalline-intelligence`, which ships only as the
@@ -161,10 +160,15 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                .with_state_dir(root.join("state"))
-                .with_read_only(read_only),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            .with_state_dir(root.join("state"))
+            .with_read_only(read_only),
         );
         engine.sync(None).await.unwrap();
         Harness { _tmp: tmp, engine }
@@ -1718,8 +1722,13 @@ async fn lab_harness_built(escaping: bool) -> LabHarness {
         .collect();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 

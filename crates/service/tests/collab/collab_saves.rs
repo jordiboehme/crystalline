@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::{CollabSessions, Frame, Joined, SAVE_DEBOUNCE_MS};
-use tokio::sync::Mutex;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
@@ -90,7 +89,12 @@ async fn fixture_with(
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let mut engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path));
+    let mut engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    );
     if state {
         engine = engine.with_state_dir(root.join("state"));
     }
@@ -173,7 +177,7 @@ async fn reflection_fixture_at(
     entry.aliases = aliases.iter().map(|a| a.to_string()).collect();
     cfg.domains.insert("eng".into(), entry);
     let store = TursoStore::open_in_memory().await.unwrap();
-    let mut engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None);
+    let mut engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None);
     if with_state_dir {
         engine = engine.with_state_dir(scratch.home().join("state"));
     }
@@ -1348,8 +1352,13 @@ async fn a_room_in_a_reviewing_domain_still_opens_on_the_reviewed_text() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 
@@ -1434,8 +1443,13 @@ async fn review_fixture() -> (
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)
@@ -1547,7 +1561,7 @@ async fn normalize_fixture() -> (
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -4499,9 +4513,14 @@ async fn review_origin_fixture() -> (
     state.save(&snapshot).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state"))
-            .with_origins_dir(origins),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state"))
+        .with_origins_dir(origins),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)

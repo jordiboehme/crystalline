@@ -16,11 +16,10 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::engine::{Engine, EngineError};
 use crystalline_service::params::WriteParams;
-use tokio::sync::Mutex;
 
 /// An engine over a single virtual domain named `notes`.
 async fn engine() -> Engine {
@@ -28,7 +27,7 @@ async fn engine() -> Engine {
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
-    Engine::new(Arc::new(Mutex::new(store)), cfg, None, None)
+    Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
 }
 
 /// Write one engram into `notes` with a body and a status.

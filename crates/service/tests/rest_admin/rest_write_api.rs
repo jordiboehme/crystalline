@@ -8,13 +8,12 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::daemon::http_router;
 use crystalline_service::engine::RenameStep;
 use crystalline_service::rest::{AuthStore, Role};
-use tokio::sync::Mutex;
 
 const OFF_RECORD: &str = "---\ntype: engram\ntitle: Gamma\npermalink: gamma\ntags:\n  - eng\nstatus: weird\n---\n\n# Gamma\n\nNo date.\n";
 const OVERRIDES: &str = "verify:\n  rules:\n    T001: warning\n    T002: off\n";
@@ -121,7 +120,7 @@ async fn serve(opts: Options) -> Fixture {
     // resolve to `TokenStore::Keyring` and delete the developer's REAL keychain
     // GitHub token. The override confines the whole matrix to the temp dir.
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -2412,7 +2411,7 @@ async fn serve_with_a_virtual_domain() -> Fixture {
     // than for the one it was asserting, so install a provider here first (as
     // `serve` does) before writing one.
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

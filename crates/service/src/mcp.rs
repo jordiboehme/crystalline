@@ -12412,7 +12412,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,

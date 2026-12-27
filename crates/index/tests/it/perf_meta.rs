@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use crystalline_index::{
     ChunkParams, DomainKind, NoReindexHooks, RebuildKind, SearchOrder, SearchQuery, Store,
-    SyncReport, TursoStore, apply_scan, meta_value_union_sql, parse_metadata_filters,
+    StoreLock, SyncReport, TursoStore, apply_scan, meta_value_union_sql, parse_metadata_filters,
     reindex_domains, reparse_due, scan_domain,
 };
-use tokio::sync::Mutex;
 
 /// How many engrams the generated domain holds.
 const SOURCED_ENGRAMS: usize = 50_000;
@@ -63,7 +62,7 @@ fn generate_sourced_domain_of(root: &Path, count: usize) {
 /// checkpoint. The same calls in the same order as the driver, so the total is
 /// the driver's own cost for one domain (whose cross-domain pass is a no-op).
 async fn timed_pass(
-    store: &Mutex<dyn Store>,
+    store: &StoreLock<dyn Store>,
     name: &str,
     root: &Path,
     rebuild: Option<RebuildKind>,
@@ -134,12 +133,12 @@ fn perf_schema() -> String {
 
 /// Index the generated domain into a fresh store on disk under `db_dir`, and
 /// say how long that first index took, in milliseconds.
-async fn index_sourced_domain(root: &Path, db_dir: &Path) -> (Mutex<TursoStore>, u128) {
-    let store = Mutex::new(TursoStore::open(&db_dir.join("index.db")).await.unwrap());
+async fn index_sourced_domain(root: &Path, db_dir: &Path) -> (StoreLock<TursoStore>, u128) {
+    let store = StoreLock::new(TursoStore::open(&db_dir.join("index.db")).await.unwrap());
     let targets = vec![("notes".to_string(), root.to_path_buf())];
     let started = Instant::now();
     let reports = {
-        let locked: &Mutex<dyn Store> = &store;
+        let locked: &StoreLock<dyn Store> = &store;
         reindex_domains(
             locked,
             &targets,
@@ -171,8 +170,8 @@ async fn full_reindex_cost_at_50k() {
     let corpus = tempfile::tempdir().unwrap();
     generate_sourced_domain_of(corpus.path(), count);
     let db = tempfile::tempdir().unwrap();
-    let store = Mutex::new(TursoStore::open(&db.path().join("index.db")).await.unwrap());
-    let locked: &Mutex<dyn Store> = &store;
+    let store = StoreLock::new(TursoStore::open(&db.path().join("index.db")).await.unwrap());
+    let locked: &StoreLock<dyn Store> = &store;
     let (first, first_line) = timed_pass(locked, "notes", corpus.path(), None).await;
     assert_eq!(first.added, count, "every engram is indexed");
     assert!(first.failed.is_empty(), "no failures: {:?}", first.failed);
@@ -201,13 +200,13 @@ async fn full_reindex_cost_at_50k_postgres() {
     let corpus = tempfile::tempdir().unwrap();
     generate_sourced_domain_of(corpus.path(), count);
     let schema = perf_schema();
-    let store = Mutex::new(
+    let store = StoreLock::new(
         crystalline_index::PostgresStore::open_in_schema(&url, &schema)
             .await
             .unwrap(),
     );
     let (first, first_line, full, full_line) = {
-        let locked: &Mutex<dyn Store> = &store;
+        let locked: &StoreLock<dyn Store> = &store;
         let (first, first_line) = timed_pass(locked, "notes", corpus.path(), None).await;
         let (full, full_line) =
             timed_pass(locked, "notes", corpus.path(), Some(RebuildKind::Full)).await;
@@ -252,7 +251,7 @@ async fn scoped_lexical_plan_at_20k_postgres() {
     // other row (the worst case for a walk in id order).
     let layout: [(&str, usize); 3] = [("notes", 10_000), ("other", 8_000), ("small", 2_000)];
     let schema = perf_schema();
-    let store = Mutex::new(
+    let store = StoreLock::new(
         crystalline_index::PostgresStore::open_in_schema(&url, &schema)
             .await
             .unwrap(),
@@ -261,7 +260,7 @@ async fn scoped_lexical_plan_at_20k_postgres() {
     for (name, count) in layout {
         let corpus = tempfile::tempdir().unwrap();
         generate_sourced_domain_of(corpus.path(), count);
-        let locked: &Mutex<dyn Store> = &store;
+        let locked: &StoreLock<dyn Store> = &store;
         let (report, _) = timed_pass(locked, name, corpus.path(), None).await;
         assert_eq!(report.added, count);
         corpora.push(corpus);
@@ -496,11 +495,11 @@ async fn contains_filter_at_50k_postgres() {
     let store = crystalline_index::PostgresStore::open_in_schema(&url, &schema)
         .await
         .unwrap();
-    let store = Mutex::new(store);
+    let store = StoreLock::new(store);
     let targets = vec![("notes".to_string(), corpus.path().to_path_buf())];
     let started = Instant::now();
     let reports = {
-        let locked: &Mutex<dyn Store> = &store;
+        let locked: &StoreLock<dyn Store> = &store;
         reindex_domains(
             locked,
             &targets,

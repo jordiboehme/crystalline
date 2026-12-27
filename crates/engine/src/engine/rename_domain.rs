@@ -2291,7 +2291,7 @@ mod tests {
         cfg.domains
             .insert("eng".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
             .with_state_dir(tmp.path().join("state"));
         engine.sync(None).await.unwrap();
         let id = engine.store.lock().await.domain_id("eng").await.unwrap();

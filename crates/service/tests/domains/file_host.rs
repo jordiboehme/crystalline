@@ -10,12 +10,11 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::Store;
+use crystalline_index::{Store, StoreLock};
 use crystalline_service::Scope;
 use crystalline_service::engine::Engine;
 use crystalline_service::params::*;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 fn manifest() -> String {
     "---\ntype: manifest\ntitle: Eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Eng\n\n## Scope\n\n- covers things\n\n## When to Use\n\n- when routing\n".to_string()
@@ -38,11 +37,11 @@ struct Pair {
     scratch: crystalline_index::ScratchSchema,
 }
 
-async fn store_on(scratch: &crystalline_index::ScratchSchema) -> Arc<Mutex<dyn Store>> {
+async fn store_on(scratch: &crystalline_index::ScratchSchema) -> Arc<StoreLock<dyn Store>> {
     let pg = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .expect("open the postgres test schema");
-    Arc::new(Mutex::new(pg))
+    Arc::new(StoreLock::new(pg))
 }
 
 async fn instance(

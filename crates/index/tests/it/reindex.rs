@@ -2,7 +2,7 @@
 //! file, destroys nothing it does not have to, prunes what disk no longer has,
 //! and says so durably while it is in flight.
 //!
-//! Every body is a pure function of an `Arc<Mutex<dyn Store>>`, because the
+//! Every body is a pure function of an `Arc<StoreLock<dyn Store>>`, because the
 //! driver takes the store handle rather than a locked store: the walk-and-hash
 //! pass runs with no lock held, which is what lets a daemon keep answering
 //! during a rebuild. Turso (in-memory) always runs; Postgres runs when
@@ -15,10 +15,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use crystalline_index::{
     ChunkParams, DomainId, DomainKind, DomainStats, EMBED_PAGE_SIZE, EmbeddingProvider,
-    EngramRecord, FileStamp, NoReindexHooks, RebuildKind, Store, TursoStore, apply_scan,
+    EngramRecord, FileStamp, NoReindexHooks, RebuildKind, Store, StoreLock, TursoStore, apply_scan,
     reindex_domains, run_embedding_pass, scan_domain,
 };
-use tokio::sync::Mutex;
 
 // --- corpus helpers ----------------------------------------------------------
 
@@ -89,14 +88,14 @@ impl EmbeddingProvider for FakeProvider {
 
 // --- store helpers -----------------------------------------------------------
 
-async fn embed_everything(store: &Arc<Mutex<dyn Store>>) {
+async fn embed_everything(store: &Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     run_embedding_pass(&*store, &FakeProvider, |_, _| {})
         .await
         .unwrap();
 }
 
-async fn stats_of(store: &Arc<Mutex<dyn Store>>, name: &str) -> DomainStats {
+async fn stats_of(store: &Arc<StoreLock<dyn Store>>, name: &str) -> DomainStats {
     let store = store.lock().await;
     store
         .domain_stats()
@@ -107,7 +106,7 @@ async fn stats_of(store: &Arc<Mutex<dyn Store>>, name: &str) -> DomainStats {
         .unwrap_or_else(|| panic!("no stats for domain '{name}'"))
 }
 
-async fn domain_id(store: &Arc<Mutex<dyn Store>>, name: &str, root: &Path) -> DomainId {
+async fn domain_id(store: &Arc<StoreLock<dyn Store>>, name: &str, root: &Path) -> DomainId {
     let store = store.lock().await;
     store
         .upsert_domain(name, Some(&root.to_string_lossy()), DomainKind::File)
@@ -129,7 +128,7 @@ struct Visible {
     embedded: usize,
 }
 
-async fn visible(store: &Arc<Mutex<dyn Store>>, names: &[&str]) -> Visible {
+async fn visible(store: &Arc<StoreLock<dyn Store>>, names: &[&str]) -> Visible {
     let store = store.lock().await;
     let stats = store.domain_stats().await.unwrap();
     let coverage = store.embedding_coverage().await.unwrap();
@@ -152,7 +151,7 @@ async fn visible(store: &Arc<Mutex<dyn Store>>, names: &[&str]) -> Visible {
 /// The vectors of every engram's lead chunk in a domain, ordered by engram id:
 /// the evidence that a rebuild carried the embeddings over rather than dropping
 /// and recomputing them.
-async fn lead_vectors(store: &Arc<Mutex<dyn Store>>, domain: DomainId) -> Vec<(i64, Vec<f32>)> {
+async fn lead_vectors(store: &Arc<StoreLock<dyn Store>>, domain: DomainId) -> Vec<(i64, Vec<f32>)> {
     let store = store.lock().await;
     store
         .lead_vectors(domain, MODEL, None)
@@ -190,14 +189,14 @@ fn rewrite_behind_the_prefilter(path: &Path, content: &str) {
 // --- backend runner ----------------------------------------------------------
 
 /// Run a parity body against both backends, each behind the same
-/// `Arc<Mutex<dyn Store>>` handle the driver takes in production.
+/// `Arc<StoreLock<dyn Store>>` handle the driver takes in production.
 macro_rules! parity {
     ($name:ident, $body:path) => {
         #[tokio::test]
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -209,7 +208,7 @@ macro_rules! parity {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -228,7 +227,7 @@ macro_rules! parity {
 /// second domain's rebuild marker is stamped and before its apply commits
 /// anything. Removing its root on disk makes the scan fail there, which is the
 /// same window with none of the machinery a failing store decorator would need.
-async fn interrupted_rebuild_leaves_the_old_index_serving(store: Arc<Mutex<dyn Store>>) {
+async fn interrupted_rebuild_leaves_the_old_index_serving(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let a_root = tmp.path().join("a");
     let b_root = tmp.path().join("b");
@@ -293,7 +292,7 @@ parity!(
 /// changed without its modification time or size moving, which a plain sync
 /// skips by design. The engrams that did not change keep the exact embedding
 /// they had, and the marker is gone when the run finishes.
-async fn a_completed_rebuild_rereads_what_a_sync_skips(store: Arc<Mutex<dyn Store>>) {
+async fn a_completed_rebuild_rereads_what_a_sync_skips(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     write(&root, "kept.md", &engram("Kept", "kept", "kept payload"));
@@ -371,7 +370,7 @@ parity!(
 /// changed behind the stat prefilter keeps its stale row through a plain
 /// run and gets the new text from the forced one, through the driver's own
 /// wiring of `force` into the walk.
-async fn a_forced_rebuild_rereads_a_reflection_page(store: Arc<Mutex<dyn Store>>) {
+async fn a_forced_rebuild_rereads_a_reflection_page(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     write(
@@ -443,7 +442,7 @@ parity!(
 /// no file behind it in the most literal sense - its base path is on disk and
 /// its own reading of that path says "gone" - so if any shape of overlay row
 /// were going to be mistaken for a stale row, it is this one.
-async fn a_forced_resync_keeps_overlay_rows(store: Arc<Mutex<dyn Store>>) {
+async fn a_forced_resync_keeps_overlay_rows(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     write(&root, "a.md", &engram("A", "a", "base a"));
@@ -565,7 +564,7 @@ parity!(
 );
 
 /// The stored body of one path in a domain.
-async fn body_of(store: &Arc<Mutex<dyn Store>>, domain: DomainId, path: &str) -> String {
+async fn body_of(store: &Arc<StoreLock<dyn Store>>, domain: DomainId, path: &str) -> String {
     let store = store.lock().await;
     store
         .all_engram_contents(domain)
@@ -583,7 +582,7 @@ async fn body_of(store: &Arc<Mutex<dyn Store>>, domain: DomainId, path: &str) ->
 /// reintroduces a clear before the rebuild: a forced reindex over an unchanged
 /// corpus leaves nothing to embed, because every chunk's text is unchanged and
 /// its embedding is carried over.
-async fn a_forced_reindex_leaves_nothing_to_embed(store: Arc<Mutex<dyn Store>>) {
+async fn a_forced_reindex_leaves_nothing_to_embed(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     for i in 0..6 {
@@ -652,7 +651,7 @@ parity!(
 
 /// What the empty-snapshot clear used to achieve and a forced resync must not
 /// regress: a file removed from disk takes its row and its children with it.
-async fn a_forced_reindex_still_prunes_deletes(store: Arc<Mutex<dyn Store>>) {
+async fn a_forced_reindex_still_prunes_deletes(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     write(
@@ -723,7 +722,7 @@ parity!(
 /// thing separating the two is a commit that fails, and nothing a test can do
 /// to a `Store` through its public surface makes one fail. That direction is
 /// held by `end_rebuild_is_called_inside_the_applys_transaction` below.
-async fn a_failed_apply_leaves_the_marker_standing(store: Arc<Mutex<dyn Store>>) {
+async fn a_failed_apply_leaves_the_marker_standing(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("d");
     write(&root, "a.md", &engram("A", "a", "alpha payload"));

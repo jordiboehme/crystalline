@@ -646,7 +646,7 @@ mod tests {
             .await
             .unwrap();
         Engine::new(
-            std::sync::Arc::new(tokio::sync::Mutex::new(store)),
+            std::sync::Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(config_path.to_path_buf()),

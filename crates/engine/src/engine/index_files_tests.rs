@@ -4,7 +4,7 @@
 use super::*;
 use crate::index_files::{Touched, refresh};
 use crystalline_core::config::DomainEntry;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: notes\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# notes\n\n## Scope\n\n- Everything about notes\n\n## When to Use\n\n- Route here for notes questions\n";
 
@@ -30,7 +30,12 @@ async fn domain(tmp: &Path, count: usize) -> (Arc<Engine>, PathBuf) {
         .domains
         .insert("notes".to_string(), DomainEntry::file(root.clone()));
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        config,
+        None,
+        None,
+    ));
     engine.sync(None).await.unwrap();
     (engine, root)
 }
@@ -177,7 +182,7 @@ async fn the_warm_up_never_discovers_a_domain_only_the_file_names() {
     crystalline_core::config::save_yaml(&path, &config).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config.clone(),
         None,
         Some(path.clone()),

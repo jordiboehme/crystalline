@@ -8,16 +8,15 @@
 use std::sync::Arc;
 
 use crystalline_core::config::GlobalConfig;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::ConfigureAction;
 use crystalline_service::settings::SettingSource;
 use crystalline_service::{Engine, EnvOverlay};
-use tokio::sync::Mutex;
 
 async fn engine_at(config_path: &std::path::Path, read_only: bool) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(config_path.to_path_buf()),
@@ -36,7 +35,7 @@ async fn engine_with_overlay(config_path: &std::path::Path, vars: &[(&str, &str)
     )
     .unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(config_path.to_path_buf()),
@@ -324,7 +323,7 @@ async fn set_fails_to_persist_leaves_in_memory_config_unchanged() {
     let engine_with_dir_path = {
         let store = TursoStore::open_in_memory().await.unwrap();
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(unwritable_path), // point to a directory, not a file
@@ -383,7 +382,7 @@ async fn unset_fails_to_persist_leaves_in_memory_config_unchanged() {
             ..Default::default()
         });
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             config,
             None,
             Some(unwritable_path),
@@ -671,7 +670,7 @@ async fn configure_reports_the_app_block_without_secrets() {
     )
     .unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(tmp.path().join("config.yaml")),

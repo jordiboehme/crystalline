@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use crystalline_core::config::{self, GlobalConfig, McpAuth, bind_is_loopback};
 use crystalline_identity::usage::{Usage, forget_old_uses};
-use crystalline_index::{HostClaim, Store};
+use crystalline_index::{HostClaim, Store, StoreLock};
 use interprocess::local_socket::tokio::Stream as IpcStream;
 use notify::{RecursiveMode, Watcher};
 use rmcp::transport::streamable_http_server::session::{ServerSseMessage, SessionId};
 use serde_json::Value;
-use tokio::sync::{Mutex as TokioMutex, watch};
+use tokio::sync::watch;
 
 use crate::control::serve_ctl;
 use crate::engine::{Engine, WatchEvent};
@@ -1522,7 +1522,7 @@ async fn open_store_for_start(
     cfg: &GlobalConfig,
     db: Option<&Path>,
     pg: Option<&crate::standby::PgStart>,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     #[cfg(feature = "postgres")]
     if let Some(pg) = pg {
         return Ok(crystalline_index::open_store_with(
@@ -5086,7 +5086,7 @@ const STORE_LOCK_POLL: Duration = Duration::from_millis(50);
 async fn open_store_as_owner(
     cfg: &GlobalConfig,
     db: Option<&Path>,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     let database = cfg.database();
     Ok(retry_while_locked(STORE_LOCK_WAIT, STORE_LOCK_POLL, || {
         crystalline_index::open_store(&database, db, false)
@@ -5210,7 +5210,7 @@ mod tests {
         let (watch_tx, watch_rx) = tokio::sync::mpsc::unbounded_channel();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(tmp.path().join("config.yaml")),
@@ -5732,7 +5732,7 @@ mod tests {
             .await
             .unwrap();
         Arc::new(Engine::new(
-            Arc::new(TokioMutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,
@@ -5843,7 +5843,7 @@ mod tests {
             ..crystalline_core::config::GlobalConfig::default()
         };
         let engine = Arc::new(Engine::new(
-            Arc::new(TokioMutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             config,
             None,
             None,

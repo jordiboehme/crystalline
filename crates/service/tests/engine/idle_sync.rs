@@ -15,10 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::params::ListDomainsParams;
 use crystalline_service::{Engine, Scope};
-use tokio::sync::Mutex;
 
 fn manifest() -> String {
     "---\ntype: manifest\ntitle: Notes\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Notes\n\n## Scope\n\n- notes\n\n## When to Use\n\n- always\n\n## Tag Aliases\n\n- old -> new\n".to_string()
@@ -67,7 +66,8 @@ async fn an_unchanged_engine_sync_writes_nothing() {
     std::fs::write(root.join("b.md"), engram("Beta", "beta", "plain body")).unwrap();
 
     let db = tmp.path().join("index.db");
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(TursoStore::open(&db).await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open(&db).await.unwrap()));
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::file(root.clone()));

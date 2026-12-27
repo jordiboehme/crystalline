@@ -48,7 +48,7 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::mcp::McpServer;
 use crystalline_service::{DegradedServer, StubStatus};
@@ -60,7 +60,6 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, service::Peer};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 /// One engram-less domain is enough: nothing here reads content, only the
 /// shapes of the six results.
@@ -104,7 +103,7 @@ async fn build_engine_with(skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

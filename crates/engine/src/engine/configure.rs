@@ -1058,7 +1058,7 @@ mod document_tests {
         };
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             document,
             None,
             Some(path.clone()),
@@ -1141,7 +1141,7 @@ mod document_tests {
 
         let store = TursoStore::open_in_memory().await.unwrap();
         let file_engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("other.yaml")),
@@ -1255,7 +1255,7 @@ mod document_tests {
         let store = TursoStore::open_in_memory().await.unwrap();
         let path = tmp.path().join("file-mode.yaml");
         let file_engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(path.clone()),
@@ -1279,7 +1279,7 @@ mod document_tests {
     async fn a_pinned_auth_mcp_waits_for_the_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("pinned.yaml")),
@@ -1304,7 +1304,7 @@ mod document_tests {
         assert!(engine.is_open_tier(&crate::scope::Scope::Anonymous));
 
         let live = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("live.yaml")),
@@ -1325,7 +1325,7 @@ mod document_tests {
     async fn the_settings_view_reports_auth_mcp_for_the_bound_address() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("bound.yaml")),
@@ -1416,7 +1416,7 @@ mod document_tests {
 
         let store = TursoStore::open_in_memory().await.unwrap();
         let file_engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("file-mode.yaml")),
@@ -1692,7 +1692,7 @@ mod document_tests {
         let doc = Arc::new(MemoryDocument::default());
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(path.clone()),
@@ -1751,7 +1751,7 @@ mod document_tests {
         let path = tmp.path().join("config.yaml");
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             Some(path.clone()),

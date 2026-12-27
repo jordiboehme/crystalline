@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GitHubConfig, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::mcp::McpServer;
@@ -95,13 +95,18 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                // `remove_domain` sweeps the overlay journal, and the sweep is a
-                // recursive delete: it belongs inside the temp directory like
-                // everything else this harness writes.
-                .with_state_dir(root.join("state"))
-                .with_read_only(read_only),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            // `remove_domain` sweeps the overlay journal, and the sweep is a
+            // recursive delete: it belongs inside the temp directory like
+            // everything else this harness writes.
+            .with_state_dir(root.join("state"))
+            .with_read_only(read_only),
         );
         engine.sync(None).await.unwrap();
         Harness {
@@ -6615,7 +6620,7 @@ async fn annotation_server(read_only: bool) -> McpServer {
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, None).with_read_only(read_only),
+        Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None).with_read_only(read_only),
     );
     McpServer::new(engine)
 }
@@ -7037,7 +7042,7 @@ async fn provision_allow_then_status_flow() {
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -7123,7 +7128,7 @@ async fn provision_skip_over_mcp_reconciles_and_status_shows_the_artifact_off() 
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -7278,7 +7283,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     let config_path = tmp.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(config_path),

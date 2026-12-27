@@ -339,12 +339,11 @@ async fn the_first_walk_after_a_restart_says_the_reflection_changed() {
     use std::sync::Arc;
 
     use crystalline_core::config::GlobalConfig;
-    use crystalline_index::{Store, TursoStore};
+    use crystalline_index::{Store, StoreLock, TursoStore};
     use crystalline_service::Engine;
-    use tokio::sync::Mutex;
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let fx = crate::fixture::instance_on(
         store.clone(),
         "one",

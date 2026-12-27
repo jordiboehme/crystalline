@@ -10,11 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::{DomainKind, Store, TursoStore};
+use crystalline_index::{DomainKind, Store, StoreLock, TursoStore};
 use crystalline_service::params::{ReadParams, SearchParams, WriteParams};
 use crystalline_service::{Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 /// How long a read may take beside a held writer before the test calls it
 /// waiting. Generous: a waiting read waits for good.
@@ -27,7 +26,7 @@ async fn engine(readers: usize) -> (tempfile::TempDir, Arc<Engine>) {
     let store = TursoStore::open_with_readers(&tmp.path().join("index.db"), readers)
         .await
         .unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("open".to_string(), DomainEntry::virtual_domain());
@@ -131,6 +130,28 @@ async fn the_reader_of_a_store_without_read_connections_reads_through_the_writer
         engine.reader().domain_names().await.unwrap(),
         vec!["one".to_string()]
     );
+}
+
+/// The engine finds the lock of a store that was just opened free and takes
+/// its read connections, so a read waits for nothing. Without them the read
+/// takes the lock like a write.
+#[tokio::test]
+async fn a_read_takes_the_store_lock_only_without_read_connections() {
+    use crystalline_core::metrics::{Options, testing};
+
+    let recording = testing::record_all(Options { domains: false });
+    let counts = || {
+        ["wait", "hold"].map(|what| {
+            let name = format!("crystalline.store.lock.{what}");
+            recording.points(&name).len()
+        })
+    };
+    for (readers, taken) in [(1, 0), (0, 1)] {
+        let (_tmp, engine) = engine(readers).await;
+        let [waits, holds] = counts();
+        engine.reader().domain_names().await.unwrap();
+        assert_eq!(counts(), [waits + taken, holds + taken], "{readers}");
+    }
 }
 
 #[cfg(debug_assertions)]

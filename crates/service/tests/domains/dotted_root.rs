@@ -8,11 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::{ReadParams, ValidateParams};
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: dom\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-11-25\n---\n\n# dom\n\n## Scope\n\n- Hidden root checks\n\n## When to Use\n\n- Route here for the hidden root\n";
 
@@ -54,8 +53,13 @@ async fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(tmp.path().join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(tmp.path().join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, dir, engine)

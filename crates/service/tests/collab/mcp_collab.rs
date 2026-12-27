@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::support::{MockProvider, StubConnectAuth, device_flow_start, fake_auth};
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::{RemoteError, StoredToken, TokenStore};
 use crystalline_service::Engine;
 use crystalline_service::EnvOverlay;
@@ -30,7 +30,6 @@ use rmcp::model::{CallToolRequestParams, ProgressNotificationParam};
 use rmcp::service::{NotificationContext, Peer, RunningService};
 use rmcp::{ClientHandler, RoleClient, RoleServer};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 // --- shared fixtures ---------------------------------------------------------
 
@@ -62,7 +61,7 @@ fn config(github_enabled: bool) -> GlobalConfig {
 async fn engine(config_path: &std::path::Path, github_enabled: bool, read_only: bool) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(github_enabled),
         None,
         Some(config_path.to_path_buf()),
@@ -770,7 +769,7 @@ async fn engine_for_connect_with(
 ) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(github_enabled),
         None,
         Some(dir.join("config.yaml").to_path_buf()),
@@ -874,7 +873,7 @@ async fn token_connect_refuses_on_a_read_only_engine() {
     );
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(false),
         None,
         Some(tmp.path().join("config.yaml").to_path_buf()),
@@ -1663,7 +1662,7 @@ async fn engine_with_provider(
 ) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(true),
         None,
         Some(config_path.to_path_buf()),
@@ -1923,7 +1922,7 @@ async fn add_domain_local_honors_the_configured_domains_root() {
         ..GlobalConfig::default()
     };
     let eng = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.path().join("config.yaml")),
@@ -2607,7 +2606,7 @@ async fn an_http_share_proceeds_on_the_configured_agent_identity() {
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(config_path.clone()),
@@ -3254,7 +3253,12 @@ async fn reflection_room_engine() -> (
         crystalline_core::config::DomainEntry::file(dir),
     );
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        None,
+    ));
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)
 }

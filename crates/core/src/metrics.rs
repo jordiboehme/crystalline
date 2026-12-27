@@ -526,6 +526,17 @@ pub fn watch_pool(
     PoolWatch { _watch: watch }
 }
 
+/// A caller got the lock around the write connection after it waited `waited`
+/// for it, which is about zero when the lock was free.
+pub fn store_lock_wait(waited: Duration) {
+    record(&STORE_LOCK_WAIT, waited.as_secs_f64(), &[]);
+}
+
+/// The lock around the write connection was held for `held`.
+pub fn store_lock_hold(held: Duration) {
+    record(&STORE_LOCK_HOLD, held.as_secs_f64(), &[]);
+}
+
 /// How a tool call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolError {
@@ -1258,6 +1269,15 @@ mod tests {
         );
         drop(watch);
         assert_eq!(recording.points(POOL_CONNECTIONS.name), []);
+    }
+
+    #[test]
+    fn the_store_lock_has_a_wait_and_a_hold() {
+        let recording = record_all(NO_DOMAINS);
+        store_lock_wait(Duration::from_millis(250));
+        store_lock_hold(Duration::from_millis(1500));
+        assert_eq!(recording.points(STORE_LOCK_WAIT.name), [point(0.25, &[])]);
+        assert_eq!(recording.points(STORE_LOCK_HOLD.name), [point(1.5, &[])]);
     }
 
     #[test]

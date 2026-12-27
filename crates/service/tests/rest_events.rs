@@ -13,12 +13,12 @@ use std::time::Duration;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router_with_shutdown;
 use crystalline_service::params::*;
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 
 const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\nA rule about alpha.\n";
 const MANIFEST: &str = "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n";
@@ -126,10 +126,15 @@ async fn serve_config(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_read_only(read_only)
-            .with_token_store_dir(root.join("tokens"))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_read_only(read_only)
+        .with_token_store_dir(root.join("tokens"))
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());

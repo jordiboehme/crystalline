@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use crystalline_core::automation::Loop;
 use crystalline_core::config::{DomainEntry, GlobalConfig, OriginConfig, ReviewMode};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::engine::SweepPiece;
 use crystalline_service::params::{DeleteParams, EditParams, EvolveParams, WriteParams};
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::Value;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 
 const TODAY: &str = "2026-08-02";
 
@@ -74,8 +74,8 @@ async fn fixture(review: bool) -> (tempfile::TempDir, Arc<Engine>) {
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let config_path = root.join("config.yaml");
     let build = |cfg: GlobalConfig| {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
@@ -621,7 +621,7 @@ async fn a_text_gone_after_the_listing_counts_as_unparsed() {
 /// engrams as for five, and one of them brings all the texts. Only the reads of
 /// content are compared. The caller's drafts do not change that: their own text
 /// wins, a draft at a path of its own is swept, and nobody else sees either.
-async fn a_status_reads_a_virtual_domain_once_on(store: Arc<Mutex<dyn Store>>) {
+async fn a_status_reads_a_virtual_domain_once_on(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");
     let mut cfg = GlobalConfig::default();
@@ -712,7 +712,7 @@ async fn a_status_reads_a_virtual_domain_once_on(store: Arc<Mutex<dyn Store>>) {
 #[tokio::test]
 async fn a_status_reads_a_virtual_domain_once() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    a_status_reads_a_virtual_domain_once_on(Arc::new(Mutex::new(store))).await;
+    a_status_reads_a_virtual_domain_once_on(Arc::new(StoreLock::new(store))).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -724,5 +724,5 @@ async fn a_status_reads_a_virtual_domain_once_on_postgres() {
     let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .expect("open the postgres test schema");
-    a_status_reads_a_virtual_domain_once_on(Arc::new(Mutex::new(store))).await;
+    a_status_reads_a_virtual_domain_once_on(Arc::new(StoreLock::new(store))).await;
 }

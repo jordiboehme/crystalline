@@ -123,7 +123,7 @@ impl LocalMachine {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let mut engine = Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(config_path),

@@ -76,7 +76,7 @@ pub const THIS_MACHINE: &str = "this-machine";
 /// by several instances (Postgres), else unchanged.
 pub async fn as_this_machine(
     engine: crystalline_service::Engine,
-    store: &Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    store: &Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
 ) -> crystalline_service::Engine {
     if store.lock().await.shares_database() {
         engine.with_instance_id(THIS_MACHINE.to_string())

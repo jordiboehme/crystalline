@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use crate::support::{TopicEmbedder, capture_logs};
 use crystalline_core::config::{DomainEntry, EmbeddingsConfig, GlobalConfig};
-use crystalline_index::{EmbedErrorKind, EmbeddingProvider, IndexError, Store, TursoStore};
+use crystalline_index::{
+    EmbedErrorKind, EmbeddingProvider, IndexError, Store, StoreLock, TursoStore,
+};
 use crystalline_service::engine::{EmbedOutcome, Engine, run_embed_worker};
 use crystalline_service::params::*;
 use crystalline_service::{Scope, SimilarProbe};
-use tokio::sync::Mutex;
 
 /// What a [`Scripted`] call answers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,7 +113,7 @@ impl EmbeddingProvider for Scripted {
 /// provider config (or `provider`) capped at `per_minute`.
 async fn engine_with(provider: &str, per_minute: Option<u32>) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());

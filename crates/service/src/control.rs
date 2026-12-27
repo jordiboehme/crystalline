@@ -1854,7 +1854,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,
@@ -1906,7 +1906,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg.clone(),
                 None,
                 Some(config_path.clone()),
@@ -1952,7 +1952,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(tmp.path().join("config.yaml")),
@@ -1999,7 +1999,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(config_path.clone()),
@@ -2235,7 +2235,7 @@ mod tests {
     }
 
     fn virtual_engine(
-        store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+        store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
     ) -> Engine {
         let mut cfg = crystalline_core::config::GlobalConfig::default();
         cfg.domains.insert(
@@ -2276,8 +2276,8 @@ mod tests {
         let store = crystalline_index::TursoStore::open_in_memory()
             .await
             .unwrap();
-        let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(store));
+        let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+            std::sync::Arc::new(crystalline_index::StoreLock::new(store));
         let engine = std::sync::Arc::new(virtual_engine(store));
         let embedder = std::sync::Arc::new(HeldEmbedder::new());
         engine.set_provider(embedder.clone());
@@ -2384,7 +2384,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,

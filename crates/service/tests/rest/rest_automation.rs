@@ -12,12 +12,11 @@ use crystalline_core::automation::{Billing, Loop, ModelUsage, RunOutcome, RunRep
 use crystalline_core::config::{
     AuthConfig, AutomationConfig, DomainEntry, GlobalConfig, WebhookConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 struct Fixture {
     addr: std::net::SocketAddr,
@@ -121,7 +120,7 @@ async fn serve_with(anonymous: bool) -> Fixture {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

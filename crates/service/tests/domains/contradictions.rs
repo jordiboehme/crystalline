@@ -15,7 +15,7 @@ use crystalline_index::nli::{
 };
 use crystalline_index::sweep::{FactObservation, MAX_LINE_PAIRS_PER_ENGRAM_PAIR};
 use crystalline_index::{
-    ContradictionRow, EmbeddingProvider, IndexError, ObservationVector, TursoStore,
+    ContradictionRow, EmbeddingProvider, IndexError, ObservationVector, StoreLock, TursoStore,
 };
 use crystalline_service::Engine;
 use crystalline_service::Scope;
@@ -26,7 +26,6 @@ use crystalline_service::engine::{
 use crystalline_service::params::{
     DeleteParams, EditParams, EvolveParams, MoveParams, ReadParams, WriteParams,
 };
-use tokio::sync::Mutex;
 
 /// One virtual domain `notes` on an engine with the topic provider, so two
 /// engrams about the retry queue share a lead vector and a docking note is
@@ -70,7 +69,7 @@ async fn engine_with_config(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         Some(provider),
         Some(config_path),
@@ -2518,7 +2517,7 @@ async fn file_engine(loader: ScorerLoader) -> (tempfile::TempDir, std::path::Pat
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         Some(Arc::new(crate::support::TopicEmbedder)),
         Some(config_path),
@@ -4216,7 +4215,7 @@ async fn instance_with(
         .await
         .expect("open the postgres test schema");
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         Some(Arc::new(crate::support::TopicEmbedder)),
         Some(config_path),
@@ -4466,7 +4465,7 @@ async fn hosting_instance(
         .await
         .expect("open the postgres test schema");
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         Some(Arc::new(crate::support::TopicEmbedder)),
         Some(config_path),

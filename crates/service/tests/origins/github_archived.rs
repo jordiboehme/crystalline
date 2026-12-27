@@ -16,14 +16,13 @@ use std::time::Duration;
 use crystalline_core::config::{
     AuthConfig, GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::daemon::http_router;
 use crystalline_service::engine::PolicyEdit;
 use crystalline_service::params::{WriteParams, WriteReflectionParams};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{Engine, EnvOverlay, ReflectionCaller, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use super::github_app::{Forge, app_env, connect, engram, files, manifest, spawn_forge};
 use super::github_governed::{Mcp, PASSWORD, client, login, with_session};
@@ -136,7 +135,7 @@ async fn instance() -> Fixture {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(config_path),

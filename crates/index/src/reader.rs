@@ -28,10 +28,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use crystalline_core::metrics::{self, DbSystem, Pool, PoolUse, PoolWatch};
-use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::{IndexError, Result};
 use crate::store::{ReadStore, Store};
+use crate::store_lock::StoreLock;
 
 /// The environment variable that turns read connections off: `0` (or
 /// `false`, `off`, `no`) keeps every read on the writer connection, as before
@@ -219,10 +220,10 @@ macro_rules! delegate_read_store {
 
 /// Reads through the writer, under its lock: the behaviour before read
 /// connections.
-pub struct LockedReader(Arc<Mutex<dyn Store>>);
+pub struct LockedReader(Arc<StoreLock<dyn Store>>);
 
 impl LockedReader {
-    pub fn new(store: Arc<Mutex<dyn Store>>) -> LockedReader {
+    pub fn new(store: Arc<StoreLock<dyn Store>>) -> LockedReader {
         LockedReader(store)
     }
 }

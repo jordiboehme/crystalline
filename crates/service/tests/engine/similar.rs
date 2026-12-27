@@ -7,14 +7,13 @@ use std::time::Duration;
 use crystalline_core::config::{
     DomainEntry, EmbeddingsConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::{EmbeddingProvider, TursoStore};
+use crystalline_index::{EmbeddingProvider, StoreLock, TursoStore};
 use crystalline_service::engine::ConfigureAction;
 use crystalline_service::params::WriteParams;
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::similar::{SIMILAR_BACKLOG_WAIT, SIMILAR_TIMEOUT};
 use crystalline_service::{DomainAccess, Engine, SIMILAR_GUIDANCE, Scope, SimilarProbe};
 use serde_json::json;
-use tokio::sync::Mutex;
 
 const RETRY: &str = "The retry queue doubles its backoff on every failure.\nA dead-letter ttl bounds how long a retry waits.\nRaising the ttl fixed the stuck retries last time.";
 const RETRY_AGAIN: &str = "Retries wait on a backoff that doubles each time.\nThe dead-letter ttl is the bound on a stuck retry.\nWe raised the ttl and the queue drained.";
@@ -58,10 +57,10 @@ async fn engine_with_worker() -> (tempfile::TempDir, Arc<Engine>) {
 
 /// A fresh in-memory store and the temp directory its config lives in, kept
 /// apart from [`build`] so two engines can be raised over the same store.
-async fn fresh_store() -> (tempfile::TempDir, Arc<Mutex<TursoStore>>) {
+async fn fresh_store() -> (tempfile::TempDir, Arc<StoreLock<TursoStore>>) {
     let tmp = tempfile::tempdir().unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    (tmp, Arc::new(Mutex::new(store)))
+    (tmp, Arc::new(StoreLock::new(store)))
 }
 
 /// An engine over `store`, with or without a provider and with or without an
@@ -70,7 +69,7 @@ async fn fresh_store() -> (tempfile::TempDir, Arc<Mutex<TursoStore>>) {
 /// over one store with different models are how a stale index is staged.
 fn build(
     tmp: &tempfile::TempDir,
-    store: Arc<Mutex<TursoStore>>,
+    store: Arc<StoreLock<TursoStore>>,
     provider: Option<Arc<dyn EmbeddingProvider>>,
     embed_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     model: Option<&str>,
@@ -758,7 +757,7 @@ async fn review_engine(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<Engine
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             Some(Arc::new(crate::support::TopicEmbedder)),
             Some(config_path),

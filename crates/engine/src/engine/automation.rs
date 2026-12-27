@@ -2630,7 +2630,7 @@ mod tests {
                     .await
                     .unwrap();
                 let engine = Engine::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(store)),
+                    std::sync::Arc::new(crystalline_index::StoreLock::new(store)),
                     cfg,
                     None,
                     None,

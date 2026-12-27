@@ -9,11 +9,10 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, EmbeddingsConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::params::{EvolveParams, SearchParams, WriteParams};
 use crystalline_service::{Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 const OLD_MODEL: &str = "bge-small-en-v1.5";
 
@@ -32,7 +31,7 @@ fn base_config() -> GlobalConfig {
 }
 
 /// An engine pinned to the old model, over `store`.
-fn old_engine(store: Arc<Mutex<dyn Store>>) -> Arc<Engine> {
+fn old_engine(store: Arc<StoreLock<dyn Store>>) -> Arc<Engine> {
     let mut cfg = base_config();
     cfg.embeddings = Some(EmbeddingsConfig {
         provider: "local".to_string(),
@@ -52,7 +51,7 @@ fn old_engine(store: Arc<Mutex<dyn Store>>) -> Arc<Engine> {
 }
 
 /// An engine with no model configured, over `store`: the upgraded install.
-fn upgraded_engine(store: Arc<Mutex<dyn Store>>) -> Arc<Engine> {
+fn upgraded_engine(store: Arc<StoreLock<dyn Store>>) -> Arc<Engine> {
     let mut cfg = base_config();
     cfg.embeddings = None;
     Arc::new(Engine::new(
@@ -102,9 +101,9 @@ fn search(query: &str, mode: &str) -> SearchParams {
 
 /// A store with two engrams embedded under the old model, and the engine that
 /// did it (kept so a test can compare the before and the after).
-async fn embedded_under_the_old_model() -> (Arc<Mutex<dyn Store>>, Arc<Engine>) {
+async fn embedded_under_the_old_model() -> (Arc<StoreLock<dyn Store>>, Arc<Engine>) {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let old = old_engine(store.clone());
     old.write_engram(&write("Retry queue gotcha", A))
         .await
@@ -265,7 +264,7 @@ fn cached_repos(cache: &std::path::Path) -> Vec<String> {
 /// An engine over a fresh store, its config as given.
 async fn engine_over_a_fresh_store(cfg: GlobalConfig, read_only: bool) -> Arc<Engine> {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     Arc::new(Engine::new(store, cfg, None, None).with_read_only(read_only))
 }
 

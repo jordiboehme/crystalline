@@ -12,13 +12,12 @@ use crystalline_core::config::{GitHubConfig, GlobalConfig};
 use crystalline_core::metrics;
 use crystalline_core::metrics::testing::{Recording, record_all};
 use crystalline_core::time::{self, OffsetStamp};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::ShareActor;
 use crystalline_service::params::{DiscussParams, ReflectParams, WriteReflectionParams};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EngineError, ReflectionCaller, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::fixture::{Fx, engram, fixture, fixture_with, manifest};
 use crate::support::MockProvider;
@@ -701,7 +700,7 @@ async fn direct_team_with(
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.path().join("config.yaml")),
@@ -1254,7 +1253,7 @@ async fn on_postgres_evolve_runs_on_the_host_and_a_stale_lease_expires_once() {
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     };
     let a = instance_on(open().await, "alpha", &[]).await;
     let b = instance_on(open().await, "beta", &[]).await;

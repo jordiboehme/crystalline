@@ -10,11 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::config::{DomainEntry, EvolveConfig, GlobalConfig};
-use crystalline_index::{EmbeddingProvider, IndexError, Store, TursoStore};
+use crystalline_index::{EmbeddingProvider, IndexError, Store, StoreLock, TursoStore};
 use crystalline_service::daemon::run_embed_tick;
 use crystalline_service::engine::{Engine, run_embed_worker};
 use crystalline_service::params::WriteParams;
-use tokio::sync::Mutex;
 
 /// The daemon's own cadence.
 const CADENCE: Duration = Duration::from_secs(300);
@@ -24,7 +23,7 @@ async fn engine_on(
     provider: Option<Arc<dyn EmbeddingProvider>>,
 ) -> (Engine, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());

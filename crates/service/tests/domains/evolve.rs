@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, OriginConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::DomainAccess;
 use crystalline_service::Engine;
@@ -19,7 +19,6 @@ use crystalline_service::Scope;
 use crystalline_service::params::{EditParams, EvolveParams};
 use crystalline_service::rest::{AuthStore, Role};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 /// The date every assertion evaluates the fixture against.
 const TODAY: &str = "2026-08-02";
@@ -46,7 +45,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -966,7 +965,7 @@ async fn attachment_fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -1868,11 +1867,16 @@ async fn team_fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            // Load-bearing: the registration and the sweep both read origin
-            // state, and it must land in the temp dir rather than in the
-            // developer's real state directory.
-            .with_origins_dir(root.join("origins")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        // Load-bearing: the registration and the sweep both read origin
+        // state, and it must land in the temp dir rather than in the
+        // developer's real state directory.
+        .with_origins_dir(root.join("origins")),
     );
     engine.sync(None).await.unwrap();
     // Backdated AFTER the sync, which writes the generated folder index and
@@ -2003,8 +2007,13 @@ async fn review_fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(tmp.path().join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(tmp.path().join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -2941,7 +2950,7 @@ async fn v110_fixture(shadow: bool) -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -3082,7 +3091,7 @@ async fn v110_visibility_fixture() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -3198,7 +3207,7 @@ async fn f5_fixture() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -3277,7 +3286,7 @@ async fn v111_fires_on_an_ingested_engram_without_resource_and_clears_once_set()
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -3344,7 +3353,7 @@ async fn v111_fires_on_a_blank_or_whitespace_resource() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -3404,7 +3413,7 @@ async fn folder_fixture(paths: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -4071,7 +4080,7 @@ async fn evolve_reports_no_skill_file_while_its_engram_exists() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

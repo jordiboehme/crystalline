@@ -12,14 +12,13 @@ use std::time::Duration;
 use crate::support::CountingEmbedder;
 use crystalline_core::config::{DomainEntry, GlobalConfig};
 use crystalline_core::metrics;
-use crystalline_index::{EmbeddingProvider, Store, TursoStore};
+use crystalline_index::{EmbeddingProvider, Store, StoreLock, TursoStore};
 use crystalline_service::daemon::run_embed_tick;
 use crystalline_service::engine::Engine;
 use crystalline_service::params::*;
-use tokio::sync::Mutex;
 
 /// An engine over a config with a single virtual domain named `notes`.
-fn virtual_engine(store: Arc<Mutex<dyn Store>>) -> Engine {
+fn virtual_engine(store: Arc<StoreLock<dyn Store>>) -> Engine {
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
@@ -48,7 +47,7 @@ fn write_params(title: &str, content: &str) -> WriteParams {
 #[tokio::test]
 async fn tick_refires_the_worker_while_a_backlog_remains() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (embed_tx, mut embed_rx) = tokio::sync::mpsc::unbounded_channel();
     let engine = Arc::new(virtual_engine(store).with_embed_channel(embed_tx));
 
@@ -93,7 +92,7 @@ async fn tick_refires_the_worker_while_a_backlog_remains() {
 #[tokio::test]
 async fn tick_stays_silent_with_no_backlog() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (embed_tx, mut embed_rx) = tokio::sync::mpsc::unbounded_channel();
     // Nothing is written, so nothing is chunked and the backlog is empty.
     let engine = Arc::new(virtual_engine(store).with_embed_channel(embed_tx));
@@ -147,7 +146,7 @@ async fn checkpoint_wal_truncates_the_sidecar() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
     let store = TursoStore::open(&db).await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = virtual_engine(store);
 
     engine
@@ -179,7 +178,7 @@ async fn embed_worker_checkpoints_the_wal_after_a_pass() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
     let store = TursoStore::open(&db).await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (embed_tx, embed_rx) = tokio::sync::mpsc::unbounded_channel();
     let engine = Arc::new(virtual_engine(store).with_embed_channel(embed_tx));
     let embedder = Arc::new(CountingEmbedder::new());
@@ -227,7 +226,7 @@ async fn embed_pending_pages_the_backlog_and_embeds_each_chunk_once() {
     // several full pages and ends on a short one. The backlog is walked by
     // keyset cursor, so a paged pass must embed every chunk exactly once.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     let embedder = Arc::new(CountingEmbedder::new());
     engine.set_provider(embedder.clone());
@@ -296,7 +295,7 @@ async fn embed_pending_sends_batches_of_the_providers_size() {
     // Ten one-chunk engrams on one page: the engine's pass splits the page by
     // the provider's batch size, not by a fixed size of its own.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     let embedder = Arc::new(ThreeAtATime {
         sizes: std::sync::Mutex::new(Vec::new()),
@@ -359,7 +358,7 @@ fn backlog_metric(recording: &metrics::testing::Recording) -> Vec<(String, f64)>
 }
 
 /// Index `pages` Reflection pages of the domain `notes`, one chunk each.
-async fn index_reflection_pages(store: &Mutex<dyn Store>, pages: usize) {
+async fn index_reflection_pages(store: &StoreLock<dyn Store>, pages: usize) {
     let store = store.lock().await;
     let did = store.domain_id("notes").await.unwrap().unwrap();
     for i in 0..pages {
@@ -391,7 +390,7 @@ async fn index_reflection_pages(store: &Mutex<dyn Store>, pages: usize) {
 async fn an_embed_pass_counts_its_backlog_down_without_asking_the_store() {
     let recording = metrics::testing::record_all(metrics::Options { domains: false });
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = virtual_engine(store.clone());
     for i in 0..3 {
         engine
@@ -471,7 +470,7 @@ impl EmbeddingProvider for ComesBackEmbedder {
 async fn a_batch_that_fails_stays_in_the_embedding_backlog_metric() {
     let recording = metrics::testing::record_all(metrics::Options { domains: false });
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = virtual_engine(Arc::new(Mutex::new(store)));
+    let engine = virtual_engine(Arc::new(StoreLock::new(store)));
     engine.set_provider(Arc::new(ComesBackEmbedder { down: true.into() }));
     for (i, body) in ["a good body", "a fine body", "a POISON body"]
         .into_iter()
@@ -500,7 +499,7 @@ async fn embed_pending_walks_each_chunk_table_with_its_own_cursor() {
     // cursor carried into the reflection table would skip every reflection
     // chunk whose own id sits below it, which is all of them here.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store.clone()));
     let embedder = Arc::new(CountingEmbedder::new());
     engine.set_provider(embedder.clone());
@@ -560,7 +559,7 @@ async fn a_rejected_batch_never_starves_the_backlog() {
     // chunks for days. A page size of one makes every batch a single chunk, so
     // exactly the poisoned chunk survives the pass unembedded.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     engine.set_provider(Arc::new(PoisonEmbedder));
 
@@ -591,7 +590,7 @@ async fn the_prune_runs_only_once_the_active_model_covers_every_chunk() {
     // not reached yet still carry the previous model's vectors, and they are
     // what search and the neighbours are answering from until it does.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     engine.set_provider(Arc::new(PoisonEmbedder));
 
@@ -622,7 +621,7 @@ async fn the_prune_runs_only_once_the_active_model_covers_every_chunk() {
 #[tokio::test]
 async fn a_pass_that_completes_coverage_reaches_the_prune_and_reports_it() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     engine.set_provider(Arc::new(CountingEmbedder::new()));
 
@@ -698,7 +697,7 @@ async fn a_single_model_index_at_full_coverage_issues_no_prune_statement() {
     // match: every chunk carries the active model. A pass runs on every write,
     // so issuing it anyway is a scan per write for nothing.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     engine.set_provider(Arc::new(CountingEmbedder::new()));
 
@@ -731,7 +730,7 @@ async fn an_index_with_a_second_embedding_group_still_issues_the_prune() {
     // leaves behind. The snapshot no longer proves the index is clean, so the
     // statement runs.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     engine.set_provider(Arc::new(CountingEmbedder::new()));
 
@@ -857,7 +856,7 @@ async fn two_embed_requests_during_a_pass_run_one_activity_and_then_none() {
     // inline while the worker ran another, so two passes walked one backlog
     // with independent cursors, each re-embedding what the other had in flight.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (embed_tx, embed_rx) = tokio::sync::mpsc::unbounded_channel();
     let engine = Arc::new(virtual_engine(store).with_embed_channel(embed_tx));
     let embedder = Arc::new(GatedEmbedder::closed());
@@ -940,7 +939,7 @@ async fn tick_stays_silent_while_a_pass_is_in_flight() {
     // "backlog non-empty" is true for the whole life of a long pass, so that
     // predicate alone fires the worker into a second one every cadence.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (embed_tx, mut embed_rx) = tokio::sync::mpsc::unbounded_channel();
     let engine = Arc::new(virtual_engine(store).with_embed_channel(embed_tx));
     let embedder = Arc::new(GatedEmbedder::closed());
@@ -992,7 +991,7 @@ async fn a_request_made_during_a_pass_is_served_by_a_follow_up_walk() {
     // only thing that can embed the note written mid-pass is the running pass
     // walking the backlog once more.
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = Arc::new(virtual_engine(store));
     let embedder = Arc::new(GatedEmbedder::closed());
     engine.set_provider(embedder.clone());

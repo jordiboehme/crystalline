@@ -669,7 +669,7 @@ impl RemoteServer {
         let store = TursoStore::open_in_memory().await.unwrap();
         let forge = options.forge.then(|| Arc::new(MockProvider::new()));
         let mut engine = Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(config_path),

@@ -12,11 +12,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::engine::{Engine, EngineError};
 use crystalline_service::params::{ReadParams, WriteParams};
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Engineering\n\n## When to Use\n\n- Route here for eng work\n";
 
@@ -46,8 +45,8 @@ async fn file_fixture(review: bool) -> Fixture {
         entry.review = Some(ReviewMode::Overlay);
     }
     cfg.domains.insert("eng".to_string(), entry);
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store, cfg, None, None)
         .with_state_dir(root.join("state"))
         .with_origins_dir(root.join("origins"));
@@ -65,8 +64,8 @@ async fn virtual_fixture() -> Engine {
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store, cfg, None, None);
     engine
         .write_engram(&write("notes", "Plan", "- [decision] the first plan #eng"))

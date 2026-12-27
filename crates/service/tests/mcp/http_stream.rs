@@ -15,14 +15,13 @@ use std::time::Duration;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
 use crystalline_core::metrics::testing::{Recording, record_all};
-use crystalline_index::{EmbeddingProvider, TursoStore};
+use crystalline_index::{EmbeddingProvider, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::mcp::McpServer;
 use rmcp::ServerHandler as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 /// Build the same kind of engine the other service integration tests use: a
 /// real temp-directory domain (files are the source of truth) synced into an
@@ -59,7 +58,7 @@ async fn build_engine_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         provider,
         Some(config_path),

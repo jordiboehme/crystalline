@@ -17,14 +17,13 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GlobalConfig, NameOrigin, RenameAnswer, RenameQuestion,
 };
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::{
     BrowseParams, EditParams, ListDomainsParams, ReadParams, SearchParams, WriteParams,
 };
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 const TODAY: &str = "2026-01-01";
 
@@ -55,10 +54,10 @@ fn file_domain(
     DomainEntry::file(root)
 }
 
-type SharedStore = Arc<Mutex<dyn Store>>;
+type SharedStore = Arc<StoreLock<dyn Store>>;
 
 async fn memory_store() -> SharedStore {
-    Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()))
+    Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()))
 }
 
 /// An engine over `domains`, reading its configuration file from `dir` (which

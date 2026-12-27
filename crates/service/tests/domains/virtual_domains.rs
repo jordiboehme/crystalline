@@ -1,6 +1,6 @@
 //! Virtual-domain engine tests, run against both backends.
 //!
-//! Every body is a function of an `Arc<Mutex<dyn Store>>`, so the same
+//! Every body is a function of an `Arc<StoreLock<dyn Store>>`, so the same
 //! assertions run against Turso (in-memory, always) and Postgres (a fresh
 //! per-test schema when `CRYSTALLINE_TEST_POSTGRES_URL` is set, dropped
 //! afterwards; skipped with a note otherwise). They exercise the virtual CRUD
@@ -13,11 +13,10 @@ use std::sync::Arc;
 use crystalline_core::config::{DomainEntry, GlobalConfig};
 #[cfg(feature = "postgres")]
 use crystalline_index::ReadStore;
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Scope;
 use crystalline_service::engine::{Engine, EngineError};
 use crystalline_service::params::*;
-use tokio::sync::Mutex;
 
 /// Run a body against Turso (always) and Postgres (when configured), each with a
 /// fresh, isolated store handed to the engine as a trait object.
@@ -27,7 +26,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -39,7 +38,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -48,7 +47,7 @@ macro_rules! both_backends {
 }
 
 /// An engine over a config with a single virtual domain named `notes`.
-fn virtual_engine(store: Arc<Mutex<dyn Store>>) -> Engine {
+fn virtual_engine(store: Arc<StoreLock<dyn Store>>) -> Engine {
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("notes".to_string(), DomainEntry::virtual_domain());
@@ -76,7 +75,7 @@ fn write_params(title: &str, content: &str) -> WriteParams {
 
 // --- virtual CRUD ------------------------------------------------------------
 
-async fn virtual_crud(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_crud(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     // Write goes straight to the database; no filesystem is touched.
@@ -205,7 +204,7 @@ both_backends!(virtual_domain_crud_round_trips, virtual_crud);
 /// A virtual domain takes the sources list through the same writer as a
 /// folder: the row is rewritten and the index finds the new location and
 /// not the dropped one, on both backends.
-async fn sources_list_edit(store: Arc<Mutex<dyn Store>>) {
+async fn sources_list_edit(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let mut write = write_params("Cited", "a cited note");
     write.metadata = Some(serde_json::json!({ "sources": [
@@ -268,7 +267,7 @@ both_backends!(
 /// A set_frontmatter that leaves a virtual engram saying what it said writes
 /// no row: the content and its checksum stay, generated block and all, and
 /// the receipt says unchanged: true. A new order is a change and is written.
-async fn unchanged_sources_edit(store: Arc<Mutex<dyn Store>>) {
+async fn unchanged_sources_edit(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let mut write = write_params("Cited", "a cited note");
     write.tags = vec!["alpha".to_string()];
@@ -340,7 +339,7 @@ both_backends!(
 
 // --- stale-edit CAS conflict -------------------------------------------------
 
-async fn stale_edit_conflict(store: Arc<Mutex<dyn Store>>) {
+async fn stale_edit_conflict(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     engine
         .write_engram(&write_params("Note", "original body"))
@@ -452,7 +451,7 @@ both_backends!(stale_virtual_edit_conflicts, stale_edit_conflict);
 
 // --- temporal enforcement on the virtual edit path ---------------------------
 
-async fn virtual_edit_drop_is_cas_consistent(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_edit_drop_is_cas_consistent(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     engine
         .write_engram(&write_params("Sentinel Note", "original body"))
@@ -530,7 +529,7 @@ both_backends!(
     virtual_edit_drop_is_cas_consistent
 );
 
-async fn virtual_edit_rejects_malformed_temporal_date(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_edit_rejects_malformed_temporal_date(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     engine
         .write_engram(&write_params("Timestamp Note", "original body"))
@@ -623,7 +622,7 @@ both_backends!(
 
 // --- full reindex preserves virtual data -------------------------------------
 
-async fn full_reindex_preserves_virtual(store: Arc<Mutex<dyn Store>>) {
+async fn full_reindex_preserves_virtual(store: Arc<StoreLock<dyn Store>>) {
     // A config with one file domain (real temp dir) and one virtual domain.
     let tmp = tempfile::tempdir().unwrap();
     let docs = tmp.path().join("docs");
@@ -699,7 +698,7 @@ both_backends!(
 
 // --- import / export round-trip ----------------------------------------------
 
-async fn import_export_round_trip(store: Arc<Mutex<dyn Store>>) {
+async fn import_export_round_trip(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     // A source tree of well-formed engram files, plus the domain's MANIFEST:
@@ -765,7 +764,7 @@ both_backends!(virtual_import_export_round_trips, import_export_round_trip);
 
 // --- import refuses a file domain --------------------------------------------
 
-async fn import_refuses_file_domain(store: Arc<Mutex<dyn Store>>) {
+async fn import_refuses_file_domain(store: Arc<StoreLock<dyn Store>>) {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = GlobalConfig::default();
     cfg.domains.insert(
@@ -806,7 +805,7 @@ fn tagged(title: &str, content: &str, tags: Vec<&str>) -> WriteParams {
     }
 }
 
-async fn retag_renames_and_merges(store: Arc<Mutex<dyn Store>>) {
+async fn retag_renames_and_merges(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     // Alpha carries `topic` on its frontmatter and on an observation; Beta
     // carries a distinct `other`.
@@ -918,7 +917,7 @@ both_backends!(
     retag_renames_and_merges
 );
 
-async fn retag_merges_separator_variant(store: Arc<Mutex<dyn Store>>) {
+async fn retag_merges_separator_variant(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     // The canonical `multi-word` and its underscore variant `multi_word` both in
     // use - exactly the separator cluster the vocabulary flags for merging.
@@ -992,7 +991,7 @@ both_backends!(
     retag_merges_separator_variant
 );
 
-async fn merge_records_alias_in_virtual_manifest(store: Arc<Mutex<dyn Store>>) {
+async fn merge_records_alias_in_virtual_manifest(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     // Scaffold the domain's MANIFEST so the merge has somewhere to record.
@@ -1074,7 +1073,7 @@ both_backends!(
     merge_records_alias_in_virtual_manifest
 );
 
-async fn merge_surfaces_conflict_in_virtual_manifest(store: Arc<Mutex<dyn Store>>) {
+async fn merge_surfaces_conflict_in_virtual_manifest(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     // Scaffold a MANIFEST that already aliases `colour` to a DIFFERENT canonical.
@@ -1159,7 +1158,7 @@ both_backends!(
     merge_surfaces_conflict_in_virtual_manifest
 );
 
-async fn deleting_manifest_clears_alias_folding(store: Arc<Mutex<dyn Store>>) {
+async fn deleting_manifest_clears_alias_folding(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     // A MANIFEST that declares an alias, plus two engrams split across the old and
@@ -1233,7 +1232,7 @@ both_backends!(
 #[tokio::test]
 async fn retag_refuses_on_a_read_only_instance() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = virtual_engine(store).with_read_only(true);
     let refused = engine
         .retag("foo", "bar", Some("notes"), false, true, false)
@@ -1244,7 +1243,7 @@ async fn retag_refuses_on_a_read_only_instance() {
 #[tokio::test]
 async fn retag_rejects_a_non_canonical_name() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = virtual_engine(store);
     let bad = engine
         .retag("foo", "Bar_Baz", Some("notes"), false, true, false)
@@ -1258,7 +1257,7 @@ async fn retag_rejects_a_non_canonical_name() {
 /// the way a file domain's is read off disk. Three answers matter to the caller
 /// serving it: the source once one exists, a `NotFound` while it does not, and
 /// an `UnknownDomain` naming the registered set for a domain nobody added.
-async fn virtual_manifest_markdown(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_manifest_markdown(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     let missing = engine.manifest_markdown("notes").await;
@@ -1300,7 +1299,7 @@ both_backends!(
 
 /// A virtual domain with no MANIFEST row reads as missing, and the first save
 /// under the empty text's checksum creates the row, which then routes.
-async fn virtual_manifest_create(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_manifest_create(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
 
     let source = engine.manifest_source("notes").await.unwrap();
@@ -1364,7 +1363,7 @@ both_backends!(
 /// checksum a save then accepts. Before, the read answered missing with the
 /// empty checksum while the save compared against the row, and every save
 /// was a stale edit.
-async fn virtual_manifest_under_another_permalink(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_manifest_under_another_permalink(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let manifest = "---\ntype: manifest\ntitle: Notes\npermalink: routing\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Notes\n\n## Scope\n\n- notes\n\n## When to Use\n\n- Route here for notes\n";
     engine
@@ -1396,7 +1395,7 @@ both_backends!(
 
 // --- path identifier ---------------------------------------------------------
 
-async fn virtual_path_identifier(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_path_identifier(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     engine
         .write_engram(&WriteParams {
@@ -1436,7 +1435,7 @@ both_backends!(
 
 // --- overwrite in place (#112) ------------------------------------------------
 
-async fn virtual_overwrite_in_place(store: Arc<Mutex<dyn Store>>) {
+async fn virtual_overwrite_in_place(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store.clone());
     let src = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(src.path().join("conventions")).unwrap();
@@ -1551,7 +1550,7 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
     let b = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .unwrap();
-    let engine = Arc::new(virtual_engine(Arc::new(Mutex::new(a))));
+    let engine = Arc::new(virtual_engine(Arc::new(StoreLock::new(a))));
     engine
         .write_engram(&write_params("Race", "The race body.\n\n- [fact] first"))
         .await
@@ -1628,7 +1627,7 @@ async fn a_write_cancelled_inside_its_transaction_leaves_the_store_writable_on_p
     let b = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .unwrap();
-    let engine = Arc::new(virtual_engine(Arc::new(Mutex::new(a))));
+    let engine = Arc::new(virtual_engine(Arc::new(StoreLock::new(a))));
     engine
         .write_engram(&write_params("Held", "The held body.\n\n- [fact] first"))
         .await
@@ -1712,7 +1711,7 @@ async fn split_race_setup(
     let b = crystalline_index::PostgresStore::open_in_schema(url, schema)
         .await
         .unwrap();
-    let engine = Arc::new(virtual_engine(Arc::new(Mutex::new(a))));
+    let engine = Arc::new(virtual_engine(Arc::new(StoreLock::new(a))));
     engine
         .write_engram(&write_params("Source", SPLIT_SOURCE))
         .await
@@ -1845,7 +1844,7 @@ async fn a_guarded_split_is_still_refused_on_any_change() {
 /// A CRLF source whose split moves a section followed by a blank line, the
 /// shape whose trailing blank line survives as a lone `\r` when the plan is
 /// made on the raw bytes. Both an unguarded and a guarded split land.
-async fn crlf_section_split(store: Arc<Mutex<dyn Store>>) {
+async fn crlf_section_split(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(Arc::clone(&store));
     engine
         .write_engram(&write_params(
@@ -1929,7 +1928,7 @@ both_backends!(
 #[tokio::test]
 async fn unguarded_and_guarded_virtual_edits_on_turso() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let engine = virtual_engine(Arc::clone(&store));
     engine
         .write_engram(&write_params("Race", "The race body.\n\n- [fact] first"))
@@ -1981,7 +1980,7 @@ async fn unguarded_and_guarded_virtual_edits_on_turso() {
 /// Stage a virtual domain as an older parser left it: the wrapped bullet's
 /// observation is a fragment without its tag, the stamp is generation 0 and
 /// the stored document is untouched.
-async fn stage_old_parse(store: &Arc<Mutex<dyn Store>>) -> crystalline_index::DomainId {
+async fn stage_old_parse(store: &Arc<StoreLock<dyn Store>>) -> crystalline_index::DomainId {
     let store = store.lock().await;
     let domain = store.domain_id("notes").await.unwrap().unwrap();
     let rows = store.all_engram_contents(domain).await.unwrap();
@@ -2002,7 +2001,7 @@ async fn stage_old_parse(store: &Arc<Mutex<dyn Store>>) -> crystalline_index::Do
     domain
 }
 
-async fn purge_count(store: &Arc<Mutex<dyn Store>>) -> i64 {
+async fn purge_count(store: &Arc<StoreLock<dyn Store>>) -> i64 {
     store
         .lock()
         .await
@@ -2019,7 +2018,7 @@ async fn purge_count(store: &Arc<Mutex<dyn Store>>) -> i64 {
 /// Write the wrapped bullet through a writable engine, stage it as an older
 /// parser left it, then run the startup sync of a read-only engine over the
 /// same store. Returns the stamp and the purge count after it.
-async fn read_only_sync_over_old_parse(store: Arc<Mutex<dyn Store>>) -> (u32, i64) {
+async fn read_only_sync_over_old_parse(store: Arc<StoreLock<dyn Store>>) -> (u32, i64) {
     virtual_engine(store.clone())
         .write_engram(&write_params(
             "Purge",
@@ -2050,7 +2049,7 @@ async fn a_read_only_instance_on_a_shared_database_does_not_reparse_virtual_doma
     let pg = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
     let (generation, purge) = read_only_sync_over_old_parse(store.clone()).await;
     assert_eq!(generation, 0, "the generation stays where it was");
     assert_eq!(purge, 0, "the rows are unchanged");
@@ -2066,7 +2065,7 @@ async fn a_read_only_instance_on_a_shared_database_does_not_reparse_virtual_doma
 #[tokio::test]
 async fn a_read_only_instance_on_its_own_index_still_reparses() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let (generation, purge) = read_only_sync_over_old_parse(store).await;
     assert_eq!(generation, crystalline_core::PARSE_GENERATION);
     assert_eq!(purge, 1);
@@ -2076,7 +2075,7 @@ async fn a_read_only_instance_on_its_own_index_still_reparses() {
 
 /// An engine over two virtual domains, `notes` and `ops`, so a reference can
 /// cross from one to the other.
-fn two_virtual_domains(store: Arc<Mutex<dyn Store>>) -> Engine {
+fn two_virtual_domains(store: Arc<StoreLock<dyn Store>>) -> Engine {
     let mut cfg = GlobalConfig::default();
     for name in ["notes", "ops"] {
         cfg.domains
@@ -2087,7 +2086,7 @@ fn two_virtual_domains(store: Arc<Mutex<dyn Store>>) -> Engine {
 
 /// The targets of a domain's pending references, judged by the stored
 /// `to_id` (`unresolved_refs` with no actor is the domain's own queue).
-async fn pending_targets(store: &Arc<Mutex<dyn Store>>, domain: &str) -> Vec<String> {
+async fn pending_targets(store: &Arc<StoreLock<dyn Store>>, domain: &str) -> Vec<String> {
     let store = store.lock().await;
     let id = store
         .domain_id(domain)
@@ -2107,7 +2106,7 @@ async fn pending_targets(store: &Arc<Mutex<dyn Store>>, domain: &str) -> Vec<Str
 /// and a relation. Deleting it leaves every one of those references pending,
 /// in both domains; restoring it binds them all again, and so does a new
 /// engram written at the same address after a second delete.
-async fn delete_unbinds_inbound_references(store: Arc<Mutex<dyn Store>>) {
+async fn delete_unbinds_inbound_references(store: Arc<StoreLock<dyn Store>>) {
     let engine = two_virtual_domains(store.clone());
 
     let target = engine
@@ -2209,7 +2208,7 @@ both_backends!(
 /// A link and a relation from `ops` into `notes`. Unregistering `notes` the
 /// way `remove_domain` does leaves both of them pending in `ops`, never bound
 /// to an engram id the cleared domain no longer holds.
-async fn unregister_unbinds_inbound_references(store: Arc<Mutex<dyn Store>>) {
+async fn unregister_unbinds_inbound_references(store: Arc<StoreLock<dyn Store>>) {
     // A removal persists the config, so it gets a file of its own under a
     // temp folder rather than the machine's global one.
     let tmp = tempfile::tempdir().unwrap();
@@ -2267,7 +2266,7 @@ both_backends!(
 /// refuses it, a dry run included. An import with `--overwrite` that replaces
 /// the MANIFEST with `read_only: on` runs the switch-on check as the machine
 /// owner, who passes, and the flag holds at once.
-async fn import_meets_the_read_only_flag(store: Arc<Mutex<dyn Store>>) {
+async fn import_meets_the_read_only_flag(store: Arc<StoreLock<dyn Store>>) {
     let engine = virtual_engine(store);
     let manifest = "---\ntype: manifest\ntitle: notes\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# notes\n\n## Scope\n\n- Everything about notes\n\n## When to Use\n\n- Route here for notes questions\n";
     let src = tempfile::tempdir().unwrap();
