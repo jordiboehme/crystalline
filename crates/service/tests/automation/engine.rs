@@ -2391,17 +2391,26 @@ async fn only_an_agents_question_moves_last_seen() {
         assert!(age >= since, "{lp}: {age} < {since}");
     }
 
+    let two = || match ages()[..] {
+        [(_, evolve), (_, reflect)] => (evolve, reflect),
+        _ => panic!("two loops"),
+    };
+    let (evolve_before, _) = two();
     let asked = std::time::Instant::now();
     fx.engine
         .automation_status_with(Loop::Reflect, &[], &curator, false, false)
         .await
         .unwrap();
-    let [(_, evolve), (_, reflect)] = ages()[..] else {
-        panic!("two loops");
-    };
-    let since = asked.elapsed().as_secs_f64();
-    assert!(reflect <= since, "{reflect} > {since}");
-    assert!(evolve > since, "evolve was not asked for");
+    // One time from before the ages are read and one from after, so a pause
+    // of this thread makes neither comparison fail.
+    let at_least = asked.elapsed().as_secs_f64();
+    let (evolve, reflect) = two();
+    let at_most = asked.elapsed().as_secs_f64();
+    assert!(reflect <= at_most, "{reflect} > {at_most}");
+    assert!(
+        evolve >= evolve_before + at_least,
+        "evolve was not asked for: {evolve} < {evolve_before} + {at_least}"
+    );
 
     auth.remove_agent("curator").await.unwrap();
     assert_eq!(loops(), ["evolve", "reflect"], "nightly runs both");

@@ -7822,6 +7822,43 @@ mod postgres {
         assert_ne!(pid, again, "the connection was not replaced");
     }
 
+    /// A database that stalls after an agent was removed holds back the
+    /// answer and the guard for two seconds at most, and the metrics keep
+    /// what they knew.
+    #[tokio::test]
+    async fn a_stalled_read_for_the_metrics_gives_up() {
+        use crystalline_core::metrics;
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "str").await;
+        let other = guard.second().await;
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let told = || recording.points("crystalline.loop.runner.last_seen").len();
+        add_test_agent(&store, "nightly").await;
+        assert_eq!(told(), 2);
+
+        other.db.begin_immediate().await.unwrap();
+        other
+            .db
+            .execute("DELETE FROM agents", vec![])
+            .await
+            .unwrap();
+        other
+            .db
+            .execute("LOCK TABLE agents IN ACCESS EXCLUSIVE MODE", vec![])
+            .await
+            .unwrap();
+        let held = store.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), store.tell_runners())
+            .await
+            .expect("the read gives up on its own");
+        drop(held);
+        assert_eq!(told(), 2, "nothing was read");
+        other.db.finish(Ok(())).await.unwrap();
+
+        assert!(store.agents().await.unwrap().is_empty());
+        assert_eq!(told(), 0, "the connection works on");
+    }
+
     /// The orphan prune runs when a store opens: a session whose account
     /// vanished is gone once another store opens the schema.
     #[tokio::test]
@@ -8299,6 +8336,41 @@ async fn the_metrics_know_which_loops_have_an_agent() {
     assert!(told().is_empty(), "one agent says nothing about the others");
     store.agents().await.unwrap();
     assert_eq!(told(), [lp("evolve")]);
+}
+
+/// A row with loops of a newer binary fails a listing here. It does not
+/// keep the metrics from hearing of the other agents.
+#[tokio::test]
+async fn an_agent_this_binary_cannot_read_hides_no_change_of_the_others() {
+    use crystalline_core::metrics;
+    let (store, _guard) = test_store().await;
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<String> {
+        recording
+            .points("crystalline.loop.runner.last_seen")
+            .into_iter()
+            .map(|point| point.tags[0].1.clone())
+            .collect()
+    };
+    store
+        .db
+        .execute(
+            "INSERT INTO agents (name, display, loops, created_at, created_by, disabled)
+             VALUES ('newer', 'newer', 'dream', '2026-12-27T00:00:00Z', 'ada', 0)",
+            vec![],
+        )
+        .await
+        .unwrap();
+    store.agents().await.unwrap_err();
+    for (name, loops) in [("one", AgentLoops::Reflect), ("two", AgentLoops::Evolve)] {
+        store
+            .add_agent(name, None, loops, "ada", "", 86_400)
+            .await
+            .unwrap();
+    }
+    assert_eq!(told(), ["evolve", "reflect"]);
+    store.remove_agent("one").await.unwrap();
+    assert_eq!(told(), ["evolve"]);
 }
 
 /// The orphan sweep covers agents: a token row whose agent is gone is

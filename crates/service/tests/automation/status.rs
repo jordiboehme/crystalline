@@ -223,6 +223,11 @@ async fn the_due_metric_is_the_number_that_was_counted_anyway() {
     let before = fx.engine.due_detections();
     status_with(&fx.engine, Loop::Reflect, false).await;
     assert_eq!(told(), [], "nothing was counted");
+    fx.engine
+        .automation_lease_take(Loop::Reflect, "eng", "runner", &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let taken = told();
 
     let counted = status_with(&fx.engine, Loop::Reflect, true).await;
     let counts = &counted["domains"][0]["counts"];
@@ -231,12 +236,13 @@ async fn the_due_metric_is_the_number_that_was_counted_anyway() {
         .map(|kind| counts[kind].as_f64().unwrap())
         .sum::<f64>();
     assert!(items > 0.0, "{counted}");
+    assert_eq!(taken, [of("reflect", items)], "the take told it");
     assert_eq!(told(), [of("reflect", items)]);
     status_with(&fx.engine, Loop::Reflect, false).await;
     assert_eq!(told(), [of("reflect", items)]);
     status_with(&fx.engine, Loop::Evolve, true).await;
     assert_eq!(told(), [of("evolve", 0.0), of("reflect", items)]);
-    assert_eq!(fx.engine.due_detections(), before + 2);
+    assert_eq!(fx.engine.due_detections(), before + 3);
 }
 
 /// `counts: false` answers the lease, the last run and where the loop runs,

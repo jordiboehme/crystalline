@@ -783,7 +783,9 @@ fn loop_tags(lp: Loop) -> Vec<Tag<'static>> {
 }
 
 /// An agent that runs `lp` asked for its work. The gauge tells the seconds
-/// since then, also for an agent [`loop_has_agent`] was not told about.
+/// since then, also for an agent [`loop_has_agent`] was not told about. A
+/// question under way while the last agent is removed can start the series
+/// again, until the next listing of the agents ends it.
 pub fn runner_asked(lp: Loop) {
     if !on() {
         return;
