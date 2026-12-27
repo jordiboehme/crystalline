@@ -25,11 +25,12 @@ pub mod auth;
 mod types;
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use crystalline_core::metrics;
 use crystalline_core::time::{self, Stamp};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Response, StatusCode};
@@ -1370,13 +1371,26 @@ impl AnswerFacts {
 /// failure with no answer at all is [`RemoteError::Offline`] with its
 /// cause (see [`unreachable`]); a redirect that was refused (more than one
 /// hop) did get an answer, so it is a [`RemoteError::Api`] instead.
+///
+/// Each call is one measured request. Its time ends when the headers of the
+/// answer are here, after any redirect: the body is read later or never. A
+/// request whose caller stopped waiting is dropped and not measured.
 pub(crate) async fn execute(
     client: &reqwest::Client,
     request: reqwest::Request,
     api_url: &str,
 ) -> Result<Response, RemoteError> {
     let method = request.method().clone();
-    let mut response = client.execute(request).await.map_err(|e| {
+    // The request takes its URL with it.
+    let measured = metrics::on().then(|| {
+        let host = request.url().host_str().unwrap_or_default().to_string();
+        (host, Instant::now())
+    });
+    let answer = client.execute(request).await;
+    if let Some((host, started)) = measured {
+        measure(&method, &host, &answer, started.elapsed());
+    }
+    let mut response = answer.map_err(|e| {
         if e.is_redirect() {
             // A refused redirect did get an answer, so it is no transport
             // failure.
@@ -1387,6 +1401,42 @@ pub(crate) async fn execute(
     })?;
     response.extensions_mut().insert(SentMethod(method));
     Ok(response)
+}
+
+/// Records a request and, when it was answered, what the answer says is left
+/// of the rate limit.
+fn measure(
+    method: &Method,
+    host: &str,
+    answer: &Result<Response, reqwest::Error>,
+    elapsed: Duration,
+) {
+    let outcome = answer
+        .as_ref()
+        .map(|response| response.status().as_u16())
+        .map_err(failure_kind);
+    metrics::github_request(method.as_str(), host, outcome, elapsed);
+    if let Ok(response) = answer
+        && let Some(resource) = header(response, "x-ratelimit-resource")
+        && let Some(remaining) = header(response, "x-ratelimit-remaining")
+        && let Ok(remaining) = remaining.parse()
+    {
+        metrics::github_rate_limit(&resource, remaining);
+    }
+}
+
+/// How a request failed, for the metrics. A connection that timed out is a
+/// timeout.
+fn failure_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_redirect() {
+        "redirect"
+    } else if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "_OTHER"
+    }
 }
 
 /// Builds and sends `builder` the way [`execute`] does. `fallback_url`

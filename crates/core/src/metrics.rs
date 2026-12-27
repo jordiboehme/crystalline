@@ -389,22 +389,26 @@ pub fn sample(visits: u32) {
     record(&USERS_VISITS, visits.into(), &[("access", "web".into())]);
 }
 
-/// A request over HTTP was answered. `route` is the matched template or a
-/// fixed name, never a path. A method outside the known ones is sent as
-/// `_OTHER`, so a client cannot make up values.
-pub fn http_request(method: &str, route: &str, status: u16, https: bool, elapsed: Duration) {
-    let method = match method {
+/// `method` when it is one of HTTP's own, else `_OTHER`.
+fn known_method(method: &str) -> &str {
+    match method {
         "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE" => {
             method
         }
         _ => "_OTHER",
-    };
+    }
+}
+
+/// A request over HTTP was answered. `route` is the matched template or a
+/// fixed name, never a path. A method outside the known ones is sent as
+/// `_OTHER`, so a client cannot make up values.
+pub fn http_request(method: &str, route: &str, status: u16, https: bool, elapsed: Duration) {
     let scheme = if https { "https" } else { "http" };
     record(
         &HTTP_REQUEST,
         elapsed.as_secs_f64(),
         &[
-            ("http.request.method", method.into()),
+            ("http.request.method", known_method(method).into()),
             ("http.route", route.into()),
             ("http.response.status_code", status.into()),
             ("url.scheme", scheme.into()),
@@ -635,6 +639,62 @@ pub fn embedding_call(provider: &str, query: bool, error: Option<&'static str>, 
             ("error.type", error.into()),
         ],
     );
+}
+
+/// A request to GitHub was answered with a status, or it failed and `outcome`
+/// names how. `host` is the host of the parsed URL, in lower case and without
+/// the port. It is never sent, because the one of an own GitHub server is an
+/// internal address: GitHub's own hosts are `github.com` and every other one
+/// is `enterprise`.
+pub fn github_request(
+    method: &str,
+    host: &str,
+    outcome: Result<u16, &'static str>,
+    elapsed: Duration,
+) {
+    let (status, error) = match outcome {
+        Ok(status) => (Some(status), None),
+        Err(error) => (None, Some(error)),
+    };
+    let github =
+        matches!(host, "github.com" | "api.github.com") || host.ends_with(".githubusercontent.com");
+    let address = if github { "github.com" } else { "enterprise" };
+    record(
+        &GITHUB_REQUEST,
+        elapsed.as_secs_f64(),
+        &[
+            ("http.request.method", known_method(method).into()),
+            ("server.address", address.into()),
+            ("http.response.status_code", status.into()),
+            ("error.type", error.into()),
+        ],
+    );
+}
+
+/// GitHub said that `remaining` requests are left of the limit `resource`.
+/// The lowest number since the last sending is told once, so a limit that ran
+/// low in between is seen and an old number is not repeated. A resource other
+/// than the three we may come near to is sent as `other`: the name comes from
+/// the server that answered.
+pub fn github_rate_limit(resource: &str, remaining: u64) {
+    if !on() {
+        return;
+    }
+    let resource = match resource {
+        "core" => "core",
+        "graphql" => "graphql",
+        "search" => "search",
+        _ => "other",
+    };
+    let tags = vec![("resource", resource.into())];
+    let remaining = remaining as f64;
+    change_gauge(&GITHUB_RATE_LIMIT, |readings| {
+        let lowest = match readings.get(&tags) {
+            Some(Reading::Once(before)) => before.min(remaining),
+            _ => remaining,
+        };
+        readings.insert(tags, Reading::Once(lowest));
+    });
 }
 
 /// Record one value of a histogram or add `value` to a counter.
@@ -1055,6 +1115,100 @@ mod tests {
         });
         embedding_backlog_done(Backlog::Engram, 1);
         assert_eq!(recording.points(EMBEDDING_BACKLOG.name), []);
+    }
+
+    #[test]
+    fn a_github_request_tells_no_host() {
+        let recording = record_all(NO_DOMAINS);
+        let took = Duration::from_millis(250);
+        let github = [
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+        ];
+        let enterprise = [
+            "evil-github.com",
+            "github.com.example.org",
+            "api.github.com.example.org",
+            "evilgithubusercontent.com",
+            "raw.githubusercontent.com.example.org",
+            "git.example.org",
+            "127.0.0.1",
+            "",
+        ];
+        for host in github.iter().chain(&enterprise) {
+            github_request("GET", host, Ok(200), took);
+        }
+        let sent = |address: &str| {
+            point(
+                0.25,
+                &[
+                    ("http.request.method", "GET"),
+                    ("server.address", address),
+                    ("http.response.status_code", "200"),
+                ],
+            )
+        };
+        let mut expected = vec![sent("github.com"); github.len()];
+        expected.extend(vec![sent("enterprise"); enterprise.len()]);
+        assert_eq!(recording.points(GITHUB_REQUEST.name), expected);
+    }
+
+    #[test]
+    fn a_github_request_has_a_status_or_an_error() {
+        let recording = record_all(NO_DOMAINS);
+        let took = Duration::from_millis(250);
+        github_request("POST", "github.com", Ok(404), took);
+        github_request("BREW", "github.com", Err("timeout"), took);
+        let address = ("server.address", "github.com");
+        assert_eq!(
+            recording.points(GITHUB_REQUEST.name),
+            [
+                point(
+                    0.25,
+                    &[
+                        ("http.request.method", "POST"),
+                        address,
+                        ("http.response.status_code", "404"),
+                    ]
+                ),
+                point(
+                    0.25,
+                    &[
+                        ("http.request.method", "_OTHER"),
+                        address,
+                        ("error.type", "timeout"),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lowest_rate_limit_is_told_once() {
+        let recording = record_all(NO_DOMAINS);
+        let limits = || recording.points(GITHUB_RATE_LIMIT.name);
+        for remaining in [40, 12, 30] {
+            github_rate_limit("core", remaining);
+        }
+        github_rate_limit("graphql", 7);
+        github_rate_limit("search", 0);
+        github_rate_limit("integration_manifest", 9);
+        github_rate_limit("acme/secret", 8);
+        let left = |resource: &str, left: f64| point(left, &[("resource", resource)]);
+        assert_eq!(
+            limits(),
+            [
+                left("core", 12.0),
+                left("graphql", 7.0),
+                left("other", 8.0),
+                left("search", 0.0),
+            ]
+        );
+        assert_eq!(limits(), [], "nothing until the next answer");
+        github_rate_limit("core", 30);
+        assert_eq!(limits(), [left("core", 30.0)]);
     }
 
     #[test]
