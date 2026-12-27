@@ -9958,6 +9958,58 @@ describe("what Space means", () => {
     expect(seen(curioMid(sword), NO_KEYS)).toBe("SPACE RETRACT");
   });
 
+  it("offers a sword all the way down its length, and the screen beside it to who looks at that", () => {
+    // Mutations caught: a gap between the hilt and the middle of the sword,
+    // where the terminal takes the Space; a sword that takes the terminal's.
+    const terminal: Fixture = {
+      ...gallery.fixtures.find((f) => f.kind === "terminal")!,
+      slot: { x: 8, y: 8, side: "n" },
+    };
+    const w = wallPoint(terminal.slot);
+    /** `out` metres in front of the terminal and `aside` metres beside it. */
+    const by = (out: number, aside: number) =>
+      [
+        w.x + w.inward[0] * out + w.along[0] * aside,
+        w.z + w.inward[1] * out + w.along[1] * aside,
+      ] as const;
+    // Where the generator puts one on a terminal's desk.
+    const [x, z] = by(0.35, 0.55);
+    const sword: Curio = {
+      ...gallery.curios.find((c) => c.kind === "light-sword")!,
+      variant: 2,
+      x: x / CELL,
+      y: z / CELL,
+      h: 0.78,
+    };
+    const room: RoomSpec = {
+      ...gallery,
+      fixtures: [terminal],
+      heroes: [],
+      props: [],
+      curios: [sword],
+      decor: [],
+    };
+    const spot = by(0.35 + 1.1, 0.55);
+    for (const [retracted, words] of [
+      [NO_KEYS, "SPACE RETRACT"],
+      [new Set([poseKey("curios", 0)]), "SPACE EXTEND"],
+    ] as const) {
+      const seen = (player: Player) =>
+        spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+      const ahead = looking(spot, [x, EYE_HEIGHT, z], EYE_HEIGHT);
+      for (let down = 3; down <= 30; down += 0.5)
+        expect(
+          seen({ ...ahead, pitch: (-down * Math.PI) / 180 }),
+          `${String(down)} degrees down`,
+        ).toBe(words);
+      for (const height of [1, 1.15, 1.3, 1.45])
+        expect(
+          seen(looking(spot, [w.x, height, w.z], EYE_HEIGHT)),
+          `the screen at ${String(height)} m`,
+        ).toMatch(/^SPACE READ/);
+    }
+  });
+
   it.each([
     ["handheld", "terminal"],
     ["sword", "machine"],

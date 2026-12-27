@@ -67,7 +67,7 @@ export interface PropUse {
   wall: boolean;
   /** The middle of a small thing in metres of height; null for a large one. */
   mid: number | null;
-  /** The middle of a lit sword's hilt in metres of height, aimed at as well. */
+  /** The middle of a lit sword's hilt in metres of height; aimed at from there up to `mid`. */
   hilt?: number;
 }
 
@@ -196,9 +196,9 @@ function offView(
  * view's middle, within `AIM` of it and nearer to it than `rival`, the use
  * point of the fixture or the large prop it competes with. It must be in
  * reach like any other (`nearestFaced`) and not `busy`. `eye` is the height
- * the view is drawn from, in metres. A sword is looked at by its hilt as
- * well as by the middle of the whole sword, whichever is nearer, with its
- * blade in or out.
+ * the view is drawn from, in metres. A sword is looked at by the nearest
+ * point of the line from its hilt to the middle of the whole sword, with
+ * its blade in or out.
  *
  * A small thing lies on a terminal's desk, a machine's bench or the gun's,
  * so without this what it lies on would take its Space.
@@ -215,9 +215,11 @@ export function aimedUse(
     rival === null ? Infinity : offView(player, eye, rival, FIXTURE_MID);
   for (const u of uses) {
     if (u.mid === null || propFocus([u], player, busy) === null) continue;
-    let off = offView(player, eye, u.point, u.mid);
-    if (u.hilt !== undefined)
-      off = Math.min(off, offView(player, eye, u.point, u.hilt));
+    // How high the view passes the thing, kept to the thing's own line.
+    const away = Math.hypot(u.point.x - player.x, u.point.z - player.z);
+    const seen = eye + Math.tan(player.pitch) * away;
+    const at = Math.min(u.mid, Math.max(u.hilt ?? u.mid, seen));
+    const off = offView(player, eye, u.point, at);
     if (off > AIM || off >= bestOff) continue;
     best = u;
     bestOff = off;
