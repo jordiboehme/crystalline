@@ -223,7 +223,13 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 .and_then(Value::as_u64)
                 .filter(|ms| *ms > 0)
                 .map(std::time::Duration::from_millis);
-            let agent = crystalline_remote::ForwardedAgent::default();
+            // A hook says that nobody asked for its call, and the connected
+            // servers hear it too.
+            let automatic = req.get(crystalline_remote::AUTOMATIC_KEY);
+            let agent = crystalline_remote::ForwardedAgent {
+                automatic: automatic.and_then(Value::as_bool).unwrap_or(false),
+                ..Default::default()
+            };
             match crate::route::run_tool_routed(&shared.engine, tool, args, &agent, deadline).await
             {
                 Ok(data) => (envelope_ok(data), false),

@@ -609,7 +609,15 @@ pub struct ForwardedAgent {
     /// ([`RUN_LIMIT_NOT_APPLIED`]): a server older than 0.39.0 ignores the
     /// member and would answer from every domain the account may read.
     pub run_limit: Option<Vec<String>>,
+    /// Nobody asked for this call: a hook made it by itself. Sent as the
+    /// request's [`AUTOMATIC_KEY`] member.
+    pub automatic: bool,
 }
+
+/// The request member (`true`) of a call a machine makes by itself (0.42.0):
+/// the recall lookup of a prompt hook. The server answers it like any other
+/// and leaves it out of the usage metrics. An older server ignores it.
+pub const AUTOMATIC_KEY: &str = "automatic";
 
 /// The request member a forwarded call of a run carries its read limit in
 /// (0.39.0): `{ "v": 1, "domains": [...] }`, the server's names of the
@@ -1565,6 +1573,9 @@ impl Connection {
         }
         if let Some(domains) = &agent.run_limit {
             request[RUN_LIMIT_KEY] = run_limit_member(domains);
+        }
+        if agent.automatic {
+            request[AUTOMATIC_KEY] = json!(true);
         }
         self.ctl_data_within(request, limit, budget).await
     }

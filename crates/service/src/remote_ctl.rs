@@ -305,18 +305,48 @@ fn plain_envelope(mut envelope: Value) -> Value {
 
 /// What a request of a connected machine is for its person, for the usage
 /// metrics. `None` for what the machine asks by itself, and for a run: every
-/// call of one carries its read limit.
+/// call of one carries its read limit. A `file` is none either, because a
+/// machine fetches the pictures of an engram one by one after the read.
 fn person_action(request: &Value) -> Option<Action> {
-    if request.get(crystalline_remote::RUN_LIMIT_KEY).is_some() {
+    if request.get(crystalline_remote::RUN_LIMIT_KEY).is_some()
+        || request.get(crystalline_remote::AUTOMATIC_KEY) == Some(&Value::Bool(true))
+        || is_older_recall(request)
+    {
         return None;
     }
     let text = |key: &str| request.get(key).and_then(Value::as_str);
     match text("cmd")? {
         "tool" => crate::tool_usage::tool_action(text("tool")?),
-        crystalline_remote::FILE_COMMAND => Some(Action::Read),
         crate::automation_ctl::MARK_STALE_COMMAND => Some(Action::Write),
         _ => None,
     }
+}
+
+/// The page the recall hook asks for.
+const RECALL_PAGE: u64 = 8;
+
+/// Whether this is the lookup the recall hook of a machine before 0.42.0
+/// sends at every prompt. It carries no mark, but it differs from every
+/// search a person makes: an agent's comes with the program or its session,
+/// and `crystalline search` names every filter, set or not. The hook names
+/// none.
+fn is_older_recall(request: &Value) -> bool {
+    let Some(args) = request.get("args").and_then(Value::as_object) else {
+        return false;
+    };
+    request.get("tool").and_then(Value::as_str) == Some("search_engrams")
+        && request.get("agent").is_none()
+        && request.get("session").is_none()
+        && args.get("search_type").and_then(Value::as_str) == Some("hybrid")
+        && args.get("limit").and_then(Value::as_u64) == Some(RECALL_PAGE)
+        && args.keys().all(|key| {
+            // `page` and `domains` are the daemon's, which splits the search
+            // over the servers.
+            matches!(
+                key.as_str(),
+                "query" | "search_type" | "limit" | "page" | "domains"
+            )
+        })
 }
 
 /// Answer one remote request as `identity`, and count what the person did
@@ -957,9 +987,9 @@ mod tests {
             let mut request = json!({ "cmd": command, "tool": "discuss" });
             let expected = match *command {
                 "tool" => Some(Action::Discuss),
-                "file" => Some(Action::Read),
                 "reflect_mark_stale" => Some(Action::Write),
                 "status"
+                | "file"
                 | "routing_bullets"
                 | "hook_status"
                 | "origin_status"
@@ -979,6 +1009,9 @@ mod tests {
             assert_eq!(person_action(&request), expected, "{command}");
             request["run_limit"] = json!({ "v": 1, "domains": [] });
             assert_eq!(person_action(&request), None, "{command} of a run");
+            request.as_object_mut().unwrap().remove("run_limit");
+            request["automatic"] = json!(true);
+            assert_eq!(person_action(&request), None, "{command} of a hook");
         }
     }
 

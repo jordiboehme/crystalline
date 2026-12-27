@@ -704,7 +704,7 @@ async fn break_the_token_table(path: &std::path::Path) {
 
 /// What a connected machine forwards for a person counts under the client it
 /// names, and as `crystalline` without one. A command a machine sends by
-/// itself, an error and a run's call do not count.
+/// itself, a file, an error and a run's call do not count.
 #[tokio::test]
 async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
     let server = RemoteServer::start(Options::TOKENS).await;
@@ -731,6 +731,10 @@ async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
             true,
             json!({ "cmd": "tool", "tool": "search_engrams", "args": search, "run_limit": limit }),
         ),
+        (
+            true,
+            json!({ "cmd": "file", "domain": "open", "path": "assets/shot.png" }),
+        ),
         // What does.
         (
             true,
@@ -739,10 +743,6 @@ async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
         (
             true,
             json!({ "cmd": "tool", "tool": "search_engrams", "args": search }),
-        ),
-        (
-            true,
-            json!({ "cmd": "file", "domain": "open", "path": "assets/shot.png" }),
         ),
         (
             true,
@@ -760,7 +760,6 @@ async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
         [
             "search codex-cli",
             "search crystalline",
-            "read crystalline",
             "write crystalline",
         ]
     );

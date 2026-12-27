@@ -4,10 +4,12 @@
  */
 
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import App from "./App";
 import { api } from "./api/client";
 import { FakeEventSource } from "./events/testSupport";
 import { FOLLOWS_MOVE } from "./opened";
@@ -165,6 +167,7 @@ beforeEach(() => {
   vi.stubGlobal("scrollTo", vi.fn());
 });
 afterEach(() => {
+  vi.useRealTimers();
   focusManager.setFocused(undefined);
   vi.unstubAllGlobals();
 });
@@ -218,12 +221,51 @@ describe("the opened header", () => {
 
   it("stays away from a reflection somebody just moved", async () => {
     serve();
+    function Move() {
+      const navigate = useNavigate();
+      return (
+        <button
+          onClick={() => {
+            void navigate("/d/eng/reflection/guides/deploying.md", {
+              state: FOLLOWS_MOVE,
+            });
+          }}
+        >
+          Test move
+        </button>
+      );
+    }
+    render(
+      <MemoryRouter>
+        <App />
+        <Move />
+      </MemoryRouter>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Test move" }));
+    await screen.findByText("Short intro.");
+    expect(flags(PAGE)).toEqual([false]);
+  });
+
+  // The browser keeps the state of a history entry, so a reload and the back
+  // button bring it along. Both open the page anew.
+  it("goes with a reload of an engram that moved", async () => {
+    serve();
+    renderApp({
+      pathname: "/d/eng/e/alpha",
+      state: { followedFrom: "older/alpha" },
+    });
+    await screen.findByRole("heading", { name: "Alpha" });
+    expect(flags(ALPHA)).toEqual([true]);
+  });
+
+  it("goes with a reload of a reflection that moved", async () => {
+    serve();
     renderApp({
       pathname: "/d/eng/reflection/guides/deploying.md",
       state: FOLLOWS_MOVE,
     });
     await screen.findByText("Short intro.");
-    expect(flags(PAGE)).toEqual([false]);
+    expect(flags(PAGE)).toEqual([true]);
   });
 
   it("goes with a search and with no refetch", async () => {
@@ -238,6 +280,43 @@ describe("the opened header", () => {
     await emit("engram", CHANGED);
     await waitFor(() => {
       expect(flags("/search")).toEqual([true, false, false]);
+    });
+  });
+
+  it("goes with a search once in ten seconds while somebody types", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    serve();
+    renderApp("/search?q=rule");
+    await screen.findByRole("link", { name: /Alpha/ });
+    const field = screen.getByRole("searchbox", { name: "Search query" });
+    await userEvent.type(field, "s");
+    await waitFor(() => {
+      expect(flags("/search")).toEqual([true, false]);
+    });
+    vi.setSystemTime(Date.now() + 10_000);
+    await userEvent.type(field, "x");
+    await waitFor(() => {
+      expect(flags("/search")).toEqual([true, false, true]);
+    });
+  });
+
+  it("goes with a search of the Reflection once in ten seconds", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    serve();
+    renderApp("/d/eng/reflection?q=night");
+    await screen.findByRole("link", { name: "Night page" });
+    const search = "/domains/eng/reflection/search";
+    const field = screen.getByRole("searchbox", {
+      name: "Search the Reflection",
+    });
+    await userEvent.type(field, "s{Enter}");
+    await waitFor(() => {
+      expect(flags(search)).toEqual([true, false]);
+    });
+    vi.setSystemTime(Date.now() + 10_000);
+    await userEvent.type(field, "x{Enter}");
+    await waitFor(() => {
+      expect(flags(search)).toEqual([true, false, true]);
     });
   });
 

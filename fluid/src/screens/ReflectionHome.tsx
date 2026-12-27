@@ -52,7 +52,7 @@ import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
 import { WritePact } from "../components/WritePact";
 import { Loading } from "../components/Loading";
 import { plural, relativeTime } from "../format";
-import { isOpening } from "../opened";
+import { isOpening, useSearchLimit } from "../opened";
 import {
   reflectionPageRoute,
   reflectionReviewRoute,
@@ -504,6 +504,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
   const fieldId = useId();
   const modeId = useId();
   const queryClient = useQueryClient();
+  const countsAsSearch = useSearchLimit();
   const searchKey = reflectionSearchKey(domain, asked, mode, page);
   const search = useQuery({
     queryKey: searchKey,
@@ -512,7 +513,9 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
         domain,
         { query: asked, mode, page },
         // A further page is still the same search.
-        page === 1 && isOpening(queryClient, searchKey),
+        page === 1 &&
+          isOpening(queryClient, searchKey) &&
+          countsAsSearch(searchKey),
       ),
     enabled: asked.trim() !== "",
   });

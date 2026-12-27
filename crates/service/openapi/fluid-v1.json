@@ -4981,6 +4981,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Crystalline-Opened",
+            "in": "header",
+            "description": "`1` when a person opened this text, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "1"
           }
         ],
         "responses": {

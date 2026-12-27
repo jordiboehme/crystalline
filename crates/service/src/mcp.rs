@@ -3065,6 +3065,7 @@ impl McpServer {
             confirm: None,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
             run_limit: None,
+            automatic: false,
         }
     }
 
@@ -3093,6 +3094,7 @@ impl McpServer {
             confirm,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
             run_limit: None,
+            automatic: false,
         };
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {

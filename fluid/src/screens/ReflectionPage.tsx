@@ -111,7 +111,7 @@ import { NO_COMMANDS, useRegisterCommands } from "../commands";
 import { saveBlob } from "../components/downloads";
 import { lazyChunk } from "../lazyChunk";
 import { useLapsingState } from "../useLapsingState";
-import { followsMove, isOpening } from "../opened";
+import { followsMove, isOpening, useFollowsMove } from "../opened";
 import { discardPageDrafts } from "../reflectionPageDrafts";
 import { CHECKING_LOCK, useDomainWritable } from "../domainWritable";
 import { tickAt } from "../taskTick";
@@ -366,13 +366,14 @@ function PageBody({
   const { hash } = location;
   const queryClient = useQueryClient();
   const docKey = reflectionDocKey(domain, path);
+  const following = useFollowsMove(followsMove(location.state));
   const doc = useQuery({
     queryKey: docKey,
     queryFn: () =>
       fetchReflection(
         domain,
         path,
-        !followsMove(location.state) && isOpening(queryClient, docKey),
+        !following && isOpening(queryClient, docKey),
       ),
     // Off once the page is deleted: dropping it from the cache must not make
     // this screen fetch it again before the route leaves.

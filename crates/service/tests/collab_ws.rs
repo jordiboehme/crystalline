@@ -2771,3 +2771,38 @@ async fn usage_counts_one_write_for_a_connection_that_changes_the_text() {
 
     assert_eq!(counted.actions().await, ["write web", "write web"]);
 }
+
+/// Somebody who goes on changing the text is still there: a change after a
+/// long break is a new visit, though it is no new write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_sees_a_new_visit_in_a_connection_that_goes_on_after_a_break() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let fx = serve(Options_::default()).await;
+    let writer = login(fx.addr, "eddy", "eddypw").await;
+    let reader = login(fx.addr, "adda", "addapw").await;
+    let now = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = now.clone();
+    let counted =
+        support::CountedUse::start_at(&fx.engine, &fx.auth, move || clock.load(Ordering::SeqCst));
+    let path = "/api/v1/collab/eng/alpha";
+    let mut watching = connect(fx.addr, path, Some(&reader.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let mut socket = connect(fx.addr, path, Some(&writer.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let doc = client_doc();
+    socket.send(binary(step1(&doc))).await.unwrap();
+    apply(&doc, &next_sync_step2(&mut socket).await);
+    for line in ["before", "after"] {
+        let update = append_line(&doc, line);
+        socket.send(binary(update_frame(&update))).await.unwrap();
+        while next_sync_update(&mut watching).await != update {}
+        // An answer to a later message: the server is done with the change.
+        socket.send(binary(step1(&doc))).await.unwrap();
+        next_sync_step2(&mut socket).await;
+        now.fetch_add(3600, Ordering::SeqCst);
+    }
+    assert_eq!(counted.visits().await, ["web", "web"]);
+}

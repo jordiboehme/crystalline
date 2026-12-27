@@ -44,8 +44,10 @@ pub fn action_of(method: &Method, route: &str) -> Option<Counted> {
     };
     Some(match (method.as_str(), route) {
         ("GET", "/reflection/search") => opened(Action::Search),
-        ("GET", "/engrams/{*permalink}" | "/reflections/{*path}") => opened(Action::Read),
-        ("GET", "/history/version" | "/kept/{id}" | "/archive") => always(Action::Read),
+        ("GET", "/engrams/{*permalink}" | "/reflections/{*path}" | "/kept/{id}") => {
+            opened(Action::Read)
+        }
+        ("GET", "/history/version" | "/archive") => always(Action::Read),
         (
             "PUT" | "DELETE",
             "/engrams/{*permalink}"

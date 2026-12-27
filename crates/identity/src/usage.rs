@@ -124,7 +124,24 @@ pub struct Usage {
 impl Usage {
     /// Start to count over `auth` until `shutdown` says so.
     pub fn start(auth: Arc<AuthStore>, shutdown: watch::Receiver<bool>) -> Arc<Usage> {
-        let clock: Clock = Arc::new(|| time::now().unix_seconds());
+        Usage::start_with(auth, Arc::new(|| time::now().unix_seconds()), shutdown)
+    }
+
+    /// [`Usage::start`] with a clock of Unix seconds a test sets.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn start_at(
+        auth: Arc<AuthStore>,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+        shutdown: watch::Receiver<bool>,
+    ) -> Arc<Usage> {
+        Usage::start_with(auth, Arc::new(clock), shutdown)
+    }
+
+    fn start_with(
+        auth: Arc<AuthStore>,
+        clock: Clock,
+        shutdown: watch::Receiver<bool>,
+    ) -> Arc<Usage> {
         let (usage, queue) = Usage::new(clock.clone());
         tokio::spawn(run(Counter::new(auth, clock), queue, shutdown));
         Arc::new(usage)

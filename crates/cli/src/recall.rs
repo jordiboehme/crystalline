@@ -205,7 +205,9 @@ pub fn gate_prompt(prompt: &str) -> Option<String> {
 /// The control command: exactly what an agent's own `search_engrams` call
 /// sends, so the ranking is the search tool's and nothing is built beside it.
 /// No `domains` (an all-domain sweep), no `min_similarity` (the store
-/// default) and no status filter.
+/// default) and no status filter. `automatic` beside it says that nobody asked
+/// for this search, so no connected server counts it as something a person
+/// did.
 pub fn search_request(query: &str) -> Value {
     json!({
         "v": 1,
@@ -213,6 +215,7 @@ pub fn search_request(query: &str) -> Value {
         "tool": "search_engrams",
         "args": { "query": query, "search_type": "hybrid", "limit": RECALL_PAGE },
         "deadline_ms": RECALL_FANOUT_MS,
+        "automatic": true,
     })
 }
 
@@ -570,6 +573,7 @@ mod tests {
                     "limit": 8,
                 },
                 "deadline_ms": 700,
+                "automatic": true,
             })
         );
     }

@@ -43,7 +43,7 @@ import { Facets } from "../components/Facets";
 import type { FacetChange } from "../components/Facets";
 import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
-import { isOpening } from "../opened";
+import { isOpening, useSearchLimit } from "../opened";
 import { searchTerms } from "../snippet";
 
 export default function Search() {
@@ -66,6 +66,7 @@ export default function Search() {
   const terms = useMemo(() => searchTerms(request.q), [request.q]);
 
   const [text, setText] = useState(request.q);
+  const countsAsSearch = useSearchLimit();
   // What the URL last agreed with, which is how a change made here is told
   // apart from one the URL made on its own.
   const settled = useRef(request.q);
@@ -194,7 +195,8 @@ export default function Search() {
             fetchSearch(
               request,
               page,
-              isOpening(queryClient, searchKey(request)),
+              isOpening(queryClient, searchKey(request)) &&
+                countsAsSearch(searchKey(request)),
             )
           }
           label="Search results"

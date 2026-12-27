@@ -128,8 +128,9 @@ export function titleMatchesKey(term: string): readonly unknown[] {
 
 /**
  * Fetch one page of results. `opened` is for a search a person made on the
- * search screen, never for a refetch, a further page or a lookup made while
- * they type.
+ * search screen, never for a refetch, a further page or the palette's lookup.
+ * The screen searches at every pause in the typing, and marks at most one
+ * search in ten seconds (`useSearchLimit` in `opened.ts`).
  */
 export async function fetchSearch(
   request: SearchRequest,

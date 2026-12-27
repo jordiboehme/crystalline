@@ -7156,6 +7156,12 @@ export type DeleteKeptTextResponse = DeleteKeptTextResponses[keyof DeleteKeptTex
 
 export type ReadKeptTextData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this text, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.

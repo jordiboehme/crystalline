@@ -291,11 +291,23 @@ impl CountedUse {
         engine: &Arc<crystalline_service::Engine>,
         auth: &Arc<crystalline_service::rest::AuthStore>,
     ) -> CountedUse {
+        CountedUse::start_at(engine, auth, || {
+            crystalline_core::time::now().unix_seconds()
+        })
+    }
+
+    /// [`CountedUse::start`] with a clock of Unix seconds.
+    pub fn start_at(
+        engine: &Arc<crystalline_service::Engine>,
+        auth: &Arc<crystalline_service::rest::AuthStore>,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> CountedUse {
         use crystalline_core::metrics;
         let recording = metrics::testing::record_all(metrics::Options { domains: false });
         let (stop, shutdown) = tokio::sync::watch::channel(false);
-        engine.set_usage(crystalline_identity::usage::Usage::start(
+        engine.set_usage(crystalline_identity::usage::Usage::start_at(
             auth.clone(),
+            clock,
             shutdown,
         ));
         CountedUse {
@@ -308,10 +320,19 @@ impl CountedUse {
     /// End the counting and answer every action as `action access`, in the
     /// order they were counted in. What was told before is all in it.
     pub async fn actions(self) -> Vec<String> {
+        self.counts("crystalline.users.actions").await
+    }
+
+    /// [`CountedUse::actions`], every visit as its `access`.
+    pub async fn visits(self) -> Vec<String> {
+        self.counts("crystalline.users.visits").await
+    }
+
+    async fn counts(self, metric: &str) -> Vec<String> {
         self.stop.send(true).unwrap();
         self.engine.usage().unwrap().finished().await;
         self.recording
-            .points("crystalline.users.actions")
+            .points(metric)
             .into_iter()
             .map(|point| {
                 assert_eq!(point.value, 1.0);

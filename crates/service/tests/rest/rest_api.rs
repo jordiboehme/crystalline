@@ -5782,12 +5782,16 @@ const COUNTED: &[(Action, bool, &[&str])] = &[
     (
         Action::Read,
         true,
-        &["GET ~/engrams/{permalink}", "GET ~/reflections/{path}"],
+        &[
+            "GET ~/engrams/{permalink}",
+            "GET ~/reflections/{path}",
+            "GET ~/kept/{id}",
+        ],
     ),
     (
         Action::Read,
         false,
-        &["GET ~/history/version", "GET ~/kept/{id}", "GET ~/archive"],
+        &["GET ~/history/version", "GET ~/archive"],
     ),
     (
         Action::Write,

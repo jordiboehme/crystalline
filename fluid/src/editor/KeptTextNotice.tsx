@@ -209,7 +209,7 @@ export function KeptTextNotice({
       try {
         const read = await queryClient.fetchQuery({
           queryKey: keptTextKey(domain, entry.id),
-          queryFn: () => fetchKeptText(domain, entry.id),
+          queryFn: () => fetchKeptText(domain, entry.id, false),
           retry: false,
         });
         text = read.text;
