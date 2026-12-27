@@ -9644,7 +9644,8 @@ async fn old_uses_are_pruned() {
     assert_eq!(uses(&store).await, [ada]);
 }
 
-/// Disabled accounts and agents are not among the accounts that are counted.
+/// Disabled accounts and agents are not among the accounts that are counted,
+/// and nobody is told of the uses of a disabled one. They come back with it.
 #[tokio::test]
 async fn only_enabled_accounts_are_counted() {
     let (store, _guard) = test_store().await;
@@ -9652,8 +9653,14 @@ async fn only_enabled_accounts_are_counted() {
     use_cast(&store, &["ada", "bob", "cy"]).await;
     add_test_agent(&store, "nightly").await;
     assert_eq!(store.enabled_account_count().await.unwrap(), 3);
+    assert!(note(&store, "ada", "web", USED).await);
+    assert!(note(&store, "bob", "web", USED).await);
+    let [ada, bob] = ["ada", "bob"].map(|name| used(name, "web", USED, USED));
     store.set_disabled("bob", true).await.unwrap();
     assert_eq!(store.enabled_account_count().await.unwrap(), 2);
+    assert_eq!(uses(&store).await, std::slice::from_ref(&ada));
+    store.set_disabled("bob", false).await.unwrap();
+    assert_eq!(uses(&store).await, [ada, bob]);
 }
 
 /// A file an older build wrote gains the table on open.

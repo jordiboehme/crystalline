@@ -95,6 +95,8 @@ pub use agents::{
     agent_token_secs_left, check_agent_token_ttl,
 };
 use db::{AuthDb, AuthRow};
+#[cfg(test)]
+pub(crate) use db::{TestGuard, test_store};
 pub use invites::{
     INVITE_DEFAULT_TTL_SECS, INVITE_LABEL_MAX_CHARS, INVITE_MAX_TTL_SECS, INVITE_MIN_TTL_SECS,
     INVITE_PENDING_MAX_ADMIN, INVITE_PENDING_MAX_MANAGER, INVITE_TOKEN_PREFIX, Invite,
@@ -4176,6 +4178,24 @@ impl AuthStore {
             .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), vec![])
             .await
             .unwrap();
+    }
+
+    /// Keep every other store from writing a use until
+    /// [`AuthStore::let_uses_go`], as a database that hangs does.
+    #[cfg(test)]
+    pub(crate) async fn hold_uses(&self) {
+        self.db.begin_immediate().await.unwrap();
+        if self.db.is_postgres() {
+            self.db
+                .execute("LOCK TABLE account_use IN ACCESS EXCLUSIVE MODE", vec![])
+                .await
+                .unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn let_uses_go(&self) {
+        self.db.finish(Ok(())).await.unwrap();
     }
 
     /// Drop what an account of `name` left behind when it vanished other

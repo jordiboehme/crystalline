@@ -5,6 +5,7 @@
 //! The library sends nothing while no number was recorded, so every daemon
 //! here records one by itself ([`SAMPLE`], debug builds only).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -101,6 +102,53 @@ fn an_agent_that_never_asks_is_told_from_the_start() {
     }
     serve.wait_ready();
     stop(&mut serve);
+}
+
+/// How many people there are is sent only with the option for it. The
+/// accounts are read at the start, before anybody came.
+#[test]
+fn the_people_are_counted_only_when_asked_for() {
+    const ACCOUNTS: &str = "crystalline.users.accounts";
+    const ACTIVE: &str = "crystalline.users.active";
+    for usage in ["true", "false"] {
+        let env = Env::new("mxusage");
+        let (ok, out, err) = env.run_full(&["users", "add", "carol", "--mcp-token", "agent"]);
+        assert!(ok, "{out}{err}");
+        let receiver = Receiver::start(Behaviour::Take);
+        let mut serve = serve(
+            &env,
+            "debug",
+            &[
+                ON,
+                ("CRYSTALLINE_METRICS_USAGE", usage),
+                (ENDPOINT, &receiver.url()),
+                (INTERVAL, "500"),
+            ],
+        );
+        serve.wait_ready();
+        if usage == "true" {
+            wait_until("counted the accounts", &serve, || {
+                !receiver.points(ACCOUNTS).is_empty() && !receiver.points(ACTIVE).is_empty()
+            });
+            assert_eq!(receiver.points(ACCOUNTS)[0].value, 1.0);
+            let told: BTreeMap<String, f64> = receiver
+                .points(ACTIVE)
+                .into_iter()
+                .inspect(|point| assert_eq!(point.tags["access"], "any"))
+                .map(|point| (point.tags["period"].clone(), point.value))
+                .collect();
+            let nobody = ["1h", "1d", "7d", "30d"].map(|period| (period.to_string(), 0.0));
+            assert_eq!(told, nobody.into());
+        } else {
+            let before = receiver.requests();
+            wait_until("sent twice more", &serve, || {
+                receiver.requests() > before + 1
+            });
+            assert!(receiver.points(ACCOUNTS).is_empty());
+            assert!(receiver.points(ACTIVE).is_empty());
+        }
+        stop(&mut serve);
+    }
 }
 
 #[test]

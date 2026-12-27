@@ -1581,6 +1581,9 @@ pub struct Engine {
     // router built over one engine keeps the first store rather than silently
     // swapping the authority mid-flight.
     domain_access: std::sync::OnceLock<Arc<crate::scope::DomainAccess>>,
+    // Counts the people who use this server. Only the daemon installs it, and
+    // only while the usage metrics are on.
+    usage: std::sync::OnceLock<Arc<crystalline_identity::usage::Usage>>,
     // The accounts a rename moves records in when no resolver is installed:
     // on Postgres a standalone command hands the database's accounts here
     // before it finishes a rename an earlier run left half done, because the
@@ -2965,6 +2968,7 @@ impl Engine {
             join_fence: tokio::sync::RwLock::new(()),
             collab: std::sync::OnceLock::new(),
             domain_access: std::sync::OnceLock::new(),
+            usage: std::sync::OnceLock::new(),
             rename_accounts: std::sync::OnceLock::new(),
             domain_access_unavailable: std::sync::OnceLock::new(),
             domain_access_absent: std::sync::OnceLock::new(),
@@ -3729,6 +3733,18 @@ impl Engine {
     /// possibly different, store.
     pub fn set_domain_access(&self, access: Arc<crate::scope::DomainAccess>) {
         let _ = self.domain_access.set(access);
+    }
+
+    /// Count the people who use this server with `usage`. A second call is
+    /// ignored.
+    pub fn set_usage(&self, usage: Arc<crystalline_identity::usage::Usage>) {
+        let _ = self.usage.set(usage);
+    }
+
+    /// Where a surface says that an account did something, or `None` while
+    /// the usage metrics are off: then nothing is counted, stored or read.
+    pub fn usage(&self) -> Option<&crystalline_identity::usage::Usage> {
+        self.usage.get().map(Arc::as_ref)
     }
 
     /// Hand a rename the accounts it moves records in, without installing

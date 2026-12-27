@@ -109,15 +109,17 @@ impl AuthStore {
     }
 
     /// Every use with an activity at or after `since`, by account and
-    /// program. A row whose account is gone is left out; a disabled account
-    /// is not.
+    /// program. A row whose account is gone or disabled is left out, so there
+    /// are never more people in it than [`AuthStore::enabled_account_count`]
+    /// counts.
     pub async fn account_uses(&self, since: i64) -> Result<Vec<AccountUse>> {
         let _guard = self.lock().await;
         let rows = self
             .db
             .query(
                 "SELECT a.account, a.program, a.last_active_at, a.last_visit_at
-                 FROM account_use a JOIN users u ON u.name = a.account
+                 FROM account_use a
+                 JOIN users u ON u.name = a.account AND u.disabled = 0
                  WHERE a.last_active_at >= ?1 ORDER BY a.account, a.program",
                 vec![Value::Integer(since)],
             )

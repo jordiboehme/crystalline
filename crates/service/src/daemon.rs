@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{self, GlobalConfig, McpAuth, bind_is_loopback};
+use crystalline_identity::usage::{Usage, forget_old_uses};
 use crystalline_index::{HostClaim, Store};
 use interprocess::local_socket::tokio::Stream as IpcStream;
 use notify::{RecursiveMode, Watcher};
@@ -616,6 +617,7 @@ pub async fn run_serve(
     // Only the daemon that owns this state folder sends metrics, a standby
     // too. This neither connects nor waits for the receiver.
     let metrics = crate::metrics::start(&instance_id);
+    let count_usage = metrics.as_ref().is_some_and(|m| m.settings().usage);
     #[cfg(debug_assertions)]
     record_test_sample();
 
@@ -1004,6 +1006,11 @@ pub async fn run_serve(
     {
         tracing::warn!("the agents could not be read for the metrics: {e:#}");
     }
+    // A server without an accounts file yet starts this with its HTTP
+    // surface, which makes the file.
+    if let Some(auth) = &accounts {
+        start_usage(&engine, auth, count_usage, shared.watch());
+    }
     // Who may read each env-defined team domain on an instance with a GitHub
     // App, recorded before anything is served so a private one is closed
     // from its first request on. A private record that cannot be written
@@ -1341,6 +1348,7 @@ pub async fn run_serve(
                 token,
                 streams_rx,
                 update_facts,
+                count_usage,
             )
             .await
             {
@@ -1630,6 +1638,22 @@ impl crate::engine::DisplayNames for AccountNames {
 /// stays, as with the domain access.
 fn install_display_names(engine: &Engine, auth: &Arc<crate::rest::AuthStore>) {
     engine.set_display_names(Arc::new(AccountNames(auth.clone())));
+}
+
+/// Count the people over `auth` when `count` says so. Without it nobody is
+/// counted, and only the rows that are too old go, once and in the
+/// background, so switching the option off keeps nothing for good.
+fn start_usage(
+    engine: &Engine,
+    auth: &Arc<crate::rest::AuthStore>,
+    count: bool,
+    shutdown: watch::Receiver<bool>,
+) {
+    if count {
+        engine.set_usage(Usage::start(auth.clone(), shutdown));
+    } else {
+        tokio::spawn(forget_old_uses(auth.clone()));
+    }
 }
 
 /// Open the accounts store the daemon keeps for domain access and the HTTP
@@ -2574,6 +2598,7 @@ async fn run_watcher(
 /// different failures apart: an endpoint that never came up, an address somebody
 /// else already holds, and a served endpoint that stopped. Only the middle one
 /// is about a port, and only it should ever tell an operator to free one.
+#[allow(clippy::too_many_arguments)]
 async fn http_service(
     accounts: Option<Arc<crate::rest::AuthStore>>,
     allowed_hosts: Vec<String>,
@@ -2582,6 +2607,7 @@ async fn http_service(
     setup_token: Option<String>,
     shutdown: watch::Receiver<bool>,
     update: crate::rest::UpdateFactsSource,
+    count_usage: bool,
 ) -> anyhow::Result<axum::Router> {
     // The store the daemon opened at start, so the engine's resolver and the
     // HTTP surface read one handle.
@@ -2614,6 +2640,7 @@ async fn http_service(
         setup_token,
         shutdown,
         Some(update),
+        count_usage,
     )
     .await
 }
@@ -2621,6 +2648,9 @@ async fn http_service(
 /// [`http_service`] over the accounts database at `auth_db`, so a test can
 /// build the router `run_serve` serves, shutdown wiring included, without
 /// this machine's own accounts file.
+///
+/// The accounts were not open before, so counting the people starts here.
+#[allow(clippy::too_many_arguments)]
 async fn http_service_at(
     auth_db: &std::path::Path,
     allowed_hosts: Vec<String>,
@@ -2629,8 +2659,10 @@ async fn http_service_at(
     setup_token: Option<String>,
     shutdown: watch::Receiver<bool>,
     update: Option<crate::rest::UpdateFactsSource>,
+    count_usage: bool,
 ) -> anyhow::Result<axum::Router> {
     let auth = Arc::new(crate::rest::AuthStore::open(auth_db).await?);
+    start_usage(&engine, &auth, count_usage, shutdown.clone());
     http_router_with_shutdown(
         engine,
         http_sessions,
@@ -5685,6 +5717,76 @@ mod tests {
         );
     }
 
+    async fn bare_engine() -> Arc<Engine> {
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        Arc::new(Engine::new(
+            Arc::new(TokioMutex::new(store)),
+            crystalline_core::config::GlobalConfig::default(),
+            None,
+            None,
+        ))
+    }
+
+    /// With usage off nobody is counted and nothing is written. Only what is
+    /// older than 30 days goes, with usage on or off.
+    #[tokio::test]
+    async fn with_the_switch_off_no_row_is_written() {
+        use crystalline_core::metrics::Action;
+        use crystalline_identity::usage::Door;
+        for (count, expected) in [(true, vec!["newer", "web"]), (false, vec!["newer"])] {
+            let (_dir, path) = accounts_db(true).await;
+            let auth = Arc::new(crate::rest::AuthStore::open(&path).await.unwrap());
+            let now = crystalline_core::time::now().unix_seconds();
+            for (program, days) in [("older", 31), ("newer", 29)] {
+                let at = now - days * 86_400;
+                auth.note_account_use("ada", program, at, at).await.unwrap();
+            }
+            let engine = bare_engine().await;
+            let (_stop, shutdown) = watch::channel(false);
+            start_usage(&engine, &auth, count, shutdown);
+            assert_eq!(engine.usage().is_some(), count);
+            if let Some(usage) = engine.usage() {
+                usage.acted("ada", Door::Web, Action::Read);
+            }
+            let begin = Instant::now();
+            loop {
+                let uses = auth.account_uses(0).await.unwrap();
+                let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
+                if left == expected {
+                    break;
+                }
+                assert!(begin.elapsed() < Duration::from_secs(30), "{left:?}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// A new server has no accounts file until its HTTP surface makes one.
+    /// Its people are counted from then on, not from the next start.
+    #[tokio::test]
+    async fn a_new_server_counts_from_its_first_start() {
+        for count in [true, false] {
+            let (_dir, path) = accounts_db(false).await;
+            let engine = bare_engine().await;
+            let (_stop, shutdown) = watch::channel(false);
+            let _router = http_service_at(
+                &path,
+                Vec::new(),
+                engine.clone(),
+                Arc::new(AtomicUsize::new(0)),
+                None,
+                shutdown,
+                None,
+                count,
+            )
+            .await
+            .unwrap();
+            assert_eq!(engine.usage().is_some(), count);
+        }
+    }
+
     /// The router `run_serve` builds ends an open event stream when the
     /// daemon's shutdown watch flips. Catches `http_service`
     /// building the router without the watch, where a stream would hold
@@ -5717,6 +5819,7 @@ mod tests {
             None,
             rx,
             None,
+            false,
         )
         .await
         .unwrap();

@@ -832,6 +832,80 @@ pub fn loop_due(lp: Loop, domain: &str, items: usize) {
     });
 }
 
+/// What a person did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Search,
+    Read,
+    Write,
+    Discuss,
+    Share,
+}
+
+impl Action {
+    fn as_str(self) -> &'static str {
+        match self {
+            Action::Search => "search",
+            Action::Read => "read",
+            Action::Write => "write",
+            Action::Discuss => "discuss",
+            Action::Share => "share",
+        }
+    }
+}
+
+/// A person did something. `access` is what they came through: `web`, or the
+/// cleaned name of a program, one of a small number of names. The caller
+/// makes sure that it names nobody.
+pub fn user_action(action: Action, access: &str) {
+    record(
+        &USERS_ACTIONS,
+        1.0,
+        &[
+            ("action", action.as_str().into()),
+            ("access", access.into()),
+        ],
+    );
+}
+
+/// A person came, for the first time or after a break. `access` as in
+/// [`user_action`].
+pub fn user_visit(access: &str) {
+    record(&USERS_VISITS, 1.0, &[("access", access.into())]);
+}
+
+/// How many people there are, as counted from the accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserCounts {
+    /// How many people were active, by period (`1h`) and by `access` as in
+    /// [`user_action`], with `any` for everybody once.
+    pub active: Vec<(&'static str, String, u64)>,
+    /// How many accounts may sign in.
+    pub accounts: u64,
+}
+
+/// How long the counts of the people are told. They are made every five
+/// minutes, so older ones mean that the accounts cannot be read.
+const USER_COUNTS_LAST: Duration = Duration::from_secs(15 * 60);
+
+/// The people were counted. What was told before and is not in `counts` is
+/// told no more.
+pub fn user_counts(counts: UserCounts) {
+    if !on() {
+        return;
+    }
+    let end = Instant::now() + USER_COUNTS_LAST;
+    let active = counts.active.into_iter().map(|(period, access, people)| {
+        let access = TagValue::Text(Cow::Owned(access));
+        let tags = vec![("period", period.into()), ("access", access)];
+        (tags, Reading::Until(end, people as f64))
+    });
+    change_gauge(&USERS_ACTIVE, |readings| *readings = active.collect());
+    change_gauge(&USERS_ACCOUNTS, |readings| {
+        readings.insert(vec![], Reading::Until(end, counts.accounts as f64));
+    });
+}
+
 /// Record one value of a histogram or add `value` to a counter.
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     with_state(|state| {
@@ -1568,6 +1642,74 @@ mod tests {
             assert_eq!(told(), both, "59 minutes old");
             age(2);
             assert_eq!(told(), [one], "61 minutes old");
+        }
+    }
+
+    #[test]
+    fn what_a_person_did_is_counted_without_a_name() {
+        let recording = record_all(NO_DOMAINS);
+        for action in [
+            Action::Search,
+            Action::Read,
+            Action::Write,
+            Action::Discuss,
+            Action::Share,
+        ] {
+            user_action(action, "web");
+        }
+        user_visit("claude-code");
+        let expected = ["search", "read", "write", "discuss", "share"]
+            .map(|action| point(1.0, &[("action", action), ("access", "web")]));
+        assert_eq!(recording.points(USERS_ACTIONS.name), expected);
+        assert_eq!(
+            recording.points(USERS_VISITS.name),
+            [point(1.0, &[("access", "claude-code")])]
+        );
+    }
+
+    /// New counts take the place of all old ones, and counts nobody makes
+    /// any more end after a quarter of an hour.
+    #[test]
+    fn the_counts_of_the_people_replace_each_other_and_end() {
+        let recording = record_all(NO_DOMAINS);
+        let told = |access: &str, people: u64, accounts: u64| {
+            user_counts(UserCounts {
+                active: vec![("1h", access.to_string(), people)],
+                accounts,
+            });
+        };
+        let before = Instant::now();
+        told("glean", 3, 9);
+        told("web", 2, 8);
+        let after = Instant::now();
+        for _ in 0..2 {
+            assert_eq!(
+                recording.points(USERS_ACTIVE.name),
+                [point(2.0, &[("period", "1h"), ("access", "web")])]
+            );
+            assert_eq!(recording.points(USERS_ACCOUNTS.name), [point(8.0, &[])]);
+        }
+        let quarter = Duration::from_secs(15 * 60);
+        for spec in [&USERS_ACTIVE, &USERS_ACCOUNTS] {
+            change_gauge(spec, |readings| {
+                for reading in readings.values() {
+                    let Reading::Until(end, _) = reading else {
+                        panic!("a count has an end: {reading:?}");
+                    };
+                    assert!((before + quarter..=after + quarter).contains(end));
+                }
+            });
+        }
+        drop(recording);
+
+        let recording = record_all(NO_DOMAINS);
+        ON.store(false, Ordering::Relaxed);
+        told("web", 2, 8);
+        user_action(Action::Read, "web");
+        user_visit("web");
+        ON.store(true, Ordering::Relaxed);
+        for spec in [USERS_ACTIVE, USERS_ACCOUNTS, USERS_ACTIONS, USERS_VISITS] {
+            assert_eq!(recording.points(spec.name), [], "{}", spec.name);
         }
     }
 
