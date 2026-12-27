@@ -31,6 +31,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use crystalline_engine::request_id::RequestFacts;
 use serde_json::{Value, json};
 
 use crate::control::{envelope_err, envelope_err_kind, envelope_ok};
@@ -163,6 +164,9 @@ pub const REMOTE_CLIENT: &str = "crystalline-cli";
 /// half recognises an older server by it ([`crystalline_remote::NOT_REMOTE`]).
 pub const NOT_REMOTE: &str = crystalline_remote::NOT_REMOTE;
 
+/// The route a control request over HTTP is logged and measured under.
+const CTL_ROUTE: &str = "ctl";
+
 /// What the route needs, resolved once when the HTTP surface starts.
 #[derive(Clone)]
 pub struct CtlState {
@@ -197,6 +201,9 @@ pub fn route(state: CtlState) -> axum::Router {
 /// The body is read only once the origin and the bearer passed, so a caller
 /// with no token cannot make the server buffer a request body at all.
 async fn handle(State(state): State<CtlState>, request: axum::extract::Request) -> Response {
+    if let Some(facts) = request.extensions().get::<Arc<RequestFacts>>() {
+        facts.set_route(CTL_ROUTE);
+    }
     let peer = crate::mcp_gate::peer_of(&request);
     let (parts, body) = request.into_parts();
     let headers: HeaderMap = parts.headers;

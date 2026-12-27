@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
 
@@ -388,11 +389,30 @@ pub fn sample(visits: u32) {
     record(&USERS_VISITS, visits.into(), &[("access", "web".into())]);
 }
 
+/// A request over HTTP was answered. `route` is the matched template or a
+/// fixed name, never a path. A method outside the known ones is sent as
+/// `_OTHER`, so a client cannot make up values.
+pub fn http_request(method: &str, route: &str, status: u16, https: bool, elapsed: Duration) {
+    let method = match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE" => {
+            method
+        }
+        _ => "_OTHER",
+    };
+    let scheme = if https { "https" } else { "http" };
+    record(
+        &HTTP_REQUEST,
+        elapsed.as_secs_f64(),
+        &[
+            ("http.request.method", method.into()),
+            ("http.route", route.into()),
+            ("http.response.status_code", status.into()),
+            ("url.scheme", scheme.into()),
+        ],
+    );
+}
+
 /// Record one value of a histogram or add `value` to a counter.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "the first recording function uses it")
-)]
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     with_state(|state| {
         state

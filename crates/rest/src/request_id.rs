@@ -6,18 +6,22 @@
 //! matched template, recorded by the auth guard once routing is done) and
 //! `account`. Every log line inside the request carries them.
 //!
-//! An answer of 500 or more of the JSON API or the MCP transport logs one
-//! ERROR `request failed` with the cause the error had ([`FailureCause`]).
-//! A 503 is a refusal the server chose (a stream cap, the sign-in limiter,
-//! a busy co-editing session, a busy or unreachable database): it logs a
-//! WARN `request refused` once per route every ten minutes, with the count
-//! left out since, and DEBUG in between. A 4xx, and a 5xx of a probe or the
-//! app shell, logs at DEBUG. The body of a 5xx problem detail carries the id
-//! as `request_id`, so a person can report it.
+//! An answer of 500 or more of the JSON API, the MCP transport or the control
+//! route logs one ERROR `request failed` with the cause the error had
+//! ([`FailureCause`]). A 503 is a refusal the server chose (a stream cap, the
+//! sign-in limiter, a busy co-editing session, a busy or unreachable
+//! database): it logs a WARN `request refused` once per route every ten
+//! minutes, with the count left out since, and DEBUG in between. A 4xx, and a
+//! 5xx of a probe or the app shell, logs at DEBUG. The body of a 5xx problem
+//! detail carries the id as `request_id`, so a person can report it.
 //!
 //! A handler that panics answers a hidden 500 with the request's own id,
 //! like any failure on the server's side: the panic hook's ERROR `panic`
 //! line carries the place, and `request failed` carries the payload.
+//!
+//! The same requests, those with a route, are measured once the answer's head
+//! is there (`crystalline_core::metrics::http_request`): the JSON API, the MCP
+//! transport and the control route, and not a probe or a file of the app.
 //!
 //! The layer is applied twice: around the whole HTTP surface (the JSON API,
 //! the MCP transport and the app shell) and around the JSON API's own router,
@@ -26,12 +30,14 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::IntoResponse as _;
 use axum::response::Response;
 use crystalline_core::log_limit::OncePer;
+use crystalline_core::metrics;
 use crystalline_engine::request_id::{self, RequestFacts};
 use futures::FutureExt as _;
 use http::{HeaderValue, StatusCode};
@@ -45,7 +51,7 @@ static REFUSED: LazyLock<OncePer> = LazyLock::new(OncePer::default);
 #[derive(Clone, Debug)]
 pub struct FailureCause(pub String);
 
-/// The route a request that matched none is logged under.
+/// The route a request that matched none is logged and measured under.
 pub const UNMATCHED: &str = "unmatched";
 
 /// The middleware: see the module docs. Apply it with
@@ -54,6 +60,13 @@ pub async fn tag(mut request: Request, next: Next) -> Response {
     if request.extensions().get::<Arc<RequestFacts>>().is_some() {
         return next.run(request).await;
     }
+    // Only read while metrics are on.
+    let arrived = metrics::on().then(|| {
+        (
+            Instant::now(),
+            crate::auth::forwarded_https(request.headers()),
+        )
+    });
     let id = request
         .headers()
         .get(request_id::HEADER)
@@ -94,12 +107,23 @@ pub async fn tag(mut request: Request, next: Next) -> Response {
     }
     let status = response.status();
     let cause = response.extensions().get::<FailureCause>().cloned();
-    // A failure of the JSON API or the MCP transport is a routed request or
-    // an error with a cause. A 503 of `/ready` while the instance waits, or
-    // of the app shell with no bundle, is neither, and a probe that asks
-    // every few seconds must not fill the log with ERROR lines.
-    let served = cause.is_some() || facts.route().is_some();
-    let route = facts.route().unwrap_or_else(|| UNMATCHED.to_string());
+    let route = facts.route();
+    if let (Some(route), Some((start, https))) = (&route, arrived) {
+        metrics::http_request(
+            facts.method(),
+            route,
+            status.as_u16(),
+            https,
+            start.elapsed(),
+        );
+    }
+    // A failure of the JSON API, the MCP transport or the control route is a
+    // routed request or an error with a cause. A 503 of `/ready` while the
+    // instance waits, or of the app shell with no bundle, is neither, and a
+    // probe that asks every few seconds must not fill the log with ERROR
+    // lines.
+    let served = cause.is_some() || route.is_some();
+    let route = route.unwrap_or_else(|| UNMATCHED.to_string());
     let account = facts.account();
     let _inside = span.enter();
     if status == StatusCode::SERVICE_UNAVAILABLE && served {
@@ -150,15 +174,15 @@ pub async fn tag(mut request: Request, next: Next) -> Response {
     response
 }
 
-/// Records the matched route and the account on the current request, if it
-/// is tagged. Called by the auth guard, which runs once routing is done.
+/// Records the matched route ([`UNMATCHED`] for an unknown path) and the
+/// account on the current request, if it is tagged. Called by the auth guard,
+/// which runs once routing is done.
 pub(crate) fn note(request: &Request, account: Option<&str>) {
     let Some(facts) = request.extensions().get::<Arc<RequestFacts>>() else {
         return;
     };
-    if let Some(route) = request.extensions().get::<axum::extract::MatchedPath>() {
-        facts.set_route(route.as_str());
-    }
+    let matched = request.extensions().get::<axum::extract::MatchedPath>();
+    facts.set_route(matched.map_or(UNMATCHED, |route| route.as_str()));
     if let Some(account) = account {
         facts.set_account(account);
     }
@@ -172,6 +196,8 @@ mod tests {
     use axum::body::Body;
     use axum::response::IntoResponse;
     use axum::routing::get;
+    use crystalline_core::metrics::Options;
+    use crystalline_core::metrics::testing::{Recording, record_all};
     use std::sync::Mutex;
     use tower_service::Service as _;
 
@@ -300,5 +326,136 @@ mod tests {
         assert_eq!(warned.len(), 1, "{lines:#?}");
         assert!(warned[0].contains("status=503"), "{}", warned[0]);
         assert!(warned[0].contains("The server is busy."), "{}", warned[0]);
+    }
+
+    /// What the guard of the JSON API does once a request is routed.
+    async fn noted(request: Request, next: Next) -> Response {
+        note(&request, None);
+        next.run(request).await
+    }
+
+    /// The API behind its guard, a probe and the app shell beside it, and the
+    /// layer applied twice, as the daemon has them.
+    fn served() -> Router {
+        let routes = Router::new()
+            .route(
+                "/panics",
+                get(|| async {
+                    if std::hint::black_box(true) {
+                        panic!("the handler broke");
+                    }
+                    "never"
+                }),
+            )
+            .route("/items/{item}", axum::routing::any(|| async { "an item" }))
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .layer(axum::middleware::from_fn(noted));
+        let api = Router::new()
+            .fallback_service(routes)
+            .layer(axum::middleware::from_fn(tag));
+        Router::new()
+            .route("/ready", get(|| async { "ready" }))
+            .nest("/api/v1", api)
+            .fallback(|| async { "the app" })
+            .layer(axum::middleware::from_fn(tag))
+    }
+
+    /// Send one request and answer its status.
+    async fn send(method: &str, path: &str, header: Option<(&str, &str)>) -> u16 {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        served().call(request).await.unwrap().status().as_u16()
+    }
+
+    fn recording() -> Recording {
+        record_all(Options { domains: false })
+    }
+
+    /// The method, route, status and scheme of every measured request.
+    fn measured(recording: &Recording) -> Vec<[String; 4]> {
+        recording
+            .points("http.server.request.duration")
+            .into_iter()
+            .map(|point| {
+                assert!((0.0..60.0).contains(&point.value), "{point:?}");
+                let names = point.tags.iter().map(|(name, _)| *name);
+                let expected = [
+                    "http.request.method",
+                    "http.route",
+                    "http.response.status_code",
+                    "url.scheme",
+                ];
+                assert!(names.eq(expected), "{point:?}");
+                let values: Vec<String> = point.tags.into_iter().map(|(_, value)| value).collect();
+                values.try_into().unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_routed_request_is_measured_once() {
+        let recording = recording();
+        assert_eq!(send("GET", "/api/v1/panics", None).await, 500);
+        assert_eq!(measured(&recording), [["GET", "/panics", "500", "http"]]);
+        // The template, not the path with its values.
+        assert_eq!(send("GET", "/api/v1/items/ada", None).await, 200);
+        assert_eq!(
+            measured(&recording)[1..],
+            [["GET", "/items/{item}", "200", "http"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_probe_and_an_app_file_are_not_measured() {
+        let recording = recording();
+        for path in ["/ready", "/assets/app.js"] {
+            assert_eq!(send("GET", path, None).await, 200, "{path}");
+        }
+        assert!(measured(&recording).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_path_is_unmatched() {
+        let recording = recording();
+        for path in ["/api/v1/x7f2/ada", "/api/v1/items"] {
+            assert_eq!(send("GET", path, None).await, 404, "{path}");
+        }
+        let unmatched = ["GET", "unmatched", "404", "http"];
+        assert_eq!(measured(&recording), [unmatched, unmatched]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_method_is_other() {
+        let recording = recording();
+        let known = [
+            "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+        ];
+        for method in known.into_iter().chain(["BREW", "get"]) {
+            assert_eq!(send(method, "/api/v1/items/1", None).await, 200, "{method}");
+        }
+        let methods: Vec<String> = measured(&recording)
+            .into_iter()
+            .map(|[method, ..]| method)
+            .collect();
+        assert_eq!(methods[..known.len()], known);
+        assert_eq!(methods[known.len()..], ["_OTHER", "_OTHER"]);
+    }
+
+    #[tokio::test]
+    async fn the_scheme_follows_the_forwarded_header() {
+        let recording = recording();
+        for (header, scheme) in [
+            (None, "http"),
+            (Some(("x-forwarded-proto", "http")), "http"),
+            (Some(("x-forwarded-proto", "https")), "https"),
+            (Some(("forwarded", "for=192.0.2.1;proto=https")), "https"),
+        ] {
+            send("GET", "/api/v1/items/1", header).await;
+            let last = measured(&recording).pop().expect("the request is measured");
+            assert_eq!(last[3], scheme, "{header:?}");
+        }
     }
 }

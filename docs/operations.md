@@ -17,7 +17,7 @@ The JSON log has two kinds of fields. Event fields are at the top level of the l
 | Field | Where | What it holds |
 |---|---|---|
 | `request_id` | top level of every line written while the request runs, and of every line of a share job the request started | The id above |
-| `method`, `route`, `account` | top level of `request failed`; in the `request` span for other lines | The HTTP method, the matched route and the signed-in account |
+| `method`, `route`, `account` | top level of `request failed`; in the `request` span for other lines | The HTTP method, the matched route and the signed-in account. Three routes are fixed names: `mcp` is the MCP endpoint, `ctl` is the control route for connected machines and `unmatched` is an unknown path |
 | `domain` | top level of `share failed`, `share refused` and `tool failed`; `span.domain` in a share job | The domain a share or a tool call works on |
 | `job` | top level of every line of a share job | The id of a share job. A share runs after its request has ended, so its lines also carry the `request_id` that started it |
 | `github_request_id` | top level of `GitHub answered an error` | The id GitHub gave to its answer. Give it to GitHub support when GitHub is at fault |
