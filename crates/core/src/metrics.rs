@@ -673,9 +673,11 @@ pub fn github_request(
 
 /// GitHub said that `remaining` requests are left of the limit `resource`.
 /// The lowest number since the last sending is told once, so a limit that ran
-/// low in between is seen and an old number is not repeated. A resource other
-/// than the three we may come near to is sent as `other`: the name comes from
-/// the server that answered.
+/// low in between is seen and an old number is not repeated. Every account,
+/// App installation and request without a token has a limit of its own, and
+/// the gauge tells the lowest of all. A resource other than the three we may
+/// come near to is sent as `other`: the name comes from the server that
+/// answered.
 pub fn github_rate_limit(resource: &str, remaining: u64) {
     if !on() {
         return;

@@ -2357,8 +2357,15 @@ async fn a_request_without_an_answer_names_why() {
     let closed = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
 
-    let limit = std::time::Duration::from_millis(500);
-    for url in [format!("{base}/silent"), closed, rude] {
+    // Only the silent server may run into its limit. Windows tries a refused
+    // connection on this machine again for about two seconds.
+    let short = std::time::Duration::from_millis(500);
+    let long = std::time::Duration::from_secs(30);
+    for (url, limit) in [
+        (format!("{base}/silent"), short),
+        (closed, long),
+        (rude, long),
+    ] {
         let client = reqwest::Client::builder().timeout(limit).build().unwrap();
         let provider = GitHubProvider::with_client(client, Some(url), None);
         let error = provider.current_user().await.unwrap_err();
@@ -2432,9 +2439,11 @@ async fn let_pass(time: std::time::Duration) {
 async fn a_request_its_caller_gives_up_is_a_timeout_once_it_was_slow() {
     let recording = record_metrics();
     let (provider, mut arrived, _answer) = held_user_fake().await;
+    // The real time until the request arrived counts too, so the early ones
+    // stay well under the four seconds.
     for (seconds, expected) in [
         (0, vec![]),
-        (3, vec![]),
+        (2, vec![]),
         (4, vec!["GET enterprise error.type=timeout"]),
     ] {
         let mut call = provider.current_user();
