@@ -179,6 +179,14 @@ fn a_program_named_like_its_user_is_other() {
         ("AdaLovelace-cli", "ada.lovelace", ""),
         ("claude lixu", "x1", "Li Xu"),
         ("a:da", "ada", ""),
+        // With an apostrophe, straight or curly, and without it.
+        ("obrien-bot", "x1", "Conan O'Brien"),
+        ("obrien-bot", "x1", "Conan O\u{2019}Brien"),
+        ("O'Brien/1.0", "x1", "Conan O\u{2019}Brien"),
+        ("o brien", "x1", "Conan O'Brien"),
+        ("conan-obrien", "conan.o'brien", ""),
+        ("Ada's tool", "ada", ""),
+        ("ada\u{2019}s-tool", "x1", "Ada Lovelace"),
         // Letters a tag would drop.
         ("j\u{f6}rg-bot", "x1", "J\u{f6}rg"),
         ("jo\u{308}rg-bot", "x1", "J\u{f6}rg"),
@@ -209,6 +217,9 @@ fn a_program_that_is_not_named_like_its_user_keeps_its_name() {
         ("crystalline", "ada", "Ada Lovelace", "crystalline"),
         // Another spelling is not noticed.
         ("joerg-bot", "x1", "J\u{f6}rg", "joerg-bot"),
+        // Nor is a name written together with something else.
+        ("adabot", "ada", "Ada", "adabot"),
+        ("ada2", "ada", "Ada", "ada2"),
     ] {
         assert_eq!(named(raw, login, display), expected, "{raw} of {login}");
     }

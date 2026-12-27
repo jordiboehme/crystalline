@@ -486,10 +486,15 @@ impl Person {
     fn new(login: &str, display: Option<&str>) -> Person {
         let before_at = login.split('@').next().unwrap_or_default();
         let without_domain = before_at.rsplit('\\').next().unwrap_or_default();
-        let mut logins = [login, before_at, without_domain].map(words).to_vec();
+        let mut logins: Vec<_> = [login, before_at, without_domain]
+            .into_iter()
+            .flat_map(|name| [words(name), words(&without_apostrophes(name))])
+            .collect();
         logins.retain(|login| !login.is_empty());
-        let mut alone = words(display.unwrap_or_default());
+        let display = display.unwrap_or_default();
+        let mut alone = words(display);
         let together = alone.concat();
+        alone.extend(words(&without_apostrophes(display)));
         alone.retain(|word| word.chars().filter(|c| c.is_alphabetic()).count() >= NAME_LETTERS);
         alone.push(together);
         alone.extend(logins.iter().map(|login| login.concat()));
@@ -517,6 +522,12 @@ fn words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `O'Brien` as `OBrien`. A name is looked for in both ways, because a
+/// program can be called `obrien-bot` as well as `o-brien-bot`.
+fn without_apostrophes(name: &str) -> String {
+    name.replace(['\'', '\u{2019}'], "")
+}
+
 /// What a program calls itself, without its version.
 fn without_version(name: &str) -> &str {
     name.split('/').next().unwrap_or_default()
@@ -542,7 +553,8 @@ fn folded(name: &str) -> String {
 ///
 /// This hides more than it must: for a person called like a program, that
 /// program is [`OTHER`]. And it does not notice another spelling of a name,
-/// such as `joerg` for Jörg.
+/// such as `joerg` for Jörg, or a name written together with something else,
+/// such as `adabot` or `ada2` for `ada`.
 fn program_name(raw: &str, person: &Person) -> String {
     let raw = without_version(raw);
     if raw.nfc().any(|c| c.is_alphabetic() && !c.is_ascii()) {
