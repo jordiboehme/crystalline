@@ -3,10 +3,11 @@
 //! [`StoreLock`] is a [`tokio::sync::Mutex`] and behaves like one: callers get
 //! it in the order they asked, a wait can be given up, and a panic of the
 //! holder does not poison it. While metrics are on it also records how long a
-//! caller waited for it and how long it was held. While they are off it reads
-//! no clock.
+//! caller waited for it and how long it was held, both once the lock is free
+//! again. While they are off it reads no clock.
 
 use std::ops::{Deref, DerefMut};
+use std::time::Duration;
 
 use crystalline_core::metrics;
 use tokio::sync::{Mutex, MutexGuard, TryLockError};
@@ -33,25 +34,37 @@ impl<T> StoreLock<T> {
 }
 
 impl<T: ?Sized> StoreLock<T> {
-    /// Wait for the store. The wait is recorded once the caller has it, also
-    /// when it was free; a wait that is given up is not recorded.
+    /// Wait for the store. The wait is recorded together with the hold that
+    /// follows it, also when the store was free; a wait that is given up is
+    /// not recorded.
     pub async fn lock(&self) -> StoreGuard<'_, T> {
         let asked = metrics::on().then(Instant::now);
         let inner = self.inner.lock().await;
-        let since = asked.map(|asked| {
-            let now = Instant::now();
-            metrics::store_lock_wait(now.saturating_duration_since(asked));
-            now
+        let timed = asked.map(|asked| {
+            let since = Instant::now();
+            Timed {
+                waited: Some(since.saturating_duration_since(asked)),
+                since,
+            }
         });
-        StoreGuard { since, inner }
+        StoreGuard {
+            inner,
+            _timed: timed,
+        }
     }
 
     /// The store when nobody has it now. This is no wait, so only the time it
     /// is held is recorded.
     pub fn try_lock(&self) -> Result<StoreGuard<'_, T>, TryLockError> {
         let inner = self.inner.try_lock()?;
-        let since = metrics::on().then(Instant::now);
-        Ok(StoreGuard { since, inner })
+        let timed = metrics::on().then(|| Timed {
+            waited: None,
+            since: Instant::now(),
+        });
+        Ok(StoreGuard {
+            inner,
+            _timed: timed,
+        })
     }
 }
 
@@ -59,9 +72,30 @@ impl<T: ?Sized> StoreLock<T> {
 /// hold: with an error, a panic, or a future that is dropped.
 #[must_use = "the store is free again when this is dropped"]
 pub struct StoreGuard<'a, T: ?Sized> {
-    /// `None` when metrics were off as the caller got the store.
-    since: Option<Instant>,
+    // The order matters: fields are dropped from top to bottom, so the lock is
+    // free before the times are recorded and nobody waits for that. For the
+    // same reason the guard has no `Drop` of its own, which would run first.
     inner: MutexGuard<'a, T>,
+    /// `None` when metrics were off as the caller asked for the store.
+    _timed: Option<Timed>,
+}
+
+/// Records one use of the store when it is dropped.
+struct Timed {
+    /// `None` when the caller did not wait ([`StoreLock::try_lock`]).
+    waited: Option<Duration>,
+    /// When the caller got the store.
+    since: Instant,
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        let held = self.since.elapsed();
+        if let Some(waited) = self.waited {
+            metrics::store_lock_wait(waited);
+        }
+        metrics::store_lock_hold(held);
+    }
 }
 
 impl<T: ?Sized> Deref for StoreGuard<'_, T> {
@@ -78,20 +112,11 @@ impl<T: ?Sized> DerefMut for StoreGuard<'_, T> {
     }
 }
 
-impl<T: ?Sized> Drop for StoreGuard<'_, T> {
-    /// Runs before the lock is free, so whoever waits for it finds the hold
-    /// recorded.
-    fn drop(&mut self) {
-        if let Some(since) = self.since {
-            metrics::store_lock_hold(since.elapsed());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::task::{Context, Poll, Wake, Waker};
 
     use tokio::time::{sleep, timeout};
 
@@ -144,9 +169,10 @@ mod tests {
         let lock = StoreLock::new(());
         let held = lock.lock().await;
         assert!(timeout(LONG, lock.lock()).await.is_err());
-        assert_eq!(millis(&recording, WAIT), [0]);
+        assert_eq!(millis(&recording, WAIT), [0; 0]);
         assert_eq!(millis(&recording, HOLD), [0; 0]);
         drop(held);
+        assert_eq!(millis(&recording, WAIT), [0]);
         assert_eq!(millis(&recording, HOLD), [50]);
         assert!(lock.try_lock().is_ok(), "nobody waits for it any more");
     }
@@ -161,6 +187,80 @@ mod tests {
         drop(held);
         assert_eq!(millis(&recording, WAIT), [0; 0]);
         assert_eq!(millis(&recording, HOLD), [50]);
+    }
+
+    thread_local! {
+        static RECORDING: RefCell<Option<metrics::testing::Recording>> = const { RefCell::new(None) };
+        /// How many waits and holds were recorded when the waiter was woken.
+        static AT_WAKE: Cell<Option<[usize; 2]>> = const { Cell::new(None) };
+    }
+
+    fn recorded() -> [usize; 2] {
+        RECORDING.with_borrow(|recording| {
+            let recording = recording.as_ref().expect("the test records");
+            [WAIT, HOLD].map(|metric| recording.points(metric).len())
+        })
+    }
+
+    struct LookAtWake;
+
+    impl Wake for LookAtWake {
+        fn wake(self: Arc<Self>) {
+            AT_WAKE.set(Some(recorded()));
+        }
+    }
+
+    /// The lock wakes the next waiter while it is given back, on the thread
+    /// that gives it back. What is recorded at that moment was recorded under
+    /// the lock.
+    #[test]
+    fn the_lock_is_free_before_its_times_are_recorded() {
+        RECORDING.set(Some(record_all()));
+        let lock = StoreLock::new(());
+        let held = lock.try_lock().unwrap();
+        let waker = Waker::from(Arc::new(LookAtWake));
+        let mut cx = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(lock.lock());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        drop(held);
+        assert_eq!(AT_WAKE.get(), Some([0, 0]), "recorded under the lock");
+        assert_eq!(recorded(), [0, 1]);
+
+        let Poll::Ready(held) = waiting.as_mut().poll(&mut cx) else {
+            panic!("the lock was handed to the waiter");
+        };
+        assert_eq!(recorded(), [0, 1], "its wait is recorded with its hold");
+        drop(held);
+        assert_eq!(recorded(), [1, 2]);
+        RECORDING.set(None);
+    }
+
+    /// A holder whose future is dropped and one that panics are one hold
+    /// each, and the lock is free afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_that_ends_badly_is_still_one_hold() {
+        let recording = record_all();
+        let lock = Arc::new(StoreLock::new(()));
+
+        let dropped = async {
+            let _held = lock.lock().await;
+            std::future::pending::<()>().await;
+        };
+        assert!(timeout(LONG, dropped).await.is_err());
+        assert_eq!(millis(&recording, WAIT), [0]);
+        assert_eq!(millis(&recording, HOLD), [50]);
+
+        let panics = Arc::clone(&lock);
+        let ended = tokio::spawn(async move {
+            let _held = panics.lock().await;
+            sleep(LONG).await;
+            panic!("the holder panics");
+        });
+        assert!(ended.await.unwrap_err().is_panic());
+        assert_eq!(millis(&recording, WAIT), [0, 0]);
+        assert_eq!(millis(&recording, HOLD), [50, 50]);
+        assert!(lock.try_lock().is_ok());
     }
 
     /// What began while metrics were off has no start time, so it records
