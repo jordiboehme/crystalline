@@ -263,8 +263,8 @@ describe("effects", () => {
     const starts = [...new Set(patch.voices.map((v) => v.at))];
     expect(starts).toHaveLength(2);
     const notes = starts.map((at) => {
-      const at_ = patch.voices.filter((v) => v.at === at);
-      const hz = new Set(at_.map((v) => Math.round(valueAt(v.pitch, at))));
+      const voices = patch.voices.filter((v) => v.at === at);
+      const hz = new Set(voices.map((v) => Math.round(valueAt(v.pitch, at))));
       expect(hz.size).toBe(1);
       return [...hz][0]!;
     });

@@ -1932,15 +1932,11 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Opens the CRT reader with `reading`, or does nothing for null: the
    * session goes modal, forgets the keys held, releases the pointer lock,
-   * clears the prompt and beeps. At a computer tower (`beep` is `tower`,
-   * `from` its use point) its start-up sounds in place of the beep, and
-   * while that still plays the screen comes up with no sound of its own.
+   * clears the prompt and beeps. At a computer tower, with `tower` its use
+   * point, its start-up sounds in place of the beep, and while that still
+   * plays the screen comes up with no sound of its own.
    */
-  const openReading = (
-    reading: Reading | null,
-    beep: "terminal" | "tower" = "terminal",
-    from?: WallPoint,
-  ) => {
+  const openReading = (reading: Reading | null, tower?: WallPoint) => {
     if (reading === null) return;
     readerOpen = true;
     input.clear();
@@ -1949,8 +1945,8 @@ export function createSession(opts: SessionOptions): Session {
       document.exitPointerLock?.();
     }
     setPrompt(null);
-    if (beep === "terminal") cue({ kind: "terminal" });
-    else if (from !== undefined && !startingUp(beep)) startUp(beep, from);
+    if (tower === undefined) cue({ kind: "terminal" });
+    else if (!startingUp("tower")) startUp("tower", tower);
     hud.reader(reading);
   };
 
@@ -2714,11 +2710,7 @@ export function createSession(opts: SessionOptions): Session {
           const { list, index, point } = space.computer;
           const tower =
             list === "props" && room.props[index]?.kind === "designer-tower";
-          openReading(
-            roomReading(room, place),
-            tower ? "tower" : "terminal",
-            point,
-          );
+          openReading(roomReading(room, place), tower ? point : undefined);
           break;
         }
         case "offBoard":

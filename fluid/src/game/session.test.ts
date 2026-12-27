@@ -8699,25 +8699,32 @@ describe("what Space means", () => {
   /** Eye heights: on foot and up on the board. */
   const EYES = [EYE_HEIGHT, EYE_HEIGHT + HOVER_LIFT] as const;
 
-  /** `room` as `spaceTarget` sees it, with everything in it on offer. */
+  /**
+   * `room` as `spaceTarget` sees it in the session, with everything in it
+   * on offer; `place` is what an engram's room was made from.
+   */
   const viewOf = (
     room: RoomSpec,
     player: Player,
     eye: number = EYE_HEIGHT,
-  ): SpaceView => ({
-    room,
-    player,
-    eye,
-    doors: new Map(),
-    failed: new Map(),
-    boxes: new Map(),
-    consoles: gravityConsolesOf(room),
-    uses: propUsesOf(room),
-    busy: NO_KEYS,
-    retracted: NO_KEYS,
-    computers: [],
-    riding: false,
-  });
+    place: PlaceInput | null = null,
+  ): SpaceView => {
+    const computers = computersOf(room, place);
+    return {
+      room,
+      player,
+      eye,
+      doors: new Map(),
+      failed: new Map(),
+      boxes: new Map(),
+      consoles: gravityConsolesOf(room),
+      uses: propUsesOf(room, computers),
+      busy: NO_KEYS,
+      retracted: NO_KEYS,
+      computers,
+      riding: false,
+    };
+  };
 
   /** A player at (x, z) with the view on the point (tx, ty, tz), as far as it tilts. */
   const looking = (
@@ -8838,7 +8845,7 @@ describe("what Space means", () => {
         ...v,
         room,
         consoles: gravityConsolesOf(room),
-        uses: propUsesOf(room),
+        uses: propUsesOf(room, v.computers),
       };
     }
     const targetOf = (...parts: (keyof typeof PARTS)[]) =>
@@ -9039,24 +9046,28 @@ describe("what Space means", () => {
     // player looking level, at the thing or a little beside it (a lit blade
     // is as high as the eye), only such spots count; a thing nothing of the
     // kind competes with must be on offer from some free spot too.
-    const rooms = [
-      gallery,
-      heroHallRoom(),
-      liftsHallRoom(),
-      variantsHallRoom(),
-      generateRoom(CANNED_BRIDGE),
-      generateRoom(CANNED_WORKSHOP),
-      generateRoom(CANNED_HUB),
-      generateDeck(CANNED_DECK, 0),
-      ...Array.from({ length: 10 }, (_, i) =>
-        generateRoom({ ...CANNED_WORKSHOP, permalink: `small-${String(i)}` }),
-      ),
+    const engrams: PlaceInput[] = [
+      CANNED_BRIDGE,
+      CANNED_WORKSHOP,
+      CANNED_HUB,
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ...CANNED_WORKSHOP,
+        permalink: `small-${String(i)}`,
+      })),
+    ];
+    const rooms: readonly (readonly [RoomSpec, PlaceInput | null])[] = [
+      [gallery, null],
+      [heroHallRoom(), null],
+      [liftsHallRoom(), null],
+      [variantsHallRoom(), null],
+      [generateDeck(CANNED_DECK, 0), null],
+      ...engrams.map((place) => [generateRoom(place), place] as const),
     ];
     const seen: string[] = [];
     const alone: string[] = [];
-    for (const [r, room] of rooms.entries()) {
+    for (const [r, [room, place]] of rooms.entries()) {
       const blockers = blockersFor(room);
-      for (const use of propUsesOf(room)) {
+      for (const use of propUsesOf(room, computersOf(room, place))) {
         if (use.mid === null) continue;
         /** What Space means at `spot` with `pitch`, `aside` radians beside the thing. */
         const targetAt = (
@@ -9066,7 +9077,12 @@ describe("what Space means", () => {
         ) => {
           const at = looking(spot, [use.point.x, 0, use.point.z], 0);
           return spaceTarget(
-            viewOf(room, { ...at, yaw: at.yaw + aside, pitch }),
+            viewOf(
+              room,
+              { ...at, yaw: at.yaw + aside, pitch },
+              EYE_HEIGHT,
+              place,
+            ),
           );
         };
         const contested: [number, number][] = [];
@@ -9104,6 +9120,10 @@ describe("what Space means", () => {
       }
     }
     expect(seen.length).toBeGreaterThanOrEqual(3);
+    // Mutation caught: the handheld not a use, so no room is looked at for it.
+    expect([...seen, ...alone].some((n) => n.startsWith("handheld "))).toBe(
+      true,
+    );
     expect(alone.length).toBeGreaterThanOrEqual(3);
   });
 });
