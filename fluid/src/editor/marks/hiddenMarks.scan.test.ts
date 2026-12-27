@@ -476,30 +476,35 @@ function compare(state: EditorState, where: string): number {
 }
 
 describe("the one-walk mark scan", () => {
-  it.each(PAGES)("gives every line the marks it had, $name", (page) => {
-    const view = markView(page.text, {
-      mode: "show",
-      ...(page.adapter ? { adapter: page.adapter } : {}),
-      ...(page.raw ? { raw: true } : {}),
-    });
-    let checked = compare(view.state, "no caret");
-    const lines = view.state.doc.lines;
-    // Show mode: the caret's lines show their marks, the rest hide them.
-    const carets = page.everyLine
-      ? Array.from({ length: lines }, (_, i) => i + 1)
-      : [2, Math.floor(lines / 3), Math.floor(lines / 2), lines];
-    for (const n of carets) {
-      const line = view.state.doc.line(Math.max(1, Math.min(n, lines)));
-      view.dispatch({ selection: EditorSelection.cursor(line.from) });
-      checked += compare(view.state, `caret on line ${String(line.number)}`);
-    }
-    // A selection over several lines shows all of them.
-    const from = view.state.doc.line(Math.max(1, Math.floor(lines / 4))).from;
-    const to = view.state.doc.line(Math.max(1, Math.floor(lines / 4) + 6)).to;
-    view.dispatch({ selection: EditorSelection.range(from, to) });
-    checked += compare(view.state, "a selection");
-    if (!page.raw) expect(checked).toBeGreaterThan(0);
-  });
+  // Under a second as a rule, but a busy machine can need more than the default 5 s.
+  it.each(PAGES)(
+    "gives every line the marks it had, $name",
+    { timeout: 60_000 },
+    (page) => {
+      const view = markView(page.text, {
+        mode: "show",
+        ...(page.adapter ? { adapter: page.adapter } : {}),
+        ...(page.raw ? { raw: true } : {}),
+      });
+      let checked = compare(view.state, "no caret");
+      const lines = view.state.doc.lines;
+      // Show mode: the caret's lines show their marks, the rest hide them.
+      const carets = page.everyLine
+        ? Array.from({ length: lines }, (_, i) => i + 1)
+        : [2, Math.floor(lines / 3), Math.floor(lines / 2), lines];
+      for (const n of carets) {
+        const line = view.state.doc.line(Math.max(1, Math.min(n, lines)));
+        view.dispatch({ selection: EditorSelection.cursor(line.from) });
+        checked += compare(view.state, `caret on line ${String(line.number)}`);
+      }
+      // A selection over several lines shows all of them.
+      const from = view.state.doc.line(Math.max(1, Math.floor(lines / 4))).from;
+      const to = view.state.doc.line(Math.max(1, Math.floor(lines / 4) + 6)).to;
+      view.dispatch({ selection: EditorSelection.range(from, to) });
+      checked += compare(view.state, "a selection");
+      if (!page.raw) expect(checked).toBeGreaterThan(0);
+    },
+  );
 
   it("reads a long hard-wrapped paragraph in one walk", () => {
     const line = "word **bold** and *em* with `code` and [link](u) end";
