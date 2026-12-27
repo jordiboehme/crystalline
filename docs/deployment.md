@@ -668,7 +668,7 @@ These rules follow from that:
 
 **Going back to an older version.** A newer version can change the tables of the database, and an older binary refuses a database that a newer one has used, with a "too new" error. So does a standby of an older version, and `crystalline reindex --wipe` of an older version. Two ledgers hold the version of the tables: `auth_schema_migration` for the accounts and `schema_migration` for the index.
 
-To go back, make a backup of the database and stop every instance. Then run the blocks below from the top and stop when you have the version you go back to. For example, for 0.40.0 run the blocks "older than 0.42.0" and "older than 0.41.0". Start only the old version after that. With `database.schema` set, run `SET search_path TO team_a;` with the name of your schema first, in the same session.
+To go back, make a backup of the database and stop every instance. Then run the blocks below from the top and stop when you have the version you go back to. For example, for 0.40.0 run the blocks "older than 0.42.0" and "older than 0.40.2". Start only the old version after that. The blocks reach back to 0.33.0. For an older version there are no statements here. With `database.schema` set, run `SET search_path TO team_a;` with the name of your schema first, in the same session.
 
 Older than 0.42.0. This deletes when each account was active (see [How is Crystalline used?](#how-is-crystalline-used)) and the tokens and cost of the recorded runs:
 
@@ -680,7 +680,7 @@ ALTER TABLE automation_run DROP COLUMN model_usage;
 DELETE FROM schema_migration WHERE version = 40;
 ```
 
-Older than 0.41.0. This deletes only the column of the text search, which is built from the engrams:
+Older than 0.40.2. This deletes only the column of the text search, which is built from the engrams:
 
 ```sql
 DROP TRIGGER engram_content_search ON engram_content;
@@ -721,7 +721,7 @@ DROP TABLE reflection_reconcile;
 DELETE FROM schema_migration WHERE version IN (34, 35);
 ```
 
-**Going back on Turso.** On Turso an older binary ignores the new tables in `web-auth.db`, but it refuses the index. Stop Crystalline and run the statements on `index.db` in the state folder, for example with `sqlite3`, from the top down to your version:
+**Going back on Turso.** On Turso an older binary ignores the new tables in `web-auth.db`, but it refuses the index. Stop Crystalline and run the statements on `index.db` in the state folder, for example with `sqlite3`, from the top down to your version. They reach back to 0.31.0:
 
 ```sql
 -- older than 0.42.0
@@ -738,6 +738,13 @@ DELETE FROM schema_migration WHERE version IN (33, 34);
 DROP TABLE reflection_covered;
 DROP TABLE reflection_reconcile;
 DELETE FROM schema_migration WHERE version IN (31, 32);
+```
+
+`web-auth.db` in the same folder is the accounts database. A version older than 0.42.0 leaves the data of the [usage metrics](#how-is-crystalline-used) in it and never deletes it. If that option was ever on, delete the data there too:
+
+```sql
+DELETE FROM account_use;
+DELETE FROM account_day;
 ```
 
 **Text search.** The text search uses the `pg_trgm` extension when the database has it: a trigram index over the title, the description and the body of every engram finds the matching engrams without reading every body. Crystalline creates the extension at start (`CREATE EXTENSION IF NOT EXISTS pg_trgm`), which needs the CREATE privilege on the database. RDS and Aurora allow it, because `pg_trgm` is a trusted extension there. The first start that finds the extension builds the index, which takes some seconds on a large index and holds back writes to it for that time. Without the extension the search finds the same engrams, only more slowly, and every start logs one warning that names `pg_trgm` and the cause. To fix it, run `CREATE EXTENSION pg_trgm;` in the database as its owner and restart Crystalline: the next start builds the index.
@@ -1202,7 +1209,7 @@ The start then writes the line `metrics on` to the log, with `endpoint` (the hos
 
 Two options add more. Both are off by default:
 
-- `CRYSTALLINE_METRICS_DOMAINS=true` adds the names of your domains, so you can see which domain a job or a loop worked for.
+- `CRYSTALLINE_METRICS_DOMAINS=true` adds the names of your domains, so you can see which domain a job or a loop worked for. A domain that is named after a person then sends that name.
 - `CRYSTALLINE_METRICS_USAGE=true` adds how many people use the server. Read [How is Crystalline used?](#how-is-crystalline-used) first, because it stores data about people.
 
 #### Three alarms to start with
@@ -1211,12 +1218,13 @@ Start with these values and change them after a week of your own numbers.
 
 | Alarm | Metric | Start with |
 |---|---|---|
-| A runner no longer asks for work | `crystalline.loop.runner.last_seen` | over 2 hours for a runner that watches all the time (Reverie with `@due`, `crystalline <loop> watch`). For a cron schedule: the time between two runs plus the longest run |
+| A runner no longer asks for work | `crystalline.loop.runner.last_seen` | over 2 hours for a runner that watches all the time (Reverie with `@due`, `crystalline <loop> watch`). For a cron schedule: the time between two runs plus the longest run. The runner needs an agent token, see below |
 | Many calls fail | `http.server.request.duration` and `mcp.server.operation.duration`, one alarm each | over 5 % failed for 10 minutes, with at least 50 calls in that time |
 | The server is late | `crystalline.server.lateness` | 95th percentile over 0.5 seconds for 10 minutes |
 
-- **A runner no longer asks.** A watching runner may not ask while it works or waits for a free slot, so the value must be longer than your longest run. A runner that only a webhook starts asks only when it is told, so set no alarm on it.
-- **Many calls fail.** For HTTP, count the answers with a status of 500 or more. For tool calls, count only `error.type` = `-32603`, which is a fault of the server. Leave out `-32600`, `-32601`, `-32602`, `-32700` and `-32002`: those are mistakes of the caller. Leave out `_OTHER` too, because it holds wrong arguments and refusals.
+- **A runner no longer asks.** The metric is there only for a runner with the token of an [agent of the loops](#agents-of-the-loops) (`cag_`). A runner on the server's own machine without a token, or one with a person's token (`cmt_`), does not show up, and this alarm stays silent. There is one value per loop: when two runners work on one loop, the one that lives hides the one that is down. A watching runner may not ask while it works or waits for a free slot, so the value must be longer than your longest run. A runner that only a webhook starts asks only when it is told, so set no alarm on it.
+- **No data.** A server that is down sends nothing, so none of these alarms rings. Set one more alarm for the case that no numbers arrive, for example from `crystalline.server.lateness`, which a running server always sends.
+- **Many calls fail.** For HTTP, count the answers with a status of 500 or more and leave out the route `mcp`: a failed tool call is normally a 200 there, and many of them hide an API that fails. For tool calls, count only `error.type` = `-32603`. That is a fault of the server or of something it needs: GitHub is offline or limits the rate, a person's GitHub sign-in has ended, or the database is busy. Leave out `-32600`, `-32601`, `-32602`, `-32700` and `-32002`: those are mistakes of the caller. Leave out `_OTHER` too, because it holds wrong arguments and refusals.
 - **The server is late.** It had no free worker thread or got no CPU, so everything is slow at that moment. Look at the CPU limit first.
 
 #### How to read the numbers
@@ -1244,7 +1252,7 @@ Start with these values and change them after a week of your own numbers.
 | Do requests wait for a database connection? | `db.client.connection.wait_time` (histogram) | `db.client.connection.pool.name` (`read` or `write`), `db.system.name` (`turso` or `postgresql`) | On Turso, the built-in database, only the `read` pool has it. There the wait for writing is `crystalline.store.lock.wait` |
 | How long does the work on a connection take? | `db.client.connection.use_time` (histogram) | the same | On Turso the `write` pool counts only transactions |
 | Does a request get no connection at all? | `db.client.connection.timeouts` (counter) | the same | Postgres only. It also counts a database that did not answer in time while connecting |
-| How many connections are open, and how many work? | `db.client.connection.count` (gauge) | the same, and `db.client.connection.state` (`idle` or `used`) | On Turso only the `read` pool has it |
+| How many connections are open, and how many work? | `db.client.connection.count` (up-down counter, read it like a gauge) | the same, and `db.client.connection.state` (`idle` or `used`) | On Turso only the `read` pool has it |
 | Do writes wait for each other inside the server? | `crystalline.store.lock.wait` (histogram) | none | Inside one server only one piece of work uses the write connection at a time. Look at the 95th percentile and not at the average, because most waits are close to 0. With `CRYSTALLINE_READ_CONNECTIONS=0` reads wait here too |
 | What holds the others up? | `crystalline.store.lock.hold` (histogram) | none | How long that work kept the connection. A time is sent only when the work is done, so a store that hangs shows as missing points and not as a high value |
 
@@ -1274,15 +1282,15 @@ These numbers come from the [loop runners](#loop-runners). The tag `loop` is `re
 | How much work waits? | `crystalline.loop.due` (gauge) | `loop`, `domain`* | The number the last caller was told, never a new count. A caller who may read less makes it smaller. It is left out after 60 minutes, so it says nothing while the runner is down |
 | How do runs end, and how long do they take? | `crystalline.loop.run.duration` (histogram) | `loop`, `outcome`, `domain`* | `outcome` is the one of [the run record](automation.md#the-lease-and-the-run-record). A run whose runner died counts as `expired`, and only when the next run takes over |
 | What do the loops cost? | `crystalline.loop.cost` (counter, US dollars) | `loop`, `model`, `billing`, `domain`* | An estimate from list prices and not your bill. `billing` is `api` for calls you pay for and `plan` for a subscription, where the cost is only what the calls would have cost. Never add the two up. Runs of `crystalline <loop> run` report no cost |
-| How many tokens do they use? | `crystalline.loop.tokens` (counter) | `loop`, `model`, `kind` (`input`, `output`, `cache_read` or `cache_write`), `domain`* | Only from runners that report them, see [the run record](automation.md#the-lease-and-the-run-record). An id of a model that could hold an account number is sent as `other`, and so is every model after the first 20 |
+| How many tokens do they use? | `crystalline.loop.tokens` (counter) | `loop`, `model`, `kind` (`input`, `output`, `cache_read` or `cache_write`), `domain`* | Only from runners that report them, see [the run record](automation.md#the-lease-and-the-run-record). The model id is sent as the runner reports it. One that could hold an account number or has unusual characters is sent as `other`, and so is every model after the first 20 |
 
 #### How is Crystalline used?
 
 This part is off until you set `CRYSTALLINE_METRICS_USAGE=true` beside `CRYSTALLINE_METRICS=otlp`.
 
-> **Before you turn it on:** the numbers that are sent name nobody, but to count people the server stores when each account was active. Depending on where you are, that may need a check of data protection first, and where there is a works council, its agreement. In a small team a number can also point to one person: "1 active user" is somebody. Talk to the people responsible before you turn it on.
+> **Before you turn it on:** the numbers are made to name nobody (for the exception see `access` below), but to count people the server stores when each account was active. Depending on where you are, that may need a check of data protection first, and where there is a works council, its agreement. In a small team a number can also point to one person: "1 active user" is somebody. Talk to the people responsible before you turn it on.
 
-What is stored, in the accounts database:
+What is stored, in the accounts database (on Turso `web-auth.db` in the state folder):
 
 - per account and program: the time of the last activity and the time of the last visit
 - per account: the days on which it was active, without a time of day and without the program
@@ -1306,7 +1314,12 @@ Both are kept for 30 days. The rows of an account are deleted with the account. 
 
 #### What is never sent
 
-No name of a person, account or agent, no title, address or text of an engram, no search text, no path of an unknown request, no host name of your GitHub server, no token. Domain names are sent only with `CRYSTALLINE_METRICS_DOMAINS=true`. The one text from outside is the name of a program with the usage option on, see `access` above.
+With the default settings: no name of a person, account, agent or domain, no title, address or text of an engram, no search text, no path of an unknown request, no host name of your GitHub server, no token.
+
+Two texts come from outside:
+
+- The model id in the cost and the tokens of a run is sent as the runner reports it, also with the default settings. An id that could hold an account number is sent as `other`.
+- The name of a program is sent only with the usage option. A program that is named after a colleague of its user is sent with that name, see `access` above.
 
 Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
 
