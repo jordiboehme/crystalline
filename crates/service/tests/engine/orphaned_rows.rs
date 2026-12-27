@@ -850,6 +850,145 @@ async fn a_domain_the_config_file_gains_is_registered_and_served() {
     );
 }
 
+/// A config file that cannot be read takes nothing away. The domains this
+/// engine knows, the one it found in the file later included, stay listed,
+/// searched and in the routing block, and the first good file brings the
+/// domain it gained meanwhile. A folder at the path and a folder without
+/// permission above it are no empty configuration either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_config_file_that_cannot_be_read_takes_no_domain_away() {
+    for case in ["broken", "a folder", "no permission"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let keep = write_domain(&root, "keep", KEEP_MANIFEST, KEEP_NOTE);
+        let copy_of_gone = |name: &str| {
+            write_domain(
+                &root,
+                name,
+                &GONE_MANIFEST.replace("gone", name),
+                &GONE_NOTE.replace("gone-note", &format!("{name}-note")),
+            )
+        };
+        let (later, newer) = (copy_of_gone("later"), copy_of_gone("newer"));
+
+        let with = |domains: &[(&str, &std::path::PathBuf)]| {
+            let mut cfg = GlobalConfig {
+                domains_root: Some(root.join("domains-root")),
+                ..GlobalConfig::default()
+            };
+            for (name, path) in domains {
+                cfg.domains
+                    .insert(name.to_string(), DomainEntry::file((*path).clone()));
+            }
+            cfg
+        };
+        let all = with(&[("keep", &keep), ("later", &later), ("newer", &newer)]);
+        // In a folder of its own, so taking its permission closes no domain.
+        let folder = root.join("conf");
+        let config_path = folder.join("config.yaml");
+        crystalline_core::config::save_yaml(&config_path, &all).unwrap();
+
+        // The rows of all three, indexed by an engine that is gone again.
+        let store: Arc<StoreLock<dyn Store>> =
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+        let indexer = Engine::new(store.clone(), all.clone(), None, Some(config_path.clone()))
+            .with_state_dir(root.join("state"));
+        indexer.sync(None).await.unwrap();
+        drop(indexer);
+
+        // It starts with `keep` and finds `later` in the file by its name.
+        let two = with(&[("keep", &keep), ("later", &later)]);
+        crystalline_core::config::save_yaml(&config_path, &two).unwrap();
+        let engine = Engine::new(
+            store,
+            with(&[("keep", &keep)]),
+            None,
+            Some(config_path.clone()),
+        )
+        .with_state_dir(root.join("state"));
+        assert!(engine.discover_registered_domain("later"), "{case}");
+
+        match case {
+            "broken" => {
+                std::fs::write(&config_path, "domains: [this is not: yaml\n  - at all\n").unwrap()
+            }
+            "a folder" => {
+                std::fs::remove_file(&config_path).unwrap();
+                std::fs::create_dir(&config_path).unwrap();
+            }
+            _ => {
+                if !close_folder(&folder) {
+                    continue; // root, or a system without modes
+                }
+            }
+        }
+        let answers = served(&engine).await;
+        // Open again before the asserts, so the folder can be cleaned up.
+        if case == "no permission" {
+            open_folder(&folder);
+        }
+        for (what, text) in &answers {
+            assert!(text.contains("keep"), "{case}, {what}: {text}");
+            assert!(text.contains("later"), "{case}, {what}: {text}");
+            assert!(!text.contains("newer"), "{case}, {what}: {text}");
+        }
+
+        if case == "a folder" {
+            std::fs::remove_dir(&config_path).unwrap();
+        }
+        crystalline_core::config::save_yaml(&config_path, &all).unwrap();
+        for (what, text) in &served(&engine).await {
+            for name in ["keep", "later", "newer"] {
+                assert!(text.contains(name), "{case} repaired, {what}: {text}");
+            }
+        }
+    }
+}
+
+/// What the listing, a search and the routing block say, each with its name.
+async fn served(engine: &Engine) -> [(&'static str, String); 3] {
+    let listed = engine
+        .list_domains(&ListDomainsParams::default(), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let hits = engine
+        .search_engrams(&keyword("protocol"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    [
+        ("the listing", listed.to_string()),
+        ("the search", hits.to_string()),
+        ("the routing block", engine.routing_text()),
+    ]
+}
+
+/// Take every permission from `folder`. `false` when it stays readable
+/// anyway: for root, or on a system without modes.
+fn close_folder(folder: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(folder).is_err() {
+            return true;
+        }
+        open_folder(folder);
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+    false
+}
+
+fn open_folder(folder: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
 // --- collection after the grace period ---------------------------------------
 //
 // Part A stops serving an orphan's rows; it never removes one. This is the

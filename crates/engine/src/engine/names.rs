@@ -456,11 +456,13 @@ impl Engine {
         let snapshot = self.config.read().unwrap().domains.clone();
         let discovered = self.discovered_domains.read().unwrap().clone();
         let path = self.config_file_path();
+        let reader = self.config_reader.clone();
         let overlay = self.overlay.clone();
         // In document mode the configuration lives in memory: no file read.
         let in_memory = self.config_in_document().then(|| self.config());
         move || {
-            let fresh = in_memory.or_else(|| reread_config_at(path, &overlay));
+            // On an error the names in memory stand; the reader logged it.
+            let fresh = in_memory.or_else(|| reread_config_at(&reader, &path?, &overlay).ok());
             union_registrations(snapshot, &discovered, fresh)
         }
     }

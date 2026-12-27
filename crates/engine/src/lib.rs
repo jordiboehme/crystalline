@@ -6,6 +6,7 @@
 pub mod agent_name;
 pub mod changes;
 pub mod collab;
+pub mod config_read;
 #[doc(hidden)]
 pub mod domain_view;
 pub mod draft_merge;

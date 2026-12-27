@@ -70,6 +70,7 @@ use crate::changes::{
     ReflectionChangeKind, change_label,
 };
 use crate::collab::session::AgentPeer;
+use crate::config_read::{ConfigReadError, ConfigReader};
 use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
 use crate::measured_provider::MeasuredProvider;
@@ -971,6 +972,10 @@ pub struct Engine {
     // registered after startup (`domain add` only ever touches the file on
     // disk) can be found by re-reading the same file. See `refresh_domain`.
     config_path: Option<PathBuf>,
+    // Reads that file again after the start, for every caller that goes on
+    // without it on an error, and keeps the log of its failures. Behind an
+    // `Arc` for the reads that run on the blocking pool.
+    config_reader: Arc<ConfigReader>,
     // Where `persist_config` writes. `None` is the config file at
     // `config_path` (or the default global path), as it always was; a
     // `PersistedConfig::Document` keeps `file_config` in a database document
@@ -2923,6 +2928,7 @@ impl Engine {
             restore_errors: Default::default(),
             restore_settled: Default::default(),
             takeovers: Default::default(),
+            config_reader: Arc::new(ConfigReader::new()),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),
@@ -9277,9 +9283,10 @@ impl Engine {
     /// after this engine started. A hit is cached in `discovered_domains` and,
     /// for a file domain on the daemon, reported over `watch_tx` so the watcher
     /// starts watching its root without a restart. A virtual domain has no root,
-    /// so it is cached but never watched.
+    /// so it is cached but never watched. `None` when the file could not be
+    /// read, too: the name is not found, and the log has the reason.
     fn refresh_domain(&self, name: &str) -> Option<DomainEntry> {
-        let fresh = self.reread_config()?;
+        let fresh = self.reread_config().ok()?;
         let entry = fresh.domains.get(name)?.clone();
         // Before the domain is served: kept texts left under its name
         // belong to an earlier domain of that name.
@@ -9302,18 +9309,26 @@ impl Engine {
     /// engine persists to (its `--config` override, else the default global
     /// path) with the environment overlay layered back on, so a post-startup
     /// re-read sees what a fresh load would, environment overrides included.
-    /// `None` when the path cannot be resolved or the file cannot be read.
+    /// No file is the overlay over the default configuration.
+    ///
+    /// An error says that the file is there and cannot be read, and why; it is
+    /// in the log already ([`ConfigReader`]). When the path cannot be resolved
+    /// at all (no home folder) there is no file to speak of, so the answer is
+    /// the configuration in memory: no further registrations and no error.
     ///
     /// Shared by [`Engine::refresh_domain`], which caches what it finds and
     /// arms a watch for it, and [`Engine::diagnostic_file_domains`], which
     /// deliberately does neither. Keep the two together: they read the same
     /// file the same way and only differ in what they do with the answer.
-    fn reread_config(&self) -> Option<GlobalConfig> {
+    fn reread_config(&self) -> std::result::Result<GlobalConfig, ConfigReadError> {
         if self.config_in_document() {
             // The document lives in memory; nothing else writes it.
-            return Some(self.config());
+            return Ok(self.config());
         }
-        reread_config_at(self.config_file_path(), &self.overlay)
+        match self.config_file_path() {
+            Some(path) => reread_config_at(&self.config_reader, &path, &self.overlay),
+            None => Ok(self.config()),
+        }
     }
 
     /// The `--config` override this engine started with, `None` for the
@@ -9346,7 +9361,7 @@ impl Engine {
     /// run inside an app package, whose own read of the config file can
     /// open the package's private copy.
     pub fn routing_config(&self) -> (GlobalConfig, Vec<String>) {
-        let mut cfg = self.reread_config().unwrap_or_else(|| self.config());
+        let mut cfg = self.reread_config().unwrap_or_else(|_| self.config());
         cfg.domains = self.registered_domain_entries();
         cfg.database = None;
         let env = self
@@ -9461,11 +9476,14 @@ impl Drop for PendingAnnouncements<'_> {
     }
 }
 
-/// [`Engine::reread_config`] over its two inputs, so the read can run where the
+/// [`Engine::reread_config`] over its inputs, so the read can run where the
 /// engine cannot be borrowed (the blocking pool).
-fn reread_config_at(path: Option<PathBuf>, overlay: &EnvOverlay) -> Option<GlobalConfig> {
-    let file = overlay::load_file(&path?).ok()?;
-    Some(overlay.apply(&file))
+fn reread_config_at(
+    reader: &ConfigReader,
+    path: &Path,
+    overlay: &EnvOverlay,
+) -> std::result::Result<GlobalConfig, ConfigReadError> {
+    Ok(overlay.apply(&reader.read(path)?.into_config()))
 }
 
 /// [`Engine::registered_domain_entries`] over its three tiers: the startup
@@ -9503,7 +9521,9 @@ impl Engine {
     /// behind the reader's back. A diagnosis only reads.
     fn diagnostic_file_domains(&self, only: Option<&str>) -> Result<Vec<(String, PathBuf)>> {
         let mut targets = self.sync_targets(None)?;
-        let fresh = self.reread_config();
+        // A file that cannot be read adds nothing: the diagnosis covers what
+        // this engine knows.
+        let fresh = self.reread_config().ok();
         if let Some(fresh) = &fresh {
             for (name, entry) in &fresh.domains {
                 if targets.iter().any(|(n, _)| n == name) {
@@ -9573,7 +9593,7 @@ impl Engine {
     fn registered_domain_entries(&self) -> IndexMap<String, DomainEntry> {
         let snapshot = self.config.read().unwrap().domains.clone();
         let discovered = self.discovered_domains.read().unwrap().clone();
-        union_registrations(snapshot, &discovered, self.reread_config())
+        union_registrations(snapshot, &discovered, self.reread_config().ok())
     }
 
     /// [`Engine::registered_domain_names`] for the one caller that may not

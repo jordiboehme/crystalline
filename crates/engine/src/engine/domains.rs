@@ -1128,21 +1128,22 @@ impl Engine {
     /// one minus some bullets rather than a second rendering.
     fn routing_output(&self, hidden: &HashSet<String>) -> crystalline_core::PromptOutput {
         // (1) The effective config, composed the same way a fresh load would
-        // see it. With a config path this is a fresh file read plus the overlay;
-        // a read error falls back to the in-memory effective config.
+        // see it. With a config path this is a fresh file read plus the overlay.
+        // A read error falls back to what memory holds.
         // In document mode the configuration lives in memory, so there is
         // nothing to re-read.
         let path = self
             .config_path
             .as_ref()
             .filter(|_| !self.config_in_document());
-        let global = match path {
-            Some(path) => match overlay::load_file(path) {
-                Ok(file) => self.overlay.apply(&file),
-                Err(_) => self.config(),
-            },
+        let fresh = path.and_then(|path| {
+            super::reread_config_at(&self.config_reader, path, &self.overlay).ok()
+        });
+        let global = match fresh {
+            Some(fresh) => fresh,
             None => {
-                // No config path to re-read (tests, standalone): start from the
+                // The file cannot be read, or there is no config path to
+                // re-read (tests, standalone): start from the
                 // in-memory config and append any domain discovered since
                 // startup that it does not already carry, sorted for
                 // determinism. Never touch the default global config path.
