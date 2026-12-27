@@ -49,6 +49,7 @@ pub use crystalline_identity::scope;
 pub use crystalline_rest as rest;
 pub mod stub;
 mod tool_schema;
+mod tool_usage;
 #[cfg(feature = "fluid-ui")]
 pub mod ui;
 pub mod update;

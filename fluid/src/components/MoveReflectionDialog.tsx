@@ -15,6 +15,7 @@ import { moveReflection, reflectionDocKey } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
 import { FOCUS_HEADING } from "../focusHeading";
+import { FOLLOWS_MOVE } from "../opened";
 import { reflectionPageRoute } from "../paths";
 import { movePageDrafts } from "../reflectionPageDrafts";
 import { BUTTON, FIELD } from "./primitives";
@@ -71,7 +72,7 @@ export function MoveReflectionDialog({
       const listed = receipt.linksFailed.length > 0;
       void navigate(reflectionPageRoute(domain, receipt.to), {
         replace: true,
-        state: listed ? null : FOCUS_HEADING,
+        state: listed ? FOLLOWS_MOVE : { ...FOLLOWS_MOVE, ...FOCUS_HEADING },
       });
       if (listed) {
         setUnlinked(receipt.linksFailed);
@@ -108,7 +109,7 @@ export function MoveReflectionDialog({
                 // has drawn it, now or later.
                 void navigate(reflectionPageRoute(domain, movedTo.current), {
                   replace: true,
-                  state: FOCUS_HEADING,
+                  state: { ...FOLLOWS_MOVE, ...FOCUS_HEADING },
                 });
               }
             }

@@ -279,6 +279,49 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/draft-links/leave",
 ];
 
+/// The actions of people that `engine` counts, as with the usage metrics on.
+pub struct CountedUse {
+    recording: crystalline_core::metrics::testing::Recording,
+    engine: Arc<crystalline_service::Engine>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl CountedUse {
+    pub fn start(
+        engine: &Arc<crystalline_service::Engine>,
+        auth: &Arc<crystalline_service::rest::AuthStore>,
+    ) -> CountedUse {
+        use crystalline_core::metrics;
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        engine.set_usage(crystalline_identity::usage::Usage::start(
+            auth.clone(),
+            shutdown,
+        ));
+        CountedUse {
+            recording,
+            engine: engine.clone(),
+            stop,
+        }
+    }
+
+    /// End the counting and answer every action as `action access`, in the
+    /// order they were counted in. What was told before is all in it.
+    pub async fn actions(self) -> Vec<String> {
+        self.stop.send(true).unwrap();
+        self.engine.usage().unwrap().finished().await;
+        self.recording
+            .points("crystalline.users.actions")
+            .into_iter()
+            .map(|point| {
+                assert_eq!(point.value, 1.0);
+                let values: Vec<String> = point.tags.into_iter().map(|(_, v)| v).collect();
+                values.join(" ")
+            })
+            .collect()
+    }
+}
+
 /// Install an accounts store at `db` on `engine` in which each of `accounts`
 /// is an editor holding `decisions` as its own provisioning rows. A member
 /// goes by its own decision, never config.yaml's, so a test about what else

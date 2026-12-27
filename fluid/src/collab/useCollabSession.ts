@@ -565,7 +565,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
         const theirs =
           reader !== null
             ? await reader()
-            : (await fetchEngramDetail(domain, at)).content;
+            : (await fetchEngramDetail(domain, at, false)).content;
         derived = {
           kind: "edit",
           theirs,

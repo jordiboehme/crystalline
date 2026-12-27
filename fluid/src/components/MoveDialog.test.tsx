@@ -15,6 +15,7 @@ import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -168,6 +169,11 @@ describe("the move dialog", () => {
       const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
       expect(within(trail).getByText("guides")).toBeInTheDocument();
     });
+    // It is the page that was open, so nobody opened another one.
+    const landed = "/domains/eng/engrams/guides/alpha";
+    const opened = openedFlags(apiMock.mock.calls, landed);
+    expect(opened.length).toBeGreaterThan(0);
+    expect(opened).not.toContain(true);
     // A move that left nothing behind says nothing: the dialog is gone and
     // there is no notice to dismiss.
     expect(screen.queryByRole("dialog", { name: /move/i })).toBeNull();

@@ -37,6 +37,7 @@ import { domainTreeKey } from "../api/domain";
 import { engramDetailKey } from "../api/engram";
 import type { MoveReceipt } from "../api/writes";
 import { moveEngram } from "../api/writes";
+import { FOLLOWS_MOVE } from "../opened";
 import { engramRoute } from "../paths";
 import {
   defaultMovedPermalink,
@@ -123,15 +124,17 @@ export default function MoveDialogBody({
     void refreshAfterWrite(queryClient, {
       queryKey: engramDetailKey(receipt.domain, receipt.permalink),
     });
-    const state: MovedState | undefined =
-      receipt.referencesRewritten > 0
+    const state: Partial<MovedState> = {
+      ...FOLLOWS_MOVE,
+      ...(receipt.referencesRewritten > 0
         ? {
             moved: {
               references: receipt.referencesRewritten,
               engrams: receipt.linksRewritten,
             },
           }
-        : undefined;
+        : {}),
+    };
     // A replace: the old address answers nothing after the move, so leaving
     // it in history would make Back land on a page that only forwards here.
     void navigate(engramRoute(receipt.domain, receipt.permalink), {

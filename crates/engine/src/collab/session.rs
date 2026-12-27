@@ -41,7 +41,10 @@ use super::control::{self, Control};
 use super::merge::{self, MergeOutcome};
 use crate::domain_view::DomainView;
 use crate::engine::{Engine, EngineError, EngramText, SectionAuthors};
+use crate::scope::Scope;
+use crystalline_core::metrics::Action;
 use crystalline_core::to_lf;
+use crystalline_identity::usage::Door;
 
 /// The address a room reads and saves its engram at: the `crystalline://`
 /// URL, the one absolute form, which names the room's domain and permalink
@@ -1557,6 +1560,9 @@ struct SessionState {
     /// keystroke holds the key, so it asks of all of them. Kept past a
     /// disconnect and cleared with `editors`.
     edited_by: HashMap<ConnId, Option<crate::scope::Scope>>,
+    /// The connections whose first change is counted already, for the usage
+    /// metrics: one connection is one write, however much it changes.
+    wrote: HashSet<ConnId>,
     /// The accounts that typed each heading of a reflection room that has
     /// no id yet, gathered from `editors` as each save lands. A heading gets
     /// its id only with the room's close, when its typists have usually
@@ -1744,6 +1750,7 @@ impl CollabSession {
                 viewers: HashMap::new(),
                 editors: std::collections::BTreeSet::new(),
                 edited_by: HashMap::new(),
+                wrote: HashSet::new(),
                 new_heading_authors: std::collections::BTreeMap::new(),
                 agents: HashMap::new(),
                 guests: HashMap::new(),
@@ -1870,6 +1877,15 @@ impl CollabSession {
                         }
                         if edited {
                             let viewer = state.viewers.get(&conn).cloned();
+                            if let Some(usage) = self.engine.usage()
+                                && let Some(Scope::User { account, .. }) = &viewer
+                            {
+                                if state.wrote.insert(conn) {
+                                    usage.acted(account, Door::Web, Action::Write);
+                                } else {
+                                    usage.still_active(account, Door::Web);
+                                }
+                            }
                             state.edited_by.insert(conn, viewer);
                         }
                         let now = Instant::now();
@@ -2143,6 +2159,7 @@ impl CollabSession {
         state.guests.remove(&conn);
         state.authors.remove(&conn);
         state.viewers.remove(&conn);
+        state.wrote.remove(&conn);
         self.has_guests
             .store(!state.guests.is_empty(), Ordering::Relaxed);
         let ids = state.conns.remove(&conn).unwrap_or_default();

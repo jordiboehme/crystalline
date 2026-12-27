@@ -123,6 +123,7 @@ import { useRecentChange } from "../events/recent";
 import { useHoldPlace, useScrollKeeper } from "../events/useScrollKeeper";
 import { actorLogin, formatActor, plural } from "../format";
 import { useFullWidth } from "../layoutWidth";
+import { followsMove, isOpening } from "../opened";
 import { useWide } from "../useWide";
 import {
   editRoute,
@@ -209,9 +210,17 @@ export default function EngramPage() {
     queryFn: fetchDomains,
   });
 
+  const detailKey = engramDetailKey(domain, permalink);
+  // A page that moved is the page the reader had open, not a new one.
+  const following = followedFrom !== null || followsMove(arrival);
   const detail = useQuery({
-    queryKey: engramDetailKey(domain, permalink),
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryKey: detailKey,
+    queryFn: () =>
+      fetchEngramDetail(
+        domain,
+        permalink,
+        !following && isOpening(queryClient, detailKey),
+      ),
     placeholderData: (previous, previousQuery) =>
       followedFrom !== null &&
       previousQuery?.queryKey[1] === domain &&

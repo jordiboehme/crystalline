@@ -386,7 +386,7 @@ describe("useCollabSession", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(detailMock).toHaveBeenCalledWith("eng", "alpha");
+    expect(detailMock).toHaveBeenCalledWith("eng", "alpha", false);
     expect(session().conflict?.kind).toBe("edit");
     expect(session().conflict?.theirs).toBe("THEIR text");
     expect(session().conflict?.detail).toMatch(/changed outside the session/);

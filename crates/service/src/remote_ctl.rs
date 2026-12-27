@@ -31,7 +31,9 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use crystalline_core::metrics::Action;
 use crystalline_engine::request_id::RequestFacts;
+use crystalline_identity::usage::Door;
 use serde_json::{Value, json};
 
 use crate::control::{envelope_err, envelope_err_kind, envelope_ok};
@@ -301,8 +303,44 @@ fn plain_envelope(mut envelope: Value) -> Value {
     envelope
 }
 
-/// Answer one remote request as `identity`.
+/// What a request of a connected machine is for its person, for the usage
+/// metrics. `None` for what the machine asks by itself, and for a run: every
+/// call of one carries its read limit.
+fn person_action(request: &Value) -> Option<Action> {
+    if request.get(crystalline_remote::RUN_LIMIT_KEY).is_some() {
+        return None;
+    }
+    let text = |key: &str| request.get(key).and_then(Value::as_str);
+    match text("cmd")? {
+        "tool" => crate::tool_usage::tool_action(text("tool")?),
+        crystalline_remote::FILE_COMMAND => Some(Action::Read),
+        crate::automation_ctl::MARK_STALE_COMMAND => Some(Action::Write),
+        _ => None,
+    }
+}
+
+/// Answer one remote request as `identity`, and count what the person did
+/// with it once it is answered.
 pub(crate) async fn dispatch(
+    engine: &Arc<Engine>,
+    request: &Value,
+    identity: &McpIdentity,
+    base: &WebBase,
+) -> Value {
+    let envelope = answer(engine, request, identity, base).await;
+    if let Some(usage) = engine.usage()
+        && envelope["ok"] == true
+        && let Some(action) = person_action(request)
+    {
+        let agent = request.get("agent").and_then(|agent| agent.get("client"));
+        let client = agent.and_then(Value::as_str).unwrap_or("crystalline");
+        usage.acted(&identity.name, Door::Program(Some(client)), action);
+    }
+    envelope
+}
+
+/// The answer to one remote request as `identity`.
+async fn answer(
     engine: &Arc<Engine>,
     request: &Value,
     identity: &McpIdentity,
@@ -908,6 +946,39 @@ mod tests {
         McpIdentity {
             name: "keeper".into(),
             admin,
+        }
+    }
+
+    /// What each command counts as for the usage metrics. A new command is
+    /// added here once somebody has decided it.
+    #[test]
+    fn usage_has_a_decision_for_every_remote_command() {
+        for command in REMOTE_COMMANDS {
+            let mut request = json!({ "cmd": command, "tool": "discuss" });
+            let expected = match *command {
+                "tool" => Some(Action::Discuss),
+                "file" => Some(Action::Read),
+                "reflect_mark_stale" => Some(Action::Write),
+                "status"
+                | "routing_bullets"
+                | "hook_status"
+                | "origin_status"
+                | "origin_changes"
+                | "automation_status"
+                | "automation_prompt"
+                | "automation_lease_take"
+                | "automation_lease_renew"
+                | "automation_lease_release"
+                | "automation_run_record"
+                | "automation_share"
+                | "automation_runs"
+                | "session_end"
+                | "provision_bundle" => None,
+                other => panic!("{other} has no decision"),
+            };
+            assert_eq!(person_action(&request), expected, "{command}");
+            request["run_limit"] = json!({ "v": 1, "domains": [] });
+            assert_eq!(person_action(&request), None, "{command} of a run");
         }
     }
 

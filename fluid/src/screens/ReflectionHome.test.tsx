@@ -792,6 +792,7 @@ describe("the Reflection home", () => {
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20&page=2",
+        {},
       );
     });
   });
@@ -1102,6 +1103,7 @@ describe("the Reflection home, fix round 1", () => {
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20",
+        expect.anything(),
       );
     });
   });
@@ -1126,6 +1128,7 @@ describe("the Reflection home, fix round 1", () => {
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20&page=2",
+        {},
       );
     });
   });

@@ -175,7 +175,7 @@ export default function CommandPaletteBody({
   const request: SearchRequest = { ...NO_SEARCH, q: term, mode: "title" };
   const titles = useQuery({
     queryKey: titleMatchesKey(term),
-    queryFn: () => fetchSearch(request, 1),
+    queryFn: () => fetchSearch(request, 1, false),
     // Nothing typed is nothing to look up.
     enabled: term !== "",
   });

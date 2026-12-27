@@ -21,7 +21,7 @@
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
@@ -43,10 +43,12 @@ import { Facets } from "../components/Facets";
 import type { FacetChange } from "../components/Facets";
 import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
+import { isOpening } from "../opened";
 import { searchTerms } from "../snippet";
 
 export default function Search() {
   const [params, setParams] = useSearchParams();
+  const queryClient = useQueryClient();
   usePageTitle("Search");
 
   const request = useMemo<SearchRequest>(
@@ -188,7 +190,13 @@ export default function Search() {
       {searchable ? (
         <EngramList
           queryKey={searchKey(request)}
-          loadPage={(page) => fetchSearch(request, page)}
+          loadPage={(page) =>
+            fetchSearch(
+              request,
+              page,
+              isOpening(queryClient, searchKey(request)),
+            )
+          }
           label="Search results"
           emptyMessage={
             filtering

@@ -111,6 +111,7 @@ import { NO_COMMANDS, useRegisterCommands } from "../commands";
 import { saveBlob } from "../components/downloads";
 import { lazyChunk } from "../lazyChunk";
 import { useLapsingState } from "../useLapsingState";
+import { followsMove, isOpening } from "../opened";
 import { discardPageDrafts } from "../reflectionPageDrafts";
 import { CHECKING_LOCK, useDomainWritable } from "../domainWritable";
 import { tickAt } from "../taskTick";
@@ -361,15 +362,22 @@ function PageBody({
   // taken back by the menu.
   const retireOnClose = useRef(false);
   const confirmRef = useRef<HTMLDivElement | null>(null);
+  const location = useLocation();
+  const { hash } = location;
+  const queryClient = useQueryClient();
+  const docKey = reflectionDocKey(domain, path);
   const doc = useQuery({
-    queryKey: reflectionDocKey(domain, path),
-    queryFn: () => fetchReflection(domain, path),
+    queryKey: docKey,
+    queryFn: () =>
+      fetchReflection(
+        domain,
+        path,
+        !followsMove(location.state) && isOpening(queryClient, docKey),
+      ),
     // Off once the page is deleted: dropping it from the cache must not make
     // this screen fetch it again before the route leaves.
     enabled: !deleted,
   });
-  const { hash } = useLocation();
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   /*
    * The page clock: when the page was last checked and when it is due, and

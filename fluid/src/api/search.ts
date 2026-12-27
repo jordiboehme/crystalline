@@ -12,7 +12,7 @@
  * empty result under a filter is a normal answer, not a failure.
  */
 
-import { api } from "./client";
+import { api, openedInit } from "./client";
 import type { EngramPage } from "./engrams";
 import { ENGRAM_PAGE_SIZE, readEngramPage } from "./engrams";
 
@@ -126,10 +126,15 @@ export function titleMatchesKey(term: string): readonly unknown[] {
   return ["title-matches", term];
 }
 
-/** Fetch one page of results. */
+/**
+ * Fetch one page of results. `opened` is for a search a person made on the
+ * search screen, never for a refetch, a further page or a lookup made while
+ * they type.
+ */
 export async function fetchSearch(
   request: SearchRequest,
   page: number,
+  opened: boolean,
 ): Promise<EngramPage> {
   const query = new URLSearchParams();
   const text = request.q.trim();
@@ -154,7 +159,10 @@ export async function fetchSearch(
   query.set("search_type", request.mode);
   query.set("page", String(page));
   query.set("limit", String(ENGRAM_PAGE_SIZE));
-  const payload = await api<unknown>(`/search?${query.toString()}`);
+  const payload = await api<unknown>(
+    `/search?${query.toString()}`,
+    openedInit(opened),
+  );
   // A search answers rows from anywhere and names the domain on each, so there
   // is no domain of the request to fall back to: a row that names none carries
   // no address and is dropped.

@@ -6393,6 +6393,10 @@ export type GetEngramData = {
          * The quoted tag of a version already held: the bare checksum, or `"{checksum}-{version}"`. A match against the CURRENT tag answers 304 with no body.
          */
         'If-None-Match'?: string | null;
+        /**
+         * `1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
     };
     path: {
         /**
@@ -8463,6 +8467,12 @@ export type GetReflectionReviewResponse = GetReflectionReviewResponses[keyof Get
 
 export type SearchReflectionsData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.
@@ -9053,6 +9063,12 @@ export type DeleteReflectionResponse = DeleteReflectionResponses[keyof DeleteRef
 
 export type GetReflectionData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.
@@ -11614,6 +11630,12 @@ export type ListReflectionTakeoversResponse = ListReflectionTakeoversResponses[k
 
 export type SearchData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path?: never;
     query?: {
         /**

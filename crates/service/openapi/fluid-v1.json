@@ -3348,6 +3348,19 @@
               ]
             },
             "example": "\"3f8a1c05e2-0.19.2\""
+          },
+          {
+            "name": "X-Crystalline-Opened",
+            "in": "header",
+            "description": "`1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "1"
           }
         ],
         "responses": {
@@ -7827,6 +7840,19 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          {
+            "name": "X-Crystalline-Opened",
+            "in": "header",
+            "description": "`1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "1"
           }
         ],
         "responses": {
@@ -9004,6 +9030,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Crystalline-Opened",
+            "in": "header",
+            "description": "`1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "1"
           }
         ],
         "responses": {
@@ -14255,6 +14294,19 @@
               "minimum": 0
             },
             "example": 10
+          },
+          {
+            "name": "X-Crystalline-Opened",
+            "in": "header",
+            "description": "`1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "1"
           }
         ],
         "responses": {

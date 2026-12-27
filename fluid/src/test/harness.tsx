@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router";
 import type { InitialEntry } from "react-router";
 
 import App from "../App";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, OPENED_HEADER } from "../api/client";
 import type { MeResponse, User } from "../api/model";
 import type { CollabSession } from "../collab/useCollabSession";
 
@@ -312,6 +312,19 @@ export function manifestSectionsResponse(
     starter_document: STARTER_DOCUMENT,
     ...overrides,
   };
+}
+
+/**
+ * Whether each request for `path`, whatever its query, said that a person
+ * opened it, in the order of `calls` (the mocked `api`'s).
+ */
+export function openedFlags(
+  calls: readonly [string, (RequestInit | undefined)?][],
+  path: string,
+): boolean[] {
+  return calls
+    .filter(([sent]) => sent === path || sent.startsWith(`${path}?`))
+    .map(([, init]) => new Headers(init?.headers).get(OPENED_HEADER) === "1");
 }
 
 /**

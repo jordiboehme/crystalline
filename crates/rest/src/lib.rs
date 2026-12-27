@@ -70,6 +70,8 @@ mod reflections;
 pub mod request_id;
 #[cfg(test)]
 mod test_logs;
+#[doc(hidden)]
+pub mod usage;
 mod users_api;
 pub use users_api::live_agent_drafts;
 

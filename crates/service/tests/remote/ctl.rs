@@ -701,3 +701,67 @@ async fn break_the_token_table(path: &std::path::Path) {
         .await
         .unwrap();
 }
+
+/// What a connected machine forwards for a person counts under the client it
+/// names, and as `crystalline` without one. A command a machine sends by
+/// itself, an error and a run's call do not count.
+#[tokio::test]
+async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let token = server.token_for("keeper").await;
+    let counted = crate::support::CountedUse::start(&server.engine, &server.auth);
+    let search = json!({ "query": "vent", "search_type": "text" });
+    let miss = json!({ "domain": "open", "identifier": "no-such-engram" });
+    let limit = json!({ "v": 1, "domains": ["open"] });
+    let agent = json!({ "client": "codex-cli/1.4" });
+
+    let requests = [
+        // What does not count.
+        (true, json!({ "cmd": "status" })),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "list_domains", "args": {} }),
+        ),
+        (
+            false,
+            json!({ "cmd": "tool", "tool": "read_engram", "args": miss }),
+        ),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search, "run_limit": limit }),
+        ),
+        // What does.
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search, "agent": agent }),
+        ),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search }),
+        ),
+        (
+            true,
+            json!({ "cmd": "file", "domain": "open", "path": "assets/shot.png" }),
+        ),
+        (
+            true,
+            json!({ "cmd": "reflect_mark_stale", "domain": "open", "all": true }),
+        ),
+    ];
+    for (ok, mut request) in requests {
+        request["v"] = json!(1);
+        let (_, reply) = server.ctl(Some(&token), request.clone()).await;
+        assert_eq!(reply["ok"], ok, "{request}: {reply}");
+    }
+
+    assert_eq!(
+        counted.actions().await,
+        [
+            "search codex-cli",
+            "search crystalline",
+            "read crystalline",
+            "write crystalline",
+        ]
+    );
+}

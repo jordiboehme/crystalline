@@ -333,7 +333,8 @@ export async function wikilinkTitleOptions(
     // The palette's own key: the two lookups are the same question, and one
     // having asked it already spares the other the request.
     queryKey: titleMatchesKey(term),
-    queryFn: () => fetchSearch({ ...NO_SEARCH, q: term, mode: "title" }, 1),
+    queryFn: () =>
+      fetchSearch({ ...NO_SEARCH, q: term, mode: "title" }, 1, false),
     staleTime: TITLE_MATCH_FRESH_MS,
   });
   return page.hits.slice(0, COMPLETION_HITS).map((hit) => {

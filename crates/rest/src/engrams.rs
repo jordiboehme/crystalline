@@ -335,6 +335,15 @@ fn listing_order(sort: Option<&str>, dir: Option<&str>) -> Result<SearchOrder, A
                            no body.",
             example = "\"3f8a1c05e2-0.19.2\"",
         ),
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this page, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
     ),
     responses(
         (

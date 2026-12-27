@@ -1457,3 +1457,115 @@ async fn a_panic_after_the_client_left_still_counts() {
         [call_tags("search_engrams", Some("-32603"))]
     );
 }
+
+/// One tool call of a client named `client` over HTTP, answered as its body.
+async fn call_as(
+    addr: std::net::SocketAddr,
+    token: Option<&str>,
+    client: Option<&str>,
+    extra: &[(&str, &str)],
+    (tool, arguments): (&str, serde_json::Value),
+) -> serde_json::Value {
+    let mut meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    if let Some(name) = client {
+        meta["io.modelcontextprotocol/clientInfo"] =
+            serde_json::json!({ "name": name, "version": "2.1.0" });
+    }
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments, "_meta": meta },
+    });
+    let mut headers = vec![
+        ("MCP-Protocol-Version", "2026-07-28"),
+        ("Mcp-Method", "tools/call"),
+        ("Mcp-Name", tool),
+    ];
+    headers.extend_from_slice(extra);
+    payload(&crate::support::raw_post(&addr, &body.to_string(), &headers, token).await)
+}
+
+/// A finished tool call of a person counts as what the person did, under the
+/// client's name. An error, a tool that is no action, an unattended run and
+/// an agent of the loops do not.
+#[tokio::test]
+async fn usage_counts_the_tool_calls_of_a_person() {
+    let (tmp, engine) = build_engine_with(
+        |cfg| {
+            cfg.auth = Some(crystalline_core::config::AuthConfig {
+                mcp: Some(true),
+                oauth: Some(false),
+                ..Default::default()
+            });
+        },
+        None,
+    )
+    .await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let auth = Arc::new(auth.unwrap());
+    let admin = crystalline_service::rest::Role::Admin;
+    auth.add_user("eddy", "Eddy", None, admin, "s3cret-s3cret")
+        .await
+        .unwrap();
+    let token = auth.issue_mcp_token("eddy", "test").await.unwrap().token;
+    let both = crystalline_service::rest::AgentLoops::Both;
+    let agent = auth.add_agent("nightly", None, both, "eddy", "", 86_400);
+    let agent = agent.await.unwrap().1.token;
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let addr = serve(engine, auth).await;
+
+    let read = || {
+        let arguments = serde_json::json!({ "domain": "eng", "identifier": "manifest" });
+        ("read_engram", arguments)
+    };
+    let search = || {
+        let arguments = serde_json::json!({ "query": "eng", "search_type": "text" });
+        ("search_engrams", arguments)
+    };
+    let claude = Some("claude-code");
+    let token = Some(token.as_str());
+    // What does not count.
+    let miss = serde_json::json!({ "domain": "eng", "identifier": "no-such-engram" });
+    let missed = call_as(addr, token, claude, &[], ("read_engram", miss)).await;
+    assert!(
+        missed.get("error").is_some() || missed["result"]["isError"] == true,
+        "{missed}"
+    );
+    let ok = |answer: serde_json::Value| {
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+    };
+    let listing = ("list_domains", serde_json::json!({}));
+    ok(call_as(addr, token, claude, &[], listing).await);
+    for run in [
+        ("X-Crystalline-Run-Domain", "eng"),
+        ("X-Crystalline-Run-Loop", "reflect"),
+    ] {
+        ok(call_as(addr, token, claude, &[run], read()).await);
+    }
+    call_as(addr, Some(&agent), claude, &[], read()).await;
+    // What does.
+    ok(call_as(addr, token, claude, &[], read()).await);
+    ok(call_as(addr, token, None, &[], search()).await);
+
+    assert_eq!(
+        counted.actions().await,
+        ["read claude-code", "search unknown"]
+    );
+}
+
+/// On the open tier nobody has an account, so nothing counts.
+#[tokio::test]
+async fn usage_leaves_out_an_anonymous_tool_call() {
+    let (tmp, engine) = build_engine().await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let auth = Arc::new(auth.unwrap());
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let addr = serve(engine, auth).await;
+    let read = serde_json::json!({ "domain": "eng", "identifier": "manifest" });
+    let answer = call_as(addr, None, Some("claude-code"), &[], ("read_engram", read)).await;
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert_eq!(counted.actions().await, [""; 0]);
+}

@@ -101,7 +101,7 @@ export default function RetireDialogBody({
   };
   const titles = useQuery({
     queryKey: titleMatchesKey(term),
-    queryFn: () => fetchSearch(request, 1),
+    queryFn: () => fetchSearch(request, 1, false),
     // Only while a successor is being looked for: no lookup for a status
     // that carries no successor field at all.
     enabled: status === "superseded" && term !== "",

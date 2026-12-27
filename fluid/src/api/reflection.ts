@@ -13,7 +13,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { versionedUrl } from "./assetVersions";
-import { API_BASE, api, encodePermalink, encodeSegment } from "./client";
+import {
+  API_BASE,
+  api,
+  encodePermalink,
+  encodeSegment,
+  openedInit,
+} from "./client";
 import { isWebLink } from "./domains";
 import {
   type AssetHome,
@@ -625,11 +631,18 @@ export async function fetchReflectionTree(
   return readTree(await api<unknown>(`${base(domain)}/reflection/tree`));
 }
 
+/**
+ * One page. `opened` is for the page a person just opened, never for a
+ * refetch or the editor.
+ */
 export async function fetchReflection(
   domain: string,
   path: string,
+  opened: boolean,
 ): Promise<ReflectionDoc> {
-  return readDoc(await api<unknown>(pagePath(domain, path)));
+  return readDoc(
+    await api<unknown>(pagePath(domain, path), openedInit(opened)),
+  );
 }
 
 export interface SaveReceipt {
@@ -806,7 +819,8 @@ export async function fetchReview(domain: string): Promise<ReflectionReview> {
 
 /**
  * `GET .../reflection/search`. The default mode and the first page are left
- * out of the address, as engram search leaves them out of its own.
+ * out of the address, as engram search leaves them out of its own. `opened`
+ * is for a search a person made, never for a refetch or a further page.
  */
 export async function searchReflections(
   domain: string,
@@ -816,6 +830,7 @@ export async function searchReflections(
     page?: number;
     limit?: number;
   },
+  opened: boolean,
 ): Promise<ReflectionSearch> {
   const q = new URLSearchParams({
     q: options.query,
@@ -831,7 +846,10 @@ export async function searchReflections(
     q.set("page", String(options.page));
   }
   return readSearch(
-    await api<unknown>(`${base(domain)}/reflection/search?${q.toString()}`),
+    await api<unknown>(
+      `${base(domain)}/reflection/search?${q.toString()}`,
+      openedInit(opened),
+    ),
   );
 }
 

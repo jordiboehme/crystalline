@@ -46,6 +46,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use crystalline_core::config::{GlobalConfig, ShareIdentityMode};
+use crystalline_identity::usage::Door;
 use tokio::sync::Semaphore;
 
 use super::auth_store::{
@@ -588,8 +589,17 @@ pub async fn guard(
     if !PUBLIC_PATHS.contains(&req.uri().path()) {
         identity.require_viewer()?;
     }
+    // Decided before the handler takes the request, told once it answered.
+    let usage = state.engine.usage();
+    let counted = usage.and_then(|_| super::usage::of_request(&identity, &req));
     req.extensions_mut().insert(identity);
-    Ok(next.run(req).await)
+    let response = next.run(req).await;
+    if let (Some(usage), Some((account, action))) = (usage, counted)
+        && response.status().as_u16() < 400
+    {
+        usage.acted(&account, Door::Web, action);
+    }
+    Ok(response)
 }
 
 /// The caller a step ahead of [`guard`] already resolved for this request,

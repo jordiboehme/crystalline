@@ -23,6 +23,7 @@ import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -172,6 +173,8 @@ describe("the retire dialog", () => {
       successor: "beta",
       valid_to: "2026-08-09",
     });
+    // Looking for a successor is no search of its own.
+    expect(openedFlags(apiMock.mock.calls, "/search")).not.toContain(true);
     // Optimistic: the lifecycle banner is up without a refetch round trip.
     const banner = await screen.findByRole("note");
     expect(within(banner).getByText(/superseded/i)).toBeInTheDocument();

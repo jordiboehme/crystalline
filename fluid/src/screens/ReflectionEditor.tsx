@@ -245,7 +245,9 @@ function Room({
       // the page settings (freshness, follows, status), so the text a
       // conflict is judged against leaves them out too.
       readCurrent: () =>
-        fetchReflection(domain, path).then((doc) => roomText(doc.markdown)),
+        fetchReflection(domain, path, false).then((doc) =>
+          roomText(doc.markdown),
+        ),
     }),
     [domain, path],
   );

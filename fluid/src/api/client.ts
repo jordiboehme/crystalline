@@ -19,6 +19,18 @@ export { API_BASE, navigateTo } from "../base";
 /** The header a mutating request echoes the session's CSRF token in. */
 export const CSRF_HEADER = "X-CSRF-Token";
 
+/**
+ * The header of a read somebody asked for by opening a page or searching. The
+ * server counts how much an instance is used by it, and answers the same with
+ * and without it.
+ */
+export const OPENED_HEADER = "X-Crystalline-Opened";
+
+/** The request options of a read, with the header when a person opened it. */
+export function openedInit(opened: boolean): RequestInit {
+  return opened ? { headers: { [OPENED_HEADER]: "1" } } : {};
+}
+
 /** The methods that carry no side effect, so the server exempts them from CSRF. */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
 

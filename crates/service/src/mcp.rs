@@ -290,8 +290,9 @@ use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, prompt, prompt_router, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
-use crystalline_core::metrics::{self, ToolError};
+use crystalline_core::metrics::{self, Action, ToolError};
 use crystalline_core::{ContentKind, CrystallineUrl, SKILL_ASSETS};
+use crystalline_identity::usage::{Door, Usage};
 use crystalline_remote::RemoteError;
 
 /// The tools hidden in read-only mode: the five content-mutating engram tools
@@ -8259,6 +8260,13 @@ impl ServerHandler for McpServer {
         } else {
             None
         };
+        // A person's own call counts as what the person did. A session that
+        // says it is unattended is nobody at a keyboard.
+        let acting = self
+            .engine
+            .usage()
+            .filter(|_| !marked)
+            .and_then(|_| Acting::of(&request.name, &context));
         // As one MCP request: only then does the open tier act as
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
@@ -8291,6 +8299,11 @@ impl ServerHandler for McpServer {
                             crystalline_engine::run_writes::within(async move {
                                 let response = server.call_tool_limited(request, context).await;
                                 MeasuredCall::end(measured, &response);
+                                if let (Some(usage), Some(acting)) = (server.engine.usage(), acting)
+                                    && is_done(&response)
+                                {
+                                    acting.tell(usage);
+                                }
                                 response
                             }),
                         ),
@@ -10129,6 +10142,62 @@ tokio::task_local! {
 static TOOLS: LazyLock<rmcp::handler::server::router::tool::ToolRouter<McpServer>> =
     LazyLock::new(McpServer::tool_router);
 
+/// The names of the tools that exist.
+#[cfg(test)]
+pub(crate) fn tool_names() -> impl Iterator<Item = &'static str> {
+    TOOLS.map.keys().map(|name| name.as_ref())
+}
+
+/// The error a tool call ended in, or `None`. The one place that decides it,
+/// for the metric of the call and for the count of what people do.
+fn tool_error(response: &Result<rmcp::model::CallToolResponse, ErrorData>) -> Option<ToolError> {
+    match response {
+        Err(error) => Some(ToolError::Code(error.code.0)),
+        Ok(rmcp::model::CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
+            Some(ToolError::Result)
+        }
+        Ok(_) => None,
+    }
+}
+
+/// Whether a tool call did what it was asked: it has a result that is no
+/// error. A question back to the person is not done yet; the call that
+/// answers it is.
+fn is_done(response: &Result<rmcp::model::CallToolResponse, ErrorData>) -> bool {
+    matches!(response, Ok(rmcp::model::CallToolResponse::Complete(_)))
+        && tool_error(response).is_none()
+}
+
+/// A tool call as the thing a person does with it: who, with which program
+/// and what. Counted once the call is done.
+struct Acting {
+    account: String,
+    /// The program as it named itself.
+    client: Option<String>,
+    action: Action,
+}
+
+impl Acting {
+    /// `None` without an account and for a tool that is no action.
+    fn of(tool: &str, context: &RequestContext<RoleServer>) -> Option<Acting> {
+        Some(Acting {
+            action: crate::tool_usage::tool_action(tool)?,
+            account: mcp_account(context)?,
+            // For a stateless request without `clientInfo` rmcp fills in its
+            // own name, which is the name of no program a person uses.
+            client: client_actor(context).filter(|client| {
+                let filled = Implementation::from_build_env();
+                *client != format!("{}/{}", filled.name, filled.version)
+            }),
+        })
+    }
+
+    fn tell(&self, usage: &Usage) {
+        let door = Door::Program(self.client.as_deref());
+        usage.acted(&self.account, door, self.action);
+    }
+}
+
 /// One tool call that is being measured. It is recorded once: by
 /// [`MeasuredCall::end`] with the answer, or when it is dropped without one
 /// (the tool panicked, or the call was dropped or the runtime stopped before
@@ -10162,15 +10231,7 @@ impl MeasuredCall {
         let Some(mut measured) = measured else {
             return;
         };
-        measured.error = match response {
-            Err(error) => Some(ToolError::Code(error.code.0)),
-            Ok(rmcp::model::CallToolResponse::Complete(result))
-                if result.is_error == Some(true) =>
-            {
-                Some(ToolError::Result)
-            }
-            Ok(_) => None,
-        };
+        measured.error = tool_error(response);
     }
 }
 
@@ -10376,6 +10437,29 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
+    }
+
+    /// The metric and the count of a person's actions ask the same function
+    /// whether a call failed. A question back is no error, and not finished.
+    #[test]
+    fn usage_takes_a_finished_call_for_done_and_no_other() {
+        use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
+
+        let text = || vec![ContentBlock::text("text")];
+        let answered = Ok(CallToolResponse::Complete(CallToolResult::success(text())));
+        assert_eq!(tool_error(&answered), None);
+        assert!(is_done(&answered));
+        let failed = Ok(CallToolResponse::Complete(CallToolResult::error(text())));
+        assert_eq!(tool_error(&failed), Some(ToolError::Result));
+        assert!(!is_done(&failed));
+        let refused = Err(ErrorData::invalid_params("no", None));
+        assert_eq!(tool_error(&refused), Some(ToolError::Code(-32602)));
+        assert!(!is_done(&refused));
+        let question = Ok(CallToolResponse::InputRequired(
+            InputRequiredResult::from_request_state("state"),
+        ));
+        assert_eq!(tool_error(&question), None);
+        assert!(!is_done(&question));
     }
 
     /// The call a failure line names, as an HTTP request by `ada` gives it.

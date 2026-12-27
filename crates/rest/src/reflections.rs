@@ -433,6 +433,15 @@ pub struct ReflectionDoc {
         ("domain" = String, Path, description = "The domain."),
         ("path" = String, Path, description = "The reflection's path inside \
                                                reflections/; may contain slashes."),
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this page, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
     ),
     responses(
         (
@@ -1559,7 +1568,19 @@ pub struct SearchQuery {
     description = "A hit is one section. A reflection's `reflection:` \
                    frontmatter block is taken off before it is searched, for \
                    every caller, so no hit or snippet comes out of it.",
-    params(("domain" = String, Path, description = "The domain."), SearchQuery),
+    params(
+        ("domain" = String, Path, description = "The domain."),
+        SearchQuery,
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this search, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
+    ),
     responses(
         (
             status = 200,

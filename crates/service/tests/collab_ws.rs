@@ -44,6 +44,7 @@ struct Fixture {
     addr: std::net::SocketAddr,
     /// The engine behind the router, so a test can ask it about the domain.
     engine: Arc<Engine>,
+    auth: Arc<AuthStore>,
     /// The domain folder on disk, so a test can read what a save landed.
     domain_dir: std::path::PathBuf,
     /// A save through this surface marks its domain pending under the state
@@ -137,7 +138,7 @@ async fn serve(opts: Options_) -> Fixture {
         engine.clone(),
         Arc::new(AtomicUsize::new(0)),
         &[],
-        auth,
+        auth.clone(),
         None,
     )
     .unwrap();
@@ -159,6 +160,7 @@ async fn serve(opts: Options_) -> Fixture {
     Fixture {
         addr,
         engine,
+        auth,
         domain_dir: dir,
         _scratch: scratch,
         _tmp: tmp,
@@ -2725,4 +2727,47 @@ async fn an_agents_join_never_opens_the_browsers_room() {
         .expect("a live link plus this window's own join opens the room");
         decode_hello(&next_binary(&mut his).await);
     }
+}
+
+/// A connection counts as one write with its first change, however many
+/// follow, and somebody who only has the page open has written nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_one_write_for_a_connection_that_changes_the_text() {
+    let fx = serve(Options_::default()).await;
+    let writer = login(fx.addr, "eddy", "eddypw").await;
+    let reader = login(fx.addr, "adda", "addapw").await;
+    let counted = support::CountedUse::start(&fx.engine, &fx.auth);
+    let path = "/api/v1/collab/eng/alpha";
+
+    // The reader syncs, and answers with a state that holds nothing new.
+    let mut watching = connect(fx.addr, path, Some(&reader.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let seen = client_doc();
+    watching.send(binary(step1(&seen))).await.unwrap();
+    apply(&seen, &next_sync_step2(&mut watching).await);
+    let known = seen
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    let answer = Message::Sync(SyncMessage::SyncStep2(known)).encode_v1();
+    watching.send(binary(answer)).await.unwrap();
+
+    // Twice the same person: ten changes, then a new connection with one.
+    for changes in [10, 1] {
+        let mut socket = connect(fx.addr, path, Some(&writer.0), same_host(fx.addr))
+            .await
+            .unwrap();
+        let doc = client_doc();
+        socket.send(binary(step1(&doc))).await.unwrap();
+        apply(&doc, &next_sync_step2(&mut socket).await);
+        for change in 0..changes {
+            let update = append_line(&doc, &format!("line {change}"));
+            socket.send(binary(update_frame(&update))).await.unwrap();
+            // The reader has it, so the server has handled it.
+            while next_sync_update(&mut watching).await != update {}
+        }
+        socket.close(None).await.unwrap();
+    }
+
+    assert_eq!(counted.actions().await, ["write web", "write web"]);
 }

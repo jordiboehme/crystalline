@@ -389,13 +389,14 @@ describe("calls", () => {
         },
       ],
     });
-    const found = await searchReflections("eng", {
-      query: "night",
-      mode: "semantic",
-      page: 2,
-    });
+    const found = await searchReflections(
+      "eng",
+      { query: "night", mode: "semantic", page: 2 },
+      false,
+    );
     expect(apiMock).toHaveBeenCalledWith(
       "/domains/eng/reflection/search?q=night&limit=20&search_type=semantic&page=2",
+      {},
     );
     expect(found).toMatchObject({
       mode: "text",
@@ -412,9 +413,10 @@ describe("calls", () => {
       retired: false,
     });
     // The default mode and the first page are left out of the address.
-    await searchReflections("eng", { query: "night" });
+    await searchReflections("eng", { query: "night" }, true);
     expect(apiMock).toHaveBeenLastCalledWith(
       "/domains/eng/reflection/search?q=night&limit=20",
+      { headers: { "X-Crystalline-Opened": "1" } },
     );
   });
 

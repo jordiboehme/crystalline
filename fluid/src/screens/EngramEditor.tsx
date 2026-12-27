@@ -282,7 +282,7 @@ function SoloLine({
 }) {
   const reread = useQuery({
     queryKey: ["solo-reason", domain, permalink],
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryFn: () => fetchEngramDetail(domain, permalink, false),
     enabled: closeCode === 1006,
     retry: false,
     staleTime: Infinity,
@@ -364,7 +364,7 @@ export default function EngramEditor() {
 
   const detail = useQuery({
     queryKey: engramDetailKey(domain, permalink),
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryFn: () => fetchEngramDetail(domain, permalink, false),
     enabled: canWrite,
     staleTime: DETAIL_STALE_MS,
   });

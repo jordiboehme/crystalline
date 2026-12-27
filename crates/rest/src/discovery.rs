@@ -94,7 +94,18 @@ pub struct SearchQuery {
     path = "/api/v1/search",
     tag = "discovery",
     operation_id = "search",
-    params(SearchQuery),
+    params(
+        SearchQuery,
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this search, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
+    ),
     responses(
         (
             status = 200,

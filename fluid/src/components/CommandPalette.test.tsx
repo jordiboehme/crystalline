@@ -21,6 +21,7 @@ import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -243,6 +244,9 @@ describe("the command palette", () => {
     await user.keyboard("{Enter}");
     await screen.findByRole("heading", { name: "Alpha" });
     const asked = searches().length;
+    // The lookup while typing is not a search somebody made.
+    expect(asked).toBeGreaterThan(0);
+    expect(openedFlags(apiMock.mock.calls, "/search")).not.toContain(true);
 
     await user.keyboard("{Meta>}k{/Meta}");
 
