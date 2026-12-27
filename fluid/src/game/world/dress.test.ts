@@ -799,20 +799,21 @@ describe("density", () => {
     let optional = 0;
     let left = 0;
     // The five types of one permalink draw the same edges, and one room's
-    // share swings between a half and nine tenths, so twenty more
-    // permalinks are counted: the share is the rule's, not one seed's.
+    // share swings between a half and nine tenths, so many permalinks are
+    // counted, twenty of them in every type: the share is the rule's, not
+    // one seed's.
+    const clean = (permalink: string, type: string | null) =>
+      generateRoom({ ...CANNED_WORKSHOP, type, status: "stable", permalink });
     const sample = [
       ...CLEAN_WORKSHOPS.map(({ room }) => room),
       ...Array.from({ length: 20 }, (_, i) =>
         Object.values(ARCHETYPE_TYPES).map((type) =>
-          generateRoom({
-            ...CANNED_WORKSHOP,
-            type,
-            status: "stable",
-            permalink: `pipe-shop-${String(i)}`,
-          }),
+          clean(`pipe-shop-${String(i)}`, type),
         ),
       ).flat(),
+      ...Array.from({ length: 24 }, (_, i) =>
+        clean(`workshop-${String(i)}`, CANNED_WORKSHOP.type),
+      ),
     ];
     for (const room of sample) {
       const candidates = dressCandidates(room);
@@ -824,29 +825,7 @@ describe("density", () => {
       optional += walls.length - mandatory;
       left += dressingSites(room).free.size - mandatory;
     }
-    expect(left).toBeGreaterThanOrEqual(1500);
-    const share = optional / left;
-    expect(share).toBeGreaterThanOrEqual(0.55);
-    expect(share).toBeLessThanOrEqual(0.78);
-  });
-
-  it("keeps that share over workshops of many seeds", () => {
-    let optional = 0;
-    let left = 0;
-    for (let i = 0; i < 24; i++) {
-      const room = generateRoom({
-        ...CANNED_WORKSHOP,
-        status: "stable",
-        permalink: `workshop-${String(i)}`,
-      });
-      const walls = dressCandidates(room).filter(
-        (c) => c.prop.anchor === "wall" && !isRun(c.prop),
-      );
-      const mandatory = walls.filter((c) => c.mandatory).length;
-      optional += walls.length - mandatory;
-      left += dressingSites(room).free.size - mandatory;
-    }
-    expect(left).toBeGreaterThan(200);
+    expect(left).toBeGreaterThanOrEqual(1700);
     const share = optional / left;
     expect(share).toBeGreaterThanOrEqual(0.55);
     expect(share).toBeLessThanOrEqual(0.78);

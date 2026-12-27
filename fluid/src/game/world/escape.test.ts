@@ -24,6 +24,7 @@ import { placeDecals } from "./decals";
 import { generateDeck } from "./deck";
 import { darkened } from "./diff";
 import {
+  ESCAPE_DRAW,
   ESCAPE_KEY,
   ESCAPE_LANE,
   ESCAPE_SHARE,
@@ -82,11 +83,14 @@ const hasHatch = (r: RoomSpec): r is Hatched => r.escape !== undefined;
 
 const ROOMS = 2000;
 let hatched: { place: PlaceInput; room: Hatched }[] = [];
+/** How many of the rooms have an edge a hatch fits on, drawn or not. */
+let able = 0;
 
 beforeAll(() => {
   hatched = Array.from({ length: ROOMS }, (_, i) => placeAt(i)).flatMap(
     (place) => {
       const room = generateRoom(place);
+      if (dressingSites(room).runs.flat().some(escapeFits(room))) able++;
       return hasHatch(room) ? [{ place, room }] : [];
     },
   );
@@ -137,6 +141,15 @@ describe("where the escape hatch is", () => {
     const numbers = many.filter((e) => e.variant === 1).length / many.length;
     expect(numbers).toBeGreaterThanOrEqual(0.08);
     expect(numbers).toBeLessThanOrEqual(0.17);
+  });
+
+  it("draws as many more as rooms have no edge for one, so the share aimed for hangs", () => {
+    // The share counted above swings with its hundred hatches; the draw
+    // times the part of the rooms that can hold one does not. Mutation
+    // caught: the draw left at the share itself, which gives 1 room in 19.
+    const share = ESCAPE_DRAW * (able / ROOMS);
+    expect(share).toBeGreaterThan(ESCAPE_SHARE * 0.93);
+    expect(share).toBeLessThan(ESCAPE_SHARE * 1.07);
   });
 
   it("never puts one on a bridge, a deck, a hangar, the airlock or the console room", () => {

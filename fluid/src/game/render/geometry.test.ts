@@ -213,6 +213,18 @@ for (const [name, place] of ROOMS) {
       // picked up, the escape hatch's lid) is no way.
       const ways = built.movers.filter((m) => m.fixture >= 0);
       expect(new Set(ways.map((m) => m.key))).toEqual(new Set(keys));
+      // Nothing else may move without a fixture, so a way that forgets to
+      // name its own is found here.
+      const own = new Set([
+        ...room.heroes.flatMap((h, i) => [
+          poseKey("heroes", i),
+          ...(h.kind === "police-box" ? [boxKey(i)] : []),
+        ]),
+        ...room.curios.map((_, i) => poseKey("curios", i)),
+        ...(room.escape === undefined ? [] : [ESCAPE_KEY]),
+      ]);
+      for (const m of built.movers)
+        if (m.fixture < 0) expect(own.has(m.key), m.key).toBe(true);
     });
 
     it("hangs one lamp panel per light zone", () => {

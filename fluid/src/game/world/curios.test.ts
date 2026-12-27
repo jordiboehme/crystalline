@@ -614,9 +614,10 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
   });
 
   it("places one curio per forced slot in every room that has a host for it, and keeps every invariant", () => {
-    // The rooms whose retro curio stands on the one spot a gear curio fits:
-    // the bridge's dressing leaves a single terminal end free in every
-    // condition (GAME_VERSION 5), so its gear slot has a host only by itself.
+    // The rooms whose retro curio stands on the one spot a gear curio lands
+    // on (GAME_VERSION 5). The bridge has other terminal ends, but the pass
+    // tries each end once, at the turn its seed rolls, and at those turns no
+    // gear curio of the pool fits the narrow end.
     const short: string[] = [];
     for (const { name, room } of ROOMS) {
       const b = base(room);
@@ -636,6 +637,17 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
         expect(overlaps(curioBox(alone[0]!), curioBox(retro!)), name).toBe(
           true,
         );
+        // Beside that retro curio no kind of the gear pool lands on any
+        // other host: each is forced by itself and finds none.
+        for (const [kind] of GEAR_POOLS[room.archetype]) {
+          const pair = placeCurios(b, {
+            retro: ALL_FORCED.retro,
+            gear: { take: true, roll: 0, kind },
+            ball: { ...OFF, floor: false },
+            under: OFF,
+          });
+          expect(pair, `${name} ${kind}`).toEqual([retro]);
+        }
       }
       // The under slot needs an under spot (a workbench's lower shelf, a
       // hydroponics trough, a round table, a bench, a service trolley's

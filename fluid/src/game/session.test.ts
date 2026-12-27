@@ -1059,6 +1059,89 @@ describe("the escape hatch", () => {
     expect(lidOpen()).toBeGreaterThan(0);
   });
 
+  for (const overlay of ["reader", "lift"] as const)
+    it(`does nothing while the ${overlay === "reader" ? "reader is" : "lift's stops are"} open`, async () => {
+      // Space at a terminal or a lift while sidling past it: the overlay
+      // opens and the player glides on, out of its reach and in front of
+      // the hatch on the next edge. Mutation caught: a press taken there
+      // under the overlay, or kept for the moment it closes.
+      facing.edit = (r) => {
+        const bare: RoomSpec = {
+          ...r,
+          fixtures: [],
+          props: [],
+          curios: [],
+          heroes: [],
+          decor: [],
+          scaffold: [],
+          decals: [],
+        };
+        const run = dressingSites(bare).runs.find(
+          (edges) => edges.length > 3 && edges[0]?.side === "w",
+        );
+        const [first, second] = run?.slice(1) ?? [];
+        if (first === undefined || second === undefined)
+          throw new Error("no wall for the two");
+        const terminal = r.fixtures.find((f) => f.kind === "terminal");
+        const lift = liftsHallRoom().fixtures.find((f) => f.kind === "lift");
+        const way = overlay === "reader" ? terminal : lift;
+        if (way === undefined) throw new Error(`no way for the ${overlay}`);
+        const from = wallPoint(first);
+        const to = wallPoint(second);
+        const at = (k: number) => ({
+          x: from.x + from.inward[0] * 1.6 + (to.x - from.x) * k,
+          z: from.z + from.inward[1] * 1.6 + (to.z - from.z) * k,
+        });
+        const { x, z } = at(0.5);
+        return {
+          ...bare,
+          fixtures: [{ ...way, slot: first }],
+          escape: { slot: second, variant: 0, outside: 0, seed: 1 },
+          spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: Math.PI / 2 },
+        };
+      };
+      const onLift = vi.fn();
+      const session = start({
+        load: () =>
+          Promise.resolve({
+            kind: "engram",
+            place: CANNED_WORKSHOP,
+            folder: "",
+          }),
+        onLift,
+      });
+      session.go(engramAt("station", "workshop"));
+      await flush();
+      frames(1);
+      const opened = () =>
+        overlay === "reader"
+          ? hud.reader.mock.calls.filter(([r]) => r !== null).length
+          : onLift.mock.calls.filter(([l]) => l !== null).length;
+      const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+      key("keydown", past ? "KeyA" : "KeyD");
+      frames(2);
+      key("keydown", "Space");
+      frames(1);
+      key("keyup", "Space");
+      key("keyup", past ? "KeyA" : "KeyD");
+      expect(opened()).toBe(1);
+      frames(20);
+      for (let i = 0; i < 3; i++) {
+        tapSpace();
+        frames(3);
+      }
+      expect(opened()).toBe(1);
+      expect(lidOpen()).toBeUndefined();
+      if (overlay === "reader") session.closeReader();
+      else session.closeLift();
+      frames(20);
+      // The hatch was in front of the player all the while.
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      expect(lidOpen()).toBeUndefined();
+      tapSpace();
+      expect(lidOpen()).toBeGreaterThan(0);
+    });
+
   it("is shut again in the next room, also when that has a hatch", () => {
     // Mutation caught: the lid's state carried through a door.
     const session = stand();

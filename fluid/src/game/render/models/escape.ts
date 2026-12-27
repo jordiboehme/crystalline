@@ -27,7 +27,8 @@
  * circle never reaches it. Open, the lid stands `LID_SWING` into the room,
  * between knee and head height (0.93 to 1.77 m). It blocks nobody, as a
  * police box's leaves do not, and it stays under the eye of a player on
- * the hoverboard.
+ * the hoverboard. The eye of a player on foot (1.6 m) is inside the open
+ * lid's height, so the view can pass through it.
  */
 
 import { ESCAPE_KEY } from "../../world/escape";

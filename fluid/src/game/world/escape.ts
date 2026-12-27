@@ -4,8 +4,9 @@
  * rare, leads nowhere and stands for nothing in the engram.
  *
  * **Where.** `placeEscape` reads a finished room without its decals and
- * takes about one room in `1 / ESCAPE_SHARE`. The edge is drawn from every
- * wall edge that passes `escapeFits`:
+ * takes about one room in `1 / ESCAPE_SHARE` (it asks a few more,
+ * `ESCAPE_DRAW`, since some have no edge). The edge is drawn from every wall
+ * edge that passes `escapeFits`:
  *
  * - it is free (`dressingSites`: no fixture, not beside the entrance, not
  *   in a doorway column);
@@ -57,8 +58,17 @@ import {
   type WallPoint,
 } from "./wallPoint";
 
-/** The share of rooms that ask for a hatch and draw one. */
+/** The share of generated rooms that is aimed for: about 1 in 15 has a hatch. */
 export const ESCAPE_SHARE = 1 / 15;
+
+/**
+ * The chance a room draws a hatch. It is higher than `ESCAPE_SHARE`, because
+ * a drawn hatch still needs an edge that fits, and only about 77 rooms in
+ * 100 have one (measured over 15,000): the draw times that part is the share
+ * that hangs. At 1 in 12 it is between 6.4 and 7 %. When a change to the
+ * generator fills more walls, this number is the one to raise.
+ */
+export const ESCAPE_DRAW = 1 / 12;
 
 /** The share of hatches with the six numbers inside the lid. */
 export const NUMBERS_SHARE = 1 / 8;
@@ -151,7 +161,7 @@ function outsideAt(roll: number): number {
 export function placeEscape(room: EscapeBase): EscapeHatch | undefined {
   const draw = (name: string) =>
     createRng(seedFor(room.seed, "escape", name)).next();
-  if (draw("take") >= ESCAPE_SHARE) return undefined;
+  if (draw("take") >= ESCAPE_DRAW) return undefined;
   const edges = dressingSites(room).runs.flat().filter(escapeFits(room));
   const slot = edges[Math.floor(draw("slot") * edges.length)];
   if (slot === undefined) return undefined;
