@@ -39,7 +39,7 @@ import {
   worstWinding,
   type Part,
 } from "./modelChecks";
-import { propKey } from "./models/common";
+import { poseKey } from "./models/common";
 import { buildCurio, buildCurioMesh, buildCurioMovers } from "./models/curios";
 import { CURIO_BANK, curioHalf } from "./models/curios/common";
 import { HILT, SWORD } from "./models/curios/gear";
@@ -168,7 +168,7 @@ describe("curio models", () => {
         expect(
           movers.map((m) => m.key),
           label,
-        ).toEqual([propKey("curios", 5)]);
+        ).toEqual([poseKey("curios", 5)]);
         const [blade] = movers;
         expect(blade, label).toMatchObject({
           part: "prop",

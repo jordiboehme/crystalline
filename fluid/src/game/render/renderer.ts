@@ -110,7 +110,7 @@ export interface Camera {
 
 /**
  * What a frame adds to the room itself: `poses`, where the props that can
- * move are drawn (`Poses` in `parts.ts`, by `propKey`; empty for a room
+ * move are drawn (`Poses` in `parts.ts`, by `poseKey`; empty for a room
  * nobody touched), and `flash`, 0 to 1, the strength of a soft full-picture
  * flash. The flash is carried but not drawn yet.
  */

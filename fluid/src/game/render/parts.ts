@@ -97,7 +97,7 @@ export const REST_POSE: MoverPose = {
 };
 
 /**
- * The props' poses by their mover's key (`propKey` in `models/common.ts`):
+ * The props' poses by their mover's key (`poseKey` in `models/common.ts`):
  * no entry is a prop at rest, null one that is not drawn.
  */
 export type Poses = ReadonlyMap<string, MoverPose | null>;

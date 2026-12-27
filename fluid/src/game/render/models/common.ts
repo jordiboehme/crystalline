@@ -78,7 +78,7 @@ export type MoverPart =
  * there (`heroes:3`). The session names a prop's pose by the same key
  * (`Poses` in `render/parts.ts`).
  */
-export function propKey(list: "heroes" | "curios", index: number): string {
+export function poseKey(list: "heroes" | "curios", index: number): string {
   return `${list}:${String(index)}`;
 }
 
@@ -90,7 +90,7 @@ export function propKey(list: "heroes" | "curios", index: number): string {
  * - `key` names the part and its fixture: `door:<i>` for a leaf (both
  *   leaves of a door share it, as they open together, and it is the key
  *   the door's open fraction comes under), `spark:<i>`, `lamp:<i>`,
- *   `lid:<i>` and `disc:<i>`; a prop's is `propKey`.
+ *   `lid:<i>` and `disc:<i>`; a prop's is `poseKey`.
  * - `part` says which of the eight it is, `fixture` the index `i` in
  *   `room.fixtures` (the key the fault frames come under), -1 for a
  *   hero's or a curio's mover, which no fault frame names.

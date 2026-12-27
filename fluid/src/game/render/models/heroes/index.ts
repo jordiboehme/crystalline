@@ -47,7 +47,7 @@ import { createKit, frameAt } from "../../kit";
 import type { Look } from "../../looks";
 import {
   placedFrame,
-  propKey,
+  poseKey,
   surfaces,
   type KitAt,
   type Mover,
@@ -146,7 +146,7 @@ export function buildHeroMovers(
 }
 
 /**
- * The hero at `index` as one mover, keyed `propKey("heroes", index)`: its
+ * The hero at `index` as one mover, keyed `poseKey("heroes", index)`: its
  * pivot is its anchor at its lift, so a pose turns and shrinks it about its
  * own middle and moves it from where it hovers.
  */
@@ -160,7 +160,7 @@ function wholeMover(hero: Hero, index: number, look: Look): Mover {
     look,
   );
   return {
-    key: propKey("heroes", index),
+    key: poseKey("heroes", index),
     part: "prop",
     fixture: -1,
     mesh: b.build(),

@@ -49,7 +49,7 @@ import type { Look, Rgb } from "../../looks";
 import {
   discOutline,
   profileAlong,
-  propKey,
+  poseKey,
   surfaces,
   tiltedBar,
   yawed,
@@ -425,7 +425,7 @@ function blade(k: Kit, s: Surfaces, variant: number): void {
 
 /**
  * The blade of the light sword at `index` in `room.curios` as a mover in
- * world space, keyed `propKey("curios", index)`; none for variant 0, which
+ * world space, keyed `poseKey("curios", index)`; none for variant 0, which
  * has no blade. Its pivot is the emitter's top, so stretching it draws it
  * in and out of the hilt, and it breathes with the sword's own bank.
  */
@@ -437,7 +437,7 @@ export function bladeMovers(curio: Curio, index: number, look: Look): Mover[] {
   blade(k, surfaces(look), curio.variant);
   return [
     {
-      key: propKey("curios", index),
+      key: poseKey("curios", index),
       part: "prop",
       fixture: -1,
       mesh: b.build(),

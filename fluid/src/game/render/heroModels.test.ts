@@ -28,7 +28,7 @@ import {
   worstWinding,
   type Part,
 } from "./modelChecks";
-import { propKey } from "./models/common";
+import { poseKey } from "./models/common";
 import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
 import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
@@ -265,7 +265,7 @@ describe("hero models", () => {
         expect(
           movers.map((m) => m.key),
           label,
-        ).toEqual([propKey("heroes", 7)]);
+        ).toEqual([poseKey("heroes", 7)]);
         const [m] = movers;
         expect(m, label).toMatchObject({
           part: "prop",

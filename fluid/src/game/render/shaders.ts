@@ -85,8 +85,10 @@ const TURN_TABLE = [0, 1, 2, 3]
  * and slot at location 7 (`INSTANCE_TURN_LOCATION`). A prop's or a hero's
  * instanced vertex array feeds those once per instance; the static room
  * and the movers leave them disabled, so they read the generic attribute
- * value, which the renderer sets to zero once: offset 0, turn 0 and slot
- * 0, the identity and the steady bank. The slot is the instance's blink
+ * value: offset 0, turn 0 and slot 0, the identity and the steady bank. A
+ * mover carries its own slot (`Mover.bank`, 0 for every mover but a lit
+ * blade): the renderer sets it before each mover's draw and sets it back
+ * to 0 after the last one. The slot is the instance's blink
  * bank (H11), passed on flat as `vSlot` for the fragment shader's blink
  * branch; a way's malfunction is drawn with per-draw uniforms, not
  * instance data. The vertex is turned by `TURNS` (emitted from

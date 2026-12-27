@@ -10,8 +10,9 @@
  * formula by it (and by `uGain`, as every exit is). There are seven banks
  * of eight groups:
  *
- * - `steady` (slot 0): every group at 1. The static room, the movers and
- *   the props all read slot 0, so they are unchanged.
+ * - `steady` (slot 0): every group at 1. The static room and the steady
+ *   props read slot 0, so they are unchanged. A mover carries its own slot
+ *   (`Mover.bank`), 0 for every mover but a lit blade.
  * - `breathe`: the classic glow special at level 255, one cycle recorded once
  *   from `createLights` (`GLOW_CYCLE`); each group reads it at its own
  *   seeded phase, since the glow itself draws no random numbers and would

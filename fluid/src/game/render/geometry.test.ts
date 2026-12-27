@@ -54,7 +54,7 @@ import { DECAL_LIFT, createKit } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
 import { positions, worstWinding } from "./modelChecks";
-import { propKey } from "./models/common";
+import { poseKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
@@ -423,11 +423,11 @@ describe("buildRoomMesh's prop movers", () => {
     const room = heroHallRoom();
     const boards = room.heroes.flatMap((h, i) =>
       h.kind === "hoverboard" || h.kind === "flying-cloud"
-        ? [propKey("heroes", i)]
+        ? [poseKey("heroes", i)]
         : [],
     );
     const blades = room.curios.flatMap((c, i) =>
-      c.kind === "light-sword" && c.variant > 0 ? [propKey("curios", i)] : [],
+      c.kind === "light-sword" && c.variant > 0 ? [poseKey("curios", i)] : [],
     );
     expect(boards).toHaveLength(2);
     expect(blades).toHaveLength(2);
@@ -1113,19 +1113,20 @@ describe("the look's seams on the room shell only", () => {
     const hatch = flagsOf(buildInteriorMesh("outer-hatch", 0, LOOK));
     expect(hatch).toContain(FLAG.lit);
 
-    // The movers of heroes and fittings: a police box's leaves, the rotor.
+    // The movers of heroes, curios and fittings: a police box's leaves, the
+    // rotor, and the props that move (a board, a cloud, a lit blade).
     for (const room of [heroHallRoom(), consoleRoom(), airlock()]) {
       const { movers } = buildRoomMesh(room, LOOK);
       const own = movers.filter(
-        (m) => m.key.startsWith("box:") || m.part === "rotor",
+        (m) =>
+          m.key.startsWith("box:") || m.part === "rotor" || m.part === "prop",
       );
-      for (const m of own) expect(flagsOf(m.mesh)).not.toContain(FLAG.shell);
+      for (const m of own)
+        expect(flagsOf(m.mesh), m.key).not.toContain(FLAG.shell);
     }
-    expect(
-      buildRoomMesh(heroHallRoom(), LOOK).movers.some((m) =>
-        m.key.startsWith("box:"),
-      ),
-    ).toBe(true);
+    const heroMovers = buildRoomMesh(heroHallRoom(), LOOK).movers;
+    expect(heroMovers.some((m) => m.key.startsWith("box:"))).toBe(true);
+    expect(heroMovers.some((m) => m.part === "prop")).toBe(true);
 
     // The decor (pipes among it), found in the static mesh by its floats.
     let decor = 0;
