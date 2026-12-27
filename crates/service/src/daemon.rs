@@ -5119,11 +5119,13 @@ mod tests {
             .max_blocking_threads(1)
             .build()
             .unwrap();
-        let wait = Duration::from_millis(50);
         runtime.block_on(async {
+            // Long, so a machine under load still starts the thread in time.
+            let wait = Duration::from_secs(60);
             assert!(last_metrics_ended(|| true, wait).await);
             assert!(!last_metrics_ended(|| false, wait).await);
 
+            let wait = Duration::from_millis(50);
             let (free, busy) = std::sync::mpsc::channel::<()>();
             tokio::task::spawn_blocking(move || busy.recv());
             let ended = last_metrics_ended(|| true, wait);

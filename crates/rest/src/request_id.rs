@@ -22,6 +22,7 @@
 //! The same requests, those with a route, are measured once the answer's head
 //! is there (`crystalline_core::metrics::http_request`): the JSON API, the MCP
 //! transport and the control route, and not a probe or a file of the app.
+//! A request whose client left before the answer is not measured.
 //!
 //! The layer is applied twice: around the whole HTTP surface (the JSON API,
 //! the MCP transport and the app shell) and around the JSON API's own router,
