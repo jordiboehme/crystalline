@@ -14,6 +14,7 @@ use crystalline_core::automation::{
     RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, USAGE_MAX_ENTRIES, backoff_reason,
     backoff_secs, cap_summary, clean_model,
 };
+use crystalline_core::metrics;
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum, WrittenPath,
 };
@@ -262,6 +263,21 @@ fn version_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
+/// Tell the metrics about a run the store accepted, from the take of its
+/// lease to its end. A clock that went back in between gives no time.
+fn measure_run(lp: Loop, domain: &str, outcome: RunOutcome, run: &AutomationRun) {
+    if !metrics::on() {
+        return;
+    }
+    let at = |text: &str| time::parse_rfc3339(text).map(|at| at.stamp());
+    let elapsed = at(&run.started_at)
+        .zip(at(&run.ended_at))
+        .and_then(|(started, ended)| ended.since(started).to_std())
+        .unwrap_or_default();
+    metrics::loop_run(lp, outcome, domain, elapsed);
+    metrics::loop_usage(lp, domain, &run.usage);
+}
+
 /// A run as the answers show it: everything but the items it left and the
 /// items it started with, which are bookkeeping keyed by page paths and
 /// folder names (`left` counts the first).
@@ -362,6 +378,16 @@ impl Engine {
         force: bool,
         counts: bool,
     ) -> Result<Value> {
+        // An agent that asks for work is a runner that lives, also when the
+        // answer fails or takes long. One without this loop is not its runner.
+        if let Scope::Agent { loops, .. } = scope
+            && match lp {
+                Loop::Reflect => loops.reflect(),
+                Loop::Evolve => loops.evolve(),
+            }
+        {
+            metrics::runner_asked(lp);
+        }
         let started = tokio::time::Instant::now();
         let answer = super::visibility_memo::within(async {
             let named: Vec<String> = if domains.is_empty() {
@@ -673,9 +699,12 @@ impl Engine {
             unshared_at_start,
             due_at_start: due.items.into_iter().map(|(key, _)| key).collect(),
         };
-        let mut taken = self
+        let (mut taken, expired) = self
             .take_lease(lp, id, &holder, &still_left, &now, &stale_before)
             .await?;
+        if let Some(run) = &expired {
+            measure_run(lp, domain, RunOutcome::Expired, run);
+        }
         // An agent account shares on its own GitHub identity. Without one the
         // whole run would end in a refusal, so the runner hears it now. An
         // agent of the loops hears it where `personal` is set by name.
@@ -843,9 +872,9 @@ impl Engine {
     }
 
     /// The store half of [`Engine::automation_lease_take`]: claim the lease
-    /// and record a stale lease it replaced as expired. The expired record
-    /// carries `still_left`, what the newest run left that is still due, so
-    /// it does not break the chain of left items.
+    /// and record a stale lease it replaced as expired, answered beside the
+    /// take. The expired record carries `still_left`, what the newest run
+    /// left that is still due, so it does not break the chain of left items.
     async fn take_lease(
         &self,
         lp: Loop,
@@ -854,7 +883,7 @@ impl Engine {
         still_left: &[DueKey],
         now: &str,
         stale_before: &str,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<AutomationRun>)> {
         let store = self.store.lock().await;
         match store
             .take_automation_lease(id, lp.as_str(), holder, now, stale_before)
@@ -864,6 +893,7 @@ impl Engine {
             LeaseClaim::Acquired { token, replaced } => {
                 // A take that lands over a lease means that lease was stale:
                 // its runner stopped, and the history says so.
+                let mut expired = None;
                 if let Some(old) = replaced {
                     let run = AutomationRun {
                         started_at: old.taken_at.clone(),
@@ -885,8 +915,12 @@ impl Engine {
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
                         .await?;
+                    expired = Some(run);
                 }
-                Ok(json!({ "token": token, "renew_secs": LEASE_RENEW_SECS }))
+                Ok((
+                    json!({ "token": token, "renew_secs": LEASE_RENEW_SECS }),
+                    expired,
+                ))
             }
         }
     }
@@ -1064,6 +1098,7 @@ impl Engine {
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
             .await?;
         drop(store);
+        measure_run(lp, domain, report.outcome, &run);
         Ok(json!({ "domain": domain, "loop": lp, "run": run_json(&run) }))
     }
 
@@ -1830,6 +1865,7 @@ impl Engine {
             .items
             .into_iter()
             .partition(|(item, _)| left.iter().any(|l| same_item(l, item)));
+        metrics::loop_due(lp, domain, items.len());
         Ok(Due {
             left: still_left.len(),
             held: held_after_failures(&runs, &items),

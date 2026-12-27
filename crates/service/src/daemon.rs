@@ -996,6 +996,14 @@ pub async fn run_serve(
     if let Some(auth) = &accounts {
         install_display_names(&engine, auth);
     }
+    // The listing tells the metrics which loops have an agent. A later change
+    // in this process tells them by itself.
+    if let Some(auth) = &accounts
+        && crystalline_core::metrics::on()
+        && let Err(e) = auth.agents().await
+    {
+        tracing::warn!("the agents could not be read for the metrics: {e:#}");
+    }
     // Who may read each env-defined team domain on an instance with a GitHub
     // App, recorded before anything is served so a private one is closed
     // from its first request on. A private record that cannot be written

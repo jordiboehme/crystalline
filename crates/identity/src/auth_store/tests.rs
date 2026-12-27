@@ -8246,6 +8246,61 @@ async fn a_disabled_agents_token_resolves_to_nobody() {
     assert!(store.agent("nightly").await.unwrap().unwrap().disabled);
 }
 
+/// The metrics know which loops have an agent after every change here. A
+/// disabled agent opens nothing, so nobody waits for its runner. A change
+/// made beside this process shows with the next listing.
+#[tokio::test]
+async fn the_metrics_know_which_loops_have_an_agent() {
+    use crystalline_core::metrics;
+    let (store, _guard) = test_store().await;
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<Vec<(&str, String)>> {
+        recording
+            .points("crystalline.loop.runner.last_seen")
+            .into_iter()
+            .map(|point| point.tags)
+            .collect()
+    };
+    let lp = |name: &str| vec![("loop", name.to_string())];
+    let both = || vec![lp("evolve"), lp("reflect")];
+    let set = async |sql: &str| store.db.execute(sql, vec![]).await.unwrap();
+
+    store
+        .add_agent("one", None, AgentLoops::Reflect, "ada", "", 86_400)
+        .await
+        .unwrap();
+    assert_eq!(told(), [lp("reflect")]);
+    store
+        .add_agent("two", None, AgentLoops::Both, "ada", "", 86_400)
+        .await
+        .unwrap();
+    assert_eq!(told(), both());
+    store
+        .set_agent_loops("two", AgentLoops::Reflect)
+        .await
+        .unwrap();
+    assert_eq!(told(), [lp("reflect")]);
+    store
+        .set_agent_loops("two", AgentLoops::Evolve)
+        .await
+        .unwrap();
+    assert_eq!(told(), both());
+    store.remove_agent("one").await.unwrap();
+    assert_eq!(told(), [lp("evolve")]);
+    store.remove_agent("one").await.unwrap_err();
+    assert_eq!(told(), [lp("evolve")]);
+
+    set("UPDATE agents SET disabled = 1").await;
+    assert_eq!(told(), [lp("evolve")], "changed beside this store");
+    store.agents().await.unwrap();
+    assert!(told().is_empty());
+    set("UPDATE agents SET disabled = 0").await;
+    store.agent("two").await.unwrap();
+    assert!(told().is_empty(), "one agent says nothing about the others");
+    store.agents().await.unwrap();
+    assert_eq!(told(), [lp("evolve")]);
+}
+
 /// The orphan sweep covers agents: a token row whose agent is gone is
 /// pruned, so an agent made later under that name inherits nothing.
 #[tokio::test]

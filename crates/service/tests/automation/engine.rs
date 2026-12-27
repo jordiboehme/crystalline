@@ -9,6 +9,8 @@ use crystalline_core::automation::{
     FailureKind, HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
 };
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
+use crystalline_core::metrics;
+use crystalline_core::metrics::testing::{Recording, record_all};
 use crystalline_core::time::{self, OffsetStamp};
 use crystalline_index::TursoStore;
 use crystalline_service::engine::ShareActor;
@@ -2222,4 +2224,189 @@ async fn an_item_left_long_ago_stays_left_after_fifty_more_runs() {
         assert_eq!(s["due"], false, "{outcome:?}: {s}");
         assert_eq!(s["left_for_person"], 1, "{outcome:?}: {s}");
     }
+}
+
+// --- the metrics of the loops (0.42.0) ---------------------------------------
+
+const RUNS: &str = "crystalline.loop.run.duration";
+const COST: &str = "crystalline.loop.cost";
+const TOKENS: &str = "crystalline.loop.tokens";
+const LAST_SEEN: &str = "crystalline.loop.runner.last_seen";
+
+/// The points of `name` as `value tag tag ..`, so a tag too many shows.
+fn told(recording: &Recording, name: &str) -> Vec<String> {
+    recording
+        .points(name)
+        .iter()
+        .map(|point| {
+            let tags: Vec<&str> = point.tags.iter().map(|(_, v)| v.as_str()).collect();
+            format!("{} {}", point.value, tags.join(" "))
+        })
+        .collect()
+}
+
+/// A run is measured once, when its record was accepted: from the take of
+/// its lease on the server's clock, whatever the runner's clock says. A
+/// record that is refused, also the same one sent again, is measured by
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_run_is_measured_once() {
+    use crystalline_core::automation::{Billing, ModelUsage};
+    let recording = record_all(metrics::Options { domains: true });
+    let fx = reflecting().await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "k8s").await;
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(90)));
+
+    let used = |input: u64| ModelUsage {
+        model: "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/x".to_string(),
+        input: Some(input),
+        output: None,
+        cache_read: None,
+        cache_write: None,
+        cost_microusd: Some(12_346),
+        billing: Some(Billing::Api),
+    };
+    let mut sent = report(RunOutcome::Done, 0, "Done: 0.");
+    sent.started_at = "2026-10-21T09:00:00+00:00".to_string();
+    sent.usage = vec![used(9), used(4)];
+    let send = async |token: &str| {
+        fx.engine
+            .automation_run_record(Loop::Reflect, "eng", token, &sent, &Scope::Unrestricted)
+            .await
+    };
+    send("not-the-token").await.unwrap_err();
+    for name in [RUNS, COST, TOKENS] {
+        assert!(told(&recording, name).is_empty(), "{name}: refused");
+    }
+
+    send(&token).await.unwrap();
+    send(&token).await.unwrap_err();
+    assert_eq!(told(&recording, RUNS), ["90 reflect done eng"]);
+    // Two entries of one name are two additions to one counter.
+    assert_eq!(
+        told(&recording, TOKENS),
+        ["9 reflect other input eng", "4 reflect other input eng"]
+    );
+    assert_eq!(
+        told(&recording, COST),
+        ["0.012346 reflect other api eng"; 2]
+    );
+}
+
+/// A run whose runner stopped is one `expired` run without cost, told when
+/// the next run takes the lease over and as long as its runner renewed it.
+/// The record its runner sends too late adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lease_that_is_taken_over_is_one_expired_run() {
+    let recording = record_all(metrics::Options { domains: false });
+    let fx = reflecting().await;
+    let old = take(&fx.engine, Loop::Reflect, "eng", "k8s").await;
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(120)));
+    fx.engine
+        .automation_lease_renew(Loop::Reflect, "eng", &old, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(1200)));
+    assert!(told(&recording, RUNS).is_empty(), "nobody took it over yet");
+
+    let new = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let late = report(RunOutcome::Done, 1, "late");
+    fx.engine
+        .automation_run_record(Loop::Reflect, "eng", &old, &late, &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert_eq!(told(&recording, RUNS), ["120 reflect expired"]);
+    assert!(told(&recording, COST).is_empty());
+    assert!(told(&recording, TOKENS).is_empty());
+
+    // A lease that is given back without a record was no run.
+    fx.engine
+        .automation_lease_release(Loop::Reflect, "eng", &new, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(told(&recording, RUNS).len(), 1);
+}
+
+/// The clock went back during a run: the run counts, with no time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ends_before_it_starts_took_no_time() {
+    let recording = record_all(metrics::Options { domains: false });
+    let fx = reflecting().await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "k8s").await;
+    fx.engine
+        .set_automation_now(Some(start() - time::seconds(60)));
+    let failed = report(RunOutcome::Failed, 0, "x");
+    record(&fx.engine, Loop::Reflect, "eng", &token, failed).await;
+    assert_eq!(told(&recording, RUNS), ["0 reflect failed"]);
+}
+
+/// Only an agent that runs the loop is its runner: neither the machine owner
+/// (whose question is also the webhook trigger's), nor an account, nor the
+/// overview a page of the web UI asks for moves `last_seen`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_agents_question_moves_last_seen() {
+    use crystalline_service::rest::AgentLoops;
+    let recording = record_all(metrics::Options { domains: true });
+    let ages = || -> Vec<(String, f64)> {
+        recording
+            .points(LAST_SEEN)
+            .into_iter()
+            .map(|point| {
+                assert_eq!(point.tags.len(), 1, "only the loop: {point:?}");
+                (point.tags[0].1.clone(), point.value)
+            })
+            .collect()
+    };
+    let loops = || -> Vec<String> { ages().into_iter().map(|(lp, _)| lp).collect() };
+    let fx = reflecting().await;
+    assert!(ages().is_empty(), "no agent, no series");
+    let auth = with_agents(&fx).await;
+    assert_eq!(loops(), ["evolve", "reflect"]);
+
+    let added = std::time::Instant::now();
+    let keeper = Scope::User {
+        account: "keeper".into(),
+        admin: true,
+    };
+    for lp in [Loop::Reflect, Loop::Evolve] {
+        for scope in [&Scope::Unrestricted, &keeper] {
+            fx.engine.automation_status(lp, &[], scope).await.unwrap();
+        }
+    }
+    fx.engine
+        .automation_overview("eng", &keeper, None, true)
+        .await
+        .unwrap();
+    // An agent of the other loop is no runner of this one.
+    let curator = agent_scope("curator", AgentLoops::Reflect);
+    let _ = fx
+        .engine
+        .automation_status(Loop::Evolve, &[], &curator)
+        .await;
+    let since = added.elapsed().as_secs_f64();
+    for (lp, age) in ages() {
+        assert!(age >= since, "{lp}: {age} < {since}");
+    }
+
+    let asked = std::time::Instant::now();
+    fx.engine
+        .automation_status_with(Loop::Reflect, &[], &curator, false, false)
+        .await
+        .unwrap();
+    let [(_, evolve), (_, reflect)] = ages()[..] else {
+        panic!("two loops");
+    };
+    let since = asked.elapsed().as_secs_f64();
+    assert!(reflect <= since, "{reflect} > {since}");
+    assert!(evolve > since, "evolve was not asked for");
+
+    auth.remove_agent("curator").await.unwrap();
+    assert_eq!(loops(), ["evolve", "reflect"], "nightly runs both");
+    auth.remove_agent("nightly").await.unwrap();
+    assert_eq!(loops(), ["evolve"]);
+    auth.remove_agent("writer").await.unwrap();
+    assert!(loops().is_empty());
 }

@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 #[cfg(doc)]
 use super::Spec;
@@ -59,6 +60,8 @@ pub fn record_all(options: Options) -> Recording {
         domains: options.domains,
         output: Output::Test(Mutex::default()),
         gauges: Arc::default(),
+        started: Instant::now(),
+        models: Mutex::default(),
     });
     set_current(Some(Arc::clone(&state)));
     ON.store(true, Ordering::Relaxed);

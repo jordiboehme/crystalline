@@ -19,6 +19,8 @@
 //! tokens at once: enough to roll one over without a gap, and no more.
 
 use anyhow::{Context, Result, anyhow};
+use crystalline_core::automation::Loop;
+use crystalline_core::metrics;
 use crystalline_core::time::{self, Stamp};
 use turso::Value;
 
@@ -466,6 +468,7 @@ impl AuthStore {
         }
         .await;
         let issued = self.db.finish(result).await?;
+        self.tell_runners().await;
         let agent = Agent {
             name,
             display,
@@ -652,10 +655,26 @@ impl AuthStore {
             Ok(())
         }
         .await;
-        self.db.finish(result).await
+        self.db.finish(result).await?;
+        self.tell_runners().await;
+        Ok(())
     }
 
-    /// Every agent with its tokens, by name.
+    /// Tell the metrics which loops have an agent, after a change of the
+    /// agents. A read that fails is no fault of the change: the next listing
+    /// or question tells them. The caller holds the guard, so two changes
+    /// are told in their order.
+    async fn tell_runners(&self) {
+        if metrics::on()
+            && let Err(e) = self.agents_locked(None).await
+        {
+            tracing::debug!("the agents could not be read for the metrics: {e:#}");
+        }
+    }
+
+    /// Every agent with its tokens, by name. The metrics learn from it which
+    /// loops have an agent, so an agent the command line added or removed
+    /// beside this process shows there too.
     pub async fn agents(&self) -> Result<Vec<Agent>> {
         self.agents_where(None).await
     }
@@ -698,6 +717,7 @@ impl AuthStore {
                 ],
             )
             .await?;
+        self.tell_runners().await;
         Ok(())
     }
 
@@ -726,8 +746,13 @@ impl AuthStore {
 
     /// The agents (all, or the one named) with their tokens.
     async fn agents_where(&self, name: Option<&str>) -> Result<Vec<Agent>> {
-        let now = time::now().unix_seconds();
         let _guard = self.lock().await;
+        self.agents_locked(name).await
+    }
+
+    /// [`AuthStore::agents_where`] for a caller that holds the guard.
+    async fn agents_locked(&self, name: Option<&str>) -> Result<Vec<Agent>> {
+        let now = time::now().unix_seconds();
         let (agent_sql, token_sql, params) = match name {
             Some(name) => (
                 format!("SELECT {AGENT_COLUMNS} FROM agents WHERE name = ?1"),
@@ -765,6 +790,14 @@ impl AuthStore {
             {
                 owner.tokens.push(token);
             }
+        }
+        if name.is_none() && metrics::on() {
+            // A disabled agent opens nothing, so its runner cannot ask and
+            // nobody waits for it.
+            let runs =
+                |lp: fn(AgentLoops) -> bool| agents.iter().any(|a| !a.disabled && lp(a.loops));
+            metrics::loop_has_agent(Loop::Reflect, runs(AgentLoops::reflect));
+            metrics::loop_has_agent(Loop::Evolve, runs(AgentLoops::evolve));
         }
         Ok(agents)
     }

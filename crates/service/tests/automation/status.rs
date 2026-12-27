@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::automation::Loop;
+use crystalline_core::metrics;
 use crystalline_core::time;
 use crystalline_index::{Store, TursoStore};
 use crystalline_service::params::{DiscussParams, WriteReflectionParams};
@@ -198,6 +199,44 @@ async fn a_status_answers_while_the_writer_lock_is_held_on_postgres() {
     same_under_the_held_lock(&alpha.engine, Loop::Evolve, "vnotes").await;
     let elsewhere = same_under_the_held_lock(&beta.engine, Loop::Reflect, "eng").await;
     assert_eq!(elsewhere["domains"][0]["runs_on"], "alpha", "{elsewhere}");
+}
+
+/// The due number of the metrics is the one a status or a take worked out
+/// anyway. A status without counts leaves it as it is, and reading the
+/// metric counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_due_metric_is_the_number_that_was_counted_anyway() {
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<(Vec<(&str, String)>, f64)> {
+        recording
+            .points("crystalline.loop.due")
+            .into_iter()
+            .map(|point| (point.tags, point.value))
+            .collect()
+    };
+    let of = |lp: &str, items: f64| {
+        let tags = vec![("loop", lp.to_string()), ("domain", "eng".to_string())];
+        (tags, items)
+    };
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let fx = reflecting_on(Arc::new(Mutex::new(store))).await;
+    let before = fx.engine.due_detections();
+    status_with(&fx.engine, Loop::Reflect, false).await;
+    assert_eq!(told(), [], "nothing was counted");
+
+    let counted = status_with(&fx.engine, Loop::Reflect, true).await;
+    let counts = &counted["domains"][0]["counts"];
+    let items = ["waiting_for_the_agent", "feedback", "updates", "stale"]
+        .iter()
+        .map(|kind| counts[kind].as_f64().unwrap())
+        .sum::<f64>();
+    assert!(items > 0.0, "{counted}");
+    assert_eq!(told(), [of("reflect", items)]);
+    status_with(&fx.engine, Loop::Reflect, false).await;
+    assert_eq!(told(), [of("reflect", items)]);
+    status_with(&fx.engine, Loop::Evolve, true).await;
+    assert_eq!(told(), [of("evolve", 0.0), of("reflect", items)]);
+    assert_eq!(fx.engine.due_detections(), before + 2);
 }
 
 /// `counts: false` answers the lease, the last run and where the loop runs,

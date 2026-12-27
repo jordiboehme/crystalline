@@ -79,6 +79,30 @@ fn the_daemon_sends_its_metrics() {
     stop(&mut serve);
 }
 
+/// The daemon knows the agents of the loops from its start, before one asks
+/// for anything: a runner that never came back is what the alarm is for.
+#[test]
+fn an_agent_that_never_asks_is_told_from_the_start() {
+    const LAST_SEEN: &str = "crystalline.loop.runner.last_seen";
+    let env = Env::new("mxagent").with_var("CRYSTALLINE_AUTH_MCP", "true");
+    let (ok, out, err) = env.run_full(&["agents", "add", "nightly", "--loops", "evolve"]);
+    assert!(ok, "{out}{err}");
+    let receiver = Receiver::start(Behaviour::Take);
+    let mut serve = serve(
+        &env,
+        "info",
+        &[ON, (ENDPOINT, &receiver.url()), (INTERVAL, "500")],
+    );
+    wait_until("told the runner", &serve, || {
+        !receiver.points(LAST_SEEN).is_empty()
+    });
+    for point in receiver.points(LAST_SEEN) {
+        assert_eq!(point.tags, [("loop".into(), "evolve".into())].into());
+    }
+    serve.wait_ready();
+    stop(&mut serve);
+}
+
 #[test]
 fn an_inherited_endpoint_alone_sends_nothing() {
     let env = Env::new("mxoff");

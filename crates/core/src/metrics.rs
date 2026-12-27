@@ -15,14 +15,14 @@
 //! in `crystalline-service`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-#[cfg(any(test, feature = "testing"))]
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
+
+use crate::automation::{Loop, ModelUsage, OTHER_MODEL, RunOutcome, clean_model};
 
 use self::gauges::{Gauges, Reading, Watch, change_gauge, watch_gauge};
 
@@ -303,10 +303,6 @@ enum TagValue<'a> {
 }
 
 impl TagValue<'_> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first reading with a borrowed tag uses it")
-    )]
     fn into_owned(self) -> TagValue<'static> {
         match self {
             TagValue::Text(text) => TagValue::Text(Cow::Owned(text.into_owned())),
@@ -699,6 +695,139 @@ pub fn github_rate_limit(resource: &str, remaining: u64) {
     });
 }
 
+/// A run of `lp` on `domain` was recorded, `elapsed` after it took its lease.
+pub fn loop_run(lp: Loop, outcome: RunOutcome, domain: &str, elapsed: Duration) {
+    record(
+        &LOOP_RUN,
+        elapsed.as_secs_f64(),
+        &[
+            ("loop", lp.as_str().into()),
+            ("outcome", outcome.as_str().into()),
+            ("domain", domain.into()),
+        ],
+    );
+}
+
+/// How many model ids are told apart in one process; every later one is
+/// [`OTHER_MODEL`]. The id is free text of the runner's.
+const MODELS_MAX: usize = 20;
+
+/// What a recorded run used. Entries of one model add up. A number that is
+/// not known is left out, and a cost also when nobody said how it is paid:
+/// a price nobody pays and a bill must not be added up.
+pub fn loop_usage(lp: Loop, domain: &str, usage: &[ModelUsage]) {
+    if !on() {
+        return;
+    }
+    for used in usage {
+        let tokens = [
+            ("input", used.input),
+            ("output", used.output),
+            ("cache_read", used.cache_read),
+            ("cache_write", used.cache_write),
+        ];
+        let cost = used.cost_microusd.zip(used.billing);
+        if cost.is_none() && tokens.iter().all(|(_, count)| count.is_none()) {
+            continue;
+        }
+        let model = sent_model(&used.model);
+        for (kind, count) in tokens {
+            let Some(count) = count else { continue };
+            record(
+                &LOOP_TOKENS,
+                count as f64,
+                &[
+                    ("loop", lp.as_str().into()),
+                    ("model", model.as_str().into()),
+                    ("kind", kind.into()),
+                    ("domain", domain.into()),
+                ],
+            );
+        }
+        if let Some((millionths, billing)) = cost {
+            record(
+                &LOOP_COST,
+                millionths as f64 / 1e6,
+                &[
+                    ("loop", lp.as_str().into()),
+                    ("model", model.as_str().into()),
+                    ("billing", billing.as_str().into()),
+                    ("domain", domain.into()),
+                ],
+            );
+        }
+    }
+}
+
+/// The name `model` is sent under: cleaned, and [`OTHER_MODEL`] once
+/// [`MODELS_MAX`] others were sent.
+fn sent_model(model: &str) -> String {
+    let model = clean_model(model);
+    let mut known = model == OTHER_MODEL;
+    if !known {
+        with_state(|state| {
+            let mut models = state.models.lock().unwrap_or_else(PoisonError::into_inner);
+            known = models.contains(&model)
+                || (models.len() < MODELS_MAX && models.insert(model.clone()));
+        });
+    }
+    if known {
+        model
+    } else {
+        OTHER_MODEL.to_string()
+    }
+}
+
+fn loop_tags(lp: Loop) -> Vec<Tag<'static>> {
+    vec![("loop", lp.as_str().into())]
+}
+
+/// An agent that runs `lp` asked for its work. The gauge tells the seconds
+/// since then, also for an agent [`loop_has_agent`] was not told about.
+pub fn runner_asked(lp: Loop) {
+    if !on() {
+        return;
+    }
+    let asked = Reading::Since(Instant::now());
+    change_gauge(&LOOP_LAST_SEEN, |readings| {
+        readings.insert(loop_tags(lp), asked);
+    });
+}
+
+/// Whether there is an agent that runs `lp`. Without one there is no series.
+/// Until the first question the gauge tells the seconds since the start of
+/// the metrics. More agents change nothing.
+pub fn loop_has_agent(lp: Loop, yes: bool) {
+    with_state(|state| {
+        let started = Reading::Since(state.started);
+        change_gauge(&LOOP_LAST_SEEN, |readings| {
+            if yes {
+                readings.entry(loop_tags(lp)).or_insert(started);
+            } else {
+                readings.remove(&loop_tags(lp));
+            }
+        });
+    });
+}
+
+/// How long the number of due items is told after it was counted. A runner
+/// that watches makes the server count far more often, so an older number
+/// means that nobody asks any more, or that the domain is gone.
+const DUE_LASTS: Duration = Duration::from_secs(60 * 60);
+
+/// The server counted `items` that are due for `lp` on `domain`.
+pub fn loop_due(lp: Loop, domain: &str, items: usize) {
+    if !on() {
+        return;
+    }
+    let mut tags = loop_tags(lp);
+    tags.push(("domain", TagValue::from(domain).into_owned()));
+    let end = Instant::now() + DUE_LASTS;
+    change_gauge(&LOOP_DUE, |readings| {
+        readings.insert(tags, Reading::Until(end, items as f64));
+    });
+}
+
 /// Record one value of a histogram or add `value` to a counter.
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     with_state(|state| {
@@ -726,6 +855,9 @@ struct State {
     domains: bool,
     output: Output,
     gauges: Arc<Gauges>,
+    started: Instant,
+    /// The model ids that were sent, at most [`MODELS_MAX`].
+    models: Mutex<BTreeSet<String>>,
 }
 
 impl State {
@@ -739,6 +871,8 @@ impl State {
             domains: options.domains,
             output: Output::Meter(instruments),
             gauges,
+            started: Instant::now(),
+            models: Mutex::default(),
         }
     }
 }
@@ -840,6 +974,7 @@ mod tests {
 
     use super::testing::{Point, record_all};
     use super::*;
+    use crate::automation::Billing;
 
     pub(super) const NO_DOMAINS: Options = Options { domains: false };
     pub(super) const DOMAINS: Options = Options { domains: true };
@@ -1211,6 +1346,239 @@ mod tests {
         assert_eq!(limits(), [], "nothing until the next answer");
         github_rate_limit("core", 30);
         assert_eq!(limits(), [left("core", 30.0)]);
+    }
+
+    fn used(model: &str) -> ModelUsage {
+        ModelUsage {
+            model: model.to_string(),
+            input: None,
+            output: None,
+            cache_read: None,
+            cache_write: None,
+            cost_microusd: None,
+            billing: None,
+        }
+    }
+
+    #[test]
+    fn a_loop_run_names_its_loop_its_outcome_and_with_the_option_its_domain() {
+        for (options, domain) in [(NO_DOMAINS, None), (DOMAINS, Some(("domain", "docs")))] {
+            let recording = record_all(options);
+            let took = Duration::from_millis(90_500);
+            loop_run(Loop::Evolve, RunOutcome::StoppedAtCap, "docs", took);
+            let mut tags = vec![("loop", "evolve"), ("outcome", "stopped_at_cap")];
+            tags.extend(domain);
+            assert_eq!(recording.points(LOOP_RUN.name), [point(90.5, &tags)]);
+        }
+    }
+
+    #[test]
+    fn what_a_run_used_is_told_by_kind_and_its_cost_in_dollars() {
+        let recording = record_all(DOMAINS);
+        let usage = [
+            ModelUsage {
+                input: Some(300),
+                output: Some(50),
+                cache_read: Some(600),
+                cache_write: Some(100),
+                cost_microusd: Some(12_346),
+                billing: Some(Billing::Api),
+                ..used("haiku")
+            },
+            // Without `billing` nobody can say what the cost means.
+            ModelUsage {
+                output: Some(7),
+                cost_microusd: Some(5),
+                ..used("sonnet")
+            },
+            ModelUsage {
+                cost_microusd: Some(2_000_000),
+                billing: Some(Billing::Plan),
+                ..used("sonnet")
+            },
+            ModelUsage {
+                billing: Some(Billing::Api),
+                ..used("silent")
+            },
+        ];
+        loop_usage(Loop::Reflect, "docs", &usage);
+
+        let tokens = |model: &str, kind: &str, count: f64| {
+            let tags = [
+                ("loop", "reflect"),
+                ("model", model),
+                ("kind", kind),
+                ("domain", "docs"),
+            ];
+            point(count, &tags)
+        };
+        assert_eq!(
+            recording.points(LOOP_TOKENS.name),
+            [
+                tokens("haiku", "input", 300.0),
+                tokens("haiku", "output", 50.0),
+                tokens("haiku", "cache_read", 600.0),
+                tokens("haiku", "cache_write", 100.0),
+                tokens("sonnet", "output", 7.0),
+            ]
+        );
+        let cost = |model: &str, billing: &str, dollars: f64| {
+            let tags = [
+                ("loop", "reflect"),
+                ("model", model),
+                ("billing", billing),
+                ("domain", "docs"),
+            ];
+            point(dollars, &tags)
+        };
+        assert_eq!(
+            recording.points(LOOP_COST.name),
+            [cost("haiku", "api", 0.012346), cost("sonnet", "plan", 2.0)]
+        );
+    }
+
+    /// `other`, an address with an account number and an entry that says
+    /// nothing take none of the 20 places.
+    #[test]
+    fn the_21st_model_is_other_and_the_first_20_stay() {
+        let recording = record_all(NO_DOMAINS);
+        let tell = |model: &str| {
+            let usage = ModelUsage {
+                input: Some(1),
+                ..used(model)
+            };
+            loop_usage(Loop::Evolve, "docs", &[usage]);
+        };
+        let models = || -> Vec<String> {
+            recording
+                .points(LOOP_TOKENS.name)
+                .into_iter()
+                .map(|point| point.tags[1].1.clone())
+                .collect()
+        };
+        tell("other");
+        tell("arn:aws:bedrock:eu-west-1:123456789012:inference-profile/x");
+        loop_usage(Loop::Evolve, "docs", &[used("silent")]);
+        let first: Vec<String> = (1..=20).map(|n| format!("m{n}")).collect();
+        for model in &first {
+            tell(model);
+        }
+        for model in ["m21", "m22", "m1", "m20", "m21"] {
+            tell(model);
+        }
+        let mut expected = vec!["other".to_string(); 2];
+        expected.extend(first);
+        expected.extend(["other", "other", "m1", "m20", "other"].map(String::from));
+        assert_eq!(models(), expected);
+    }
+
+    #[test]
+    fn a_runner_is_last_seen_when_it_asked() {
+        let recording = record_all(NO_DOMAINS);
+        let seen = || recording.points(LOOP_LAST_SEEN.name);
+        let age = |lp: &str| -> f64 {
+            let found = seen();
+            let point = found.iter().find(|p| p.tags == [("loop", lp.to_string())]);
+            point.unwrap_or_else(|| panic!("no {lp}: {found:?}")).value
+        };
+        let pause = Duration::from_millis(30);
+        loop_has_agent(Loop::Reflect, false);
+        assert_eq!(seen(), [], "no agent, no series");
+
+        // One that never asked counts from the start of the metrics.
+        std::thread::sleep(pause);
+        loop_has_agent(Loop::Reflect, true);
+        assert!(age("reflect") >= pause.as_secs_f64());
+        assert_eq!(seen().len(), 1, "evolve has none");
+
+        let before = Instant::now();
+        runner_asked(Loop::Reflect);
+        assert!(age("reflect") <= before.elapsed().as_secs_f64());
+
+        // Another agent for the loop is no question.
+        std::thread::sleep(pause);
+        loop_has_agent(Loop::Reflect, true);
+        let since_asked = age("reflect");
+        assert!(since_asked >= pause.as_secs_f64());
+        assert!(since_asked <= before.elapsed().as_secs_f64());
+
+        // An agent this process has not heard of shows with its question.
+        runner_asked(Loop::Evolve);
+        assert_eq!(seen().len(), 2);
+        loop_has_agent(Loop::Reflect, false);
+        assert_eq!(seen().len(), 1);
+        age("evolve");
+    }
+
+    #[test]
+    fn what_is_due_is_added_up_or_told_by_domain() {
+        let due = |domain: Option<&'static str>, items: f64| {
+            let mut tags = vec![("loop", "reflect")];
+            tags.extend(domain.map(|domain| ("domain", domain)));
+            point(items, &tags)
+        };
+        for (options, both, one) in [
+            (NO_DOMAINS, vec![due(None, 7.0)], due(None, 4.0)),
+            (
+                DOMAINS,
+                vec![due(Some("docs"), 3.0), due(Some("team"), 4.0)],
+                due(Some("team"), 4.0),
+            ),
+        ] {
+            let recording = record_all(options);
+            let told = || recording.points(LOOP_DUE.name);
+            loop_due(Loop::Reflect, "docs", 9);
+            loop_due(Loop::Reflect, "docs", 3);
+            loop_due(Loop::Reflect, "team", 4);
+            assert_eq!(told(), both);
+
+            // The number of `docs` is as old as `minutes` now.
+            let age = |minutes: u64| {
+                let moved = Duration::from_secs(minutes * 60);
+                change_gauge(&LOOP_DUE, |readings| {
+                    for (tags, reading) in readings.iter_mut() {
+                        let Reading::Until(end, _) = reading else {
+                            panic!("a due number has an end: {reading:?}");
+                        };
+                        if tags.contains(&("domain", "docs".into())) {
+                            let Some(earlier) = end.checked_sub(moved) else {
+                                panic!("this machine started less than an hour ago");
+                            };
+                            *end = earlier;
+                        }
+                    }
+                });
+            };
+            age(59);
+            assert_eq!(told(), both, "59 minutes old");
+            age(2);
+            assert_eq!(told(), [one], "61 minutes old");
+        }
+    }
+
+    #[test]
+    fn nothing_about_a_loop_is_kept_while_off() {
+        let recording = record_all(NO_DOMAINS);
+        ON.store(false, Ordering::Relaxed);
+        loop_run(Loop::Evolve, RunOutcome::Done, "docs", Duration::ZERO);
+        let usage = ModelUsage {
+            input: Some(1),
+            ..used("m")
+        };
+        loop_usage(Loop::Evolve, "docs", &[usage]);
+        runner_asked(Loop::Evolve);
+        loop_has_agent(Loop::Evolve, true);
+        loop_due(Loop::Evolve, "docs", 1);
+        ON.store(true, Ordering::Relaxed);
+        for spec in [
+            &LOOP_RUN,
+            &LOOP_COST,
+            &LOOP_TOKENS,
+            &LOOP_LAST_SEEN,
+            &LOOP_DUE,
+        ] {
+            assert_eq!(recording.points(spec.name), [], "{}", spec.name);
+        }
     }
 
     #[test]
