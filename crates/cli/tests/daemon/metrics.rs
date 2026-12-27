@@ -110,6 +110,7 @@ fn an_agent_that_never_asks_is_told_from_the_start() {
 fn the_people_are_counted_only_when_asked_for() {
     const ACCOUNTS: &str = "crystalline.users.accounts";
     const ACTIVE: &str = "crystalline.users.active";
+    const FREQUENCY: &str = "crystalline.users.frequency";
     for usage in ["true", "false"] {
         let env = Env::new("mxusage");
         let (ok, out, err) = env.run_full(&["users", "add", "carol", "--mcp-token", "agent"]);
@@ -128,7 +129,9 @@ fn the_people_are_counted_only_when_asked_for() {
         serve.wait_ready();
         if usage == "true" {
             wait_until("counted the accounts", &serve, || {
-                !receiver.points(ACCOUNTS).is_empty() && !receiver.points(ACTIVE).is_empty()
+                [ACCOUNTS, ACTIVE, FREQUENCY]
+                    .iter()
+                    .all(|metric| !receiver.points(metric).is_empty())
             });
             assert_eq!(receiver.points(ACCOUNTS)[0].value, 1.0);
             let told: BTreeMap<String, f64> = receiver
@@ -139,6 +142,13 @@ fn the_people_are_counted_only_when_asked_for() {
                 .collect();
             let nobody = ["1h", "1d", "7d", "30d"].map(|period| (period.to_string(), 0.0));
             assert_eq!(told, nobody.into());
+            let told: BTreeMap<String, f64> = receiver
+                .points(FREQUENCY)
+                .into_iter()
+                .map(|point| (point.tags["days"].clone(), point.value))
+                .collect();
+            let nobody = ["1", "2-4", "5-11", "12-30"].map(|days| (days.to_string(), 0.0));
+            assert_eq!(told, nobody.into());
         } else {
             let before = receiver.requests();
             wait_until("sent twice more", &serve, || {
@@ -146,6 +156,7 @@ fn the_people_are_counted_only_when_asked_for() {
             });
             assert!(receiver.points(ACCOUNTS).is_empty());
             assert!(receiver.points(ACTIVE).is_empty());
+            assert!(receiver.points(FREQUENCY).is_empty());
         }
         stop(&mut serve);
     }

@@ -25,8 +25,9 @@
 //! for v4 and the table dropped by hand.
 //!
 //! v5 (0.42.0) adds `account_use`, when each account was last active, per
-//! program. Going back to a binary that knows only v4 needs the ledger row
-//! for v5 and the table dropped by hand.
+//! program, and `account_day`, on which days it was active. Going back to a
+//! binary that knows only v4 needs the ledger row for v5 and the two tables
+//! dropped by hand.
 
 use crystalline_index::postgres::{Migration, MigrationSet};
 
@@ -91,6 +92,7 @@ pub const AUTH_TABLES: &[&str] = &[
     "invites",
     "account_provision",
     "account_use",
+    "account_day",
 ];
 
 const AUTH_V1: &str = r#"
@@ -300,5 +302,10 @@ CREATE TABLE IF NOT EXISTS account_use (
     last_active_at BIGINT NOT NULL,
     last_visit_at BIGINT NOT NULL,
     PRIMARY KEY (account, program)
+);
+CREATE TABLE IF NOT EXISTS account_day (
+    account TEXT COLLATE "C" NOT NULL,
+    day BIGINT NOT NULL,
+    PRIMARY KEY (account, day)
 );
 "#;

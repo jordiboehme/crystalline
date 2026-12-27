@@ -1,16 +1,17 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crystalline_core::metrics::Options;
-use crystalline_core::metrics::testing::{Recording, record_all};
+use crystalline_core::metrics::testing::{Point, Recording, record_all};
 
 use super::*;
 use crate::auth_store::{AgentLoops, Role, test_backend, test_store};
 
-/// Any time, as Unix seconds.
+/// Any time, as Unix seconds: 8 in the morning in UTC.
 const START: i64 = 1_800_000_000;
 const HOUR: i64 = 60 * MINUTE;
 
 const ACTIVE: &str = "crystalline.users.active";
+const FREQUENCY: &str = "crystalline.users.frequency";
 const VISITS: &str = "crystalline.users.visits";
 const ACTIONS: &str = "crystalline.users.actions";
 const ACCOUNTS: &str = "crystalline.users.accounts";
@@ -112,6 +113,16 @@ fn active(recording: &Recording) -> BTreeMap<String, [f64; 4]> {
         active.entry(access).or_insert([-1.0; 4])[at] = point.value;
     }
     active
+}
+
+/// The people who came on 1, 2 to 4, 5 to 11 and 12 to 30 days.
+fn frequency(recording: &Recording) -> [f64; 4] {
+    let points = recording.points(FREQUENCY);
+    assert_eq!(points.len(), 4, "always all four");
+    ["1", "2-4", "5-11", "12-30"].map(|days| {
+        let of_these = |point: &&Point| point.tags == [("days", days.to_string())];
+        points.iter().find(of_these).unwrap().value
+    })
 }
 
 fn people(expected: &[(&str, [f64; 4])]) -> BTreeMap<String, [f64; 4]> {
@@ -360,7 +371,7 @@ async fn many_actions_in_a_minute_write_one_row_once() {
         server.at(START + second * 59 / 99);
         server.read("ada", Door::Web).await;
     }
-    assert_eq!(store.calls() - before, 2, "who it is, and the row");
+    assert_eq!(store.calls() - before, 3, "who it is, the row and the day");
     assert_eq!(recording.points(ACTIONS).len(), 100);
     let row = |at| AccountUse {
         account: "ada".into(),
@@ -547,10 +558,19 @@ async fn nothing_is_kept_of_a_visit_that_ended() {
     server.read("ada", Door::Web).await;
     assert_eq!(recording.points(VISITS).len(), 3);
     assert_eq!(server.counter.seen.len(), 2);
+    let mut of: Vec<&String> = server.counter.days.keys().collect();
+    of.sort();
+    assert_eq!(of, ["ada", "bob"]);
 
     server.count_at(START + 41 * MINUTE).await;
     assert!(server.counter.seen.is_empty());
     assert!(server.counter.people.is_empty());
+    store.remove_user("ada").await.unwrap();
+    server.count_at(START + 46 * MINUTE).await;
+    let of: Vec<&String> = server.counter.days.keys().collect();
+    assert_eq!(of, ["bob"], "a removed account is forgotten");
+    server.count_at(START + DAY).await;
+    assert!(server.counter.days.is_empty(), "yesterday is forgotten");
 }
 
 /// A clock that jumps back starts no visit and writes no row back, and the
@@ -672,10 +692,14 @@ fn there_are_never_more_active_people_than_accounts() {
         })
         .into();
     for (accounts, expected) in [(1, 2), (2, 2), (5, 5)] {
-        let counts = people_counts(&uses, &BTreeSet::new(), START, accounts);
+        let counts = people_counts(&uses, &BTreeSet::new(), START, accounts, &[1, 0]);
         assert!(counts.active.contains(&("30d", ANY.to_string(), 2)));
         assert_eq!(counts.accounts, expected);
     }
+    // The days are read on their own too: a third person can come before.
+    let counts = people_counts(&uses, &BTreeSet::new(), START, 2, &[1, 3, 30]);
+    assert_eq!(counts.frequency, [1, 1, 0, 1]);
+    assert_eq!(counts.accounts, 3);
 }
 
 /// A stop gives up a count of the people that is under way, counts what
@@ -719,9 +743,172 @@ async fn old_uses_are_forgotten_without_counting() {
             .note_account_use("ada", program, at, at)
             .await
             .unwrap();
+        store.note_account_day("ada", at / DAY).await.unwrap();
     }
     forget_old_uses(store.clone()).await;
+    assert_eq!(store.account_days(0).await.unwrap(), [2]);
     let uses = store.account_uses(0).await.unwrap();
     let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
     assert_eq!(left, ["glean", "web"]);
+}
+
+#[tokio::test]
+async fn people_are_grouped_by_their_days() {
+    let recording = record();
+    let on = [1, 2, 4, 5, 11, 12, 30];
+    let names = on.map(|days| format!("p{days}"));
+    let (store, _guard) = store_with(&names.each_ref().map(|name| &**name)).await;
+    add(&store, &["never"]).await;
+    let mut server = Server::start(&store).await;
+    assert_eq!(frequency(&recording), [0.0; 4], "nobody came yet");
+    for ago in (0..30).rev() {
+        server.at(START - ago * DAY);
+        for (name, days) in names.iter().zip(on) {
+            if ago < days {
+                server.read(name, Door::Web).await;
+            }
+        }
+    }
+    server.count_at(START).await;
+    assert_eq!(frequency(&recording), [1.0, 2.0, 2.0, 2.0]);
+    assert_eq!(recording.points(ACCOUNTS)[0].value, 8.0);
+    assert_eq!(active(&recording)["any"][3], 7.0, "the same people");
+}
+
+/// A day is a day in UTC. One person over two programs, in the web UI and
+/// without an action, is there once, and the day begins anew at midnight.
+#[tokio::test]
+async fn a_day_counts_once_whatever_was_used() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada"]).await;
+    let midnight = (START / DAY + 1) * DAY;
+    let mut server = Server::start(&store).await;
+    server.usage.still_active("ada", Door::Web);
+    server.work().await;
+    server.at(midnight - 1);
+    server.read("ada", GLEAN).await;
+    server.count_at(midnight - 1).await;
+    assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+    server.at(midnight);
+    server.read("ada", GLEAN).await;
+    server.count_at(midnight).await;
+    assert_eq!(frequency(&recording), [0.0, 1.0, 0.0, 0.0]);
+}
+
+/// Today and the 29 days before it. `active` looks at 30 times 24 hours, so
+/// it still has somebody whose last day just left.
+#[tokio::test]
+async fn the_thirtieth_day_is_in_and_the_next_is_not() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada"]).await;
+    let mut server = Server::start(&store).await;
+    server.read("ada", Door::Web).await;
+    let out = (START / DAY + 30) * DAY;
+    for (now, expected) in [(out - 1, 1.0), (out, 0.0)] {
+        server.count_at(now).await;
+        assert_eq!(frequency(&recording), [expected, 0.0, 0.0, 0.0]);
+        assert_eq!(active(&recording)["any"][3], 1.0);
+    }
+}
+
+#[tokio::test]
+async fn two_servers_note_the_same_day() {
+    let recording = record();
+    let (store, guard) = store_with(&["ada"]).await;
+    let mut one = Server::start(&store).await;
+    let mut two = Server::start(&Arc::new(guard.second().await)).await;
+    for server in [&mut one, &mut two] {
+        server.read("ada", Door::Web).await;
+        server.count_at(START).await;
+        assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+    }
+}
+
+#[tokio::test]
+async fn the_days_of_a_disabled_or_removed_account_do_not_count() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada", "bob"]).await;
+    let mut server = Server::start(&store).await;
+    for day in 0..2 {
+        server.at(START + day * DAY);
+        server.read("ada", Door::Web).await;
+        server.read("bob", Door::Web).await;
+    }
+    let now = START + DAY;
+    store.set_disabled("bob", true).await.unwrap();
+    server.count_at(now).await;
+    assert_eq!(frequency(&recording), [0.0, 1.0, 0.0, 0.0]);
+    store.remove_user("ada").await.unwrap();
+    server.count_at(now).await;
+    assert_eq!(frequency(&recording), [0.0; 4]);
+    // The new account of that name is there today for the first time.
+    add(&store, &["ada"]).await;
+    server.at(now + MINUTE);
+    server.read("ada", Door::Web).await;
+    server.count_at(now + MINUTE).await;
+    assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+}
+
+/// Each day the clock showed counts, and a day it showed before is not
+/// lost, nor counted twice.
+#[tokio::test]
+async fn a_clock_that_jumps_back_loses_no_day() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada"]).await;
+    let mut server = Server::start(&store).await;
+    for (now, expected) in [
+        (START, [1.0, 0.0, 0.0, 0.0]),
+        (START - DAY, [0.0, 1.0, 0.0, 0.0]),
+        (START, [0.0, 1.0, 0.0, 0.0]),
+    ] {
+        server.at(now);
+        server.read("ada", Door::Web).await;
+        server.count_at(now).await;
+        assert_eq!(frequency(&recording), expected);
+    }
+    assert_eq!(store.account_days(0).await.unwrap(), [2]);
+}
+
+/// The day is written with the first activity and not looked at again.
+#[tokio::test]
+async fn many_actions_on_a_day_write_it_once() {
+    let _recording = record();
+    let (store, _guard) = store_with(&["ada"]).await;
+    let mut server = Server::start(&store).await;
+    server.read("ada", Door::Web).await;
+    let before = store.calls();
+    for minutes in 1..=100 {
+        server.at(START + minutes * MINUTE);
+        server.read("ada", Door::Web).await;
+    }
+    assert_eq!(store.calls() - before, 100, "only the use, once a minute");
+    server.count_at(START + 100 * MINUTE).await;
+    assert_eq!(server.counter.days.len(), 1, "a count does not forget it");
+    assert_eq!(store.account_days(0).await.unwrap(), [1]);
+}
+
+/// A day that could not be written is tried again after the pause, not only
+/// the next day. Counts that cannot be read stay as they were, all of them.
+#[tokio::test]
+async fn a_day_that_was_not_written_is_tried_again() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada", "bob"]).await;
+    let mut server = Server::start(&store).await;
+    server.read("bob", Door::Web).await;
+    server.count_at(START).await;
+    store.set_table_aside("account_day", true).await;
+    server.read("ada", Door::Web).await;
+    let before = store.calls();
+    server.read("ada", Door::Web).await;
+    assert_eq!(store.calls(), before, "nobody asks the database");
+    server.count_at(START).await;
+    assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(active(&recording)["any"], [1.0; 4]);
+    store.set_table_aside("account_day", false).await;
+
+    server.at(START + MINUTE);
+    server.read("ada", Door::Web).await;
+    server.count_at(START + MINUTE).await;
+    assert_eq!(frequency(&recording), [2.0, 0.0, 0.0, 0.0]);
+    assert_eq!(active(&recording)["any"], [2.0; 4]);
 }

@@ -5752,6 +5752,7 @@ mod tests {
             for (program, days) in [("older", 31), ("newer", 29)] {
                 let at = now - days * 86_400;
                 auth.note_account_use("ada", program, at, at).await.unwrap();
+                auth.note_account_day("ada", at / 86_400).await.unwrap();
             }
             let engine = bare_engine().await;
             let (_stop, shutdown) = watch::channel(false);
@@ -5764,10 +5765,14 @@ mod tests {
             loop {
                 let uses = auth.account_uses(0).await.unwrap();
                 let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
-                if left == expected {
+                let days = auth.account_days(0).await.unwrap();
+                if left == expected && days == [expected.len() as u32] {
                     break;
                 }
-                assert!(begin.elapsed() < Duration::from_secs(30), "{left:?}");
+                assert!(
+                    begin.elapsed() < Duration::from_secs(30),
+                    "{left:?} {days:?}"
+                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }

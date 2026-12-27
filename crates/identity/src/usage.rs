@@ -2,9 +2,10 @@
 //!
 //! There is a [`Usage`] only while `CRYSTALLINE_METRICS_USAGE` is on. The
 //! surfaces tell it that an account did something ([`Usage::acted`]), and one
-//! task turns that into metrics and into the rows of `account_use`. How many
-//! people were active is worked out from those rows, so a restart loses
-//! nothing and two servers on one database say the same.
+//! task turns that into metrics and into the rows of `account_use` and
+//! `account_day`. How many people were active, and on how many days, is worked
+//! out from those rows, so a restart loses nothing and two servers on one
+//! database say the same.
 //!
 //! Only an account is a person. Agents, the machine owner, anonymous readers
 //! and share links have none: the callers leave them out, and a name that is
@@ -21,7 +22,7 @@
 //! minute.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +55,9 @@ const PERIODS: [(&str, i64); 4] = [
     ("7d", 7 * DAY),
     ("30d", KEEP),
 ];
+
+/// The least number of days of each group of [`UserCounts::frequency`].
+const FREQUENCY_FROM: [u32; 4] = [1, 2, 5, 12];
 
 /// How often the people are counted.
 const COUNT_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -301,6 +305,9 @@ struct Counter {
     /// The names this process counts visits and actions under. It only grows,
     /// up to [`NAMES_MAX`]: a name that made room would still be sent.
     names: BTreeSet<String>,
+    /// The last day written per account. Only today's are kept, and only of
+    /// people who are in the rows, so nothing stays of a removed account.
+    days: HashMap<String, i64>,
     /// Whether [`Counter::names`] was filled from the rows.
     filled: bool,
     /// The names in the rows, up to [`STORED_NAMES_MAX`].
@@ -317,6 +324,7 @@ impl Counter {
             people: HashMap::new(),
             seen: HashMap::new(),
             names: RESERVED.map(String::from).into(),
+            days: HashMap::new(),
             filled: false,
             stored: BTreeSet::new(),
             failed_at: None,
@@ -341,9 +349,10 @@ impl Counter {
             metrics::user_action(action, &access);
         }
         let stored = self.stored_name(program);
-        if self.note(account, stored, at).await {
+        if self.note(&account, stored, at).await {
             metrics::user_visit(&access);
         }
+        self.note_day(account, at).await;
     }
 
     /// The account of that name. `None` when there is none, and when the
@@ -367,8 +376,8 @@ impl Counter {
 
     /// Keep that `account` was active, in the row too when it is due; true
     /// when a visit starts.
-    async fn note(&mut self, account: String, program: String, now: i64) -> bool {
-        let key = (account, program);
+    async fn note(&mut self, account: &str, program: String, now: i64) -> bool {
+        let key = (account.to_string(), program);
         let seen = self.seen.get_mut(&key).filter(|seen| seen.goes_on(now));
         let goes_on = seen.is_some();
         if let Some(seen) = seen {
@@ -403,15 +412,41 @@ impl Counter {
         visit
     }
 
+    /// Keep that `account` was there on the day of `now`. The database is
+    /// asked once a day, and again with the next activity after it failed.
+    async fn note_day(&mut self, account: String, now: i64) {
+        let day = now.div_euclid(DAY);
+        if self.days.get(&account) == Some(&day) || self.paused(now) {
+            return;
+        }
+        let auth = Arc::clone(&self.auth);
+        let noted = in_time(auth.note_account_day(&account, day)).await;
+        if self.answered(noted, now).is_some() {
+            self.days.insert(account, day);
+        }
+    }
+
     /// Count the people from the rows, and remove the old rows. When the
     /// rows cannot be read, the metrics keep the last counts for a while.
     async fn count_people(&mut self) {
         let now = (self.clock)();
+        let today = now.div_euclid(DAY);
         self.seen.retain(|_, seen| seen.goes_on(now));
+        self.days.retain(|_, day| *day == today);
         let since = now - KEEP;
         let auth = Arc::clone(&self.auth);
         let uses = in_time(auth.account_uses(since)).await;
         let Some(uses) = self.answered(uses, now) else {
+            return;
+        };
+        // An account that was removed has no use left, also when there is a
+        // new one of its name.
+        let here: HashSet<&str> = uses.iter().map(|used| &*used.account).collect();
+        self.days
+            .retain(|account, _| here.contains(account.as_str()));
+        // Today and the 29 days before it.
+        let days = in_time(auth.account_days(today - KEEP / DAY + 1)).await;
+        let Some(days) = self.answered(days, now) else {
             return;
         };
         let accounts = in_time(auth.enabled_account_count()).await;
@@ -419,7 +454,7 @@ impl Counter {
             return;
         };
         let names = top_names(&uses);
-        metrics::user_counts(people_counts(&uses, &names, now, accounts));
+        metrics::user_counts(people_counts(&uses, &names, now, accounts, &days));
         if !self.filled {
             self.filled = true;
             for name in names {
@@ -590,20 +625,42 @@ fn top_names(uses: &[AccountUse]) -> BTreeSet<&str> {
     RESERVED.into_iter().chain(names).take(NAMES_MAX).collect()
 }
 
-/// The counts as they are sent. Between the two reads an account can go, so
-/// the people that were active are the least number of accounts.
+/// The counts as they are sent. Between the reads an account can go, so the
+/// people that were active are the least number of accounts.
+///
+/// The groups of `frequency` add up to the people active in 30 days, but for
+/// a few: `active` looks at 30 times 24 hours and so at a part of one more
+/// day, somebody can come between the reads, and a day that could not be
+/// written is missing until the next activity.
 fn people_counts(
     uses: &[AccountUse],
     names: &BTreeSet<&str>,
     now: i64,
     accounts: u64,
+    days: &[u32],
 ) -> UserCounts {
     let active = active_people(uses, names, now);
     let people = active.iter().map(|(_, _, people)| *people).max();
+    let frequency = frequency(days);
     UserCounts {
-        accounts: accounts.max(people.unwrap_or_default()),
+        accounts: accounts
+            .max(people.unwrap_or_default())
+            .max(frequency.iter().sum()),
         active,
+        frequency,
     }
+}
+
+/// How many people were there on how many days, by [`FREQUENCY_FROM`]. The
+/// last group has no upper end: a clock that was ahead can add a day.
+fn frequency(days: &[u32]) -> [u64; 4] {
+    let mut groups = [0; 4];
+    for days in days {
+        if let Some(group) = FREQUENCY_FROM.iter().rposition(|from| days >= from) {
+            groups[group] += 1;
+        }
+    }
+    groups
 }
 
 /// How many people were active in each period, through each program and at

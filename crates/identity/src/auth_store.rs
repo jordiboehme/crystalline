@@ -191,11 +191,15 @@ const SWEEP_ORPHANS_OF: [&str; 6] = [
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
 ];
 
-/// The uses of one name, swept at the same moment on both backends: no lookup
-/// on Turso prunes them, and an older binary that removes an account does not
-/// know the table and leaves them behind.
-const SWEEP_USES_OF: &str = "DELETE FROM account_use WHERE account = ?1
-     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)";
+/// The uses and the days of one name, swept at the same moment on both
+/// backends: no lookup on Turso prunes them, and an older binary that removes
+/// an account does not know the tables and leaves them behind.
+const SWEEP_USES_OF: [&str; 2] = [
+    "DELETE FROM account_use WHERE account = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
+    "DELETE FROM account_day WHERE account = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
+];
 
 /// How old a `last_seen_at` or `last_used` stamp must be before Postgres
 /// writes it again, so the hot path does not write a row on every request.
@@ -1524,8 +1528,9 @@ pub struct AuthStore {
 /// (see the `agents` module); an older binary never reads them.
 /// `account_provision` (0.38.0) holds each account's provisioning decision per
 /// domain (see the `provision` module); an older binary never reads it.
-/// `account_use` (0.42.0) holds when each account was last active, per program
-/// (see the `uses` module); an older binary never reads it.
+/// `account_use` (0.42.0) holds when each account was last active, per program,
+/// and `account_day` on which days it was active at all (see the `uses`
+/// module); an older binary never reads them.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS users (
     name TEXT PRIMARY KEY,
@@ -1708,6 +1713,11 @@ CREATE TABLE IF NOT EXISTS account_use (
     last_active_at INTEGER NOT NULL,
     last_visit_at INTEGER NOT NULL,
     PRIMARY KEY (account, program)
+);
+CREATE TABLE IF NOT EXISTS account_day (
+    account TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    PRIMARY KEY (account, day)
 );
 ";
 
@@ -4204,10 +4214,12 @@ impl AuthStore {
     /// its credentials ([`SWEEP_ORPHANS_OF`]), which every lookup on Turso
     /// prunes.
     async fn sweep_orphans_of(&self, name: &str) -> Result<()> {
-        self.db
-            .execute(SWEEP_USES_OF, vec![Value::Text(name.to_string())])
-            .await
-            .with_context(|| format!("sweeping the uses '{name}' left behind"))?;
+        for sql in SWEEP_USES_OF {
+            self.db
+                .execute(sql, vec![Value::Text(name.to_string())])
+                .await
+                .with_context(|| format!("sweeping the uses '{name}' left behind"))?;
+        }
         if !self.db.is_postgres() {
             return Ok(());
         }

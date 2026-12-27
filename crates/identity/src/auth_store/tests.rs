@@ -7909,7 +7909,7 @@ mod postgres {
     }
 
     /// A use noted while its account is being removed cannot see the removal
-    /// yet, so its row stays behind. Nobody gets to read it, a new account
+    /// yet, so its rows stay behind. Nobody gets to read it, a new account
     /// of the name does not inherit it, and the next prune removes it.
     #[tokio::test]
     async fn a_use_noted_during_the_removal_is_never_told() {
@@ -7918,7 +7918,11 @@ mod postgres {
         let other = guard.second().await;
         let kept = async || match store
             .db
-            .query_first("SELECT COUNT(*) FROM account_use", vec![])
+            .query_first(
+                "SELECT (SELECT COUNT(*) FROM account_use)
+                      + (SELECT COUNT(*) FROM account_day)",
+                vec![],
+            )
             .await
             .unwrap()
             .unwrap()
@@ -7938,15 +7942,18 @@ mod postgres {
                 .await
                 .unwrap();
             assert!(note(&store, "ada", "web", USED).await);
+            note_days(&store, "ada", [TODAY]).await;
             other.db.finish(Ok(())).await.unwrap();
-            assert_eq!(kept().await, 1);
+            assert_eq!(kept().await, 2);
             assert_eq!(uses(&store).await, []);
+            assert!(days(&store).await.is_empty());
             if again {
                 use_cast(&store, &["ada"]).await;
                 assert_eq!(uses(&store).await, []);
+                assert_eq!(days(&store).await, [0]);
                 store.remove_user("ada").await.unwrap();
             } else {
-                assert_eq!(store.prune_account_uses(0).await.unwrap(), 1);
+                assert_eq!(store.prune_account_uses(0).await.unwrap(), 2);
                 assert_eq!(kept().await, 0);
             }
         }
@@ -7977,14 +7984,15 @@ mod postgres {
         assert_eq!(cell_text(&level, 0).as_deref(), Some("read committed"));
     }
 
-    /// Accounts tables a 0.41.0 left at v4 gain the table on the next open.
+    /// Accounts tables a 0.41.0 left at v4 gain the tables on the next open.
     #[tokio::test]
-    async fn a_ledger_at_v4_gains_the_use_table() {
+    async fn a_ledger_at_v4_gains_the_use_tables() {
         let Some(url) = pg_url() else { return };
         let (store, guard) = pg_test_store(&url, "usv").await;
         use_cast(&store, &["ada"]).await;
         for sql in [
             "DROP TABLE account_use",
+            "DROP TABLE account_day",
             "DELETE FROM auth_schema_migration WHERE version > 4",
         ] {
             store.db.execute(sql, vec![]).await.unwrap();
@@ -7992,6 +8000,8 @@ mod postgres {
         store.account_uses(0).await.unwrap_err();
         let store = guard.second().await;
         assert!(note(&store, "ada", "web", USED).await);
+        note_days(&store, "ada", [TODAY]).await;
+        assert_eq!(days(&store).await, [1]);
         let ledger = store
             .db
             .query_first("SELECT MAX(version) FROM auth_schema_migration", vec![])
@@ -9663,7 +9673,149 @@ async fn only_enabled_accounts_are_counted() {
     assert_eq!(uses(&store).await, [ada, bob]);
 }
 
-/// A file an older build wrote gains the table on open.
+/// Any day, as days since 1970.
+const TODAY: i64 = USED / DAY;
+
+async fn note_days(store: &AuthStore, account: &str, days: impl IntoIterator<Item = i64>) {
+    for day in days {
+        store.note_account_day(account, day).await.unwrap();
+    }
+}
+
+/// How many days each enabled account has, fewest first.
+async fn days(store: &AuthStore) -> Vec<u32> {
+    let mut days = store.account_days(0).await.unwrap();
+    days.sort();
+    days
+}
+
+async fn day_rows(store: &AuthStore) -> i64 {
+    let row = store
+        .db
+        .query_first("SELECT COUNT(*) FROM account_day", vec![])
+        .await
+        .unwrap()
+        .unwrap();
+    let Value::Integer(rows) = row.get_value(0).unwrap() else {
+        panic!("no number");
+    };
+    rows
+}
+
+/// A day is kept once, whoever notes it. Every enabled account has a number,
+/// and only the days that were asked for are in it.
+#[tokio::test]
+async fn the_days_of_the_accounts_are_counted() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada", "bob", "cy"]).await;
+    add_test_agent(&one, "nightly").await;
+    note_days(&one, "ada", [TODAY, TODAY, TODAY - 1, TODAY - 5]).await;
+    note_days(&two, "Ada", [TODAY, TODAY - 1]).await;
+    note_days(&two, "bob", [TODAY]).await;
+    note_days(&two, "nightly", [TODAY]).await;
+    note_days(&two, "nobody", [TODAY]).await;
+    assert_eq!(days(&one).await, [0, 1, 3]);
+    assert_eq!(day_rows(&one).await, 4);
+    let since = |day| one.account_days(day);
+    for (day, expected) in [
+        (TODAY - 5, [0, 1, 3]),
+        (TODAY - 4, [0, 1, 2]),
+        (TODAY + 1, [0, 0, 0]),
+    ] {
+        let mut found = since(day).await.unwrap();
+        found.sort();
+        assert_eq!(found, expected, "since {day}");
+    }
+    one.note_account_day("two words", TODAY).await.unwrap_err();
+
+    one.set_disabled("ada", true).await.unwrap();
+    assert_eq!(days(&one).await, [0, 1], "a disabled account");
+    one.set_disabled("ada", false).await.unwrap();
+    assert_eq!(days(&one).await, [0, 1, 3]);
+}
+
+/// Several servers that note the same day at the same time write one row,
+/// and none of them fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_at_the_same_moment_note_one_day() {
+    let (first, guard) = test_store().await;
+    use_cast(&first, &["ada"]).await;
+    let mut stores = vec![std::sync::Arc::new(first)];
+    for _ in 0..3 {
+        stores.push(std::sync::Arc::new(guard.second().await));
+    }
+    for round in 0..20 {
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(stores.len()));
+        let noted: Vec<_> = stores
+            .iter()
+            .map(|store| {
+                let (store, start) = (store.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    store.note_account_day("ada", TODAY + round).await
+                })
+            })
+            .collect();
+        for one in noted {
+            one.await.unwrap().unwrap();
+        }
+        assert_eq!(day_rows(&stores[0]).await, round + 1);
+    }
+}
+
+/// The days go with the account on both ways to remove one, and a new
+/// account of the name starts at nothing, also when an older binary left the
+/// days behind.
+#[tokio::test]
+async fn the_days_of_an_account_go_with_it() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note_days(&store, "bob", [TODAY]).await;
+    for force in [false, true] {
+        note_days(&store, "ada", [TODAY, TODAY - 1]).await;
+        assert_eq!(day_rows(&store).await, 3);
+        if force {
+            store.remove_user_force("ada").await.unwrap();
+        } else {
+            store.remove_user("ada").await.unwrap();
+        }
+        note_days(&store, "ada", [TODAY]).await;
+        assert_eq!(day_rows(&store).await, 1, "force: {force}");
+        use_cast(&store, &["ada"]).await;
+        assert_eq!(days(&store).await, [0, 1]);
+    }
+    note_days(&store, "ada", [TODAY]).await;
+    vanish(&store, "ada").await;
+    assert_eq!(days(&store).await, [1], "nobody is told of it");
+    use_cast(&store, &["ada"]).await;
+    assert_eq!(days(&store).await, [0, 1]);
+    assert_eq!(day_rows(&store).await, 1);
+}
+
+/// The prune keeps the day that holds the time and drops the one before, and
+/// it drops the days of an account that vanished.
+#[tokio::test]
+async fn old_days_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note_days(&store, "ada", [TODAY - 31, TODAY - 30, TODAY]).await;
+    note_days(&store, "bob", [TODAY]).await;
+    for (before, left) in [
+        ((TODAY - 30) * DAY - 1, 4),
+        ((TODAY - 30) * DAY, 3),
+        ((TODAY - 29) * DAY - 1, 3),
+        ((TODAY - 29) * DAY, 2),
+    ] {
+        store.prune_account_uses(before).await.unwrap();
+        assert_eq!(day_rows(&store).await, left, "before {before}");
+    }
+    vanish(&store, "bob").await;
+    assert_eq!(store.prune_account_uses(0).await.unwrap(), 1);
+    assert_eq!(days(&store).await, [1]);
+}
+
+/// A file an older build wrote gains the tables on open.
 #[tokio::test]
 async fn an_old_database_gains_the_use_table_on_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -9674,18 +9826,23 @@ async fn an_old_database_gains_the_use_table_on_open() {
             .await
             .unwrap();
         let conn = db.connect().unwrap();
-        let start = SCHEMA
-            .find("CREATE TABLE IF NOT EXISTS account_use (")
-            .unwrap();
-        let end = start + SCHEMA[start..].find(";\n").unwrap() + 2;
-        let old = format!("{}{}", &SCHEMA[..start], &SCHEMA[end..]);
-        assert!(!old.contains("account_use"));
+        let mut old = SCHEMA.to_string();
+        for table in ["account_use", "account_day"] {
+            let start = old
+                .find(&format!("CREATE TABLE IF NOT EXISTS {table} ("))
+                .unwrap();
+            let end = start + old[start..].find(";\n").unwrap() + 2;
+            old.replace_range(start..end, "");
+            assert!(!old.contains(table));
+        }
         conn.execute_batch(&old).await.unwrap();
     }
     let store = AuthStore::open(&path).await.unwrap();
     use_cast(&store, &["ada"]).await;
     assert!(note(&store, "ada", "web", USED).await);
+    note_days(&store, "ada", [TODAY]).await;
     drop(store);
     let again = AuthStore::open(&path).await.unwrap();
     assert_eq!(uses(&again).await, [used("ada", "web", USED, USED)]);
+    assert_eq!(days(&again).await, [1]);
 }

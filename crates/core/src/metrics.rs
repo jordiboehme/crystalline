@@ -221,6 +221,12 @@ const USERS_ACTIVE: Spec = plain(
     "{user}",
     &["period", "access"],
 );
+const USERS_FREQUENCY: Spec = plain(
+    "crystalline.users.frequency",
+    Kind::ObservableGauge,
+    "{user}",
+    &["days"],
+);
 const USERS_VISITS: Spec = plain(
     "crystalline.users.visits",
     Kind::Counter,
@@ -262,6 +268,7 @@ pub const SPECS: &[Spec] = &[
     LOOP_LAST_SEEN,
     LOOP_DUE,
     USERS_ACTIVE,
+    USERS_FREQUENCY,
     USERS_VISITS,
     USERS_ACTIONS,
     USERS_ACCOUNTS,
@@ -874,12 +881,19 @@ pub fn user_visit(access: &str) {
     record(&USERS_VISITS, 1.0, &[("access", access.into())]);
 }
 
+/// The groups of [`UserCounts::frequency`], as they are sent: on how many of
+/// the last 30 days somebody was there.
+const FREQUENCY_DAYS: [&str; 4] = ["1", "2-4", "5-11", "12-30"];
+
 /// How many people there are, as counted from the accounts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserCounts {
     /// How many people were active, by period (`1h`) and by `access` as in
     /// [`user_action`], with `any` for everybody once.
     pub active: Vec<(&'static str, String, u64)>,
+    /// How many people were active on 1, on 2 to 4, on 5 to 11 and on 12 or
+    /// more of the last 30 days, whatever they used.
+    pub frequency: [u64; 4],
     /// How many accounts may sign in.
     pub accounts: u64,
 }
@@ -895,12 +909,22 @@ pub fn user_counts(counts: UserCounts) {
         return;
     }
     let end = Instant::now() + USER_COUNTS_LAST;
+    let frequency = FREQUENCY_DAYS.into_iter().zip(counts.frequency);
+    let frequency = frequency.map(|(days, people)| {
+        (
+            vec![("days", days.into())],
+            Reading::Until(end, people as f64),
+        )
+    });
     let active = counts.active.into_iter().map(|(period, access, people)| {
         let access = TagValue::Text(Cow::Owned(access));
         let tags = vec![("period", period.into()), ("access", access)];
         (tags, Reading::Until(end, people as f64))
     });
     change_gauge(&USERS_ACTIVE, |readings| *readings = active.collect());
+    change_gauge(&USERS_FREQUENCY, |readings| {
+        *readings = frequency.collect();
+    });
     change_gauge(&USERS_ACCOUNTS, |readings| {
         readings.insert(vec![], Reading::Until(end, counts.accounts as f64));
     });
@@ -1119,6 +1143,7 @@ mod tests {
             ("crystalline.loop.runner.last_seen", ObservableGauge, "s", &["loop"], &[]),
             ("crystalline.loop.due", ObservableGauge, "{item}", &["loop", "domain"], &[]),
             ("crystalline.users.active", ObservableGauge, "{user}", &["period", "access"], &[]),
+            ("crystalline.users.frequency", ObservableGauge, "{user}", &["days"], &[]),
             ("crystalline.users.visits", Counter, "{visit}", &["access"], &[]),
             ("crystalline.users.actions", Counter, "{action}", &["action", "access"], &[]),
             ("crystalline.users.accounts", ObservableGauge, "{account}", &[], &[]),
@@ -1675,6 +1700,7 @@ mod tests {
         let told = |access: &str, people: u64, accounts: u64| {
             user_counts(UserCounts {
                 active: vec![("1h", access.to_string(), people)],
+                frequency: [people, 0, 1, 0],
                 accounts,
             });
         };
@@ -1688,9 +1714,21 @@ mod tests {
                 [point(2.0, &[("period", "1h"), ("access", "web")])]
             );
             assert_eq!(recording.points(USERS_ACCOUNTS.name), [point(8.0, &[])]);
+            let mut frequency = recording.points(USERS_FREQUENCY.name);
+            frequency.sort_by(|a, b| a.tags.cmp(&b.tags));
+            assert_eq!(
+                frequency,
+                [
+                    point(2.0, &[("days", "1")]),
+                    point(0.0, &[("days", "12-30")]),
+                    point(0.0, &[("days", "2-4")]),
+                    point(1.0, &[("days", "5-11")]),
+                ],
+                "always the same four, with 0 where nobody is"
+            );
         }
         let quarter = Duration::from_secs(15 * 60);
-        for spec in [&USERS_ACTIVE, &USERS_ACCOUNTS] {
+        for spec in [&USERS_ACTIVE, &USERS_FREQUENCY, &USERS_ACCOUNTS] {
             change_gauge(spec, |readings| {
                 for reading in readings.values() {
                     let Reading::Until(end, _) = reading else {
@@ -1708,7 +1746,13 @@ mod tests {
         user_action(Action::Read, "web");
         user_visit("web");
         ON.store(true, Ordering::Relaxed);
-        for spec in [USERS_ACTIVE, USERS_ACCOUNTS, USERS_ACTIONS, USERS_VISITS] {
+        for spec in [
+            USERS_ACTIVE,
+            USERS_FREQUENCY,
+            USERS_ACCOUNTS,
+            USERS_ACTIONS,
+            USERS_VISITS,
+        ] {
             assert_eq!(recording.points(spec.name), [], "{}", spec.name);
         }
     }
