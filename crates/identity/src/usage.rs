@@ -29,7 +29,8 @@ use anyhow::Result;
 use crystalline_core::metrics::{self, Action, UserCounts};
 use crystalline_core::time;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::auth_store::{AccountUse, AuthStore, normalize_account_name};
 
@@ -61,6 +62,9 @@ const COUNT_EVERY: Duration = Duration::from_secs(5 * 60);
 /// the accounts.
 const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the task may go on after the server stops, everything included.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
 /// How many activities may wait for the task. More are dropped.
 const QUEUE: usize = 1024;
 
@@ -79,7 +83,12 @@ const NAMES_MAX: usize = 20;
 /// [`NAMES_MAX`], so a program that many people start to use can take the
 /// place of one that nobody uses any more, and it is a limit, because a client
 /// can send another name with every session.
+///
+/// [`WEB`] and [`RESERVED`] get their row beyond it.
 const STORED_NAMES_MAX: usize = 100;
+
+/// How many letters a word of a display name needs to name a person.
+const NAME_LETTERS: usize = 3;
 
 const WEB: &str = "web";
 /// Everybody once, whatever they use.
@@ -135,6 +144,12 @@ impl Usage {
     /// starts again after a break. Never waits, as [`Usage::acted`].
     pub fn still_active(&self, account: &str, door: Door<'_>) {
         self.tell(account, door, None);
+    }
+
+    /// Wait for the task to end after the server was told to stop. What
+    /// waited then is counted, or `STOP_WAIT` is over.
+    pub async fn finished(&self) {
+        let _ = timeout(STOP_WAIT, self.queue.closed()).await;
     }
 
     fn tell(&self, account: &str, door: Door<'_>, action: Option<Action>) {
@@ -198,9 +213,27 @@ impl Activity {
     }
 }
 
+/// The task: count until the server stops, and what waits then. The end of it
+/// is what [`Usage::finished`] sees, because the queue goes with it.
 async fn run(
     mut counter: Counter,
     mut queue: mpsc::Receiver<Activity>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let mut stop = shutdown.clone();
+    let too_late = async {
+        stopped(&mut stop).await;
+        sleep(STOP_WAIT).await;
+    };
+    tokio::select! {
+        _ = count_until_stopped(&mut counter, &mut queue, shutdown) => {}
+        _ = too_late => {}
+    }
+}
+
+async fn count_until_stopped(
+    counter: &mut Counter,
+    queue: &mut mpsc::Receiver<Activity>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut count = interval(COUNT_EVERY);
@@ -210,21 +243,28 @@ async fn run(
             biased;
             _ = stopped(&mut shutdown) => break,
             // Before the queue, which is never empty on a busy server.
-            _ = count.tick() => counter.count_people().await,
+            _ = count.tick() => tokio::select! {
+                biased;
+                // The next start counts the people again. What waits in the
+                // queue would be lost.
+                _ = stopped(&mut shutdown) => break,
+                _ = counter.count_people() => {}
+            },
             activity = queue.recv() => match activity {
                 Some(activity) => counter.count(activity).await,
                 None => return,
             },
         }
     }
-    // What waits already is still counted, before the last metrics are sent.
-    queue.close();
-    let rest = async {
-        while let Ok(activity) = queue.try_recv() {
-            counter.count(activity).await;
-        }
-    };
-    let _ = timeout(DATABASE_WAIT, rest).await;
+    // What waits already is still counted: the daemon sends the last metrics
+    // after this. The queue stays open until then, so its end is the end of
+    // the task, and what comes later is not looked at.
+    for _ in 0..queue.len() {
+        let Ok(activity) = queue.try_recv() else {
+            return;
+        };
+        counter.count(activity).await;
+    }
 }
 
 /// Ends when the server stops, or when nobody is left to say so.
@@ -347,7 +387,9 @@ impl Counter {
         let auth = Arc::clone(&self.auth);
         let noted = in_time(auth.note_account_use(&key.0, &key.1, now, visit_before)).await;
         // Without an answer nothing is kept, so the next activity asks again
-        // and a visit is counted then.
+        // and a visit is counted then. One is missed: when the time ran out
+        // here and Postgres wrote the row all the same, the next activity
+        // finds the visit in it and does not count it.
         let Some(visit) = self.answered(noted, now) else {
             return false;
         };
@@ -377,10 +419,7 @@ impl Counter {
             return;
         };
         let names = top_names(&uses);
-        metrics::user_counts(UserCounts {
-            active: active_people(&uses, &names, now),
-            accounts,
-        });
+        metrics::user_counts(people_counts(&uses, &names, now, accounts));
         if !self.filled {
             self.filled = true;
             for name in names {
@@ -410,7 +449,8 @@ impl Counter {
         if self.stored.contains(&program) {
             return program;
         }
-        if program != WEB && self.stored.len() >= STORED_NAMES_MAX {
+        let always = program == WEB || RESERVED.contains(&program.as_str());
+        if !always && self.stored.len() >= STORED_NAMES_MAX {
             return OTHER.to_string();
         }
         self.stored.insert(program.clone());
@@ -432,29 +472,59 @@ impl Counter {
     }
 }
 
-/// The names of an account, each in the parts [`parts`] makes of it.
-struct Person(Vec<Vec<String>>);
+/// The names of an account, in the [`words`] a program is compared with.
+struct Person {
+    /// The login as a whole, and without what stands around it in an address
+    /// or behind a Windows domain. A program has these words side by side.
+    logins: Vec<Vec<String>>,
+    /// Words that name the person on their own: each longer one of the
+    /// display name, and every name written together.
+    alone: Vec<String>,
+}
 
 impl Person {
     fn new(login: &str, display: Option<&str>) -> Person {
         let before_at = login.split('@').next().unwrap_or_default();
-        let names = [login, before_at, display.unwrap_or_default()]
-            .map(|name| parts(&folded(name)).map(String::from).collect());
-        Person(
-            names
-                .into_iter()
-                .filter(|name: &Vec<_>| !name.is_empty())
-                .collect(),
-        )
+        let without_domain = before_at.rsplit('\\').next().unwrap_or_default();
+        let mut logins = [login, before_at, without_domain].map(words).to_vec();
+        logins.retain(|login| !login.is_empty());
+        let mut alone = words(display.unwrap_or_default());
+        let together = alone.concat();
+        alone.retain(|word| word.chars().filter(|c| c.is_alphabetic()).count() >= NAME_LETTERS);
+        alone.push(together);
+        alone.extend(logins.iter().map(|login| login.concat()));
+        Person { logins, alone }
+    }
+
+    /// Whether `program` holds a name of this person.
+    fn is_in(&self, program: &str) -> bool {
+        let program = words(program);
+        program.iter().any(|word| self.alone.contains(word))
+            || self
+                .logins
+                .iter()
+                .any(|login| program.windows(login.len()).any(|run| run == login))
     }
 }
 
-/// Lowercase, without a version, only `a-z`, `0-9`, `.`, `_` and `-`.
+/// Lowercase, split at everything that is no letter or digit.
+fn words(name: &str) -> Vec<String> {
+    // One character for a letter with its accent, however it was written.
+    let name = name.nfc().collect::<String>().to_lowercase();
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// What a program calls itself, without its version.
+fn without_version(name: &str) -> &str {
+    name.split('/').next().unwrap_or_default()
+}
+
+/// Lowercase, only `a-z`, `0-9`, `.`, `_` and `-`.
 fn folded(name: &str) -> String {
-    name.split('/')
-        .next()
-        .unwrap_or_default()
-        .trim()
+    name.trim()
         .to_lowercase()
         .chars()
         .map(|c| if c.is_whitespace() { '-' } else { c })
@@ -462,23 +532,28 @@ fn folded(name: &str) -> String {
         .collect()
 }
 
-fn parts(name: &str) -> impl Iterator<Item = &str> {
-    name.split(['.', '_', '-']).filter(|part| !part.is_empty())
-}
-
-/// The name of the program `person` uses, from what it calls itself. One that
-/// holds a name of the person is [`OTHER`], and so is one that would look like
-/// a value of ours.
+/// The name of the program `person` uses, from what it calls itself.
+///
+/// It is [`OTHER`] when it holds the login of the person, one longer word of
+/// the display name, or one of these names written together, and when it would
+/// look like a value of ours. A name with a letter outside `a` to `z` is
+/// [`OTHER`] too, because without that letter it could still be read as a
+/// name.
+///
+/// This hides more than it must: for a person called like a program, that
+/// program is [`OTHER`]. And it does not notice another spelling of a name,
+/// such as `joerg` for Jörg.
 fn program_name(raw: &str, person: &Person) -> String {
+    let raw = without_version(raw);
+    if raw.nfc().any(|c| c.is_alphabetic() && !c.is_ascii()) {
+        return OTHER.to_string();
+    }
     let mut name = folded(raw);
     if name.is_empty() {
         return UNKNOWN.to_string();
     }
-    let parts: Vec<&str> = parts(&name).collect();
-    let is_theirs = person
-        .0
-        .iter()
-        .any(|own| parts.windows(own.len()).any(|run| run == own.as_slice()));
+    // The cleaned name too: it can put together what a sign kept apart.
+    let is_theirs = person.is_in(raw) || person.is_in(&name);
     if is_theirs || [WEB, ANY, OTHER].contains(&name.as_str()) {
         return OTHER.to_string();
     }
@@ -501,6 +576,22 @@ fn top_names(uses: &[AccountUse]) -> BTreeSet<&str> {
     names.sort_by_key(|(name, people)| (Reverse(*people), *name));
     let names = names.into_iter().map(|(name, _)| name);
     RESERVED.into_iter().chain(names).take(NAMES_MAX).collect()
+}
+
+/// The counts as they are sent. Between the two reads an account can go, so
+/// the people that were active are the least number of accounts.
+fn people_counts(
+    uses: &[AccountUse],
+    names: &BTreeSet<&str>,
+    now: i64,
+    accounts: u64,
+) -> UserCounts {
+    let active = active_people(uses, names, now);
+    let people = active.iter().map(|(_, _, people)| *people).max();
+    UserCounts {
+        accounts: accounts.max(people.unwrap_or_default()),
+        active,
+    }
 }
 
 /// How many people were active in each period, through each program and at

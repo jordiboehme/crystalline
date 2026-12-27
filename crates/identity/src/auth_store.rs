@@ -96,7 +96,7 @@ pub use agents::{
 };
 use db::{AuthDb, AuthRow};
 #[cfg(test)]
-pub(crate) use db::{TestGuard, test_store};
+pub(crate) use db::{TestGuard, test_backend, test_store};
 pub use invites::{
     INVITE_DEFAULT_TTL_SECS, INVITE_LABEL_MAX_CHARS, INVITE_MAX_TTL_SECS, INVITE_MIN_TTL_SECS,
     INVITE_PENDING_MAX_ADMIN, INVITE_PENDING_MAX_MANAGER, INVITE_TOKEN_PREFIX, Invite,

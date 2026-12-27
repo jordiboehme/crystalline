@@ -1456,6 +1456,8 @@ pub async fn run_serve(
     // No new session from here on, so what is recorded now is nearly
     // everything. It blocks, and gives up on a receiver that does not answer.
     if let Some(metrics) = metrics {
+        departure.step("counting the last people");
+        last_people_counted(&engine).await;
         departure.step("sending the last metrics");
         let finish = move || metrics.finish(LAST_METRICS_WAIT);
         if !last_metrics_ended(finish, LAST_METRICS_WAIT).await {
@@ -1653,6 +1655,14 @@ fn start_usage(
         engine.set_usage(Usage::start(auth.clone(), shutdown));
     } else {
         tokio::spawn(forget_old_uses(auth.clone()));
+    }
+}
+
+/// Wait until what people did before the stop is counted, so it is among the
+/// last metrics. It takes 2 seconds at most, also when the database hangs.
+async fn last_people_counted(engine: &Engine) {
+    if let Some(usage) = engine.usage() {
+        usage.finished().await;
     }
 }
 
@@ -5761,6 +5771,29 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
+    }
+
+    /// What people did before a stop is counted when the last metrics are
+    /// sent. Without usage there is nothing to wait for.
+    #[tokio::test]
+    async fn the_last_people_are_counted_before_the_last_metrics() {
+        use crystalline_core::metrics::{Action, Options, testing::record_all};
+        use crystalline_identity::usage::Door;
+        let recording = record_all(Options { domains: false });
+        let (_dir, path) = accounts_db(true).await;
+        let auth = Arc::new(crate::rest::AuthStore::open(&path).await.unwrap());
+        let engine = bare_engine().await;
+        last_people_counted(&engine).await;
+
+        let (stop, shutdown) = watch::channel(false);
+        start_usage(&engine, &auth, true, shutdown);
+        for _ in 0..50 {
+            let usage = engine.usage().unwrap();
+            usage.acted("ada", Door::Web, Action::Write);
+        }
+        stop.send(true).unwrap();
+        last_people_counted(&engine).await;
+        assert_eq!(recording.points("crystalline.users.actions").len(), 50);
     }
 
     /// A new server has no accounts file until its HTTP surface makes one.

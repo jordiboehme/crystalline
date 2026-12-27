@@ -4,7 +4,7 @@ use crystalline_core::metrics::Options;
 use crystalline_core::metrics::testing::{Recording, record_all};
 
 use super::*;
-use crate::auth_store::{AgentLoops, Role, test_store};
+use crate::auth_store::{AgentLoops, Role, test_backend, test_store};
 
 /// Any time, as Unix seconds.
 const START: i64 = 1_800_000_000;
@@ -129,7 +129,7 @@ fn a_program_name_is_cleaned() {
         ("Claude Code/2.1", "claude-code"),
         ("Glean", "glean"),
         ("  my.tool_1 / beta", "my.tool_1"),
-        ("caf\u{e9} \u{1f980}(dev)", "caf-dev"),
+        ("tool \u{1f980}(dev)", "tool-dev"),
         ("mail@host:80\n", "mailhost80"),
         ("", "unknown"),
         ("/2.1", "unknown"),
@@ -155,22 +155,62 @@ fn a_program_named_like_its_user_is_other() {
         ("the_ada.bot", "ada", ""),
         ("claude-code", "code", ""),
         ("ada", "ada@example.com", ""),
-        ("adaexample.com", "ada@example.com", ""),
         ("ada-lovelace-cli", "ada.lovelace", ""),
         ("Ada Lovelace", "al", "Ada Lovelace"),
         ("mcp-ada-lovelace", "al", "Ada Lovelace"),
         ("ada_lovelace", "al", "Ada Lovelace / Team"),
         (&format!("{}-lovelace", "x".repeat(60)), "lovelace", ""),
+        // Every character that is no letter or digit is a border.
+        ("Claude (ada@example.com)", "ada", "Ada"),
+        ("ada@corp.com", "ada@example.com", "Ada"),
+        ("ada.lovelace@corp.com", "al", "Ada Lovelace"),
+        ("claude:ada", "ada", "Ada"),
+        ("claude:al", "al", ""),
+        ("claude+ada", "ada@example.com", ""),
+        ("ada", "corp\\ada", ""),
+        ("corp\\ada", "corp\\ada", ""),
+        // One name of the person is enough, in any order.
+        ("ada-lovelace", "al", "Lovelace, Ada"),
+        ("ada-lovelace", "al", "Team/Ada Lovelace"),
+        ("ada-bot", "al", "Ada Lovelace"),
+        ("lovelace", "al", "Ada Lovelace"),
+        // Written together.
+        ("adalovelace", "al", "Ada Lovelace"),
+        ("AdaLovelace-cli", "ada.lovelace", ""),
+        ("claude lixu", "x1", "Li Xu"),
+        ("a:da", "ada", ""),
+        // Letters a tag would drop.
+        ("j\u{f6}rg-bot", "x1", "J\u{f6}rg"),
+        ("jo\u{308}rg-bot", "x1", "J\u{f6}rg"),
+        ("j\u{f6}rg-bot", "x1", "Jo\u{308}rg"),
+        ("\u{4e2d}", "x1", "\u{4e2d}"),
+        ("caf\u{e9}", "x1", ""),
+        // The price: a person called like a program.
+        ("claude-code", "cd", "Claude Dupont"),
     ] {
         assert_eq!(named(raw, login, display), "other", "{raw} of {login}");
     }
-    for (raw, login, display) in [
-        ("claude-code", "ada", "Ada"),
-        ("adapter", "ada", "Ada"),
-        ("lovelace", "al", "Ada Lovelace"),
-        ("claude-code", "\u{4e2d}", "\u{4e2d}"),
+}
+
+#[test]
+fn a_program_that_is_not_named_like_its_user_keeps_its_name() {
+    for (raw, login, display, expected) in [
+        ("claude-code", "ada", "Ada", "claude-code"),
+        ("adapter", "ada", "Ada", "adapter"),
+        ("claude-code", "\u{4e2d}", "\u{4e2d}", "claude-code"),
+        ("claude-code", "---", "-", "claude-code"),
+        // What comes after the `@` is the same for everybody there.
+        ("corp-tool.com", "ada@corp.com", "Ada", "corp-tool.com"),
+        // Short words are in many names.
+        ("de-tool", "x1", "Ada de Lovelace", "de-tool"),
+        ("Claude Code/2.1 (caf\u{e9})", "ada", "Ada", "claude-code"),
+        ("glean", "ada", "Ada Lovelace", "glean"),
+        ("", "ada", "Ada Lovelace", "unknown"),
+        ("crystalline", "ada", "Ada Lovelace", "crystalline"),
+        // Another spelling is not noticed.
+        ("joerg-bot", "x1", "J\u{f6}rg", "joerg-bot"),
     ] {
-        assert_eq!(named(raw, login, display), raw, "{raw} of {login}");
+        assert_eq!(named(raw, login, display), expected, "{raw} of {login}");
     }
 }
 
@@ -187,9 +227,10 @@ async fn the_names_of_the_account_are_read() {
     server.read("Ada", Door::Program(Some("ada-bot"))).await;
     server.read("al", Door::Program(Some("grace-hopper"))).await;
     server.read("al", Door::Program(Some("ada-bot"))).await;
+    server.read("al", Door::Program(Some("hopper"))).await;
     assert_eq!(
         told(&recording, ACTIONS),
-        times(&[("ada-bot", 1), ("other", 2)])
+        times(&[("ada-bot", 1), ("other", 3)])
     );
     let stored = store.account_uses(0).await.unwrap();
     let stored: Vec<_> = stored.iter().map(|u| (&*u.account, &*u.program)).collect();
@@ -464,9 +505,17 @@ async fn the_rows_hold_a_limited_number_of_names() {
             server.count_at(START).await;
         }
     }
+    let mut expected = vec![OTHER, WEB];
+    expected.extend(RESERVED);
     server.read("ada", Door::Web).await;
+    server.read("ada", Door::Program(None)).await;
+    server.read("ada", Door::Program(Some("crystalline"))).await;
     let uses = store.account_uses(0).await.unwrap();
-    assert_eq!(uses.len(), STORED_NAMES_MAX + 2, "with other and web");
+    let names: BTreeSet<&str> = uses.iter().map(|used| &*used.program).collect();
+    for name in &expected {
+        assert!(names.contains(name), "{name}");
+    }
+    assert_eq!(names.len(), STORED_NAMES_MAX + expected.len());
 }
 
 /// What is kept in memory is as large as the last half hour, and a removed
@@ -597,6 +646,55 @@ async fn the_task_ends_with_the_server_and_loses_nothing() {
     assert_eq!(store.account_uses(0).await.unwrap().len(), 2);
     usage.acted("ada", Door::Web, Action::Write);
     assert_eq!(recording.points(ACTIONS).len(), 100);
+}
+
+/// The rows and the number of accounts are read one after the other, and an
+/// account can go in between.
+#[test]
+fn there_are_never_more_active_people_than_accounts() {
+    let uses: Vec<AccountUse> = ["ada", "bob"]
+        .map(|account| AccountUse {
+            account: account.to_string(),
+            program: WEB.to_string(),
+            last_active_at: START,
+            last_visit_at: START,
+        })
+        .into();
+    for (accounts, expected) in [(1, 2), (2, 2), (5, 5)] {
+        let counts = people_counts(&uses, &BTreeSet::new(), START, accounts);
+        assert!(counts.active.contains(&("30d", ANY.to_string(), 2)));
+        assert_eq!(counts.accounts, expected);
+    }
+}
+
+/// A stop gives up a count of the people that is under way, counts what
+/// waits, and is over in time although the database hangs.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_count_of_the_people() {
+    let recording = record();
+    let (store, guard) = store_with(&["ada"]).await;
+    let other = guard.second().await;
+    other.hold_uses().await;
+    let (stop, shutdown) = watch::channel(false);
+    let before = store.calls();
+    let usage = Usage::start(store.clone(), shutdown);
+    usage.acted("ada", Door::Web, Action::Write);
+    while store.calls() == before {
+        tokio::task::yield_now().await;
+    }
+
+    let begin = std::time::Instant::now();
+    stop.send(true).unwrap();
+    usage.finished().await;
+    let waited = begin.elapsed();
+    assert!(waited < STOP_WAIT + Duration::from_secs(1), "{waited:?}");
+    let over = timeout(Duration::from_secs(1), usage.queue.closed()).await;
+    assert!(over.is_ok(), "the task is over");
+    // On Postgres the connection still waits for the count that was given up.
+    if test_backend() != "postgres" {
+        assert_eq!(told(&recording, ACTIONS), times(&[("web", 1)]));
+    }
+    other.let_uses_go().await;
 }
 
 /// Without usage only what is older than 30 days goes.
