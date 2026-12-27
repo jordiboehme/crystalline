@@ -86,6 +86,7 @@ mod pg_migrations;
 mod provision;
 #[cfg(test)]
 mod tests;
+mod uses;
 
 pub use agents::{
     AGENT_LIVE_TOKENS_MAX, AGENT_TOKEN_DEFAULT_TTL_SECS, AGENT_TOKEN_MAX_TTL_SECS,
@@ -104,6 +105,7 @@ pub use invites::{
 pub use pg::auth_write_lock;
 #[cfg(feature = "postgres")]
 pub use pg_migrations::{AUTH_MIGRATIONS, AUTH_TABLES};
+pub use uses::AccountUse;
 
 /// Why an accounts store did not open.
 #[derive(Debug)]
@@ -172,7 +174,7 @@ const PRUNE_AGENT_TOKENS: &str = "DELETE FROM agent_tokens
 /// On Postgres, the orphans of one name, swept before an account or an
 /// agent of that name is created: the hourly prune leaves a window, and an orphan is
 /// exactly what the next account to take the name would inherit.
-const SWEEP_ORPHANS_OF: [&str; 6] = [
+const SWEEP_ORPHANS_OF: [&str; 7] = [
     "DELETE FROM sessions WHERE user_name = ?1
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
     "DELETE FROM mcp_tokens WHERE \"user\" = ?1
@@ -184,6 +186,8 @@ const SWEEP_ORPHANS_OF: [&str; 6] = [
     "DELETE FROM agent_tokens WHERE agent = ?1
      AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.name = ?1)",
     "DELETE FROM invites WHERE created_by = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
+    "DELETE FROM account_use WHERE account = ?1
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
 ];
 
@@ -1514,6 +1518,8 @@ pub struct AuthStore {
 /// (see the `agents` module); an older binary never reads them.
 /// `account_provision` (0.38.0) holds each account's provisioning decision per
 /// domain (see the `provision` module); an older binary never reads it.
+/// `account_use` (0.42.0) holds when each account was last active, per program
+/// (see the `uses` module); an older binary never reads it.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS users (
     name TEXT PRIMARY KEY,
@@ -1689,6 +1695,13 @@ CREATE TABLE IF NOT EXISTS account_provision (
     domain TEXT NOT NULL,
     decision TEXT NOT NULL,
     PRIMARY KEY (account, domain)
+);
+CREATE TABLE IF NOT EXISTS account_use (
+    account TEXT NOT NULL,
+    program TEXT NOT NULL,
+    last_active_at INTEGER NOT NULL,
+    last_visit_at INTEGER NOT NULL,
+    PRIMARY KEY (account, program)
 );
 ";
 
@@ -2766,6 +2779,7 @@ impl AuthStore {
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
             self.delete_account_provisions_of(&name).await?;
+            self.delete_account_uses_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2818,6 +2832,7 @@ impl AuthStore {
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
             self.delete_account_provisions_of(&name).await?;
+            self.delete_account_uses_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;

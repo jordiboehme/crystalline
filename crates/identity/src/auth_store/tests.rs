@@ -7859,6 +7859,123 @@ mod postgres {
         assert_eq!(told(), 0, "the connection works on");
     }
 
+    /// Two servers that note one person at the same moment, held inside the
+    /// statement of the first: the second waits for it, looks at the row
+    /// again and starts no visit. For the first use and for a later visit,
+    /// at the isolation level Postgres has by default.
+    #[tokio::test]
+    async fn a_use_that_waited_for_another_server_starts_no_visit() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usw").await;
+        let store = std::sync::Arc::new(store);
+        let other = guard.second().await;
+        use_cast(&store, &["ada"]).await;
+        let level = store
+            .db
+            .query_first("SELECT current_setting('transaction_isolation')", vec![])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell_text(&level, 0).as_deref(), Some("read committed"));
+
+        let next = USED + 31 * 60;
+        for (now, statement) in [
+            (
+                USED,
+                "INSERT INTO account_use (account, program, last_active_at, last_visit_at)
+                 VALUES ('ada', 'web', ?1, ?1)",
+            ),
+            (
+                next,
+                "UPDATE account_use SET last_active_at = ?1, last_visit_at = ?1",
+            ),
+        ] {
+            other.db.begin_immediate().await.unwrap();
+            other
+                .db
+                .execute(statement, vec![Value::Integer(now)])
+                .await
+                .unwrap();
+            let late = tokio::spawn({
+                let store = store.clone();
+                async move { note(&store, "ada", "web", now + 1).await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!late.is_finished(), "it waits for the other server");
+            other.db.finish(Ok(())).await.unwrap();
+            assert!(!late.await.unwrap(), "the other server started the visit");
+            assert_eq!(uses(&store).await, [used("ada", "web", now + 1, now)]);
+        }
+    }
+
+    /// A use noted while its account is being removed cannot see the removal
+    /// yet, so its row stays behind. Nobody gets to read it, a new account
+    /// of the name does not inherit it, and the next prune removes it.
+    #[tokio::test]
+    async fn a_use_noted_during_the_removal_is_never_told() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usr").await;
+        let other = guard.second().await;
+        let kept = async || match store
+            .db
+            .query_first("SELECT COUNT(*) FROM account_use", vec![])
+            .await
+            .unwrap()
+            .unwrap()
+            .get_value(0)
+            .unwrap()
+        {
+            Value::Integer(n) => n,
+            other => panic!("{other:?}"),
+        };
+        for again in [true, false] {
+            use_cast(&store, &["ada"]).await;
+            assert_eq!(kept().await, 0);
+            other.db.begin_immediate().await.unwrap();
+            other
+                .db
+                .execute("DELETE FROM users WHERE name = 'ada'", vec![])
+                .await
+                .unwrap();
+            assert!(note(&store, "ada", "web", USED).await);
+            other.db.finish(Ok(())).await.unwrap();
+            assert_eq!(kept().await, 1);
+            assert_eq!(uses(&store).await, []);
+            if again {
+                use_cast(&store, &["ada"]).await;
+                assert_eq!(uses(&store).await, []);
+                store.remove_user("ada").await.unwrap();
+            } else {
+                assert_eq!(store.prune_account_uses(0).await.unwrap(), 1);
+                assert_eq!(kept().await, 0);
+            }
+        }
+    }
+
+    /// Accounts tables a 0.41.0 left at v4 gain the table on the next open.
+    #[tokio::test]
+    async fn a_ledger_at_v4_gains_the_use_table() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usv").await;
+        use_cast(&store, &["ada"]).await;
+        for sql in [
+            "DROP TABLE account_use",
+            "DELETE FROM auth_schema_migration WHERE version > 4",
+        ] {
+            store.db.execute(sql, vec![]).await.unwrap();
+        }
+        store.account_uses(0).await.unwrap_err();
+        let store = guard.second().await;
+        assert!(note(&store, "ada", "web", USED).await);
+        let ledger = store
+            .db
+            .query_first("SELECT MAX(version) FROM auth_schema_migration", vec![])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ledger.get_value(0).unwrap(), Value::Integer(5));
+    }
+
     /// The orphan prune runs when a store opens: a session whose account
     /// vanished is gone once another store opens the schema.
     #[tokio::test]
@@ -9259,4 +9376,228 @@ async fn a_link_makes_a_linked_account_for_a_new_identity() {
         level_in_team(&store, "vera-2").await,
         Some(MemberLevel::Editor)
     );
+}
+
+// ---- The last use per account and program ----
+
+/// Any time, as Unix seconds.
+const USED: i64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+
+async fn use_cast(store: &AuthStore, names: &[&str]) {
+    for name in names {
+        store
+            .add_user(name, name, None, Role::Editor, "pw12345678")
+            .await
+            .unwrap();
+    }
+}
+
+/// Note a use at `now`, with a visit ending after 30 quiet minutes.
+async fn note(store: &AuthStore, account: &str, program: &str, now: i64) -> bool {
+    store
+        .note_account_use(account, program, now, now - 30 * 60)
+        .await
+        .unwrap()
+}
+
+async fn uses(store: &AuthStore) -> Vec<AccountUse> {
+    store.account_uses(0).await.unwrap()
+}
+
+fn used(account: &str, program: &str, last_active_at: i64, last_visit_at: i64) -> AccountUse {
+    AccountUse {
+        account: account.to_string(),
+        program: program.to_string(),
+        last_active_at,
+        last_visit_at,
+    }
+}
+
+/// The first use of a program is a visit. A second server that notes the
+/// same person right after starts none.
+#[tokio::test]
+async fn a_first_use_is_a_visit_on_one_server_only() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada", "bob"]).await;
+    assert!(note(&one, "ada", "web", USED).await);
+    assert!(!note(&two, "ada", "web", USED).await);
+    assert!(
+        !note(&two, "Ada", "web", USED + 1).await,
+        "the name is folded"
+    );
+    assert!(note(&two, "ada", "glean", USED + 2).await);
+    assert!(note(&two, "bob", "web", USED + 3).await);
+    let expected = [
+        used("ada", "glean", USED + 2, USED + 2),
+        used("ada", "web", USED + 1, USED),
+        used("bob", "web", USED + 3, USED + 3),
+    ];
+    assert_eq!(uses(&one).await, expected);
+    assert_eq!(uses(&two).await, expected);
+    assert_eq!(
+        one.account_uses(USED + 2).await.unwrap(),
+        [expected[0].clone(), expected[2].clone()],
+        "from that second on"
+    );
+}
+
+/// A break of 29 minutes goes on with the visit, one of 31 starts another.
+#[tokio::test]
+async fn a_visit_starts_after_a_break_of_thirty_minutes() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    let second = USED + 29 * 60;
+    assert!(!note(&store, "ada", "web", second).await);
+    assert_eq!(uses(&store).await, [used("ada", "web", second, USED)]);
+    // The break counts from the last activity, not from the visit.
+    let third = second + 29 * 60;
+    assert!(!note(&store, "ada", "web", third).await);
+    let fourth = third + 31 * 60;
+    assert!(note(&store, "ada", "web", fourth).await);
+    assert_eq!(uses(&store).await, [used("ada", "web", fourth, fourth)]);
+}
+
+/// A server whose clock is behind moves nothing back.
+#[tokio::test]
+async fn a_clock_that_is_behind_moves_no_use_back() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada"]).await;
+    assert!(note(&one, "ada", "web", USED).await);
+    for behind in [1, 29 * 60, 31 * 60, DAY] {
+        assert!(!note(&two, "ada", "web", USED - behind).await);
+        assert_eq!(uses(&one).await, [used("ada", "web", USED, USED)]);
+    }
+}
+
+/// Several servers that note one person at the same time start one visit,
+/// for the first use and for each later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_at_the_same_moment_count_one_visit() {
+    let (first, guard) = test_store().await;
+    use_cast(&first, &["ada"]).await;
+    let mut stores = vec![std::sync::Arc::new(first)];
+    for _ in 0..3 {
+        stores.push(std::sync::Arc::new(guard.second().await));
+    }
+    for round in 0..20 {
+        let now = USED + round * 31 * 60;
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(stores.len()));
+        let noted: Vec<_> = stores
+            .iter()
+            .zip(0..)
+            .map(|(store, later)| {
+                let (store, start) = (store.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    note(&store, "ada", "web", now + later).await
+                })
+            })
+            .collect();
+        let mut visits = 0;
+        for one in noted {
+            visits += usize::from(one.await.unwrap());
+        }
+        assert_eq!(visits, 1, "round {round}");
+        let row = uses(&stores[0]).await.remove(0);
+        assert_eq!(row.last_active_at, now + 3, "the latest one is kept");
+        assert!((now..now + 4).contains(&row.last_visit_at), "{row:?}");
+    }
+}
+
+/// The uses of an account go with it, on both ways to remove one. A use
+/// noted afterwards writes nothing, and a new account of the name starts
+/// empty. A name that never was an account, as an agent's, writes nothing.
+#[tokio::test]
+async fn the_uses_of_an_account_go_with_it() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    assert!(note(&store, "bob", "web", USED).await);
+    let bob = [used("bob", "web", USED, USED)];
+    for force in [false, true] {
+        assert!(note(&store, "ada", "web", USED).await);
+        assert!(note(&store, "ada", "glean", USED).await);
+        if force {
+            store.remove_user_force("ada").await.unwrap();
+        } else {
+            store.remove_user("ada").await.unwrap();
+        }
+        assert!(!note(&store, "ada", "web", USED + 1).await);
+        // Before the prune, which would hide a row left behind.
+        use_cast(&store, &["ada"]).await;
+        assert_eq!(uses(&store).await, bob, "force: {force}");
+    }
+    add_test_agent(&store, "nightly").await;
+    assert!(!note(&store, "nightly", "web", USED).await);
+    assert_eq!(uses(&store).await, bob);
+}
+
+/// The prune keeps an activity of 29 days ago and drops one of 31, and one
+/// whose account vanished other than through a removal.
+#[tokio::test]
+async fn old_uses_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note(&store, "ada", "old", USED - 31 * DAY).await;
+    note(&store, "ada", "web", USED - 29 * DAY).await;
+    note(&store, "bob", "web", USED).await;
+    let before = USED - 30 * DAY;
+    assert_eq!(store.prune_account_uses(before).await.unwrap(), 1);
+    let kept = USED - 29 * DAY;
+    let ada = used("ada", "web", kept, kept);
+    assert_eq!(
+        uses(&store).await,
+        [ada.clone(), used("bob", "web", USED, USED)]
+    );
+    store
+        .db
+        .execute("DELETE FROM users WHERE name = 'bob'", vec![])
+        .await
+        .unwrap();
+    assert_eq!(uses(&store).await, std::slice::from_ref(&ada));
+    assert_eq!(store.prune_account_uses(before).await.unwrap(), 1);
+    assert_eq!(store.prune_account_uses(before).await.unwrap(), 0);
+    assert_eq!(uses(&store).await, [ada]);
+}
+
+/// Disabled accounts and agents are not among the accounts that are counted.
+#[tokio::test]
+async fn only_enabled_accounts_are_counted() {
+    let (store, _guard) = test_store().await;
+    assert_eq!(store.enabled_account_count().await.unwrap(), 0);
+    use_cast(&store, &["ada", "bob", "cy"]).await;
+    add_test_agent(&store, "nightly").await;
+    assert_eq!(store.enabled_account_count().await.unwrap(), 3);
+    store.set_disabled("bob", true).await.unwrap();
+    assert_eq!(store.enabled_account_count().await.unwrap(), 2);
+}
+
+/// A file an older build wrote gains the table on open.
+#[tokio::test]
+async fn an_old_database_gains_the_use_table_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web-auth.db");
+    {
+        let db = Builder::new_local(&path.to_string_lossy())
+            .build()
+            .await
+            .unwrap();
+        let conn = db.connect().unwrap();
+        let start = SCHEMA
+            .find("CREATE TABLE IF NOT EXISTS account_use (")
+            .unwrap();
+        let end = start + SCHEMA[start..].find(";\n").unwrap() + 2;
+        let old = format!("{}{}", &SCHEMA[..start], &SCHEMA[end..]);
+        assert!(!old.contains("account_use"));
+        conn.execute_batch(&old).await.unwrap();
+    }
+    let store = AuthStore::open(&path).await.unwrap();
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    drop(store);
+    let again = AuthStore::open(&path).await.unwrap();
+    assert_eq!(uses(&again).await, [used("ada", "web", USED, USED)]);
 }

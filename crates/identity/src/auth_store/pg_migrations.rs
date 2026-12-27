@@ -23,6 +23,10 @@
 //! v4 (0.38.0) adds `account_provision`, the provisioning decisions of the
 //! accounts. Going back to a binary that knows only v3 needs the ledger row
 //! for v4 and the table dropped by hand.
+//!
+//! v5 (0.42.0) adds `account_use`, when each account was last active, per
+//! program. Going back to a binary that knows only v4 needs the ledger row
+//! for v5 and the table dropped by hand.
 
 use crystalline_index::postgres::{Migration, MigrationSet};
 
@@ -55,6 +59,11 @@ const AUTH_STEPS: &[Migration] = &[
         label: "account provisioning decisions",
         sql: AUTH_V4,
     },
+    Migration {
+        version: 5,
+        label: "account use",
+        sql: AUTH_V5,
+    },
 ];
 
 /// The tables [`AUTH_MIGRATIONS`] creates, its ledger left out. They share
@@ -81,6 +90,7 @@ pub const AUTH_TABLES: &[&str] = &[
     "agent_tokens",
     "invites",
     "account_provision",
+    "account_use",
 ];
 
 const AUTH_V1: &str = r#"
@@ -280,5 +290,15 @@ CREATE TABLE IF NOT EXISTS account_provision (
     domain TEXT COLLATE "C" NOT NULL,
     decision TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (account, domain)
+);
+"#;
+
+const AUTH_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS account_use (
+    account TEXT COLLATE "C" NOT NULL,
+    program TEXT COLLATE "C" NOT NULL,
+    last_active_at BIGINT NOT NULL,
+    last_visit_at BIGINT NOT NULL,
+    PRIMARY KEY (account, program)
 );
 "#;
