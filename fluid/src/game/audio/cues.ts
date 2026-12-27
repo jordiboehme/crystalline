@@ -46,8 +46,11 @@ export type Ambience =
   | "console"
   | "dark";
 
-/** What a prop sounds as when Space is pressed at it: the cloud as it leaves, a sword's blade. */
-export type PropSound = "cloud" | "blade-out" | "blade-in";
+/**
+ * What a prop sounds as when Space is pressed at it: the cloud as it leaves,
+ * a sword's blade, the big gun's shot.
+ */
+export type PropSound = "cloud" | "blade-out" | "blade-in" | "gun";
 
 /**
  * One moment that makes a sound.

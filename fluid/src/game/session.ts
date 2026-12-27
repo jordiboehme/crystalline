@@ -127,9 +127,13 @@
  * at a lit sword draws its blade in, or out again (`blades`). Both run on the
  * station's clock and are worked out for each frame (`extrasAt`); with
  * reduced motion the cloud is gone and the blade switched at once, and both
- * stay so when the setting is switched off again. Space gets
- * off the board again only when nothing at all is in focus, so a ride never
- * keeps the player from a door or a terminal; no prompt says so but the
+ * stay so when the setting is switched off again. Space at the big gun fires
+ * it: one soft green flash over the picture (`flashAt`, handed to each frame)
+ * and its sound. For `FLASH_PAUSE_S` no gun is on offer, whatever place the
+ * player is in by then; a new place drops the flash and keeps the pause, both
+ * run on the station's clock, and reduced motion leaves the flash out. Space
+ * gets off the board again only when nothing at all is in focus, so a ride
+ * never keeps the player from a door or a terminal; no prompt says so but the
  * notice at the start. `stopHover` is the one way off: the board is back at
  * rest and a player who stands there is put beside it (`freeSpot`). 300G and
  * the ride end each other. A ride belongs to one visit: a new room ends it
@@ -246,7 +250,8 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
- * `prop` when a cloud is sent off or a blade switched, placed at it.
+ * `prop` when a cloud is sent off, a blade switched or the big gun fired,
+ * placed at it.
  * `hover` on as a ride on the hoverboard starts and off once as it ends,
  * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
@@ -294,6 +299,7 @@ import {
   stationOfPlace,
 } from "./paths";
 import { createBlink } from "./render/blink";
+import { flashAt, FLASH_PAUSE_S } from "./render/flash";
 import { createLights, type LightState } from "./render/lights";
 import { poseKey } from "./render/models/common";
 import { REST_POSE, type MoverPose } from "./render/parts";
@@ -944,6 +950,14 @@ export function createSession(opts: SessionOptions): Session {
   /** The blades switched this visit, by curio index; any other one is out. */
   let blades: ReadonlyMap<number, Blade> = new Map();
   /**
+   * The big gun's last shot, in seconds on the station's clock: its pause
+   * counts from here. It is the session's, so no other gun and no other
+   * place gets round it.
+   */
+  let firedAt = -Infinity;
+  /** The shot whose flash is showing; every entry drops it. */
+  let flashFrom = -Infinity;
+  /**
    * The heroes that are not in their place, by index (the board ridden and
    * the clouds sent off): a new set on every change, made by `applyGone`.
    */
@@ -1302,6 +1316,7 @@ export function createSession(opts: SessionOptions): Session {
    * end for good, so nothing comes back when the setting is switched off.
    */
   const stopWhatRuns = () => {
+    flashFrom = -Infinity;
     for (const [index, since] of sent)
       if (since !== -Infinity) sent = new Map(sent).set(index, -Infinity);
     for (const [index, blade] of blades)
@@ -1311,10 +1326,11 @@ export function createSession(opts: SessionOptions): Session {
 
   /** What a frame at `seconds` on the station's clock adds to the room itself. */
   const extrasAt = (seconds: number): FrameExtras => {
-    if (room === null || (gone.size === 0 && blades.size === 0))
-      return UNTOUCHED;
     const still = keepStill();
     if (still) stopWhatRuns();
+    const flash = flashAt(seconds - flashFrom);
+    if (room === null || (gone.size === 0 && blades.size === 0 && flash === 0))
+      return UNTOUCHED;
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
     for (const [index, since] of sent) {
@@ -1331,7 +1347,7 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
-    return { ...UNTOUCHED, poses };
+    return { poses, flash };
   };
 
   /**
@@ -1405,6 +1421,15 @@ export function createSession(opts: SessionOptions): Session {
   };
 
   /**
+   * Fires the big gun: the pause starts, and the flash. With reduced motion
+   * the next frame drops the flash before it draws it (`stopWhatRuns`).
+   */
+  const fire = () => {
+    firedAt = stationSeconds();
+    flashFrom = firedAt;
+  };
+
+  /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
    * generated from, or null for a room with none (the airlock, a deck, the
@@ -1449,6 +1474,7 @@ export function createSession(opts: SessionOptions): Session {
     }
     input.dropPresses();
     place = next;
+    flashFrom = -Infinity;
     sent = sameVisit ? sentAfter(built) : new Map();
     blades =
       keep && room !== null ? bladesAfter(blades, room, built) : new Map();
@@ -2411,17 +2437,26 @@ export function createSession(opts: SessionOptions): Session {
     cue({ kind: "answer", ...placeCue(player, w.x, w.z) });
   };
 
-  /** The prop uses not on offer now: a cloud that left, and to a rider every board. */
+  /** Whether the use is not on offer now. */
+  const isBusy = (use: PropUse): boolean => {
+    switch (use.kind) {
+      case "board":
+        return hovering !== null;
+      case "cloud":
+        return sent.has(use.index);
+      case "gun":
+        return stationSeconds() - firedAt < FLASH_PAUSE_S;
+      default:
+        return false;
+    }
+  };
+
+  /**
+   * The prop uses not on offer now: a cloud that left, every gun for a
+   * while after a shot, and to a rider every board.
+   */
   const busyUses = (): ReadonlySet<string> =>
-    new Set(
-      propUses
-        .filter((u) =>
-          u.kind === "board"
-            ? hovering !== null
-            : u.kind === "cloud" && sent.has(u.index),
-        )
-        .map(propUseKey),
-    );
+    new Set(propUses.filter(isBusy).map(propUseKey));
 
   /** The swords whose blade is in or on its way in. */
   const retracted = (): ReadonlySet<string> =>
@@ -2454,6 +2489,10 @@ export function createSession(opts: SessionOptions): Session {
         cue({ kind: "prop", sound: out ? "blade-out" : "blade-in", ...at });
         break;
       }
+      case "gun":
+        fire();
+        cue({ kind: "prop", sound: "gun", ...at });
+        break;
       default:
         use.kind satisfies never;
     }

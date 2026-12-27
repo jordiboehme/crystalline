@@ -71,6 +71,7 @@ import type {
   PropKind,
   RoomSpec,
 } from "../world/types";
+import { FLASH_TINT } from "./flash";
 import { buildRoomMesh, type MeshData, type V3 } from "./geometry";
 import { instanceGroups } from "./instances";
 import { LAYER, LAYER_SIZE, layerPlan } from "./layers";
@@ -112,7 +113,7 @@ export interface Camera {
  * What a frame adds to the room itself: `poses`, where the props that can
  * move are drawn (`Poses` in `parts.ts`, by `poseKey`; empty for a room
  * nobody touched), and `flash`, 0 to 1, the strength of a soft full-picture
- * flash. The flash is carried but not drawn yet.
+ * flash in `FLASH_TINT` (`flash.ts`), drawn by the last pass.
  */
 export interface FrameExtras {
   poses: Poses;
@@ -745,6 +746,8 @@ export function createRenderer(
         composite.uniform("uToneMap"),
         caps.color === "rgba16f" ? 1 : 0,
       );
+      gl.uniform3f(composite.uniform("uFlashTint"), ...FLASH_TINT);
+      gl.uniform1f(composite.uniform("uFlash"), extras.flash);
       fullscreen.draw();
       // Unbind the bloom from unit 1 and the scene from unit 0: the next
       // frame renders into both.

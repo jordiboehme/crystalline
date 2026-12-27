@@ -28,6 +28,7 @@ const PROPS = Object.keys({
   cloud: true,
   "blade-out": true,
   "blade-in": true,
+  gun: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
@@ -182,6 +183,34 @@ describe("effects", () => {
       expect(valueAt(cutoff, 0)).toBeLessThan(top);
       expect(valueAt(cutoff, 5)).toBeLessThan(top / 2);
     }
+  });
+
+  // Mutations caught: a shot with no charge before it or no tail after it,
+  // the thud late against the flash, a sound that drags on or loops.
+  it("charges low, thuds with the flash and falls away, in under 2 s", () => {
+    const gun = propPatch("gun");
+    expect(gun.loop).not.toBe(true);
+    expect(patchLength(gun)).toBeGreaterThan(1);
+    expect(patchLength(gun)).toBeLessThan(2);
+    const hz = (v: Voice, t: number) => valueAt(v.pitch, t);
+    const pitched = gun.voices.filter((v) => v.wave !== "noise");
+    const charge = pitched.filter((v) => v.at === 0);
+    const after = pitched.filter((v) => v.at > 0);
+    expect(charge.length).toBeGreaterThan(0);
+    for (const v of charge) {
+      expect(hz(v, v.length)).toBeGreaterThan(hz(v, 0));
+      expect(Math.max(hz(v, 0), hz(v, v.length))).toBeLessThan(300);
+    }
+    // The thud: low, sharp and on the flash's peak.
+    const thud = after.find((v) => v.env.a <= 0.01 && hz(v, v.at) < 200);
+    expect(thud?.at).toBeGreaterThan(0.08);
+    expect(thud?.at).toBeLessThanOrEqual(0.14);
+    // The tail: starts no earlier than the thud, falls and outlasts it.
+    const tail = after.find((v) => v.length > 0.5);
+    expect(tail?.at).toBeGreaterThanOrEqual(thud!.at);
+    expect(hz(tail!, tail!.at + tail!.length)).toBeLessThan(
+      hz(tail!, tail!.at) / 2,
+    );
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

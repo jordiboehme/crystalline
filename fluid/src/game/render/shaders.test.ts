@@ -311,6 +311,20 @@ it("binds the contact shadow to a texture unit of its own", () => {
 });
 
 describe("the composite shader", () => {
+  it("ends with the flash, after the tone map, and leaves the picture alone at 0", () => {
+    // Mutations caught: the flash before the tone map or in the bloom (it
+    // would be made brighter), or added instead of mixed (at 0 `mix` answers
+    // its first value, so the picture is as it was).
+    const main = COMPOSITE_FS.slice(COMPOSITE_FS.indexOf("void main()"));
+    const last =
+      "outColour = vec4(mix(clamp(c, 0.0, 1.0), uFlashTint, uFlash), 1.0);";
+    expect(main).toContain(last);
+    expect(main.indexOf("uToneMap")).toBeLessThan(main.indexOf(last));
+    expect(main.match(/uFlash\b/g)).toHaveLength(1);
+    expect(COMPOSITE_FS).toContain("uniform float uFlash;");
+    expect(COMPOSITE_FS).toContain("uniform vec3 uFlashTint;");
+  });
+
   it("has no dither or palette stage, and the scene shader keeps the decal test", () => {
     // Mutation caught: a uniform left declared but never set (it would keep
     // a dead branch), or `bayer4` removed together with the dither (the

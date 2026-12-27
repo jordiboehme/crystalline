@@ -28,7 +28,8 @@
  *   between them its hum, two low sines that beat slowly (a looping patch,
  *   stopped by the director).
  * - **The props**: a blade's hum with a short edge of noise, rising as it
- *   comes out and falling as it goes in, and the flying cloud's whoosh.
+ *   comes out and falling as it goes in, the flying cloud's whoosh, and
+ *   the big gun's shot.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -469,6 +470,58 @@ function cloudPatch(): Patch {
   };
 }
 
+/**
+ * The big gun: a short low charge that climbs, a thud as the flash is at
+ * its peak, and a tail that falls away from it.
+ */
+function gunPatch(): Patch {
+  /** When the thud comes, in seconds: the flash's rise is as long. */
+  const shot = 0.12;
+  return {
+    name: "gun",
+    voices: [
+      voice(
+        "saw",
+        0.15,
+        0.11,
+        { a: 0.02, d: 0.03, s: 0.8, r: 0.05 },
+        {
+          pitch: sweep(48, 190, 0, 0.11),
+          filter: { type: "lowpass", cutoff: sweep(250, 1400, 0, 0.11), q: 3 },
+        },
+      ),
+      voice(
+        "sine",
+        0.38,
+        0.12,
+        { a: 0.004, d: 0.12, s: 0.35, r: 0.3 },
+        { at: shot, pitch: sweep(150, 42, shot, shot + 0.2) },
+      ),
+      voice(
+        "noise",
+        0.28,
+        0.08,
+        { a: 0.003, d: 0.08, s: 0.2, r: 0.2 },
+        {
+          at: shot,
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(2200, 200, shot, shot + 0.25),
+            q: 0.8,
+          },
+        },
+      ),
+      voice(
+        "triangle",
+        0.14,
+        0.95,
+        { a: 0.02, d: 0.4, s: 0.45, r: 0.6 },
+        { at: shot, pitch: sweep(520, 70, shot, shot + 1.3) },
+      ),
+    ],
+  };
+}
+
 /** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
 export function propPatch(sound: PropSound): Patch {
   switch (sound) {
@@ -478,6 +531,8 @@ export function propPatch(sound: PropSound): Patch {
       return bladePatch(true);
     case "blade-in":
       return bladePatch(false);
+    case "gun":
+      return gunPatch();
   }
 }
 

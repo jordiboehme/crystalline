@@ -454,7 +454,9 @@ void main() {
  * Reinhard tone map on the half-float path (scaled by 1.6, so a value of
  * 0.6 maps to itself, darker values are lifted a little, 1 comes out at 0.8
  * and full white is only reached at about 1.67, which leaves the bloom
- * headroom above 1).
+ * headroom above 1). Last comes the flash (`flash.ts`): the picture mixed
+ * with `uFlashTint` by `uFlash`, which at 0 leaves it as it is. It comes
+ * after the tone map and the bloom, so neither makes it brighter.
  */
 export const COMPOSITE_FS = `#version 300 es
 precision highp float;
@@ -463,11 +465,13 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform float uBloomStrength;
 uniform bool uToneMap;
+uniform vec3 uFlashTint;
+uniform float uFlash;
 out vec4 outColour;
 
 void main() {
   vec3 c = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uBloomStrength;
   if (uToneMap) c = c * 1.6 / (1.0 + c);
-  outColour = vec4(clamp(c, 0.0, 1.0), 1.0);
+  outColour = vec4(mix(clamp(c, 0.0, 1.0), uFlashTint, uFlash), 1.0);
 }
 `;

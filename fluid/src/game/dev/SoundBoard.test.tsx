@@ -74,6 +74,7 @@ describe("SOUNDS", () => {
       "prop cloud",
       "prop blade-out",
       "prop blade-in",
+      "prop gun",
       ...SIGNATURES,
       ...MODEMS,
     ]) {

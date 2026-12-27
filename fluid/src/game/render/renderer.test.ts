@@ -9,6 +9,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { heroHallRoom } from "../world/canned";
+import { BLINK_CHANNELS } from "./blink";
+import { FLASH_TINT } from "./flash";
 import { createRenderer } from "./renderer";
 import { contactShadows } from "./shadows";
 
@@ -131,5 +133,54 @@ describe("setGone", () => {
     log.length = 0;
     renderer.setRoom(hall);
     expect(log.at(-1)).toMatchObject({ did: "upload", what: "whole" });
+  });
+});
+
+describe("the flash", () => {
+  /** A renderer on a context that writes down the flash's uniforms. */
+  const flashing = () => {
+    const { gl } = loggingGl();
+    const sent: unknown[][] = [];
+    const uniform = (name: string, ...values: unknown[]) => {
+      if (name.startsWith("uFlash")) sent.push([name, ...values]);
+    };
+    const answers: Record<string, unknown> = {
+      getUniformLocation: (_program: unknown, name: string) => name,
+      uniform1f: uniform,
+      uniform3f: uniform,
+      checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+    };
+    const spy = new Proxy(gl, {
+      get: (target, name): unknown =>
+        answers[name as string] ?? Reflect.get(target, name),
+    });
+    const renderer = createRenderer(spy, { color: "rgba8", maxLayers: 256 });
+    renderer.setRoom(hall);
+    renderer.resize(320, 200);
+    const draw = (flash: number) =>
+      renderer.draw(
+        { eye: [2, 1.6, 2], yaw: 0, pitch: 0 },
+        new Float32Array(hall.lights.length),
+        0,
+        new Map(),
+        new Map(),
+        new Float32Array(BLINK_CHANNELS),
+        { poses: new Map(), flash },
+      );
+    return { draw, sent };
+  };
+
+  it("sets the flash on every frame, the ones without one too", () => {
+    // Mutation caught: the uniform set only while there is a flash, which
+    // leaves the last one standing over every later frame.
+    const { draw, sent } = flashing();
+    for (const flash of [0, 0.4, 0]) {
+      sent.length = 0;
+      draw(flash);
+      expect(sent).toEqual([
+        ["uFlashTint", ...FLASH_TINT],
+        ["uFlash", flash],
+      ]);
+    }
   });
 });

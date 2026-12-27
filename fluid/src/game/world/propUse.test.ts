@@ -58,7 +58,9 @@ describe("propUsesOf", () => {
     const first = hall.heroes.findIndex((h) => h.kind === "hoverboard");
     const board = hall.heroes[first]!;
     const others = hall.heroes.map((h) =>
-      h.kind === "flying-cloud" ? { ...h, kind: "turret" as const } : h,
+      ["flying-cloud", "gun-rack", "gun-bench"].includes(h.kind)
+        ? { ...h, kind: "turret" as const }
+        : h,
     );
     const room = {
       ...hall,
@@ -238,7 +240,7 @@ describe("aimedUse", () => {
 
 describe("READY_USES", () => {
   it("offers only what does something", () => {
-    expect([...READY_USES]).toEqual(["board", "cloud", "sword"]);
+    expect([...READY_USES]).toEqual(["board", "cloud", "sword", "gun"]);
   });
 
   it("has words of its own for everything it offers", () => {
@@ -371,5 +373,55 @@ describe("a sword's hilt", () => {
         u.kind === "sword" ? c!.h + SWORD_HILT_MID : undefined,
       );
     }
+  });
+});
+
+describe("the big gun's uses", () => {
+  const gun = (kind: "gun-rack" | "gun-bench", turn: number) => ({
+    ...hall.heroes[0]!,
+    kind,
+    variant: 0,
+    x: 10,
+    y: 10,
+    turn,
+  });
+  const usesOf = (...heroes: ReturnType<typeof gun>[]) =>
+    propUsesOf({ ...hall, heroes, curios: [] });
+
+  it("fires at the rack on the wall and at the bench", () => {
+    // Mutation caught: one of the two heroes left out.
+    expect(usesOf(gun("gun-rack", 0), gun("gun-bench", 0))).toMatchObject([
+      { kind: "gun", list: "heroes", index: 0, wall: true, mid: null },
+      { kind: "gun", list: "heroes", index: 1, wall: false, mid: null },
+    ]);
+  });
+
+  it.each([0, 1, 2, 3])(
+    "is at the rack's front and the bench's middle (turn %i)",
+    (turn) => {
+      // Mutation caught: the rack used from behind, through its wall, or the
+      // bench from its front only.
+      for (const [kind, fromBehind] of [
+        ["gun-rack", false],
+        ["gun-bench", true],
+      ] as const) {
+        const [use] = usesOf(gun(kind, turn));
+        const { x, z, inward } = use!.point;
+        const standing = (out: number) =>
+          at(
+            x + inward[0] * out,
+            z + inward[1] * out,
+            Math.atan2(inward[0] * out, inward[1] * out),
+          );
+        expect(propFocus([use!], standing(1), NONE)).toBe(use);
+        expect(propFocus([use!], standing(-1), NONE)).toBe(
+          fromBehind ? use : null,
+        );
+      }
+    },
+  );
+
+  it("offers to fire", () => {
+    expect(promptOf("gun")).toBe("SPACE FIRE");
   });
 });

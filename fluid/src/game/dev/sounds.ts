@@ -39,6 +39,7 @@ const PROP_SOUNDS = Object.keys({
   cloud: true,
   "blade-out": true,
   "blade-in": true,
+  gun: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 
 /** Every patch the station plays, by a readable name. */

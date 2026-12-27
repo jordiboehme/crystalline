@@ -90,12 +90,14 @@ import {
   computerFocus,
   computersOf,
   gravityConsolesOf,
+  heroPoint,
   roomReading,
   type ComputerPoint,
 } from "./world/reading";
 import { FLIGHT_S } from "./world/flight";
 import { propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
+import { FLASH_PAUSE_S, FLASH_PEAK } from "./render/flash";
 import { curioMid, SWORD_HILT_MID } from "./world/curios";
 import { wallAnchor } from "./world/sites";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
@@ -8010,6 +8012,199 @@ describe("the flying cloud", () => {
   });
 });
 
+describe("the big gun", () => {
+  const hall = heroHallRoom();
+  const empty: RoomSpec = {
+    ...hall,
+    spawn: { x: 11, y: 14, yaw: 0 },
+    heroes: [],
+    decor: [],
+    curios: [],
+    props: [],
+  };
+
+  /**
+   * `room` with a gun `ahead` metres north of its spawn, a rack turned so
+   * that its front faces the player, behind them when `ahead` is below 0.
+   */
+  function withGun(
+    room: RoomSpec,
+    ahead = 1.6,
+    kind: "gun-rack" | "gun-bench" = "gun-rack",
+  ): RoomSpec {
+    const gun = {
+      kind,
+      variant: 0,
+      x: room.spawn.x + 0.5,
+      y: room.spawn.y + 0.5 - ahead / CELL,
+      seed: 1,
+    };
+    const toPlayer = Math.sign(ahead);
+    const turn = [0, 1, 2, 3].find(
+      (turn) => heroPoint({ ...gun, turn }, true)!.inward[1] * toPlayer > 0.5,
+    )!;
+    return { ...room, heroes: [...room.heroes, { ...gun, turn }] };
+  }
+  const gunRoom = withGun(empty);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The flash in the last frame drawn. */
+  const flash = () => renderer.draw.mock.calls.at(-1)?.[6].flash;
+  const shots = (cues: readonly Cue[]) =>
+    propSounds(cues).filter((s) => s === "gun").length;
+
+  function stand(
+    room: RoomSpec = gunRoom,
+    options: Parameters<typeof start>[0] = {},
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room);
+    frames(1);
+    return { session, cues };
+  }
+
+  it.each(["gun-rack", "gun-bench"] as const)(
+    "fires at the %s: one flash up and down, and its sound at the gun",
+    (kind) => {
+      // Mutations caught: no flash handed on, one that stays, the sound not
+      // placed, the prompt left up while the gun is busy.
+      const { cues } = stand(withGun(empty, 1.6, kind));
+      expect(flash()).toBe(0);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+      tapSpace();
+      expect(cues.filter((c) => c.kind === "prop")).toEqual([
+        {
+          kind: "prop",
+          sound: "gun",
+          pan: expect.closeTo(0, 6) as number,
+          gain: expect.any(Number) as number,
+        },
+      ]);
+      let peak = 0;
+      for (let t = 0; t < 6; t++) {
+        frames(1);
+        peak = Math.max(peak, flash()!);
+      }
+      expect(peak).toBeGreaterThan(0.3);
+      expect(peak).toBeLessThanOrEqual(FLASH_PEAK);
+      expect(hud.prompt).toHaveBeenLastCalledWith(null);
+      frames(36);
+      expect(flash()).toBe(0);
+      frames(70);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+      // Nothing of the room is gone or posed.
+      expect(renderer.setGone).not.toHaveBeenCalled();
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+    },
+  );
+
+  it("fires at most four times in 10 s of Space, never sooner than 3 s apart", () => {
+    // Mutation caught: no pause, or one that a press restarts.
+    const { cues } = stand();
+    const fired: number[] = [];
+    const from = now;
+    for (let i = 0; now - from < 10_000; i++) {
+      key("keydown", "Space");
+      frames(1);
+      key("keyup", "Space");
+      // Ten presses a second: 3.5 ticks apart.
+      frames(i % 2 === 0 ? 2 : 3);
+      if (shots(cues) > fired.length) fired.push(now);
+    }
+    expect(fired).toHaveLength(4);
+    for (let i = 1; i < fired.length; i++)
+      expect(fired[i]! - fired[i - 1]!).toBeGreaterThanOrEqual(3000 - 100);
+  });
+
+  it("keeps the pause into another room with a gun, and drops the flash", () => {
+    // Mutations caught: the pause kept by the gun or the room, a flash that
+    // goes on into the next place.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(4);
+    expect(flash()).toBeGreaterThan(0);
+    session.showRoom(withGun(empty, 1.6, "gun-bench"));
+    frames(1);
+    expect(flash()).toBe(0);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+    frames(FLASH_PAUSE_S * 35);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    tapSpace();
+    expect(shots(cues)).toBe(2);
+  });
+
+  it("holds the flash and the pause through a pause", () => {
+    // Mutation caught: either of them timed on the wall clock.
+    const { session, cues } = stand(gunRoom, { onPause: () => undefined });
+    tapSpace();
+    frames(10);
+    const mid = flash()!;
+    expect(mid).toBeGreaterThan(0.1);
+    session.pause();
+    frames(5);
+    now += 60_000;
+    session.resume();
+    frames(1);
+    expect(Math.abs(flash()! - mid)).toBeLessThan(0.05);
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+  });
+
+  it("sends its sound and no flash with reduced motion", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    const { cues } = stand();
+    tapSpace();
+    for (let t = 0; t < 10; t++) {
+      frames(1);
+      expect(flash()).toBe(0);
+    }
+    expect(shots(cues)).toBe(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    // Nor does it show up when the setting is switched off.
+    reduced.on = false;
+    frames(1);
+    expect(flash()).toBe(0);
+  });
+
+  it("does not come back once reduced motion has seen it", () => {
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    stand();
+    tapSpace();
+    frames(3);
+    reduced.on = true;
+    frames(1);
+    expect(flash()).toBe(0);
+    reduced.on = false;
+    frames(1);
+    expect(flash()).toBe(0);
+  });
+
+  it("lets a rider off behind a busy gun, as if it were not there", () => {
+    // Mutation caught: the busy gun still taking Space.
+    const room = withBoard(gunRoom, -1.2);
+    const { cues } = stand({ ...room, spawn: { ...room.spawn, yaw: Math.PI } });
+    tapSpace();
+    turnRound();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+    expect(hovers(cues)).toEqual([true]);
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(shots(cues)).toBe(1);
+  });
+});
+
 describe("the swords", () => {
   const gallery = galleryRoom();
   const found = gallery.curios.find((c) => c.kind === "light-sword")!;
@@ -8344,6 +8539,26 @@ describe("what Space means", () => {
         expect(won.prompt).toMatch(prompt);
       }
       expect(targetOf(next).kind).toBe(nextKind);
+    });
+
+    it("offers what is behind a busy gun as if the gun were not there", () => {
+      // Mutation caught: a busy gun that still keeps the computer or the
+      // way off the board from Space.
+      const gun: Hero = { ...near(1.2), kind: "gun-bench", variant: 0 };
+      const target = (busy: boolean, ...parts: (keyof typeof PARTS)[]) => {
+        const v = parts.reduce(
+          (all, part) => PARTS[part](all),
+          with_(viewOf(empty, player), { heroes: [gun] }),
+        );
+        return spaceTarget({
+          ...v,
+          busy: busy ? new Set([poseKey("heroes", 0)]) : NO_KEYS,
+        }).kind;
+      };
+      expect(target(false, "computer", "ride")).toBe("prop");
+      expect(target(true, "computer", "ride")).toBe("computer");
+      expect(target(true, "ride")).toBe("offBoard");
+      expect(target(true)).toBe("none");
     });
 
     it("is nothing on foot with nothing in focus", () => {

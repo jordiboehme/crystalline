@@ -1,10 +1,10 @@
 /**
  * The props that answer to Space with something of their own, apart from
  * the computers that read the room (`world/reading.ts`): the hoverboard,
- * which is ridden, the flying cloud, which is sent off (`flight.ts`), and
- * the small things on a desk or a bench: a lit sword, whose blade goes in
- * and out (`switchBlade`), and a handheld, which does nothing yet
- * (`READY_USES`).
+ * which is ridden, the flying cloud, which is sent off (`flight.ts`), the
+ * big gun, which fires (`render/flash.ts`), and the small things on a desk or
+ * a bench: a lit sword, whose blade goes in and out (`switchBlade`), and a
+ * handheld, which does nothing yet (`READY_USES`).
  *
  * Session side and pure: a room goes in, use points come out
  * (`propUsesOf`), worked out once per entry; `propFocus` picks the one the
@@ -30,6 +30,7 @@ const READY = [
   "board",
   "cloud",
   "sword",
+  "gun",
 ] as const satisfies readonly PropUseKind[];
 
 /** A kind that does something by now. */
@@ -59,8 +60,9 @@ export function promptOf(kind: PropUseKind, retracted = false): string {
       return "SPACE SEND OFF";
     case "sword":
       return retracted ? "SPACE EXTEND" : "SPACE RETRACT";
-    // Not ready yet: each gets its own words with its effect.
     case "gun":
+      return "SPACE FIRE";
+    // Not ready yet: each gets its own words with its effect.
     case "pack":
     case "tower":
     case "handheld":
@@ -92,8 +94,17 @@ export function propUseKey(use: PropUse): string {
 
 /** What a hero is used as, or null. */
 function heroUse(h: Hero): PropUseKind | null {
-  if (h.kind === "hoverboard") return "board";
-  return h.kind === "flying-cloud" ? "cloud" : null;
+  switch (h.kind) {
+    case "hoverboard":
+      return "board";
+    case "flying-cloud":
+      return "cloud";
+    case "gun-rack":
+    case "gun-bench":
+      return "gun";
+    default:
+      return null;
+  }
 }
 
 /** What a curio is used as, or null: a sword in its cradle has no blade to switch. */
@@ -103,24 +114,20 @@ function curioUse(c: Curio): PropUseKind | null {
 }
 
 /**
- * Every prop use of the room, ready or not: its hoverboards and its
- * clouds, then its lit swords and its handhelds, each used from any side.
+ * Every prop use of the room, ready or not: its hoverboards, clouds and
+ * big guns, then its lit swords and its handhelds. The gun on its rack
+ * hangs on a wall and is used from its front only; everything else is used
+ * from any side.
  */
 export function propUsesOf(room: RoomSpec): PropUse[] {
   const uses: PropUse[] = [];
   for (const [index, h] of room.heroes.entries()) {
     const kind = heroUse(h);
     if (kind === null) continue;
-    const point = heroPoint(h, false);
+    const wall = h.kind === "gun-rack";
+    const point = heroPoint(h, wall);
     if (point === null) continue;
-    uses.push({
-      kind,
-      list: "heroes",
-      index,
-      point,
-      wall: false,
-      mid: null,
-    });
+    uses.push({ kind, list: "heroes", index, point, wall, mid: null });
   }
   for (const [index, c] of room.curios.entries()) {
     const kind = curioUse(c);
