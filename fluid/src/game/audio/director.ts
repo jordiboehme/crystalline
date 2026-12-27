@@ -19,13 +19,12 @@
  *   board's counted; one more drops the oldest step or fault first (a 30 ms
  *   fade), and only when none is left the oldest other one-shot. The drone
  *   and the hums are never dropped, and starting one makes room the same
- *   way. A
- *   placed shot's panner is disconnected as soon as the shot has ended.
- *   Noise plays from one seeded buffer per bus (the synth keeps a buffer
- *   per seed name, and a name per patch would keep fifteen two-second
- *   buffers for the context's life). While the context is not running the
- *   one-shots are dropped: its clock stands still, and everything
- *   scheduled on it would sound at once when it runs again.
+ *   way. A placed shot's panner is disconnected as soon as the shot has
+ *   ended. Noise plays from one seeded buffer per bus (the synth keeps a
+ *   buffer per seed name, and a name per patch would keep fifteen
+ *   two-second buffers for the context's life). While the context is not
+ *   running the one-shots are dropped: its clock stands still, and
+ *   everything scheduled on it would sound at once when it runs again.
  * - **The drone.** One looping drone per room: a `room` cue with the
  *   ambience playing keeps it (whatever the seed), another cross-fades,
  *   the old one fading out over `CROSSFADE_S` while the new one fades in

@@ -56,9 +56,10 @@ export const INSTANCE_OFFSET_LOCATION = 6;
  * The attribute location of an instance's turn and slot, a `vec2`: x the
  * quarter turns, y the slot, the instance's blink bank (H11, `bankSlot` in
  * `blink.ts`): a hero's kind's bank, 0 (the steady bank) for the static
- * room, the movers and the props. It is kept apart from the offset, never
- * packed into one `vec4`, so a disabled attribute's generic (0, 0, 0, 1)
- * cannot leak a 1 into the turn.
+ * room and the props. A mover is not instanced: it reads the generic value,
+ * whose slot the renderer sets to the mover's own `bank` for its draw. The
+ * pair is kept apart from the offset, never packed into one `vec4`, so a
+ * disabled attribute's generic (0, 0, 0, 1) cannot leak a 1 into the turn.
  */
 export const INSTANCE_TURN_LOCATION = 7;
 

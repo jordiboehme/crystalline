@@ -321,13 +321,14 @@ const SPOT_REACH = CELL;
 const SPOT_TURNS = 32;
 
 /**
- * The nearest free point for the player's circle at (x, z), or null when
- * there is none near: the push-out of a walk (`pushOut`) with no walk, for a
+ * A free point near (x, z) for the player's circle, or null when there is
+ * none within reach: the push-out of a walk (`pushOut`) with no walk, for a
  * player who stands where a blocker has just come back. A free point is
- * answered as it is. The push-out gives up where the nearest side of a
- * blocker leads into a wall and the wall leads straight back (a board in a
- * corner cell), so the points round (x, z) are then tried ring by ring,
- * `SPOT_STEP` apart, out to `SPOT_REACH`.
+ * answered as it is; for any other the answer is a near one, not always the
+ * nearest. The push-out gives up where the nearest side of a blocker leads
+ * into a wall and the wall leads straight back (a board in a corner cell),
+ * so the points round (x, z) are then tried ring by ring, `SPOT_STEP`
+ * apart, out to `SPOT_REACH`.
  */
 export function freeSpot(
   room: RoomSpec,
