@@ -1733,14 +1733,7 @@ impl Engine {
         let _ = self.request_embed();
         match tripped {
             crate::embed_pace::Tripped::Opened { retry_in } => {
-                let provider = self
-                    .config
-                    .read()
-                    .unwrap()
-                    .embeddings
-                    .as_ref()
-                    .map(|e| e.provider.trim().to_string())
-                    .unwrap_or_else(|| "local".to_string());
+                let provider = configured_provider(&self.config.read().unwrap());
                 let pending = self.background_embed_backlog().await;
                 tracing::warn!(
                     provider = %provider,

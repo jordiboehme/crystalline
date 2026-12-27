@@ -118,6 +118,8 @@ impl Drop for Call<'_> {
         let elapsed = self.started.elapsed();
         let error = match self.outcome {
             Some(error) => error,
+            // The provider panicked, which is no timeout however long it took.
+            None if std::thread::panicking() => return,
             None if self.query && elapsed >= QUERY_EMBED_TIMEOUT => Some("timeout"),
             // Nobody waited for the answer any more: the caller is gone, a
             // shorter limit of its own ran out or the server stops. That
@@ -153,6 +155,10 @@ mod tests {
             "bad" => Err(IndexError::Remote("unavailable".into())),
             "broken" => Err(IndexError::Embedding("timeout".into())),
             "silent" => std::future::pending().await,
+            "panics" => {
+                tokio::time::sleep(QUERY_EMBED_TIMEOUT).await;
+                panic!("the provider of this test panics")
+            }
             _ => Ok(vec![vec![vector]; texts.len()]),
         }
     }
@@ -249,6 +255,16 @@ mod tests {
         let longer = QUERY_EMBED_TIMEOUT * 2;
         assert!(tokio::time::timeout(longer, background).await.is_err());
         assert_eq!(calls(&recording).len(), 1);
+    }
+
+    /// A panic drops the call too, here after the time a timeout needs.
+    #[tokio::test(start_paused = true)]
+    async fn a_query_that_panics_is_no_timeout() {
+        let recording = record();
+        let provider = measured("local");
+        let query = tokio::spawn(async move { provider.embed_queries(&text("panics")).await });
+        assert!(query.await.unwrap_err().is_panic());
+        assert_eq!(calls(&recording), Vec::<String>::new());
     }
 
     #[tokio::test(start_paused = true)]

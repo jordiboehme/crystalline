@@ -358,14 +358,41 @@ fn backlog_metric(recording: &metrics::testing::Recording) -> Vec<(String, f64)>
         .collect()
 }
 
+/// Index `pages` Reflection pages of the domain `notes`, one chunk each.
+async fn index_reflection_pages(store: &Mutex<dyn Store>, pages: usize) {
+    let store = store.lock().await;
+    let did = store.domain_id("notes").await.unwrap().unwrap();
+    for i in 0..pages {
+        let content = format!("## S\n<!-- r:aaaa111{i} -->\n\npage body {i}\n");
+        let row = crystalline_index::ReflectionRow {
+            path: format!("p{i}.md"),
+            title: format!("P{i}"),
+            sha256: String::new(),
+            size: content.len() as u64,
+            modified: String::new(),
+            content,
+        };
+        crystalline_index::reflection::index_reflection_row(
+            &*store,
+            did,
+            &row,
+            &crystalline_index::ChunkParams::default(),
+        )
+        .await
+        .unwrap();
+    }
+}
+
 /// The pass takes each batch off the number it read at its start and never
-/// asks the store again: the engram written during the last batch is in the
-/// store's count, and only the next read brings it into the metric.
+/// asks the store again: the engram written during the last batch of engrams
+/// is in the store's count, and only the next read brings it into the metric.
+/// The Reflection pages count down on their own, after the engrams.
 #[tokio::test]
 async fn an_embed_pass_counts_its_backlog_down_without_asking_the_store() {
     let recording = metrics::testing::record_all(metrics::Options { domains: false });
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = virtual_engine(Arc::new(Mutex::new(store)));
+    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let engine = virtual_engine(store.clone());
     for i in 0..3 {
         engine
             .write_engram(&write_params(
@@ -375,33 +402,40 @@ async fn an_embed_pass_counts_its_backlog_down_without_asking_the_store() {
             .await
             .unwrap();
     }
+    index_reflection_pages(&store, 3).await;
     let (asked, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let provider = Arc::new(HeldEmbedder {
         asked,
         answer: tokio::sync::Semaphore::new(0),
     });
     engine.set_provider(provider.clone());
-    let left = |engrams: f64| {
+    let left = |engrams: f64, reflections: f64| {
         [
             ("engram".to_string(), engrams),
-            ("reflection".to_string(), 0.0),
+            ("reflection".to_string(), reflections),
         ]
     };
 
     let (embedded, ()) = tokio::join!(engine.embed_pending(), async {
         assert_eq!(calls.recv().await, Some(2));
-        assert_eq!(backlog_metric(&recording), left(3.0));
+        assert_eq!(backlog_metric(&recording), left(3.0, 3.0));
         provider.answer.add_permits(1);
         assert_eq!(calls.recv().await, Some(1));
-        assert_eq!(backlog_metric(&recording), left(1.0));
+        assert_eq!(backlog_metric(&recording), left(1.0, 3.0));
         let late = write_params("Late", "a note written while the pass runs");
         engine.write_engram(&late).await.unwrap();
         provider.answer.add_permits(1);
+        assert_eq!(calls.recv().await, Some(2));
+        assert_eq!(backlog_metric(&recording), left(0.0, 3.0));
+        provider.answer.add_permits(1);
+        assert_eq!(calls.recv().await, Some(1));
+        assert_eq!(backlog_metric(&recording), left(0.0, 1.0));
+        provider.answer.add_permits(1);
     });
-    assert_eq!(embedded.unwrap(), 3);
-    assert_eq!(backlog_metric(&recording), left(0.0));
+    assert_eq!(embedded.unwrap(), 6);
+    assert_eq!(backlog_metric(&recording), left(0.0, 0.0));
     assert_eq!(engine.embedding_backlog().await.unwrap(), 1);
-    assert_eq!(backlog_metric(&recording), left(1.0));
+    assert_eq!(backlog_metric(&recording), left(1.0, 0.0));
 }
 
 /// Out of reach for its first call, then like [`PoisonEmbedder`].
@@ -480,29 +514,7 @@ async fn embed_pending_walks_each_chunk_table_with_its_own_cursor() {
             .await
             .unwrap();
     }
-    {
-        let store = store.lock().await;
-        let did = store.domain_id("notes").await.unwrap().unwrap();
-        for i in 0..3 {
-            let content = format!("## S\n<!-- r:aaaa111{i} -->\n\npage body {i}\n");
-            let row = crystalline_index::ReflectionRow {
-                path: format!("p{i}.md"),
-                title: format!("P{i}"),
-                sha256: String::new(),
-                size: content.len() as u64,
-                modified: String::new(),
-                content,
-            };
-            crystalline_index::reflection::index_reflection_row(
-                &*store,
-                did,
-                &row,
-                &crystalline_index::ChunkParams::default(),
-            )
-            .await
-            .unwrap();
-        }
-    }
+    index_reflection_pages(&store, 3).await;
 
     let embedded = engine.embed_pending_with_page(3).await.unwrap();
     assert_eq!(
