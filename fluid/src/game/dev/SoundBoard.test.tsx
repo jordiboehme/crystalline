@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AMBIENCES } from "../audio/ambience";
+import type { PropSound } from "../audio/cues";
+import { propPatch } from "../audio/effects";
 import { BUS_LEVELS } from "../audio/mixer";
 import { FakeAudioContext, type FakeNode } from "../audio/testContext";
 import SoundBoard from "./SoundBoard";
@@ -45,6 +47,25 @@ const SIGNATURES = ["wheeze takeoff", "wheeze landing", "five tones"];
 const MODEMS = ["modem handshake", "modem reconnect", "modem hang-up"];
 
 describe("SOUNDS", () => {
+  // Mutation caught: a new prop sound left off the board, or listed under
+  // another one's patch.
+  it("has every prop's sound", () => {
+    const sounds = Object.keys({
+      cloud: true,
+      "blade-out": true,
+      "blade-in": true,
+      gun: true,
+      pack: true,
+      tower: true,
+      handheld: true,
+    } satisfies Record<PropSound, true>) as PropSound[];
+    const listed = Object.entries(SOUNDS)
+      .filter(([name]) => name.startsWith("prop "))
+      .map(([, make]) => make().name);
+    expect(listed).toEqual(sounds.map((s) => propPatch(s).name));
+    expect(new Set(listed).size).toBe(sounds.length);
+  });
+
   // Mutation caught: a door, a direction or a room kind left off the board
   // (never heard before the ear check), a signature or a modem sound on
   // the effects bus.
@@ -75,6 +96,9 @@ describe("SOUNDS", () => {
       "prop blade-out",
       "prop blade-in",
       "prop gun",
+      "prop pack",
+      "prop tower",
+      "prop handheld",
       ...SIGNATURES,
       ...MODEMS,
     ]) {

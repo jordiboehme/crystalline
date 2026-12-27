@@ -16,7 +16,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProblem, api } from "../api/client";
 import type { ChangeEvent, EngramChange } from "../api/events";
 import { COALESCE_MS } from "../events/ChangeStreamProvider";
-import type { Cue, SoundSink } from "./audio/cues";
+import type { Cue, PropSound, SoundSink } from "./audio/cues";
+import { propPatch } from "./audio/effects";
+import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import type { Answer } from "../test/harness";
 import { answersFor, domainsResponse } from "../test/harness";
@@ -166,18 +168,6 @@ vi.mock("./world/station", async (importOriginal) => {
       if (facing.edit === null) return faced;
       return { ...faced, room: facing.edit(faced.room) };
     },
-  };
-});
-
-/** Offers every prop use, also of the kinds that do nothing yet, when set. */
-const offered = vi.hoisted(() => ({ all: false }));
-
-vi.mock("./world/propUse", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./world/propUse")>();
-  return {
-    ...actual,
-    isReady: (...args: Parameters<typeof actual.isReady>) =>
-      offered.all || actual.isReady(...args),
   };
 });
 
@@ -7280,7 +7270,6 @@ describe("riding the hoverboard", () => {
   };
 
   afterEach(() => {
-    offered.all = false;
     vi.unstubAllGlobals();
   });
 
@@ -7337,11 +7326,11 @@ describe("riding the hoverboard", () => {
     expect(hovers(cues)).toEqual([true, false, true]);
   });
 
-  it("aims at a small thing from the eye's own height, and offers none that does nothing yet", () => {
+  it("aims at a small thing from the eye's own height", () => {
     // A handheld on a terminal's desk, 2.1 m off and the view all the way
     // down: right under a rider's view, too low in a walker's. Mutations
-    // caught: the eye of a walker used on the board; a use on the prompt
-    // before it has an effect.
+    // caught: the eye of a walker used on the board; a handheld that is
+    // never on offer.
     const gallery = galleryRoom();
     const handheld = gallery.curios.find((c) => c.kind === "pocket-console")!;
     const [hx, hz] = [handheld.x * CELL, handheld.y * CELL];
@@ -7368,23 +7357,19 @@ describe("riding the hoverboard", () => {
     };
     const prompt = () => hud.prompt.mock.calls.at(-1)?.[0];
     const down = { pitch: -MAX_PITCH };
-    for (const all of [true, false]) {
-      offered.all = all;
-      const walker = start({ client: null });
-      walker.showRoom(room, down);
-      frames(2);
-      expect(prompt()).toMatch(/^SPACE READ/);
-      walker.dispose();
-      const rider = start({ client: null });
-      rider.showRoom(turnedAway(room), down);
-      frames(2);
-      expect(prompt()).toBe("SPACE RIDE");
-      tapSpace();
-      turnRound();
-      if (all) expect(prompt()).toBe("SPACE USE");
-      else expect(prompt()).toMatch(/^SPACE READ/);
-      rider.dispose();
-    }
+    const walker = start({ client: null });
+    walker.showRoom(room, down);
+    frames(2);
+    expect(prompt()).toMatch(/^SPACE READ/);
+    walker.dispose();
+    const rider = start({ client: null });
+    rider.showRoom(turnedAway(room), down);
+    frames(2);
+    expect(prompt()).toBe("SPACE RIDE");
+    tapSpace();
+    turnRound();
+    expect(prompt()).toBe("SPACE START");
+    rider.dispose();
   });
 
   it("turns the eye round soon after a quick second Space", () => {
@@ -8460,6 +8445,251 @@ describe("the swords", () => {
     tapSpace();
     expect(propSounds(cues)).toEqual([]);
     expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+  });
+});
+
+describe("the start-ups", () => {
+  const hall = heroHallRoom();
+  const spawn = { x: 11, y: 14, yaw: 0 };
+  /** An open hall with nothing in it, the player looking north. */
+  const bare: RoomSpec = {
+    ...hall,
+    spawn,
+    fixtures: [],
+    heroes: [],
+    decor: [],
+    props: [],
+    curios: [],
+  };
+  const pocket = galleryRoom().curios.find((c) => c.kind === "pocket-console")!;
+  /** The place `ahead` metres in front of the spawn, `side` metres to its right. */
+  const spot = (ahead: number, side = 0) => ({
+    x: spawn.x + 0.5 + side / CELL,
+    y: spawn.y + 0.5 - ahead / CELL,
+    turn: 0,
+    seed: 1,
+  });
+  const withPack: RoomSpec = {
+    ...bare,
+    heroes: [{ ...spot(1.5), kind: "field-pack", variant: 1 }],
+  };
+  const handheld = (side: number): Curio => ({
+    ...pocket,
+    ...spot(1.5, side),
+    h: 0.8,
+  });
+  const withHandheld: RoomSpec = { ...bare, curios: [handheld(0)] };
+  const tower: Prop = {
+    ...spot(1.5),
+    kind: "designer-tower",
+    variant: 0,
+    anchor: "floor",
+  };
+  const withTower: RoomSpec = { ...bare, props: [tower] };
+
+  /** How many frames outlast `sound`, a few over for the press's own tick. */
+  const over = (sound: PropSound) =>
+    Math.ceil(patchLength(propPatch(sound)) * 35) + 3;
+  const lastPrompt = () => hud.prompt.mock.calls.at(-1)?.[0];
+  const terminals = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "terminal").length;
+
+  function stand(
+    room: RoomSpec,
+    options: Parameters<typeof start>[0] = {},
+    pitch = -0.4,
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, { pitch });
+    frames(1);
+    return { session, cues };
+  }
+
+  const CASES = [
+    ["pack", withPack, "SPACE POWER"],
+    ["handheld", withHandheld, "SPACE START"],
+    ["tower", withTower, "SPACE START"],
+  ] as const;
+
+  it.each(CASES)(
+    "starts the %s with one placed sound, and not again until it ended",
+    (sound, room, prompt) => {
+      // Mutations caught: no sound, one not placed, a start-up that can be
+      // laid over itself, a thing busy for ever or for a shorter time than
+      // its patch.
+      const { cues } = stand(room);
+      expect(lastPrompt()).toBe(prompt);
+      tapSpace();
+      expect(cues.filter((c) => c.kind === "prop")).toEqual([
+        {
+          kind: "prop",
+          sound,
+          pan: expect.closeTo(0, 6) as number,
+          gain: expect.any(Number) as number,
+        },
+      ]);
+      frames(1);
+      expect(lastPrompt()).toBeNull();
+      const length = patchLength(propPatch(sound));
+      frames(Math.floor(length * 35) - 4);
+      tapSpace();
+      expect(propSounds(cues)).toEqual([sound]);
+      frames(8);
+      expect(lastPrompt()).toBe(prompt);
+      tapSpace();
+      expect(propSounds(cues)).toEqual([sound, sound]);
+      // Nothing is read, and nothing of the room moves.
+      expect(hud.reader).not.toHaveBeenCalledWith(expect.anything());
+      expect(terminals(cues)).toBe(0);
+      expect(renderer.setGone).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shares one start-up between two handhelds", () => {
+    // Mutation caught: a busy time per thing, so two of them sound at once.
+    const room = { ...bare, curios: [handheld(-0.25), handheld(0.25)] };
+    const { cues } = stand(room);
+    tapSpace();
+    frames(2);
+    expect(lastPrompt()).toBeNull();
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["handheld"]);
+  });
+
+  it("keeps the pack busy into the next room, and no longer than its sound", () => {
+    // Mutations caught: a new place that lays a second start-up over the one
+    // still playing, or that leaves the pack busy for good.
+    const { session, cues } = stand(withPack);
+    tapSpace();
+    session.showRoom(withPack, { pitch: -0.4 });
+    frames(1);
+    expect(lastPrompt()).toBeNull();
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["pack"]);
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  it("holds the busy time through a pause", () => {
+    // Mutation caught: timed on the wall clock, while the sound stands still.
+    const { session, cues } = stand(withPack, { onPause: () => undefined });
+    tapSpace();
+    frames(5);
+    session.pause();
+    now += 60_000;
+    session.resume();
+    frames(1);
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["pack"]);
+    expect(lastPrompt()).toBeNull();
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  it("shows the same prompts with no sound to play", () => {
+    // Mutation caught: the busy time taken from a sound that was played.
+    const session = start({ client: null });
+    session.showRoom(withPack, { pitch: -0.4 });
+    frames(1);
+    tapSpace();
+    frames(1);
+    expect(lastPrompt()).toBeNull();
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  /** The workshop with `kind` standing in front of the player. */
+  async function standInPlace(edit: (room: RoomSpec) => RoomSpec) {
+    const { cues, sink } = recordSound();
+    facing.edit = edit;
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt(CANNED_WORKSHOP.domain, CANNED_WORKSHOP.permalink));
+    await flush();
+    frames(1);
+    return { session, cues };
+  }
+
+  /** `built` with nothing but its spawn's surroundings and `more` in it. */
+  const only =
+    (more: (built: RoomSpec) => Partial<RoomSpec>) =>
+    (built: RoomSpec): RoomSpec => ({
+      ...built,
+      fixtures: [],
+      heroes: [],
+      decor: [],
+      props: [],
+      curios: [],
+      ...more(built),
+    });
+  /** The place 0.8 m ahead of the spawn of `built`. */
+  const ahead = (built: RoomSpec) => ({
+    x: built.spawn.x + 0.5 - (Math.sin(built.spawn.yaw) * 0.8) / CELL,
+    y: built.spawn.y + 0.5 - (Math.cos(built.spawn.yaw) * 0.8) / CELL,
+    turn: 0,
+    seed: 1,
+  });
+
+  it("reads the room at a tower, with its start-up in place of the beep", async () => {
+    // Mutations caught: the terminal's beep, or both sounds; a tower that is
+    // also a prop use, so it opens nothing; a start-up laid over itself; a
+    // tower not on offer while it sounds, so the room cannot be read.
+    const { session, cues } = await standInPlace(
+      only((built) => ({ props: [{ ...tower, ...ahead(built) }] })),
+    );
+    expect(lastPrompt()).toMatch(/^SPACE READ/);
+    tapSpace();
+    frames(1);
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(propSounds(cues)).toEqual(["tower"]);
+    expect(terminals(cues)).toBe(0);
+    // (The press may fall on the next frame's tick.)
+    session.closeReader();
+    frames(2);
+    // Still starting: it reads again, without a second start-up.
+    expect(lastPrompt()).toMatch(/^SPACE READ/);
+    hud.reader.mockClear();
+    tapSpace();
+    frames(1);
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(propSounds(cues)).toEqual(["tower"]);
+    expect(terminals(cues)).toBe(0);
+    session.closeReader();
+    frames(over("tower"));
+    tapSpace();
+    frames(1);
+    expect(propSounds(cues)).toEqual(["tower", "tower"]);
+    expect(terminals(cues)).toBe(0);
+  });
+
+  it("keeps the terminal's beep at every other computer", async () => {
+    // Mutation caught: every computer sounding as the tower.
+    const { cues } = await standInPlace(
+      only((built) => ({
+        curios: [
+          {
+            ...ahead(built),
+            kind: "beige-laptop",
+            variant: 0,
+            h: 0,
+          },
+        ],
+      })),
+    );
+    tapSpace();
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(terminals(cues)).toBe(1);
+    expect(propSounds(cues)).toEqual([]);
   });
 });
 

@@ -16,7 +16,8 @@ import {
   terminalPatch,
 } from "./effects";
 import { FLASH_RISE_S } from "../render/flash";
-import { patchLength, valueAt, type Patch, type Voice } from "./patch";
+import { midiHz, patchLength, valueAt, type Patch, type Voice } from "./patch";
+import { FIVE_TONES } from "./signature";
 
 const DOORS: readonly DoorSound[] = [
   "sliding",
@@ -30,6 +31,9 @@ const PROPS = Object.keys({
   "blade-out": true,
   "blade-in": true,
   gun: true,
+  pack: true,
+  tower: true,
+  handheld: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
@@ -211,6 +215,70 @@ describe("effects", () => {
     expect(hz(tail!, tail!.at + tail!.length)).toBeLessThan(
       hz(tail!, tail!.at) / 2,
     );
+  });
+
+  // Mutations caught: a power-on that starts low, or never gets down to the
+  // rumble, or has a high voice left at its end.
+  it("powers the pack on from high up down to a rumble", () => {
+    const pack = propPatch("pack");
+    expect(pack.loop).not.toBe(true);
+    const steps = (v: Voice) =>
+      v.wave === "noise" ? v.filter!.cutoff : v.pitch;
+    const first = pack.voices.filter((v) => v.at === 0);
+    expect(Math.max(...first.map((v) => valueAt(steps(v), 0)))).toBeGreaterThan(
+      1000,
+    );
+    for (const v of pack.voices)
+      expect(valueAt(steps(v), patchLength(pack))).toBeLessThan(60);
+    // The fall is heard from the start, and the rumble lasts.
+    expect(patchLength(pack)).toBeGreaterThan(2);
+  });
+
+  // Mutations caught: a count with no beep before or after it, uneven ticks,
+  // too few of them, or a tick as long as a beep.
+  it("beeps the tower once, counts its memory in even ticks and beeps again", () => {
+    const voices = [...propPatch("tower").voices].sort((a, b) => a.at - b.at);
+    const [beep, last] = [voices[0]!, voices.at(-1)!];
+    const ticks = voices.slice(1, -1);
+    expect(ticks.length).toBeGreaterThanOrEqual(12);
+    const gap = ticks[1]!.at - ticks[0]!.at;
+    expect(gap).toBeGreaterThan(0.04);
+    for (const [i, tick] of ticks.entries()) {
+      expect(tick.at).toBeCloseTo(ticks[0]!.at + i * gap, 9);
+      expect({ ...tick, at: 0 }).toEqual({ ...ticks[0]!, at: 0 });
+      expect(tick.length).toBeLessThan(gap);
+    }
+    for (const v of [beep, last]) {
+      expect(v.wave).not.toBe("noise");
+      expect(v.length).toBeGreaterThan(ticks[0]!.length * 3);
+    }
+    expect(ticks[0]!.at).toBeGreaterThan(beep.at + beep.length);
+    expect(last.at).toBeGreaterThan(ticks.at(-1)!.at + gap / 2);
+  });
+
+  // Mutations caught: a third note, the two at once, or notes borrowed from
+  // the five tones.
+  it("starts the handheld with two notes of its own", () => {
+    const patch = propPatch("handheld");
+    const starts = [...new Set(patch.voices.map((v) => v.at))];
+    expect(starts).toHaveLength(2);
+    const notes = starts.map((at) => {
+      const at_ = patch.voices.filter((v) => v.at === at);
+      const hz = new Set(at_.map((v) => Math.round(valueAt(v.pitch, at))));
+      expect(hz.size).toBe(1);
+      return [...hz][0]!;
+    });
+    const tones = FIVE_TONES.map((n) => Math.round(midiHz(n)));
+    for (const hz of notes) {
+      expect(tones).not.toContain(hz);
+      for (const v of patch.voices) expect(v.pitch).toHaveLength(1);
+    }
+    expect(notes[0]).not.toBe(notes[1]);
+    // Not the octave leap, and not a fourth, that start-up chimes are known by.
+    const semitones = 12 * Math.log2(notes[1]! / notes[0]!);
+    for (const known of [12, 5])
+      expect(Math.abs(Math.abs(semitones) - known)).toBeGreaterThan(0.5);
+    expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

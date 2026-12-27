@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { poseKey } from "../render/models/common";
 import { HILT, SWORD } from "../render/models/curios/gear";
-import { galleryRoom, heroHallRoom } from "./canned";
+import {
+  CANNED_WORKSHOP as galleryPlace,
+  galleryRoom,
+  heroHallRoom,
+} from "./canned";
 import { curioBox, curioMid, SWORD_HILT_MID } from "./curios";
 import { heroFootprint } from "./footprints";
 import { REACH, type WallPoint } from "./interact";
@@ -11,7 +15,6 @@ import {
   AIM,
   BLADE_IN_S,
   BLADE_OUT_S,
-  READY_USES,
   aimedUse,
   bladeStretch,
   bladesAfter,
@@ -23,7 +26,10 @@ import {
   switchBlade,
   propUseKey,
   type PropUse,
+  type PropUseKind,
 } from "./propUse";
+import { CELL } from "./units";
+import { computersOf, facingPoint } from "./reading";
 
 const hall = heroHallRoom();
 const NONE: ReadonlySet<string> = new Set();
@@ -58,7 +64,7 @@ describe("propUsesOf", () => {
     const first = hall.heroes.findIndex((h) => h.kind === "hoverboard");
     const board = hall.heroes[first]!;
     const others = hall.heroes.map((h) =>
-      ["flying-cloud", "gun-rack", "gun-bench"].includes(h.kind)
+      ["flying-cloud", "gun-rack", "gun-bench", "field-pack"].includes(h.kind)
         ? { ...h, kind: "turret" as const }
         : h,
     );
@@ -131,6 +137,77 @@ describe("propUsesOf", () => {
 
   it("is empty for a room without any", () => {
     expect(propUsesOf({ ...hall, heroes: [], curios: [] })).toEqual([]);
+  });
+});
+
+describe("the packs' and the towers' uses", () => {
+  const pack = (variant: number) => ({
+    ...hall.heroes[0]!,
+    kind: "field-pack" as const,
+    variant,
+    x: 10,
+    y: 10,
+    turn: 1,
+  });
+  const tower = {
+    kind: "designer-tower" as const,
+    variant: 0,
+    anchor: "floor" as const,
+    x: 4,
+    y: 6,
+    turn: 1,
+    seed: 1,
+  };
+  const other = { ...tower, kind: "crate" as const };
+  const room = { ...hall, heroes: [], curios: [], decor: [], props: [] };
+
+  it("offers the pack in both variants, from every side", () => {
+    // Mutation caught: one variant left out, or the pack used from its front.
+    const uses = propUsesOf({ ...room, heroes: [pack(0), pack(1)] });
+    expect(uses).toMatchObject([
+      { kind: "pack", list: "heroes", index: 0, wall: false, mid: null },
+      { kind: "pack", list: "heroes", index: 1, wall: false, mid: null },
+    ]);
+    const box = heroFootprint(pack(0));
+    expect(uses[0]!.point.x).toBeCloseTo((box.x0 + box.x1) / 2, 9);
+    expect(uses[0]!.point.z).toBeCloseTo((box.z0 + box.z1) / 2, 9);
+  });
+
+  it("offers a tower at the point a computer has", () => {
+    // Mutation caught: the tower missed, or at another point than where it
+    // reads the room from.
+    const uses = propUsesOf({ ...room, props: [other, tower] });
+    expect(uses).toEqual([
+      {
+        kind: "tower",
+        list: "props",
+        index: 1,
+        point: facingPoint(4 * CELL, 6 * CELL, 1),
+        wall: false,
+        mid: null,
+      },
+    ]);
+  });
+
+  it("leaves out a tower that reads the room, so it is offered once", () => {
+    // Mutation caught: the same tower as a prop use and as a computer, which
+    // would put it before every other computer and lose its reading.
+    const built = { ...room, title: "T", props: [tower, { ...tower, x: 8 }] };
+    const computers = computersOf(built, galleryPlace);
+    expect(computers).toHaveLength(2);
+    expect(propUsesOf(built, computers)).toEqual([]);
+    expect(propUsesOf(built, computers.slice(1)).map((u) => u.index)).toEqual([
+      0,
+    ]);
+    // Another list's computer at the same index takes no tower away.
+    const laptop = { ...computers[0]!, list: "curios" as const };
+    expect(propUsesOf(built, [laptop]).map((u) => u.index)).toEqual([0, 1]);
+  });
+
+  it("says what each does", () => {
+    expect(promptOf("pack")).toBe("SPACE POWER");
+    expect(promptOf("tower")).toBe("SPACE START");
+    expect(promptOf("handheld")).toBe("SPACE START");
   });
 });
 
@@ -238,14 +315,21 @@ describe("aimedUse", () => {
   });
 });
 
-describe("READY_USES", () => {
-  it("offers only what does something", () => {
-    expect([...READY_USES]).toEqual(["board", "cloud", "sword", "gun"]);
-  });
+describe("promptOf", () => {
+  const KINDS = Object.keys({
+    board: true,
+    cloud: true,
+    sword: true,
+    gun: true,
+    pack: true,
+    tower: true,
+    handheld: true,
+  } satisfies Record<PropUseKind, true>) as PropUseKind[];
 
-  it("has words of its own for everything it offers", () => {
-    // Mutation caught: a kind made ready with the placeholder prompt.
-    for (const kind of READY_USES) expect(promptOf(kind)).not.toBe("SPACE USE");
+  it("has words of its own for every kind there is", () => {
+    // Mutation caught: a kind left with the placeholder prompt.
+    for (const kind of KINDS)
+      expect(promptOf(kind), kind).toMatch(/^SPACE (?!USE$)[A-Z ]+$/);
     expect(promptOf("cloud")).toBe("SPACE SEND OFF");
   });
 

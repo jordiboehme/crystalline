@@ -130,18 +130,24 @@
  * stay so when the setting is switched off again. Space at the big gun fires
  * it: one soft green flash over the picture (`flashAt`, handed to each frame)
  * and its sound. For `FLASH_PAUSE_S` no gun is on offer, whatever place the
- * player is in by then; a new place drops the flash and keeps the pause, both
- * run on the station's clock, and reduced motion leaves the flash out. A new
- * session starts with the pause. Space gets off the board again only when
- * nothing at all is in focus, so a ride never keeps the player from a door or
- * a terminal; no prompt says so but the notice at the start. `stopHover` is
- * the one way off: the board is back at rest and a player who stands there is
- * put beside it (`freeSpot`). 300G and the ride end each other. A ride
- * belongs to one visit: a new room ends it once it is entered, so a load that
- * fails keeps it; a text change, the dark room and a lost GPU keep it, and a
- * reshape does while the new room has a board. It goes on under an overlay
- * and holds still in a pause, since the float runs on the station's clock. A
- * cloud stays away through the same; a blade is out again after a reshape.
+ * player is in by then; a new place drops the flash and keeps the pause,
+ * both run on the station's clock, and reduced motion leaves the flash out.
+ * A new session starts with the pause. Space at a field pack or a handheld
+ * plays its start-up, and neither kind is on offer again until that sound
+ * has ended (`startedUp`, on the station's clock, kept through a change of
+ * place). A computer tower that reads the room is a computer like any other
+ * and its start-up sounds in place of the terminal's beep; one in a room
+ * with nothing to read is a prop use and only sounds. Space gets off the
+ * board again only when nothing at all is in focus, so a ride never keeps
+ * the player from a door or a terminal; no prompt says so but the notice at
+ * the start. `stopHover` is the one way off: the board is back at rest and
+ * a player who stands there is put beside it (`freeSpot`). 300G and the
+ * ride end each other. A ride belongs to one visit: a new room ends it once
+ * it is entered, so a load that fails keeps it; a text change, the dark
+ * room and a lost GPU keep it, and a reshape does while the new room has a
+ * board. It goes on under an overlay and holds still in a pause, since the
+ * float runs on the station's clock. A cloud stays away through the same; a
+ * blade is out again after a reshape.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -277,6 +283,8 @@ import {
   type Cue,
   type SoundSink,
 } from "./audio/cues";
+import { propPatch } from "./audio/effects";
+import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import { createCheatReader } from "./core/cheat";
 import { createInput } from "./core/input";
@@ -377,7 +385,6 @@ import {
   bladesAfter,
   boardAfter,
   heroAfter,
-  isReady,
   promptOf,
   propFocus,
   propUsesOf,
@@ -779,8 +786,11 @@ export type SpaceTarget =
   | { kind: "box"; index: number; prompt: string }
   | { kind: "gravity"; prompt: string }
   | { kind: "prop"; use: PropUse; prompt: string }
-  | { kind: "computer"; prompt: string }
+  | { kind: "computer"; computer: ComputerPoint; prompt: string }
   | { kind: "offBoard" | "none"; prompt: null };
+
+/** The props' sounds that keep their thing busy until they have ended. */
+type StartUp = "pack" | "tower" | "handheld";
 
 /** Everything `spaceTarget` looks at. */
 export interface SpaceView {
@@ -861,7 +871,10 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
     return propTarget(small ?? use);
   }
   const computer = computerFocus(view.computers, player, room.title);
-  if (computer !== null) return { kind: "computer", prompt: computer.prompt };
+  if (computer !== null) {
+    const { point, prompt } = computer;
+    return { kind: "computer", computer: point, prompt };
+  }
   return view.riding ? { kind: "offBoard", prompt: null } : NO_TARGET;
 }
 
@@ -937,7 +950,7 @@ export function createSession(opts: SessionOptions): Session {
   let gravityConsoles: ComputerPoint[] = [];
   /** Whether heavy gravity is on: set by a Space at a gravity console, per visit. */
   let heavy = false;
-  /** The room's prop uses that do something (`propUsesOf`, `isReady`), worked out on every entry. */
+  /** The room's prop uses (`propUsesOf`), worked out on every entry. */
   let propUses: PropUse[] = [];
   /** The hoverboard being ridden, by hero index; null on foot. */
   let hovering: number | null = null;
@@ -958,6 +971,12 @@ export function createSession(opts: SessionOptions): Session {
    * left and opened again), so it starts with the pause.
    */
   let firedAt = 0;
+  /**
+   * When each start-up last sounded, in seconds on the station's clock. It
+   * is the session's: the sound goes on through a change of place, so the
+   * busy time does too, and ends with the sound.
+   */
+  const startedUp = new Map<StartUp, number>();
   /** The shot whose flash is showing; every entry drops it. */
   let flashFrom = -Infinity;
   /**
@@ -1432,6 +1451,18 @@ export function createSession(opts: SessionOptions): Session {
     flashFrom = firedAt;
   };
 
+  /** Whether `sound` still plays: until its patch has ended. */
+  const startingUp = (sound: StartUp): boolean =>
+    stationSeconds() - (startedUp.get(sound) ?? -Infinity) <
+    patchLength(propPatch(sound));
+
+  /** Sends the start-up of `sound` from `from`, and keeps it busy. */
+  const startUp = (sound: StartUp, from: WallPoint) => {
+    if (player === null) return;
+    startedUp.set(sound, stationSeconds());
+    cue({ kind: "prop", sound, ...placeCue(player, from.x, from.z) });
+  };
+
   /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
@@ -1505,7 +1536,7 @@ export function createSession(opts: SessionOptions): Session {
     // Heavy gravity ends with the visit; a reshape of the same room keeps
     // it only while the console is still there.
     if (!keep || gravityConsoles.length === 0) setHeavy(false);
-    propUses = propUsesOf(room).filter((u) => isReady(u.kind));
+    propUses = propUsesOf(room, computers);
     rideEye = sameVisit ? { ...rideEye, before: rideEye.lift } : ON_FOOT;
     const board =
       hovering !== null && sameVisit ? boardAfter(room, hovering) : null;
@@ -1901,9 +1932,15 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Opens the CRT reader with `reading`, or does nothing for null: the
    * session goes modal, forgets the keys held, releases the pointer lock,
-   * clears the prompt and beeps.
+   * clears the prompt and beeps. At a computer tower (`beep` is `tower`,
+   * `from` its use point) its start-up sounds in place of the beep, and
+   * while that still plays the screen comes up with no sound of its own.
    */
-  const openReading = (reading: Reading | null) => {
+  const openReading = (
+    reading: Reading | null,
+    beep: "terminal" | "tower" = "terminal",
+    from?: WallPoint,
+  ) => {
     if (reading === null) return;
     readerOpen = true;
     input.clear();
@@ -1912,7 +1949,8 @@ export function createSession(opts: SessionOptions): Session {
       document.exitPointerLock?.();
     }
     setPrompt(null);
-    cue({ kind: "terminal" });
+    if (beep === "terminal") cue({ kind: "terminal" });
+    else if (from !== undefined && !startingUp(beep)) startUp(beep, from);
     hud.reader(reading);
   };
 
@@ -2449,14 +2487,19 @@ export function createSession(opts: SessionOptions): Session {
         return sent.has(use.index);
       case "gun":
         return stationSeconds() - firedAt < FLASH_PAUSE_S;
-      default:
+      case "pack":
+      case "tower":
+      case "handheld":
+        return startingUp(use.kind);
+      case "sword":
         return false;
     }
   };
 
   /**
    * The prop uses not on offer now: a cloud that left, every gun for a
-   * while after a shot, and to a rider every board.
+   * while after a shot, every pack, tower or handheld while the start-up of
+   * its kind still plays, and to a rider every board.
    */
   const busyUses = (): ReadonlySet<string> =>
     new Set(propUses.filter(isBusy).map(propUseKey));
@@ -2476,9 +2519,9 @@ export function createSession(opts: SessionOptions): Session {
 
   /** Does what the prop of `use` does. */
   const startUse = (use: PropUse) => {
-    if (!isReady(use.kind) || player === null) return;
+    if (player === null) return;
     const at = placeCue(player, use.point.x, use.point.z);
-    // A kind that is ready and has no case here does not compile.
+    // A kind with no case here does not compile.
     switch (use.kind) {
       case "board":
         startHover(use.index);
@@ -2495,6 +2538,11 @@ export function createSession(opts: SessionOptions): Session {
       case "gun":
         fire();
         cue({ kind: "prop", sound: "gun", ...at });
+        break;
+      case "pack":
+      case "tower":
+      case "handheld":
+        startUp(use.kind, use.point);
         break;
       default:
         use.kind satisfies never;
@@ -2662,9 +2710,17 @@ export function createSession(opts: SessionOptions): Session {
         case "prop":
           startUse(space.use);
           break;
-        case "computer":
-          openReading(roomReading(room, place));
+        case "computer": {
+          const { list, index, point } = space.computer;
+          const tower =
+            list === "props" && room.props[index]?.kind === "designer-tower";
+          openReading(
+            roomReading(room, place),
+            tower ? "tower" : "terminal",
+            point,
+          );
           break;
+        }
         case "offBoard":
           stopHover();
           break;

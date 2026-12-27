@@ -28,8 +28,9 @@
  *   between them its hum, two low sines that beat slowly (a looping patch,
  *   stopped by the director).
  * - **The props**: a blade's hum with a short edge of noise, rising as it
- *   comes out and falling as it goes in, the flying cloud's whoosh, and
- *   the big gun's shot.
+ *   comes out and falling as it goes in, the flying cloud's whoosh, the big
+ *   gun's shot, and three start-ups: the pack's fall into a rumble, the
+ *   tower's beeps around its count and the handheld's two notes.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -522,6 +523,133 @@ function gunPatch(): Patch {
   };
 }
 
+/**
+ * The field pack powering on: a rush of noise and a whine that both fall
+ * from high up, over two seconds, into a low rumble that shakes and dies
+ * away. The rumble is a saw, so its overtones are still heard where a
+ * speaker cannot give its pitch.
+ */
+function packPatch(): Patch {
+  /** How long the fall takes, in seconds. */
+  const fall = 1.8;
+  return {
+    name: "pack",
+    voices: [
+      voice(
+        "noise",
+        0.3,
+        1.9,
+        { a: 0.01, d: 0.4, s: 0.7, r: 0.7 },
+        {
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(6000, 55, 0, fall),
+            q: 2,
+          },
+        },
+      ),
+      voice(
+        "saw",
+        0.09,
+        1.7,
+        { a: 0.02, d: 0.5, s: 0.6, r: 0.4 },
+        {
+          pitch: sweep(1700, 45, 0, fall),
+          filter: { type: "lowpass", cutoff: sweep(3400, 300, 0, fall), q: 3 },
+        },
+      ),
+      voice(
+        "saw",
+        0.3,
+        2.1,
+        { a: 0.5, d: 0.5, s: 0.8, r: 0.8 },
+        {
+          pitch: sweep(220, 41, 0, fall),
+          filter: { type: "lowpass", cutoff: sweep(900, 180, 0, fall), q: 2 },
+          tremolo: { rate: 13, depth: 0.45 },
+        },
+      ),
+    ],
+  };
+}
+
+/** The memory count of the tower's start-up: how many ticks, and how far apart. */
+const TICKS = 15;
+const TICK_GAP_S = 0.085;
+
+/**
+ * The computer tower starting: one square beep, its memory counted in even
+ * ticks, and a higher beep when the count is through.
+ */
+function towerPatch(): Patch {
+  const beep = (at: number, note: number, length: number): Voice =>
+    voice(
+      "pulse",
+      0.27,
+      length,
+      { a: 0.003, d: 0.02, s: 0.8, r: 0.05 },
+      {
+        at,
+        pitch: [{ at: 0, value: midiHz(note) }],
+        width: [{ at: 0, value: 0.5 }],
+      },
+    );
+  /** When the count starts, in seconds. */
+  const from = 0.45;
+  const tick = (i: number): Voice =>
+    voice(
+      "pulse",
+      0.34,
+      0.012,
+      { a: 0.001, d: 0.008, s: 0.3, r: 0.012 },
+      {
+        at: from + i * TICK_GAP_S,
+        pitch: [{ at: 0, value: 1500 }],
+        width: [{ at: 0, value: 0.12 }],
+      },
+    );
+  return {
+    name: "tower",
+    voices: [
+      beep(0, 81, 0.16),
+      ...Array.from({ length: TICKS }, (_, i) => tick(i)),
+      beep(from + TICKS * TICK_GAP_S + 0.15, 86, 0.11),
+    ],
+  };
+}
+
+/**
+ * The handheld console starting: two soft notes, D5 and then the A sharp a
+ * minor sixth above it, the second left to ring. The leap is no octave and
+ * no fourth, which start-up chimes of small games are known by, and neither
+ * note is one of the five tones.
+ */
+function handheldPatch(): Patch {
+  const note = (at: number, midi: number, length: number, r: number) =>
+    (
+      [
+        ["triangle", 0.22],
+        ["pulse", 0.05],
+      ] as const
+    ).map(([wave, gain]) =>
+      voice(
+        wave,
+        gain,
+        length,
+        { a: 0.005, d: 0.08, s: 0.6, r },
+        {
+          at,
+          pitch: [{ at: 0, value: midiHz(midi) }],
+          ...(wave === "pulse" ? { width: [{ at: 0, value: 0.3 }] } : {}),
+        },
+      ),
+    );
+  return {
+    name: "handheld",
+    voices: [...note(0, 74, 0.12, 0.08), ...note(0.15, 82, 0.35, 0.55)],
+  };
+}
+
 /** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
 export function propPatch(sound: PropSound): Patch {
   switch (sound) {
@@ -533,6 +661,12 @@ export function propPatch(sound: PropSound): Patch {
       return bladePatch(false);
     case "gun":
       return gunPatch();
+    case "pack":
+      return packPatch();
+    case "tower":
+      return towerPatch();
+    case "handheld":
+      return handheldPatch();
   }
 }
 

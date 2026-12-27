@@ -48,9 +48,11 @@ export type Ambience =
 
 /**
  * What a prop sounds as when Space is pressed at it: the cloud as it leaves,
- * a sword's blade, the big gun's shot.
+ * a sword's blade, the big gun's shot, and the start-ups of the field pack,
+ * the computer tower and the handheld.
  */
-export type PropSound = "cloud" | "blade-out" | "blade-in" | "gun";
+export type PropSound =
+  "cloud" | "blade-out" | "blade-in" | "gun" | "pack" | "tower" | "handheld";
 
 /**
  * One moment that makes a sound.

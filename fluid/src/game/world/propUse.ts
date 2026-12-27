@@ -2,9 +2,11 @@
  * The props that answer to Space with something of their own, apart from
  * the computers that read the room (`world/reading.ts`): the hoverboard,
  * which is ridden, the flying cloud, which is sent off (`flight.ts`), the
- * big gun, which fires (`render/flash.ts`), and the small things on a desk or
- * a bench: a lit sword, whose blade goes in and out (`switchBlade`), and a
- * handheld, which does nothing yet (`READY_USES`).
+ * big gun, which fires (`render/flash.ts`), the field pack and the computer
+ * tower, which start up, and the small things on a desk or a bench: a lit
+ * sword, whose blade goes in and out (`switchBlade`), and a handheld, which
+ * starts up too. A tower that reads the room is a computer and not a use
+ * here (`propUsesOf`).
  *
  * Session side and pure: a room goes in, use points come out
  * (`propUsesOf`), worked out once per entry; `propFocus` picks the one the
@@ -17,36 +19,18 @@ import { curioMid, SWORD_HILT_MID } from "./curios";
 import type { WallPoint } from "./interact";
 import type { Player } from "./move";
 import { propKey } from "./propKey";
-import { facingPoint, heroPoint, nearestFaced } from "./reading";
+import {
+  facingPoint,
+  heroPoint,
+  nearestFaced,
+  type ComputerPoint,
+} from "./reading";
 import type { Curio, Hero, HeroKind, RoomSpec } from "./types";
 import { CELL } from "./units";
 
 /** What a prop does on Space, by the prop that does it. */
 export type PropUseKind =
   "board" | "cloud" | "sword" | "gun" | "pack" | "tower" | "handheld";
-
-/** The kinds that do something by now. */
-const READY = [
-  "board",
-  "cloud",
-  "sword",
-  "gun",
-] as const satisfies readonly PropUseKind[];
-
-/** A kind that does something by now. */
-export type ReadyUseKind = (typeof READY)[number];
-
-/**
- * The kinds that do something by now. The session offers no other, so a
- * kind goes on this list together with its effect: the session's switch
- * over `ReadyUseKind` does not compile without it.
- */
-export const READY_USES: ReadonlySet<PropUseKind> = new Set(READY);
-
-/** Whether `kind` does something by now (`READY_USES`). */
-export function isReady(kind: PropUseKind): kind is ReadyUseKind {
-  return READY_USES.has(kind);
-}
 
 /**
  * What the HUD offers at a use of `kind`: `retracted` when it is a sword
@@ -62,11 +46,11 @@ export function promptOf(kind: PropUseKind, retracted = false): string {
       return retracted ? "SPACE EXTEND" : "SPACE RETRACT";
     case "gun":
       return "SPACE FIRE";
-    // Not ready yet: each gets its own words with its effect.
     case "pack":
+      return "SPACE POWER";
     case "tower":
     case "handheld":
-      return "SPACE USE";
+      return "SPACE START";
   }
 }
 
@@ -102,6 +86,8 @@ function heroUse(h: Hero): PropUseKind | null {
     case "gun-rack":
     case "gun-bench":
       return "gun";
+    case "field-pack":
+      return "pack";
     default:
       return null;
   }
@@ -114,12 +100,17 @@ function curioUse(c: Curio): PropUseKind | null {
 }
 
 /**
- * Every prop use of the room, ready or not: its hoverboards, clouds and
- * big guns, then its lit swords and its handhelds. The gun on its rack
- * hangs on a wall and is used from its front only; everything else is used
- * from any side.
+ * Every prop use of the room: its hoverboards, clouds, big guns and field
+ * packs, then its lit swords and handhelds, then its computer towers. A
+ * tower among `computers` reads the room, so Space there is the
+ * computer's and the tower is not listed again. The gun on its rack hangs
+ * on a wall and is used from its front only; everything else is used from
+ * any side.
  */
-export function propUsesOf(room: RoomSpec): PropUse[] {
+export function propUsesOf(
+  room: RoomSpec,
+  computers: readonly ComputerPoint[] = [],
+): PropUse[] {
   const uses: PropUse[] = [];
   for (const [index, h] of room.heroes.entries()) {
     const kind = heroUse(h);
@@ -140,6 +131,21 @@ export function propUsesOf(room: RoomSpec): PropUse[] {
       wall: false,
       mid: curioMid(c),
       ...(kind === "sword" ? { hilt: c.h + SWORD_HILT_MID } : {}),
+    });
+  }
+  const reads = new Set(
+    computers.filter((c) => c.list === "props").map((c) => c.index),
+  );
+  for (const [index, p] of room.props.entries()) {
+    if (p.kind !== "designer-tower" || reads.has(index)) continue;
+    const point = facingPoint(p.x * CELL, p.y * CELL, p.turn);
+    uses.push({
+      kind: "tower",
+      list: "props",
+      index,
+      point,
+      wall: false,
+      mid: null,
     });
   }
   return uses;
@@ -188,10 +194,11 @@ function offView(
 /**
  * The small use the player looks right at, or null: the one nearest to the
  * view's middle, within `AIM` of it and nearer to it than `rival`, the use
- * point of the fixture or the large prop it competes with. It must be in reach like any
- * other (`nearestFaced`) and not `busy`. `eye` is the height the view is
- * drawn from, in metres. A sword in `retracted` is looked at by its hilt as
- * well as by the middle of the whole sword, whichever is nearer.
+ * point of the fixture or the large prop it competes with. It must be in
+ * reach like any other (`nearestFaced`) and not `busy`. `eye` is the height
+ * the view is drawn from, in metres. A sword in `retracted` is looked at by
+ * its hilt as well as by the middle of the whole sword, whichever is
+ * nearer.
  *
  * A small thing lies on a terminal's desk, a machine's bench or the gun's,
  * so without this what it lies on would take its Space.
