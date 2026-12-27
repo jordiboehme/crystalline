@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { poseKey } from "../render/models/common";
-import { heroHallRoom } from "./canned";
+import { galleryRoom, heroHallRoom } from "./canned";
+import { curioBox, curioMid } from "./curios";
 import { heroFootprint } from "./footprints";
-import { REACH } from "./interact";
-import { spawnPlayer, type Player } from "./move";
+import { REACH, type WallPoint } from "./interact";
+import { EYE_HEIGHT, spawnPlayer, type Player } from "./move";
 import {
+  AIM,
+  READY_USES,
+  aimedUse,
   boardAfter,
   propFocus,
   propUsesOf,
@@ -25,7 +29,12 @@ const at = (x: number, z: number, yaw = 0): Player => ({
 });
 
 /** A use at (x, z) facing south, free unless `wall`. */
-const useAt = (x: number, z: number, index: number, wall = false): PropUse => ({
+const placedUse = (
+  x: number,
+  z: number,
+  index: number,
+  wall = false,
+): PropUse => ({
   kind: "board",
   list: "heroes",
   index,
@@ -43,6 +52,7 @@ describe("propUsesOf", () => {
     const room = {
       ...hall,
       heroes: [...hall.heroes, { ...board, x: board.x + 4, turn: 1 }],
+      curios: [],
     };
     const uses = propUsesOf(room);
     expect(uses.map((u) => u.index)).toEqual([first, hall.heroes.length]);
@@ -59,40 +69,155 @@ describe("propUsesOf", () => {
     }
   });
 
-  it("is empty for a room without one", () => {
-    expect(propUsesOf({ ...hall, heroes: [] })).toEqual([]);
+  it("lists the lit swords and the handhelds at their middle", () => {
+    // Mutations caught: the sword without a blade given a use, the green
+    // one missed, the middle taken as the surface under the thing.
+    const { curios } = galleryRoom();
+    const sword = curios.findIndex((c) => c.kind === "light-sword");
+    const handheld = curios.findIndex((c) => c.kind === "pocket-console");
+    const room = {
+      ...hall,
+      heroes: [],
+      curios: [
+        { ...curios[sword]!, variant: 0 },
+        { ...curios[sword]!, variant: 1 },
+        { ...curios[sword]!, variant: 2 },
+        curios[handheld]!,
+        curios.find((c) => c.kind === "green-pistol")!,
+      ],
+    };
+    const uses = propUsesOf(room);
+    expect(uses.map((u) => [u.kind, u.index])).toEqual([
+      ["sword", 1],
+      ["sword", 2],
+      ["handheld", 3],
+    ]);
+    for (const u of uses) {
+      const c = room.curios[u.index]!;
+      const box = curioBox(c);
+      expect(u).toMatchObject({ list: "curios", wall: false });
+      expect(u.mid).toBe(curioMid(c));
+      expect(u.point.x).toBeCloseTo((box.x0 + box.x1) / 2, 9);
+      expect(u.point.z).toBeCloseTo((box.z0 + box.z1) / 2, 9);
+    }
+  });
+
+  it("is empty for a room without any", () => {
+    expect(propUsesOf({ ...hall, heroes: [], curios: [] })).toEqual([]);
   });
 });
 
 describe("propFocus", () => {
   it("takes the nearest the player looks at within reach", () => {
-    const near = useAt(0, -1, 0);
-    const far = useAt(0, -1.8, 1);
+    const near = placedUse(0, -1, 0);
+    const far = placedUse(0, -1.8, 1);
     expect(propFocus([far, near], at(0, 0), NONE)).toBe(near);
-    expect(propFocus([useAt(0, -REACH - 0.1, 0)], at(0, 0), NONE)).toBeNull();
+    expect(
+      propFocus([placedUse(0, -REACH - 0.1, 0)], at(0, 0), NONE),
+    ).toBeNull();
     expect(propFocus([near], at(0, 0, Math.PI), NONE)).toBeNull();
     expect(propFocus([], at(0, 0), NONE)).toBeNull();
   });
 
   it("leaves out what is busy, and offers the next one", () => {
     // Mutation caught: a board being ridden offered again in its corner.
-    const near = useAt(0, -1, 0);
-    const far = useAt(0, -1.8, 1);
+    const near = placedUse(0, -1, 0);
+    const far = placedUse(0, -1.8, 1);
     expect(propFocus([near], at(0, 0), new Set([useKey(near)]))).toBeNull();
     expect(propFocus([near, far], at(0, 0), new Set([useKey(near)]))).toBe(far);
   });
 
   it("uses a thing on a wall from its front only, a free one from any side", () => {
     const behind = at(0, -1, Math.PI);
-    expect(propFocus([useAt(0, 0, 0, true)], behind, NONE)).toBeNull();
-    expect(propFocus([useAt(0, 0, 0)], behind, NONE)).not.toBeNull();
-    expect(propFocus([useAt(0, 0, 0, true)], at(0, 1), NONE)).not.toBeNull();
+    expect(propFocus([placedUse(0, 0, 0, true)], behind, NONE)).toBeNull();
+    expect(propFocus([placedUse(0, 0, 0)], behind, NONE)).not.toBeNull();
+    expect(
+      propFocus([placedUse(0, 0, 0, true)], at(0, 1), NONE),
+    ).not.toBeNull();
+  });
+});
+
+describe("aimedUse", () => {
+  /** A small thing at (x, z), its middle at 0.85 m. */
+  const small = (x: number, z: number, index = 0): PropUse => ({
+    ...placedUse(x, z, index),
+    kind: "handheld",
+    list: "curios",
+    mid: 0.85,
+  });
+  /** A player at the origin with the view `off` radians under the middle of `u`. */
+  const aim = (u: PropUse, off = 0, eye = EYE_HEIGHT): Player => ({
+    ...at(0, 0, Math.atan2(-u.point.x, -u.point.z)),
+    pitch: Math.atan2(u.mid! - eye, Math.hypot(u.point.x, u.point.z)) - off,
+  });
+  const wall = (z: number): WallPoint => placedUse(0, z, 0).point;
+  const thing = small(0, -1.5);
+
+  it("takes a thing within AIM of the view's middle, up or down and sideways", () => {
+    // Mutation caught: the pitch left out, or its sign turned round.
+    for (const eye of [EYE_HEIGHT, 1.95])
+      for (const sign of [1, -1]) {
+        const seen = (off: number) =>
+          aimedUse([thing], aim(thing, off * sign, eye), eye, null, NONE);
+        expect(seen(0)).toBe(thing);
+        expect(seen(AIM - 1e-6)).toBe(thing);
+        expect(seen(AIM + 1e-6)).toBeNull();
+        const aside = { ...aim(thing, 0, eye), yaw: sign * AIM * 2 };
+        expect(aimedUse([thing], aside, eye, null, NONE)).toBeNull();
+      }
+    expect(aimedUse([thing], at(0, 0), EYE_HEIGHT, null, NONE)).toBeNull();
+  });
+
+  it("goes by the eye it is given", () => {
+    // Mutation caught: the eye of a walker taken for a rider's.
+    expect(
+      aimedUse([thing], aim(thing, 0, 1.95), EYE_HEIGHT, null, NONE),
+    ).toBeNull();
+  });
+
+  it("leaves the wall behind it to whoever looks nearer to that", () => {
+    // The fixture's point is 1.3 m up. A blade as high as that, a little to
+    // the side: which of the two is nearer to the view decides, within AIM.
+    const blade: PropUse = { ...small(0.15, -1.5), kind: "sword", mid: 1.3 };
+    const rival = wall(-1.5);
+    const pitch = Math.atan2(1.3 - EYE_HEIGHT, 1.5);
+    const look = (x: number) => ({ ...at(0, 0, Math.atan2(-x, 1.5)), pitch });
+    const seen = (x: number, against: WallPoint | null) =>
+      aimedUse([blade], look(x), EYE_HEIGHT, against, NONE);
+    expect(seen(0.05, null)).toBe(blade);
+    expect(seen(0.05, rival)).toBeNull();
+    expect(seen(0.1, rival)).toBe(blade);
+  });
+
+  it("takes the one nearest to the view's middle, not the nearest one", () => {
+    const near = small(0.15, -1.4, 1);
+    expect(aimedUse([near, thing], aim(thing), EYE_HEIGHT, null, NONE)).toBe(
+      thing,
+    );
+    expect(aimedUse([thing, near], aim(near), EYE_HEIGHT, null, NONE)).toBe(
+      near,
+    );
+  });
+
+  it("never takes what is busy, large or out of reach", () => {
+    const seen = (u: PropUse, busy = NONE) =>
+      aimedUse([u], aim({ ...u, mid: 0.85 }), EYE_HEIGHT, null, busy);
+    expect(seen(thing, new Set([useKey(thing)]))).toBeNull();
+    expect(seen({ ...thing, mid: null })).toBeNull();
+    expect(seen(small(0, -REACH - 0.01))).toBeNull();
+    expect(seen(small(0, -REACH + 0.01))).not.toBeNull();
+  });
+});
+
+describe("READY_USES", () => {
+  it("offers only what does something", () => {
+    expect([...READY_USES]).toEqual(["board"]);
   });
 });
 
 describe("useKey", () => {
   it.each(["heroes", "curios"] as const)("is the pose's key in %s", (list) => {
-    const use = { ...useAt(0, 0, 3), list };
+    const use = { ...placedUse(0, 0, 3), list };
     expect(useKey(use)).toBe(poseKey(list, 3));
     expect(useKey(use)).toBe(`${list}:3`);
   });

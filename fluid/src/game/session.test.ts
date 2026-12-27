@@ -55,6 +55,8 @@ import {
   type RendererFactory,
   type Session,
   type SessionOptions,
+  spaceTarget,
+  type SpaceView,
 } from "./session";
 import { boxFocus, boxFront, type DomainRow } from "./world/box";
 import { airlockRoom } from "./world/airlock";
@@ -69,6 +71,8 @@ import {
   CANNED_WORKSHOP,
   galleryRoom,
   heroHallRoom,
+  liftsHallRoom,
+  variantsHallRoom,
 } from "./world/canned";
 import { generateDeck, type DeckRow } from "./world/deck";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
@@ -80,11 +84,20 @@ import {
   wallFacingSpawn,
   wallPoint,
 } from "./world/interact";
-import { computerFocus, computersOf, roomReading } from "./world/reading";
+import {
+  computerFocus,
+  computersOf,
+  gravityConsolesOf,
+  roomReading,
+  type ComputerPoint,
+} from "./world/reading";
+import { propUsesOf } from "./world/propUse";
+import { curioMid } from "./world/curios";
 import { wallAnchor } from "./world/sites";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
   EYE_HEIGHT,
+  HOVER_LIFT,
   MAX_PITCH,
   PLAYER_RADIUS,
   blockersFor,
@@ -147,6 +160,18 @@ vi.mock("./world/station", async (importOriginal) => {
       if (facing.edit === null) return faced;
       return { ...faced, room: facing.edit(faced.room) };
     },
+  };
+});
+
+/** Offers every prop use, also of the kinds that do nothing yet, when set. */
+const offered = vi.hoisted(() => ({ all: false }));
+
+vi.mock("./world/propUse", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./world/propUse")>();
+  return {
+    ...actual,
+    isReady: (...args: Parameters<typeof actual.isReady>) =>
+      offered.all || actual.isReady(...args),
   };
 });
 
@@ -6910,6 +6935,7 @@ describe("riding the hoverboard", () => {
   };
 
   afterEach(() => {
+    offered.all = false;
     vi.unstubAllGlobals();
   });
 
@@ -6964,6 +6990,56 @@ describe("riding the hoverboard", () => {
     // And on again, with one more hum.
     tapSpace();
     expect(hovers(cues)).toEqual([true, false, true]);
+  });
+
+  it("aims at a small thing from the eye's own height, and offers none that does nothing yet", () => {
+    // A handheld on a terminal's desk, 2.1 m off and the view all the way
+    // down: right under a rider's view, too low in a walker's. Mutations
+    // caught: the eye of a walker used on the board; a use on the prompt
+    // before it has an effect.
+    const gallery = galleryRoom();
+    const handheld = gallery.curios.find((c) => c.kind === "pocket-console")!;
+    const [hx, hz] = [handheld.x * CELL, handheld.y * CELL];
+    const desk = gallery.fixtures
+      .filter((f) => f.kind === "terminal")
+      .map((f) => wallPoint(f.slot))
+      .find((w) => Math.hypot(w.x - hx, w.z - hz) < 1)!;
+    // From the desk's other half, so the terminal is in reach as well.
+    const side = Math.sign(
+      (hx - desk.x) * desk.along[0] + (hz - desk.z) * desk.along[1],
+    );
+    const x = desk.x + desk.inward[0] * 1.9 - desk.along[0] * side * 0.8;
+    const z = desk.z + desk.inward[1] * 1.9 - desk.along[1] * side * 0.8;
+    const room: RoomSpec = {
+      ...gallery,
+      heroes: [],
+      decor: [],
+      props: [],
+      spawn: {
+        x: x / CELL - 0.5,
+        y: z / CELL - 0.5,
+        yaw: Math.atan2(x - hx, z - hz),
+      },
+    };
+    const prompt = () => hud.prompt.mock.calls.at(-1)?.[0];
+    const down = { pitch: -MAX_PITCH };
+    for (const all of [true, false]) {
+      offered.all = all;
+      const walker = start({ client: null });
+      walker.showRoom(room, down);
+      frames(2);
+      expect(prompt()).toMatch(/^SPACE READ/);
+      walker.dispose();
+      const rider = start({ client: null });
+      rider.showRoom(turnedAway(room), down);
+      frames(2);
+      expect(prompt()).toBe("SPACE RIDE");
+      tapSpace();
+      turnRound();
+      if (all) expect(prompt()).toBe("SPACE USE");
+      else expect(prompt()).toMatch(/^SPACE READ/);
+      rider.dispose();
+    }
   });
 
   it("turns the eye round soon after a quick second Space", () => {
@@ -7419,5 +7495,284 @@ describe("riding the hoverboard", () => {
     frames(2);
     walker.dispose();
     expect(hovers(none)).toEqual([]);
+  });
+});
+
+describe("what Space means", () => {
+  const gallery = galleryRoom();
+  const NO_KEYS: ReadonlySet<string> = new Set();
+  /** Eye heights: on foot and up on the board. */
+  const EYES = [EYE_HEIGHT, EYE_HEIGHT + HOVER_LIFT] as const;
+
+  /** `room` as `spaceTarget` sees it, with everything in it on offer. */
+  const viewOf = (
+    room: RoomSpec,
+    player: Player,
+    eye: number = EYE_HEIGHT,
+  ): SpaceView => ({
+    room,
+    player,
+    eye,
+    doors: new Map(),
+    failed: new Map(),
+    boxes: new Map(),
+    consoles: gravityConsolesOf(room),
+    uses: propUsesOf(room),
+    busy: NO_KEYS,
+    computers: [],
+    riding: false,
+  });
+
+  /** A player at (x, z) with the view on the point (tx, ty, tz), as far as it tilts. */
+  const looking = (
+    [x, z]: readonly [number, number],
+    [tx, ty, tz]: readonly [number, number, number],
+    eye: number,
+  ): Player => ({
+    x,
+    z,
+    vx: 0,
+    vz: 0,
+    bob: 0,
+    yaw: Math.atan2(x - tx, z - tz),
+    pitch: Math.max(
+      -MAX_PITCH,
+      Math.min(MAX_PITCH, Math.atan2(ty - eye, Math.hypot(tx - x, tz - z))),
+    ),
+  });
+
+  describe("in one spot with everything in reach", () => {
+    /** The wall the player faces, 2 m off, and the player, looking level. */
+    const slot = { x: 8, y: 8, side: "n" } as const;
+    const w = wallPoint(slot);
+    const player = looking([w.x, w.z + 2], [w.x, 0, w.z], 0);
+    const empty: RoomSpec = {
+      ...gallery,
+      fixtures: [],
+      heroes: [],
+      props: [],
+      curios: [],
+      decor: [],
+    };
+    const fixture = (kind: Fixture["kind"]): Fixture => {
+      const found = [
+        gallery,
+        airlockRoom({ domains: CANNED_DOMAINS, here: null }),
+      ]
+        .flatMap((r) => r.fixtures)
+        .find(
+          (f) =>
+            f.kind === kind && (f.kind !== "door" || f.style !== "sliding"),
+        );
+      if (found === undefined) throw new Error(`no ${kind}`);
+      return { ...found, slot };
+    };
+    /** A police box whose front is 1.6 m off and faces the player. */
+    const box = ((): Hero => {
+      const hall = heroHallRoom();
+      const found = hall.heroes.find((h) => h.kind === "police-box")!;
+      for (const turn of [0, 1, 2, 3]) {
+        const h = { ...found, turn };
+        const f = boxFront(h);
+        if (f.inward[1] < 0.5) continue;
+        return {
+          ...h,
+          x: h.x + (w.x - f.x) / CELL,
+          y: h.y + (w.z + 0.4 - f.z) / CELL,
+        };
+      }
+      throw new Error("no turn faces south");
+    })();
+    const near = (dz: number) => ({
+      x: w.x / CELL,
+      y: (w.z + dz) / CELL,
+      turn: 0,
+      seed: 1,
+    });
+    const console_: Prop = {
+      ...near(0.9),
+      kind: "gravity-console",
+      variant: 0,
+      anchor: "floor",
+    };
+    const board: Hero = { ...near(1.2), kind: "hoverboard", variant: 0 };
+    const laptop: ComputerPoint = {
+      list: "curios",
+      index: 0,
+      point: { ...w, z: w.z + 1.5 },
+      wall: false,
+    };
+
+    /** Everything there is, the first in the order the farthest away. */
+    const PARTS = {
+      way: (v: SpaceView) => with_(v, { fixtures: [fixture("door")] }),
+      lift: (v: SpaceView) => with_(v, { fixtures: [fixture("lift")] }),
+      terminal: (v: SpaceView) => with_(v, { fixtures: [fixture("terminal")] }),
+      box: (v: SpaceView) => with_(v, { heroes: [box] }),
+      reading: (v: SpaceView) => with_(v, { fixtures: [fixture("machine")] }),
+      gravity: (v: SpaceView) => with_(v, { props: [console_] }),
+      prop: (v: SpaceView) => with_(v, { heroes: [board] }),
+      computer: (v: SpaceView) => ({ ...v, computers: [laptop] }),
+      ride: (v: SpaceView) => ({ ...v, riding: true }),
+    } satisfies Record<string, (v: SpaceView) => SpaceView>;
+
+    /** `v` with the things of `more` added to its room. */
+    function with_(v: SpaceView, more: Partial<RoomSpec>): SpaceView {
+      const room: RoomSpec = {
+        ...v.room,
+        fixtures: [...v.room.fixtures, ...(more.fixtures ?? [])],
+        heroes: [...v.room.heroes, ...(more.heroes ?? [])],
+        props: [...v.room.props, ...(more.props ?? [])],
+        curios: [...v.room.curios, ...(more.curios ?? [])],
+      };
+      return {
+        ...v,
+        room,
+        consoles: gravityConsolesOf(room),
+        uses: propUsesOf(room),
+      };
+    }
+    const targetOf = (...parts: (keyof typeof PARTS)[]) =>
+      spaceTarget(
+        parts.reduce((v, part) => PARTS[part](v), viewOf(empty, player)),
+      );
+
+    it.each([
+      ["way", "box", "fixture", /^SPACE OPEN/, "box"],
+      ["lift", "box", "fixture", /^SPACE LIFT$/, "box"],
+      ["terminal", "box", "fixture", /^SPACE READ/, "box"],
+      ["box", "reading", "box", /^SPACE OPEN$/, "fixture"],
+      ["reading", "gravity", "fixture", /^SPACE READ/, "gravity"],
+      ["gravity", "prop", "gravity", /^SPACE GRAVITY$/, "prop"],
+      ["prop", "computer", "prop", /^SPACE RIDE$/, "computer"],
+      ["computer", "ride", "computer", /^SPACE READ/, "offBoard"],
+    ] as const)("%s goes before %s", (first, next, kind, prompt, nextKind) => {
+      // Mutation caught, one a row: the two swapped, in either order of the
+      // room's lists; the loser is always the nearer one.
+      for (const both of [
+        [first, next],
+        [next, first],
+      ] as const) {
+        const won = targetOf(...both);
+        expect(won.kind).toBe(kind);
+        expect(won.prompt).toMatch(prompt);
+      }
+      expect(targetOf(next).kind).toBe(nextKind);
+    });
+
+    it("is nothing on foot with nothing in focus", () => {
+      expect(targetOf()).toEqual({ kind: "none", prompt: null });
+      expect(targetOf("ride")).toEqual({ kind: "offBoard", prompt: null });
+    });
+
+    it("keeps a way and the police box from a small thing looked right at", () => {
+      // Mutation caught: the exception for small things taken before the
+      // ways, or before the box, also with a terminal in front of the box.
+      const handheld: Curio = {
+        ...near(0.3),
+        kind: "pocket-console",
+        variant: 0,
+        h: 0.78,
+      };
+      const aimed = (...parts: (keyof typeof PARTS)[]) => {
+        const v = parts.reduce(
+          (all, part) => PARTS[part](all),
+          with_(viewOf(empty, player), { curios: [handheld] }),
+        );
+        const at = [w.x, curioMid(handheld), w.z + 0.3] as const;
+        const eyed = looking([player.x, player.z], at, EYE_HEIGHT);
+        return spaceTarget({ ...v, player: eyed }).kind;
+      };
+      expect(aimed("terminal")).toBe("prop");
+      expect(aimed("reading")).toBe("prop");
+      for (const way of ["way", "lift"] as const)
+        expect(aimed(way)).toBe("fixture");
+      expect(aimed("box")).toBe("box");
+      expect(aimed("box", "reading")).toBe("box");
+      expect(aimed("box", "terminal")).toBe("fixture");
+      // The exception is for what hangs on a wall: the switch stays first.
+      expect(aimed("gravity")).toBe("gravity");
+    });
+  });
+
+  it.each([
+    ["handheld", "terminal"],
+    ["sword", "machine"],
+  ] as const)(
+    "gives a %s on its host to who looks at it, and the %s to who looks ahead",
+    (small, host) => {
+      // Mutation caught: the thing never on offer, or always.
+      const use = propUsesOf(gallery).find((u) => u.kind === small)!;
+      const at = [use.point.x, use.mid!, use.point.z] as const;
+      const index = gallery.fixtures.findIndex(
+        (f) =>
+          f.kind === host &&
+          Math.hypot(
+            wallPoint(f.slot).x - use.point.x,
+            wallPoint(f.slot).z - use.point.z,
+          ) < 1,
+      );
+      const w = wallPoint(gallery.fixtures[index]!.slot);
+      const spot = [w.x + w.inward[0] * 1.8, w.z + w.inward[1] * 1.8] as const;
+      for (const eye of EYES) {
+        const ahead = { ...looking(spot, [w.x, 0, w.z], eye), pitch: 0 };
+        expect(spaceTarget(viewOf(gallery, ahead, eye))).toMatchObject({
+          kind: "fixture",
+          focus: { kind: host, index },
+        });
+        const down = looking(spot, at, eye);
+        expect(spaceTarget(viewOf(gallery, down, eye))).toMatchObject({
+          kind: "prop",
+          use,
+        });
+      }
+    },
+  );
+
+  it("can offer every small thing in reach in every canned room", () => {
+    // Mutation caught: a small thing whose host always takes Space.
+    const rooms = [
+      gallery,
+      heroHallRoom(),
+      liftsHallRoom(),
+      variantsHallRoom(),
+      generateRoom(CANNED_BRIDGE),
+      generateRoom(CANNED_WORKSHOP),
+      generateRoom(CANNED_HUB),
+      generateDeck(CANNED_DECK, 0),
+    ];
+    let seen = 0;
+    for (const room of rooms) {
+      const blockers = blockersFor(room);
+      for (const use of propUsesOf(room)) {
+        if (use.mid === null) continue;
+        const spots: [number, number][] = [];
+        for (const out of [0.8, 1.2, 1.6, 2])
+          for (let turn = 0; turn < 24; turn++) {
+            const a = (turn / 24) * 2 * Math.PI;
+            const x = use.point.x + Math.cos(a) * out;
+            const z = use.point.z + Math.sin(a) * out;
+            const free = freeSpot(room, blockers, x, z);
+            if (free?.x === x && free.z === z) spots.push([x, z]);
+          }
+        if (spots.length === 0) continue;
+        seen++;
+        const offers = spots.some((spot) => {
+          const level = looking(spot, [use.point.x, 0, use.point.z], 0);
+          for (let deg = -30; deg <= 30; deg += 2) {
+            const player = { ...level, pitch: (deg * Math.PI) / 180 };
+            const target = spaceTarget(viewOf(room, player));
+            if (target.kind === "prop" && target.use.index === use.index)
+              return true;
+          }
+          return false;
+        });
+        expect(
+          offers,
+          `${use.kind} ${String(use.index)} in ${room.title}`,
+        ).toBe(true);
+      }
+    }
+    expect(seen).toBeGreaterThanOrEqual(3);
   });
 });

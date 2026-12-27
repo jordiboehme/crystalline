@@ -106,12 +106,12 @@
  * room with no place reads nothing and opens nothing. Space at a computer
  * among the furniture, props, heroes and curios (`computerFocus` over the
  * use points `computersOf` gives on every entry) opens the reader with the
- * room's reading (`roomReading`): the computer comes last, only when no
- * fixture, no police box, no gravity console and no prop use is in focus,
- * so it never takes Space from anything offered before it (spec 3a, 0.22
- * R13). While the CRT reader is open it reads the keys itself: the session
- * ignores its own commands and all movement until the host calls
- * `closeReader`.
+ * room's reading (`roomReading`): the computer comes last, so it never takes
+ * Space from anything offered before it (spec 3a, 0.22 R13). What Space
+ * means with several things in reach is `spaceTarget`'s to say, and the
+ * prompt is part of its answer. While the CRT reader is open it reads the
+ * keys itself: the session ignores its own commands and all movement until
+ * the host calls `closeReader`.
  *
  * Space at a gravity console switches 300G on and off (`heavy`): a slower
  * walk with a deeper bob, until the console is used again or the visit
@@ -298,6 +298,7 @@ import {
   pickExitDomain,
   stepBoxDoors,
   steppedAway,
+  type BoxDoors,
   type DomainRow,
 } from "./world/box";
 import { atConsoleExit, consoleRoom } from "./world/consoleRoom";
@@ -324,6 +325,7 @@ import {
   wallPoint,
   type Arrival,
   type DoorState,
+  type Interactable,
   type Travel,
 } from "./world/interact";
 import {
@@ -351,7 +353,10 @@ import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
 import { readerBody } from "./ui/crt";
 import {
+  aimedUse,
   boardAfter,
+  isReady,
+  promptOf,
   propFocus,
   propUsesOf,
   useKey,
@@ -362,6 +367,7 @@ import {
   gravityConsolesOf,
   computersOf,
   fixtureReading,
+  nearestFaced,
   roomReading,
   type ComputerPoint,
   type Reading,
@@ -740,6 +746,91 @@ const defaultFactory: RendererFactory = (canvas, options) => {
   };
 };
 
+/**
+ * What Space means now, and what the prompt says about it: one value for
+ * both, so they never differ.
+ */
+export type SpaceTarget =
+  | { kind: "fixture"; focus: Interactable; prompt: string }
+  | { kind: "box"; index: number; prompt: string }
+  | { kind: "gravity"; prompt: string }
+  | { kind: "prop"; use: PropUse; prompt: string }
+  | { kind: "computer"; prompt: string }
+  | { kind: "offBoard" | "none"; prompt: null };
+
+/** Everything `spaceTarget` looks at. */
+export interface SpaceView {
+  room: RoomSpec;
+  player: Player;
+  /** The bulkhead doors, the failed ways and the police boxes' doors. */
+  doors: ReadonlyMap<number, DoorState>;
+  failed: ReadonlyMap<number, string>;
+  boxes: BoxDoors;
+  /** The room's use points, and the keys of the uses not on offer now. */
+  consoles: readonly ComputerPoint[];
+  uses: readonly PropUse[];
+  busy: ReadonlySet<string>;
+  computers: readonly ComputerPoint[];
+  /** Whether the player rides the hoverboard. */
+  riding: boolean;
+  /** The height the view is drawn from, in metres. */
+  eye: number;
+}
+
+/** Nothing for Space to do. */
+const NO_TARGET: SpaceTarget = { kind: "none", prompt: null };
+
+/**
+ * What Space means where the player stands. The first of these that is in
+ * reach and in view:
+ *
+ * 1. a way or a terminal (`focusOf`): they are what a room is for;
+ * 2. a police box;
+ * 3. what is only read off a wall: a placard, a poster, a machine, a screen
+ *    (0.22 R13);
+ * 4. a gravity console: its Space is the switch, not the room's reading;
+ * 5. a prop with a use of its own, the nearest;
+ * 6. a computer that reads the room (spec 3a);
+ * 7. with nothing at all in focus, getting off the hoverboard, so a ride
+ *    never keeps the player from anything.
+ *
+ * One exception: a small prop the player looks right at (`aimedUse`) goes
+ * before a terminal and what is only read, since it lies on their desk or
+ * bench. It never goes before a way or a police box.
+ */
+export function spaceTarget(view: SpaceView): SpaceTarget {
+  const { room, player } = view;
+  const propTarget = (use: PropUse): SpaceTarget => ({
+    kind: "prop",
+    use,
+    prompt: promptOf(use.kind),
+  });
+  const focus = focusOf(room, player, view.doors, view.failed);
+  const reads = focus !== null && isReadingKind(focus.kind);
+  const box = boxFocus(room, player, view.boxes);
+  const fixture = focus === null ? undefined : room.fixtures[focus.index];
+  if (
+    fixture !== undefined &&
+    (reads || fixture.kind === "terminal") &&
+    box === null
+  ) {
+    const wall = wallPoint(fixture.slot);
+    const small = aimedUse(view.uses, player, view.eye, wall, view.busy);
+    if (small !== null) return propTarget(small);
+  }
+  if (focus !== null && !reads)
+    return { kind: "fixture", focus, prompt: focus.prompt };
+  if (box !== null) return { kind: "box", ...box };
+  if (focus !== null) return { kind: "fixture", focus, prompt: focus.prompt };
+  if (nearestFaced(view.consoles, player) !== null)
+    return { kind: "gravity", prompt: "SPACE GRAVITY" };
+  const use = propFocus(view.uses, player, view.busy);
+  if (use !== null) return propTarget(use);
+  const computer = computerFocus(view.computers, player, room.title);
+  if (computer !== null) return { kind: "computer", prompt: computer.prompt };
+  return view.riding ? { kind: "offBoard", prompt: null } : NO_TARGET;
+}
+
 /** Reads the inverted-look choice; anything but a readable "1" is normal. */
 function readInverted(): boolean {
   try {
@@ -812,7 +903,7 @@ export function createSession(opts: SessionOptions): Session {
   let gravityConsoles: ComputerPoint[] = [];
   /** Whether heavy gravity is on: set by a Space at a gravity console, per visit. */
   let heavy = false;
-  /** The room's prop uses (`propUsesOf`), worked out on every entry. */
+  /** The room's prop uses that do something (`propUsesOf`, `isReady`), worked out on every entry. */
   let propUses: PropUse[] = [];
   /** The hoverboard being ridden, by hero index; null on foot. */
   let hovering: number | null = null;
@@ -1271,7 +1362,7 @@ export function createSession(opts: SessionOptions): Session {
     // Heavy gravity ends with the visit; a reshape of the same room keeps
     // it only while the console is still there.
     if (!keep || gravityConsoles.length === 0) heavy = false;
-    propUses = propUsesOf(room);
+    propUses = propUsesOf(room).filter((u) => isReady(u.kind));
     rideEye = sameVisit ? { ...rideEye, before: rideEye.lift } : ON_FOOT;
     if (hovering !== null) {
       const board = sameVisit ? boardAfter(room, hovering) : null;
@@ -2213,6 +2304,30 @@ export function createSession(opts: SessionOptions): Session {
         : propUses.filter((u) => u.kind === "board").map(useKey),
     );
 
+  /** The height the view of `p` is drawn from at the clock's `t`, the eye at `lift` (`rideEye`). */
+  const eyeAt = (p: Player, lift: number, t: number): number =>
+    EYE_HEIGHT +
+    hoverEye(
+      p,
+      lift,
+      (t - started) / 1000,
+      reducedMotion?.matches ?? false,
+      rideEye.weight,
+    );
+
+  /** Does what the prop of `use` does. */
+  const startUse = (use: PropUse) => {
+    if (!isReady(use.kind)) return;
+    // A kind that is ready and has no case here does not compile.
+    switch (use.kind) {
+      case "board":
+        startHover(use.index);
+        break;
+      default:
+        use.kind satisfies never;
+    }
+  };
+
   const tick = () => {
     ticks++;
     // A ride whose load settled early lands once it has lasted
@@ -2321,67 +2436,67 @@ export function createSession(opts: SessionOptions): Session {
       }
     }
 
-    // Today's fixture offers first, then a police box, then the reading
-    // offers (0.22 R13): a placard, a poster, a machine or a screen never
-    // takes Space from a box the player faces.
-    const offered = modal() ? null : focusOf(room, player, doors, failed);
-    const reads = offered !== null && isReadingKind(offered.kind);
-    const boxAt =
-      modal() || (offered !== null && !reads)
-        ? null
-        : boxFocus(room, player, boxes);
-    const focus = reads && boxAt !== null ? null : offered;
-    // Then what is not a fixture: a gravity console first (its Space is
-    // the switch, not the room's reading), then a prop with a use of its
-    // own, and a computer last (spec 3a).
-    const gravityAt =
-      modal() || focus !== null || boxAt !== null
-        ? null
-        : computerFocus(gravityConsoles, player, room.title);
-    const propAt =
-      modal() || focus !== null || boxAt !== null || gravityAt !== null
-        ? null
-        : propFocus(propUses, player, busyUses());
-    const computerAt =
-      modal() ||
-      focus !== null ||
-      boxAt !== null ||
-      gravityAt !== null ||
-      propAt !== null
-        ? null
-        : computerFocus(computers, player, room.title);
+    // What the player faces, for the key and for the prompt alike.
+    const space = modal()
+      ? NO_TARGET
+      : spaceTarget({
+          room,
+          player,
+          doors,
+          failed,
+          boxes,
+          consoles: gravityConsoles,
+          uses: propUses,
+          busy: busyUses(),
+          computers,
+          riding: hovering !== null,
+          eye: eyeAt(player, rideEye.lift, now()),
+        });
+    const focus = space.kind === "fixture" ? space.focus : null;
     let pressedDoor: number | null = null;
     let pressedWay: number | null = null;
     let pressedBox: number | null = null;
-    const used = !still && input.pressed(USE_KEY);
-    if (used && focus !== null) {
-      if (isBrokenWay(room, focus.index, failed)) pressedWay = focus.index;
-      if (focus.kind === "terminal" || isReadingKind(focus.kind)) {
-        openReading(fixtureReading(room, focus.index, place));
-      } else if (focus.kind === "door") {
-        pressedDoor = focus.index;
-      } else if (focus.kind === "hatch") {
-        // A failed hatch carries no one: `hatchTravel` reads `failed`.
-        const travel = hatchTravel(room, focus.index, failed);
-        if (travel !== null) takeTravel(travel);
-      } else if (focus.kind === "lift" && !failed.has(focus.index)) {
-        openLift(focus.index);
+    if (!still && input.pressed(USE_KEY)) {
+      switch (space.kind) {
+        case "fixture": {
+          const { kind, index } = space.focus;
+          if (isBrokenWay(room, index, failed)) pressedWay = index;
+          if (kind === "terminal" || isReadingKind(kind)) {
+            openReading(fixtureReading(room, index, place));
+          } else if (kind === "door") {
+            pressedDoor = index;
+          } else if (kind === "hatch") {
+            // A failed hatch carries no one: `hatchTravel` reads `failed`.
+            const travel = hatchTravel(room, index, failed);
+            if (travel !== null) takeTravel(travel);
+          } else if (kind === "lift" && !failed.has(index)) {
+            openLift(index);
+          }
+          break;
+        }
+        case "box":
+          pressedBox = space.index;
+          break;
+        case "gravity":
+          // On the board it is always the way to 300G: a ride is never
+          // heavy.
+          stopHover();
+          heavy = !heavy;
+          cue({ kind: "gravity", on: heavy });
+          flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
+          break;
+        case "prop":
+          startUse(space.use);
+          break;
+        case "computer":
+          openReading(roomReading(room, place));
+          break;
+        case "offBoard":
+          stopHover();
+          break;
+        case "none":
+          break;
       }
-    } else if (used && boxAt !== null) {
-      pressedBox = boxAt.index;
-    } else if (used && gravityAt !== null) {
-      // On the board it is always the way to 300G: a ride is never heavy.
-      stopHover();
-      heavy = !heavy;
-      cue({ kind: "gravity", on: heavy });
-      flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
-    } else if (used && propAt !== null) {
-      startHover(propAt.index);
-    } else if (used && computerAt !== null) {
-      openReading(roomReading(room, place));
-    } else if (used) {
-      // Nothing at all in focus: a rider gets off.
-      stopHover();
     }
     // After the use, so that the bob switches with the press.
     rideEye = stepRideEye(rideEye, hovering !== null, heavy);
@@ -2442,16 +2557,7 @@ export function createSession(opts: SessionOptions): Session {
         return;
       }
     }
-    setPrompt(
-      modal() || loading
-        ? null
-        : (focus?.prompt ??
-            boxAt?.prompt ??
-            (gravityAt === null ? null : "SPACE GRAVITY") ??
-            (propAt === null ? null : "SPACE RIDE") ??
-            computerAt?.prompt ??
-            null),
-    );
+    setPrompt(modal() || loading ? null : space.prompt);
     listenForAnswer(loading ? null : focus);
 
     if (!loading && !modal()) {
@@ -2528,14 +2634,7 @@ export function createSession(opts: SessionOptions): Session {
           {
             eye: [
               lerp(previous.x, player.x),
-              EYE_HEIGHT +
-                hoverEye(
-                  player,
-                  lerp(rideEye.before, rideEye.lift),
-                  (t - started) / 1000,
-                  reducedMotion?.matches ?? false,
-                  rideEye.weight,
-                ),
+              eyeAt(player, lerp(rideEye.before, rideEye.lift), t),
               lerp(previous.z, player.z),
             ],
             yaw: lerp(previous.yaw, player.yaw),
