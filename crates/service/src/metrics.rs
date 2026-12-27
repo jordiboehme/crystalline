@@ -23,7 +23,9 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
-use opentelemetry_sdk::metrics::{SdkMeterProvider, Temporality};
+use opentelemetry_sdk::metrics::{
+    OTEL_METRIC_EXPORT_INTERVAL_DEFAULT, PeriodicReader, SdkMeterProvider, Temporality,
+};
 
 /// Turns metrics on (`otlp`) or off (`off`, or unset).
 pub const METRICS_VAR: &str = "CRYSTALLINE_METRICS";
@@ -46,6 +48,8 @@ const COMPRESSION_VARS: [&str; 2] = [
     "OTEL_EXPORTER_OTLP_COMPRESSION",
 ];
 const TEMPORALITY_VAR: &str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE";
+
+const INTERVAL_VAR: &str = "OTEL_METRIC_EXPORT_INTERVAL";
 
 const DEFAULT_ENDPOINT: &str = "http://localhost:4318";
 const SERVICE_NAME: &str = "crystalline";
@@ -121,7 +125,7 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
     }
     let (name, endpoint) =
         first(ENDPOINT_VARS).unwrap_or((ENDPOINT_VARS[1], DEFAULT_ENDPOINT.to_string()));
-    let Some(endpoint_shown) = host_and_port(&endpoint) else {
+    let Some((endpoint_shown, signs_in)) = host_and_port(&endpoint) else {
         let warning = format!("{name} is not an http or https address. Metrics stay off.");
         return (off, vec![warning]);
     };
@@ -141,6 +145,11 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
         usage: option(USAGE_VAR),
         endpoint_shown,
     };
+    if signs_in {
+        warnings.push(format!(
+            "The user and password in {name} are not sent. Use OTEL_EXPORTER_OTLP_HEADERS to sign in."
+        ));
+    }
     if let Some((name, compression)) = first(COMPRESSION_VARS)
         && !compression.eq_ignore_ascii_case("none")
     {
@@ -151,6 +160,12 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
     if var(TEMPORALITY_VAR).is_some_and(|value| value.parse::<Temporality>().is_err()) {
         warnings.push(format!(
             "{TEMPORALITY_VAR} must be cumulative, delta or lowmemory. Metrics are sent as cumulative."
+        ));
+    }
+    if let Some(interval) = replaced_interval(var) {
+        warnings.push(format!(
+            "{INTERVAL_VAR} must be a number of milliseconds above 0. Metrics are sent every {} seconds.",
+            interval.as_secs()
         ));
     }
     (Decision::On(settings), warnings)
@@ -164,19 +179,19 @@ fn switch(value: &str) -> Option<bool> {
     }
 }
 
-/// `host:port` of an address the library can send to. It reads the address
-/// as a `Uri` first and as a `Url` for every request, so both must accept it.
-fn host_and_port(endpoint: &str) -> Option<String> {
+/// `host:port` of an address the library can send to, and whether the
+/// address holds a user or a password, which the library leaves out. It
+/// reads the address as a `Uri` first and as a `Url` for every request, so
+/// both must accept it.
+fn host_and_port(endpoint: &str) -> Option<(String, bool)> {
     let uri: http::Uri = endpoint.parse().ok()?;
     let url = reqwest::Url::parse(&uri.to_string()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    Some(format!(
-        "{}:{}",
-        url.host_str()?,
-        url.port_or_known_default()?
-    ))
+    let shown = format!("{}:{}", url.host_str()?, url.port_or_known_default()?);
+    let signs_in = !url.username().is_empty() || url.password().is_some();
+    Some((shown, signs_in))
 }
 
 /// One line at the start, or none when nobody asked for metrics. A warning
@@ -197,6 +212,15 @@ fn log_decision(decision: &Decision, warnings: &[String]) {
         } => tracing::info!(reason = %reason, "metrics off"),
         Decision::Off { reason: None } => {}
     }
+}
+
+/// The interval to use instead of a value that is no number or 0. The
+/// library takes a 0 from the variable as it is and then sends without a
+/// pause.
+fn replaced_interval(var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    let value = var(INTERVAL_VAR).filter(|value| !value.is_empty())?;
+    let usable = value.parse::<u64>().is_ok_and(|millis| millis > 0);
+    (!usable).then_some(OTEL_METRIC_EXPORT_INTERVAL_DEFAULT)
 }
 
 /// The name this server is sent under, unless the environment names it.
@@ -224,9 +248,18 @@ fn resource(instance_id: &str, service_name: Option<&'static str>) -> Resource {
     resource.build()
 }
 
-fn provider_for<E: PushMetricExporter>(exporter: E, resource: Resource) -> SdkMeterProvider {
+/// An `interval` given here wins over the variable the library reads.
+fn provider_for<E: PushMetricExporter>(
+    exporter: E,
+    resource: Resource,
+    interval: Option<Duration>,
+) -> SdkMeterProvider {
+    let mut reader = PeriodicReader::builder(exporter);
+    if let Some(interval) = interval {
+        reader = reader.with_interval(interval);
+    }
     SdkMeterProvider::builder()
-        .with_periodic_exporter(exporter)
+        .with_reader(reader.build())
         .with_resource(resource)
         .build()
 }
@@ -266,6 +299,7 @@ pub fn start(instance_id: &str) -> Option<Handle> {
         provider_for(
             ToldExporter::new(exporter, &settings.endpoint_shown),
             resource(instance_id, service_name(var)),
+            replaced_interval(var),
         )
     });
     if !first {
@@ -415,6 +449,7 @@ mod tests {
         const DOMAINS: &str = "CRYSTALLINE_METRICS_DOMAINS";
         const USAGE: &str = "CRYSTALLINE_METRICS_USAGE";
         const TEMPORALITY: &str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE";
+        const INTERVAL: &str = "OTEL_METRIC_EXPORT_INTERVAL";
         let local = || on(false, false, "localhost:4318");
 
         // The environment, the decision, and a word of each warning.
@@ -474,7 +509,12 @@ mod tests {
             (
                 &[OTLP, (ENDPOINT, "http://user:pw@agent.example:4318/x")],
                 on(false, false, "agent.example:4318"),
-                &[],
+                &["OTEL_EXPORTER_OTLP_HEADERS"],
+            ),
+            (
+                &[OTLP, (ENDPOINT, "http://user@agent.example:4318")],
+                on(false, false, "agent.example:4318"),
+                &["OTEL_EXPORTER_OTLP_HEADERS"],
             ),
             (
                 &[OTLP, (ENDPOINT, "https://agent.example")],
@@ -541,6 +581,12 @@ mod tests {
             (&[OTLP, (TEMPORALITY, "Delta")], local(), &[]),
             (&[OTLP, (TEMPORALITY, "lowmemory")], local(), &[]),
             (&[OTLP, (TEMPORALITY, "deltas")], local(), &[TEMPORALITY]),
+            // The interval.
+            (&[OTLP, (INTERVAL, "500")], local(), &[]),
+            (&[OTLP, (INTERVAL, "")], local(), &[]),
+            (&[OTLP, (INTERVAL, "0")], local(), &[INTERVAL]),
+            (&[OTLP, (INTERVAL, "60s")], local(), &[INTERVAL]),
+            (&[OTLP, (INTERVAL, "-1")], local(), &[INTERVAL]),
         ];
         for (vars, decision, words) in cases {
             let (decided, warnings) = decide(env(vars));
@@ -558,6 +604,22 @@ mod tests {
             };
             assert!(why.contains("CRYSTALLINE_METRICS=otlp"), "{why}");
             assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn an_interval_that_cannot_be_used_is_replaced_by_the_default() {
+        const NAME: &str = "OTEL_METRIC_EXPORT_INTERVAL";
+        for good in ["", "1", "500"] {
+            assert_eq!(replaced_interval(env(&[(NAME, good)])), None, "{good}");
+        }
+        assert_eq!(replaced_interval(env(&[])), None);
+        for bad in ["0", "00", "60s", "-1", "1.5", " 500"] {
+            assert_eq!(
+                replaced_interval(env(&[(NAME, bad)])),
+                Some(Duration::from_secs(60)),
+                "{bad}"
+            );
         }
     }
 
@@ -850,7 +912,7 @@ mod tests {
 
     /// A handle that sends to `fake` and has one number to send.
     fn sending_to(fake: Fake) -> Handle {
-        let provider = provider_for(fake, Resource::builder_empty().build());
+        let provider = provider_for(fake, Resource::builder_empty().build(), None);
         provider
             .meter("test")
             .u64_counter("test")
@@ -860,6 +922,27 @@ mod tests {
             unreachable!()
         };
         Handle { settings, provider }
+    }
+
+    #[test]
+    fn a_replaced_interval_reaches_the_sending_thread() {
+        let fake = Fake::default();
+        let calls = fake.calls.clone();
+        let interval = Some(Duration::from_millis(10));
+        let provider = provider_for(fake, Resource::builder_empty().build(), interval);
+        provider
+            .meter("test")
+            .u64_counter("test")
+            .build()
+            .add(1, &[]);
+        let start = Instant::now();
+        while calls.lock().unwrap().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "nothing sent after 5 s with an interval of 10 ms"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
