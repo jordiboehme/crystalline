@@ -19,6 +19,7 @@ pub mod hidden_pick;
 pub mod index_files;
 pub mod maintenance;
 pub mod manager_write;
+mod measured_provider;
 pub mod nudge;
 #[doc(hidden)]
 pub mod origin;

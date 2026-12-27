@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_core::metrics::{self, Backlog};
 use crystalline_index::{ChunkTable, EmbedErrorKind, SnapshotChoice};
 use std::time::Duration;
 
@@ -1094,11 +1095,15 @@ impl Engine {
     /// snapshot, so it is cheap enough for the daemon's self-heal tick to
     /// poll; no per-chunk scan.
     pub async fn embedding_backlog(&self) -> Result<usize> {
-        let coverage = {
-            let store = self.store.lock().await;
-            store.embedding_coverage().await?
-        };
-        Ok(coverage.backlog_for(&self.model_id))
+        let store = self.store.lock().await;
+        let left = store
+            .embedding_coverage()
+            .await?
+            .backlog_for(&self.model_id);
+        // Under the lock, so a batch stored by an embed pass is either in
+        // this number or taken off it, never both.
+        metrics::embedding_backlog(Backlog::Engram, left);
+        Ok(left)
     }
 
     /// Reflection chunks awaiting the active model (R55): the daemon tick
@@ -1106,11 +1111,14 @@ impl Engine {
     /// engram backlog. Never read by the contradiction gate or the similar
     /// wait, which wait on engram chunks only.
     pub async fn reflection_embedding_backlog(&self) -> Result<usize> {
-        let coverage = {
-            let store = self.store.lock().await;
-            store.embedding_coverage_of(ChunkTable::Reflection).await?
-        };
-        Ok(coverage.backlog_for(&self.model_id))
+        let store = self.store.lock().await;
+        let left = store
+            .embedding_coverage_of(ChunkTable::Reflection)
+            .await?
+            .backlog_for(&self.model_id);
+        // Under the lock, as in [`Engine::embedding_backlog`].
+        metrics::embedding_backlog(Backlog::Reflection, left);
+        Ok(left)
     }
 
     /// Record what the model-cache prune removed, for `ctl status`. Called once
@@ -1629,6 +1637,13 @@ impl Engine {
                     {
                         let store = self.store.lock().await;
                         store.store_embeddings_in(table, &rows, &model).await?;
+                        // Before the lock is free and before a resumed pass
+                        // reads the backlog again, which knows this batch.
+                        let kind = match table {
+                            ChunkTable::Engram => Backlog::Engram,
+                            ChunkTable::Reflection => Backlog::Reflection,
+                        };
+                        metrics::embedding_backlog_done(kind, batch.len());
                     }
                     walk.embedded += batch.len();
                     self.embed_batch_succeeded().await;
@@ -1945,7 +1960,6 @@ mod settle_tests {
 #[cfg(test)]
 mod job_tests {
     use super::*;
-    use crystalline_core::metrics;
     use crystalline_index::TursoStore;
 
     /// A provider that is never asked, since the backlog is empty.

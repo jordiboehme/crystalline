@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use crate::support::CountingEmbedder;
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::{Store, TursoStore};
+use crystalline_core::metrics;
+use crystalline_index::{EmbeddingProvider, Store, TursoStore};
 use crystalline_service::daemon::run_embed_tick;
 use crystalline_service::engine::Engine;
 use crystalline_service::params::*;
@@ -314,6 +315,148 @@ async fn embed_pending_sends_batches_of_the_providers_size() {
 
     assert_eq!(engine.embed_pending_with_page(100).await.unwrap(), 10);
     assert_eq!(*embedder.sizes.lock().unwrap(), vec![3, 3, 3, 1]);
+}
+
+/// Takes two texts per call. Each call says that it came, then waits until it
+/// may answer.
+struct HeldEmbedder {
+    asked: tokio::sync::mpsc::UnboundedSender<usize>,
+    answer: tokio::sync::Semaphore,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for HeldEmbedder {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        self.asked.send(texts.len()).unwrap();
+        self.answer.acquire().await.unwrap().forget();
+        Ok(vec![vec![0.1_f32; 4]; texts.len()])
+    }
+
+    fn model_id(&self) -> &str {
+        "test-model"
+    }
+
+    fn dims(&self) -> usize {
+        4
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+
+    fn batch_size(&self) -> usize {
+        2
+    }
+}
+
+/// The backlog metric now, by its kind.
+fn backlog_metric(recording: &metrics::testing::Recording) -> Vec<(String, f64)> {
+    recording
+        .points("crystalline.embedding.backlog")
+        .into_iter()
+        .map(|point| (point.tags[0].1.clone(), point.value))
+        .collect()
+}
+
+/// The pass takes each batch off the number it read at its start and never
+/// asks the store again: the engram written during the last batch is in the
+/// store's count, and only the next read brings it into the metric.
+#[tokio::test]
+async fn an_embed_pass_counts_its_backlog_down_without_asking_the_store() {
+    let recording = metrics::testing::record_all(metrics::Options { domains: false });
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = virtual_engine(Arc::new(Mutex::new(store)));
+    for i in 0..3 {
+        engine
+            .write_engram(&write_params(
+                &format!("Note {i}"),
+                &format!("the body of note number {i}"),
+            ))
+            .await
+            .unwrap();
+    }
+    let (asked, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let provider = Arc::new(HeldEmbedder {
+        asked,
+        answer: tokio::sync::Semaphore::new(0),
+    });
+    engine.set_provider(provider.clone());
+    let left = |engrams: f64| {
+        [
+            ("engram".to_string(), engrams),
+            ("reflection".to_string(), 0.0),
+        ]
+    };
+
+    let (embedded, ()) = tokio::join!(engine.embed_pending(), async {
+        assert_eq!(calls.recv().await, Some(2));
+        assert_eq!(backlog_metric(&recording), left(3.0));
+        provider.answer.add_permits(1);
+        assert_eq!(calls.recv().await, Some(1));
+        assert_eq!(backlog_metric(&recording), left(1.0));
+        let late = write_params("Late", "a note written while the pass runs");
+        engine.write_engram(&late).await.unwrap();
+        provider.answer.add_permits(1);
+    });
+    assert_eq!(embedded.unwrap(), 3);
+    assert_eq!(backlog_metric(&recording), left(0.0));
+    assert_eq!(engine.embedding_backlog().await.unwrap(), 1);
+    assert_eq!(backlog_metric(&recording), left(1.0));
+}
+
+/// Out of reach for its first call, then like [`PoisonEmbedder`].
+struct ComesBackEmbedder {
+    down: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for ComesBackEmbedder {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        if self.down.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(crystalline_index::IndexError::RemoteUnavailable(
+                "down".into(),
+            ));
+        }
+        PoisonEmbedder.embed(texts).await
+    }
+    fn model_id(&self) -> &str {
+        PoisonEmbedder.model_id()
+    }
+    fn dims(&self) -> usize {
+        PoisonEmbedder.dims()
+    }
+    fn max_input_tokens(&self) -> usize {
+        PoisonEmbedder.max_input_tokens()
+    }
+}
+
+/// What was not embedded stays in the metric: everything while the provider
+/// is down, later the batch it rejects. The first good batch after a pause is
+/// taken off once, though the pass reads the backlog again after it.
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_fails_stays_in_the_embedding_backlog_metric() {
+    let recording = metrics::testing::record_all(metrics::Options { domains: false });
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = virtual_engine(Arc::new(Mutex::new(store)));
+    engine.set_provider(Arc::new(ComesBackEmbedder { down: true.into() }));
+    for (i, body) in ["a good body", "a fine body", "a POISON body"]
+        .into_iter()
+        .enumerate()
+    {
+        engine
+            .write_engram(&write_params(&format!("Note {i}"), body))
+            .await
+            .unwrap();
+    }
+    let engrams = |left: f64| ("engram".to_string(), left);
+
+    assert_eq!(engine.embed_pending_with_page(1).await.unwrap(), 0);
+    assert_eq!(backlog_metric(&recording)[0], engrams(3.0));
+
+    let (pause, _) = engine.embed_paused().expect("the provider was down");
+    tokio::time::advance(pause).await;
+    assert_eq!(engine.embed_pending_with_page(1).await.unwrap(), 2);
+    assert_eq!(backlog_metric(&recording)[0], engrams(1.0));
 }
 
 #[tokio::test]

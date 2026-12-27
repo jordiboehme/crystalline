@@ -73,6 +73,7 @@ use crate::changes::{
 use crate::collab::session::AgentPeer;
 use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
+use crate::measured_provider::MeasuredProvider;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
 use crate::params::*;
@@ -1091,7 +1092,11 @@ pub struct Engine {
     model_cache_pruned: std::sync::RwLock<Vec<(String, u64)>>,
     // Swappable so the daemon can build the (possibly downloading) provider in the
     // background without blocking readiness or text search.
+    // Always a `MeasuredProvider`, so every call is measured.
     provider: std::sync::RwLock<Option<Arc<dyn EmbeddingProvider>>>,
+    // The provider's configured name for the metrics. Fixed at construction
+    // like `model_id`: a changed setting needs a restart.
+    provider_name: String,
     model_id: String,
     chunk_params: ChunkParams,
     // When true the content-mutating methods refuse early with
@@ -2764,6 +2769,7 @@ impl Engine {
         config_path: Option<PathBuf>,
     ) -> Engine {
         let model_id = configured_model_id(config.embeddings.as_ref());
+        let provider_name = configured_provider(&config);
         let chunk_params = ChunkParams::for_model(model_id.clone());
         // No overlay yet: file and effective start identical, so an engine
         // built without `with_env_overlay` behaves exactly as before the split.
@@ -2821,7 +2827,10 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             contradiction_today_override: std::sync::Mutex::new(None),
             model_cache_pruned: std::sync::RwLock::new(Vec::new()),
-            provider: std::sync::RwLock::new(provider),
+            provider: std::sync::RwLock::new(
+                provider.map(|provider| MeasuredProvider::around(provider, &provider_name)),
+            ),
+            provider_name,
             model_id,
             chunk_params,
             read_only: false,
@@ -5631,6 +5640,7 @@ impl Engine {
     /// Install (or replace) the embedding provider. Used by the daemon after it
     /// builds the provider in the background.
     pub fn set_provider(&self, provider: Arc<dyn EmbeddingProvider>) {
+        let provider = MeasuredProvider::around(provider, &self.provider_name);
         *self.provider.write().unwrap() = Some(provider);
     }
 
@@ -11387,6 +11397,15 @@ pub async fn open_standalone_with_store(
         }
     }
     Ok(engine)
+}
+
+/// The name of the configured embedding provider, `local` without a block.
+fn configured_provider(config: &GlobalConfig) -> String {
+    config
+        .embeddings
+        .as_ref()
+        .map(|e| e.provider.trim().to_string())
+        .unwrap_or_else(|| "local".to_string())
 }
 
 /// Build the configured embedding provider, tolerating failure (the daemon logs

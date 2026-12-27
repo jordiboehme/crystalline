@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
 
-use self::gauges::{Gauges, Watch, watch_gauge};
+use self::gauges::{Gauges, Reading, Watch, change_gauge, watch_gauge};
 
 mod gauges;
 #[cfg(any(test, feature = "testing"))]
@@ -555,6 +555,88 @@ pub fn tool_call(tool: Option<&str>, error: Option<ToolError>, elapsed: Duration
     );
 }
 
+/// Which chunks wait to be embedded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backlog {
+    /// Those of the engrams.
+    Engram,
+    /// Those of the Reflection pages.
+    Reflection,
+}
+
+impl Backlog {
+    fn tags(self) -> Vec<Tag<'static>> {
+        let kind = match self {
+            Backlog::Engram => "engram",
+            Backlog::Reflection => "reflection",
+        };
+        vec![("kind", kind.into())]
+    }
+}
+
+/// How long a backlog is told after it was last read or worked on. A server
+/// reads it every 5 minutes, and every 10 while its provider is down, so a
+/// number this old is one that nobody can read any more.
+const BACKLOG_LASTS: Duration = Duration::from_secs(30 * 60);
+
+/// The server read that `left` chunks wait to be embedded.
+pub fn embedding_backlog(kind: Backlog, left: usize) {
+    if !on() {
+        return;
+    }
+    let end = Instant::now() + BACKLOG_LASTS;
+    change_gauge(&EMBEDDING_BACKLOG, |readings| {
+        readings.insert(kind.tags(), Reading::Until(end, left as f64));
+    });
+}
+
+/// Of the backlog that was read last, `done` chunks were embedded. The number
+/// of the other kind lasts longer too: nobody reads either one while a pass
+/// works. Nothing happens when none was read.
+pub fn embedding_backlog_done(kind: Backlog, done: usize) {
+    if !on() {
+        return;
+    }
+    let now = Instant::now();
+    let worked_on = kind.tags();
+    change_gauge(&EMBEDDING_BACKLOG, |readings| {
+        for (tags, reading) in readings.iter_mut() {
+            let Reading::Until(end, left) = reading else {
+                continue;
+            };
+            if now >= *end {
+                continue;
+            }
+            *end = now + BACKLOG_LASTS;
+            if *tags == worked_on {
+                *left = (*left - done as f64).max(0.0);
+            }
+        }
+    });
+}
+
+/// A call of the embedding model ended. `provider` is the configured name:
+/// the three names of an OpenAI-compatible endpoint are one, and a name that
+/// does not exist is sent as `_OTHER`. `query` is a search text, as opposed to
+/// the background work. `error` is `None` when the call went well.
+pub fn embedding_call(provider: &str, query: bool, error: Option<&'static str>, elapsed: Duration) {
+    let provider = match provider {
+        "openai-compatible" | "openai" | "remote" => "openai-compatible",
+        "local" | "bedrock" => provider,
+        _ => "_OTHER",
+    };
+    let used = if query { "query" } else { "background" };
+    record(
+        &EMBEDDING_CALL,
+        elapsed.as_secs_f64(),
+        &[
+            ("provider", provider.into()),
+            ("use", used.into()),
+            ("error.type", error.into()),
+        ],
+    );
+}
+
 /// Record one value of a histogram or add `value` to a counter.
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {
     with_state(|state| {
@@ -694,7 +776,6 @@ mod tests {
         ObservableGauge, ObservableUpDownCounter, SyncInstrument,
     };
 
-    use super::gauges::{Reading, change_gauge};
     use super::testing::{Point, record_all};
     use super::*;
 
@@ -877,6 +958,103 @@ mod tests {
         );
         drop(watch);
         assert_eq!(recording.points(POOL_CONNECTIONS.name), []);
+    }
+
+    #[test]
+    fn an_embedding_call_names_its_provider_its_use_and_its_error() {
+        let recording = record_all(NO_DOMAINS);
+        let took = Duration::from_millis(500);
+        embedding_call("local", false, None, took);
+        embedding_call("openai-compatible", true, Some("unavailable"), took);
+        embedding_call("openai", true, None, took);
+        embedding_call("remote", true, None, took);
+        embedding_call("bedrock", false, Some("refused"), took);
+        embedding_call("http://embed.test/v1", false, None, took);
+
+        let call =
+            |provider: &str, used: &str| point(0.5, &[("provider", provider), ("use", used)]);
+        let failed = |mut point: Point, error: &str| {
+            point.tags.push(("error.type", error.to_string()));
+            point
+        };
+        assert_eq!(
+            recording.points(EMBEDDING_CALL.name),
+            [
+                call("local", "background"),
+                failed(call("openai-compatible", "query"), "unavailable"),
+                call("openai-compatible", "query"),
+                call("openai-compatible", "query"),
+                failed(call("bedrock", "background"), "refused"),
+                call("_OTHER", "background"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_backlog_is_read_and_then_worked_off() {
+        let recording = record_all(NO_DOMAINS);
+        let backlog = || recording.points(EMBEDDING_BACKLOG.name);
+        embedding_backlog_done(Backlog::Engram, 2);
+        assert_eq!(backlog(), [], "nobody read one");
+
+        embedding_backlog(Backlog::Engram, 5);
+        embedding_backlog(Backlog::Reflection, 3);
+        embedding_backlog_done(Backlog::Engram, 2);
+        let left = |engram: f64, reflection: f64| {
+            [
+                point(engram, &[("kind", "engram")]),
+                point(reflection, &[("kind", "reflection")]),
+            ]
+        };
+        assert_eq!(backlog(), left(3.0, 3.0));
+        assert_eq!(backlog(), left(3.0, 3.0), "it stays");
+        embedding_backlog_done(Backlog::Reflection, 9);
+        assert_eq!(backlog(), left(3.0, 0.0), "never below nothing");
+        embedding_backlog(Backlog::Engram, 8);
+        assert_eq!(backlog(), left(8.0, 0.0));
+    }
+
+    /// A backlog that cannot be read any more is not told for ever, and work
+    /// on it does not bring the old number back.
+    #[test]
+    fn a_backlog_nobody_reads_ends() {
+        let recording = record_all(NO_DOMAINS);
+        let ends = || {
+            let mut ends = Vec::new();
+            change_gauge(&EMBEDDING_BACKLOG, |readings| {
+                for reading in readings.values() {
+                    let Reading::Until(end, _) = reading else {
+                        panic!("a backlog has an end: {reading:?}");
+                    };
+                    ends.push(*end);
+                }
+            });
+            ends
+        };
+        let before = Instant::now();
+        embedding_backlog(Backlog::Engram, 5);
+        embedding_backlog(Backlog::Reflection, 2);
+        let read = ends();
+        let after = Instant::now();
+        assert_eq!(read.len(), 2);
+        for end in &read {
+            assert!((before + BACKLOG_LASTS..=after + BACKLOG_LASTS).contains(end));
+        }
+        // Work on one kind is a sign of life for both: a pass keeps the
+        // server from reading either.
+        std::thread::sleep(Duration::from_millis(1));
+        embedding_backlog_done(Backlog::Engram, 1);
+        for (worked, read) in ends().iter().zip(&read) {
+            assert!(worked > read);
+        }
+
+        change_gauge(&EMBEDDING_BACKLOG, |readings| {
+            for reading in readings.values_mut() {
+                *reading = Reading::Until(before, 4.0);
+            }
+        });
+        embedding_backlog_done(Backlog::Engram, 1);
+        assert_eq!(recording.points(EMBEDDING_BACKLOG.name), []);
     }
 
     #[test]

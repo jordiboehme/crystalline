@@ -11,10 +11,6 @@ use super::{Spec, Tag, tags, with_state};
 /// of it. `change` runs under the lock of all gauges: it must not call
 /// another function of this module. A debug build checks the tags right
 /// after it, so a wrong one is found here and not on the sending thread.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first gauge with a reading uses it")
-)]
 pub(super) fn change_gauge(spec: &Spec, change: impl FnOnce(&mut Readings)) {
     assert_observable(spec);
     with_state(|state| {
