@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use crystalline_core::log_limit::{LOG_AGAIN_AFTER, OncePer};
 use crystalline_core::metrics::{KeyValue, MeterProvider, Options};
-use opentelemetry_otlp::{MetricExporter, Protocol, WithExportConfig};
+use opentelemetry_otlp::{
+    MetricExporter, OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT, Protocol, WithExportConfig,
+};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
@@ -46,6 +48,10 @@ const PROTOCOL_VARS: [&str; 2] = [
 const COMPRESSION_VARS: [&str; 2] = [
     "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
     "OTEL_EXPORTER_OTLP_COMPRESSION",
+];
+const TIMEOUT_VARS: [&str; 2] = [
+    "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+    "OTEL_EXPORTER_OTLP_TIMEOUT",
 ];
 const TEMPORALITY_VAR: &str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE";
 
@@ -83,11 +89,7 @@ pub enum Decision {
 /// and never its value, which could be an address in the wrong place.
 pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
     let var = |name: &str| var(name).filter(|value| !value.is_empty());
-    let first = |names: [&'static str; 2]| {
-        names
-            .into_iter()
-            .find_map(|name| var(name).map(|value| (name, value)))
-    };
+    let first = |names| first_set(var, names);
     let off = Decision::Off { reason: None };
 
     let asked = var(METRICS_VAR).map(|value| value.trim().to_ascii_lowercase());
@@ -123,9 +125,8 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
         );
         return (off, vec![warning]);
     }
-    let (name, endpoint) =
-        first(ENDPOINT_VARS).unwrap_or((ENDPOINT_VARS[1], DEFAULT_ENDPOINT.to_string()));
-    let Some((endpoint_shown, signs_in)) = host_and_port(&endpoint) else {
+    let (name, address) = address(var);
+    let Some(address) = address else {
         let warning = format!("{name} is not an http or https address. Metrics stay off.");
         return (off, vec![warning]);
     };
@@ -143,9 +144,9 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
     let settings = Settings {
         domains: option(DOMAINS_VAR),
         usage: option(USAGE_VAR),
-        endpoint_shown,
+        endpoint_shown: address.shown,
     };
-    if signs_in {
+    if address.signs_in {
         warnings.push(format!(
             "The user and password in {name} are not sent. Use OTEL_EXPORTER_OTLP_HEADERS to sign in."
         ));
@@ -168,6 +169,12 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
             interval.as_secs()
         ));
     }
+    if let Some((name, timeout)) = replaced_timeout(var) {
+        warnings.push(format!(
+            "{name} must be a number of milliseconds above 0. A sending may take {} seconds.",
+            timeout.as_secs()
+        ));
+    }
     (Decision::On(settings), warnings)
 }
 
@@ -179,19 +186,74 @@ fn switch(value: &str) -> Option<bool> {
     }
 }
 
-/// `host:port` of an address the library can send to, and whether the
-/// address holds a user or a password, which the library leaves out. It
-/// reads the address as a `Uri` first and as a `Url` for every request, so
-/// both must accept it.
-fn host_and_port(endpoint: &str) -> Option<(String, bool)> {
+/// The first variable of a pair that is set, as the library picks it.
+fn first_set(
+    var: impl Fn(&str) -> Option<String>,
+    names: [&'static str; 2],
+) -> Option<(&'static str, String)> {
+    names.into_iter().find_map(|name| {
+        var(name)
+            .filter(|value| !value.is_empty())
+            .map(|value| (name, value))
+    })
+}
+
+/// Where the metrics go.
+#[derive(Debug, PartialEq, Eq)]
+struct Address {
+    /// The whole address, without a user and a password.
+    uri: String,
+    /// `host:port`.
+    shown: String,
+    /// The variable holds a user or a password.
+    signs_in: bool,
+}
+
+/// The variable the address comes from, and the address when the library can
+/// send to it.
+///
+/// It is the address the library makes of the same variables, but without
+/// the user and the password. The library does not send them, and its HTTP
+/// client writes them to the log at DEBUG.
+fn address(var: impl Fn(&str) -> Option<String>) -> (&'static str, Option<Address>) {
+    let [metrics_var, general_var] = ENDPOINT_VARS;
+    let (name, mut endpoint) = first_set(var, ENDPOINT_VARS)
+        .unwrap_or_else(|| (general_var, DEFAULT_ENDPOINT.to_string()));
+    // Checked before the path is added too: "http://" would become an
+    // address with the host "v1".
+    if without_credentials(&endpoint).is_none() {
+        return (name, None);
+    }
+    if name != metrics_var {
+        if endpoint.ends_with('/') {
+            endpoint.pop();
+        }
+        endpoint.push_str("/v1/metrics");
+    }
+    (name, without_credentials(&endpoint))
+}
+
+fn without_credentials(endpoint: &str) -> Option<Address> {
     let uri: http::Uri = endpoint.parse().ok()?;
-    let url = reqwest::Url::parse(&uri.to_string()).ok()?;
+    let authority = uri.authority()?.as_str();
+    let (signs_in, host) = match authority.rsplit_once('@') {
+        Some((_, host)) => (true, host),
+        None => (false, authority),
+    };
+    let uri = format!("{}://{host}{}", uri.scheme_str()?, uri.path_and_query()?);
+    // The library reads the address as a `Uri` first and as a `Url` for
+    // every request, so both must accept it.
+    uri.parse::<http::Uri>().ok()?;
+    let url = reqwest::Url::parse(&uri).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
     let shown = format!("{}:{}", url.host_str()?, url.port_or_known_default()?);
-    let signs_in = !url.username().is_empty() || url.password().is_some();
-    Some((shown, signs_in))
+    Some(Address {
+        uri,
+        shown,
+        signs_in,
+    })
 }
 
 /// One line at the start, or none when nobody asked for metrics. A warning
@@ -214,13 +276,23 @@ fn log_decision(decision: &Decision, warnings: &[String]) {
     }
 }
 
-/// The interval to use instead of a value that is no number or 0. The
-/// library takes a 0 from the variable as it is and then sends without a
-/// pause.
+/// Whether the library can work with this number of milliseconds. It takes
+/// a 0 as it is: it would send without a pause, or give up at once.
+fn usable_millis(value: &str) -> bool {
+    value.parse::<u64>().is_ok_and(|millis| millis > 0)
+}
+
+/// The interval to use when the variable holds none that can be used.
 fn replaced_interval(var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
     let value = var(INTERVAL_VAR).filter(|value| !value.is_empty())?;
-    let usable = value.parse::<u64>().is_ok_and(|millis| millis > 0);
-    (!usable).then_some(OTEL_METRIC_EXPORT_INTERVAL_DEFAULT)
+    (!usable_millis(&value)).then_some(OTEL_METRIC_EXPORT_INTERVAL_DEFAULT)
+}
+
+/// The time limit of a sending to use when the variable, which is named
+/// here, holds none that can be used.
+fn replaced_timeout(var: impl Fn(&str) -> Option<String>) -> Option<(&'static str, Duration)> {
+    let (name, value) = first_set(var, TIMEOUT_VARS)?;
+    (!usable_millis(&value)).then_some((name, OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT))
 }
 
 /// The name this server is sent under, unless the environment names it.
@@ -235,17 +307,15 @@ fn service_name(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
     (!named && !named_in_attributes).then_some(SERVICE_NAME)
 }
 
-/// Who sends: the standard variables, the version and this one process. No
-/// host name: it could name a person's machine.
-fn resource(instance_id: &str, service_name: Option<&'static str>) -> Resource {
-    let mut resource = Resource::builder().with_attributes([
+/// What we say about the sender: its version and this one process. No host
+/// name: it could name a person's machine.
+fn attributes(instance_id: &str, service_name: Option<&'static str>) -> Vec<KeyValue> {
+    let mut attributes = vec![
         KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
         KeyValue::new("service.instance.id", instance_id.to_string()),
-    ]);
-    if let Some(name) = service_name {
-        resource = resource.with_service_name(name);
-    }
-    resource.build()
+    ];
+    attributes.extend(service_name.map(|name| KeyValue::new("service.name", name)));
+    attributes
 }
 
 /// An `interval` given here wins over the variable the library reads.
@@ -283,11 +353,17 @@ pub fn start(instance_id: &str) -> Option<Handle> {
             return None;
         }
     };
-    let exporter = MetricExporter::builder()
-        .with_http()
-        .with_protocol(Protocol::HttpBinary)
-        .build();
-    let Ok(exporter) = exporter else {
+    let exporter = address(var).1.and_then(|address| {
+        let mut exporter = MetricExporter::builder()
+            .with_http()
+            .with_protocol(Protocol::HttpBinary)
+            .with_endpoint(address.uri);
+        if let Some((_, timeout)) = replaced_timeout(var) {
+            exporter = exporter.with_timeout(timeout);
+        }
+        exporter.build().ok()
+    });
+    let Some(exporter) = exporter else {
         warnings.push("The sender of the metrics could not be set up. Metrics stay off.".into());
         log_decision(&Decision::Off { reason: None }, &warnings);
         return None;
@@ -298,7 +374,9 @@ pub fn start(instance_id: &str) -> Option<Handle> {
         first = true;
         provider_for(
             ToldExporter::new(exporter, &settings.endpoint_shown),
-            resource(instance_id, service_name(var)),
+            Resource::builder()
+                .with_attributes(attributes(instance_id, service_name(var)))
+                .build(),
             replaced_interval(var),
         )
     });
@@ -450,6 +528,8 @@ mod tests {
         const USAGE: &str = "CRYSTALLINE_METRICS_USAGE";
         const TEMPORALITY: &str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE";
         const INTERVAL: &str = "OTEL_METRIC_EXPORT_INTERVAL";
+        const TIMEOUT: &str = "OTEL_EXPORTER_OTLP_TIMEOUT";
+        const METRICS_TIMEOUT: &str = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT";
         let local = || on(false, false, "localhost:4318");
 
         // The environment, the decision, and a word of each warning.
@@ -587,15 +667,34 @@ mod tests {
             (&[OTLP, (INTERVAL, "0")], local(), &[INTERVAL]),
             (&[OTLP, (INTERVAL, "60s")], local(), &[INTERVAL]),
             (&[OTLP, (INTERVAL, "-1")], local(), &[INTERVAL]),
+            // The time limit.
+            (&[OTLP, (TIMEOUT, "2000")], local(), &[]),
+            (&[OTLP, (TIMEOUT, "")], local(), &[]),
+            (&[OTLP, (TIMEOUT, "0")], local(), &[TIMEOUT]),
+            (&[OTLP, (TIMEOUT, "10s")], local(), &[TIMEOUT]),
+            (&[OTLP, (METRICS_TIMEOUT, "0")], local(), &[METRICS_TIMEOUT]),
+            (
+                &[OTLP, (TIMEOUT, "0"), (METRICS_TIMEOUT, "2000")],
+                local(),
+                &[],
+            ),
+            (
+                &[OTLP, (TIMEOUT, "2000"), (METRICS_TIMEOUT, "ten")],
+                local(),
+                &[METRICS_TIMEOUT],
+            ),
         ];
-        for (vars, decision, words) in cases {
-            let (decided, warnings) = decide(env(vars));
-            assert_eq!(decided, decision, "{vars:?}");
-            assert_eq!(warnings.len(), words.len(), "{vars:?}: {warnings:?}");
-            for (warning, word) in warnings.iter().zip(words) {
-                assert!(warning.contains(word), "{vars:?}: {warning}");
-            }
-        }
+        let wrong: Vec<String> = cases
+            .into_iter()
+            .filter_map(|(vars, decision, words)| {
+                let (decided, warnings) = decide(env(vars));
+                let right = decided == decision
+                    && warnings.len() == words.len()
+                    && warnings.iter().zip(words).all(|(w, word)| w.contains(word));
+                (!right).then(|| format!("{vars:?}: {decided:?} {warnings:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
 
         for name in [ENDPOINT, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] {
             let (decided, warnings) = decide(env(&[(name, "http://agent.example:4318")]));
@@ -604,6 +703,251 @@ mod tests {
             };
             assert!(why.contains("CRYSTALLINE_METRICS=otlp"), "{why}");
             assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    /// The addresses are what the library makes of the same variables, only
+    /// without the user and the password.
+    #[test]
+    fn the_address_is_the_librarys_without_user_and_password() {
+        const ALL: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+        const METRICS: &str = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT";
+        // The environment, the address, what is shown, user or password.
+        let cases: Vec<(Env<'_>, &str, &str, bool)> = vec![
+            (
+                &[],
+                "http://localhost:4318/v1/metrics",
+                "localhost:4318",
+                false,
+            ),
+            (
+                &[(ALL, ""), (METRICS, "")],
+                "http://localhost:4318/v1/metrics",
+                "localhost:4318",
+                false,
+            ),
+            (
+                &[(ALL, "http://a.example:4318")],
+                "http://a.example:4318/v1/metrics",
+                "a.example:4318",
+                false,
+            ),
+            (
+                &[(ALL, "http://a.example:4318/")],
+                "http://a.example:4318/v1/metrics",
+                "a.example:4318",
+                false,
+            ),
+            (
+                &[(ALL, "https://a.example/x")],
+                "https://a.example/x/v1/metrics",
+                "a.example:443",
+                false,
+            ),
+            (
+                &[(ALL, "https://a.example/x/")],
+                "https://a.example/x/v1/metrics",
+                "a.example:443",
+                false,
+            ),
+            // The library adds the path after a query too.
+            (
+                &[(ALL, "http://a.example:4318/x?k=v")],
+                "http://a.example:4318/x?k=v/v1/metrics",
+                "a.example:4318",
+                false,
+            ),
+            // The metrics address is used as it is.
+            (
+                &[(METRICS, "http://a.example:4318/x/?k=v")],
+                "http://a.example:4318/x/?k=v",
+                "a.example:4318",
+                false,
+            ),
+            (
+                &[(METRICS, "http://a.example:4318")],
+                "http://a.example:4318/",
+                "a.example:4318",
+                false,
+            ),
+            (
+                &[
+                    (ALL, "http://a.example:4318"),
+                    (METRICS, "http://b.example/m"),
+                ],
+                "http://b.example/m",
+                "b.example:80",
+                false,
+            ),
+            (
+                &[(ALL, "http://user@a.example:4318")],
+                "http://a.example:4318/v1/metrics",
+                "a.example:4318",
+                true,
+            ),
+            (
+                &[(ALL, "http://user:p%40w@a.example:4318/x@y")],
+                "http://a.example:4318/x@y/v1/metrics",
+                "a.example:4318",
+                true,
+            ),
+            (
+                &[(METRICS, "https://user:pw@a.example/m")],
+                "https://a.example/m",
+                "a.example:443",
+                true,
+            ),
+            (
+                &[(ALL, "http://[::1]:4318")],
+                "http://[::1]:4318/v1/metrics",
+                "[::1]:4318",
+                false,
+            ),
+            (
+                &[(ALL, "http://user:pw@[::1]:4318/")],
+                "http://[::1]:4318/v1/metrics",
+                "[::1]:4318",
+                true,
+            ),
+        ];
+        for (vars, uri, shown, signs_in) in cases {
+            let expected = Address {
+                uri: uri.to_string(),
+                shown: shown.to_string(),
+                signs_in,
+            };
+            assert_eq!(address(env(vars)).1, Some(expected), "{vars:?}");
+        }
+    }
+
+    const STAND_IN: &str = "CRYSTALLINE_TEST_METRICS_STAND_IN";
+
+    #[test]
+    #[ignore = "a stand-in process for a test, started by that test"]
+    fn sending_stand_in() {
+        if std::env::var_os(STAND_IN).is_none() {
+            return;
+        }
+        let everything = tracing_subscriber::EnvFilter::new("trace");
+        crate::logging::init_subscriber(std::io::stderr, Some(false), everything);
+        let handle = start("instance-1").expect("metrics are on");
+        let provider = PROVIDER.get().unwrap();
+        provider
+            .meter("test")
+            .u64_counter("test")
+            .build()
+            .add(1, &[]);
+        // Twice, so a connection goes back to the pool and is taken again.
+        provider.force_flush().unwrap();
+        provider.force_flush().unwrap();
+        assert!(handle.finish(Duration::from_secs(5)));
+    }
+
+    /// Takes every request on every connection and answers 200.
+    fn take_requests(listener: std::net::TcpListener) -> mpsc::Receiver<String> {
+        use std::io::{BufRead, BufReader, Read};
+        let (taken, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let taken = taken.clone();
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut stream = BufReader::new(stream?);
+                    loop {
+                        let mut head = String::new();
+                        while !head.ends_with("\r\n\r\n") {
+                            if stream.read_line(&mut head)? == 0 {
+                                return Ok(());
+                            }
+                        }
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length: "))
+                            .map_or(0, |length| length.parse().unwrap());
+                        stream.read_exact(&mut vec![0; length])?;
+                        let _ = taken.send(head);
+                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                        stream.get_mut().write_all(answer)?;
+                    }
+                });
+            }
+        });
+        requests
+    }
+
+    /// The HTTP client logs the address it connects to at DEBUG and TRACE,
+    /// so the address it gets must not hold a secret. A process of its own,
+    /// because the lines come from other threads and the library reads the
+    /// real environment.
+    #[test]
+    fn no_log_level_shows_the_user_and_the_password() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let receiver = listener.local_addr().unwrap();
+        let requests = take_requests(listener);
+        let mut stand_in = std::process::Command::new(std::env::current_exe().unwrap());
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy().into_owned();
+            if name.starts_with("OTEL_") || name.starts_with(METRICS_VAR) {
+                stand_in.env_remove(name);
+            }
+        }
+        let out = stand_in
+            .args([
+                "metrics::tests::sending_stand_in",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(STAND_IN, "1")
+            .env(METRICS_VAR, "otlp")
+            .env(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                format!("http://kb-agent:hunter2@{receiver}/tenant-7"),
+            )
+            .env("OTEL_EXPORTER_OTLP_HEADERS", "x-key=open-sesame")
+            .env("NO_PROXY", "*")
+            .env_remove(crate::logging::LOG_FORMAT_VAR)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            request.starts_with("POST /tenant-7/v1/metrics "),
+            "{request}"
+        );
+        assert!(request.contains("x-key: open-sesame"), "{request}");
+
+        assert!(log.contains("metrics on"), "{log}");
+        assert!(log.contains("hyper_util"), "the client's own lines: {log}");
+        let leaks: Vec<&str> = log
+            .lines()
+            .filter(|line| {
+                ["kb-agent", "hunter2", "tenant-7", "open-sesame"]
+                    .iter()
+                    .any(|secret| line.contains(secret))
+            })
+            .collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
+    #[test]
+    fn a_time_limit_that_cannot_be_used_is_replaced_by_the_default() {
+        const ALL: &str = "OTEL_EXPORTER_OTLP_TIMEOUT";
+        const METRICS: &str = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT";
+        let ten = Duration::from_secs(10);
+        let cases: [(Env<'_>, Option<(&str, Duration)>); 7] = [
+            (&[], None),
+            (&[(ALL, "2000")], None),
+            (&[(ALL, "0")], Some((ALL, ten))),
+            (&[(ALL, "10s")], Some((ALL, ten))),
+            (&[(METRICS, "0"), (ALL, "2000")], Some((METRICS, ten))),
+            (&[(METRICS, "2000"), (ALL, "0")], None),
+            (&[(METRICS, ""), (ALL, "0")], Some((ALL, ten))),
+        ];
+        for (vars, replaced) in cases {
+            assert_eq!(replaced_timeout(env(vars)), replaced, "{vars:?}");
         }
     }
 
@@ -648,20 +992,20 @@ mod tests {
 
     #[test]
     fn the_resource_names_the_service_its_version_and_its_instance_and_no_host() {
-        let resource = resource("instance-1", Some("crystalline"));
-        let value = |name: &str| {
-            resource
-                .iter()
-                .find(|(key, _)| key.as_str() == name)
-                .map(|(_, value)| value.to_string())
+        let named = |service_name| -> Vec<(String, String)> {
+            attributes("instance-1", service_name)
+                .into_iter()
+                .map(|tag| (tag.key.to_string(), tag.value.to_string()))
+                .collect()
         };
-        assert_eq!(value("service.name").as_deref(), Some("crystalline"));
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let version = pair("service.version", env!("CARGO_PKG_VERSION"));
+        let instance = pair("service.instance.id", "instance-1");
+        assert_eq!(named(None), [version.clone(), instance.clone()]);
         assert_eq!(
-            value("service.version").as_deref(),
-            Some(env!("CARGO_PKG_VERSION"))
+            named(Some("crystalline")),
+            [version, instance, pair("service.name", "crystalline")]
         );
-        assert_eq!(value("service.instance.id").as_deref(), Some("instance-1"));
-        assert_eq!(value("host.name"), None);
     }
 
     /// Everything the scoped subscriber wrote on this thread.
