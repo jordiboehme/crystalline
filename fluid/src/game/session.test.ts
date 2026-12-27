@@ -1305,15 +1305,10 @@ describe("the escape hatch's sounds", () => {
     ]);
   });
 
-  it("ends the klaxon once when the room is left, and only an open hatch's", () => {
+  it("ends the klaxon once when the room is left, and only a used hatch's", () => {
     // Mutation caught: a klaxon that follows the player through a door, or an
     // off for every room left.
     const { session, cues } = stand();
-    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
-    tapSpace();
-    frames(30);
-    tapSpace();
-    frames(30);
     session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
     frames(1);
     expect(offs(cues)).toBe(0);
@@ -1322,6 +1317,18 @@ describe("the escape hatch's sounds", () => {
     frames(1);
     session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
     frames(1);
+    expect(hatchCues(cues).slice(-1)).toEqual([OFF]);
+    expect(offs(cues)).toBe(1);
+  });
+
+  it("ends the sound of a lid that was just shut when the room is left", () => {
+    // Mutation caught: the thud, which comes a moment after the press,
+    // sounding in the next room.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(1);
+    tapSpace();
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
     expect(hatchCues(cues).slice(-1)).toEqual([OFF]);
     expect(offs(cues)).toBe(1);
   });
@@ -1744,6 +1751,96 @@ describe("the GPU context", () => {
     expect(second.draw).toHaveBeenCalled();
     expect(first.draw).not.toHaveBeenCalled();
     expect(session.current).toEqual(engramAt("station", "manifest"));
+  });
+});
+
+describe("a GPU that does not come back", () => {
+  /** A canvas whose renderer is made once and never again, and its loss. */
+  function losing() {
+    const canvas = document.createElement("canvas");
+    const factory = vi.fn<RendererFactory>(() => ({
+      renderer,
+      color: "rgba8",
+    }));
+    const { cues, sink } = recordSound();
+    const lose = () => {
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      // It may still come back, and then all goes on.
+      expect(heldOffs(cues)).toEqual([]);
+      factory.mockImplementation(() => null);
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+    };
+    return { options: { canvas, factory, sound: sink }, cues, lose };
+  }
+  /** The kinds of the cues that end a held sound. */
+  const heldOffs = (cues: readonly Cue[]) =>
+    cues.flatMap((c) =>
+      c.kind === "klaxon" ||
+      (c.kind === "hover" && !c.on) ||
+      (c.kind === "ride" && c.phase === "arrive")
+        ? [c.kind]
+        : [],
+    );
+
+  it("ends the klaxon and the board's hum, once", () => {
+    // Mutation caught: either sounding on for good over the notice, or once
+    // more ended with the session.
+    const { options, cues, lose } = losing();
+    const session = start({ client: null, ...options });
+    const at = atHatch(galleryRoom());
+    const spawn = { ...at.spawn, yaw: at.spawn.yaw + Math.PI };
+    session.showRoom(
+      { ...withBoard({ ...at, spawn }), props: [], curios: [] },
+      undefined,
+      HALL_ADDRESS,
+    );
+    frames(2);
+    tapSpace();
+    frames(20);
+    key("keydown", "ArrowLeft");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE OPEN";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowLeft");
+    tapSpace();
+    frames(20);
+    expect(hovers(cues)).toEqual([true]);
+    expect(cues.filter((c) => c.kind === "escape")).toHaveLength(1);
+    lose();
+    expect(heldOffs(cues).sort()).toEqual(["hover", "klaxon"]);
+    session.dispose();
+    expect(heldOffs(cues)).toHaveLength(2);
+  });
+
+  it("ends the hum of a lift ride, which no tick will land", async () => {
+    // Mutation caught: the ride's hum left on, since its landing is a tick's.
+    facing.edit = besideHatch("lift");
+    const { options, cues, lose } = losing();
+    const onLift =
+      vi.fn<(open: { stops: { here?: boolean }[] } | null) => void>();
+    const session = start({
+      ...options,
+      onLift,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+    key("keydown", past ? "KeyA" : "KeyD");
+    frames(2);
+    tapSpace();
+    key("keyup", past ? "KeyA" : "KeyD");
+    const stops = onLift.mock.calls.at(-1)![0]!.stops;
+    session.ride(stops.findIndex((s) => s.here !== true));
+    expect(cues.at(-1)).toEqual({ kind: "ride", phase: "depart" });
+    lose();
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+    expect(heldOffs(cues)).toEqual(["ride"]);
   });
 });
 

@@ -18,9 +18,9 @@
  *   answer while they sound is dropped, a jump cuts them short. At most
  *   `VOICE_CAP` patches play at once, the drone, the ride's hum, the
  *   board's and the klaxon counted; one more drops the oldest step or fault
- *   first (a 30 ms fade), and only when none is left the oldest other one-shot. The drone
- *   the hums and the klaxon are never dropped, and starting one makes room
- *   the same way.
+ *   first (a 30 ms fade), and only when none is left the oldest other
+ *   one-shot. The drone, the hums and the klaxon are never dropped, and
+ *   starting one makes room the same way.
  *   A placed shot's panner is disconnected as soon as the shot has ended.
  *   Noise plays from one seeded buffer per bus (the synth keeps a buffer per
  *   seed name, and a name per patch would keep fifteen two-second buffers for
@@ -51,9 +51,10 @@
  *   `escape` shut fades it out over `RIDE_FADE_S` and plays the thud, and
  *   `klaxon` off fades it out alone. A `room` cue leaves it, since a text
  *   change sends one while the hatch stays open. Like the board's hum it is
- *   remembered while there is no context. With `tones` the five tones play
- *   too, placed, and cut any still sounding, so that they start with the
- *   light dome's lamps.
+ *   remembered while there is no context. The thud is scheduled for when the
+ *   lid meets the wall, so opening again and `klaxon` off drop it as well.
+ *   With `tones` the five tones play too, placed, and cut any still
+ *   sounding, so that they start with the light dome's lamps.
  * - **A terminal's dial.** A `terminal` cue with `dial` plays the dial burst
  *   on the `modem` bus beside the beep, at most once per
  *   `DIAL_BURST_QUIET_MS` of the context's time.
@@ -186,6 +187,8 @@ export function createDirector(mixer: Mixer): Director {
   let alarming = false;
   /** The klaxon. */
   let klaxon: PlayingPatch | null = null;
+  /** The thud of a lid that was shut, until it has sounded. */
+  let thud: PlayingPatch | null = null;
   /** When the last terminal's dial played, in context seconds. */
   let burstAt = -Infinity;
   /** The five tones while they sound (a jump's or an answer's). */
@@ -378,12 +381,28 @@ export function createDirector(mixer: Mixer): Director {
     klaxon = null;
   };
 
+  /** Drops the thud of a lid that is on its way to the wall. */
+  const dropThud = () => {
+    thud?.stop();
+    thud = null;
+  };
+
   /** Space at the escape hatch: its lid turned to open or to shut. */
   const escape = (c: Extract<Cue, { kind: "escape" }>) => {
     const at = { pan: c.pan, gain: c.gain };
-    if (!c.open) stopKlaxon();
-    shot(escapePatch(c.open), at);
-    if (!c.open) return;
+    dropThud();
+    if (!c.open) {
+      stopKlaxon();
+      const playing: PlayingPatch | null = shot(escapePatch(false), {
+        ...at,
+        onEnd: () => {
+          if (thud === playing) thud = null;
+        },
+      });
+      thud = playing;
+      return;
+    }
+    shot(escapePatch(true), at);
     alarming = true;
     startKlaxon();
     if (c.tones) playTones(at, true);
@@ -425,6 +444,7 @@ export function createDirector(mixer: Mixer): Director {
         return;
       case "klaxon":
         stopKlaxon();
+        dropThud();
         return;
       case "gravity":
         shot(gravityPatch(c.on));
@@ -542,6 +562,7 @@ export function createDirector(mixer: Mixer): Director {
       glide = null;
       alarming = false;
       klaxon = null;
+      thud = null;
       tones = null;
       dialing = null;
       wanted = null;

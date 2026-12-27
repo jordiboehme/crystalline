@@ -139,7 +139,7 @@ describe("the views outside", () => {
       ),
     ).toBe(0);
     expect(changed(dark, lit(round))).toBe(1);
-    // 9 of the 32 rows: 28 in 100 of the square, more of the circle's rows.
+    // 8 of the 32 rows: 25 in 100 of the square, more of the round view.
     expect(
       changed(
         dark,

@@ -68,8 +68,8 @@ export type PropSound =
  * - `escape`: Space turned the escape hatch's lid to open or to shut,
  *   placed; `tones` when the light dome's picture starts anew with it. An
  *   open lid starts a klaxon that runs until it is shut or `klaxon` off.
- * - `klaxon`: the room was left with the hatch open: the klaxon ends, with
- *   no thud of a lid.
+ * - `klaxon`: the room was left and its hatch had been used: a klaxon that
+ *   sounds ends, with no thud of a lid, one just shut included.
  * - `ride`: a lift ride left (`depart`) or ended (`arrive`).
  * - `box`: the police box took off (the cut into the console room) or
  *   landed (the step out onto a bridge).

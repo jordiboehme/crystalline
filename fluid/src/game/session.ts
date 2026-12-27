@@ -270,8 +270,9 @@
  * placed at it. `terminal` carries `dial` at a terminal that shows a handle
  * (`handleOf`). `escape` for each press at the escape hatch, placed at it,
  * with `tones` when the light dome's picture starts anew; `klaxon` off when
- * an open hatch is dropped (a new room, the room gone dark, the session
- * over).
+ * a hatch that was used is dropped (a new room, the room gone dark, the
+ * session over). A GPU that does not come back ends a ride's hum, the
+ * board's and the klaxon, since no tick follows that could.
  * `hover` on as a ride on the hoverboard starts and off once as it ends,
  * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
@@ -1545,10 +1546,11 @@ export function createSession(opts: SessionOptions): Session {
 
   /**
    * Forgets the hatch's lid and the words behind it. An open hatch's klaxon
-   * ends with it; a shut one has ended it already.
+   * ends with it, and so does the thud of one just shut, so every hatch that
+   * was used says so.
    */
   const dropEscape = () => {
-    if (escape?.target === 1) cue({ kind: "klaxon", on: false });
+    if (escape !== undefined) cue({ kind: "klaxon", on: false });
     escape = undefined;
     dropCrawl();
   };
@@ -2518,6 +2520,11 @@ export function createSession(opts: SessionOptions): Session {
     if (made === null) {
       renderer = null;
       deviceNotice = NO_DEVICE;
+      // No tick follows that could end them: every held sound but the
+      // room's own drone ends here.
+      arrive();
+      stopHover();
+      dropEscape();
       showStanding();
       return false;
     }

@@ -8,6 +8,7 @@ import {
   RIDE_FADE_S,
   VOICE_CAP,
   createDirector,
+  type Director,
 } from "./director";
 import { createMixer, type Mixer } from "./mixer";
 import { hoverPatch, klaxonPatch } from "./effects";
@@ -833,6 +834,27 @@ describe("createDirector's hatch", () => {
     expect(ctx.nodes).toHaveLength(before);
     director.cue(off);
     expect(ctx.nodes).toHaveLength(before);
+  });
+
+  // Mutation caught: the thud, scheduled for when the lid meets the wall,
+  // left to sound though the lid was opened again, or its room or the whole
+  // route went before that.
+  it.each([
+    ["opened again", (d: Director) => d.cue(open())],
+    ["left", (d: Director) => d.cue(off)],
+    ["gone with the route", (d: Director) => d.dispose()],
+  ])("drops the thud of a hatch %s", (_, end) => {
+    const { ctx, director } = hatch();
+    director.cue(open());
+    ctx.currentTime = 2;
+    director.cue(shut);
+    const thud = levelsInto(ctx, ctx.ofKind("panner")[1]!)[0]!;
+    expect(stopped(thud)).toBe(false);
+    ctx.currentTime = 2.1;
+    end(director);
+    expect(stopped(thud)).toBe(true);
+    // Silent before it was due, 0.22 s after the press.
+    expect(fadeOf(thud)![1]).toBeLessThan(2.22);
   });
 
   // Mutation caught: the klaxon left playing after the route went.
