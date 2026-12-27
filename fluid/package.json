@@ -28,7 +28,7 @@
     "@codemirror/merge": "6.13.0",
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.44.3",
+    "@codemirror/view": "6.44.5",
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@panzoom/panzoom": "^4.6.2",
@@ -84,7 +84,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "npm:@typescript/typescript6@~6.0.2",
     "typescript-eslint": "^8.77.0",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }
