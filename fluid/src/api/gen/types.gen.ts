@@ -1876,6 +1876,47 @@ export type LoopRun = {
      * loop.
      */
     summary?: string | null;
+    /**
+     * What the run used, one entry per model; only for a caller who may run
+     * the loop. `null` for everyone else, `[]` for a run that reported none.
+     */
+    usage?: Array<LoopRunUsage> | null;
+};
+
+/**
+ * What a run used of one model, as its runner reported it. A number the
+ * runner did not report is `null`, which is not the same as 0.
+ */
+export type LoopRunUsage = {
+    /**
+     * How the cost is paid: `api` for paid per call, `plan` for the list
+     * price of a run on a subscription.
+     */
+    billing?: string | null;
+    /**
+     * Tokens read from the cache.
+     */
+    cache_read?: number | null;
+    /**
+     * Tokens written to the cache.
+     */
+    cache_write?: number | null;
+    /**
+     * The cost in millionths of a US dollar.
+     */
+    cost_microusd?: number | null;
+    /**
+     * Input tokens without the cached ones.
+     */
+    input?: number | null;
+    /**
+     * The model id, or `other` for one that may not be shown.
+     */
+    model: string;
+    /**
+     * Output tokens.
+     */
+    output?: number | null;
 };
 
 /**

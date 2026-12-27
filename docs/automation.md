@@ -220,7 +220,46 @@ Each domain has one lease per loop. A reflect lease and an evolve lease never bl
 
 The lease token is a bearer secret. Whoever holds it can renew, share and record for that lease. Keep it out of logs.
 
-A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), for a failed run its `failure_kind`, the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB and the pull request. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
+A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), for a failed run its `failure_kind`, the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB, the pull request and what the run used. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
+
+A runner can say what the run used. It adds the list `usage` to the `report` it sends with `automation_run_record`, with one entry per model:
+
+```json
+{
+  "started_at": "2026-10-22T06:00:00Z",
+  "outcome": "done",
+  "done": 4,
+  "summary": "Answered four threads.",
+  "usage": [
+    {
+      "model": "claude-sonnet-5-6",
+      "input": 300,
+      "output": 1200,
+      "cache_read": 60000,
+      "cache_write": 8000,
+      "cost_microusd": 12346,
+      "billing": "api"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `model` | The model id. Needed in every entry. |
+| `input` | Input tokens, without the cached ones. |
+| `output` | Output tokens. |
+| `cache_read` | Tokens read from the cache. |
+| `cache_write` | Tokens written to the cache. |
+| `cost_microusd` | The cost in millionths of a US dollar. 12346 is 0.012346 dollars. |
+| `billing` | `api` when every call is paid. `plan` when the run used a subscription, so the cost is only the list price. |
+
+- The numbers are whole numbers from 0. Leave a field out when you do not know it. Do not send 0 for it.
+- `usage` is optional. A server before 0.42.0 ignores it, and a runner that does not send it keeps working.
+- A wrong value never loses the run record. The server leaves out only that field and writes one warning to its log with the names of the fields. An entry without a `model` is left out as a whole. Only the first 20 entries are kept.
+- A model id may have letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. Every other id is stored as `other`. This includes an AWS address (`arn:aws:...`), because it holds an account number.
+- An `expired` run has no usage, because its runner never reported.
+- `automation_status` and `automation_runs` show the list for a run that has one. The JSON API shows it as `usage` in `last_run`, only to someone who may run the loop. For everyone else it is `null`. For a run without usage it is `[]`.
 
 After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also while the loop is held after two runs that wrote without finishing.
 

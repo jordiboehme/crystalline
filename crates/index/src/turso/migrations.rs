@@ -198,6 +198,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "reflection dismissed folders",
         sql: SCHEMA_V35,
     },
+    Migration {
+        version: 36,
+        label: "run usage",
+        sql: SCHEMA_V36,
+    },
 ];
 
 const SCHEMA_V1: &str = r#"
@@ -1063,6 +1068,13 @@ CREATE TABLE reflection_dismissal (
     dismissed_at TEXT NOT NULL,
     PRIMARY KEY(domain_id, folder)
 );
+"#;
+
+// What a run used, one entry per model, as JSON text: tokens, cost and how
+// the cost is paid. The model ids in it are cleaned before they get here. A
+// run that reported none, and every row from before this, holds NULL.
+const SCHEMA_V36: &str = r#"
+ALTER TABLE automation_run ADD COLUMN model_usage TEXT;
 "#;
 
 const SCHEMA_V9: &str = r#"
@@ -3129,6 +3141,71 @@ mod tests {
                 .contains(crystalline_core::automation::NO_SUMMARY_AFTER_WRITES),
             "the backfill reads the marker the recorder wrote"
         );
+    }
+
+    /// v36 adds what a run used: a store written at v35 opens, migrates and
+    /// reads its old runs with none, a new run beside them keeps its list,
+    /// and a cell that does not read costs no run.
+    #[tokio::test]
+    async fn the_run_usage_migration_is_v36_and_an_old_run_reads_none() {
+        use crate::store::{DomainId, ReadStore};
+        let v36 = MIGRATIONS
+            .iter()
+            .position(|m| m.version == 36)
+            .expect("there is a v36");
+        assert_eq!(MIGRATIONS[v36].label, "run usage");
+        assert_eq!(MIGRATIONS[v36 - 1].version, 35, "it follows v35");
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("index.db");
+        {
+            let db = Builder::new_local(db_path.to_str().unwrap())
+                .build()
+                .await
+                .unwrap();
+            let conn = db.connect().unwrap();
+            apply_migrations(&conn, &MIGRATIONS[..v36]).await.unwrap();
+            for sql in [
+                "INSERT INTO domain(id, name, path, kind) VALUES (1, 'd', '/tmp/d', 'file')",
+                "INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, runner, \
+                 outcome, done, \"left\", judgment_waiting, summary, left_items) \
+                 VALUES (1, 'reflect', 'a', 'b', 'cli', 'done', 3, 0, 0, 'old', '[]')",
+            ] {
+                conn.execute(sql, ()).await.unwrap();
+            }
+        }
+        let store = crate::TursoStore::open(&db_path).await.unwrap();
+        assert_eq!(store.store_info().await.unwrap().schema_version, 36);
+        let runs = store
+            .automation_runs(DomainId(1), "reflect", 50)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].summary.as_str(), runs[0].done), ("old", 3));
+        assert_eq!(runs[0].usage, []);
+
+        crate::store::usage_cell_cases(&store, DomainId(1), &runs[0]).await;
+        let conn = store.conn.raw();
+        assert_eq!(
+            scalar(
+                conn,
+                "SELECT COUNT(*) FROM automation_run WHERE model_usage IS NULL"
+            )
+            .await,
+            2,
+            "the old run and the new one that used nothing"
+        );
+        conn.execute(
+            "UPDATE automation_run SET model_usage = 'not json' WHERE model_usage IS NOT NULL",
+            (),
+        )
+        .await
+        .unwrap();
+        let runs = store
+            .automation_runs(DomainId(1), "reflect", 50)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 3, "a cell that does not read costs no run");
+        assert!(runs.iter().all(|run| run.usage.is_empty()));
     }
 
     #[tokio::test]

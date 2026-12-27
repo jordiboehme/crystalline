@@ -222,6 +222,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "text search column",
         sql: SCHEMA_V39,
     },
+    Migration {
+        version: 40,
+        label: "run usage",
+        sql: SCHEMA_V40,
+    },
 ];
 
 /// A ledger and the ordered steps that raise it: the index set, and the
@@ -1163,6 +1168,14 @@ INSERT INTO engram_content (engram_id, content)
 SELECT e.id, '' FROM engram e
 WHERE NOT EXISTS (SELECT 1 FROM engram_content ec WHERE ec.engram_id = e.id)
 ON CONFLICT (engram_id) DO NOTHING;
+"#;
+
+// What a run used, one entry per model, as JSON text: tokens, cost and how
+// the cost is paid. The model ids in it are cleaned before they get here. A
+// run that reported none, and every row from before this, holds NULL.
+// Guarded, so a replay changes nothing.
+const SCHEMA_V40: &str = r#"
+ALTER TABLE automation_run ADD COLUMN IF NOT EXISTS model_usage TEXT;
 "#;
 
 const SCHEMA_V8: &str = r#"
@@ -3277,6 +3290,88 @@ mod tests {
                 Some("transient".to_string())
             ]
         );
+        drop(conn);
+        store.drop_schema().await.unwrap();
+    }
+
+    /// v40 adds what a run used, the Turso v36 twin: a schema written at v39
+    /// opens, migrates and reads its old runs with none, a new run beside
+    /// them keeps its list, a cell that does not read costs no run and a
+    /// replay converges.
+    ///
+    /// Runs only when `CRYSTALLINE_TEST_POSTGRES_URL` is set.
+    #[tokio::test]
+    async fn the_run_usage_migration_is_v40_and_an_old_run_reads_none() {
+        use crate::store::{DomainId, ReadStore};
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let v40 = MIGRATIONS
+            .iter()
+            .position(|m| m.version == 40)
+            .expect("there is a v40");
+        assert_eq!(MIGRATIONS[v40].label, "run usage");
+        assert_eq!(MIGRATIONS[v40 - 1].version, 39, "it follows v39");
+        let schema = format!("mig_run_usage_{}", std::process::id());
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        fresh_schema(&mut conn, &schema).await;
+        let v39_binary = MigrationSet {
+            ledger: "schema_migration",
+            steps: &MIGRATIONS[..v40],
+            index_backfill: true,
+        };
+        apply_locked_set(&mut conn, None, &v39_binary)
+            .await
+            .version
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO domain (id, name, path) OVERRIDING SYSTEM VALUE VALUES (1, 'd', NULL);
+             INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, runner,
+               outcome, done, \"left\", judgment_waiting, summary, left_items)
+             VALUES (1, 'reflect', 'a', 'b', 'cli', 'done', 3, 0, 0, 'old', '[]');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+        let store = crate::PostgresStore::open_in_schema(&url, &schema)
+            .await
+            .unwrap();
+        assert_eq!(store.store_info().await.unwrap().schema_version, 40);
+        let runs = store
+            .automation_runs(DomainId(1), "reflect", 50)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].summary.as_str(), runs[0].done), ("old", 3));
+        assert_eq!(runs[0].usage, []);
+
+        crate::store::usage_cell_cases(&store, DomainId(1), &runs[0]).await;
+        sqlx::raw_sql(MIGRATIONS[v40].sql)
+            .execute(&mut conn)
+            .await
+            .expect("v40 applies twice");
+        let none: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM automation_run WHERE model_usage IS NULL")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(none, 2, "the old run and the new one that used nothing");
+        sqlx::raw_sql(
+            "UPDATE automation_run SET model_usage = 'not json' WHERE model_usage IS NOT NULL",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let runs = store
+            .automation_runs(DomainId(1), "reflect", 50)
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 3, "a cell that does not read costs no run");
+        assert!(runs.iter().all(|run| run.usage.is_empty()));
         drop(conn);
         store.drop_schema().await.unwrap();
     }

@@ -10,8 +10,9 @@
 
 use super::*;
 use crystalline_core::automation::{
-    FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT,
-    RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
+    FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, ModelUsage,
+    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
+    clean_model,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum, WrittenPath,
@@ -456,10 +457,11 @@ impl Engine {
     /// right to see any of it is the right to read the domain: a domain the
     /// caller may not see is refused as an unknown one.
     ///
-    /// - Everyone who reads: `last_run` without its `account`, `summary` and
-    ///   `pr_url`, and `running` without its `account`.
+    /// - Everyone who reads: `last_run` without its `account`, `summary`,
+    ///   `pr_url` and `usage`, and `running` without its `account`.
     /// - A caller who may run the loop (curate the Reflection, write the
-    ///   knowledge) also gets `summary`, `pr_url` and `account`, and, when
+    ///   knowledge) also gets `summary`, `pr_url`, `account` and `usage`
+    ///   (`[]` for a run that reported none), and, when
     ///   `counts` is true, `counts` and `left_for_person`. Both are `null`
     ///   for everyone else and with `counts` false, which skips the due
     ///   work (a sweep of the domain) altogether.
@@ -490,10 +492,17 @@ impl Engine {
                 let counted = may_run && counts;
                 let mut entry = self.loop_status(lp, domain, scope, counted, false).await?;
                 if let Some(obj) = entry.as_object_mut() {
+                    // `null` says "not for you", so a run that used nothing
+                    // says so with an empty list to a caller who may know.
+                    if may_run
+                        && let Some(run) = obj.get_mut("last_run").and_then(Value::as_object_mut)
+                    {
+                        run.entry("usage").or_insert_with(|| json!([]));
+                    }
                     if !may_run {
                         for key in ["last_run", "running"] {
                             if let Some(inner) = obj.get_mut(key).and_then(Value::as_object_mut) {
-                                for secret in ["account", "agent", "summary", "pr_url"] {
+                                for secret in ["account", "agent", "summary", "pr_url", "usage"] {
                                     inner.remove(secret);
                                 }
                             }
@@ -870,6 +879,8 @@ impl Engine {
                         left_items: still_left.to_vec(),
                         due_at_start: old.holder.due_at_start.clone(),
                         failure_kind: None,
+                        // Its runner never said what it used.
+                        usage: Vec::new(),
                     };
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -944,7 +955,8 @@ impl Engine {
     /// the copy hides nothing the newest row did not hide already. An evolve
     /// run also counts the judgment findings
     /// waiting. The summary keeps its first 2 KiB, and the pull request the
-    /// run shared in rides along from the lease.
+    /// run shared in rides along from the lease. What the run used is kept
+    /// as reported, with the model ids cleaned.
     pub async fn automation_run_record(
         &self,
         lp: Loop,
@@ -1035,6 +1047,16 @@ impl Engine {
                 .failure_kind
                 .filter(|_| failed)
                 .map(|kind| kind.as_str().to_string()),
+            // A report read from JSON holds clean ids already; one built in
+            // this process may not, and the store must never hold another.
+            usage: report
+                .usage
+                .iter()
+                .map(|used| ModelUsage {
+                    model: clean_model(&used.model),
+                    ..used.clone()
+                })
+                .collect(),
         };
         store
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -2628,6 +2650,7 @@ mod tests {
             // A failed run here failed the deterministic way.
             failure_kind: (outcome == RunOutcome::Failed)
                 .then(|| FailureKind::Deterministic.as_str().to_string()),
+            usage: Vec::new(),
         }
     }
 

@@ -70,7 +70,9 @@ use crate::store::{
     reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
     spelled_references_sql, spelling_plan,
 };
-use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
+use crate::store::{
+    AutomationLease, AutomationRun, LeaseClaim, LeaseHolder, usage_from_cell, usage_to_cell,
+};
 use crate::sweep::{SpelledRef, UnresolvedRef};
 use crystalline_core::time;
 
@@ -1293,6 +1295,7 @@ fn automation_run_of(r: &Row) -> Result<AutomationRun> {
             None => Vec::new(),
         },
         failure_kind: cell_text(r, 12),
+        usage: usage_from_cell(cell_text(r, 13)),
     })
 }
 
@@ -3607,7 +3610,8 @@ impl ReadStore for TursoStore {
         let rows = query_all(
             &self.conn,
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind, model_usage \
+             FROM automation_run \
              WHERE domain_id=?1 AND loop_kind=?2 ORDER BY id DESC LIMIT ?3",
             vec![
                 Value::Integer(domain.0),
@@ -5223,8 +5227,8 @@ impl Store for TursoStore {
             .execute(
                 "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
                  account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
-                 due_at_start, failure_kind) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 due_at_start, failure_kind, model_usage) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 vec![
                     Value::Integer(domain.0),
                     Value::Text(loop_kind.to_string()),
@@ -5241,6 +5245,7 @@ impl Store for TursoStore {
                     Value::Text(left_items),
                     Value::Text(due_at_start),
                     opt_text(&run.failure_kind),
+                    opt_text(&usage_to_cell(&run.usage)?),
                 ],
             )
             .await?;

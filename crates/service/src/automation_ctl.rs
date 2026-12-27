@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crystalline_core::automation::{DEFAULT_MAX_ITEMS, Loop, RunReport};
+use crystalline_core::automation::{DEFAULT_MAX_ITEMS, Loop, RunReport, read_usage};
 use serde_json::Value;
 
 use crate::control::{envelope_err, envelope_err_kind, envelope_ok};
@@ -163,12 +163,22 @@ async fn run(
         }
         "automation_run_record" => {
             let token = text(request, "token")?;
-            let report: RunReport =
-                serde_json::from_value(request.get("report").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| Failure::invalid(format!("invalid report: {e}")))?;
-            engine
+            let sent = request.get("report").unwrap_or(&Value::Null);
+            let report: RunReport = serde_json::from_value(sent.clone())
+                .map_err(|e| Failure::invalid(format!("invalid report: {e}")))?;
+            let answer = engine
                 .automation_run_record(lp, domain, token, &report, scope)
-                .await?
+                .await?;
+            // The report read without these fields; only their names are
+            // logged, for a value may be anything a runner sends.
+            let (_, dropped) = read_usage(sent.get("usage").unwrap_or(&Value::Null));
+            if !dropped.is_empty() {
+                tracing::warn!(
+                    "the {lp} run on {domain:?} is recorded without the usage fields that could not be read: {}",
+                    dropped.join(", ")
+                );
+            }
+            answer
         }
         "automation_share" => {
             let token = text(request, "token")?;

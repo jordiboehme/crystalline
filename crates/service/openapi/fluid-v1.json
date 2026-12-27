@@ -2127,7 +2127,7 @@
           "domains"
         ],
         "summary": "When the reflect and evolve loops last ran on this domain.",
-        "description": "Reading needs the right to read the domain, and each caller sees its own share. Every reader gets the last run (when, which runner, the outcome and the counts) and the runner working now. A caller who may run the loop also gets the run's summary, pull request and account (or, for a run by an agent of the loops, the agent's name and display name), and, with `counts` on, how many items wait for a person. Every reader gets `next_stale_at` and `next_stale_in_secs` for reflect, also with `counts` off. Only a domain manager or an instance admin gets `delivery`, the state of the loop's webhook trigger where the MANIFEST turns it on. Never the items a run left.",
+        "description": "Reading needs the right to read the domain, and each caller sees its own share. Every reader gets the last run (when, which runner, the outcome and the counts) and the runner working now. A caller who may run the loop also gets the run's summary, pull request and account (or, for a run by an agent of the loops, the agent's name and display name) and what the run used, and, with `counts` on, how many items wait for a person. Every reader gets `next_stale_at` and `next_stale_in_secs` for reflect, also with `counts` off. Only a domain manager or an instance admin gets `delivery`, the state of the loop's webhook trigger where the MANIFEST turns it on. Never the items a run left.",
         "operationId": "read_automation",
         "parameters": [
           {
@@ -18728,6 +18728,88 @@
               "null"
             ],
             "description": "A short summary the runner wrote; only for a caller who may run the\nloop."
+          },
+          "usage": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/LoopRunUsage"
+            },
+            "description": "What the run used, one entry per model; only for a caller who may run\nthe loop. `null` for everyone else, `[]` for a run that reported none."
+          }
+        }
+      },
+      "LoopRunUsage": {
+        "type": "object",
+        "description": "What a run used of one model, as its runner reported it. A number the\nrunner did not report is `null`, which is not the same as 0.",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "billing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How the cost is paid: `api` for paid per call, `plan` for the list\nprice of a run on a subscription.",
+            "example": "api"
+          },
+          "cache_read": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Tokens read from the cache.",
+            "example": 60000,
+            "minimum": 0
+          },
+          "cache_write": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Tokens written to the cache.",
+            "example": 8000,
+            "minimum": 0
+          },
+          "cost_microusd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cost in millionths of a US dollar.",
+            "example": 12346,
+            "minimum": 0
+          },
+          "input": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input tokens without the cached ones.",
+            "example": 300,
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "The model id, or `other` for one that may not be shown.",
+            "example": "claude-sonnet-5-6"
+          },
+          "output": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Output tokens.",
+            "example": 1200,
+            "minimum": 0
           }
         }
       },

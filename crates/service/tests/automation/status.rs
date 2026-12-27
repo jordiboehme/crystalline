@@ -536,6 +536,7 @@ async fn reflect_run_said(fx: &Fx, from: &str, to: &str, said: &str) {
                 done: 20,
                 summary: "capped".into(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &Scope::Unrestricted,
         )

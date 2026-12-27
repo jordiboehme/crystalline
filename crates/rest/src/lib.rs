@@ -486,6 +486,7 @@ use crate::scope::{DomainAccess, DomainRight};
         automation::AutomationResponse,
         automation::LoopState,
         automation::LoopRun,
+        automation::LoopRunUsage,
         automation::LoopDelivery,
         automation::LoopRunning,
         kept::KeptTextEntry,

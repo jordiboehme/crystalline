@@ -130,6 +130,7 @@ fn report(outcome: RunOutcome, done: u64, summary: &str) -> RunReport {
         done,
         summary: summary.to_string(),
         failure_kind: None,
+        usage: Vec::new(),
     }
 }
 
@@ -1075,6 +1076,41 @@ async fn a_share_and_a_record_with_a_wrong_token_are_refused() {
 
 // --- more of the lease ------------------------------------------------------
 
+/// The engine cleans a model id before it stores it, also for a caller that
+/// built the report itself; a run whose runner stopped has no usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engine_stores_a_clean_model_id_and_an_expired_run_has_no_usage() {
+    use crystalline_core::automation::ModelUsage;
+    let fx = reflecting().await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let mut used = report(RunOutcome::Failed, 0, "x");
+    used.usage = vec![ModelUsage {
+        model: "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/x".to_string(),
+        input: Some(9),
+        output: None,
+        cache_read: None,
+        cache_write: None,
+        cost_microusd: None,
+        billing: None,
+    }];
+    let answer = record(&fx.engine, Loop::Reflect, "eng", &token, used).await;
+    let kept = serde_json::json!([{ "model": "other", "input": 9 }]);
+    assert_eq!(answer["run"]["usage"], kept, "{answer}");
+
+    take(&fx.engine, Loop::Reflect, "eng", "k8s").await;
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(301)));
+    take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let runs = fx
+        .engine
+        .automation_runs(Loop::Reflect, "eng", 10, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(runs["runs"][0]["outcome"], "expired", "{runs}");
+    assert!(runs["runs"][0].get("usage").is_none(), "{runs}");
+    assert_eq!(runs["runs"][1]["usage"], kept, "{runs}");
+}
+
 /// A run whose lease expired and was taken over records nothing: the
 /// takeover recorded it as expired, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1799,6 +1835,7 @@ async fn record_failed_as(fx: &Fx, now: OffsetStamp, summary: &str, kind: Option
         &token,
         RunReport {
             failure_kind: kind,
+            usage: Vec::new(),
             ..report(RunOutcome::Failed, 0, summary)
         },
     )
@@ -1850,6 +1887,7 @@ async fn the_hold_trusts_the_failure_kind_and_not_the_summary() {
         &token,
         RunReport {
             failure_kind: Some(FailureKind::Deterministic),
+            usage: Vec::new(),
             ..report(RunOutcome::Done, 1, "Done: 1.")
         },
     )

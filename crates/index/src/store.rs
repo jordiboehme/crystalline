@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use crystalline_core::automation::{ModelUsage, read_usage};
 pub use crystalline_core::config::DomainKind;
 use crystalline_core::metrics::PoolUse;
 use crystalline_core::time::Day;
@@ -2537,6 +2538,61 @@ pub struct AutomationRun {
     /// run recorded without one, which counts as transient.
     #[serde(default)]
     pub failure_kind: Option<String>,
+    /// What the run used, one entry per model, the model ids cleaned; empty
+    /// for a run that reported none and for one from before 0.42.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<ModelUsage>,
+}
+
+/// What a run used as its row keeps it (`automation_run.model_usage`): the
+/// list as JSON text, `None` for none.
+pub(crate) fn usage_to_cell(usage: &[ModelUsage]) -> Result<Option<String>> {
+    if usage.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(usage)?))
+}
+
+/// [`usage_to_cell`] read back, field by field as a report is: a cell that
+/// does not read costs only itself, never the run.
+pub(crate) fn usage_from_cell(cell: Option<String>) -> Vec<ModelUsage> {
+    cell.and_then(|text| serde_json::from_str(&text).ok())
+        .map(|value| read_usage(&value).0)
+        .unwrap_or_default()
+}
+
+/// Records two runs like `old` beside it, one that used something and one
+/// that used nothing, and reads them back: the shared half of both backends'
+/// migration tests.
+#[cfg(test)]
+pub(crate) async fn usage_cell_cases(store: &dyn Store, domain: DomainId, old: &AutomationRun) {
+    let used = AutomationRun {
+        summary: "used".to_string(),
+        usage: vec![ModelUsage {
+            model: "m".to_string(),
+            input: Some(u64::MAX),
+            output: Some(0),
+            cache_read: None,
+            cache_write: None,
+            cost_microusd: Some(12_346),
+            billing: None,
+        }],
+        ..old.clone()
+    };
+    let nothing = AutomationRun {
+        summary: "nothing".to_string(),
+        ..old.clone()
+    };
+    for run in [&used, &nothing] {
+        store
+            .record_automation_run(domain, "reflect", run, 50)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.automation_runs(domain, "reflect", 50).await.unwrap(),
+        [nothing, used, old.clone()]
+    );
 }
 
 /// The rows of a file domain that the last complete walk did not see on

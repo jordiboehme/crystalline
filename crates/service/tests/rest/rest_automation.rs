@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use crystalline_core::automation::{Loop, RunOutcome, RunReport};
+use crystalline_core::automation::{Billing, Loop, ModelUsage, RunOutcome, RunReport};
 use crystalline_core::config::{
     AuthConfig, AutomationConfig, DomainEntry, GlobalConfig, WebhookConfig,
 };
@@ -216,6 +216,10 @@ async fn read_query(
 }
 
 async fn record_done(fx: &Fixture, lp: Loop, summary: &str) {
+    record_used(fx, lp, summary, Vec::new()).await;
+}
+
+async fn record_used(fx: &Fixture, lp: Loop, summary: &str, usage: Vec<ModelUsage>) {
     let owner = Scope::Unrestricted;
     let token = fx
         .engine
@@ -236,6 +240,7 @@ async fn record_done(fx: &Fixture, lp: Loop, summary: &str) {
                 done: 2,
                 summary: summary.to_string(),
                 failure_kind: None,
+                usage,
             },
             &owner,
         )
@@ -305,6 +310,56 @@ async fn a_caller_who_may_run_the_loop_gets_the_text_and_the_counts() {
         light["reflect"].is_null(),
         "only the loop asked for: {light}"
     );
+}
+
+/// What a run used is for a caller who may run the loop, as its summary is:
+/// the list, `[]` for a run that reported none, and `null` for a viewer and
+/// for a visitor, who must not learn which of the two it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_caller_who_may_run_the_loop_sees_what_a_run_used() {
+    let fx = serve_with(true).await;
+    let (admin, viewer) = (login_as(fx.addr, "root").await, login(fx.addr).await);
+    let used = vec![
+        ModelUsage {
+            model: "claude-sonnet-5-6".to_string(),
+            input: Some(300),
+            output: Some(50),
+            cache_read: Some(600),
+            cache_write: Some(100),
+            cost_microusd: Some(12_346),
+            billing: Some(Billing::Plan),
+        },
+        ModelUsage {
+            model: "local".to_string(),
+            input: Some(0),
+            output: None,
+            cache_read: None,
+            cache_write: None,
+            cost_microusd: None,
+            billing: None,
+        },
+    ];
+    let shown = serde_json::json!([
+        { "model": "claude-sonnet-5-6", "input": 300, "output": 50, "cache_read": 600,
+          "cache_write": 100, "cost_microusd": 12346, "billing": "plan" },
+        { "model": "local", "input": 0, "output": null, "cache_read": null,
+          "cache_write": null, "cost_microusd": null, "billing": null },
+    ]);
+    for (usage, expected) in [(used, shown), (Vec::new(), serde_json::json!([]))] {
+        record_used(&fx, Loop::Evolve, "fixed two", usage).await;
+        for query in ["", "?counts=false&loop=evolve"] {
+            let (status, body) = read_query(fx.addr, Some(&admin), "eng", query).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["evolve"]["last_run"]["usage"], expected, "{body}");
+            for reader in [Some(viewer.as_str()), None] {
+                let (status, body) = read_query(fx.addr, reader, "eng", query).await;
+                assert_eq!(status, 200, "{body}");
+                let run = body["evolve"]["last_run"].as_object().unwrap();
+                assert_eq!(run["done"], 2, "{body}");
+                assert_eq!(run.get("usage"), Some(&Value::Null), "{body}");
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -427,6 +482,7 @@ async fn a_run_by_an_agent_shows_the_agent_and_its_display_name() {
                 done: 1,
                 summary: "fixed one".to_string(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &nightly,
         )

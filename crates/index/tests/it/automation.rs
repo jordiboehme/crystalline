@@ -4,6 +4,7 @@
 //! Times are fixed-width ISO strings, compared lexically like every temporal
 //! column, so a test moves the clock by naming a later string.
 
+use crystalline_core::automation::{Billing, ModelUsage};
 use crystalline_index::{
     AutomationRun, DomainId, DomainKind, DueKey, LeaseClaim, LeaseHolder, PathChecksum, Store,
     TursoStore, WrittenPath,
@@ -287,6 +288,19 @@ fn run(n: usize) -> AutomationRun {
         ],
         // Read back as written, and absent on the odd runs.
         failure_kind: n.is_multiple_of(2).then(|| "deterministic".to_string()),
+        // None, one or two entries, with a number past what a database
+        // integer holds.
+        usage: (0..n % 3)
+            .map(|i| ModelUsage {
+                model: format!("model-{i}"),
+                input: Some(n as u64),
+                output: Some(u64::MAX),
+                cache_read: None,
+                cache_write: Some(0),
+                cost_microusd: (i == 0).then_some(12_346),
+                billing: (i == 0).then_some(Billing::Api),
+            })
+            .collect(),
     }
 }
 

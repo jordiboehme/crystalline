@@ -7,6 +7,12 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+mod usage;
+
+pub use usage::{
+    Billing, MODEL_MAX_CHARS, ModelUsage, OTHER_MODEL, USAGE_MAX_ENTRIES, clean_model, read_usage,
+};
+
 /// A lease that was not renewed for this many seconds is stale: its runner
 /// is taken for crashed, the loop is due again and a new run may take it.
 pub const LEASE_STALE_SECS: i64 = 300;
@@ -192,6 +198,15 @@ pub struct RunReport {
     /// sent with another outcome, which is not kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<FailureKind>,
+    /// What the run used, one entry per model; empty when the runner does
+    /// not know. Read field by field ([`read_usage`]): a value that is wrong
+    /// is left out and never fails the report.
+    #[serde(
+        default,
+        deserialize_with = "usage::lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub usage: Vec<ModelUsage>,
 }
 
 /// `text` cut to at most `max` bytes, at a char boundary.
