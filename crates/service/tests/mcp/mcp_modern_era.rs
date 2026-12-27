@@ -867,9 +867,9 @@ async fn the_tool_list_does_not_move_across_a_configure_for_a_modern_client() {
 /// A modern write records who asked for it, read from
 /// `_meta.io.modelcontextprotocol/clientInfo`.
 ///
-/// There is no handshake in this era, so `ctx.peer.peer_info()` carries
-/// rmcp's synthesized `Implementation::default()` with an empty name; without
-/// the `_meta` read every modern write would fall back to the generic actor.
+/// There is no handshake in this era, so on stdio `ctx.peer.peer_info()` is
+/// `None`; without the `_meta` read every modern write would fall back to the
+/// generic actor.
 /// Reading `clientInfo` for provenance is what the specification intends it
 /// for - what it forbids is changing *behaviour* on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

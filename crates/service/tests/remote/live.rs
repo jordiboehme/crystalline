@@ -10,7 +10,10 @@ use crystalline_service::join::IDLE_JOIN_LIMIT;
 use crystalline_service::mcp::McpServer;
 use rmcp::RoleClient;
 use rmcp::RoleServer;
-use rmcp::model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams};
+use rmcp::model::{
+    CallToolRequestParams, ClientConfig, GetPromptRequestParams, Implementation,
+    ReadResourceRequestParams,
+};
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
 
@@ -21,12 +24,14 @@ use crate::support::mcp_session::ServedSession;
 async fn connect(
     server: McpServer,
 ) -> (
-    RunningService<RoleClient, ()>,
+    RunningService<RoleClient, ClientConfig>,
     RunningService<RoleServer, McpServer>,
 ) {
+    let mut info = ClientConfig::default();
+    info.client_info = Implementation::new("live-test", "1.2.3");
     let (client_io, server_io) = tokio::io::duplex(1 << 16);
     let task = tokio::spawn(async move { rmcp::serve_server(server, server_io).await });
-    let client = rmcp::serve_client((), client_io).await.unwrap();
+    let client = rmcp::serve_client(info, client_io).await.unwrap();
     (client, task.await.unwrap().unwrap())
 }
 
@@ -62,11 +67,6 @@ async fn tool_names(peer: &Peer<RoleClient>) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-fn this_client() -> String {
-    let info = rmcp::model::ClientConfig::default().client_info;
-    format!("{}/{}", info.name, info.version)
 }
 
 /// Spec A4 Testing and V1: adding a source changes the tool list only by
@@ -130,7 +130,7 @@ async fn a_stdio_read_of_a_mounted_page_open_in_the_servers_editor_is_live_and_d
     );
     assert_eq!(read["domain"], "open");
     let present = room.present().await;
-    let expected = format!("keeper (agent: {})", this_client());
+    let expected = "keeper (agent: live-test/1.2.3)".to_string();
     assert!(
         present.contains(&expected),
         "{present:?} should name {expected}"

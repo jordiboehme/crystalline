@@ -1487,6 +1487,30 @@ async fn call_as(
     payload(&crate::support::raw_post(&addr, &body.to_string(), &headers, token).await)
 }
 
+/// A request without a session need not name its client. The library that
+/// serves it then fills in its own name, and that wrote nothing: the engram
+/// names the default writer. A client that names itself keeps its name, also
+/// when it is called like the library.
+#[tokio::test]
+async fn an_engram_never_names_the_library_as_its_writer() {
+    let (tmp, engine) = build_engine().await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let addr = serve(engine, Arc::new(auth.unwrap())).await;
+
+    let mut writers = Vec::new();
+    for (client, title) in [(None, "Unnamed"), (Some("rmcp"), "Named")] {
+        let arguments = serde_json::json!({ "domain": "eng", "title": title, "content": "Text." });
+        let answer = call_as(addr, None, client, &[], ("write_engram", arguments)).await;
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        let file = format!("eng/{}.md", title.to_lowercase());
+        let text = std::fs::read_to_string(tmp.path().join(file)).unwrap();
+        let by = text.split("generated: { by: ").nth(1).expect("a writer");
+        writers.push(by.split(',').next().unwrap().to_string());
+    }
+    assert_eq!(writers, ["crystalline/mcp", "rmcp/2.1.0"]);
+}
+
 /// A finished tool call of a person counts as what the person did, under the
 /// client's name. An error, a tool that is no action, an unattended run and
 /// an agent of the loops do not.

@@ -1542,13 +1542,18 @@ impl crate::subscribers::ToolListSink for RmcpListSink {
 ///
 /// The peer is per connection and the request context carries it into every
 /// tool call, so a write records who actually asked for it even when several
-/// HTTP sessions share one engine. `None` when the handshake carried no usable
+/// HTTP sessions share one engine. `None` when the client gave no usable
 /// name; [`Engine::actor`] then falls back. A version of `0.0.0` (rmcp's
 /// stand-in for a client that sent none) is dropped rather than recorded.
+///
+/// `None` too for the name of the linked rmcp in its own version, which rmcp
+/// fills in for a stateless request without `clientInfo`: no client gave it.
+/// The one client this leaves unnamed by mistake is one built with the same
+/// rmcp version that never set its own name.
 fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
     // The modern era first: with no handshake there is no peer info to read.
     // Since rmcp 3.14.0 a stateless HTTP request's synthesized peer info takes
-    // its `clientInfo` from this same `_meta` (an empty name when the request
+    // its `clientInfo` from this same `_meta` (rmcp's own name when the request
     // has none), so the fallback below now answers the same; the order still
     // matters for a server object built outside the HTTP transport, where no
     // peer info is synthesized from `_meta` at all.
@@ -1569,6 +1574,10 @@ fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
         return None;
     }
     let version = info.version.trim();
+    let library = Implementation::from_build_env();
+    if name == library.name && version == library.version {
+        return None;
+    }
     if version.is_empty() || version == "0.0.0" {
         return Some(name.to_string());
     }
@@ -10185,12 +10194,7 @@ impl Acting {
         Some(Acting {
             action: crate::tool_usage::tool_action(tool)?,
             account: mcp_account(context)?,
-            // For a stateless request without `clientInfo` rmcp fills in its
-            // own name, which is the name of no program a person uses.
-            client: client_actor(context).filter(|client| {
-                let filled = Implementation::from_build_env();
-                *client != format!("{}/{}", filled.name, filled.version)
-            }),
+            client: client_actor(context),
         })
     }
 
