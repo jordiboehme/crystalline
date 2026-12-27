@@ -511,6 +511,26 @@ describe("createDirector", () => {
     }
   });
 
+  // Mutation caught: a prop's sound on another bus, in the middle whatever
+  // its place, or not dropped like the other one-shots.
+  it("plays a prop's sound once on the effects bus, placed", () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    for (const sound of ["cloud", "blade-out", "blade-in"] as const)
+      director.cue({ kind: "prop", sound, pan: -0.5, gain: 0.8 });
+    const panners = ctx.ofKind("panner");
+    expect(panners).toHaveLength(3);
+    for (const p of panners) {
+      expect((p as FakePanner).pan.value).toBe(-0.5);
+      expect(p.connections).toContain(bus(mixer, "effects"));
+      expect(levelsInto(ctx, p)).toHaveLength(1);
+    }
+    const asleep = setup("suspended");
+    disposers.push(() => asleep.director.dispose());
+    asleep.director.cue({ kind: "prop", sound: "cloud", pan: 0, gain: 1 });
+    expect(asleep.ctx.ofKind("panner")).toHaveLength(0);
+  });
+
   // Mutation caught: mute silencing the cues rather than the master (the
   // drone missing when sound comes back mid-room).
   it("mutes the master only, the cues play on into it", () => {

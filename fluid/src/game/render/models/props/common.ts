@@ -26,7 +26,7 @@
  * A prop's lights (2.6d C15): every kind has a blink bank (`PROP_BANK`),
  * which the instance slot carries, so a blinking prop pulses on screen as a
  * hero or a curio does. Every kind is `steady` but the canister cluster
- * (`breathe`) and the gravity console (`status`). A steady kind has no
+ * (`breathe`) and the gravity console (`gravity`). A steady kind has no
  * blink parts, and a blinking kind has at least one in every variant (the
  * prop test holds both).
  *
@@ -163,7 +163,7 @@ export function blockout(
 /**
  * Each prop kind's blink bank (2.6d C15): the canister cluster's cracks,
  * open mouth and puddle film breathe, the gravity console's readout and
- * buttons blink in the status bank, and every other kind is steady. The
+ * buttons are lit by the gravity bank, and every other kind is steady. The
  * instance slot carries it (`propInstances`, `bankSlot`).
  */
 export const PROP_BANK = {
@@ -207,7 +207,7 @@ export const PROP_BANK = {
   "potted-tree": "steady",
   "ooze-canisters": "breathe",
   "designer-tower": "steady",
-  "gravity-console": "status",
+  "gravity-console": "gravity",
   "marked-crate": "steady",
   duct: "steady",
   "ceiling-tray": "steady",

@@ -46,6 +46,9 @@ export type Ambience =
   | "console"
   | "dark";
 
+/** What a prop sounds as when Space is pressed at it: the cloud as it leaves, a sword's blade. */
+export type PropSound = "cloud" | "blade-out" | "blade-in";
+
 /**
  * One moment that makes a sound.
  *
@@ -63,6 +66,7 @@ export type Ambience =
  *   thud) or off (a soft lift).
  * - `hover`: the player got on the hoverboard or off it. The hum it starts
  *   runs until the `on: false`, through every room between them.
+ * - `prop`: a prop was used, by its sound, placed.
  * - `jump`: the level select's jump.
  * - `answer`: a terminal answered (Task 9), placed.
  * - `room`: a room was entered, with its ambience and seed.
@@ -89,6 +93,7 @@ export type Cue =
   | { kind: "box"; phase: "takeoff" | "landing" }
   | { kind: "gravity"; on: boolean }
   | { kind: "hover"; on: boolean }
+  | { kind: "prop"; sound: PropSound; pan: number; gain: number }
   | { kind: "jump" }
   | { kind: "answer"; pan: number; gain: number }
   | { kind: "room"; ambience: Ambience; seed: number };

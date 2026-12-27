@@ -63,8 +63,9 @@ export const MARKS = {
     "LOGIN: ACID BURN",
     "MESS WITH THE BEST, DIE LIKE THE REST.",
   ],
-  /** The gravity console's readout. */
+  /** The gravity console's readout while it is on, and at rest. */
   gravity: "300G",
+  gravityRest: "1G",
   /** Both desk computers' badge, in the original's lower-case wordmark. */
   computerBadge: "commodore 64",
   /** The reactor case's plaque line, in capitals. */

@@ -8,13 +8,19 @@ import { REACH, type WallPoint } from "./interact";
 import { EYE_HEIGHT, spawnPlayer, type Player } from "./move";
 import {
   AIM,
+  BLADE_IN_S,
+  BLADE_OUT_S,
   READY_USES,
   aimedUse,
+  bladeStretch,
+  bladesAfter,
   boardAfter,
+  heroAfter,
   promptOf,
   propFocus,
   propUsesOf,
-  useKey,
+  switchBlade,
+  propUseKey,
   type PropUse,
 } from "./propUse";
 
@@ -50,9 +56,12 @@ describe("propUsesOf", () => {
     // the wall side only, another hero offered as a board.
     const first = hall.heroes.findIndex((h) => h.kind === "hoverboard");
     const board = hall.heroes[first]!;
+    const others = hall.heroes.map((h) =>
+      h.kind === "flying-cloud" ? { ...h, kind: "turret" as const } : h,
+    );
     const room = {
       ...hall,
-      heroes: [...hall.heroes, { ...board, x: board.x + 4, turn: 1 }],
+      heroes: [...others, { ...board, x: board.x + 4, turn: 1 }],
       curios: [],
     };
     const uses = propUsesOf(room);
@@ -68,6 +77,20 @@ describe("propUsesOf", () => {
       expect(u.point.x).toBeCloseTo((box.x0 + box.x1) / 2, 9);
       expect(u.point.z).toBeCloseTo((box.z0 + box.z1) / 2, 9);
     }
+  });
+
+  it("offers the flying cloud from every side, at the middle of its floor", () => {
+    // Mutation caught: the cloud listed as a board, or left out.
+    const uses = propUsesOf({ ...hall, curios: [] });
+    const clouds = uses.filter((u) => u.kind === "cloud");
+    expect(clouds.map((u) => hall.heroes[u.index]!.kind)).toEqual([
+      "flying-cloud",
+    ]);
+    const [u] = clouds;
+    expect(u).toMatchObject({ list: "heroes", wall: false, mid: null });
+    const box = heroFootprint(hall.heroes[u!.index]!);
+    expect(u!.point.x).toBeCloseTo((box.x0 + box.x1) / 2, 9);
+    expect(u!.point.z).toBeCloseTo((box.z0 + box.z1) / 2, 9);
   });
 
   it("lists the lit swords and the handhelds at their middle", () => {
@@ -124,8 +147,10 @@ describe("propFocus", () => {
     // Mutation caught: a board being ridden offered again in its corner.
     const near = placedUse(0, -1, 0);
     const far = placedUse(0, -1.8, 1);
-    expect(propFocus([near], at(0, 0), new Set([useKey(near)]))).toBeNull();
-    expect(propFocus([near, far], at(0, 0), new Set([useKey(near)]))).toBe(far);
+    expect(propFocus([near], at(0, 0), new Set([propUseKey(near)]))).toBeNull();
+    expect(propFocus([near, far], at(0, 0), new Set([propUseKey(near)]))).toBe(
+      far,
+    );
   });
 
   it("uses a thing on a wall from its front only, a free one from any side", () => {
@@ -203,7 +228,7 @@ describe("aimedUse", () => {
   it("never takes what is busy, large or out of reach", () => {
     const seen = (u: PropUse, busy = NONE) =>
       aimedUse([u], aim({ ...u, mid: 0.85 }), EYE_HEIGHT, null, busy);
-    expect(seen(thing, new Set([useKey(thing)]))).toBeNull();
+    expect(seen(thing, new Set([propUseKey(thing)]))).toBeNull();
     expect(seen({ ...thing, mid: null })).toBeNull();
     expect(seen(small(0, -REACH - 0.01))).toBeNull();
     expect(seen(small(0, -REACH + 0.01))).not.toBeNull();
@@ -212,20 +237,99 @@ describe("aimedUse", () => {
 
 describe("READY_USES", () => {
   it("offers only what does something", () => {
-    expect([...READY_USES]).toEqual(["board"]);
+    expect([...READY_USES]).toEqual(["board", "cloud", "sword"]);
   });
 
   it("has words of its own for everything it offers", () => {
     // Mutation caught: a kind made ready with the placeholder prompt.
     for (const kind of READY_USES) expect(promptOf(kind)).not.toBe("SPACE USE");
+    expect(promptOf("cloud")).toBe("SPACE SEND OFF");
+  });
+
+  it("says what the next press does to a blade", () => {
+    expect(promptOf("sword")).toBe("SPACE RETRACT");
+    expect(promptOf("sword", true)).toBe("SPACE EXTEND");
   });
 });
 
-describe("useKey", () => {
+describe("propUseKey", () => {
   it.each(["heroes", "curios"] as const)("is the pose's key in %s", (list) => {
     const use = { ...placedUse(0, 0, 3), list };
-    expect(useKey(use)).toBe(poseKey(list, 3));
-    expect(useKey(use)).toBe(`${list}:3`);
+    expect(propUseKey(use)).toBe(poseKey(list, 3));
+    expect(propUseKey(use)).toBe(`${list}:3`);
+  });
+});
+
+describe("a blade", () => {
+  it("goes in and comes out in its own time, evenly, and stays there", () => {
+    // Mutation caught: the two times swapped, or a stretch past its ends.
+    const inward = switchBlade(undefined, 10, false);
+    expect(inward.to).toBe(0);
+    expect(bladeStretch(inward, 10, false)).toBe(1);
+    expect(bladeStretch(inward, 9.99, false)).toBe(1);
+    expect(bladeStretch(inward, 10 + BLADE_IN_S / 2, false)).toBeCloseTo(0.5);
+    expect(bladeStretch(inward, 10 + BLADE_IN_S, false)).toBeCloseTo(0);
+    expect(bladeStretch(inward, 99, false)).toBe(0);
+    const outward = switchBlade(inward, 20, false);
+    expect(outward.to).toBe(1);
+    expect(bladeStretch(outward, 20, false)).toBe(0);
+    expect(bladeStretch(outward, 20 + BLADE_OUT_S / 2, false)).toBeCloseTo(0.5);
+    expect(bladeStretch(outward, 99, false)).toBe(1);
+    expect([BLADE_OUT_S, BLADE_IN_S]).toEqual([0.35, 0.45]);
+  });
+
+  it("turns round from where it is", () => {
+    // Mutation caught: a second press that starts at one of the ends.
+    const inward = switchBlade(undefined, 0, false);
+    const back = switchBlade(inward, BLADE_IN_S / 3, false);
+    expect(back.to).toBe(1);
+    expect(bladeStretch(back, BLADE_IN_S / 3, false)).toBeCloseTo(2 / 3);
+    // A third of the way is left, so it takes a third of the time.
+    const end = BLADE_IN_S / 3 + BLADE_OUT_S / 3;
+    expect(bladeStretch(back, end - 0.01, false)).toBeLessThan(1);
+    expect(bladeStretch(back, end + 1e-9, false)).toBe(1);
+  });
+
+  it("switches at once when asked to keep still", () => {
+    const inward = switchBlade(undefined, 5, true);
+    expect(bladeStretch(inward, 5, true)).toBe(0);
+    expect(bladeStretch(switchBlade(inward, 5, true), 5, true)).toBe(1);
+  });
+});
+
+describe("bladesAfter", () => {
+  const lit = galleryRoom().curios.find(
+    (c) => c.kind === "light-sword" && c.variant > 0,
+  )!;
+  const other = { ...lit, x: lit.x + 1 };
+  const room = (...curios: (typeof lit)[]) => ({ ...hall, curios });
+
+  it("follows a sword to its new place in the list, and forgets one that is not there", () => {
+    // Mutation caught: the switch kept by index, so another sword's blade is
+    // in after the dark room laid its curios out anew.
+    const drawn = switchBlade(undefined, 1, false);
+    const blades = new Map([[0, drawn]]);
+    const after = (...curios: (typeof lit)[]) => [
+      ...bladesAfter(blades, room(lit), room(...curios)),
+    ];
+    expect(after(lit)).toEqual([[0, drawn]]);
+    expect(after(other, { ...lit, seed: 9 })).toEqual([[1, drawn]]);
+    expect(after(other)).toEqual([]);
+    expect(after({ ...lit, variant: 0 })).toEqual([]);
+    expect(after({ ...lit, h: lit.h + 0.2 })).toEqual([]);
+  });
+});
+
+describe("heroAfter", () => {
+  it("finds a cloud again by its place, else the first, like a board", () => {
+    const cloud = hall.heroes.find((h) => h.kind === "flying-cloud")!;
+    const board = hall.heroes.find((h) => h.kind === "hoverboard")!;
+    const room = { ...hall, heroes: [board, cloud, cloud] };
+    expect(heroAfter(room, "flying-cloud", 2)).toBe(2);
+    expect(heroAfter(room, "flying-cloud", 0)).toBe(1);
+    expect(
+      heroAfter({ ...hall, heroes: [board] }, "flying-cloud", 0),
+    ).toBeNull();
   });
 });
 

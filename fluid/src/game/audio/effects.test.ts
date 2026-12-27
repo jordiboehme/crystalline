@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { LIFT_RIDE_MS } from "../timing";
-import type { DoorSound } from "./cues";
+import type { DoorSound, PropSound } from "./cues";
 import {
   doorPatch,
   faultPatch,
@@ -10,6 +10,7 @@ import {
   hoverPatch,
   hoverStartPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
@@ -23,6 +24,11 @@ const DOORS: readonly DoorSound[] = [
   "exit",
   "box",
 ];
+const PROPS = Object.keys({
+  cloud: true,
+  "blade-out": true,
+  "blade-in": true,
+} satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
 /** Every one-shot and the ride's two phases, as the director plays them. */
@@ -39,6 +45,7 @@ function everyEffect(): Patch[] {
     hoverPatch(),
     hoverStartPatch(true),
     hoverStartPatch(false),
+    ...PROPS.map(propPatch),
     portalPatch(),
     terminalPatch(),
     ...WAYS.flatMap((w) => [1, 2, 3].map((run) => faultPatch(w, run))),
@@ -134,6 +141,47 @@ describe("effects", () => {
     expect(valueAt(down.pitch, 0)).toBeLessThan(100);
     expect(valueAt(up.pitch, 0.35)).toBeGreaterThan(valueAt(up.pitch, 0));
     expect(down.gain).toBeGreaterThan(up.gain);
+  });
+
+  // Mutation caught: one sound for both ways of a blade, a hum that does not
+  // follow the blade, a loop left running, an edge as long as the hum.
+  it("hums up as a blade comes out and down as it goes in, with a short edge of noise", () => {
+    const [out, back] = [propPatch("blade-out"), propPatch("blade-in")];
+    for (const [patch, rises] of [
+      [out, true],
+      [back, false],
+    ] as const) {
+      expect(patch.loop).not.toBe(true);
+      expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
+      const hums = patch.voices.filter((v) => v.wave !== "noise");
+      expect(hums.length).toBeGreaterThan(0);
+      for (const v of hums) {
+        const [from, to] = [valueAt(v.pitch, 0), valueAt(v.pitch, 0.6)];
+        expect(to > from).toBe(rises);
+        expect(Math.max(from, to)).toBeLessThan(260);
+      }
+      const edge = patch.voices.filter((v) => v.wave === "noise");
+      expect(edge).toHaveLength(1);
+      expect(edge[0]!.length + edge[0]!.env.r).toBeLessThan(0.4);
+    }
+  });
+
+  // Mutation caught: a whoosh that starts with a click, stays as bright as it
+  // began (it does not move off) or is over long before the cloud is.
+  it("lets the cloud's whoosh swell softly, then dull and fade as it moves off", () => {
+    const cloud = propPatch("cloud");
+    expect(cloud.loop).not.toBe(true);
+    expect(patchLength(cloud)).toBeGreaterThan(3);
+    expect(patchLength(cloud)).toBeLessThanOrEqual(5);
+    for (const v of cloud.voices) {
+      expect(v.wave).toBe("noise");
+      expect(v.env.a).toBeGreaterThanOrEqual(0.2);
+      expect(v.env.r).toBeGreaterThan(1);
+      const cutoff = v.filter!.cutoff;
+      const top = Math.max(...cutoff.map((s) => s.value));
+      expect(valueAt(cutoff, 0)).toBeLessThan(top);
+      expect(valueAt(cutoff, 5)).toBeLessThan(top / 2);
+    }
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

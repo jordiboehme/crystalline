@@ -977,12 +977,13 @@ describe("heavy gravity (the gravity console)", () => {
   };
 
   // Mutation caught: the factor ignored, or applied to the walk only.
-  it("walks and runs at 55 percent of the plain top speed", () => {
+  it("walks and runs at HEAVY_FACTOR of the plain top speed", () => {
     for (const run of [false, true]) {
       const plain = speedOf({ ...idle, forward: 1, run });
       const heavy = speedOf({ ...idle, forward: 1, run, heavy: true });
       expect(heavy / plain, String(run)).toBeGreaterThan(HEAVY_FACTOR * 0.98);
       expect(heavy / plain, String(run)).toBeLessThan(HEAVY_FACTOR * 1.02);
+      expect(heavy / plain, String(run)).toBeCloseTo(0.42, 2);
     }
   });
 
@@ -998,6 +999,8 @@ describe("heavy gravity (the gravity console)", () => {
       return Math.hypot(q.vx, q.vz);
     };
     expect(one(true) / (7 * HEAVY_FACTOR)).toBeLessThan(one(false) / 7);
+    // After three ticks it has barely half of its own speed.
+    expect(one(true) / (7 * HEAVY_FACTOR)).toBeCloseTo(1 - 0.78 ** 3, 6);
   });
 
   // Mutation caught: turning or the mouse look scaled by the weight.
@@ -1032,7 +1035,7 @@ describe("heavy gravity (the gravity console)", () => {
 
   // Mutation caught: the bob left as it is while heavy.
   it("bobs slower and deeper", () => {
-    // Period about 1.4 times: phase gained over the second second.
+    // Period about 1.6 times: phase gained over the second second.
     const gain = (heavy: boolean) => {
       const first = runIn(
         open,
@@ -1043,8 +1046,8 @@ describe("heavy gravity (the gravity console)", () => {
       const second = runIn(open, first, { ...idle, forward: 1, heavy }, 15);
       return second.bob - first.bob;
     };
-    expect(gain(false) / gain(true)).toBeGreaterThan(1.3);
-    expect(gain(false) / gain(true)).toBeLessThan(1.5);
+    expect(gain(false) / gain(true)).toBeGreaterThan(1.55);
+    expect(gain(false) / gain(true)).toBeLessThan(1.7);
     let deep = 0;
     let shallow = 0;
     const p = runIn(
@@ -1068,8 +1071,8 @@ describe("heavy gravity (the gravity console)", () => {
         ),
       );
     }
-    expect(deep / shallow).toBeGreaterThan(1.2);
-    expect(deep / shallow).toBeLessThan(1.4);
+    expect(deep / shallow).toBeGreaterThan(1.5);
+    expect(deep / shallow).toBeLessThan(1.7);
   });
 });
 
@@ -1433,7 +1436,7 @@ describe("the ride's eye", () => {
     // caught: the heavy bob taken whole at once (3 cm for a heavy walk), or
     // eased in while the board still sinks (the deep bob comes on top of
     // the end of the lift).
-    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 1.4);
+    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 1.6);
     for (const risen of [5, 8, 12, 40])
       for (let phase = 0; phase < 24; phase++) {
         let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };

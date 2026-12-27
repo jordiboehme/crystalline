@@ -1,8 +1,10 @@
 /**
  * The props that answer to Space with something of their own, apart from
  * the computers that read the room (`world/reading.ts`): the hoverboard,
- * which is ridden, and the small things on a desk or a bench, a lit sword
- * and a handheld, which do nothing yet (`READY_USES`).
+ * which is ridden, the flying cloud, which is sent off (`flight.ts`), and
+ * the small things on a desk or a bench: a lit sword, whose blade goes in
+ * and out (`switchBlade`), and a handheld, which does nothing yet
+ * (`READY_USES`).
  *
  * Session side and pure: a room goes in, use points come out
  * (`propUsesOf`), worked out once per entry; `propFocus` picks the one the
@@ -16,7 +18,7 @@ import type { WallPoint } from "./interact";
 import type { Player } from "./move";
 import { propKey } from "./propKey";
 import { facingPoint, heroPoint, nearestFaced } from "./reading";
-import type { Curio, RoomSpec } from "./types";
+import type { Curio, Hero, HeroKind, RoomSpec } from "./types";
 import { CELL } from "./units";
 
 /** What a prop does on Space, by the prop that does it. */
@@ -24,7 +26,11 @@ export type PropUseKind =
   "board" | "cloud" | "sword" | "gun" | "pack" | "tower" | "handheld";
 
 /** The kinds that do something by now. */
-const READY = ["board"] as const satisfies readonly PropUseKind[];
+const READY = [
+  "board",
+  "cloud",
+  "sword",
+] as const satisfies readonly PropUseKind[];
 
 /** A kind that does something by now. */
 export type ReadyUseKind = (typeof READY)[number];
@@ -41,14 +47,19 @@ export function isReady(kind: PropUseKind): kind is ReadyUseKind {
   return READY_USES.has(kind);
 }
 
-/** What the HUD offers at a use of `kind`. */
-export function promptOf(kind: PropUseKind): string {
+/**
+ * What the HUD offers at a use of `kind`: `retracted` when it is a sword
+ * whose blade is in or on its way in.
+ */
+export function promptOf(kind: PropUseKind, retracted = false): string {
   switch (kind) {
     case "board":
       return "SPACE RIDE";
-    // Not ready yet: each gets its own words with its effect.
     case "cloud":
+      return "SPACE SEND OFF";
     case "sword":
+      return retracted ? "SPACE EXTEND" : "SPACE RETRACT";
+    // Not ready yet: each gets its own words with its effect.
     case "gun":
     case "pack":
     case "tower":
@@ -73,8 +84,14 @@ export interface PropUse {
 }
 
 /** The key of a use among what is busy; a hero's or a curio's is its `poseKey`. */
-export function useKey(use: PropUse): string {
+export function propUseKey(use: PropUse): string {
   return propKey(use.list, use.index);
+}
+
+/** What a hero is used as, or null. */
+function heroUse(h: Hero): PropUseKind | null {
+  if (h.kind === "hoverboard") return "board";
+  return h.kind === "flying-cloud" ? "cloud" : null;
 }
 
 /** What a curio is used as, or null: a sword in its cradle has no blade to switch. */
@@ -84,17 +101,18 @@ function curioUse(c: Curio): PropUseKind | null {
 }
 
 /**
- * Every prop use of the room, ready or not: its hoverboards, then its lit
- * swords and its handhelds, each used from any side.
+ * Every prop use of the room, ready or not: its hoverboards and its
+ * clouds, then its lit swords and its handhelds, each used from any side.
  */
 export function propUsesOf(room: RoomSpec): PropUse[] {
   const uses: PropUse[] = [];
   for (const [index, h] of room.heroes.entries()) {
-    if (h.kind !== "hoverboard") continue;
+    const kind = heroUse(h);
+    if (kind === null) continue;
     const point = heroPoint(h, false);
     if (point === null) continue;
     uses.push({
-      kind: "board",
+      kind,
       list: "heroes",
       index,
       point,
@@ -119,7 +137,7 @@ export function propUsesOf(room: RoomSpec): PropUse[] {
 
 /**
  * The use the player faces, or null: the nearest one by the computers' rule
- * (`nearestFaced`), those whose `useKey` is in `busy` left out.
+ * (`nearestFaced`), those whose `propUseKey` is in `busy` left out.
  */
 export function propFocus(
   uses: readonly PropUse[],
@@ -127,7 +145,7 @@ export function propFocus(
   busy: ReadonlySet<string>,
 ): PropUse | null {
   return nearestFaced(
-    uses.filter((u) => !busy.has(useKey(u))),
+    uses.filter((u) => !busy.has(propUseKey(u))),
     player,
   );
 }
@@ -193,7 +211,84 @@ export function aimedUse(
  * first one, or null when it has none.
  */
 export function boardAfter(room: RoomSpec, index: number): number | null {
-  if (room.heroes[index]?.kind === "hoverboard") return index;
-  const first = room.heroes.findIndex((h) => h.kind === "hoverboard");
+  return heroAfter(room, "hoverboard", index);
+}
+
+/**
+ * The hero that takes the place of the one of `kind` at `index` once `room`
+ * is shown, by the rule of `boardAfter`.
+ */
+export function heroAfter(
+  room: RoomSpec,
+  kind: HeroKind,
+  index: number,
+): number | null {
+  if (room.heroes[index]?.kind === kind) return index;
+  const first = room.heroes.findIndex((h) => h.kind === kind);
   return first < 0 ? null : first;
+}
+
+/** How long a blade takes to come all the way out, and to go in, in seconds. */
+export const BLADE_OUT_S = 0.35;
+export const BLADE_IN_S = 0.45;
+
+/** A sword's blade since it was last switched: heading `to` 1 (out) or 0 (in) from the stretch `from` it had `at` that time, in seconds. */
+export interface Blade {
+  to: 0 | 1;
+  from: number;
+  at: number;
+}
+
+/** How much of the blade is out at `seconds`, 0 to 1; there at once when `still`, for reduced motion. */
+export function bladeStretch(
+  blade: Blade,
+  seconds: number,
+  still: boolean,
+): number {
+  if (still) return blade.to;
+  // A frame can carry a time from just before the press.
+  const gone = Math.max(0, seconds - blade.at);
+  return blade.to === 1
+    ? Math.min(1, blade.from + gone / BLADE_OUT_S)
+    : Math.max(0, blade.from - gone / BLADE_IN_S);
+}
+
+/** The blade switched at `seconds`, from where it is; `undefined` is one nobody touched, which is out. */
+export function switchBlade(
+  blade: Blade | undefined,
+  seconds: number,
+  still: boolean,
+): Blade {
+  if (blade === undefined) return { to: 0, from: 1, at: seconds };
+  return {
+    to: blade.to === 1 ? 0 : 1,
+    from: bladeStretch(blade, seconds, still),
+    at: seconds,
+  };
+}
+
+/**
+ * The switched blades, by curio index in `was`, by their index in `room`:
+ * the dark room lays its curios out anew, so a sword is known by what it is
+ * and where it stands. One that is no longer there is forgotten.
+ */
+export function bladesAfter(
+  blades: ReadonlyMap<number, Blade>,
+  was: RoomSpec,
+  room: RoomSpec,
+): Map<number, Blade> {
+  const after = new Map<number, Blade>();
+  for (const [index, blade] of blades) {
+    const old = was.curios[index];
+    const now = room.curios.findIndex(
+      (c) =>
+        c.kind === old?.kind &&
+        c.variant === old.variant &&
+        c.x === old.x &&
+        c.y === old.y &&
+        c.h === old.h,
+    );
+    if (now >= 0) after.set(now, blade);
+  }
+  return after;
 }

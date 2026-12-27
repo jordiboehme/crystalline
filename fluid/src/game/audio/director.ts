@@ -9,10 +9,10 @@
  * `signature`:
  *
  * - **One-shots.** A step, a door, a portal's or a hatch's travel, a
- *   fault, a terminal; and on the signature bus the police box's wheeze
+ *   fault, a terminal, a prop that was used; and on the signature bus the police box's wheeze
  *   (`box`, its take-off or its landing) and the five tones (`jump`, and
  *   `answer`, placed like a door; M4 C24, C25). A placed cue (a door, a
- *   fault, an answer) plays through a stereo panner at its pan into its
+ *   fault, a prop, an answer) plays through a stereo panner at its pan into its
  *   bus, its voices scaled by its gain. The tones never overlap: an
  *   answer while they sound is dropped, a jump cuts them short. At most
  *   `VOICE_CAP` patches play at once, the drone, the ride's hum and the
@@ -79,6 +79,7 @@ import {
   hoverPatch,
   hoverStartPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
@@ -355,6 +356,9 @@ export function createDirector(mixer: Mixer): Director {
         return;
       case "hover":
         hover(c.on);
+        return;
+      case "prop":
+        shot(propPatch(c.sound), { pan: c.pan, gain: c.gain });
         return;
       case "ride":
         ride(c.phase);

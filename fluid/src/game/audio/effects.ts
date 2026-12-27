@@ -27,6 +27,8 @@
  * - **The hoverboard**: a soft swell up onto it and down off it, and
  *   between them its hum, two low sines that beat slowly (a looping patch,
  *   stopped by the director).
+ * - **The props**: a blade's hum with a short edge of noise, rising as it
+ *   comes out and falling as it goes in, and the flying cloud's whoosh.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -34,7 +36,7 @@
 
 import { seedFor } from "../core/seed";
 import { LIFT_RIDE_MS } from "../timing";
-import type { DoorSound } from "./cues";
+import type { DoorSound, PropSound } from "./cues";
 import { arpeggio, midiHz, type Patch, type Step, type Voice } from "./patch";
 
 /** The ride's length in seconds: the depart hum's rise. */
@@ -368,6 +370,115 @@ export function hoverStartPatch(on: boolean): Patch {
       ),
     ],
   };
+}
+
+/**
+ * A blade coming out (`out`) or going in: two detuned low waves that glide
+ * up over the 0.35 s it takes and die away on their note, or down over 0.45
+ * s and out with it, under a short edge of noise that opens or closes.
+ */
+function bladePatch(out: boolean): Patch {
+  const move = out ? 0.35 : 0.45;
+  const hum = (ratio: number, wave: "saw" | "triangle", gain: number) =>
+    voice(
+      wave,
+      gain,
+      move,
+      out
+        ? { a: 0.03, d: 0.2, s: 0.75, r: 0.55 }
+        : { a: 0.02, d: 0.3, s: 0.6, r: 0.15 },
+      {
+        pitch: out
+          ? sweep(62 * ratio, 124 * ratio, 0, move)
+          : sweep(124 * ratio, 48 * ratio, 0, move + 0.1),
+        filter: {
+          type: "lowpass",
+          cutoff: out ? sweep(300, 900, 0, move) : sweep(900, 220, 0, move),
+          q: 1.5,
+        },
+      },
+    );
+  return {
+    name: out ? "blade out" : "blade in",
+    voices: [
+      hum(1, "saw", 0.2),
+      hum(1.006, "triangle", 0.26),
+      voice(
+        "noise",
+        0.16,
+        out ? 0.12 : 0.18,
+        { a: 0.01, d: 0.06, s: 0.35, r: 0.14 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: out ? sweep(900, 3200, 0, 0.2) : sweep(2600, 600, 0, 0.3),
+            q: 1.2,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
+ * The flying cloud as it leaves: a soft whoosh that opens over the first
+ * second, while the cloud rises, then goes dull and fades as it moves off,
+ * with a slow swing in it for the rounds it flies. A second, thinner layer
+ * of air above it goes sooner.
+ */
+function cloudPatch(): Patch {
+  return {
+    name: "cloud",
+    voices: [
+      voice(
+        "noise",
+        0.85,
+        1.2,
+        { a: 0.5, d: 0.6, s: 0.6, r: 3.2 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 260 },
+              { at: 0.9, value: 900, ramp: "exp" },
+              { at: 4.4, value: 240, ramp: "exp" },
+            ],
+            q: 1.4,
+          },
+          tremolo: { rate: 0.7, depth: 0.35 },
+        },
+      ),
+      voice(
+        "noise",
+        0.13,
+        0.7,
+        { a: 0.35, d: 0.4, s: 0.5, r: 1.6 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 1200 },
+              { at: 0.8, value: 2600, ramp: "exp" },
+              { at: 2.4, value: 900, ramp: "exp" },
+            ],
+            q: 1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
+export function propPatch(sound: PropSound): Patch {
+  switch (sound) {
+    case "cloud":
+      return cloudPatch();
+    case "blade-out":
+      return bladePatch(true);
+    case "blade-in":
+      return bladePatch(false);
+  }
 }
 
 /**

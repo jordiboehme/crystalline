@@ -111,8 +111,9 @@ const READABLE = new Set([
   // The designer tower's badge and its clock-speed display.
   "HIGHSCREEN",
   "40",
-  // The gravity console's readout.
+  // The gravity console's readout, on and at rest.
   "300G",
+  "1G",
   // Both desk computers' badge.
   "commodore 64",
   // The reactor case's plaque.
@@ -236,6 +237,7 @@ const MARKS_ONLY = [
   "HIGHSCREEN",
   "40",
   "300G",
+  "1G",
   "commodore 64",
   "PROOF THAT TONY STARK HAS A HEART",
   "HAL",

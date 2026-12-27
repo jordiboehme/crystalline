@@ -6,7 +6,7 @@
  */
 
 import { AMBIENCES, dronePatch } from "../audio/ambience";
-import type { DoorSound } from "../audio/cues";
+import type { DoorSound, PropSound } from "../audio/cues";
 import {
   doorPatch,
   faultPatch,
@@ -15,6 +15,7 @@ import {
   hoverPatch,
   hoverStartPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
@@ -32,6 +33,13 @@ const DOOR_SOUNDS = Object.keys({
   exit: true,
   box: true,
 } satisfies Record<DoorSound, true>) as DoorSound[];
+
+/** Every prop's sound, checked complete against the type. */
+const PROP_SOUNDS = Object.keys({
+  cloud: true,
+  "blade-out": true,
+  "blade-in": true,
+} satisfies Record<PropSound, true>) as PropSound[];
 
 /** Every patch the station plays, by a readable name. */
 export const SOUNDS: Record<string, () => Patch> = {
@@ -59,6 +67,9 @@ export const SOUNDS: Record<string, () => Patch> = {
   "hover on": () => hoverStartPatch(true),
   "hover hum": hoverPatch,
   "hover off": () => hoverStartPatch(false),
+  ...Object.fromEntries(
+    PROP_SOUNDS.map((sound) => [`prop ${sound}`, () => propPatch(sound)]),
+  ),
   ...Object.fromEntries(
     AMBIENCES.map((kind) => [`drone ${kind}`, () => dronePatch(kind, 1)]),
   ),

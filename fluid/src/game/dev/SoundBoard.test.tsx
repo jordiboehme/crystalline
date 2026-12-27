@@ -71,6 +71,9 @@ describe("SOUNDS", () => {
       "hover hum",
       "hover on",
       "hover off",
+      "prop cloud",
+      "prop blade-out",
+      "prop blade-in",
       ...SIGNATURES,
       ...MODEMS,
     ]) {

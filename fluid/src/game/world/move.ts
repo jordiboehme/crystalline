@@ -89,20 +89,21 @@ export const RUN_FACTOR = 2;
 const FRICTION = 0.55;
 /**
  * The speed factor of heavy gravity (the gravity console): walking and
- * running both reach 55 percent of their usual top speed.
+ * running both reach 42 percent of their usual top speed.
  */
-export const HEAVY_FACTOR = 0.55;
+export const HEAVY_FACTOR = 0.42;
 /**
  * Fraction of velocity kept per tick while heavy and asking for a move:
- * slightly more than `FRICTION`, so the player gets going a little slower.
+ * clearly more than `FRICTION`, so it takes a heavy player about a third of
+ * a second to get going.
  * With no input the plain `FRICTION` applies, so a heavy player stops as
  * fast as any.
  */
-const HEAVY_KEPT = 0.68;
+const HEAVY_KEPT = 0.78;
 /** How much longer the heavy stride's period is than a light one's at the same input. */
-const HEAVY_BOB_PERIOD = 1.4;
+const HEAVY_BOB_PERIOD = 1.6;
 /** How much deeper the heavy head bob is. */
-const HEAVY_BOB_DEPTH = 1.3;
+const HEAVY_BOB_DEPTH = 1.6;
 /** How much faster than a walk the hoverboard glides: 8.4 m/s. */
 export const HOVER_FACTOR = 1.2;
 /** How much faster the board goes with the run key, in place of `RUN_FACTOR`: 12.6 m/s. */

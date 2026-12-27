@@ -19,7 +19,7 @@
  *   the back an upright white facia stands above the deck and carries one
  *   large round dial (a dark rim, a white face, twelve dark ticks and a
  *   red needle) and a small dark screen with the readout
- *   (`MARKS.gravity`) in amber pixels. A row of six chunky square buttons
+ *   in amber pixels: `1G` at rest, `300G` while it is on. A row of six chunky square buttons
  *   stands stepped along the slant; two of them carry lit lamp caps, green
  *   and red. The mark is on the pillar's front, below the deck. The
  *   console stands wall-side, backed to the wall and facing the room (C13).
@@ -30,16 +30,20 @@
  * the dial and the screen, which are discs and panels, sit on the upright
  * facia above the deck's back edge, clear of it, rather than on the slant.
  *
- * Lights (C18): the console's bank is `status` (`PROP_BANK`), a strobe that
- * spends most of its time low. The readout's pixels blink in group 0 and
- * the two lamp caps in groups 1 and 2. Each blinking tint is set above 1
- * so that at `BLINK_LOW` it still shows the lit colour of an unlit lamp (a
- * dim amber, a plain green, a plain red), never a dark hole, and at the
- * flash it clips to a bright one. The other four buttons are plain grey.
+ * Lights (C18): the console has a bank of its own, `gravity` (`PROP_BANK`,
+ * `GRAVITY_GROUP`), which knows whether 300G is on. Both readouts are built,
+ * in one size and flush right, each pixel once: the ones both light, the
+ * ones of `1G` alone and the ones of `300G` alone each have a group, and
+ * the bank lights the right two. The two lamp caps strobe in groups 3 and
+ * 4. Their tints are set above 1 so that at `BLINK_LOW` each still shows
+ * the lit colour of an unlit lamp (a plain green, a plain red), never a
+ * dark hole, and at the flash it clips to a bright one. The other four
+ * buttons are plain grey.
  */
 
 import { FOOTPRINTS } from "../../../world/footprints";
 import type { FloorPropKind } from "../../../world/types";
+import { GRAVITY_GROUP } from "../../blink";
 import { DECAL_LIFT, frameAt, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import {
@@ -116,18 +120,16 @@ const PILLAR_WHITE: Rgb = [0.9, 0.9, 0.88];
 /** The console's slanted deck: a light grey, a shade under the pillar's white. */
 export const DECK_GREY: Rgb = [0.8, 0.8, 0.8];
 
-/** The dial's rim and ticks, the screen's window and the unlit buttons' collars: near black. */
+/** The dial's rim and ticks and the unlit buttons' collars: near black. */
 const DIAL_DARK: Rgb = [0.13, 0.13, 0.15];
 
 /** The dial's needle: red. */
 export const NEEDLE: Rgb = [0.85, 0.15, 0.1];
 
-/**
- * The readout's pixels, in blink group 0: an amber whose low phase
- * (`BLINK_LOW`, 0.15) is a dim amber and whose flash clips to a bright
- * yellow.
- */
-export const READOUT: Rgb = [2.6, 1.7, 0.35];
+/** The readouts' pixels: an amber bright enough to glow, as they are lit steadily. */
+export const READOUT: Rgb = [1.35, 0.68, 0.08];
+/** The readout's window: plain black, as a pixel that is not lit is, so no digit shows that is off. */
+export const READOUT_WINDOW: Rgb = [0, 0, 0];
 
 /** The unlit buttons: a mid grey. */
 const BUTTON_GREY: Rgb = [0.55, 0.56, 0.58];
@@ -191,6 +193,30 @@ const PILLAR_LOGO_PX = 0.016;
 const PILLAR_LOGO_MID = 0.6;
 const PILLAR_WORD_PX = 0.0065;
 const PILLAR_WORD_MID = 0.4;
+
+/**
+ * Two pixel pictures of one height laid over each other flush right, as
+ * three of the wider one's size with no lit cell in common: what both
+ * light, and what only `a` or only `b` does.
+ */
+export function sharedRows(
+  a: readonly string[],
+  b: readonly string[],
+): { both: string[]; onlyA: string[]; onlyB: string[] } {
+  const width = Math.max(a[0]?.length ?? 0, b[0]?.length ?? 0);
+  const pick = (keep: (inA: boolean, inB: boolean) => boolean) =>
+    a.map((row, y) => {
+      const [ra, rb] = [row, b[y] ?? ""].map((r) => r.padStart(width, "."));
+      return Array.from({ length: width }, (_, x) =>
+        keep(ra?.[x] === "#", rb?.[x] === "#") ? "#" : ".",
+      ).join("");
+    });
+  return {
+    both: pick((inA, inB) => inA && inB),
+    onlyA: pick((inA, inB) => inA && !inB),
+    onlyB: pick((inA, inB) => !inA && inB),
+  };
+}
 
 /** A picture's width in metres at pixel size `px`. */
 const widthOf = (rows: readonly string[], px: number) =>
@@ -354,14 +380,13 @@ function dial(k: Kit, s: Surfaces): void {
 /** The gravity console: plinth, pillar, slanted deck, facia, dial, screen, buttons and mark. */
 const gravityConsole: PropRecipe = ({ k, kitAt, s }) => {
   const white = s.tinted(PILLAR_WHITE);
-  const dark = s.tinted(DIAL_DARK);
   const { hw } = halfSize("gravity-console", 0);
   k.box(-0.22, 0.22, -0.17, 0.17, 0, 0.05, s.tinted(PLINTH_DARK));
   k.bevelBox(-0.2, 0.2, -0.15, 0.15, 0.05, PILLAR_TOP, 0.02, white);
   profileAlong(kitAt, ORIGIN, DECK, -hw, hw, s.tinted(DECK_GREY));
   k.box(-hw, hw, -0.25, FACIA_FRONT, PILLAR_TOP, CONSOLE_TOP, white);
   dial(k, s);
-  // The screen's dark window and its readout, fitted inside a margin.
+  // The screen's black window and its two readouts, `300G` fitted inside a margin.
   const screenFront = FACIA_FRONT + 0.005;
   k.box(
     SCREEN.a0,
@@ -370,7 +395,7 @@ const gravityConsole: PropRecipe = ({ k, kitAt, s }) => {
     screenFront,
     SCREEN.h0,
     SCREEN.h1,
-    dark,
+    s.tinted(READOUT_WINDOW),
   );
   const rows = textRows(MARKS.gravity);
   const { px, left, top } = fit(
@@ -380,10 +405,17 @@ const gravityConsole: PropRecipe = ({ k, kitAt, s }) => {
     SCREEN.h0 + SCREEN_MARGIN,
     SCREEN.h1 - SCREEN_MARGIN,
   );
-  const readout = s.blink(READOUT, 0);
-  pixelPanel(k, rows, left, top, px, screenFront + DECAL_LIFT, (ch) =>
-    ch === "#" ? readout : null,
-  );
+  const { both, onlyA, onlyB } = sharedRows(textRows(MARKS.gravityRest), rows);
+  for (const [part, group] of [
+    [both, GRAVITY_GROUP.both],
+    [onlyA, GRAVITY_GROUP.rest],
+    [onlyB, GRAVITY_GROUP.on],
+  ] as const) {
+    const readout = s.blink(READOUT, group);
+    pixelPanel(k, part, left, top, px, screenFront + DECAL_LIFT, (ch) =>
+      ch === "#" ? readout : null,
+    );
+  }
   // The buttons, each standing on the slant from the deck's height at its
   // front edge, its back sunk into the rising deck behind it.
   const foot = deckAt(BUTTON_FRONT);
@@ -402,7 +434,7 @@ const gravityConsole: PropRecipe = ({ k, kitAt, s }) => {
       BUTTON_FRONT - c,
       foot + BUTTON_H,
       foot + BUTTON_H + 0.003,
-      s.blink(lamp, i === 1 ? 1 : 2),
+      s.blink(lamp, i === 1 ? GRAVITY_GROUP.green : GRAVITY_GROUP.red),
     );
   });
   mark(
