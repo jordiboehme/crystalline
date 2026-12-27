@@ -7953,7 +7953,7 @@ mod postgres {
                 assert_eq!(days(&store).await, [0]);
                 store.remove_user("ada").await.unwrap();
             } else {
-                assert_eq!(store.prune_account_uses(0).await.unwrap(), 2);
+                assert_eq!(store.prune_account_uses(0, USED).await.unwrap(), 2);
                 assert_eq!(kept().await, 0);
             }
         }
@@ -9636,7 +9636,7 @@ async fn old_uses_are_pruned() {
     note(&store, "ada", "web", USED - 29 * DAY).await;
     note(&store, "bob", "web", USED).await;
     let before = USED - 30 * DAY;
-    assert_eq!(store.prune_account_uses(before).await.unwrap(), 1);
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 1);
     let kept = USED - 29 * DAY;
     let ada = used("ada", "web", kept, kept);
     assert_eq!(
@@ -9649,8 +9649,8 @@ async fn old_uses_are_pruned() {
         .await
         .unwrap();
     assert_eq!(uses(&store).await, std::slice::from_ref(&ada));
-    assert_eq!(store.prune_account_uses(before).await.unwrap(), 1);
-    assert_eq!(store.prune_account_uses(before).await.unwrap(), 0);
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 1);
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 0);
     assert_eq!(uses(&store).await, [ada]);
 }
 
@@ -9684,7 +9684,7 @@ async fn note_days(store: &AuthStore, account: &str, days: impl IntoIterator<Ite
 
 /// How many days each enabled account has, fewest first.
 async fn days(store: &AuthStore) -> Vec<u32> {
-    let mut days = store.account_days(0).await.unwrap();
+    let mut days = store.account_days(0..=i64::MAX).await.unwrap();
     days.sort();
     days
 }
@@ -9717,15 +9717,16 @@ async fn the_days_of_the_accounts_are_counted() {
     note_days(&two, "nobody", [TODAY]).await;
     assert_eq!(days(&one).await, [0, 1, 3]);
     assert_eq!(day_rows(&one).await, 4);
-    let since = |day| one.account_days(day);
-    for (day, expected) in [
-        (TODAY - 5, [0, 1, 3]),
-        (TODAY - 4, [0, 1, 2]),
-        (TODAY + 1, [0, 0, 0]),
+    let between = |days| one.account_days(days);
+    for (from, to, expected) in [
+        (TODAY - 5, TODAY, [0, 1, 3]),
+        (TODAY - 4, TODAY, [0, 1, 2]),
+        (TODAY - 5, TODAY - 1, [0, 0, 2]),
+        (TODAY + 1, TODAY + 1, [0, 0, 0]),
     ] {
-        let mut found = since(day).await.unwrap();
+        let mut found = between(from..=to).await.unwrap();
         found.sort();
-        assert_eq!(found, expected, "since {day}");
+        assert_eq!(found, expected, "{from} to {to}");
     }
     one.note_account_day("two words", TODAY).await.unwrap_err();
 
@@ -9807,11 +9808,28 @@ async fn old_days_are_pruned() {
         ((TODAY - 29) * DAY - 1, 3),
         ((TODAY - 29) * DAY, 2),
     ] {
-        store.prune_account_uses(before).await.unwrap();
+        store.prune_account_uses(before, USED).await.unwrap();
         assert_eq!(day_rows(&store).await, left, "before {before}");
     }
     vanish(&store, "bob").await;
-    assert_eq!(store.prune_account_uses(0).await.unwrap(), 1);
+    assert_eq!(store.prune_account_uses(0, USED).await.unwrap(), 1);
+    assert_eq!(days(&store).await, [1]);
+}
+
+/// A server whose clock is far ahead leaves days that never were. The day
+/// after today stays: another server can be past midnight already.
+#[tokio::test]
+async fn days_after_tomorrow_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    let ahead = [TODAY, TODAY + 1, TODAY + 2, TODAY + 400];
+    note_days(&store, "ada", ahead).await;
+    let midnight = TODAY * DAY;
+    for now in [midnight + DAY - 1, midnight] {
+        store.prune_account_uses(0, now).await.unwrap();
+        assert_eq!(day_rows(&store).await, 2, "{now}");
+    }
+    assert_eq!(store.prune_account_uses(0, midnight - 1).await.unwrap(), 1);
     assert_eq!(days(&store).await, [1]);
 }
 

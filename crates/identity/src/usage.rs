@@ -33,10 +33,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::auth_store::{AccountUse, AuthStore, normalize_account_name};
+use crate::auth_store::{AccountUse, AuthStore, DAY, normalize_account_name};
 
 const MINUTE: i64 = 60;
-const DAY: i64 = 24 * 60 * MINUTE;
 
 /// A visit starts with the first activity after a longer break than this.
 const VISIT_BREAK: i64 = 30 * MINUTE;
@@ -168,8 +167,8 @@ impl Usage {
 /// before the option went off do not stay for good. Newer ones stay, because
 /// another server on the same database may still count.
 pub async fn forget_old_uses(auth: Arc<AuthStore>) {
-    let before = time::now().unix_seconds() - KEEP;
-    in_time(auth.prune_account_uses(before)).await;
+    let now = time::now().unix_seconds();
+    in_time(auth.prune_account_uses(now - KEEP, now)).await;
 }
 
 /// The answer of the database, or `None` when it failed or took too long.
@@ -402,6 +401,11 @@ impl Counter {
         let Some(visit) = self.answered(noted, now) else {
             return false;
         };
+        // The visit goes on and still there was no row: the account was
+        // removed and made again, and the new one was not here today yet.
+        if visit && goes_on {
+            self.days.remove(&key.0);
+        }
         self.seen.insert(
             key,
             Seen {
@@ -439,13 +443,14 @@ impl Counter {
         let Some(uses) = self.answered(uses, now) else {
             return;
         };
-        // An account that was removed has no use left, also when there is a
-        // new one of its name.
+        // An account without a use was removed. A new one of its name that
+        // came back through another program has a use, so it keeps the day of
+        // the old one, and today can be missing for it.
         let here: HashSet<&str> = uses.iter().map(|used| &*used.account).collect();
         self.days
             .retain(|account, _| here.contains(account.as_str()));
         // Today and the 29 days before it.
-        let days = in_time(auth.account_days(today - KEEP / DAY + 1)).await;
+        let days = in_time(auth.account_days(today - KEEP / DAY + 1..=today)).await;
         let Some(days) = self.answered(days, now) else {
             return;
         };
@@ -465,7 +470,7 @@ impl Counter {
         }
         self.stored = uses.into_iter().map(|used| used.program).collect();
         self.people.clear();
-        let pruned = in_time(auth.prune_account_uses(since)).await;
+        let pruned = in_time(auth.prune_account_uses(since, now)).await;
         self.answered(pruned, now);
     }
 
@@ -651,8 +656,7 @@ fn people_counts(
     }
 }
 
-/// How many people were there on how many days, by [`FREQUENCY_FROM`]. The
-/// last group has no upper end: a clock that was ahead can add a day.
+/// How many people were there on how many days, by [`FREQUENCY_FROM`].
 fn frequency(days: &[u32]) -> [u64; 4] {
     let mut groups = [0; 4];
     for days in days {

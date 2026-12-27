@@ -108,6 +108,7 @@ pub use pg::auth_write_lock;
 #[cfg(feature = "postgres")]
 pub use pg_migrations::{AUTH_MIGRATIONS, AUTH_TABLES};
 pub use uses::AccountUse;
+pub(crate) use uses::DAY;
 
 /// Why an accounts store did not open.
 #[derive(Debug)]

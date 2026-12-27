@@ -5,13 +5,16 @@
 //! They are what the usage metrics are counted from (0.42.0), and they are
 //! written only while those are on (`CRYSTALLINE_METRICS_USAGE`). They keep
 //! the last activity, the start of the last visit and on which of the last 30
-//! days an account was active, never what was done or how often. The rows stay in this database: no answer, no log line and no
-//! metric carries one, only counts made from them. They go with the account,
-//! and [`AuthStore::prune_account_uses`] removes the old ones.
+//! days an account was active, never what was done or how often. The rows stay
+//! in this database: no answer, no log line and no metric carries one, only
+//! counts made from them. They go with the account, and
+//! [`AuthStore::prune_account_uses`] removes the old ones.
 //!
 //! An account cannot be renamed, so its name is a safe key, as in the other
 //! tables of this store. Several servers may write the same row, each with
 //! its own clock.
+
+use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
 use turso::Value;
@@ -19,7 +22,7 @@ use turso::Value;
 use super::{AuthRow, AuthStore, cell_text, normalize_account_name};
 
 /// The seconds of a day in UTC.
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
 /// One row of `account_use`. The times are Unix seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +139,11 @@ impl AuthStore {
     /// that ended by then, and what is kept of an account that is gone: on
     /// Postgres a use noted while its account is being removed can stay
     /// behind. Gives back how many rows went.
-    pub async fn prune_account_uses(&self, before: i64) -> Result<u64> {
+    ///
+    /// The days after tomorrow go too, seen from `now`: a server whose clock
+    /// was far ahead left them. Tomorrow stays, because another server can be
+    /// past midnight already.
+    pub async fn prune_account_uses(&self, before: i64, now: i64) -> Result<u64> {
         let _guard = self.lock().await;
         let uses = self
             .db
@@ -150,9 +157,12 @@ impl AuthStore {
         let days = self
             .db
             .execute(
-                "DELETE FROM account_day WHERE day < ?1
+                "DELETE FROM account_day WHERE day < ?1 OR day > ?2
                  OR NOT EXISTS (SELECT 1 FROM users u WHERE u.name = account_day.account)",
-                vec![Value::Integer(before.div_euclid(DAY))],
+                vec![
+                    Value::Integer(before.div_euclid(DAY)),
+                    Value::Integer(now.div_euclid(DAY) + 1),
+                ],
             )
             .await
             .context("pruning the days of the accounts")?;
@@ -177,18 +187,17 @@ impl AuthStore {
         Ok(())
     }
 
-    /// On how many days since `since_day`, that day included, each enabled
-    /// account was active: one number per account, 0 too, and nothing that
-    /// says whose it is.
-    pub async fn account_days(&self, since_day: i64) -> Result<Vec<u32>> {
+    /// On how many of `days` each enabled account was active: one number per
+    /// account, 0 too, and nothing that says whose it is.
+    pub async fn account_days(&self, days: RangeInclusive<i64>) -> Result<Vec<u32>> {
         let _guard = self.lock().await;
         let rows = self
             .db
             .query(
                 "SELECT COUNT(d.day) FROM users u
-                 LEFT JOIN account_day d ON d.account = u.name AND d.day >= ?1
+                 LEFT JOIN account_day d ON d.account = u.name AND d.day BETWEEN ?1 AND ?2
                  WHERE u.disabled = 0 GROUP BY u.name",
-                vec![Value::Integer(since_day)],
+                vec![Value::Integer(*days.start()), Value::Integer(*days.end())],
             )
             .await
             .context("counting the days of the accounts")?;

@@ -5765,7 +5765,7 @@ mod tests {
             loop {
                 let uses = auth.account_uses(0).await.unwrap();
                 let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
-                let days = auth.account_days(0).await.unwrap();
+                let days = auth.account_days(0..=i64::MAX).await.unwrap();
                 if left == expected && days == [expected.len() as u32] {
                     break;
                 }

@@ -305,7 +305,7 @@ async fn people_are_counted_in_four_periods() {
     server.count_at(START + 31 * DAY).await;
     assert_eq!(active(&recording), people(&[("any", [0.0; 4])]));
     assert_eq!(
-        store.prune_account_uses(i64::MAX).await.unwrap(),
+        store.prune_account_uses(i64::MAX, START).await.unwrap(),
         0,
         "pruned"
     );
@@ -746,7 +746,7 @@ async fn old_uses_are_forgotten_without_counting() {
         store.note_account_day("ada", at / DAY).await.unwrap();
     }
     forget_old_uses(store.clone()).await;
-    assert_eq!(store.account_days(0).await.unwrap(), [2]);
+    assert_eq!(store.account_days(0..=i64::MAX).await.unwrap(), [2]);
     let uses = store.account_uses(0).await.unwrap();
     let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
     assert_eq!(left, ["glean", "web"]);
@@ -849,8 +849,41 @@ async fn the_days_of_a_disabled_or_removed_account_do_not_count() {
     assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
 }
 
-/// Each day the clock showed counts, and a day it showed before is not
-/// lost, nor counted twice.
+/// The account is removed and made again between two counts, and the day of
+/// the old one is still remembered.
+#[tokio::test]
+async fn a_new_account_starts_its_days_anew() {
+    let recording = record();
+    let (store, _guard) = store_with(&["ada"]).await;
+    let mut server = Server::start(&store).await;
+    server.read("ada", Door::Web).await;
+    store.remove_user("ada").await.unwrap();
+    add(&store, &["ada"]).await;
+    server.at(START + 2 * MINUTE);
+    server.read("ada", Door::Web).await;
+    server.count_at(START + 2 * MINUTE).await;
+    assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+}
+
+/// One server is past midnight, the other is some minutes behind and counts:
+/// the new day stays, but it is not there yet for the one behind.
+#[tokio::test]
+async fn servers_around_midnight_keep_the_days_of_each_other() {
+    let recording = record();
+    let (store, guard) = store_with(&["ada"]).await;
+    let mut ahead = Server::start(&store).await;
+    let mut behind = Server::start(&Arc::new(guard.second().await)).await;
+    let midnight = (START / DAY + 1) * DAY;
+    ahead.at(midnight + MINUTE);
+    ahead.read("ada", Door::Web).await;
+    behind.count_at(midnight - MINUTE).await;
+    assert_eq!(frequency(&recording), [0.0; 4]);
+    ahead.count_at(midnight + MINUTE).await;
+    assert_eq!(frequency(&recording), [1.0, 0.0, 0.0, 0.0]);
+}
+
+/// Each day the clock showed counts once it was reached, and a day it showed
+/// before is not lost, nor counted twice.
 #[tokio::test]
 async fn a_clock_that_jumps_back_loses_no_day() {
     let recording = record();
@@ -858,7 +891,7 @@ async fn a_clock_that_jumps_back_loses_no_day() {
     let mut server = Server::start(&store).await;
     for (now, expected) in [
         (START, [1.0, 0.0, 0.0, 0.0]),
-        (START - DAY, [0.0, 1.0, 0.0, 0.0]),
+        (START - DAY, [1.0, 0.0, 0.0, 0.0]),
         (START, [0.0, 1.0, 0.0, 0.0]),
     ] {
         server.at(now);
@@ -866,7 +899,7 @@ async fn a_clock_that_jumps_back_loses_no_day() {
         server.count_at(now).await;
         assert_eq!(frequency(&recording), expected);
     }
-    assert_eq!(store.account_days(0).await.unwrap(), [2]);
+    assert_eq!(store.account_days(0..=i64::MAX).await.unwrap(), [2]);
 }
 
 /// The day is written with the first activity and not looked at again.
@@ -884,7 +917,7 @@ async fn many_actions_on_a_day_write_it_once() {
     assert_eq!(store.calls() - before, 100, "only the use, once a minute");
     server.count_at(START + 100 * MINUTE).await;
     assert_eq!(server.counter.days.len(), 1, "a count does not forget it");
-    assert_eq!(store.account_days(0).await.unwrap(), [1]);
+    assert_eq!(store.account_days(0..=i64::MAX).await.unwrap(), [1]);
 }
 
 /// A day that could not be written is tried again after the pause, not only

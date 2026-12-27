@@ -921,12 +921,14 @@ pub fn user_counts(counts: UserCounts) {
         let tags = vec![("period", period.into()), ("access", access)];
         (tags, Reading::Until(end, people as f64))
     });
+    // The accounts first: metrics that are sent in between never show more
+    // new people than accounts.
+    change_gauge(&USERS_ACCOUNTS, |readings| {
+        readings.insert(vec![], Reading::Until(end, counts.accounts as f64));
+    });
     change_gauge(&USERS_ACTIVE, |readings| *readings = active.collect());
     change_gauge(&USERS_FREQUENCY, |readings| {
         *readings = frequency.collect();
-    });
-    change_gauge(&USERS_ACCOUNTS, |readings| {
-        readings.insert(vec![], Reading::Until(end, counts.accounts as f64));
     });
 }
 
