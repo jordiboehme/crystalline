@@ -17,6 +17,7 @@ path = "src/lib.rs"
 # a test binary gets temporary folders instead of those of the person running
 # it. Off in every release build; crystalline-engine's `testing` feature and
 # dev-dependency turn it on for test builds.
+# Also the recording of metrics for tests (`metrics::testing`).
 testing = []
 
 [dependencies]
@@ -27,6 +28,8 @@ serde_yaml_ng = { workspace = true }
 toml = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
 jiff = { workspace = true }
+# The metrics API only (`metrics`); what sends them is in crystalline-service.
+opentelemetry = { workspace = true }
 thiserror = { workspace = true }
 etcetera = { workspace = true }
 walkdir = { workspace = true }

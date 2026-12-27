@@ -43,6 +43,7 @@ pub mod log_limit;
 pub mod manifest;
 pub mod manifest_view;
 pub mod markdown;
+pub mod metrics;
 pub mod names;
 pub mod owner_only;
 pub mod parse;
