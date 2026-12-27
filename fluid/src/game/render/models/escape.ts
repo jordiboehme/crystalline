@@ -9,8 +9,10 @@
  * - **Collar.** A ring of `SEGMENTS` straight pieces from the bore
  *   (`BORE`) out to `COLLAR`, `PROUD` metres proud, with a clamp on each
  *   diagonal and the hinge's post on the left.
- * - **Pane.** A flat black disc at the back of the bore, in front of the
- *   wall and its accent stripe.
+ * - **Pane.** The view outside (`render/outside/`) at the back of the bore,
+ *   in front of the wall and its accent stripe. It is a screen: it shines by
+ *   itself, the same in a dark room as in a lit one. Its square is as wide
+ *   as the bore, cut back at the corners so that the collar hides them.
  * - **Lid** (a `wing` mover). A disc over the collar's front, cut in three
  *   so that a yellow band runs across its middle in the same face, with
  *   `MARKS.escapeWord` on it in red; and a plug behind it that fills the
@@ -33,7 +35,7 @@
 
 import { ESCAPE_KEY } from "../../world/escape";
 import type { EscapeHatch } from "../../world/types";
-import { createBuilder } from "../geometry";
+import { FLAG, createBuilder } from "../geometry";
 import { DECAL_LIFT, createKit, frameForSlot, type Frame } from "../kit";
 import type { Look, Rgb } from "../looks";
 import {
@@ -74,8 +76,16 @@ const BAND = 0.09;
 const YELLOW: Rgb = [0.92, 0.72, 0.08];
 const RED: Rgb = [0.72, 0.04, 0.03];
 const BLACK: Rgb = [0.01, 0.01, 0.012];
-/** The pane at the back of the bore. */
-const DARK: Rgb = [0, 0, 0];
+/**
+ * The pane's tint, a plain grey. A screen shines 1.4 times as bright as its
+ * picture, and in white a sunny view lost its colours in the glow: with
+ * this, white glows a little and every other colour keeps its own.
+ */
+export const PANE_TINT: Rgb = [0.77, 0.77, 0.77];
+/** How far the pane is in front of the wall. */
+const PANE = 0.02;
+/** Where the pane is cut narrower, above and below its middle. */
+const PANE_CUT = 0.24;
 
 /** The point at `turn` (0 to 1, from the right, upwards first) on radius `r`. */
 function rim(r: number, turn: number): [number, number] {
@@ -83,15 +93,38 @@ function rim(r: number, turn: number): [number, number] {
   return [r * Math.cos(t), CENTRE + r * Math.sin(t)];
 }
 
-/** The fixed parts: collar, clamps, hinge post, pane and the light's box. */
-function buildBody(kitAt: KitAt, f: Frame, s: Surfaces): void {
+/**
+ * The fixed parts: collar, clamps, hinge post, the pane with texture layer
+ * `pane` on it, and the light's box.
+ */
+function buildBody(kitAt: KitAt, f: Frame, s: Surfaces, pane: number): void {
   const k = kitAt(f);
   for (let i = 0; i < SEGMENTS; i++) {
     const [t0, t1] = [i / SEGMENTS, (i + 1) / SEGMENTS];
     const piece = [rim(COLLAR, t0), rim(COLLAR, t1), rim(BORE, t1)];
     k.extrude([...piece, rim(BORE, t0)], 0, PROUD, s.metal);
   }
-  k.extrude(discOutline(0, CENTRE, BORE, SEGMENTS), 0, 0.02, s.tinted(DARK));
+  // The pane in three strips, the outer two as wide as the bore is there.
+  const view = { layer: pane, tint: PANE_TINT, flag: FLAG.emissive };
+  const narrow = Math.sqrt(BORE ** 2 - PANE_CUT ** 2);
+  const at = (x: number) => 0.5 + x / (2 * BORE);
+  for (const [w, h0, h1] of [
+    [narrow, -BORE, -PANE_CUT],
+    [BORE, -PANE_CUT, PANE_CUT],
+    [narrow, PANE_CUT, BORE],
+  ] as const)
+    k.panel(
+      -w,
+      w,
+      PANE,
+      CENTRE + h0,
+      CENTRE + h1,
+      view,
+      w / BORE,
+      at(h1) - at(h0),
+      at(-w),
+      at(h0),
+    );
   // A clamp on each diagonal, gripping the collar from outside the lid.
   for (const turn of [1, 3, 5, 7]) {
     const [a, h] = rim(COLLAR + 0.01, turn / 8);
@@ -203,10 +236,16 @@ export function escapeLight(kitAt: KitAt, e: EscapeHatch, look: Look): void {
 /**
  * Builds the hatch into the room's own mesh and returns what moves: the
  * lid and the light, both under `ESCAPE_KEY`, so one fraction drives both.
+ * `pane` is the texture layer of the view outside (`layerPlan`).
  */
-export function buildEscape(kitAt: KitAt, e: EscapeHatch, look: Look): Mover[] {
+export function buildEscape(
+  kitAt: KitAt,
+  e: EscapeHatch,
+  look: Look,
+  pane: number,
+): Mover[] {
   const f = frameForSlot(e.slot);
-  buildBody(kitAt, f, surfaces(look));
+  buildBody(kitAt, f, surfaces(look), pane);
   const mover = (
     part: "wing" | "beacon",
     swing: number,

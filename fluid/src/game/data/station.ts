@@ -86,8 +86,8 @@ export type LoadedStation =
   | { kind: "denied" }
   | { kind: "offline" };
 
-/** The domain listing's query, shared by the airlock and a bridge. */
-function domainsQuery() {
+/** The domain listing's query, shared by the airlock, a bridge and the crawl. */
+export function domainsQuery() {
   return {
     queryKey: DOMAINS_QUERY_KEY,
     queryFn: fetchDomains,

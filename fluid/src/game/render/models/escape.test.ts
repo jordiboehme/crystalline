@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { ESCAPE_KEY, ESCAPE_LANE } from "../../world/escape";
 import { EYE_HEIGHT, HOVER_FLOAT, HOVER_LIFT } from "../../world/move";
 import type { EscapeHatch, Side } from "../../world/types";
-import { createBuilder, type V3 } from "../geometry";
+import { FLAG, FLOATS_PER_VERTEX, createBuilder, type V3 } from "../geometry";
 import { DECAL_LIFT, frameForSlot } from "../kit";
 import { LOOK } from "../looks";
 import {
@@ -25,9 +25,18 @@ import {
 import { swungPoint } from "../parts";
 import { FLUSH_DEPTH } from "./common";
 import { platePicture } from "./decals";
-import { LID_SWING, buildEscape, escapeLid, escapeLight } from "./escape";
+import {
+  LID_SWING,
+  PANE_TINT,
+  buildEscape,
+  escapeLid,
+  escapeLight,
+} from "./escape";
 import { textRows } from "./heroes/pixels";
 import { MARKS } from "./marks";
+
+/** The layer the view is said to be in. */
+const PANE_LAYER = 23;
 
 const SIDES: readonly Side[] = ["n", "e", "s", "w"];
 const hatch = (variant: 0 | 1, side: Side = "n"): EscapeHatch => ({
@@ -42,7 +51,7 @@ function build(variant: 0 | 1, side: Side = "n") {
   const e = hatch(variant, side);
   const b = createBuilder();
   const parts: Part[] = [];
-  const movers = buildEscape(recordingKitAt(b, parts), e, LOOK);
+  const movers = buildEscape(recordingKitAt(b, parts), e, LOOK, PANE_LAYER);
   const [lid, light] = movers;
   if (lid === undefined || light === undefined) throw new Error("no movers");
   const lidParts: Part[] = [];
@@ -89,6 +98,67 @@ describe("the escape hatch's model", () => {
         expect(looseParts(parts, f)).toEqual([]);
         expect(floatingGlow(parts, f)).toEqual([]);
       }
+  });
+
+  it("shows the whole view on the pane, upright, filling the bore and hidden outside it", () => {
+    // Mutation caught: the pane still black, a view mirrored or cut, a
+    // corner of it standing out behind the collar.
+    for (const side of SIDES) {
+      const { f, body, parts } = build(0, side);
+      const pane = parts.filter((p) => p.layer === PANE_LAYER);
+      expect(pane.length).toBeGreaterThan(0);
+      for (const p of pane) {
+        expect(p.flag).toBe(FLAG.emissive);
+        expect(p.tint).toEqual(PANE_TINT);
+      }
+      const at = pane.flatMap((p) => p.points.map((q) => toLocal(f, q)));
+      const near = (r: number) => Math.cos(Math.PI / 16) * r;
+      for (const [a, d, h] of at) {
+        expect(d).toBeGreaterThan(0);
+        expect(d).toBeLessThan(0.05);
+        expect(Math.hypot(a, h - 1.35)).toBeLessThan(near(0.45));
+      }
+      // No colour of its own, and white just inside the bloom.
+      expect(new Set(PANE_TINT).size).toBe(1);
+      expect(PANE_TINT[0] * 1.4).toBeGreaterThan(LOOK.bloom.threshold);
+      expect(PANE_TINT[0] * 1.4).toBeLessThan(LOOK.bloom.threshold * 1.25);
+      // Every point of the bore has the pane behind it.
+      const triangles = pane.flatMap((p) =>
+        Array.from({ length: p.points.length / 3 }, (_, i) =>
+          p.points.slice(3 * i, 3 * i + 3).map((q) => {
+            const [a, , h] = toLocal(f, q);
+            return [a, h - 1.35] as const;
+          }),
+        ),
+      );
+      const covered = (a: number, h: number) =>
+        triangles.some((t) => {
+          const turn = t.map(([x, y], i) => {
+            const [u, v] = t[(i + 1) % 3]!;
+            return (u - x) * (h - y) - (v - y) * (a - x);
+          });
+          return turn.every((c) => c >= -1e-9) || turn.every((c) => c <= 1e-9);
+        });
+      for (let i = 0; i < 64; i++)
+        for (const r of [0, 0.1, 0.2, 0.3, 0.349]) {
+          const t = (2 * Math.PI * i) / 64;
+          expect(covered(r * Math.cos(t), r * Math.sin(t))).toBe(true);
+        }
+      // The view's place on the pane: its middle in the bore's middle, u to
+      // the right, v up, and 0 to 1 over the bore's width.
+      let seen = 0;
+      for (let i = 0; i < body.count; i++) {
+        const o = i * FLOATS_PER_VERTEX;
+        const v = (k: number) => body.vertices[o + k]!;
+        const q: V3 = [v(0), v(1), v(2)];
+        if (v(8) !== PANE_LAYER) continue;
+        seen++;
+        const [a, , h] = toLocal(f, q);
+        expect(v(6)).toBeCloseTo(0.5 + a / 0.7, 5);
+        expect(v(7)).toBeCloseTo(0.5 + (h - 1.35) / 0.7, 5);
+      }
+      expect(seen).toBe(at.length);
+    }
   });
 
   it("keeps the hinge's arm off the planes of the lid it lies on", () => {

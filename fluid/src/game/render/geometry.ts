@@ -843,7 +843,9 @@ export function buildRoomMesh(room: RoomSpec, look: Look): RoomMesh {
   );
   for (const d of room.decor) buildDecor(kitAt, d, propCtx);
   if (room.escape !== undefined)
-    movers.push(...buildEscape(kitAt, room.escape, look));
+    movers.push(
+      ...buildEscape(kitAt, room.escape, look, plan.lookup("outside").layer),
+    );
   buildDecals(kitAt, b, room);
   return { static: b.build(), movers };
 }

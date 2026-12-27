@@ -103,6 +103,10 @@
  * front of the lift; `?at=screen:0` stands in front of the screen. The
  * doors and the lift lead nowhere in the gallery.
  *
+ * `?outside=<id>` (dev-only, any hall with an escape hatch) puts one of
+ * `OUTSIDE_IDS` behind the hatch, whatever the hall has there; an unknown
+ * name changes nothing. With `?at=escape:0` Space opens it.
+ *
  * `?pitch=<degrees>` (dev-only, any hall) starts the view tilted up
  * (positive) or down by that much, clamped as the mouse is, for stills of
  * a ceiling or of a board hung high.
@@ -132,6 +136,7 @@ import { airlockRoom } from "../world/airlock";
 import { withBridge } from "../world/bridge";
 import { consoleRoom } from "../world/consoleRoom";
 import { generateDeck } from "../world/deck";
+import { OUTSIDE_IDS } from "../world/escape";
 import { generateRoom } from "../world/generate";
 import { CONSOLE_VIEWS, consoleView } from "./consoleViews";
 import { spotView } from "./spots";
@@ -160,7 +165,7 @@ export default function Gallery() {
     if (refusal !== null || canvas === null) return;
     const params = new URLSearchParams(window.location.search);
     const hall = params.get("hall");
-    const base =
+    const shown =
       hall === "console"
         ? consoleRoom()
         : hall === "heroes"
@@ -188,6 +193,11 @@ export default function Gallery() {
                     : hall === "hangar"
                       ? generateDeck(CANNED_HANGAR, 0)
                       : galleryRoom();
+    const outside = OUTSIDE_IDS.findIndex((id) => id === params.get("outside"));
+    const base =
+      outside < 0 || shown.escape === undefined
+        ? shown
+        : { ...shown, escape: { ...shown.escape, outside } };
     const at = params.get("at");
     const roomView =
       hall === "console"

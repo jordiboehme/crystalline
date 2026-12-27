@@ -51,6 +51,11 @@
  * The lid moves on Space alone and belongs to the visit: a text change
  * keeps it, and a new room, a reshape and the room gone dark shut it. Its
  * fraction is under `ESCAPE_KEY` in the same map, for the lid and its light.
+ * The view behind it is the renderer's, painted only while the lid is open.
+ * One view is a crawl of the domain's own words: when a hatch onto that one
+ * opens, the domain listing is read (`data/crawl.ts`, the query the airlock
+ * uses) and its words handed to the renderer (`setOutside`), and to a fresh
+ * one after a lost GPU. They are taken back when the room is left.
  *
  * With `SessionOptions.consoleRoom` (the game route only), walking through
  * a box's open doors (`boxEntry`) cuts into the console room
@@ -298,6 +303,7 @@ import { createLoop, type Clock } from "./core/loop";
 import { reducedMotionQuery } from "./core/reducedMotion";
 import { concerns, movedTo, watchOf } from "./data/changes";
 import { prefetchPlace } from "./data/source";
+import { crawlLines, loadCrawl } from "./data/crawl";
 import { loadStation, type LoadedStation } from "./data/station";
 import { backbufferSize } from "./device";
 import { createContext } from "./gl/context";
@@ -342,7 +348,12 @@ import {
   dipFactor,
   settleSpot,
 } from "./world/diff";
-import { ESCAPE_KEY, escapeFocus, stepEscape } from "./world/escape";
+import {
+  ESCAPE_KEY,
+  OUTSIDE_IDS,
+  escapeFocus,
+  stepEscape,
+} from "./world/escape";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
 import {
   arrivalSpawn,
@@ -961,6 +972,10 @@ export function createSession(opts: SessionOptions): Session {
   let boxes = new Map<number, DoorState>();
   /** The escape hatch's lid, undefined until Space first opens it. */
   let escape: DoorState | undefined;
+  /** The words of the crawl behind it: the domain's own, none until it opens. */
+  let outsideLines: readonly string[] = [];
+  /** Counts the crawls asked for and the rooms left, so a late answer is known. */
+  let crawls = 0;
   let doorOpen = new Map<string, number>();
   let player: Player | null = null;
   let previous: Player | null = null;
@@ -1487,6 +1502,37 @@ export function createSession(opts: SessionOptions): Session {
     cue({ kind: "prop", sound, ...placeCue(player, from.x, from.z) });
   };
 
+  /** Sets the words of the crawl behind the escape hatch. */
+  const setOutside = (lines: readonly string[]) => {
+    outsideLines = lines;
+    renderer?.setOutside(lines);
+  };
+
+  /**
+   * Fills the crawl when a hatch onto it opens, from the domain listing this
+   * session may read: the domain's name at once, its routing bullets when
+   * the listing is there. An answer that comes after the room was left, or
+   * after a later one was asked for, is dropped. Any other view asks for
+   * nothing.
+   */
+  const fillCrawl = () => {
+    if (room?.escape === undefined) return;
+    if (OUTSIDE_IDS[room.escape.outside] !== "crawl") return;
+    const domain = current === null ? room.domain : domainOf(current);
+    if (outsideLines.length === 0) setOutside(crawlLines(null, domain ?? ""));
+    if (client === null || domain === null) return;
+    const mine = ++crawls;
+    void loadCrawl(client, domain).then((lines) => {
+      if (!disposed && mine === crawls) setOutside(lines);
+    });
+  };
+
+  /** Forgets the crawl's words, and an answer still on its way. */
+  const dropCrawl = () => {
+    crawls++;
+    if (outsideLines.length > 0) setOutside([]);
+  };
+
   /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
@@ -1549,13 +1595,17 @@ export function createSession(opts: SessionOptions): Session {
       doors = new Map();
       boxes = new Map();
       escape = undefined;
+      dropCrawl();
       doorOpen = new Map();
       failed = new Map();
       faults = new Map();
       faultNow = new Map();
     }
     // The room gone dark has no hatch, so its lid is forgotten too.
-    if (room.escape === undefined) escape = undefined;
+    if (room.escape === undefined) {
+      escape = undefined;
+      dropCrawl();
+    }
     previous = player;
     prefetched = new Set();
     computers = computersOf(room, place);
@@ -2432,6 +2482,7 @@ export function createSession(opts: SessionOptions): Session {
           const t0 = now();
           renderer.setRoom(room);
           if (gone.size > 0) renderer.setGone(gone);
+          if (outsideLines.length > 0) renderer.setOutside(outsideLines);
           lastBuildMs = now() - t0;
         }
         sizeCanvas();
@@ -2728,6 +2779,7 @@ export function createSession(opts: SessionOptions): Session {
             open: escape?.open ?? 0,
             target: escape?.target === 1 ? 0 : 1,
           };
+          if (escape.target === 1) fillCrawl();
           break;
         case "gravity":
           // On the board it is always the way to 300G: a ride is never

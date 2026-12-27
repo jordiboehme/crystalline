@@ -30,8 +30,13 @@
  * (`footer`) gives its last row to it, in reverse video, and the body wraps
  * into one row fewer. A lift's panel and a station screen
  * keep one row per line.
+ *
+ * The view behind the escape hatch is no text, but its pixels go the same
+ * way (`outsidePainter`): `drawTextLayers` leaves its layer alone, and the
+ * renderer fills it while the hatch is open.
  */
 
+import type { OutsideId } from "../world/escape";
 import { LIFT_LINES, SCREEN_LINES } from "../world/lifts";
 import {
   ASPECT,
@@ -44,6 +49,13 @@ import {
 } from "./layers";
 import { fitRows } from "../textFlow";
 import type { Look, Rgb } from "./looks";
+import { OUTSIDE_SIZE, drawOutside } from "./outside";
+
+/** The kinds that are words: every one but the view behind the escape hatch. */
+type WordKind = Exclude<TextKind, "outside">;
+
+/** A request for words. */
+type WordRequest = TextRequest & { kind: WordKind };
 
 /** A copy of RGBA rows in reverse order. */
 export function flipRows(
@@ -63,11 +75,11 @@ function css([r, g, b]: Rgb): string {
   return `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
 }
 
-function canvas2d(size: number) {
+function canvas2d(size: number, settings?: CanvasRenderingContext2DSettings) {
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", settings);
   if (ctx === null) throw new Error("no 2D canvas");
   return ctx;
 }
@@ -82,7 +94,7 @@ function pixels(ctx: CanvasRenderingContext2D, size: number): Uint8Array {
  * reads the background here, so the glass and the text layer agree.
  */
 export function colours(
-  kind: TextKind,
+  kind: WordKind,
   look: Look,
 ): { background: Rgb; ink: Rgb } {
   switch (kind) {
@@ -112,7 +124,7 @@ export function colours(
  * lift's panel shows every stop it lists, the overflow line and the note;
  * a station screen every one of its `SCREEN_LINES`.
  */
-export const ROWS: Record<Exclude<TextKind, "label" | "hatch">, number> = {
+export const ROWS: Record<Exclude<WordKind, "label" | "hatch">, number> = {
   screen: 9,
   placard: 5,
   poster: 5,
@@ -124,7 +136,7 @@ export const ROWS: Record<Exclude<TextKind, "label" | "hatch">, number> = {
  * True for the kinds drawn in a terminal's style: a reverse-video heading
  * and scanlines (a terminal's screen and a station screen).
  */
-function crt(kind: TextKind): boolean {
+function crt(kind: WordKind): boolean {
   return kind === "screen" || kind === "station";
 }
 
@@ -167,7 +179,7 @@ function drawLine(
  */
 function drawRequest(
   ctx: CanvasRenderingContext2D,
-  request: TextRequest,
+  request: WordRequest,
   look: Look,
   size: number,
   top: number,
@@ -294,15 +306,17 @@ export interface TextLayer {
  * share a layer (a door, a portal, a machine tag, an exit or a hatch) are
  * drawn each into its row (`ROW_HEIGHT` texels at `row * ROW_HEIGHT` from
  * the top), the rows below the last label left dark. Layers come back in
- * ascending order, each once.
+ * ascending order, each once. The view behind an escape hatch is not among
+ * them.
  */
 export function drawTextLayers(
   plan: LayerPlan,
   look: Look,
   size: number,
 ): TextLayer[] {
-  const byLayer = new Map<number, TextRequest[]>();
-  for (const request of plan.text) {
+  const byLayer = new Map<number, WordRequest[]>();
+  const isWords = (r: TextRequest): r is WordRequest => r.kind !== "outside";
+  for (const request of plan.text.filter(isWords)) {
     const layer = plan.lookup(request.key).layer;
     const list = byLayer.get(layer) ?? [];
     list.push(request);
@@ -331,6 +345,48 @@ export function drawTextLayers(
       }
       return { layer, pixels: pixels(ctx, size) };
     });
+}
+
+/**
+ * An RGBA picture `side` pixels wide and high as one of twice that side,
+ * each pixel four times and none blended with its neighbour, its rows
+ * turned over for upload (`flipRows`).
+ */
+export function doubled(data: Uint8ClampedArray, side: number): Uint8Array {
+  const from = new Uint32Array(data.slice().buffer);
+  const out = new Uint32Array(4 * side * side);
+  const wide = 2 * side;
+  for (let y = 0; y < side; y++) {
+    const row = 2 * (side - 1 - y) * wide;
+    for (let x = 0; x < side; x++) {
+      const pixel = from[y * side + x] ?? 0;
+      out[row + 2 * x] = pixel;
+      out[row + 2 * x + 1] = pixel;
+    }
+    out.copyWithin(row + wide, row, row + wide);
+  }
+  return new Uint8Array(out.buffer);
+}
+
+/**
+ * A function that answers the layer's pixels for a view outside at a time,
+ * with the words of the crawl (`drawOutside`). It keeps its one canvas, made
+ * on the first call, so a room whose hatch stays shut costs nothing.
+ */
+export function outsidePainter(): (
+  id: OutsideId,
+  t: number,
+  lines: readonly string[],
+) => Uint8Array {
+  let ctx: CanvasRenderingContext2D | null = null;
+  return (id, t, lines) => {
+    ctx ??= canvas2d(OUTSIDE_SIZE, { willReadFrequently: true });
+    drawOutside(ctx, id, t, lines);
+    return doubled(
+      ctx.getImageData(0, 0, OUTSIDE_SIZE, OUTSIDE_SIZE).data,
+      OUTSIDE_SIZE,
+    );
+  };
 }
 
 /**

@@ -16,6 +16,10 @@
  * request into the row the plan gave it, so a label always lands on the
  * quad it was drawn for.
  *
+ * A room with an escape hatch has one layer more, the last: the view behind
+ * the hatch (`outside`), which holds a picture and no text. The renderer
+ * fills it while the hatch is open (`render/outside/`).
+ *
  * Every layer is square; a quad is not. A whole layer is drawn stretched
  * vertically by its quad's aspect and the quad squeezes it back. A label
  * row is a 256 by 42 band, already close to a label's six to one, and the
@@ -91,7 +95,9 @@ export const ROW_INSET = 0.5;
  * four fifths as wide as its glass (wider still and the glyphs no
  * longer read letter by letter at 2 m), and `SCREEN_LINES` rows
  * instead of a terminal's nine; its quad in `models/lift.ts` takes its
- * width from this aspect.
+ * width from this aspect. `outside` is the view behind the escape hatch,
+ * which is no text: its request has no lines and its layer is square on a
+ * square pane.
  */
 export const ASPECT = {
   screen: 1.25,
@@ -101,9 +107,10 @@ export const ASPECT = {
   poster: 1.4,
   panel: 0.8,
   station: 1.6,
+  outside: 1,
 } as const;
 
-/** The kinds of text, which set a request's aspect and its drawing style. */
+/** The kinds of request, which set its aspect and its drawing style. */
 export type TextKind = keyof typeof ASPECT;
 
 /**
@@ -119,10 +126,11 @@ export const KEY_MARK = "\u0001";
  * One piece of text to draw: a stable key naming the quad it belongs to
  * (`placard`, `terminal:<i>`, `door:<i>`, `portal:<i>`, `hatch:<i>`,
  * `tag:<i>`, `poster:<i>`, `lift:<i>`, `screen:<i>`, `exit:<i>` with `i`
- * the fixture's index in `room.fixtures`), the kind of quad, which sets
- * its aspect and style, the lines to draw, and for a label (`label` or
- * `hatch`) its row within its layer; a whole-layer request (`screen`,
- * `placard`, `poster`, `panel`, `station`) has `row` null.
+ * the fixture's index in `room.fixtures`, and `outside`), the kind of
+ * quad, which sets its aspect and style, the lines to draw, and for a label
+ * (`label` or `hatch`) its row within its layer; a whole-layer request
+ * (`screen`, `placard`, `poster`, `panel`, `station`, `outside`) has `row`
+ * null.
  */
 export interface TextRequest {
   key: string;
@@ -166,7 +174,7 @@ function isLabel(kind: TextKind): boolean {
  * and a station screen a `station` of its lines, the key mark in front of
  * each line `keys` names. Labels and hatch labels are numbered in this
  * order, the `n`th taking row `n % LABEL_ROWS`; whole-layer requests have
- * no row.
+ * no row. The view behind an escape hatch comes last.
  */
 export function textRequests(room: RoomSpec): TextRequest[] {
   const out: Omit<TextRequest, "row">[] = [];
@@ -230,6 +238,8 @@ export function textRequests(room: RoomSpec): TextRequest[] {
         break;
     }
   });
+  if (room.escape !== undefined)
+    out.push({ key: "outside", kind: "outside", lines: [] });
   let labels = 0;
   return out.map((r) => ({
     ...r,
@@ -256,17 +266,23 @@ function liftLines(lift: Extract<Fixture, { kind: "lift" }>): string[] {
 /**
  * The layer plan of a room: the whole-layer requests take one layer each
  * from `TEXT_BASE` in `textRequests` order, and the labels fill the layers
- * after them, six to a layer in the same order. See `LayerPlan`.
+ * after them, six to a layer in the same order. The view behind an escape
+ * hatch takes a layer after all of these, so a hatch moves no other slot.
+ * See `LayerPlan`.
  */
 export function layerPlan(room: RoomSpec): LayerPlan {
   const text = textRequests(room);
-  const wholes = text.filter((r) => r.row === null).length;
-  const labels = text.length - wholes;
+  const views = text.filter((r) => r.kind === "outside").length;
+  const wholes = text.filter((r) => r.row === null).length - views;
+  const labels = text.length - wholes - views;
+  const words = TEXT_BASE + wholes + Math.ceil(labels / LABEL_ROWS);
   const slots = new Map<string, { layer: number; v0: number; v1: number }>();
   let whole = 0;
   let label = 0;
   for (const r of text) {
-    if (r.row === null) {
+    if (r.kind === "outside") {
+      slots.set(r.key, { layer: words, v0: 0, v1: 1 });
+    } else if (r.row === null) {
       slots.set(r.key, { layer: TEXT_BASE + whole++, v0: 0, v1: 1 });
     } else {
       const layer = TEXT_BASE + wholes + Math.floor(label++ / LABEL_ROWS);
@@ -278,7 +294,7 @@ export function layerPlan(room: RoomSpec): LayerPlan {
     }
   }
   return {
-    count: TEXT_BASE + wholes + Math.ceil(labels / LABEL_ROWS),
+    count: words + views,
     text,
     lookup(key) {
       const slot = slots.get(key);

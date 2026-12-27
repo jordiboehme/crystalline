@@ -160,6 +160,8 @@ export const MARKS = {
   escapeWord: "DO NOT OPEN",
   /** The word inside a rare hatch's lid, black, over `numbers`. */
   quarantineWord: "QUARANTINE",
+  /** The small card in the void behind a hatch. */
+  endCard: "THE END?",
 
   /** The airlock's floor stencils inside its hazard ring (M3 C24). */
   cycleWord: "CYCLE",

@@ -4,7 +4,14 @@ import { PROP_CATALOGUE } from "../world/props";
 import { LAYER_SIZE } from "./layers";
 import { LOOK } from "./looks";
 import { LIFT_LINES, SCREEN_LINES } from "../world/lifts";
-import { colours, flipRows, PICTOGRAM, ROWS, SIGN_PICTOGRAMS } from "./text";
+import {
+  colours,
+  doubled,
+  flipRows,
+  PICTOGRAM,
+  ROWS,
+  SIGN_PICTOGRAMS,
+} from "./text";
 
 describe("flipRows", () => {
   it("turns the image upside down so row 0 is the bottom, as GL expects", () => {
@@ -13,6 +20,26 @@ describe("flipRows", () => {
     expect(Array.from(flipRows(data, 1, 2))).toEqual([
       0, 0, 255, 255, 255, 0, 0, 255,
     ]);
+  });
+});
+
+describe("doubled", () => {
+  it("makes every pixel four, without smoothing, and turns the rows for GL", () => {
+    // 2 x 2 image: red and green over blue and white.
+    const [r, g, b, w] = [
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255],
+      [255, 255, 255, 255],
+    ] as const;
+    const out = doubled(new Uint8ClampedArray([...r, ...g, ...b, ...w]), 2);
+    const rows = [
+      [b, b, w, w],
+      [b, b, w, w],
+      [r, r, g, g],
+      [r, r, g, g],
+    ];
+    expect(Array.from(out)).toEqual(rows.flat(2));
   });
 });
 

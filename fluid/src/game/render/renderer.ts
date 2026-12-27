@@ -22,6 +22,10 @@
  * for every prop, hero, curio and fitting and no later draw inherits a mover's
  * gain or turn (`uModelYaw`, a swinging leaf's cosine and sine).
  *
+ * The view behind an escape hatch is a layer too, the one layer that
+ * changes: `draw` paints it (`outsidePainter`) while the lid is open, at
+ * most `OUTSIDE_FPS` times a second, and never while it is shut.
+ *
  * The set dressing, the heroes, the curios and the console room's
  * fittings are drawn instanced (see
  * `instances.ts`). Heroes are instanced like props, in their own key space
@@ -63,6 +67,7 @@ import {
 import { createProgram, type Program } from "../gl/program";
 import { createTarget, type Target } from "../gl/target";
 import { createTextureArray, type TextureArray } from "../gl/textureArray";
+import { ESCAPE_KEY, OUTSIDE_IDS } from "../world/escape";
 import type { FaultFrame } from "../world/malfunction";
 import type {
   CurioKind,
@@ -82,6 +87,7 @@ import { buildCurioMesh } from "./models/curios";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { buildPropMesh } from "./models/props";
+import { OUTSIDE_FPS, stillAt } from "./outside";
 import { moverDraw, restDraw, type MoverDraw, type Poses } from "./parts";
 import { SHADOW_TEXELS, contactShadows } from "./shadows";
 import {
@@ -95,7 +101,7 @@ import {
   SCENE_VS,
   UP_FS,
 } from "./shaders";
-import { drawPictogramLayer, drawTextLayers } from "./text";
+import { drawPictogramLayer, drawTextLayers, outsidePainter } from "./text";
 import { baseLayers } from "./textures";
 
 /**
@@ -140,6 +146,10 @@ export interface FrameExtras {
  *   these indices of `room.heroes` (a board being ridden, a cloud that flew
  *   off); an empty set brings every patch back. It moves and hides nothing
  *   else: a hero is taken away by its pose. Without a room it does nothing.
+ * - `setOutside` hands over the words of the crawl behind the escape hatch
+ *   (`crawlLines` in `data/crawl.ts`); none until it is called. They stay
+ *   through `setRoom`, so whoever changes the room takes them back. A crawl
+ *   that is on view shows the new ones on the next frame.
  * - `resize` rebuilds the offscreen targets for a new canvas size in device
  *   pixels.
  * - `draw` renders one frame: `levels` holds the zones' current light
@@ -155,7 +165,11 @@ export interface FrameExtras {
  *   leaves in place of `doors`; `doors` itself never sees it. `blink` is
  *   the blink banks' gains (`BlinkState.gains`, `BLINK_CHANNELS` floats),
  *   uploaded as `uBlink` for the heroes' and curios' blinking lights.
- *   `extras` is the frame's `FrameExtras`.
+ *   `extras` is the frame's `FrameExtras`. While the lid's fraction is over 0
+ *   the view behind it is painted, from its beginning each time the lid
+ *   leaves 0; with `extras.still` it is painted once, at `stillAt`. A
+ *   `setRoom` in between paints it again on the new textures and goes on in
+ *   time; a fresh renderer after a lost context begins again.
  * - `dispose` frees every GPU object and may be called more than once.
  *
  * `draw` before `setRoom` or after `dispose` draws nothing.
@@ -163,6 +177,7 @@ export interface FrameExtras {
 export interface Renderer {
   setRoom(room: RoomSpec): void;
   setGone(heroes: ReadonlySet<number>): void;
+  setOutside(lines: readonly string[]): void;
   resize(width: number, height: number): void;
   draw(
     camera: Camera,
@@ -313,6 +328,14 @@ export function createRenderer(
   let groups: GpuGroup[] = [];
   let targets: Targets | null = null;
   let size = { width: 1, height: 1 };
+  // The view behind the escape hatch: its layer, the crawl's words, when
+  // the lid left 0 (null while it is shut) and which picture is on the layer
+  // (the count of twelfths, -1 for the still one, null for none).
+  const paintOutside = outsidePainter();
+  let outsideLayer: number | null = null;
+  let outsideLines: readonly string[] = [];
+  let opened: number | null = null;
+  let onPane: number | null = null;
   const projection = mat4();
   const view = mat4();
   const viewProjection = mat4();
@@ -338,6 +361,8 @@ export function createRenderer(
     textures = null;
     if (light !== null) gl.deleteTexture(light.texture);
     light = null;
+    outsideLayer = null;
+    onPane = null;
     if (shadow !== null) gl.deleteTexture(shadow.texture);
     shadow = null;
     room = null;
@@ -363,6 +388,30 @@ export function createRenderer(
   const releaseGroupCache = () => {
     for (const v of groupMeshes.values()) v.dispose();
     groupMeshes.clear();
+  };
+
+  /**
+   * Brings the view behind the escape hatch up to date for a frame at
+   * `seconds` with the lid `open` this far. Does nothing while it is shut
+   * or while the picture that is due is already on the layer.
+   */
+  const updateOutside = (open: number, seconds: number, still: boolean) => {
+    if (open <= 0) {
+      opened = null;
+      onPane = null;
+      return;
+    }
+    const id = OUTSIDE_IDS[room?.escape?.outside ?? -1];
+    if (textures === null || outsideLayer === null || id === undefined) return;
+    opened ??= seconds;
+    // A hair is added, so that a twelfth of a second never falls short.
+    const due = still
+      ? -1
+      : Math.max(0, Math.floor((seconds - opened) * OUTSIDE_FPS + 1e-6));
+    if (due === onPane) return;
+    onPane = due;
+    const t = still ? stillAt(id) : due / OUTSIDE_FPS;
+    textures.replaceLayer(outsideLayer, paintOutside(id, t, outsideLines));
   };
 
   const makeTarget = (w: number, h: number, depth: boolean): Target => {
@@ -552,6 +601,8 @@ export function createRenderer(
         array.setLayer(layer, pixels);
       }
       array.finish();
+      outsideLayer =
+        nextRoom.escape === undefined ? null : plan.lookup("outside").layer;
       light = makeLight(nextRoom);
       shadow = makeShadow(nextShadow);
       accents = new Float32Array(
@@ -566,6 +617,11 @@ export function createRenderer(
       const next = makeShadow(contactShadows(room, heroes));
       gl.deleteTexture(shadow.texture);
       shadow = next;
+    },
+
+    setOutside(lines) {
+      outsideLines = lines;
+      onPane = null;
     },
 
     resize(width, height) {
@@ -587,6 +643,7 @@ export function createRenderer(
         look === null
       )
         return;
+      updateOutside(doors.get(ESCAPE_KEY) ?? 0, seconds, extras.still);
       if (targets === null) buildTargets();
       const t = targets;
       if (t === null) return;

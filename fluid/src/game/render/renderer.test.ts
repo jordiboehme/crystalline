@@ -9,16 +9,29 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { galleryRoom, heroHallRoom } from "../world/canned";
-import { ESCAPE_KEY } from "../world/escape";
+import { ESCAPE_KEY, OUTSIDE_IDS, type OutsideId } from "../world/escape";
+import type { RoomSpec } from "../world/types";
 import { BLINK_CHANNELS, BLINK_LOW } from "./blink";
 import { FLASH_TINT } from "./flash";
+import { layerPlan } from "./layers";
+import { stillAt } from "./outside";
 import { createRenderer } from "./renderer";
 import { contactShadows } from "./shadows";
+
+/** Every picture outside that was asked for: the view, its time, its words. */
+const outside = vi.hoisted(() => ({
+  asked: [] as { id: string; t: number; lines: readonly string[] }[],
+  pixels: new Uint8Array(256 * 256 * 4),
+}));
 
 vi.mock("./text", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./text")>()),
   drawPictogramLayer: () => new Uint8Array(0),
   drawTextLayers: () => [],
+  outsidePainter: () => (id: string, t: number, lines: readonly string[]) => {
+    outside.asked.push({ id, t, lines });
+    return outside.pixels;
+  },
 }));
 
 /**
@@ -229,5 +242,132 @@ describe("the flash", () => {
         ["uFlash", flash],
       ]);
     }
+  });
+});
+
+describe("the view behind the escape hatch", () => {
+  /** The gallery with view `id` behind its hatch. */
+  const roomWith = (id: OutsideId): RoomSpec => {
+    const room = galleryRoom();
+    if (room.escape === undefined) throw new Error("no hatch");
+    return {
+      ...room,
+      escape: { ...room.escape, outside: OUTSIDE_IDS.indexOf(id) },
+    };
+  };
+
+  /** A renderer in `room` that writes down which layers get new pixels. */
+  const watching = (room: RoomSpec) => {
+    const { gl } = loggingGl();
+    const layers: number[] = [];
+    const answers: Record<string, unknown> = {
+      checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+      texSubImage3D: (...args: unknown[]) => {
+        if (args[1] === 0) layers.push(args[4] as number);
+      },
+    };
+    const spy = new Proxy(gl, {
+      get: (target, name): unknown =>
+        answers[name as string] ?? Reflect.get(target, name),
+    });
+    const renderer = createRenderer(spy, { color: "rgba8", maxLayers: 256 });
+    renderer.setRoom(room);
+    renderer.resize(320, 200);
+    layers.length = 0;
+    outside.asked.length = 0;
+    const draw = (seconds: number, open: number | null, still = false) => {
+      const before = outside.asked.length;
+      renderer.draw(
+        { eye: [2, 1.6, 2], yaw: 0, pitch: 0 },
+        new Float32Array(room.lights.length),
+        seconds,
+        new Map(open === null ? [] : [[ESCAPE_KEY, open]]),
+        new Map(),
+        new Float32Array(BLINK_CHANNELS),
+        { poses: new Map(), flash: 0, still },
+      );
+      return outside.asked.slice(before);
+    };
+    return { renderer, draw, layers };
+  };
+
+  it("is never drawn while the hatch is shut", () => {
+    // Mutation caught: the view drawn on every frame, or once at the start.
+    const { draw, layers } = watching(roomWith("garden"));
+    for (let i = 0; i < 120; i++) draw(i / 60, i % 2 === 0 ? null : 0);
+    expect(outside.asked).toEqual([]);
+    expect(layers).toEqual([]);
+  });
+
+  it("is drawn at once when the lid moves, then at most 12 times a second, into its own layer", () => {
+    // Mutation caught: a view drawn on every frame, a first frame that shows
+    // the pane empty, a wrong layer.
+    const room = roomWith("garden");
+    const { draw, layers } = watching(room);
+    expect(draw(5, 0.07)).toEqual([{ id: "garden", t: 0, lines: [] }]);
+    for (let i = 1; i <= 120; i++) draw(5 + i / 60, 1);
+    expect(outside.asked.length).toBeGreaterThanOrEqual(24);
+    expect(outside.asked.length).toBeLessThanOrEqual(25);
+    const times = outside.asked.map((a) => a.t);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(times.at(-1)).toBeCloseTo(2, 1);
+    const own = layerPlan(room).lookup("outside").layer;
+    expect(new Set(layers)).toEqual(new Set([own]));
+    expect(layers).toHaveLength(outside.asked.length);
+  });
+
+  it("starts from the beginning each time the hatch is opened", () => {
+    const { draw } = watching(roomWith("light-dome"));
+    draw(1, 1);
+    draw(4, 1);
+    draw(5, 0);
+    expect(draw(9, 0.07)).toEqual([{ id: "light-dome", t: 0, lines: [] }]);
+  });
+
+  it("is drawn once with reduced motion, at a time with something to see", () => {
+    // Mutation caught: `extras.still` ignored, or the empty first moment.
+    const { draw } = watching(roomWith("falling-whale"));
+    for (let i = 0; i < 90; i++) draw(i / 60, 1, true);
+    expect(outside.asked).toEqual([
+      { id: "falling-whale", t: stillAt("falling-whale"), lines: [] },
+    ]);
+    expect(stillAt("falling-whale")).toBeGreaterThan(0);
+  });
+
+  it("takes the crawl's words, also when they come late to a still picture", () => {
+    const { renderer, draw } = watching(roomWith("crawl"));
+    renderer.setOutside(["ENG"]);
+    expect(draw(0, 1, true)[0]?.lines).toEqual(["ENG"]);
+    expect(draw(1, 1, true)).toEqual([]);
+    renderer.setOutside(["ENG", "FOR BUILDS"]);
+    expect(draw(2, 1, true)[0]?.lines).toEqual(["ENG", "FOR BUILDS"]);
+    expect(draw(3, 1, true)).toEqual([]);
+  });
+
+  it("is drawn again on the new textures after a text change, and goes on in time", () => {
+    // `setRoom` makes the layers anew while the lid stays open. Mutation
+    // caught: an empty pane until the next twelfth, or for good when still.
+    for (const still of [false, true]) {
+      const room = roomWith("garden");
+      const { renderer, draw } = watching(room);
+      draw(0, 1, still);
+      draw(3, 1, still);
+      renderer.setRoom({ ...room });
+      const again = draw(3.001, 1, still);
+      expect(again).toHaveLength(1);
+      expect(again[0]?.t).toBe(still ? stillAt("garden") : 3);
+    }
+  });
+
+  it("does nothing in a room without a hatch, nor once disposed", () => {
+    const { renderer, draw } = watching(heroHallRoom());
+    draw(0, 1);
+    expect(outside.asked).toEqual([]);
+    renderer.dispose();
+    expect(() => {
+      renderer.setOutside(["ENG"]);
+      draw(1, 1);
+    }).not.toThrow();
+    expect(outside.asked).toEqual([]);
   });
 });

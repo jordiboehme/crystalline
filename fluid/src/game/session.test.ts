@@ -102,7 +102,12 @@ import { poseKey } from "./render/models/common";
 import { FLASH_PAUSE_S, FLASH_PEAK } from "./render/flash";
 import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
 import { dressingSites, wallAnchor } from "./world/sites";
-import { ESCAPE_KEY, escapeFits } from "./world/escape";
+import {
+  ESCAPE_KEY,
+  OUTSIDE_IDS,
+  escapeFits,
+  type OutsideId,
+} from "./world/escape";
 import { spotView } from "./dev/spots";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
@@ -277,6 +282,7 @@ function stubRenderer() {
   return {
     setRoom: vi.fn<Renderer["setRoom"]>(),
     setGone: vi.fn<Renderer["setGone"]>(),
+    setOutside: vi.fn<Renderer["setOutside"]>(),
     resize: vi.fn<Renderer["resize"]>(),
     draw: vi.fn<Renderer["draw"]>(),
     dispose: vi.fn<Renderer["dispose"]>(),
@@ -1196,6 +1202,164 @@ describe("the escape hatch", () => {
     frames(60);
     expect(lidOpen()).toBe(1);
     expect(eyeHeight()).toBeGreaterThan(1.8);
+  });
+});
+
+describe("the crawl behind the escape hatch", () => {
+  const ENG: StationAddress = engramAt("eng", "alpha");
+  /** The gallery with view `id` behind its hatch, the player in front of it. */
+  const roomWith = (id: OutsideId): RoomSpec => {
+    const room = atHatch(galleryRoom());
+    return {
+      ...room,
+      escape: { ...room.escape!, outside: OUTSIDE_IDS.indexOf(id) },
+    };
+  };
+  const NAMED = {
+    "/domains": () => ({
+      behavior: [],
+      domains: [
+        {
+          name: "eng",
+          kind: "file",
+          aliases: ["engineering"],
+          when_to_use: ["Route here for builds"],
+        },
+        { name: "pay", kind: "file", when_to_use: ["Salaries"] },
+      ],
+    }),
+  };
+  const WORDS = ["ENG", "ROUTE HERE FOR BUILDS"];
+  /** Opens the hatch onto `id` in `at`, and hands back the session. */
+  const open = (id: OutsideId, at = ENG, options = {}) => {
+    const session = start(options);
+    session.showRoom(roomWith(id), undefined, at);
+    frames(1);
+    tapSpace();
+    return session;
+  };
+  const words = () => renderer.setOutside.mock.calls.at(-1)?.[0];
+
+  it("reads the listing once when it opens, and shows the domain's own words", async () => {
+    // Mutation caught: a fetch before the hatch is opened, on each frame or
+    // on closing it.
+    serve(NAMED);
+    const session = start();
+    session.showRoom(roomWith("crawl"), undefined, ENG);
+    frames(5);
+    await flush();
+    expect(apiMock).not.toHaveBeenCalled();
+    tapSpace();
+    // Until the answer is there, the name alone.
+    expect(words()).toEqual(["ENG"]);
+    frames(30);
+    await flush();
+    expect(words()).toEqual(WORDS);
+    tapSpace();
+    frames(30);
+    tapSpace();
+    await flush();
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(["/domains"]);
+    expect(words()).toEqual(WORDS);
+  });
+
+  it("finds the domain by an alias, and never shows another's words", async () => {
+    serve(NAMED);
+    open("crawl", engramAt("engineering", "alpha"));
+    await flush();
+    expect(words()).toEqual(WORDS);
+    open("crawl", engramAt("secret", "alpha"));
+    await flush();
+    expect(words()).toEqual(["SECRET"]);
+    for (const [lines] of renderer.setOutside.mock.calls)
+      expect(lines.join(" ")).not.toContain("SALARIES");
+  });
+
+  it("asks for nothing behind any other view", async () => {
+    // Mutation caught: the listing read for every hatch.
+    serve(NAMED);
+    for (const id of OUTSIDE_IDS) {
+      if (id === "crawl") continue;
+      open(id);
+      frames(20);
+      await flush();
+      expect(lidOpen()).toBe(1);
+    }
+    expect(apiMock).not.toHaveBeenCalled();
+    for (const [lines] of renderer.setOutside.mock.calls)
+      expect(lines).toEqual([]);
+  });
+
+  it("shows the name alone when the listing fails, and without a client", async () => {
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "Error", "down");
+      },
+    });
+    open("crawl");
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(words()).toEqual(["ENG"]);
+    open("crawl", ENG, { client: null });
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(words()).toEqual(["ENG"]);
+  });
+
+  it("drops an answer that comes after the room was left, and its words with it", async () => {
+    // Mutation caught: one domain's words behind the hatch of another.
+    const slow = deferred<unknown>();
+    serve({ "/domains": () => slow.promise });
+    const session = open("crawl");
+    session.showRoom(roomWith("crawl"), undefined, engramAt("pay", "x"));
+    frames(1);
+    expect(words()).toEqual([]);
+    slow.resolve(NAMED["/domains"]());
+    await flush();
+    expect(words()).toEqual([]);
+    tapSpace();
+    await flush();
+    expect(words()).toEqual(["PAY", "SALARIES"]);
+  });
+
+  it("drops an answer that comes after the session is over", async () => {
+    const slow = deferred<unknown>();
+    serve({ "/domains": () => slow.promise });
+    const session = open("crawl");
+    session.dispose();
+    const count = renderer.setOutside.mock.calls.length;
+    slow.resolve(NAMED["/domains"]());
+    await flush();
+    expect(renderer.setOutside.mock.calls).toHaveLength(count);
+  });
+
+  it("hands the words over again after the GPU was lost, with the lid still open", async () => {
+    // Mutation caught: a crawl without words on the fresh renderer.
+    serve(NAMED);
+    open("crawl");
+    frames(20);
+    await flush();
+    const second = stubRenderer();
+    const canvas = lastCanvas!;
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    renderer = second;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(second.setOutside.mock.calls).toEqual([[WORDS]]);
+    frames(2);
+    expect(lidOpen()).toBe(1);
+  });
+
+  it("draws nothing while the page is paused or the GPU is away", () => {
+    const session = open("garden", ENG, { client: null, onPause: vi.fn() });
+    frames(20);
+    session.pause();
+    renderer.draw.mockClear();
+    frames(20);
+    expect(renderer.draw).not.toHaveBeenCalled();
+    session.resume();
+    frames(1);
+    expect(renderer.draw).toHaveBeenCalled();
+    expect(lidOpen()).toBe(1);
   });
 });
 
@@ -5704,10 +5868,15 @@ describe("live changes (M4 C13 to C19)", () => {
         if (slot === undefined) throw new Error("no edge for a hatch");
         return atHatch({
           ...bare,
-          escape: { slot, variant: 0, outside: 0, seed: 1 },
+          escape: {
+            slot,
+            variant: 0,
+            outside: OUTSIDE_IDS.indexOf("crawl"),
+            seed: 1,
+          },
         });
       };
-      const session = await standIn();
+      const session = await standIn(undefined, { client: null });
       frames(2);
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
       tapSpace();
@@ -5726,6 +5895,8 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(rooms.length).toBeGreaterThan(count);
       expect(shown().escape).toBeDefined();
       expect(lidOpen()).toBe(1);
+      // The words behind it stay too: the last call set them.
+      expect(renderer.setOutside.mock.calls.at(-1)?.[0]).toEqual(["STATION"]);
     });
 
     it("is shut after a reshape", async () => {

@@ -148,7 +148,7 @@ describe("the escape hatch's text", () => {
     const words = ([0, 1] as const).map((variant) => {
       recorded.length = 0;
       const slot = { x: 3, y: 4, side: "n" } as const;
-      buildEscape(fresh(), { slot, variant, outside: 0, seed: 1 }, LOOK);
+      buildEscape(fresh(), { slot, variant, outside: 0, seed: 1 }, LOOK, 0);
       return [...recorded];
     });
     // `markLines` sets its text inside its own module, past this wrapper,

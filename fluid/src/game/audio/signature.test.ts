@@ -12,6 +12,9 @@ import type { Fixture, RoomSpec } from "../world/types";
 import { midiHz, patchLength, type Patch, type Voice } from "./patch";
 import {
   ANSWER_EVERY,
+  CALL_GAP_S,
+  CALL_LAST_S,
+  CALL_NOTE_S,
   FIVE_TONES,
   answers,
   landingPatch,
@@ -69,6 +72,17 @@ describe("the five tones (M4 C24)", () => {
         expect(part[i]!.at).toBeGreaterThan(part[i - 1]!.at);
       }
     }
+  });
+
+  it("plays the call at the timing it exports", () => {
+    // The light dome behind the escape hatch lights its lamps by it.
+    // Mutation caught: a note moved in the patch alone.
+    tonesPatch()
+      .voices.slice(0, 5)
+      .forEach((v, i) => {
+        expect(v.at).toBeCloseTo(i * (CALL_NOTE_S + CALL_GAP_S), 9);
+        expect(v.length).toBe(i === 4 ? CALL_LAST_S : CALL_NOTE_S);
+      });
   });
 
   it("lasts at most 6 s", () => {

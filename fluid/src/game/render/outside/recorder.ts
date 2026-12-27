@@ -1,0 +1,167 @@
+/**
+ * Test support for the views outside: a canvas context that writes down
+ * what is called on it, and one that really paints, since jsdom has none.
+ *
+ * `paintingContext` knows the calls the views use (`brush.ts`): filled
+ * rectangles and filled paths of lines and ellipses, moves, turns, scales
+ * and see-through paint. A pixel is one sample in its middle, with no
+ * smoothing, and `fillText` paints the box its letters stand in, which is
+ * more than the letters, so a limit held here is held on the screen too.
+ */
+
+import { SIDE, type Ctx } from "./brush";
+
+/** What was called on a context, in order, with what it was set to. */
+export type Calls = unknown[][];
+
+/** A context that only keeps a list of its calls and its settings. */
+export function recordingContext(): { ctx: Ctx; calls: Calls } {
+  const calls: Calls = [];
+  const ctx = new Proxy(
+    {},
+    {
+      get:
+        (_, name) =>
+        (...args: unknown[]) => {
+          calls.push([name, ...args]);
+        },
+      set: (_, name, value) => {
+        calls.push(["set", name, value]);
+        return true;
+      },
+    },
+  ) as Ctx;
+  return { ctx, calls };
+}
+
+/** Red, green and blue of `#rgb` or `#rrggbb`. */
+function rgb(colour: string): [number, number, number] {
+  const hex = colour.slice(1);
+  const wide = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
+  if (!/^[0-9a-f]{6}$/.test(wide)) throw new Error(`no colour: ${colour}`);
+  return [0, 2, 4].map((i) => parseInt(wide.slice(i, i + 2), 16)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+/** A context that paints, one sample every `step` pixels each way. */
+export function paintingContext(step = 1): { ctx: Ctx; pixels: Uint8Array } {
+  const n = Math.floor(SIDE / step);
+  const pixels = new Uint8Array(n * n * 3);
+  type Matrix = [number, number, number, number, number, number];
+  let m: Matrix = [1, 0, 0, 1, 0, 0];
+  const stack: { m: Matrix; alpha: number }[] = [];
+  let path: [number, number][] = [];
+  const times = ([a, b, c, d, e, f]: Matrix) => {
+    const [A, B, C, D, E, F] = m;
+    m = [
+      A * a + C * b,
+      B * a + D * b,
+      A * c + C * d,
+      B * c + D * d,
+      A * e + C * f + E,
+      B * e + D * f + F,
+    ];
+  };
+  const to = (x: number, y: number): [number, number] => [
+    m[0] * x + m[2] * y + m[4],
+    m[1] * x + m[3] * y + m[5],
+  ];
+  const state = { fillStyle: "#000", globalAlpha: 1 };
+  /** Fills a closed outline in canvas pixels, by the winding rule. */
+  const paint = (outline: readonly (readonly [number, number])[]) => {
+    const colour = rgb(state.fillStyle);
+    const k = state.globalAlpha;
+    const ys = outline.map((p) => p[1]);
+    const first = Math.max(0, Math.floor(Math.min(...ys) / step));
+    const last = Math.min(n - 1, Math.ceil(Math.max(...ys) / step));
+    for (let row = first; row <= last; row++) {
+      const y = (row + 0.5) * step;
+      const hits: [number, number][] = [];
+      outline.forEach((p, i) => {
+        const q = outline[(i + 1) % outline.length]!;
+        if (p[1] <= y === q[1] <= y) return;
+        const x = p[0] + ((y - p[1]) / (q[1] - p[1])) * (q[0] - p[0]);
+        hits.push([x, q[1] > p[1] ? 1 : -1]);
+      });
+      hits.sort((a, b) => a[0] - b[0]);
+      let wound = 0;
+      hits.forEach(([x, dir], i) => {
+        wound += dir;
+        const next = hits[i + 1];
+        if (wound === 0 || next === undefined) return;
+        const from = Math.max(0, Math.ceil(x / step - 0.5));
+        const until = Math.min(n, Math.ceil(next[0] / step - 0.5));
+        for (let col = from; col < until; col++)
+          for (let c = 0; c < 3; c++) {
+            const at = (row * n + col) * 3 + c;
+            pixels[at] = pixels[at]! * (1 - k) + colour[c]! * k;
+          }
+      });
+    }
+  };
+  const box = (x: number, y: number, w: number, h: number) =>
+    paint([to(x, y), to(x + w, y), to(x + w, y + h), to(x, y + h)]);
+  const calls = {
+    save: () => stack.push({ m, alpha: state.globalAlpha }),
+    restore: () => {
+      const s = stack.pop();
+      if (s === undefined) throw new Error("restore without a save");
+      m = s.m;
+      state.globalAlpha = s.alpha;
+    },
+    translate: (x: number, y: number) => times([1, 0, 0, 1, x, y]),
+    scale: (x: number, y: number) => times([x, 0, 0, y, 0, 0]),
+    rotate: (a: number) =>
+      times([Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0]),
+    fillRect: box,
+    fillText: (text: string, x: number, y: number, width: number) => {
+      const w = Math.min(width, text.length * 9);
+      box(x - w / 2, y - 9, w, 9);
+    },
+    beginPath: () => (path = []),
+    closePath: () => undefined,
+    lineTo: (x: number, y: number) => path.push(to(x, y)),
+    ellipse: (
+      x: number,
+      y: number,
+      rx: number,
+      ry: number,
+      turn: number,
+      from: number,
+      until: number,
+      back = false,
+    ) => {
+      if (rx < 0 || ry < 0) throw new Error("an ellipse of a negative radius");
+      const full = 2 * Math.PI;
+      let way = back ? from - until : until - from;
+      way = way >= full ? full : ((way % full) + full) % full;
+      const parts = Math.max(4, Math.ceil((way / full) * 48));
+      for (let i = 0; i <= parts; i++) {
+        const a = from + ((back ? -way : way) * i) / parts;
+        const [u, v] = [rx * Math.cos(a), ry * Math.sin(a)];
+        path.push(
+          to(
+            x + u * Math.cos(turn) - v * Math.sin(turn),
+            y + u * Math.sin(turn) + v * Math.cos(turn),
+          ),
+        );
+      }
+    },
+    fill: () => paint(path),
+  };
+  const ctx = new Proxy(state, {
+    get: (s, name) => {
+      if (name in s) return s[name as keyof typeof s];
+      if (name in calls) return calls[name as keyof typeof calls];
+      throw new Error(`the painting context has no ${String(name)}`);
+    },
+    set: (s, name, value) => {
+      Object.assign(s, { [name]: value as unknown });
+      return true;
+    },
+  }) as unknown as Ctx;
+  return { ctx, pixels };
+}
