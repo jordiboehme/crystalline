@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 pub use crystalline_core::config::DomainKind;
+use crystalline_core::metrics::PoolUse;
 use crystalline_core::time::Day;
 use crystalline_core::{Engram, slugify};
 use serde::{Deserialize, Serialize};
@@ -4615,14 +4616,20 @@ pub struct TxKey(());
 pub struct Tx<'a> {
     store: &'a dyn Store,
     settled: bool,
+    /// The use of the connection, measured until this guard is gone; what a
+    /// dropped guard still has to roll back is not part of it. `None` while
+    /// metrics are off.
+    _used: Option<PoolUse>,
 }
 
 impl<'a> Tx<'a> {
-    /// The guard over a transaction `store` has just opened.
-    pub(crate) fn new(store: &'a dyn Store) -> Tx<'a> {
+    /// The guard over a transaction `store` has just opened. `used` is the
+    /// use of its connection, which ends with the guard.
+    pub(crate) fn new(store: &'a dyn Store, used: Option<PoolUse>) -> Tx<'a> {
         Tx {
             store,
             settled: false,
+            _used: used,
         }
     }
 

@@ -9,6 +9,7 @@ mod automation;
 mod connect_boundary;
 mod contradictions;
 mod covered;
+mod db_metrics;
 mod disclosures;
 mod dismissal;
 mod embed;

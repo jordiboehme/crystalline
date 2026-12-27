@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use crystalline_core::metrics::{self, DbSystem, Pool, PoolWatch};
 use turso::{Builder, Connection, Database, Row, Value};
 
 use crate::reader::{
@@ -125,6 +126,9 @@ pub struct TursoStore {
     // The read connections beside this writer, `None` on a reader, on an
     // in-memory store and with read connections turned off.
     readers: Option<Arc<ReadPool<TursoStore>>>,
+    // Counts the read connections for the metrics while this store lives.
+    // `None` without readers and with metrics off.
+    _counted: Option<PoolWatch>,
     // The unreadable database this store was opened beside, when
     // `open_resilient` found one and moved it out of the way. `None` for every
     // ordinary open, which is every open but that one.
@@ -216,6 +220,7 @@ impl TursoStore {
             let pool = ReadPool::new(slots).map_err(|e| {
                 IndexError::db(format!("could not start the read connections: {e}"))
             })?;
+            store._counted = pool.watch();
             store.readers = Some(Arc::new(pool));
         }
         Ok(store)
@@ -242,6 +247,7 @@ impl TursoStore {
             coverage: self.coverage.clone(),
             reader_generation: Some(AtomicU64::new(0)),
             readers: None,
+            _counted: None,
             set_aside: None,
         })
     }
@@ -393,6 +399,7 @@ impl TursoStore {
             coverage: Arc::new(CoverageCache::default()),
             reader_generation: None,
             readers: None,
+            _counted: None,
             set_aside: None,
         })
     }
@@ -5708,10 +5715,11 @@ impl Store for TursoStore {
         if !self.conn.is_autocommit() {
             return Err(IndexError::db("a transaction is already open"));
         }
+        let used = metrics::pool_use(Pool::Write, DbSystem::Turso);
         self.conn.execute("BEGIN", ()).await?;
         self.coverage.began();
         crate::reader::txn::opened();
-        Ok(Tx::new(self))
+        Ok(Tx::new(self, Some(used)))
     }
 
     async fn commit_open(&self, _: TxKey) -> Result<()> {
@@ -5825,6 +5833,10 @@ impl ReaderBackend for TursoStore {
 
     fn blocking(&self) -> bool {
         true
+    }
+
+    fn system(&self) -> DbSystem {
+        DbSystem::Turso
     }
 }
 

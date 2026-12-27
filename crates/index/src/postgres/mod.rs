@@ -116,8 +116,10 @@ pub use search::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use async_trait::async_trait;
+use crystalline_core::metrics::{self, DbSystem, Pool, PoolUse, PoolWatch};
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgArguments, PgPoolOptions, PgRow};
 use sqlx::query::Query;
@@ -286,12 +288,58 @@ pub struct PostgresStore {
     // once it is gone. `None` on a reader and without IAM.
     #[cfg_attr(not(feature = "rds-iam"), allow(dead_code))]
     iam_alive: Option<Arc<()>>,
+    // Count the connections of this writer's pool and of its readers' pool
+    // for the metrics while this store lives. Empty on a reader and with
+    // metrics off.
+    counted: Vec<CountedPool>,
 }
 
-/// The read connections of a writer: their pool, for the IAM signer, and the
-/// stores that use it.
+/// Counts the open connections of a pool for the metrics until it is dropped.
+///
+/// The metrics are read on a thread of their own, which must never be the one
+/// that drops the last handle on a pool. So what is read there is a slot, and
+/// this empties the slot when it goes.
+struct CountedPool {
+    slot: Arc<Mutex<Option<PgPool>>>,
+    _watch: PoolWatch,
+}
+
+impl CountedPool {
+    /// `None` while metrics are off.
+    fn new(which: Pool, pool: &PgPool) -> Option<CountedPool> {
+        if !metrics::on() {
+            return None;
+        }
+        let slot = Arc::new(Mutex::new(Some(pool.clone())));
+        let seen = Arc::downgrade(&slot);
+        let read = move || seen.upgrade().map_or((0, 0), |slot| idle_and_used(&slot));
+        Some(CountedPool {
+            slot,
+            _watch: metrics::watch_pool(which, DbSystem::Postgres, Box::new(read)),
+        })
+    }
+}
+
+impl Drop for CountedPool {
+    fn drop(&mut self) {
+        let _pool = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+/// The idle and the used connections of the pool in `slot`, none once it is
+/// empty. Neither number waits for the pool.
+fn idle_and_used(slot: &Mutex<Option<PgPool>>) -> (u32, u32) {
+    let pool = slot.lock().unwrap_or_else(|p| p.into_inner());
+    pool.as_ref().map_or((0, 0), |pool| {
+        let open = pool.size();
+        let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX).min(open);
+        (idle, open - idle)
+    })
+}
+
+/// The read connections of a writer: their pool, for the IAM signer and the
+/// metrics, and the stores that use it.
 struct ReadConnections {
-    #[cfg_attr(not(feature = "rds-iam"), allow(dead_code))]
     pool: PgPool,
     slots: ReadPool<PostgresStore>,
 }
@@ -311,14 +359,18 @@ fn plain_target(url: &str, schema: Option<&str>) -> PgTarget {
 /// runs all its statements on one connection, reproducing Turso's model.
 enum Conn<'a> {
     Pinned(MutexGuard<'a, Option<PoolConnection<Postgres>>>),
-    Owned(PoolConnection<Postgres>),
+    Owned {
+        conn: PoolConnection<Postgres>,
+        /// Ends with the handle. `None` while metrics are off.
+        _used: Option<PoolUse>,
+    },
 }
 
 impl Conn<'_> {
     fn as_mut(&mut self) -> &mut PgConnection {
         match self {
             Conn::Pinned(g) => g.as_mut().expect("pinned connection present"),
-            Conn::Owned(c) => c,
+            Conn::Owned { conn, .. } => conn,
         }
     }
 }
@@ -545,7 +597,11 @@ impl PostgresStore {
             reader_generation: None,
             readers: None,
             iam_alive,
+            counted: Vec::new(),
         };
+        store
+            .counted
+            .extend(CountedPool::new(Pool::Write, &store.pool));
         if readers > 0 {
             let connect = session::connect_options(target, PgRole::Read, opts).await?;
             let read = store.read_pool_at(connect.clone(), readers, opts)?;
@@ -553,6 +609,9 @@ impl PostgresStore {
             if let (Some(iam), Some(alive)) = (&target.iam, &store.iam_alive) {
                 iam::auth_for(iam, &connect)?.register(&read.pool, Arc::downgrade(alive));
             }
+            store
+                .counted
+                .extend(CountedPool::new(Pool::Read, &read.pool));
             store.readers = Some(Arc::new(read.slots));
         }
         Ok(store)
@@ -594,6 +653,7 @@ impl PostgresStore {
                 reader_generation: Some(AtomicU64::new(0)),
                 readers: None,
                 iam_alive: None,
+                counted: Vec::new(),
             })
             .collect();
         let slots = ReadPool::new(slots)
@@ -791,12 +851,42 @@ impl PostgresStore {
             Ok(Conn::Pinned(guard))
         } else {
             drop(guard);
-            let conn = self
-                .pool
-                .acquire()
-                .await
-                .map_err(|e| self.acquire_failed(e))?;
-            Ok(Conn::Owned(conn))
+            let (conn, used) = self.take_for_use().await?;
+            Ok(Conn::Owned { conn, _used: used })
+        }
+    }
+
+    /// Take a connection out of this store's pool. Every connection taken
+    /// while the store runs comes from here: a wait that runs out is counted
+    /// as a timeout, and with `measured` a wait that ends well is recorded.
+    /// The second value says whether it was, so with metrics off a caller
+    /// asks for nothing more.
+    async fn take(&self, measured: bool) -> Result<(PoolConnection<Postgres>, bool)> {
+        let asked = (measured && metrics::on()).then(Instant::now);
+        let conn = self.pool.acquire().await.map_err(|e| {
+            if matches!(e, sqlx::Error::PoolTimedOut) {
+                metrics::pool_timeout(self.which_pool(), DbSystem::Postgres);
+            }
+            self.acquire_failed(e)
+        })?;
+        if let Some(asked) = asked {
+            metrics::pool_wait(self.which_pool(), DbSystem::Postgres, asked.elapsed());
+        }
+        Ok((conn, asked.is_some()))
+    }
+
+    /// [`Self::take`], measured, with the use that starts now.
+    async fn take_for_use(&self) -> Result<(PoolConnection<Postgres>, Option<PoolUse>)> {
+        let (conn, measured) = self.take(true).await?;
+        let used = measured.then(|| metrics::pool_use(self.which_pool(), DbSystem::Postgres));
+        Ok((conn, used))
+    }
+
+    /// Which of the two pools this store takes its connections from.
+    fn which_pool(&self) -> Pool {
+        match self.reader_generation {
+            Some(_) => Pool::Read,
+            None => Pool::Write,
         }
     }
 
@@ -5066,11 +5156,9 @@ impl Store for PostgresStore {
     /// transaction connection: that one goes back to the pool at commit.
     async fn try_work_claim(&self, key: &str) -> Result<Option<WorkClaim>> {
         let id = lock_key(self.schema.as_deref(), key);
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| self.acquire_failed(e))?;
+        // Not a use: the claim keeps the connection for as long as the work
+        // takes, which says nothing about the pool.
+        let (mut conn, _) = self.take(true).await?;
         let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(id)
             .fetch_one(&mut *conn)
@@ -6073,11 +6161,7 @@ impl Store for PostgresStore {
         if guard.is_some() {
             return Err(IndexError::db("a transaction is already open"));
         }
-        let mut c = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| self.acquire_failed(e))?;
+        let (mut c, used) = self.take_for_use().await?;
         sqlx::query("BEGIN")
             .execute(&mut *c)
             .await
@@ -6085,7 +6169,7 @@ impl Store for PostgresStore {
         *guard = Some(c);
         self.coverage.began();
         crate::reader::txn::opened();
-        Ok(Tx::new(self))
+        Ok(Tx::new(self, used))
     }
 
     async fn commit_open(&self, _: TxKey) -> Result<()> {
@@ -6493,6 +6577,10 @@ pub(crate) fn default_readers() -> usize {
 /// none ever runs on the writer's open transaction.
 #[async_trait]
 impl ReaderBackend for PostgresStore {
+    fn system(&self) -> DbSystem {
+        DbSystem::Postgres
+    }
+
     async fn open_read(&self) -> Result<()> {
         if let Some(seen) = &self.reader_generation {
             seen.store(self.coverage.generation(), Ordering::Release);
@@ -6500,11 +6588,9 @@ impl ReaderBackend for PostgresStore {
         // A connection an earlier call left behind is never reused: it may
         // still be inside that call's read transaction.
         self.abandon_read();
-        let mut c = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| self.acquire_failed(e))?;
+        // The wait and the use are measured where the read got its permit
+        // (`ReadPool`).
+        let (mut c, _) = self.take(false).await?;
         sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *c)
             .await
@@ -6626,6 +6712,58 @@ mod tests {
         reader.close_read(false).await;
         drop(lease);
         assert!(store.domain_id("two").await.unwrap().is_none());
+    }
+
+    /// A read that gets no connection of the read pool in time is a timeout
+    /// of that pool. It waited for its permit only, and it was one use.
+    #[tokio::test]
+    async fn a_read_that_gets_no_connection_is_a_timeout_of_the_read_pool() {
+        use super::*;
+        let url = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL").unwrap_or_default();
+        if url.is_empty() {
+            return;
+        }
+        let options = crystalline_core::metrics::Options { domains: false };
+        let recording = crystalline_core::metrics::testing::record_all(options);
+        let scratch = ScratchSchema::new(&url, "rto");
+        let store = PostgresStore::open_in_schema_with_readers(&url, scratch.name(), 1)
+            .await
+            .unwrap();
+        let readers = store.readers.clone().unwrap();
+        let pool = readers.lease().await.unwrap().store().pool.clone();
+        let taken = pool.acquire().await.unwrap();
+        let measured = || {
+            ["wait_time", "use_time", "timeouts"].map(|metric| {
+                recording
+                    .points(&format!("db.client.connection.{metric}"))
+                    .iter()
+                    .map(|point| point.tags[0].1.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The lease above.
+        assert_eq!(measured(), [vec!["read"], vec!["read"], vec![]]);
+        assert!(readers.domain_names().await.is_err());
+        assert_eq!(measured(), [vec!["read"; 2], vec!["read"; 2], vec!["read"]]);
+        drop(taken);
+    }
+
+    /// The thread that sends the metrics may look at a pool right when its
+    /// store closes. What it holds then is no handle on the pool.
+    #[tokio::test]
+    async fn a_closed_store_takes_its_pool_from_the_metrics() {
+        use super::*;
+        let options = metrics::Options { domains: false };
+        let _recording = metrics::testing::record_all(options);
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let counted = CountedPool::new(Pool::Write, &pool).expect("metrics are on");
+        let looked_at = counted.slot.clone();
+        assert!(looked_at.lock().unwrap().is_some());
+        drop(counted);
+        assert!(looked_at.lock().unwrap().is_none());
+        assert_eq!(idle_and_used(&looked_at), (0, 0));
     }
 
     /// A line vector whose stored blob disagrees with its `dims` column is

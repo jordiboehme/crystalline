@@ -32,10 +32,6 @@ pub(super) fn change_gauge(spec: &Spec, change: impl FnOnce(&mut Readings)) {
 /// Ask `read` for points of a gauge at each sending, until the returned
 /// [`Watch`] is dropped. `None` while metrics are off. `read` runs on the
 /// sending thread: it must not panic or wait.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first gauge with a closure uses it")
-)]
 pub(super) fn watch_gauge(
     spec: &Spec,
     read: impl Fn() -> Vec<(Vec<Tag<'static>>, f64)> + Send + Sync + 'static,

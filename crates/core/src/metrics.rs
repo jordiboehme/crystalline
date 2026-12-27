@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use opentelemetry::metrics::{AsyncInstrument, Counter, Histogram, Meter};
 
-use self::gauges::Gauges;
+use self::gauges::{Gauges, Watch, watch_gauge};
 
 mod gauges;
 #[cfg(any(test, feature = "testing"))]
@@ -427,6 +427,98 @@ pub fn job(job: &'static str, domain: Option<&str>, elapsed: Duration) {
     );
 }
 
+/// Which connections of a store a value is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pool {
+    /// The ones that write.
+    Write,
+    /// The read-only ones beside them.
+    Read,
+}
+
+/// The database behind a store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbSystem {
+    Turso,
+    Postgres,
+}
+
+fn pool_tags(pool: Pool, system: DbSystem) -> [Tag<'static>; 2] {
+    let pool = match pool {
+        Pool::Write => "write",
+        Pool::Read => "read",
+    };
+    let system = match system {
+        DbSystem::Turso => "turso",
+        DbSystem::Postgres => "postgresql",
+    };
+    [
+        ("db.client.connection.pool.name", pool.into()),
+        ("db.system.name", system.into()),
+    ]
+}
+
+/// A caller got its connection after it waited `waited` for it.
+pub fn pool_wait(pool: Pool, system: DbSystem, waited: Duration) {
+    let tags = pool_tags(pool, system);
+    record(&POOL_WAIT, waited.as_secs_f64(), &tags);
+}
+
+/// A caller gave up waiting for a connection.
+pub fn pool_timeout(pool: Pool, system: DbSystem) {
+    record(&POOL_TIMEOUTS, 1.0, &pool_tags(pool, system));
+}
+
+/// A connection somebody uses. How long it was used is recorded when this is
+/// dropped, so a use that ends in an error or a panic, or whose future is
+/// dropped, is one use too.
+#[must_use = "the use ends when this is dropped"]
+pub struct PoolUse(Option<(Pool, DbSystem, Instant)>);
+
+/// A use of a connection starts now. While metrics are off this reads no
+/// clock, and nothing is recorded at its end.
+pub fn pool_use(pool: Pool, system: DbSystem) -> PoolUse {
+    PoolUse(on().then(|| (pool, system, Instant::now())))
+}
+
+impl Drop for PoolUse {
+    fn drop(&mut self) {
+        if let Some((pool, system, started)) = self.0 {
+            let used = started.elapsed();
+            record(&POOL_USE, used.as_secs_f64(), &pool_tags(pool, system));
+        }
+    }
+}
+
+/// Keeps the connections of a pool counted until it is dropped.
+#[must_use = "the pool is only counted until this is dropped"]
+pub struct PoolWatch {
+    _watch: Option<Watch>,
+}
+
+/// Count the connections of a pool at each sending: `read` gives how many are
+/// idle and how many are used. It runs on the sending thread, so it must not
+/// panic or wait, and it must not hold the last handle on the pool. While
+/// metrics are off it is never asked.
+pub fn watch_pool(
+    pool: Pool,
+    system: DbSystem,
+    read: Box<dyn Fn() -> (u32, u32) + Send + Sync>,
+) -> PoolWatch {
+    let watch = watch_gauge(&POOL_CONNECTIONS, move || {
+        let (idle, used) = read();
+        [("idle", idle), ("used", used)]
+            .into_iter()
+            .map(|(state, count)| {
+                let mut tags = pool_tags(pool, system).to_vec();
+                tags.push(("db.client.connection.state", state.into()));
+                (tags, f64::from(count))
+            })
+            .collect()
+    });
+    PoolWatch { _watch: watch }
+}
+
 /// How a tool call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolError {
@@ -602,7 +694,7 @@ mod tests {
         ObservableGauge, ObservableUpDownCounter, SyncInstrument,
     };
 
-    use super::gauges::{Reading, change_gauge, watch_gauge};
+    use super::gauges::{Reading, change_gauge};
     use super::testing::{Point, record_all};
     use super::*;
 
@@ -746,6 +838,56 @@ mod tests {
                 point(1.5, &[method, read, ("error.type", "_OTHER")]),
             ]
         );
+    }
+
+    #[test]
+    fn a_connection_names_its_pool_and_its_database() {
+        const POOL: &str = "db.client.connection.pool.name";
+        const SYSTEM: &str = "db.system.name";
+        const STATE: &str = "db.client.connection.state";
+        let recording = record_all(NO_DOMAINS);
+        pool_wait(Pool::Write, DbSystem::Postgres, Duration::from_millis(250));
+        pool_timeout(Pool::Read, DbSystem::Postgres);
+        let using = pool_use(Pool::Read, DbSystem::Turso);
+        let watch = watch_pool(Pool::Read, DbSystem::Turso, Box::new(|| (3, 1)));
+
+        assert_eq!(
+            recording.points(POOL_WAIT.name),
+            [point(0.25, &[(POOL, "write"), (SYSTEM, "postgresql")])]
+        );
+        assert_eq!(
+            recording.points(POOL_TIMEOUTS.name),
+            [point(1.0, &[(POOL, "read"), (SYSTEM, "postgresql")])]
+        );
+        assert_eq!(recording.points(POOL_USE.name), []);
+        std::thread::sleep(Duration::from_millis(5));
+        drop(using);
+        let used = recording.points(POOL_USE.name);
+        assert_eq!(
+            used,
+            [point(used[0].value, &[(POOL, "read"), (SYSTEM, "turso")])]
+        );
+        assert!(used[0].value >= 0.005, "{used:?}");
+
+        let count =
+            |state, count| point(count, &[(POOL, "read"), (SYSTEM, "turso"), (STATE, state)]);
+        assert_eq!(
+            recording.points(POOL_CONNECTIONS.name),
+            [count("idle", 3.0), count("used", 1.0)]
+        );
+        drop(watch);
+        assert_eq!(recording.points(POOL_CONNECTIONS.name), []);
+    }
+
+    #[test]
+    fn a_use_that_starts_while_off_is_not_recorded() {
+        let recording = record_all(NO_DOMAINS);
+        ON.store(false, Ordering::Relaxed);
+        let using = pool_use(Pool::Write, DbSystem::Turso);
+        ON.store(true, Ordering::Relaxed);
+        assert!(using.0.is_none(), "it read the clock");
+        drop(using);
+        assert_eq!(recording.points(POOL_USE.name), []);
     }
 
     #[test]

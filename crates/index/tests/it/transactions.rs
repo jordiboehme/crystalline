@@ -6,6 +6,8 @@
 
 use crystalline_index::{DomainKind, ReadStore, Store, TursoStore};
 
+use crate::db_metrics::{Recording, USE, WAIT, record_all};
+
 /// The message a nested `begin` is refused with, on both backends.
 const NESTED: &str = "a transaction is already open";
 
@@ -92,11 +94,105 @@ async fn a_write_after_a_dropped_transaction_is_not_lost_on_turso() {
     assert!(names.contains(&"after".to_string()), "{names:?}");
 }
 
+/// Three writes in a transaction are one use of `pool`, whichever way it
+/// ends, and it is over when the transaction is. `waits` is what one `begin`
+/// waited for.
+async fn a_transaction_is_measured_once(
+    recording: &Recording,
+    store: &dyn Store,
+    pool: &str,
+    waits: &[&str],
+) {
+    for (done, commit) in [(0, true), (1, false)] {
+        let tx = store.begin().await.unwrap();
+        for name in ["one", "two", "three"] {
+            store
+                .upsert_domain(name, None, DomainKind::Virtual)
+                .await
+                .unwrap();
+        }
+        assert!(store.begin().await.is_err(), "a nested begin is refused");
+        assert_eq!(recording.pools(USE).len(), done, "still in use");
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(recording.pools(USE), vec![pool; done + 1]);
+        assert_eq!(recording.pools(WAIT), waits.repeat(done + 1));
+    }
+}
+
+/// A transaction whose guard is dropped is one use, and so is one whose
+/// future is dropped in the middle.
+async fn a_dropped_transaction_is_measured_once(
+    recording: &Recording,
+    store: &dyn Store,
+    pool: &str,
+) {
+    let tx = store.begin().await.unwrap();
+    std::mem::drop(tx);
+    assert_eq!(recording.pools(USE), [pool]);
+
+    {
+        let (begun, has_begun) = tokio::sync::oneshot::channel();
+        let cut_off = std::pin::pin!(async {
+            let tx = store.begin().await.unwrap();
+            begun.send(()).unwrap();
+            std::future::pending::<()>().await;
+            tx.commit().await.unwrap();
+        });
+        tokio::select! {
+            () = cut_off => unreachable!("it never commits"),
+            begun = has_begun => begun.unwrap(),
+        }
+        assert_eq!(recording.pools(USE), [pool], "still in use");
+    }
+    assert_eq!(recording.pools(USE), [pool, pool]);
+
+    // The next transaction is a use of its own.
+    store.begin().await.unwrap().commit().await.unwrap();
+    assert_eq!(recording.pools(USE), [pool, pool, pool]);
+}
+
+#[tokio::test]
+async fn a_transaction_is_one_use() {
+    let recording = record_all();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    a_transaction_is_measured_once(&recording, &store, "write turso", &[]).await;
+}
+
+#[tokio::test]
+async fn a_dropped_transaction_still_ends_its_use() {
+    let recording = record_all();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    a_dropped_transaction_is_measured_once(&recording, &store, "write turso").await;
+}
+
+/// Turso writes on its one connection: there is no pool to wait for, and a
+/// statement of its own is no transaction.
+#[tokio::test]
+async fn a_turso_statement_outside_a_transaction_is_not_measured() {
+    let recording = record_all();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    store
+        .upsert_domain("one", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    store.domain_names().await.unwrap();
+    assert_eq!(recording.pools(USE).len(), 0);
+    assert_eq!(recording.pools(WAIT).len(), 0);
+}
+
 #[cfg(feature = "postgres")]
 mod postgres {
     use std::time::Duration;
 
-    use crystalline_index::{DomainKind, PostgresStore, Store};
+    use crystalline_index::{DomainKind, PostgresStore, ReadStore, Store};
+
+    use crate::db_metrics::{USE, WAIT, record_all};
+
+    const WRITE: &str = "write postgresql";
 
     async fn open(scratch: &crystalline_index::ScratchSchema) -> PostgresStore {
         PostgresStore::open_in_schema(scratch.url(), scratch.name())
@@ -150,5 +246,44 @@ mod postgres {
         .await
         .expect("the dropped transaction's row lock is gone")
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_transaction_is_one_use_on_postgres() {
+        let Some(scratch) = crate::pg::scratch("txu") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch).await;
+        super::a_transaction_is_measured_once(&recording, &store, WRITE, &[WRITE]).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_transaction_still_ends_its_use_on_postgres() {
+        let Some(scratch) = crate::pg::scratch("txe") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch).await;
+        super::a_dropped_transaction_is_measured_once(&recording, &store, WRITE).await;
+    }
+
+    /// Outside a transaction each statement borrows a connection: one wait
+    /// and one use, also when the statement fails.
+    #[tokio::test]
+    async fn a_statement_outside_a_transaction_is_one_use_on_postgres() {
+        let Some(scratch) = crate::pg::scratch("txs") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch).await;
+        assert_eq!(recording.pools(USE).len(), 0, "the open is not measured");
+        store.domain_names().await.unwrap();
+        assert_eq!(recording.pools(USE), [WRITE]);
+        assert_eq!(recording.pools(WAIT), [WRITE]);
+
+        assert!(store.explain_json("no statement").await.is_err());
+        assert_eq!(recording.pools(USE), [WRITE, WRITE]);
+        assert_eq!(recording.pools(WAIT), [WRITE, WRITE]);
     }
 }
