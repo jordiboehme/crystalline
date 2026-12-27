@@ -1,0 +1,204 @@
+//! Metrics from a real daemon to a receiver on this machine: they are sent,
+//! the last ones at the stop too, and a receiver that does not work holds
+//! neither the start nor the stop.
+//!
+//! The library sends nothing while no number was recorded, so every daemon
+//! here records one by itself ([`SAMPLE`], debug builds only).
+
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+
+use crate::otlp::{Behaviour, Receiver};
+use crate::pg_owner::Serve;
+use crate::service::Env;
+
+/// Makes the daemon count this many visits right after metrics started.
+const SAMPLE: (&str, &str) = ("CRYSTALLINE_TEST_METRICS_SAMPLE", "7");
+const SAMPLED: &str = "crystalline.users.visits";
+
+const ON: (&str, &str) = ("CRYSTALLINE_METRICS", "otlp");
+const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+const INTERVAL: &str = "OTEL_METRIC_EXPORT_INTERVAL";
+
+/// Long enough for a busy machine. Only a test that fails waits this long.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn serve(env: &Env, log: &str, vars: &[(&str, &str)]) -> Serve {
+    // The receiver is on this machine, whatever proxy the shell names.
+    let mut all = vec![SAMPLE, ("NO_PROXY", "*")];
+    all.extend_from_slice(vars);
+    Serve::start_with(env, Some(log), &all)
+}
+
+/// Stop the daemon and answer how long that took.
+fn stop(serve: &mut Serve) -> Duration {
+    let begin = Instant::now();
+    serve.terminate();
+    assert_eq!(serve.wait_exit(PATIENCE), Some(0), "{}", serve.log());
+    begin.elapsed()
+}
+
+fn wait_until(what: &str, serve: &Serve, done: impl Fn() -> bool) {
+    let begin = Instant::now();
+    while !done() {
+        assert!(begin.elapsed() < PATIENCE, "never {what}:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_daemon_sends_its_metrics() {
+    let env = Env::new("mxsend");
+    let receiver = Receiver::start(Behaviour::Take);
+    let mut serve = serve(
+        &env,
+        "info",
+        &[ON, (ENDPOINT, &receiver.url()), (INTERVAL, "500")],
+    );
+    wait_until("sent the number", &serve, || {
+        !receiver.points(SAMPLED).is_empty()
+    });
+    let point = receiver.points(SAMPLED).remove(0);
+    assert_eq!(point.value, 7.0);
+    assert_eq!(point.tags, [("access".into(), "web".into())].into());
+
+    let resource = receiver.resource();
+    let named = |name: &str| resource.get(name).map(String::as_str);
+    let id = std::fs::read_to_string(env.state_dir().join("instance-id")).unwrap();
+    assert_eq!(named("service.name"), Some("crystalline"));
+    assert_eq!(named("service.version"), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(named("service.instance.id"), Some(id.trim()));
+    assert_eq!(named("host.name"), None, "{resource:?}");
+
+    serve.wait_ready();
+    stop(&mut serve);
+}
+
+#[test]
+fn an_inherited_endpoint_alone_sends_nothing() {
+    let env = Env::new("mxoff");
+    let receiver = Receiver::start(Behaviour::Take);
+    let mut serve = serve(
+        &env,
+        "info",
+        &[(ENDPOINT, &receiver.url()), (INTERVAL, "500")],
+    );
+    serve.wait_ready();
+    // Several intervals.
+    std::thread::sleep(Duration::from_secs(2));
+    stop(&mut serve);
+    assert_eq!(receiver.requests(), 0);
+    assert_eq!(receiver.raw(), b"");
+    let log = serve.log();
+    assert!(log.contains("metrics off"), "{log}");
+    assert!(!log.contains("sending the last metrics"), "{log}");
+}
+
+/// How long a new daemon needs to be ready, and then to stop. `busy` waits
+/// for the moment to stop it.
+fn start_and_stop(vars: &[(&str, &str)], busy: impl Fn(&Serve)) -> [Duration; 2] {
+    let env = Env::new("mxbad");
+    let begin = Instant::now();
+    let mut serve = serve(&env, "info", vars);
+    serve.wait_ready();
+    let ready = begin.elapsed();
+    busy(&serve);
+    [ready, stop(&mut serve)]
+}
+
+/// The stop waits at most 2 seconds for the receiver, the start not at all.
+/// Each time is compared with a daemon without metrics on the same machine.
+/// Other work on the machine can only add time, so the best of three tries
+/// counts: a daemon that really waits is late in all of them.
+#[test]
+fn a_bad_receiver_does_not_hold_the_start_or_the_stop() {
+    const MORE: Duration = Duration::from_secs(3);
+    for behaviour in [
+        Behaviour::Refuse,
+        Behaviour::Hang,
+        Behaviour::Slow(Duration::from_secs(5)),
+    ] {
+        let mut best = [Duration::MAX; 2];
+        for _ in 0..3 {
+            let without = start_and_stop(&[], |_| {});
+            let receiver = Receiver::start(behaviour);
+            let vars = [ON, (ENDPOINT, &receiver.url()), (INTERVAL, "500")];
+            let with = start_and_stop(&vars, |serve| {
+                // A sending is under way, or was given up.
+                wait_until("tried to send", serve, || match behaviour {
+                    Behaviour::Refuse => serve.log().contains("metrics could not be sent"),
+                    _ => receiver.requests() > 0,
+                });
+            });
+            eprintln!("{behaviour:?}: [start, stop] {with:?}, without metrics {without:?}");
+            for (best, (with, without)) in best.iter_mut().zip(with.into_iter().zip(without)) {
+                *best = (*best).min(with.saturating_sub(without));
+            }
+            if best.iter().all(|more| *more <= MORE) {
+                break;
+            }
+        }
+        let [start, stop] = best;
+        assert!(
+            start <= MORE,
+            "{behaviour:?}: the start took {start:?} more"
+        );
+        assert!(stop <= MORE, "{behaviour:?}: the stop took {stop:?} more");
+    }
+}
+
+#[test]
+fn the_last_numbers_are_sent_at_stop() {
+    let env = Env::new("mxlast");
+    let receiver = Receiver::start(Behaviour::Take);
+    let mut serve = serve(
+        &env,
+        "info",
+        &[ON, (ENDPOINT, &receiver.url()), (INTERVAL, "60000")],
+    );
+    serve.wait_ready();
+    assert_eq!(receiver.requests(), 0, "nothing is sent before the stop");
+    stop(&mut serve);
+    assert_eq!(receiver.requests(), 1);
+    let sent: Vec<f64> = receiver.points(SAMPLED).iter().map(|p| p.value).collect();
+    assert_eq!(sent, [7.0]);
+}
+
+/// The HTTP client logs the address it connects to, and could sign in with
+/// the user and the password of the address.
+#[test]
+fn a_password_in_the_address_is_neither_logged_nor_sent() {
+    let env = Env::new("mxpw");
+    let receiver = Receiver::start(Behaviour::Take);
+    let address = receiver.url().replace("//", "//kb-agent:hunter2@");
+    let mut serve = serve(
+        &env,
+        "trace",
+        &[ON, (ENDPOINT, &address), (INTERVAL, "500")],
+    );
+    // Twice, so a connection that is used again is covered too.
+    wait_until("sent twice", &serve, || receiver.requests() > 1);
+    serve.wait_ready();
+    stop(&mut serve);
+
+    let log = serve.log();
+    assert!(log.contains("metrics on"), "{log}");
+    assert!(log.contains("hyper_util"), "the client's own lines: {log}");
+    let sent = receiver.raw();
+    assert!(!receiver.points(SAMPLED).is_empty());
+    let base64 = base64::engine::general_purpose::STANDARD;
+    for secret in [
+        "kb-agent".to_string(),
+        "hunter2".to_string(),
+        base64.encode("kb-agent:hunter2"),
+        base64.encode("hunter2"),
+    ] {
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains(&secret)).collect();
+        assert!(lines.is_empty(), "{secret} in the log: {lines:#?}");
+        let in_sent = sent
+            .windows(secret.len())
+            .any(|part| part == secret.as_bytes());
+        assert!(!in_sent, "{secret} was sent");
+    }
+}

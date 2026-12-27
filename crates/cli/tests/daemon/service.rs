@@ -94,7 +94,16 @@ impl Env {
     /// makes the hermeticity explicit rather than lucky. The one test that wants
     /// an endpoint passes `--http <free port>`, and the flag wins over this
     /// variable.
+    ///
+    /// A daemon here sends metrics only when its test asks for it, whatever
+    /// the shell of the developer sets for this server or another program.
     pub(crate) fn apply(&self, cmd: &mut Command) {
+        for (name, _) in std::env::vars_os() {
+            let shown = name.to_string_lossy();
+            if shown.starts_with("OTEL_") || shown.starts_with("CRYSTALLINE_METRICS") {
+                cmd.env_remove(&name);
+            }
+        }
         cmd.env("HOME", &self.dir)
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("XDG_STATE_HOME", self.dir.join("state"))

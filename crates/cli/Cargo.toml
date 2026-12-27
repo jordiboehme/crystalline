@@ -144,6 +144,10 @@ sqlx = { workspace = true }
 toml = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
+# `tests/common/otlp.rs` reads the metrics a real daemon sends.
+opentelemetry-proto = { workspace = true }
+prost = { workspace = true }
+
 # The job test in tests/daemon/service_windows.rs puts its own process in a
 # job that forbids breakaway, to see the daemon's refusal path end to end.
 # The session-end test there finds the daemon's hidden window and sends it

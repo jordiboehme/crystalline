@@ -1058,6 +1058,9 @@ An immutable image with no `config.yaml` to mount or edit configures purely thro
 | `CRYSTALLINE_READ_CONNECTIONS` | n/a, environment only | `0` turns the read connections off. By default a store opens four read connections beside its writer, so a search or a read does not wait for a sync or a write: on Turso four more connections of the index file, on Postgres a second pool of four connections beside the four writer connections. With `0` every read goes through the writer again, as before 0.32.1. Read once when the store opens |
 | `CRYSTALLINE_EMBED_THREADS` | n/a, environment only | A positive whole number: how many threads the embedding model uses. By default the model picks its own count. When the process may use fewer CPUs than the machine has cores, a container CPU limit for example, the count follows that limit. `RAYON_NUM_THREADS`, when set to a positive number, wins and this variable is ignored with a warning. `CANDLE_CPU_MASK` also keeps the default. A value that is not a positive number is ignored with a warning. A value above 4 times the usable CPUs is lowered to that, with a warning. The start-up log says which count is used. Read once at start |
 | `CRYSTALLINE_LOG_FORMAT` | n/a, environment only | `json` writes one JSON object per line, with `timestamp`, `level`, `message` and `target` at the top level. Datadog and similar tools read `level` as the log status. `text` or unset keeps the plain format. Any other value keeps text and logs one warning. The startup lines of a foreground `serve` are JSON too. Applies to the daemon and to every command. Read once at start |
+| `CRYSTALLINE_METRICS` | n/a, environment only | `otlp` sends metrics to an OpenTelemetry receiver. `off` or unset sends nothing. Any other value logs a warning and sends nothing. Read once when the daemon starts. See [Metrics](#metrics) |
+| `CRYSTALLINE_METRICS_DOMAINS` | n/a, environment only | `true` adds the names of domains to the metrics. Default `false`. Works only with `CRYSTALLINE_METRICS=otlp` |
+| `CRYSTALLINE_METRICS_USAGE` | n/a, environment only | `true` adds metrics about how much the server is used. Default `false`. Works only with `CRYSTALLINE_METRICS=otlp` |
 | `CRYSTALLINE_DOMAIN_<NAME>` | a domain rooted at that path, overlay only | never written to `config.yaml` |
 | `CRYSTALLINE_DOMAIN_<NAME>_ORIGIN` | `owner/repo[/subpath][@branch]` | bootstraps the domain on first start. Without `@branch` the domain tracks `main`, not the repository's default branch: the variable is read at startup with no call to GitHub, so name the branch when it is not `main`. A repository name GitHub cannot have, or a subfolder with a `..`, `.` or empty segment, stops the start with a message naming the variable |
 | `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` | `overlay`, the only value it takes | puts the domain in review mode: every write joins its author's own draft and the folder goes on saying what the team reviewed. Pair it with an origin - the `_ORIGIN` variable here, or an origin in `config.yaml` for a domain the file defines - because a reviewed change is proposed to the team on GitHub, and a reviewing domain with no origin collects drafts nobody can propose. The mode is taken as written: `crystalline domain review` refuses to turn it on without an origin, but a variable and a hand-edited config are believed. Any other value refuses at startup naming the variable, rather than being read as off |
@@ -1116,6 +1119,48 @@ Some `RUST_LOG` examples:
 - `RUST_LOG=info,xet=warn,rmcp=warn,crystalline_engine::timing=debug` adds every job pass with its time.
 - `RUST_LOG=info,xet=warn,rmcp=warn,crystalline_engine=debug` adds the routine lines of the engine.
 - `RUST_LOG=info,xet=warn,rmcp=debug` adds the MCP library's own lines. Its error for an answer to a client that already left (`fail to response message` with `channel closed`) is never written: it is normal and nothing can be done about it.
+
+### Metrics
+
+The daemon can send metrics to a receiver that takes OpenTelemetry (OTLP), such as an OpenTelemetry Collector or a Datadog Agent. This is off by default. Two variables turn it on:
+
+```bash
+CRYSTALLINE_METRICS=otlp
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+The receiver must take OTLP over HTTP with protobuf, which is usually port 4318. gRPC (port 4317) does not work. `OTEL_EXPORTER_OTLP_ENDPOINT` alone turns nothing on, because it is often set for other programs. The start then logs `metrics off` with the reason.
+
+Three variables belong to Crystalline:
+
+| Variable | What it does |
+|---|---|
+| `CRYSTALLINE_METRICS` | `otlp` turns metrics on. `off` or unset means nothing is sent |
+| `CRYSTALLINE_METRICS_DOMAINS` | `true` adds the names of domains. Default `false` |
+| `CRYSTALLINE_METRICS_USAGE` | `true` adds metrics about how much the server is used. Default `false` |
+
+Everything else uses the standard OpenTelemetry variables:
+
+| Variable | What it does |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the address of the receiver. `/v1/metrics` is added to it. Default `http://localhost:4318` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | headers for every request, as `name=value` pairs with commas between them, for example an API key |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | how long one sending may take, in milliseconds. Default `10000` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | only `http/protobuf`, which is the default. Any other value keeps metrics off, with a warning |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` (default), `delta` or `lowmemory`. Datadog recommends `delta` |
+| `OTEL_METRIC_EXPORT_INTERVAL` | the time between two sendings, in milliseconds. Default `60000` |
+| `OTEL_SERVICE_NAME` | the name of the service. Default `crystalline` |
+| `OTEL_RESOURCE_ATTRIBUTES` | more facts about this server, as `name=value` pairs with commas between them |
+
+The endpoint, the headers, the timeout and the protocol also have a form for metrics only, for example `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. It wins over the general one. That address is used as it is, so write the whole path. An interval or a time limit that cannot be used, such as `0` or `10s`, is replaced by the default, with a warning. Metrics are always sent without compression.
+
+A user or a password in the address is not sent. The start logs a warning about it. Use `OTEL_EXPORTER_OTLP_HEADERS` to sign in to a receiver.
+
+Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
+
+A receiver that is down, slow or does not answer does not hold up the server. The start does not wait for it. The log has one warning `metrics could not be sent`, at most one every 10 minutes, and one line `metrics are sent again` when it works again. When the daemon stops, it sends the last numbers and waits at most 2 seconds for the receiver.
+
+Only the daemon (`crystalline serve`) sends metrics. The other commands never do.
 
 ## Private domains
 

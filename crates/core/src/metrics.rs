@@ -366,9 +366,17 @@ fn key_values(tags: Vec<Tag<'_>>) -> Vec<KeyValue> {
         .collect()
 }
 
+/// Count `visits` visits that never happened, so a test with a real daemon has
+/// a number to look for: nothing is sent while none was recorded. Debug builds
+/// only, and only the daemon's test seam calls it.
+#[cfg(debug_assertions)]
+pub fn sample(visits: u32) {
+    record(&USERS_VISITS, visits.into(), &[("access", "web".into())]);
+}
+
 /// Record one value of a histogram or add `value` to a counter.
 #[cfg_attr(
-    not(test),
+    not(any(test, debug_assertions)),
     expect(dead_code, reason = "the first recording function uses it")
 )]
 fn record(spec: &Spec, value: f64, given: &[Tag<'_>]) {

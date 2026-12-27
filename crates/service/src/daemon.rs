@@ -154,6 +154,23 @@ async fn test_parent_gone() -> &'static str {
     futures::future::pending().await
 }
 
+/// How long a stop waits for the last metrics. A receiver that needs longer
+/// does not get them.
+const LAST_METRICS_WAIT: Duration = Duration::from_secs(2);
+
+/// Record the number a test asked for, so its daemon has something to send
+/// ([`crystalline_core::metrics::sample`]). Only a debug build has it, and
+/// without the variable it does nothing.
+#[cfg(debug_assertions)]
+fn record_test_sample() {
+    if let Some(visits) = std::env::var("CRYSTALLINE_TEST_METRICS_SAMPLE")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+    {
+        crystalline_core::metrics::sample(visits);
+    }
+}
+
 /// A tracked live session.
 #[derive(Clone, serde::Serialize)]
 struct SessionInfo {
@@ -580,6 +597,12 @@ pub async fn run_serve(
     // directory itself was pointed at by the CLI before the runtime started
     // (see `temp_store::point_at_state_dir`).
     crate::temp_store::sweep_at_startup();
+
+    // Only the daemon that owns this state folder sends metrics, a standby
+    // too. This neither connects nor waits for the receiver.
+    let metrics = crate::metrics::start(&instance_id);
+    #[cfg(debug_assertions)]
+    record_test_sample();
 
     // The stop signal, made before anything can listen for it: on Postgres
     // the control socket and the HTTP endpoint answer before the daemon's
@@ -1398,6 +1421,13 @@ pub async fn run_serve(
 
     departure.step("waiting for the accept loop");
     let _ = accept.await;
+
+    // No new session from here on, so what is recorded now is nearly
+    // everything. It blocks, and gives up on a receiver that does not answer.
+    if let Some(metrics) = metrics {
+        departure.step("sending the last metrics");
+        let _ = tokio::task::spawn_blocking(move || metrics.finish(LAST_METRICS_WAIT)).await;
+    }
 
     // Release every host lock this instance holds so a successor daemon acquires
     // immediately instead of waiting out the stale threshold. A no-op when this

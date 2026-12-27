@@ -308,6 +308,11 @@ pub const RESERVED_VARS: &[&str] = &[
     "CRYSTALLINE_TEST_UPDATE_KEY",
     #[cfg(debug_assertions)]
     "CRYSTALLINE_TEST_UPDATE_METHOD",
+    // The number a debug-build daemon records when it sends metrics
+    // (`record_test_sample` in the service crate's daemon). Reserved and
+    // gated for the same reasons as the updater's seams.
+    #[cfg(debug_assertions)]
+    "CRYSTALLINE_TEST_METRICS_SAMPLE",
     // `crystalline_remote::token`'s boolean kill switch
     // (`refuse_real_keychain`): set, it refuses the real OS keychain
     // backend everywhere in that module and falls back to the file store at
@@ -1860,7 +1865,7 @@ mod tests {
         ] {
             assert!(is_reserved(name), "{name}");
         }
-        // The updater's seams exist in debug builds only, and so do their
+        // These seams exist in debug builds only, and so do their
         // reservations (a release binary must not carry the names).
         #[cfg(debug_assertions)]
         for name in [
@@ -1868,6 +1873,7 @@ mod tests {
             "CRYSTALLINE_TEST_UPDATE_DOWNLOAD",
             "CRYSTALLINE_TEST_UPDATE_KEY",
             "CRYSTALLINE_TEST_UPDATE_METHOD",
+            "CRYSTALLINE_TEST_METRICS_SAMPLE",
         ] {
             assert!(is_reserved(name), "{name}");
         }
