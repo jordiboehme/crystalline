@@ -10,9 +10,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
+use crystalline_core::metrics::SPECS;
+
 use crate::otlp::{Behaviour, Receiver};
 use crate::pg_owner::Serve;
-use crate::service::Env;
+use crate::service::{Env, PgScratch};
+
+use self::day::{DOMAIN, Day, PRIVATE, PROGRAM};
+
+mod day;
 
 /// Makes the daemon count this many visits right after metrics started.
 const SAMPLE: (&str, &str) = ("CRYSTALLINE_TEST_METRICS_SAMPLE", "7");
@@ -323,4 +329,123 @@ fn a_password_in_the_address_is_neither_logged_nor_sent() {
         assert!(lines.is_empty(), "{private} in the log: {lines:#?}");
         assert!(was_sent(private), "{private} did not reach the receiver");
     }
+}
+
+/// The metrics [`Day::live`] cannot make a daemon send, each with its reason.
+/// A new metric is either sent there or gets a line here.
+const NOT_REACHED: &[(&str, &str)] = &[(
+    "db.client.connection.timeouts",
+    "only Postgres has a limit for the wait, and it is over only when every connection is taken",
+)];
+
+/// A day in `env` with the names of the domains sent or not, and everything
+/// that must hold for what was sent: there is a point for every metric, with
+/// its own tags only, and none of the names is in it.
+fn a_day_names_nobody(env: Env, domains: bool) -> (Env, Day) {
+    let wanted = if domains { "true" } else { "false" };
+    let (env, mut day) = Day::begin(
+        env,
+        Receiver::start(Behaviour::Take),
+        &[("CRYSTALLINE_METRICS_DOMAINS", wanted)],
+    );
+    day.live();
+    for spec in SPECS {
+        if NOT_REACHED.iter().any(|(name, _)| *name == spec.name) {
+            let sent = day.receiver.points(spec.name);
+            assert!(sent.is_empty(), "{} is reached: {sent:?}", spec.name);
+        } else {
+            day.wait_until_sent(spec.name);
+        }
+    }
+    wait_until("told the program", &day.serve, || {
+        let actions = day.receiver.points("crystalline.users.actions");
+        actions.iter().any(|point| point.tags["access"] == PROGRAM)
+    });
+    stop(&mut day.serve);
+
+    for name in day.receiver.names() {
+        let spec = SPECS.iter().find(|spec| spec.name == name);
+        let spec = spec.unwrap_or_else(|| panic!("{name} is not in the table"));
+        for point in day.receiver.points(&name) {
+            for tag in point.tags.keys() {
+                let known = spec.tags.contains(&tag.as_str()) && (domains || tag != "domain");
+                assert!(known, "{name} has the tag {tag}");
+            }
+        }
+    }
+    let resource: Vec<String> = day.receiver.resource().into_keys().collect();
+    let own = ["service.instance.id", "service.name", "service.version"];
+    let library = |name: &String| name.starts_with("telemetry.sdk.");
+    let ours: Vec<&String> = resource.iter().filter(|name| !library(name)).collect();
+    assert_eq!(ours, own);
+
+    assert_eq!(day.sent_of(PRIVATE), [""; 0], "sent, and names somebody");
+    (env, day)
+}
+
+/// The accounts, the engrams, the searches, the runs and GitHub all have
+/// names, and a metric has none of them.
+#[test]
+fn nothing_received_names_anybody() {
+    let (_env, day) = a_day_names_nobody(Env::new("mxday"), false);
+    assert_eq!(day.sent_of(&[DOMAIN]), [""; 0]);
+}
+
+#[test]
+fn the_domain_name_is_sent_only_when_asked() {
+    let (_env, day) = a_day_names_nobody(Env::new("mxdom"), true);
+    for spec in SPECS.iter().filter(|spec| spec.tags.contains(&"domain")) {
+        let points = day.receiver.points(spec.name);
+        let named = points
+            .iter()
+            .filter_map(|point| point.tags.get("domain"))
+            .any(|domain| domain == DOMAIN);
+        assert!(named, "{} does not name the domain: {points:?}", spec.name);
+    }
+}
+
+/// The same with the index and the accounts in Postgres. Skipped without
+/// `CRYSTALLINE_TEST_POSTGRES_URL`.
+#[test]
+fn a_daemon_on_postgres_sends_its_metrics() {
+    let Some(pg) = PgScratch::new("mxpg") else {
+        return;
+    };
+    let (_env, day) = a_day_names_nobody(Env::new("mxpg").on_postgres(&pg), false);
+    assert_eq!(day.sent_of(&[DOMAIN]), [""; 0]);
+    for metric in [
+        "db.client.connection.wait_time",
+        "db.client.connection.use_time",
+        "db.client.connection.count",
+    ] {
+        let points = day.receiver.points(metric);
+        for pool in ["read", "write"] {
+            let sent = points.iter().any(|point| {
+                point.tags["db.client.connection.pool.name"] == pool
+                    && point.tags["db.system.name"] == "postgresql"
+            });
+            assert!(sent, "{metric} of the {pool} pool: {points:?}");
+        }
+    }
+}
+
+/// A sending to a receiver that never answers hangs for two minutes here. A
+/// request that waited for it would take as long.
+#[test]
+fn a_request_keeps_its_time_while_the_receiver_hangs() {
+    const LONGEST: Duration = Duration::from_secs(60);
+    let (_env, day) = Day::begin(
+        Env::new("mxhang"),
+        Receiver::start(Behaviour::Hang),
+        &[("OTEL_EXPORTER_OTLP_TIMEOUT", "120000")],
+    );
+    wait_until("tried to send", &day.serve, || day.receiver.requests() > 0);
+    let begin = Instant::now();
+    let written = day.write_engram(PROGRAM);
+    assert_eq!(written["result"]["isError"], false, "{written}");
+    let found = day.search_over_mcp(PROGRAM);
+    assert_eq!(found["result"]["isError"], false, "{found}");
+    let needed = begin.elapsed();
+    assert!(needed < LONGEST, "a write and a search took {needed:?}");
+    assert_eq!(day.receiver.requests(), 1, "the first sending still hangs");
 }

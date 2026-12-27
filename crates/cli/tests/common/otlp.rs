@@ -3,7 +3,7 @@
 //! a test can also show what is never sent.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -107,6 +107,22 @@ impl Receiver {
             .filter_map(|metric| metric.data)
             .flat_map(points_of)
             .collect()
+    }
+
+    /// The names of all metrics that arrived.
+    pub fn names(&self) -> BTreeSet<String> {
+        self.sent()
+            .into_iter()
+            .flat_map(|request| request.resource_metrics)
+            .flat_map(|resource| resource.scope_metrics)
+            .flat_map(|scope| scope.metrics)
+            .map(|metric| metric.name)
+            .collect()
+    }
+
+    /// Everything that was sent, read from the protobuf and written as text.
+    pub fn text(&self) -> String {
+        format!("{:?}", self.sent())
     }
 
     /// The attributes of the sender in the newest request.
