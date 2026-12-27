@@ -1,7 +1,10 @@
 """Prices for the cost cap: genai-prices' bundled data first, then REVERIE_PRICE_*."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic_ai.usage import RequestUsage, RunUsage
@@ -215,3 +218,22 @@ def test_a_cost_reads_in_a_sentence(
 ) -> None:
     meter = pricing.Meter(requests=requests, cost=Decimal(cost), cost_error=error)
     assert meter.cost_text() == text
+
+
+# --- what a run reports to the server ----------------------------------------
+
+# Shared with Crystalline's own test (reverie_drift.rs). A cost is read as the number written,
+# never as a float.
+USAGES: list[dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "run-outcomes.json").read_text("utf-8"),
+    parse_float=Decimal,
+)["usages"]
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in USAGES if c["meter"] is not None], ids=lambda c: c["name"]
+)
+def test_the_report_of_a_shared_case(case: dict[str, Any]) -> None:
+    sent = case["sent"]
+    model = sent[0]["model"] if sent else KNOWN
+    assert pricing.Meter(**case["meter"]).report(model) == sent

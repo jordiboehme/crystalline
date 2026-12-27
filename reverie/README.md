@@ -489,6 +489,9 @@ Fields that say why something failed:
 | `hint` | What to check. |
 | `elapsed` | How long the step took. |
 
+The record a run sends to the server holds what it used: the model, the tokens and, when it is known, the cost. A run
+without an answer from the model sends none. A server before 0.42.0 ignores it.
+
 Every run that took a lease writes one line with its duration and its cost: `run_outcome`, or `run_not_started` when the
 agent could not start. The sentence says both, for example "the evolve run on team ended: done, 3 items, after 4m 12s,
 about $0.42". A run that broke with an unexpected error has the line too, with `ended` `crashed`, and `run_error`

@@ -79,7 +79,8 @@ marked below.
 | A busy take is refused with `already running` or a text that starts `runs on `. | engine `:32`, `:619`; run.rs `:530` (`is_busy`) | `ctl.py` (`is_busy`) |
 | The renew answers `{renewed: true, renew_secs}`. | engine `:812` | `ctl.py` |
 | Renew, release, record and share each name `domain` and the lease `token`; the record also carries `report`, the share `summary`. | `crates/service/src/automation_ctl.rs:153-175` | `ctl.py` |
-| The report is `{started_at, outcome, done, summary, failure_kind?}`. | core `:179` (`RunReport`) | `run.py` |
+| The report is `{started_at, outcome, done, summary, failure_kind?, usage?}`. | core `:179` (`RunReport`) | `run.py` |
+| `usage?` is a list with one entry per model: `model` and, each optional, `input` (without the cached tokens), `output`, `cache_read`, `cache_write`, `cost_microusd` (millionths of a US dollar) and `billing` (`api` or `plan`). The server leaves out a wrong value and keeps the record. A server before 0.42.0 ignores the field. | core `usage.rs` (`ModelUsage`, `read_usage`) | `pricing.py` (`Meter.report`), `run.py` |
 | Outcomes are `done`, `stopped_at_cap`, `failed`, `nothing_due`, `expired`; failure kinds `deterministic`, `transient`. | core `:150-170` (`RunOutcome`), `:74` (`FailureKind`) | `judge.py` |
 | A share answers with the outcome `shared`, `no_origin` or `nothing_to_share`. | engine `:1137`, `:1027`, `:1055` (`automation_share` at `:1013`) | `run.py` |
 | The record releases the lease. | engine `:856` (`automation_run_record`) | `run.py` |

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use crystalline_core::automation::HEADLESS_READ_TOOLS;
+use crystalline_core::automation::{HEADLESS_READ_TOOLS, read_usage};
 use crystalline_service::mcp::{RUN_DOMAIN_HEADER, RUN_LOOP_HEADER, run_domain_header_value};
 use serde::Deserialize;
 
@@ -154,6 +154,16 @@ struct Cases {
     summaries: Vec<SummaryCase>,
     outcomes: Vec<OutcomeCase>,
     run_domain_headers: Vec<HeaderCase>,
+    usages: Vec<UsageCase>,
+}
+
+/// What Reverie sends as `usage` and what the server keeps of it. `meter`,
+/// which only Reverie's `test_pricing.py` reads, is what it is made from.
+#[derive(Deserialize)]
+struct UsageCase {
+    name: String,
+    sent: serde_json::Value,
+    kept: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +241,21 @@ fn the_run_domain_header_is_written_as_the_shared_cases_say() {
             "{}: change reverie/tests/fixtures/run-outcomes.json and \
              run_domain_header in reverie/src/reverie/contract.py in the same change",
             case.domain
+        );
+    }
+}
+
+#[test]
+fn the_usage_reverie_sends_is_kept_as_the_shared_cases_say() {
+    let cases = cases().usages;
+    assert!(!cases.is_empty(), "run-outcomes.json has no usages");
+    for case in cases {
+        let kept = serde_json::to_value(read_usage(&case.sent).0).expect("usage writes");
+        assert_eq!(
+            kept, case.kept,
+            "{}: change reverie/tests/fixtures/run-outcomes.json and \
+             Meter.report in reverie/src/reverie/pricing.py in the same change",
+            case.name
         );
     }
 }

@@ -7,7 +7,8 @@ are used.
 """
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from genai_prices import calc_price
 from genai_prices.data_snapshot import get_snapshot
@@ -110,6 +111,28 @@ class Meter:
             raise
         finally:
             self.cost_error = self.cost_error or error
+
+    def report(self, model_id: str) -> list[dict[str, Any]]:
+        """The `usage` of the run record: an entry for the run's one model, none without an
+        answer. `input` is without the cached tokens, and the cost is in millionths of a US
+        dollar, left out when it is unknown.
+        """
+        if self.requests == 0:
+            return []
+        read, written = self.cache_read_tokens, self.cache_write_tokens
+        entry: dict[str, Any] = {
+            "model": model_id,
+            "input": max(self.input_tokens - read - written, 0),
+            "output": self.output_tokens,
+            "cache_read": read,
+            "cache_write": written,
+            # Bedrock is paid per call.
+            "billing": "api",
+        }
+        if self.cost_error is None:
+            millionths = (self.cost * _MTOK).to_integral_value(rounding=ROUND_HALF_UP)
+            entry["cost_microusd"] = int(millionths)
+        return [entry]
 
     def cost_text(self) -> str:
         """The cost in the words of a log sentence."""
