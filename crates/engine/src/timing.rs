@@ -175,7 +175,8 @@ mod tests {
         );
     }
 
-    /// The values of the `job` tag, read from the places that measure one.
+    /// The values of the `job` tag, read from the places that measure one. The
+    /// name stands there as a literal, right after the bracket.
     #[test]
     fn the_jobs_have_exactly_these_names() {
         fn sources(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
@@ -189,9 +190,22 @@ mod tests {
                         .split("#[cfg(test)]\nmod ")
                         .next()
                         .unwrap_or_default();
-                    for call in ["Pass::start(\"", "Pass::of(\"", "Measured::new(\""] {
+                    for call in ["Pass::start(", "Pass::of(", "Measured::new("] {
                         for after in code.split(call).skip(1) {
-                            found.insert(after.split('"').next().unwrap().to_string());
+                            // A name from anywhere else is one this list
+                            // would miss.
+                            let name = after
+                                .strip_prefix('"')
+                                .and_then(|text| text.split_once('"'))
+                                .map(|(name, _)| name);
+                            let Some(name) = name else {
+                                let line = after.lines().next().unwrap_or_default();
+                                panic!(
+                                    "{}: the job in `{call}{line}` is no literal on that line",
+                                    path.display()
+                                );
+                            };
+                            found.insert(name.to_string());
                         }
                     }
                 }

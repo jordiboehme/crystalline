@@ -1907,8 +1907,17 @@ mod job_tests {
     #[tokio::test]
     async fn evolve_findings_names_the_domain_only_when_one_was_asked_for() {
         assert_eq!(
-            swept(true, &[&["two"], &["one", "two"], &[], &["nobody"]]).await,
-            [sweep(Some("two")), sweep(None), sweep(None)]
+            swept(
+                true,
+                &[&["two"], &["two", "two"], &["one", "two"], &[], &["nobody"]]
+            )
+            .await,
+            [
+                sweep(Some("two")),
+                sweep(Some("two")),
+                sweep(None),
+                sweep(None)
+            ]
         );
     }
 
