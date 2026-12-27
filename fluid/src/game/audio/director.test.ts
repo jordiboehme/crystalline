@@ -4,11 +4,13 @@ import { CROSSFADE_S } from "./ambience";
 import type { Cue } from "./cues";
 import {
   DIAL_FADE_S,
+  HOVER_FADE_S,
   RIDE_FADE_S,
   VOICE_CAP,
   createDirector,
 } from "./director";
 import { createMixer, type Mixer } from "./mixer";
+import { hoverPatch } from "./effects";
 import { DTMF } from "./modem";
 import { midiHz } from "./patch";
 import {
@@ -588,5 +590,147 @@ describe("createDirector", () => {
     expect(ctx.state).toBe("suspended");
     director.resume();
     expect(ctx.state).toBe("running");
+  });
+});
+
+describe("createDirector's hum of the board", () => {
+  const on: Cue = { kind: "hover", on: true };
+  const off: Cue = { kind: "hover", on: false };
+  /** The level of every hum the board has made, by its first voice's pitch. */
+  const hums = (ctx: FakeAudioContext, mixer: Mixer) => {
+    const hz = hoverPatch().voices[0]!.pitch[0]!.value;
+    const voices = ctx
+      .ofKind("oscillator")
+      .filter(
+        (o) =>
+          o.frequency.events.length === 1 && o.frequency.events[0]![1] === hz,
+      );
+    return levelsInto(ctx, bus(mixer, "effects")).filter((level) =>
+      voices.some((v) =>
+        v.connections.some((env) =>
+          (env as FakeNode).connections.includes(level),
+        ),
+      ),
+    );
+  };
+
+  // Mutation caught: a second loop on a second `on`, one left over after
+  // `off`, or the start sound played again.
+  it("runs one loop from on to off, whatever is asked twice", () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    const effects = bus(mixer, "effects");
+    director.cue(on);
+    // The start sound and the loop.
+    expect(levelsInto(ctx, effects)).toHaveLength(2);
+    director.cue(on);
+    expect(levelsInto(ctx, effects)).toHaveLength(2);
+    const [hum, ...more] = hums(ctx, mixer);
+    expect(more).toHaveLength(0);
+    expect(stopped(hum!)).toBe(false);
+    ctx.currentTime = 3;
+    director.cue(off);
+    expect(fadeOf(hum!)).toEqual([0, 3 + HOVER_FADE_S]);
+    // The stop sound, once.
+    expect(levelsInto(ctx, effects)).toHaveLength(3);
+    director.cue(off);
+    expect(levelsInto(ctx, effects)).toHaveLength(3);
+    // The next ride has a hum of its own.
+    director.cue(on);
+    expect(hums(ctx, mixer).filter((l) => !stopped(l))).toHaveLength(1);
+  });
+
+  // Mutation caught: a room entry (a reshape sends one too) that stops the
+  // hum or starts another.
+  it("hums on through a room cue", () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue(on);
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue({ kind: "room", ambience: "dim", seed: 2 });
+    expect(hums(ctx, mixer)).toHaveLength(1);
+    expect(stopped(hums(ctx, mixer)[0]!)).toBe(false);
+  });
+
+  // Mutation caught: one slot for both hums, so the lift's arrival cuts the
+  // board's or the board's `off` the lift's.
+  it("keeps apart from the lift's hum", async () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    director.cue(on);
+    const [hum] = hums(ctx, mixer);
+    director.cue({ kind: "ride", phase: "depart" });
+    const lift = levelsInto(ctx, bus(mixer, "effects")).at(-1)!;
+    expect(stopped(hum!)).toBe(false);
+    director.cue({ kind: "ride", phase: "arrive" });
+    await microtasks();
+    expect(stopped(lift)).toBe(true);
+    expect(stopped(hum!)).toBe(false);
+    director.cue({ kind: "ride", phase: "depart" });
+    const next = levelsInto(ctx, bus(mixer, "effects")).at(-1)!;
+    director.cue(off);
+    expect(stopped(hum!)).toBe(true);
+    expect(stopped(next)).toBe(false);
+  });
+
+  // Mutation caught: the hum left playing after the route went.
+  it("stops on dispose", () => {
+    const { ctx, mixer, director } = setup();
+    director.cue(on);
+    const [hum] = hums(ctx, mixer);
+    director.dispose();
+    expect(stopped(hum!)).toBe(true);
+  });
+
+  // Mutation caught: mute dropping the cue, so the ride stays silent when
+  // sound comes back.
+  it("runs on into a silent master under mute", () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    expect(director.toggleMute()).toBe(true);
+    director.cue(on);
+    expect(mixer.muted).toBe(true);
+    const [hum] = hums(ctx, mixer);
+    expect(stopped(hum!)).toBe(false);
+    // Mute is remembered between directors: leave it as it was found.
+    expect(director.toggleMute()).toBe(false);
+    expect(hums(ctx, mixer)).toHaveLength(1);
+    expect(stopped(hum!)).toBe(false);
+  });
+
+  // Mutation caught: the hum left out of `held()`, or dropped at the cap
+  // like a one-shot.
+  it("counts under VOICE_CAP and is never the one dropped", () => {
+    const { ctx, mixer, director } = setup();
+    disposers.push(() => director.dispose());
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue({ kind: "ride", phase: "depart" });
+    director.cue(on);
+    for (let n = 0; n < 40; n++)
+      director.cue({ kind: "step", foot: 0, run: false, n });
+    const live = [
+      ...levelsInto(ctx, bus(mixer, "ambience")),
+      ...levelsInto(ctx, bus(mixer, "effects")),
+    ].filter((l) => !stopped(l));
+    expect(live).toHaveLength(VOICE_CAP);
+    expect(stopped(hums(ctx, mixer)[0]!)).toBe(false);
+  });
+
+  // Mutation caught: a ride that began before the context ran staying
+  // without its hum to the end, or one that is over humming after a click.
+  it("starts the hum of a ride still on once a click makes the context", () => {
+    for (const over of [false, true]) {
+      const ctx = new FakeAudioContext();
+      const mixer = createMixer({ make: () => ctx });
+      const director = createDirector(mixer);
+      disposers.push(() => director.dispose());
+      director.cue(on);
+      if (over) director.cue(off);
+      expect(ctx.nodes).toHaveLength(0);
+      window.dispatchEvent(new MouseEvent("click"));
+      expect(hums(ctx, mixer), String(over)).toHaveLength(over ? 0 : 1);
+      director.dispose();
+    }
   });
 });

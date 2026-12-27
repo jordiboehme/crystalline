@@ -8,7 +8,7 @@
  * bus (`busOf`: the drones on `ambience`, the wheeze and the tones on
  * `signature`, the dial-in, the reconnect and the hang-up on `modem`,
  * everything else on `effects`) through a mixer of the board's own, made and unlocked
- * inside that first click. A looping patch (a drone, the ride's hum) is a
+ * inside that first click. A looping patch (a drone, a ride's hum) is a
  * toggle: a second click stops it, and `STOP ALL` stops every loop. The
  * unmount stops everything and closes the context. Mute is left out: the
  * board is for hearing.

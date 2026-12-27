@@ -66,6 +66,11 @@ describe("SOUNDS", () => {
       "fault portal",
       "ride depart",
       "ride arrive",
+      "gravity on",
+      "gravity off",
+      "hover hum",
+      "hover on",
+      "hover off",
       ...SIGNATURES,
       ...MODEMS,
     ]) {

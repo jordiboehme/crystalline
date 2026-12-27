@@ -24,6 +24,9 @@
  * - **The lift ride**: `depart` a hum rising over the ride and then held
  *   (a looping patch, stopped by the director on `arrive`, F16), `arrive`
  *   a two-note chime.
+ * - **The hoverboard**: a soft swell up onto it and down off it, and
+ *   between them its hum, two low sines that beat slowly (a looping patch,
+ *   stopped by the director).
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -304,6 +307,63 @@ export function gravityPatch(on: boolean): Patch {
         { a: 0.08, d: 0.1, s: 0.4, r: 0.15 },
         {
           filter: { type: "lowpass", cutoff: sweep(400, 1800, 0, 0.3), q: 1 },
+        },
+      ),
+    ],
+  };
+}
+
+/** The pitch of the board's hum, Hz: an octave over the clean room's drone. */
+const HOVER_HZ = 110;
+
+/**
+ * The hoverboard's hum: two low sines 0.35 Hz apart, so the sound swells
+ * and sinks about every three seconds. The second is quieter, so the beat
+ * never falls silent, and its pitch drifts a little, so no two swells are
+ * the same length and the hum does not tire. It has no noise and no late
+ * step: the oscillators run on and there is no seam to hear. It comes in
+ * over the rise onto the board.
+ */
+export function hoverPatch(): Patch {
+  const env = { a: 0.5, d: 0.3, s: 0.9, r: 0.4 } as const;
+  return {
+    name: "hover hum",
+    loop: true,
+    voices: [
+      voice("sine", 0.115, 1, env, { pitch: [{ at: 0, value: HOVER_HZ }] }),
+      voice("sine", 0.045, 1, env, {
+        pitch: [{ at: 0, value: HOVER_HZ + 0.35 }],
+        drift: { rate: 0.09, cents: 2 },
+      }),
+    ],
+  };
+}
+
+/**
+ * Getting on the hoverboard (`on`) or off it: a sine gliding 73 Hz up to
+ * the hum's pitch over 0.5 s, or down again, under a little soft air.
+ */
+export function hoverStartPatch(on: boolean): Patch {
+  const low = HOVER_HZ / 1.5;
+  const [from, to] = on ? [low, HOVER_HZ] : [HOVER_HZ, low];
+  const [dull, open] = on ? [250, 900] : [900, 250];
+  return {
+    name: on ? "hover on" : "hover off",
+    voices: [
+      voice(
+        "sine",
+        0.2,
+        0.5,
+        { a: 0.18, d: 0.2, s: 0.7, r: 0.35 },
+        { pitch: sweep(from, to, 0, 0.5) },
+      ),
+      voice(
+        "noise",
+        0.05,
+        0.4,
+        { a: 0.2, d: 0.15, s: 0.5, r: 0.3 },
+        {
+          filter: { type: "lowpass", cutoff: sweep(dull, open, 0, 0.5), q: 1 },
         },
       ),
     ],

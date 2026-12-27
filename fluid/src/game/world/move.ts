@@ -19,6 +19,12 @@
  * bounding rectangle is still clamped to as a backstop. The two axes are
  * resolved one after the other, which is what lets the player slide along a
  * wall instead of stopping dead when walking into it at an angle.
+ *
+ * Riding the hoverboard (`Intent.hover`) is the same step with other
+ * numbers: a little faster than a walk, slow to get going and slow to
+ * stop, with a stride that stands still, so there is no head bob and no
+ * footstep. The eye rides higher and floats (`stepLift`, `hoverEye`), and
+ * `freeSpot` finds the player a place when the board comes back under them.
  */
 
 import { TICK_HZ } from "../core/loop";
@@ -61,6 +67,8 @@ export interface Intent {
   run: boolean;
   /** Whether heavy gravity is on: `HEAVY_FACTOR` times the speed, slower to get going, a slower and deeper bob. Turning and looking are unchanged. */
   heavy?: boolean;
+  /** Whether the player rides the hoverboard: `HOVER_FACTOR` times the speed, a long glide, no stride. Never set together with `heavy`; it wins if it is. Turning and looking are unchanged. */
+  hover?: boolean;
 }
 
 /** The player's collision radius, in metres. */
@@ -95,6 +103,22 @@ const HEAVY_KEPT = 0.68;
 const HEAVY_BOB_PERIOD = 1.4;
 /** How much deeper the heavy head bob is. */
 const HEAVY_BOB_DEPTH = 1.3;
+/** How much faster than a walk the hoverboard glides: 8.4 m/s. */
+export const HOVER_FACTOR = 1.2;
+/** How much faster the board goes with the run key, in place of `RUN_FACTOR`: 12.6 m/s. */
+export const HOVER_RUN_FACTOR = 1.5;
+/** Fraction of velocity kept per tick on the board while asking for a move: it takes most of a second to get to full speed. */
+export const HOVER_KEPT = 0.92;
+/** Fraction of velocity kept per tick on the board with no input: a glide of about 3 m from full speed. */
+export const HOVER_GLIDE = 0.93;
+/** How much higher the eye is on the board, in metres. */
+export const HOVER_LIFT = 0.35;
+/** How long the eye takes to rise to it, and to sink back, in seconds. */
+export const HOVER_RISE_S = 0.5;
+/** How far the board floats up and down about its height, in metres. */
+export const HOVER_FLOAT = 0.03;
+/** How long one float up and down takes, in seconds. */
+export const HOVER_PERIOD_S = 3.2;
 const TURN_SPEED = 3;
 const MOUSE_SENSITIVITY = 0.0025;
 
@@ -289,6 +313,41 @@ function pushOut(
   return hits(x, z, grid, blockers) ? null : [x, z];
 }
 
+/** How far apart the rings are that `freeSpot` searches, in metres. */
+const SPOT_STEP = 0.05;
+/** How far out `freeSpot` searches, in metres: a cell. */
+const SPOT_REACH = CELL;
+/** How many points `freeSpot` tries on each ring. */
+const SPOT_TURNS = 32;
+
+/**
+ * The nearest free point for the player's circle at (x, z), or null when
+ * there is none near: the push-out of a walk (`pushOut`) with no walk, for a
+ * player who stands where a blocker has just come back. A free point is
+ * answered as it is. The push-out gives up where the nearest side of a
+ * blocker leads into a wall and the wall leads straight back (a board in a
+ * corner cell), so the points round (x, z) are then tried ring by ring,
+ * `SPOT_STEP` apart, out to `SPOT_REACH`.
+ */
+export function freeSpot(
+  room: RoomSpec,
+  blockers: readonly Box[],
+  x: number,
+  z: number,
+): { x: number; z: number } | null {
+  const free = pushOut(x, z, 0, 0, room.grid, blockers);
+  if (free !== null) return { x: free[0], z: free[1] };
+  for (let ring = 1; ring * SPOT_STEP <= SPOT_REACH; ring++) {
+    for (let i = 0; i < SPOT_TURNS; i++) {
+      const a = (i / SPOT_TURNS) * 2 * Math.PI;
+      const px = x + Math.cos(a) * ring * SPOT_STEP;
+      const pz = z + Math.sin(a) * ring * SPOT_STEP;
+      if (!hits(px, pz, room.grid, blockers)) return { x: px, z: pz };
+    }
+  }
+  return null;
+}
+
 /**
  * One step of the move: the player's circle at (px, pz) moved by (dx, dz),
  * clamped to the grid's rectangle and pushed out of whatever it then
@@ -376,11 +435,20 @@ export function stepPlayer(
     wx /= len;
     wz /= len;
   }
-  // Blend towards the wished velocity: most of the way in one tick.
-  const heavy = intent.heavy === true;
-  const base = intent.run ? MAX_SPEED * RUN_FACTOR : MAX_SPEED;
-  const top = heavy ? base * HEAVY_FACTOR : base;
-  const kept = heavy && len > 0 ? HEAVY_KEPT : FRICTION;
+  // Blend towards the wished velocity: most of the way in one tick on
+  // foot, a little of it on the board.
+  const hover = intent.hover === true;
+  const heavy = intent.heavy === true && !hover;
+  const running = hover ? HOVER_RUN_FACTOR : RUN_FACTOR;
+  const base = intent.run ? MAX_SPEED * running : MAX_SPEED;
+  const top = base * (hover ? HOVER_FACTOR : heavy ? HEAVY_FACTOR : 1);
+  const kept = hover
+    ? len > 0
+      ? HOVER_KEPT
+      : HOVER_GLIDE
+    : heavy && len > 0
+      ? HEAVY_KEPT
+      : FRICTION;
   let vx = p.vx * kept + wx * top * (1 - kept);
   let vz = p.vz * kept + wz * top * (1 - kept);
 
@@ -422,10 +490,12 @@ export function stepPlayer(
     yaw,
     pitch,
     // The heavy stride's rate makes its period `HEAVY_BOB_PERIOD` times a
-    // light one's at the same input, though the speed itself is lower.
-    bob:
-      p.bob +
-      speed * DT * 2.2 * (heavy ? 1 / (HEAVY_FACTOR * HEAVY_BOB_PERIOD) : 1),
+    // light one's at the same input, though the speed itself is lower. A
+    // ride has no stride: its phase stands still, so no footstep sounds.
+    bob: hover
+      ? p.bob
+      : p.bob +
+        speed * DT * 2.2 * (heavy ? 1 / (HEAVY_FACTOR * HEAVY_BOB_PERIOD) : 1),
   };
 }
 
@@ -437,6 +507,34 @@ export function headBob(p: Player, heavy = false): number {
   const top = heavy ? MAX_SPEED * HEAVY_FACTOR : MAX_SPEED;
   const speed = Math.min(1, Math.hypot(p.vx, p.vz) / top);
   return Math.sin(p.bob) * 0.045 * (heavy ? HEAVY_BOB_DEPTH : 1) * speed;
+}
+
+/**
+ * One tick of the rise onto the board: 0 on foot to 1 on the board over
+ * `HOVER_RISE_S`, and back. It runs evenly; `hoverEye` eases it.
+ */
+export function stepLift(lift: number, hovering: boolean): number {
+  const step = DT / HOVER_RISE_S;
+  return Math.max(0, Math.min(1, lift + (hovering ? step : -step)));
+}
+
+/**
+ * The eye's height over `EYE_HEIGHT` at `lift` (`stepLift`), in metres:
+ * the lift eased in and out, the float on the clock's `seconds` (left out
+ * when `still`, for reduced motion) and the walk's head bob, the float
+ * coming in and the bob going out with the lift. On foot it is `headBob`.
+ */
+export function hoverEye(
+  p: Player,
+  lift: number,
+  seconds: number,
+  still: boolean,
+): number {
+  const eased = lift * lift * (3 - 2 * lift);
+  const float = still
+    ? 0
+    : HOVER_FLOAT * Math.sin((seconds / HOVER_PERIOD_S) * 2 * Math.PI);
+  return (HOVER_LIFT + float) * eased + headBob(p) * (1 - eased);
 }
 
 /**

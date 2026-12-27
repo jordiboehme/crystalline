@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import { createRng } from "../core/seed";
-import { CANNED_BRIDGE, CANNED_HUB, galleryRoom, heroHallRoom } from "./canned";
+import {
+  CANNED_BRIDGE,
+  CANNED_DECK,
+  CANNED_DOMAINS,
+  CANNED_HANGAR,
+  CANNED_HUB,
+  CANNED_WORKSHOP,
+  galleryRoom,
+  heroHallRoom,
+  liftsHallRoom,
+  variantsHallRoom,
+} from "./canned";
 import { airlockRoom } from "./airlock";
-import { CANNED_DOMAINS } from "./canned";
+import { generateDeck } from "./deck";
 import {
   INTERIOR_CATALOGUE,
   consoleRoom,
@@ -21,14 +32,23 @@ import {
 import { generateRoom } from "./generate";
 import { BAY, isFloor } from "./layout";
 import {
+  HOVER_FACTOR,
+  HOVER_FLOAT,
+  HOVER_LIFT,
+  HOVER_PERIOD_S,
+  HOVER_RISE_S,
+  HOVER_RUN_FACTOR,
   MAX_PITCH,
   PLAYER_RADIUS,
   RUN_FACTOR,
   blockersFor,
   HEAVY_FACTOR,
+  freeSpot,
   headBob,
+  hoverEye,
   lookDelta,
   spawnPlayer,
+  stepLift,
   stepPlayer,
   type Intent,
   type Player,
@@ -1048,5 +1068,321 @@ describe("heavy gravity (the gravity console)", () => {
     }
     expect(deep / shallow).toBeGreaterThan(1.2);
     expect(deep / shallow).toBeLessThan(1.4);
+  });
+});
+
+describe("hovering", () => {
+  /** An empty hall 60 m square, so nothing cuts a glide short. */
+  const open: RoomSpec = {
+    ...room,
+    width: 30,
+    depth: 30,
+    grid: Array.from({ length: 30 }, () => ".".repeat(30)),
+  };
+  const go = (p: Player, intent: Intent, ticks: number) => {
+    let q = p;
+    for (let i = 0; i < ticks; i++) q = stepPlayer(q, intent, open, []);
+    return q;
+  };
+  const start = at(30, 55);
+  const ahead: Intent = { ...idle, forward: 1 };
+  const speed = (p: Player) => Math.hypot(p.vx, p.vz);
+
+  it("glides 1.2 times as fast as a walk, and takes its time to get there", () => {
+    // Mutation caught: the factor left out, or a walk's friction kept, so
+    // the board starts like feet.
+    const walk = speed(go(start, ahead, 60));
+    const glide = speed(go(start, { ...ahead, hover: true }, 60));
+    expect(Math.abs(glide / walk / HOVER_FACTOR - 1)).toBeLessThan(0.02);
+    expect(HOVER_FACTOR).toBe(1.2);
+    expect(speed(go(start, { ...ahead, hover: true }, 3))).toBeLessThan(
+      glide / 2,
+    );
+  });
+
+  it("goes HOVER_RUN_FACTOR faster with the run key, not a run's twice", () => {
+    const slow = speed(go(start, { ...ahead, hover: true }, 90));
+    const fast = speed(go(start, { ...ahead, hover: true, run: true }, 90));
+    expect(fast / slow).toBeCloseTo(HOVER_RUN_FACTOR, 6);
+  });
+
+  it("glides on after letting go, and comes to rest", () => {
+    // Mutation caught: a walk's friction with no input (a dead stop), or a
+    // glide that never ends.
+    const hover: Intent = { ...idle, hover: true };
+    const moving = go(start, { ...ahead, hover: true }, 60);
+    const later = go(moving, hover, 10);
+    const next = stepPlayer(later, hover, open, []);
+    expect(distance(next, later)).toBeGreaterThan(0.05);
+    const last = go(moving, hover, 90);
+    expect(distance(stepPlayer(last, hover, open, []), last)).toBeLessThan(
+      0.001,
+    );
+  });
+
+  it("wins over heavy gravity when both are asked for", () => {
+    expect(go(start, { ...ahead, hover: true, heavy: true }, 20)).toEqual(
+      go(start, { ...ahead, hover: true }, 20),
+    );
+  });
+
+  it("never moves the stride, so a ride makes no footstep", () => {
+    let p = { ...start, bob: 1.3 };
+    for (const run of [false, true]) {
+      for (let i = 0; i < 60; i++) {
+        p = stepPlayer(p, { ...ahead, hover: true, run }, open, []);
+        expect(p.bob).toBe(1.3);
+      }
+    }
+  });
+
+  it("turns and looks as on foot", () => {
+    const look: Intent = { ...ahead, turn: 1, lookDx: 12, lookDy: 7 };
+    const foot = go(start, look, 15);
+    const board = go(start, { ...look, hover: true }, 15);
+    expect(board.yaw).toBe(foot.yaw);
+    expect(board.pitch).toBe(foot.pitch);
+    expect(board.yaw).not.toBe(start.yaw);
+    expect(board.pitch).not.toBe(start.pitch);
+  });
+
+  it("is stopped by a wall with no part of the circle inside", () => {
+    // Mutation caught: the glide's kept speed carried on into the wall
+    // after the push-out.
+    for (const run of [false, true]) {
+      let p = at(30, 12);
+      for (let i = 0; i < 120; i++) {
+        p = stepPlayer(p, { ...ahead, hover: true, run }, open, []);
+        expect(touchesVoid(open, p)).toBe(false);
+      }
+      expect(p.z).toBeCloseTo(PLAYER_RADIUS, 6);
+      expect(p.vz).toBeCloseTo(0, 6);
+    }
+  });
+
+  /** Every hand-built or canned room, by name. */
+  const halls: [string, RoomSpec][] = [
+    ["bridge", room],
+    ["workshop", generateRoom(CANNED_WORKSHOP)],
+    ["hub", hub],
+    ["deck", generateDeck(CANNED_DECK, 0)],
+    ["hangar", generateDeck(CANNED_HANGAR, 0)],
+    ["gallery", galleryRoom()],
+    ["hero hall", heroHallRoom()],
+    ["lifts hall", liftsHallRoom()],
+    ["variants hall", variantsHallRoom()],
+    ["console room", consoleRoom()],
+    ["airlock", airlockRoom({ domains: CANNED_DOMAINS, here: null })],
+  ];
+
+  it("passes no canned hall's thin blocker at run speed", () => {
+    // Every blocker under 0.6 m thick, ridden at across its thin side at
+    // full speed from both sides, from starts a little apart so every
+    // phase of a tick's move meets it. Mutation caught: a tick's move at
+    // the ride's run speed taken in one step past a blocker's middle.
+    const top = 7 * HOVER_FACTOR * HOVER_RUN_FACTOR;
+    let ridden = 0;
+    for (const [name, r] of halls) {
+      const bs = blockersFor(r);
+      for (const b of bs) {
+        const alongX = b.x1 - b.x0 < b.z1 - b.z0;
+        const [t0, t1] = alongX ? [b.x0, b.x1] : [b.z0, b.z1];
+        if (t1 - t0 >= 0.6) continue;
+        const mid = alongX ? (b.z0 + b.z1) / 2 : (b.x0 + b.x1) / 2;
+        for (const dir of [-1, 1]) {
+          for (let i = 0; i < 6; i++) {
+            const from =
+              (dir > 0 ? t0 : t1) - dir * (PLAYER_RADIUS + 0.02 + i * 0.06);
+            let p: Player = alongX
+              ? { ...at(from, mid), vx: dir * top }
+              : { ...at(mid, from), vz: dir * top };
+            // Something else stands there: no run-up on this side.
+            if (touchesVoid(r, p) || touchesBlocker(bs, p)) continue;
+            ridden++;
+            const intent: Intent = {
+              ...idle,
+              ...(alongX ? { strafe: dir } : { forward: -dir }),
+              run: true,
+              hover: true,
+            };
+            for (let k = 0; k < 6; k++) {
+              p = stepPlayer(p, intent, r, bs);
+              expect(touchesBlocker(bs, p), name).toBe(false);
+              expect(touchesVoid(r, p), name).toBe(false);
+              const c = alongX ? p.x : p.z;
+              const across = alongX ? p.z : p.x;
+              // Still on its side while in front of the blocker: sliding
+              // round its end is a way past, through it is not.
+              const [a0, a1] = alongX ? [b.z0, b.z1] : [b.x0, b.x1];
+              if (across > a0 && across < a1)
+                expect((c - (dir > 0 ? t0 : t1)) * dir, name).toBeLessThan(0);
+              else break;
+            }
+          }
+        }
+      }
+    }
+    expect(ridden).toBeGreaterThan(100);
+  });
+
+  it("never rides through a board 2 cm thick", () => {
+    const z0 = 30;
+    const board: Box = { x0: 0, x1: 60, z0, z1: z0 + 0.02 };
+    const intent: Intent = { ...ahead, run: true, hover: true };
+    for (let i = 0; i < 40; i++) {
+      let p: Player = {
+        ...at(30, board.z1 + PLAYER_RADIUS + i * 0.01),
+        vz: -7 * HOVER_FACTOR * HOVER_RUN_FACTOR,
+      };
+      for (let t = 0; t < 20; t++) {
+        p = stepPlayer(p, intent, open, [board]);
+        expect(p.z).toBeGreaterThanOrEqual(board.z1 + PLAYER_RADIUS - 1e-6);
+      }
+    }
+  });
+});
+
+describe("the ride's eye", () => {
+  const still = at(3, 3);
+  const walking: Player = { ...at(3, 3), vz: -7, bob: 1.1 };
+
+  it("rises over HOVER_RISE_S and sinks back, held at both ends", () => {
+    let lift = 0;
+    let ticks = 0;
+    while (lift < 1 && ticks < 100) {
+      const next = stepLift(lift, true);
+      expect(next).toBeGreaterThan(lift);
+      lift = next;
+      ticks++;
+    }
+    expect(ticks).toBe(Math.ceil(HOVER_RISE_S * 35));
+    expect(stepLift(1, true)).toBe(1);
+    expect(stepLift(0, false)).toBe(0);
+    while (lift > 0 && ticks > -100) {
+      lift = stepLift(lift, false);
+      ticks--;
+    }
+    expect(lift).toBe(0);
+    expect(ticks).toBe(0);
+  });
+
+  it("goes from the bob to the board and back without a jump", () => {
+    // The rise itself is 0.35 m in 0.5 s, so 2 cm a tick on average: what
+    // must stay under 1 cm is how much one tick's move differs from the
+    // one before it, the start and the end of the rise included. Mutation
+    // caught: the lift not eased (2 cm at once at both ends), the bob or
+    // the float cut in or out whole.
+    for (const quiet of [false, true])
+      for (const p of [walking, { ...walking, bob: -1.5 }, still]) {
+        for (let phase = 0; phase < 8; phase++) {
+          let lift = 0;
+          let tick = phase * 14;
+          let before = hoverEye(p, lift, tick / 35, quiet);
+          let moved = 0;
+          for (const on of [true, false])
+            for (let i = 0; i < 25; i++) {
+              lift = stepLift(lift, on);
+              const eye = hoverEye(p, lift, ++tick / 35, quiet);
+              const now = eye - before;
+              expect(Math.abs(now - moved)).toBeLessThan(0.01);
+              expect(Math.abs(now)).toBeLessThan(0.04);
+              before = eye;
+              moved = now;
+            }
+        }
+      }
+  });
+
+  it("floats HOVER_FLOAT either way about HOVER_LIFT, and stands still when asked", () => {
+    const heights = Array.from({ length: 321 }, (_, i) =>
+      hoverEye(walking, 1, (i / 320) * HOVER_PERIOD_S, false),
+    );
+    expect(Math.max(...heights)).toBeCloseTo(HOVER_LIFT + HOVER_FLOAT, 9);
+    expect(Math.min(...heights)).toBeCloseTo(HOVER_LIFT - HOVER_FLOAT, 9);
+    expect(heights.at(-1)).toBeCloseTo(heights[0]!, 9);
+    expect([HOVER_LIFT, HOVER_FLOAT, HOVER_PERIOD_S]).toEqual([
+      0.35, 0.03, 3.2,
+    ]);
+    for (const s of [0, 0.4, 0.8, 1.9, 2.4, 77])
+      expect(hoverEye(walking, 1, s, true)).toBe(HOVER_LIFT);
+  });
+
+  it("is the head bob on foot, exactly", () => {
+    for (const s of [0, 0.8, 2.4])
+      for (const quiet of [false, true]) {
+        expect(hoverEye(walking, 0, s, quiet)).toBe(headBob(walking));
+        expect(hoverEye(still, 0, s, quiet)).toBe(headBob(still));
+      }
+    expect(headBob(walking)).not.toBe(0);
+  });
+});
+
+describe("freeSpot", () => {
+  const hall = heroHallRoom();
+  const index = hall.heroes.findIndex((h) => h.kind === "hoverboard");
+  const board = heroFootprint(hall.heroes[index]!);
+  const all = blockersFor(hall);
+  const cx = (board.x0 + board.x1) / 2;
+  const cz = (board.z0 + board.z1) / 2;
+
+  it("answers a free point as it is", () => {
+    const p = { x: board.x1 + 1, z: cz };
+    expect(touchesBlocker(all, at(p.x, p.z))).toBe(false);
+    expect(freeSpot(hall, all, p.x, p.z)).toEqual(p);
+    // The board gone, its own middle is free too.
+    const left = blockersFor(hall, new Set([index]));
+    expect(freeSpot(hall, left, cx, cz)).toEqual({ x: cx, z: cz });
+  });
+
+  it("brings a point inside the board's box out at its nearest side", () => {
+    // Mutation caught: always the same side, or a push along the long way.
+    const R = PLAYER_RADIUS;
+    const north = freeSpot(hall, all, cx, board.z0 + 0.03)!;
+    expect(north.x).toBe(cx);
+    expect(north.z).toBeCloseTo(board.z0 - R, 6);
+    const south = freeSpot(hall, all, cx, board.z1 - 0.03)!;
+    expect(south.x).toBe(cx);
+    expect(south.z).toBeCloseTo(board.z1 + R, 6);
+    const west = freeSpot(hall, all, board.x0 + 0.02, cz)!;
+    expect(west.x).toBeCloseTo(board.x0 - R, 6);
+    expect(west.z).toBe(cz);
+    const east = freeSpot(hall, all, board.x1 - 0.02, cz)!;
+    expect(east.x).toBeCloseTo(board.x1 + R, 6);
+    expect(east.z).toBe(cz);
+  });
+
+  it("gets the player out from every place the board can come back on", () => {
+    // A ride can end anywhere the circle fits once the board is gone. In a
+    // generated room the board stands in a corner cell, where the way out
+    // at its nearest side can lead into the wall and straight back.
+    // Mutation caught: the walk's push-out alone, which gives up there.
+    const corner = generateRoom({ ...CANNED_BRIDGE, permalink: "ride-14" });
+    const beside = generateRoom({ ...CANNED_BRIDGE, permalink: "ride-63" });
+    let tried = 0;
+    for (const r of [hall, corner, beside]) {
+      const at0 = r.heroes.findIndex((h) => h.kind === "hoverboard");
+      const box = heroFootprint(r.heroes[at0]!);
+      const with0 = blockersFor(r);
+      const without = blockersFor(r, new Set([at0]));
+      const R = PLAYER_RADIUS;
+      for (let x = box.x0 - R; x <= box.x1 + R; x += 0.05)
+        for (let z = box.z0 - R; z <= box.z1 + R; z += 0.05) {
+          const p = at(x, z);
+          if (touchesVoid(r, p) || touchesBlocker(without, p)) continue;
+          tried++;
+          const out = freeSpot(r, with0, x, z);
+          expect(out, `${String(x)}, ${String(z)}`).not.toBeNull();
+          const q = at(out!.x, out!.z);
+          expect(touchesVoid(r, q) || touchesBlocker(with0, q)).toBe(false);
+          expect(distance(q, p)).toBeLessThan(0.8);
+        }
+    }
+    expect(tried).toBeGreaterThan(500);
+  });
+
+  it("answers null where the player fits nowhere near", () => {
+    const shut: Box = { x0: 0, x1: hall.width * CELL, z0: 0, z1: 0 };
+    shut.z1 = hall.depth * CELL;
+    expect(freeSpot(hall, [shut], 10, 10)).toBeNull();
   });
 });

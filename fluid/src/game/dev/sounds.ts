@@ -10,7 +10,10 @@ import type { DoorSound } from "../audio/cues";
 import {
   doorPatch,
   faultPatch,
+  gravityPatch,
   hatchPatch,
+  hoverPatch,
+  hoverStartPatch,
   portalPatch,
   ridePatch,
   stepPatch,
@@ -51,6 +54,11 @@ export const SOUNDS: Record<string, () => Patch> = {
   "fault portal": () => faultPatch("portal", 1),
   "ride depart": () => ridePatch("depart"),
   "ride arrive": () => ridePatch("arrive"),
+  "gravity on": () => gravityPatch(true),
+  "gravity off": () => gravityPatch(false),
+  "hover on": () => hoverStartPatch(true),
+  "hover hum": hoverPatch,
+  "hover off": () => hoverStartPatch(false),
   ...Object.fromEntries(
     AMBIENCES.map((kind) => [`drone ${kind}`, () => dronePatch(kind, 1)]),
   ),

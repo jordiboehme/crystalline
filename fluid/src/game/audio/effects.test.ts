@@ -7,6 +7,8 @@ import {
   faultPatch,
   gravityPatch,
   hatchPatch,
+  hoverPatch,
+  hoverStartPatch,
   portalPatch,
   ridePatch,
   stepPatch,
@@ -34,6 +36,9 @@ function everyEffect(): Patch[] {
     hatchPatch(),
     gravityPatch(true),
     gravityPatch(false),
+    hoverPatch(),
+    hoverStartPatch(true),
+    hoverStartPatch(false),
     portalPatch(),
     terminalPatch(),
     ...WAYS.flatMap((w) => [1, 2, 3].map((run) => faultPatch(w, run))),
@@ -129,5 +134,52 @@ describe("effects", () => {
     expect(valueAt(down.pitch, 0)).toBeLessThan(100);
     expect(valueAt(up.pitch, 0.35)).toBeGreaterThan(valueAt(up.pitch, 0));
     expect(down.gain).toBeGreaterThan(up.gain);
+  });
+
+  // Mutation caught: a hum that ends, one voice alone or two in tune (a
+  // flat tone that tires), a beat fast enough to hear as a wobble, or a
+  // seam: noise from the looping buffer, a step that comes late.
+  it("holds the board's hum as two low sines that beat slowly, with no seam", () => {
+    const hum = hoverPatch();
+    expect(hum.loop).toBe(true);
+    expect(hum.voices.map((v) => v.wave)).toEqual(["sine", "sine"]);
+    const hz = hum.voices.map((v) => {
+      expect(v.pitch).toHaveLength(1);
+      expect(v.at).toBe(0);
+      return v.pitch[0]!.value;
+    });
+    for (const f of hz) {
+      expect(f).toBeGreaterThan(80);
+      expect(f).toBeLessThan(130);
+    }
+    const beat = Math.abs(hz[0]! - hz[1]!);
+    expect(beat).toBeGreaterThan(0.2);
+    expect(beat).toBeLessThan(0.6);
+    // Unequal, so the beat swells and never falls silent; and softer than
+    // a footstep even where the two add up.
+    const [a, b] = hum.voices.map((v) => v.gain);
+    expect(a!).toBeGreaterThan(b! * 1.4);
+    expect(a! + b!).toBeLessThan(stepPatch(0, false, 0).voices[0]!.gain);
+  });
+
+  // Mutation caught: one swell for both ways, or a sound longer than the
+  // rise it goes with.
+  it("swells up onto the board and down off it, in a short soft sound", () => {
+    const up = hoverStartPatch(true);
+    const down = hoverStartPatch(false);
+    for (const p of [up, down]) {
+      expect(p.loop).not.toBe(true);
+      expect(patchLength(p)).toBeLessThanOrEqual(1);
+      // Soft: no voice starts at once.
+      for (const v of p.voices) expect(v.env.a).toBeGreaterThanOrEqual(0.08);
+    }
+    const end = 0.5;
+    const [rise, fall] = [thump(up).pitch, thump(down).pitch];
+    expect(valueAt(rise, end)).toBeGreaterThan(valueAt(rise, 0));
+    expect(valueAt(fall, end)).toBeLessThan(valueAt(fall, 0));
+    // The rise ends on the hum's pitch and the fall starts from it.
+    const hz = hoverPatch().voices[0]!.pitch[0]!.value;
+    expect(valueAt(rise, end)).toBeCloseTo(hz, 6);
+    expect(valueAt(fall, 0)).toBeCloseTo(hz, 6);
   });
 });

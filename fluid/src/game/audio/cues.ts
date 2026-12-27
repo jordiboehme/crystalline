@@ -61,6 +61,8 @@ export type Ambience =
  *   landed (the step out onto a bridge).
  * - `gravity`: the gravity console switched heavy gravity on (a low
  *   thud) or off (a soft lift).
+ * - `hover`: the player got on the hoverboard or off it. The hum it starts
+ *   runs until the `on: false`, through every room between them.
  * - `jump`: the level select's jump.
  * - `answer`: a terminal answered (Task 9), placed.
  * - `room`: a room was entered, with its ambience and seed.
@@ -86,6 +88,7 @@ export type Cue =
   | { kind: "ride"; phase: "depart" | "arrive" }
   | { kind: "box"; phase: "takeoff" | "landing" }
   | { kind: "gravity"; on: boolean }
+  | { kind: "hover"; on: boolean }
   | { kind: "jump" }
   | { kind: "answer"; pan: number; gain: number }
   | { kind: "room"; ambience: Ambience; seed: number };
