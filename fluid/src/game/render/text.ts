@@ -350,11 +350,16 @@ export function drawTextLayers(
 /**
  * An RGBA picture `side` pixels wide and high as one of twice that side,
  * each pixel four times and none blended with its neighbour, its rows
- * turned over for upload (`flipRows`).
+ * turned over for upload (`flipRows`). It is written into `into`, which is
+ * answered.
  */
-export function doubled(data: Uint8ClampedArray, side: number): Uint8Array {
-  const from = new Uint32Array(data.slice().buffer);
-  const out = new Uint32Array(4 * side * side);
+export function doubled(
+  data: Uint8ClampedArray,
+  side: number,
+  into: Uint8Array = new Uint8Array(16 * side * side),
+): Uint8Array {
+  const from = new Uint32Array(data.buffer, data.byteOffset, side * side);
+  const out = new Uint32Array(into.buffer, into.byteOffset, 4 * side * side);
   const wide = 2 * side;
   for (let y = 0; y < side; y++) {
     const row = 2 * (side - 1 - y) * wide;
@@ -365,13 +370,15 @@ export function doubled(data: Uint8ClampedArray, side: number): Uint8Array {
     }
     out.copyWithin(row + wide, row, row + wide);
   }
-  return new Uint8Array(out.buffer);
+  return into;
 }
 
 /**
  * A function that answers the layer's pixels for a view outside at a time,
- * with the words of the crawl (`drawOutside`). It keeps its one canvas, made
- * on the first call, so a room whose hatch stays shut costs nothing.
+ * with the words of the crawl (`drawOutside`). It keeps its one canvas and
+ * its one array of pixels, both made on the first call, so a room whose hatch
+ * stays shut costs nothing. Every call answers that same array, so it must be
+ * uploaded before the next one.
  */
 export function outsidePainter(): (
   id: OutsideId,
@@ -379,12 +386,15 @@ export function outsidePainter(): (
   lines: readonly string[],
 ) => Uint8Array {
   let ctx: CanvasRenderingContext2D | null = null;
+  let layer: Uint8Array | undefined;
   return (id, t, lines) => {
     ctx ??= canvas2d(OUTSIDE_SIZE, { willReadFrequently: true });
     drawOutside(ctx, id, t, lines);
+    layer ??= new Uint8Array(16 * OUTSIDE_SIZE * OUTSIDE_SIZE);
     return doubled(
       ctx.getImageData(0, 0, OUTSIDE_SIZE, OUTSIDE_SIZE).data,
       OUTSIDE_SIZE,
+      layer,
     );
   };
 }

@@ -83,8 +83,10 @@ describe("loadCrawl", () => {
     expect(api.fetchDomains).toHaveBeenCalledTimes(1);
   });
 
-  it("gives the name alone when the listing cannot be read", async () => {
+  it("gives nothing when the listing cannot be read", async () => {
+    // Mutation caught: the name alone, which would take the place of the
+    // words a hatch already shows.
     api.fetchDomains.mockRejectedValue(new Error("down"));
-    expect(await loadCrawl(client(), "eng")).toEqual(["ENG"]);
+    expect(await loadCrawl(client(), "eng")).toBeNull();
   });
 });

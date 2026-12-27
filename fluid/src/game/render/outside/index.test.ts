@@ -28,17 +28,27 @@ function painted(id: OutsideId, t: number, step = 1): Uint8Array {
 /** A sample counts as changed from a tenth of the full range, in any colour. */
 const SEEN = 26;
 
-/** The share of the pane that differs between two pictures. */
+/**
+ * The share of the round view that differs between two pictures. The corners
+ * of the square are outside the bore, so nobody sees them.
+ */
 function changed(a: Uint8Array, b: Uint8Array): number {
+  const side = Math.round(Math.sqrt(a.length / 3));
   let n = 0;
-  for (let i = 0; i < a.length; i += 3)
+  let seen = 0;
+  for (let i = 0; i < a.length; i += 3) {
+    const x = ((i / 3) % side) + 0.5 - side / 2;
+    const y = Math.floor(i / 3 / side) + 0.5 - side / 2;
+    if (x * x + y * y > (side / 2) ** 2) continue;
+    seen++;
     if (
       Math.abs(a[i]! - b[i]!) >= SEEN ||
       Math.abs(a[i + 1]! - b[i + 1]!) >= SEEN ||
       Math.abs(a[i + 2]! - b[i + 2]!) >= SEEN
     )
       n++;
-  return n / (a.length / 3);
+  }
+  return n / seen;
 }
 
 /** The most jumps of more than a quarter of the pane within one second. */
@@ -106,6 +116,36 @@ describe("the views outside", () => {
         expect(changed(a, b)).toBeGreaterThan(0.05);
       }),
     );
+  });
+
+  it("counts only what is inside the round view", () => {
+    // Mutation caught: the corners, which nobody sees, counted into the
+    // pane, so that a quarter of what a person sees passes the limit.
+    const n = 32;
+    const dark = new Uint8Array(3 * n * n);
+    const lit = (inside: (x: number, y: number) => boolean) => {
+      const out = dark.slice();
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++)
+          if (inside(x, y)) out.fill(255, 3 * (y * n + x), 3 * (y * n + x) + 3);
+      return out;
+    };
+    const round = (x: number, y: number) =>
+      Math.hypot(x + 0.5 - n / 2, y + 0.5 - n / 2) <= n / 2;
+    expect(
+      changed(
+        dark,
+        lit((x, y) => !round(x, y)),
+      ),
+    ).toBe(0);
+    expect(changed(dark, lit(round))).toBe(1);
+    // 9 of the 32 rows: 28 in 100 of the square, more of the circle's rows.
+    expect(
+      changed(
+        dark,
+        lit((_, y) => y >= 12 && y < 20),
+      ),
+    ).toBeGreaterThan(0.3);
   });
 
   it("finds a picture that flashes", () => {

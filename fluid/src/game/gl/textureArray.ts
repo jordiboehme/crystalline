@@ -26,12 +26,15 @@ export interface TextureArray {
 
 /**
  * The next mip level of an RGBA picture `side` wide: each block of four
- * pixels averaged.
+ * pixels averaged, written into `out`, which is answered.
  */
-export function halved(pixels: Uint8Array, side: number): Uint8Array {
+export function halved(
+  pixels: Uint8Array,
+  side: number,
+  out: Uint8Array = new Uint8Array(side * side),
+): Uint8Array {
   const half = side / 2;
   const row = side * 4;
-  const out = new Uint8Array(half * half * 4);
   let to = 0;
   for (let y = 0; y < half; y++)
     for (let x = 0; x < half; x++)
@@ -98,13 +101,24 @@ export function createTextureArray(
     );
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
   };
+  /**
+   * The buffers of the levels `replaceLayer` makes, kept for the next call:
+   * the view behind the hatch is replaced 12 times a second, and an upload
+   * copies the pixels at once.
+   */
+  const mips: Uint8Array[] = [];
   return {
     texture,
     setLayer: (index, pixels) => write(0, index, size, pixels),
     replaceLayer(index, pixels) {
       let level = pixels;
       for (let n = 0; n < levels; n++) {
-        if (n > 0) level = halved(level, size >> (n - 1));
+        if (n > 0)
+          level = halved(
+            level,
+            size >> (n - 1),
+            (mips[n - 1] ??= new Uint8Array((size >> n) ** 2 * 4)),
+          );
         write(n, index, size >> n, level);
       }
     },

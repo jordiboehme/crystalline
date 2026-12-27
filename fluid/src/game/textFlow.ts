@@ -85,6 +85,20 @@ export function wordWrap(text: string, width: number): string[] {
 export const CUT_MARK = "\u2026";
 
 /**
+ * `row` as the last row of a cut text of `width` columns: cut to `width - 1`
+ * characters (at its last space when that lies in the row's last third) and
+ * ended with `CUT_MARK`.
+ */
+export function cutRow(row: string, width: number): string {
+  const room = width - 1;
+  const last = row.slice(0, room);
+  const space = last.lastIndexOf(" ");
+  const cut =
+    space > 0 && space >= (room * 2) / 3 ? last.slice(0, space) : last;
+  return `${cut.trimEnd()}${CUT_MARK}`;
+}
+
+/**
  * `lines` as at most `rows` rows of at most `columns` characters: each line
  * through `plainInline`, then `wordWrap`; empty lines dropped; when text is
  * left over, the last row is cut to `columns - 1` characters (at its last
@@ -101,11 +115,6 @@ export function fitRows(
   const all = lines.flatMap((line) => wordWrap(plainInline(line), width));
   if (all.length <= rows) return all;
   const kept = all.slice(0, rows);
-  const room = width - 1;
-  const last = (kept[rows - 1] ?? "").slice(0, room);
-  const space = last.lastIndexOf(" ");
-  const cut =
-    space > 0 && space >= (room * 2) / 3 ? last.slice(0, space) : last;
-  kept[rows - 1] = `${cut.trimEnd()}${CUT_MARK}`;
+  kept[rows - 1] = cutRow(kept[rows - 1] ?? "", width);
   return kept;
 }

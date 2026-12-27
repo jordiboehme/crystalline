@@ -1306,6 +1306,28 @@ describe("the crawl behind the escape hatch", () => {
     expect(words()).toEqual(["ENG"]);
   });
 
+  it("keeps the words it shows when the listing fails the next time", async () => {
+    // Mutation caught: the bullets gone once the hatch is opened again while
+    // the server is down.
+    serve(NAMED);
+    open("crawl");
+    frames(30);
+    await flush();
+    expect(words()).toEqual(WORDS);
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "Error", "down");
+      },
+    });
+    await client.invalidateQueries();
+    tapSpace();
+    frames(30);
+    tapSpace();
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(2);
+    expect(words()).toEqual(WORDS);
+  });
+
   it("drops an answer that comes after the room was left, and its words with it", async () => {
     // Mutation caught: one domain's words behind the hatch of another.
     const slow = deferred<unknown>();
@@ -1350,6 +1372,8 @@ describe("the crawl behind the escape hatch", () => {
   });
 
   it("draws nothing while the page is paused or the GPU is away", () => {
+    // Mutation caught: a loop that runs on without a renderer, or one that
+    // draws under the pause.
     const session = open("garden", ENG, { client: null, onPause: vi.fn() });
     frames(20);
     session.pause();
@@ -1357,6 +1381,16 @@ describe("the crawl behind the escape hatch", () => {
     frames(20);
     expect(renderer.draw).not.toHaveBeenCalled();
     session.resume();
+    frames(1);
+    expect(renderer.draw).toHaveBeenCalled();
+    expect(lidOpen()).toBe(1);
+    const canvas = lastCanvas!;
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    renderer.draw.mockClear();
+    frames(20);
+    expect(renderer.draw).not.toHaveBeenCalled();
+    expect(pending).toBeNull();
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
     frames(1);
     expect(renderer.draw).toHaveBeenCalled();
     expect(lidOpen()).toBe(1);

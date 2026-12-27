@@ -1204,7 +1204,9 @@ export function createSession(opts: SessionOptions): Session {
     if (document.pointerLockElement !== canvas) pause();
   };
   // A hidden tab stops the loop while the clock runs on: the answering
-  // console's wait starts over, as after the pause (M4 C25).
+  // console's wait starts over, as after the pause (M4 C25). The picture
+  // behind the escape hatch counts from the same clock, so its time runs on
+  // in a hidden tab, where its sounds stand still.
   const onVisibility = () => {
     if (document.visibilityState === "hidden") answering = null;
   };
@@ -1512,7 +1514,8 @@ export function createSession(opts: SessionOptions): Session {
    * Fills the crawl when a hatch onto it opens, from the domain listing this
    * session may read: the domain's name at once, its routing bullets when
    * the listing is there. An answer that comes after the room was left, or
-   * after a later one was asked for, is dropped. Any other view asks for
+   * after a later one was asked for, is dropped, and a listing that cannot
+   * be read changes nothing. Any other view asks for
    * nothing.
    */
   const fillCrawl = () => {
@@ -1522,8 +1525,9 @@ export function createSession(opts: SessionOptions): Session {
     if (outsideLines.length === 0) setOutside(crawlLines(null, domain ?? ""));
     if (client === null || domain === null) return;
     const mine = ++crawls;
+    // A session that is over has no renderer left to hand them to.
     void loadCrawl(client, domain).then((lines) => {
-      if (!disposed && mine === crawls) setOutside(lines);
+      if (lines !== null && mine === crawls) setOutside(lines);
     });
   };
 

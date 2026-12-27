@@ -36,11 +36,14 @@ export function giantEye(ctx: Ctx, t: number): void {
   oval(ctx, "#dba78a", MID, 62, 40);
   oval(ctx, "#c28c70", MID, 45, 34, 11);
   oval(ctx, "#5c3a28", MID, 27.5, 21, 3.5);
-  // The lids, the white, and the iris looking about.
-  const shut = t % 7 > 6.7 ? 0.12 : 1;
-  oval(ctx, "#8e5c48", MID, 63, 36, 21 * shut + 3);
-  oval(ctx, "#f4f1ea", MID, 63, 34, 20 * shut);
-  if (shut === 1) {
+  // The lids, the white, and the iris looking about. A closed eye is skin
+  // with one dark line where the lids meet.
+  if (t % 7 > 6.7) {
+    line(ctx, "#4a2c20", MID - 34, 64, MID, 67, 2);
+    line(ctx, "#4a2c20", MID, 67, MID + 34, 64, 2);
+  } else {
+    oval(ctx, "#8e5c48", MID, 63, 36, 24);
+    oval(ctx, "#f4f1ea", MID, 63, 34, 20);
     const x = MID + 7 * Math.sin(t * 0.7);
     oval(ctx, "#1c4a5c", x, 63, 17);
     oval(ctx, "#3f9ab0", x, 63, 15);

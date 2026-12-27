@@ -407,7 +407,7 @@ export function lightDome(ctx: Ctx, t: number): void {
     oval(ctx, i === lit ? colour : LAMP_REST[i]!, x, y, 8, 6);
     if (i === lit) oval(ctx, "#fff", x, y, 4, 2.6);
   });
-  // The mountain with its flat top, and somebody small in front of it.
+  // The mountain with its flat top.
   poly(
     ctx,
     "#1b1a26",

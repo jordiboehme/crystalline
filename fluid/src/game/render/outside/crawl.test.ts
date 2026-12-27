@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { CRAWL_PERIOD_S, VANISH, crawl, crawlRows, crawlText } from "./crawl";
 import { recordingContext } from "./recorder";
+import { CUT_MARK } from "../../textFlow";
 
 const LINES = ["ENG", "ROUTE HERE FOR BUILDS", "ALSO FOR CI"];
 
@@ -70,5 +71,22 @@ describe("the crawl", () => {
   it("keeps a very long text to forty rows", () => {
     const long = Array.from({ length: 60 }, () => "MANY WORDS ABOUT THINGS");
     expect(crawlText(long)).toHaveLength(40);
+  });
+
+  it("marks where a long text is cut, and no other", () => {
+    // Mutation caught: a cut with no sign of it, a mark on a blank row or
+    // past the letters that fit, a mark on a text that ends by itself.
+    const marked = (rows: string[]) => rows.filter((r) => r.endsWith(CUT_MARK));
+    const long = Array.from({ length: 60 }, () => "MANY WORDS ABOUT THINGS");
+    const rows = crawlText(long);
+    expect(marked(rows)).toEqual([rows.at(-1)]);
+    expect(rows.at(-1)!.length).toBeLessThanOrEqual(15);
+    // Every bullet one row: row 40 would be the blank before the last one.
+    const short = Array.from({ length: 30 }, (_, i) => `BULLET ${String(i)}`);
+    const cut = crawlText(["ENG", ...short]);
+    expect(cut.at(-1)).toBe(`BULLET 18${CUT_MARK}`);
+    expect(marked(cut)).toHaveLength(1);
+    expect(marked(crawlText(LINES))).toEqual([]);
+    expect(marked(crawlText(["ENG", ...short.slice(0, 19)]))).toEqual([]);
   });
 });

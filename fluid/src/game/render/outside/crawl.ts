@@ -9,7 +9,7 @@
  * which is what a flat text does when it is seen from its foot.
  */
 
-import { fitRows } from "../../textFlow";
+import { cutRow, fitRows } from "../../textFlow";
 import { MID, starfield, type Ctx } from "./brush";
 
 /** How long the text takes to run through, before it starts again. */
@@ -60,13 +60,22 @@ export function crawlRows(
   });
 }
 
-/** The rows a crawl of `lines` is set in: a blank one after the name. */
+/**
+ * The rows a crawl of `lines` is set in: the name, then every bullet with a
+ * blank row before it. A crawl cut at `ROWS` rows ends with `CUT_MARK`.
+ */
 export function crawlText(lines: readonly string[]): string[] {
   const [name, ...rest] = lines;
   if (name === undefined) return [];
   const head = fitRows([name], COLUMNS, 3);
   const body = rest.flatMap((l) => ["", ...fitRows([l], COLUMNS, 12)]);
-  return [...head, ...body].slice(0, ROWS);
+  const all = [...head, ...body];
+  if (all.length <= ROWS) return all;
+  const kept = all.slice(0, ROWS);
+  // A blank row would carry the mark far from the words that were cut.
+  if (kept.at(-1) === "") kept.pop();
+  kept.push(cutRow(kept.pop() ?? "", COLUMNS));
+  return kept;
 }
 
 /** Stars, and the domain's words running away over them. */

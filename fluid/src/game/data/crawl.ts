@@ -33,11 +33,14 @@ export function crawlLines(
   ].map((line) => line.toUpperCase());
 }
 
-/** The crawl of `domain`, its name alone when the listing cannot be read. */
+/**
+ * The crawl of `domain`, or null when the listing cannot be read, so that a
+ * caller keeps what it shows.
+ */
 export async function loadCrawl(
   client: QueryClient,
   domain: string,
-): Promise<string[]> {
+): Promise<string[] | null> {
   const listing = await client.fetchQuery(domainsQuery()).catch(() => null);
-  return crawlLines(listing, domain);
+  return listing === null ? null : crawlLines(listing, domain);
 }

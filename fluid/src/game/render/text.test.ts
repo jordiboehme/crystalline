@@ -1,13 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createTextureArray } from "../gl/textureArray";
 import { PROP_CATALOGUE } from "../world/props";
 import { LAYER_SIZE } from "./layers";
 import { LOOK } from "./looks";
 import { LIFT_LINES, SCREEN_LINES } from "../world/lifts";
+import { OUTSIDE_SIZE } from "./outside";
+import { recordingContext } from "./outside/recorder";
 import {
   colours,
   doubled,
   flipRows,
+  outsidePainter,
   PICTOGRAM,
   ROWS,
   SIGN_PICTOGRAMS,
@@ -40,6 +44,54 @@ describe("doubled", () => {
       [r, r, g, g],
     ];
     expect(Array.from(out)).toEqual(rows.flat(2));
+  });
+});
+
+describe("outsidePainter", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("paints every picture into the same buffers, after the last one was uploaded", () => {
+    // Mutation caught: a layer or a mip level allocated for every picture,
+    // or a buffer written while what was uploaded from it is still read.
+    let value = 0;
+    const { ctx } = recordingContext();
+    const canvas = new Proxy(ctx, {
+      get: (target, name): unknown =>
+        name === "getImageData"
+          ? () => ({
+              data: new Uint8ClampedArray(OUTSIDE_SIZE ** 2 * 4).fill(value),
+            })
+          : Reflect.get(target, name),
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvas);
+    // As WebGL does, the stand-in copies the pixels when they are uploaded.
+    const uploads: { data: Uint8Array; then: Uint8Array }[] = [];
+    const known: Record<string, unknown> = {
+      getExtension: () => null,
+      texSubImage3D: (...args: unknown[]) => {
+        const data = args.at(-1) as Uint8Array;
+        uploads.push({ data, then: data.slice() });
+      },
+    };
+    const gl = new Proxy(known, {
+      get: (_, name): unknown =>
+        known[String(name)] ??
+        (/^[A-Z0-9_]+$/.test(String(name)) ? name : () => ({})),
+    }) as unknown as WebGL2RenderingContext;
+    const array = createTextureArray(gl, 2 * OUTSIDE_SIZE, 1);
+    const paint = outsidePainter();
+    value = 40;
+    array.replaceLayer(0, paint("garden", 0, []));
+    const first = uploads.splice(0);
+    value = 200;
+    array.replaceLayer(0, paint("garden", 1, []));
+    expect(first).toHaveLength(9);
+    uploads.forEach((u, level) => {
+      // A boolean: a diff of two whole pictures takes minutes.
+      expect(u.data.buffer === first[level]!.data.buffer).toBe(true);
+      expect(new Set(u.then)).toEqual(new Set([200]));
+      expect(new Set(first[level]!.then)).toEqual(new Set([40]));
+    });
   });
 });
 
