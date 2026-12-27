@@ -125,16 +125,32 @@ pub fn read_usage(value: &Value) -> (Vec<ModelUsage>, Vec<String>) {
 }
 
 /// The model id as it may be stored and shown: ASCII letters, digits and
-/// `.`, `_`, `:`, `-`, at most [`MODEL_MAX_CHARS`] of them. Anything else,
-/// and every AWS address (`arn:`, which holds an account number), is
-/// [`OTHER_MODEL`].
+/// `.`, `_`, `:`, `-`, at most [`MODEL_MAX_CHARS`] of them. Anything else is
+/// [`OTHER_MODEL`], and so is every id that may name an AWS account: an AWS
+/// address (`arn:` at the start or after a sign) and a run of exactly 12
+/// digits.
 pub fn clean_model(raw: &str) -> String {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-');
     let clean = !raw.is_empty()
         && raw.len() <= MODEL_MAX_CHARS
         && raw.chars().all(allowed)
-        && !raw.to_ascii_lowercase().contains("arn:");
+        && !has_aws_address(raw)
+        && !has_account_number(raw);
     if clean { raw } else { OTHER_MODEL }.to_string()
+}
+
+/// `arn:` in any case, not as the end of a word like `learn:`.
+fn has_aws_address(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower
+        .match_indices("arn:")
+        .any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+}
+
+/// An AWS account number: a run of exactly 12 digits.
+fn has_account_number(raw: &str) -> bool {
+    raw.split(|c: char| !c.is_ascii_digit())
+        .any(|digits| digits.len() == 12)
 }
 
 /// `RunReport.usage` as serde reads it: [`read_usage`], which never fails.
@@ -348,6 +364,13 @@ mod tests {
             "anthropic.claude-x-v1:0",
             "my_model",
             longest.as_str(),
+            // A date of 8 digits and a run of 13 or 11 are no account number.
+            "claude-haiku-4-5-20251001-v1:0",
+            "m-1234567890123",
+            "m-12345678901",
+            // `arn:` inside a word is no address.
+            "learn:7b",
+            "Yarn:13b",
         ] {
             assert_eq!(clean_model(kept), kept);
         }
@@ -361,6 +384,11 @@ mod tests {
             "a b",
             "",
             "modèle",
+            "123456789012.my-model",
+            "aws:bedrock:eu-west-1:123456789012",
+            "m-123456789012",
+            "arn:x",
+            "my-Arn:x",
         ] {
             assert_eq!(clean_model(other), OTHER_MODEL, "{other:?}");
         }

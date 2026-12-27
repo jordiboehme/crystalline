@@ -257,7 +257,7 @@ A runner can say what the run used. It adds the list `usage` to the `report` it 
 - The numbers are whole numbers from 0. Leave a field out when you do not know it. Do not send 0 for it.
 - `usage` is optional. A server before 0.42.0 ignores it, and a runner that does not send it keeps working.
 - A wrong value never loses the run record. The server leaves out only that field and writes one warning to its log with the names of the fields. An entry without a `model` is left out as a whole. Only the first 20 entries are kept.
-- A model id may have letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. Every other id is stored as `other`. This includes an AWS address (`arn:aws:...`), because it holds an account number.
+- A model id may have letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. Every other id is stored as `other`. This includes an AWS address (`arn:aws:...`) and an id with a run of exactly 12 digits, because both can hold an account number.
 - An `expired` run has no usage, because its runner never reported.
 - `automation_status` and `automation_runs` show the list for a run that has one. The JSON API shows it as `usage` in `last_run`, only to someone who may run the loop. For everyone else it is `null`. For a run without usage it is `[]`.
 

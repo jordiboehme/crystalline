@@ -11,8 +11,8 @@
 use super::*;
 use crystalline_core::automation::{
     FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, ModelUsage,
-    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
-    clean_model,
+    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, USAGE_MAX_ENTRIES, backoff_reason,
+    backoff_secs, cap_summary, clean_model,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum, WrittenPath,
@@ -1048,10 +1048,12 @@ impl Engine {
                 .filter(|_| failed)
                 .map(|kind| kind.as_str().to_string()),
             // A report read from JSON holds clean ids already; one built in
-            // this process may not, and the store must never hold another.
+            // this process may not be either, nor be cut, and the store must
+            // never hold another.
             usage: report
                 .usage
                 .iter()
+                .take(USAGE_MAX_ENTRIES)
                 .map(|used| ModelUsage {
                     model: clean_model(&used.model),
                     ..used.clone()

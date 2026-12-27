@@ -1111,6 +1111,32 @@ async fn the_engine_stores_a_clean_model_id_and_an_expired_run_has_no_usage() {
     assert_eq!(runs["runs"][1]["usage"], kept, "{runs}");
 }
 
+/// A report built in Rust is cut at the same number of entries as one that
+/// is read from JSON.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engine_keeps_at_most_twenty_usage_entries() {
+    use crystalline_core::automation::{ModelUsage, USAGE_MAX_ENTRIES};
+    let fx = reflecting().await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let mut used = report(RunOutcome::Done, 1, "Done: 1.");
+    used.usage = (0..USAGE_MAX_ENTRIES + 3)
+        .map(|i| ModelUsage {
+            model: format!("m{i}"),
+            input: None,
+            output: None,
+            cache_read: None,
+            cache_write: None,
+            cost_microusd: None,
+            billing: None,
+        })
+        .collect();
+    let answer = record(&fx.engine, Loop::Reflect, "eng", &token, used).await;
+    let kept: Value = (0..USAGE_MAX_ENTRIES)
+        .map(|i| serde_json::json!({ "model": format!("m{i}") }))
+        .collect();
+    assert_eq!(answer["run"]["usage"], kept, "{answer}");
+}
+
 /// A run whose lease expired and was taken over records nothing: the
 /// takeover recorded it as expired, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1835,7 +1861,6 @@ async fn record_failed_as(fx: &Fx, now: OffsetStamp, summary: &str, kind: Option
         &token,
         RunReport {
             failure_kind: kind,
-            usage: Vec::new(),
             ..report(RunOutcome::Failed, 0, summary)
         },
     )
@@ -1887,7 +1912,6 @@ async fn the_hold_trusts_the_failure_kind_and_not_the_summary() {
         &token,
         RunReport {
             failure_kind: Some(FailureKind::Deterministic),
-            usage: Vec::new(),
             ..report(RunOutcome::Done, 1, "Done: 1.")
         },
     )
