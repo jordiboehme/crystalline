@@ -263,7 +263,11 @@ import {
 } from "./paths";
 import { BLINK_GROUPS, bankSlot, createBlink } from "./render/blink";
 import { createLights, type LightState } from "./render/lights";
-import { createRenderer, type Renderer } from "./render/renderer";
+import {
+  createRenderer,
+  type FrameExtras,
+  type Renderer,
+} from "./render/renderer";
 import {
   boxEntry,
   boxFocus,
@@ -685,6 +689,9 @@ const USE_KEY = "Space";
 
 /** Every key that commands the session, drained while the reader is open. */
 const COMMAND_KEYS = [USE_KEY, "KeyF", "KeyI", "KeyM", "KeyN"] as const;
+
+/** A frame's extras in a room nobody touched: every prop at rest, no flash. */
+const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0 };
 
 /** The renderer on a real WebGL2 context. */
 const defaultFactory: RendererFactory = (canvas, options) => {
@@ -2372,6 +2379,7 @@ export function createSession(opts: SessionOptions): Session {
           doorOpen,
           faultNow,
           blink.gains,
+          UNTOUCHED,
         );
       },
     },

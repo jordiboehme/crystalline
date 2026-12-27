@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { seedFor } from "../core/seed";
 import { MANIFEST_PERMALINK } from "../paths";
 import { freeEdgeTest } from "./bridge";
-import { CANNED_WORKSHOP } from "./canned";
+import { CANNED_WORKSHOP, heroHallRoom } from "./canned";
 import {
   DIP_MS,
   DIP_SWAP_MS,
@@ -338,6 +338,23 @@ describe("the room diff (M4 C16)", () => {
     const voidSpot = centre(vx, vy);
     expect(settleSpot(bare, voidSpot.x, voidSpot.z)).toEqual(
       centre(room.hall.x0, room.hall.y0),
+    );
+  });
+
+  it("leaves a player alone who stands where a gone hero stood", () => {
+    // Mutation caught: the gone set not passed on to the blockers, so a
+    // reshape during a ride moves the player off an empty spot.
+    const room = heroHallRoom();
+    const board = room.heroes.findIndex((h) => h.kind === "hoverboard");
+    const hero = room.heroes[board];
+    if (hero === undefined) throw new Error("no hoverboard");
+    const spot = { x: hero.x * CELL, z: hero.y * CELL };
+    expect(settleSpot(room, spot.x, spot.z)).not.toEqual(spot);
+    expect(settleSpot(room, spot.x, spot.z, new Set([board]))).toEqual(spot);
+    // Another hero gone does not free it.
+    const other = room.heroes.findIndex((h) => h.kind === "flying-cloud");
+    expect(settleSpot(room, spot.x, spot.z, new Set([other]))).not.toEqual(
+      spot,
     );
   });
 

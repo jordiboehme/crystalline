@@ -99,6 +99,37 @@ describe("the renderer's draw order", () => {
   });
 });
 
+it("draws each mover with its own blink slot and puts the slot back to 0", () => {
+  // Mutation caught: a blade left steady (the slot never set), or a slot
+  // left over for whatever draws next without instance data.
+  const draw = rendererSource.slice(
+    rendererSource.indexOf("draw(camera, levels"),
+  );
+  const loop = draw.indexOf("for (const m of movers)");
+  const set = draw.indexOf(
+    "gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, m.bank);",
+    loop,
+  );
+  const mesh = draw.indexOf("m.mesh.draw();", loop);
+  const reset = draw.indexOf(
+    "gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, 0);",
+    mesh,
+  );
+  const groups = draw.indexOf("for (const g of groups)", loop);
+  expect(loop).toBeGreaterThan(0);
+  expect(set).toBeGreaterThan(loop);
+  expect(mesh).toBeGreaterThan(set);
+  expect(reset).toBeGreaterThan(mesh);
+  expect(groups).toBeGreaterThan(reset);
+});
+
+it("stretches a mover's height about its pivot by uModelStretch", () => {
+  // Mutation caught: the uniform never uploaded, which leaves it 0 and
+  // squashes the whole room to height 0.
+  expect(rendererSource).toContain('scene.uniform("uModelStretch")');
+  expect(rendererSource).toContain("gl.uniform1f(stretchU, d.stretch);");
+});
+
 it("turns a mover about its pivot with uModelYaw, the map swungPoint mirrors (2.6e C16)", () => {
   // Mutation caught: the uniform declared but not applied, or the matrix
   // written with the other sign, which would swing every leaf outward.

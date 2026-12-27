@@ -232,6 +232,7 @@ function deferred<T>() {
 function stubRenderer() {
   return {
     setRoom: vi.fn<Renderer["setRoom"]>(),
+    setGone: vi.fn<Renderer["setGone"]>(),
     resize: vi.fn<Renderer["resize"]>(),
     draw: vi.fn<Renderer["draw"]>(),
     dispose: vi.fn<Renderer["dispose"]>(),
@@ -809,6 +810,17 @@ describe("a room the renderer refuses", () => {
     expect(hud.notice).not.toHaveBeenCalled();
     expect(hud.status).toHaveBeenCalled();
     expect(session.current).toEqual(engramAt("station", "manifest"));
+  });
+});
+
+describe("the frame's extras", () => {
+  it("hands the renderer no pose and no flash while nothing is used", () => {
+    // Mutation caught: the last argument left out (the renderer would read
+    // a pose of undefined) or a prop posed in an untouched room.
+    start({ client: null }).showCanned(CANNED_BRIDGE);
+    frames(1);
+    const call = renderer.draw.mock.calls.at(-1);
+    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0 });
   });
 });
 

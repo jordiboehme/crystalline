@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createBuilder, FLAG, type V3 } from "../../geometry";
-import { frameAt } from "../../kit";
+import { createKit, frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import {
   recordingKitAt,
@@ -160,8 +160,18 @@ describe("gear curio models", () => {
     expect(strip(partsOf("light-sword", 2))).toEqual(
       strip(partsOf("light-sword", 1)),
     );
-    const blue = buildCurioMesh("light-sword", 1, LOOK);
-    const green = buildCurioMesh("light-sword", 2, LOOK);
+    // The instanced mesh is the hilt in its stand, the same for both; the
+    // whole sword differs in its blade.
+    expect(buildCurioMesh("light-sword", 2, LOOK)).toEqual(
+      buildCurioMesh("light-sword", 1, LOOK),
+    );
+    const whole = (variant: number) => {
+      const b = createBuilder();
+      buildCurio((f) => createKit(b, f), "light-sword", variant, LOOK);
+      return b.build();
+    };
+    const blue = whole(1);
+    const green = whole(2);
     expect(green.count).toBe(blue.count);
     expect(Array.from(green.vertices)).not.toEqual(Array.from(blue.vertices));
   });

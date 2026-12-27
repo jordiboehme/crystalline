@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { boxKey } from "../world/box";
-import { BLINK_GROUPS } from "./blink";
+import { BLINK_GROUPS, bankSlot } from "./blink";
 import {
   CANNED_BRIDGE,
   CANNED_DECK,
@@ -54,6 +54,7 @@ import { DECAL_LIFT, createKit } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
 import { positions, worstWinding } from "./modelChecks";
+import { propKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
@@ -411,6 +412,36 @@ describe("buildRoomMesh's hero movers", () => {
     expect(new Set(wings.map((m) => m.key))).toEqual(
       new Set(boxes.map(boxKey)),
     );
+  });
+});
+
+describe("buildRoomMesh's prop movers", () => {
+  it("lists the hoverboard, the flying cloud and each lit blade once, keyed by its place in the room", () => {
+    // Mutation caught: a prop mover not emitted (the prop would just be
+    // missing), emitted twice, keyed by the wrong index or list, or a
+    // blade without the slot of its slow pulse.
+    const room = heroHallRoom();
+    const boards = room.heroes.flatMap((h, i) =>
+      h.kind === "hoverboard" || h.kind === "flying-cloud"
+        ? [propKey("heroes", i)]
+        : [],
+    );
+    const blades = room.curios.flatMap((c, i) =>
+      c.kind === "light-sword" && c.variant > 0 ? [propKey("curios", i)] : [],
+    );
+    expect(boards).toHaveLength(2);
+    expect(blades).toHaveLength(2);
+    const { movers } = buildRoomMesh(room, LOOK);
+    const props = movers.filter((m) => m.part === "prop");
+    expect(props.map((m) => m.key)).toEqual([...boards, ...blades]);
+    for (const m of props) {
+      expect(m.mesh.count, m.key).toBeGreaterThan(0);
+      expect(m.bank, m.key).toBe(
+        blades.includes(m.key) ? bankSlot("breathe") : 0,
+      );
+    }
+    for (const m of movers.filter((x) => x.part !== "prop"))
+      expect(m.bank, m.key).toBe(0);
   });
 });
 

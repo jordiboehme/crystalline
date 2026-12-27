@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { CANNED_WORKSHOP } from "../world/canned";
-import { propFootprint } from "../world/footprints";
+import { CANNED_WORKSHOP, heroHallRoom } from "../world/canned";
+import { heroFootprint, propFootprint } from "../world/footprints";
 import { generateRoom } from "../world/generate";
 import { wallAnchor } from "../world/sites";
 import type { Prop, RoomSpec } from "../world/types";
@@ -157,6 +157,32 @@ describe("contact shadows", () => {
     expect(cs.map((c) => c.round)).toEqual([true, false]);
     expect(cs[0]?.hx).toBeCloseTo(0.45, 5);
     expect(cs[1]?.hx).toBeCloseTo(1.2, 5);
+  });
+
+  it("leaves out the patches of heroes that are gone, and only those", () => {
+    // Mutation caught: the index read against the filtered list, another
+    // hero's patch dropped, or the patch still painted under a board that
+    // has left its corner.
+    const room = heroHallRoom();
+    const board = room.heroes.findIndex((h) => h.kind === "hoverboard");
+    const hero = room.heroes[board];
+    if (hero === undefined) throw new Error("no hoverboard");
+    const box = heroFootprint(hero);
+    const mid = { x: (box.x0 + box.x1) / 2, z: (box.z0 + box.z1) / 2 };
+    const all = shadowCasters(room);
+    const left = shadowCasters(room, new Set([board]));
+    expect(all.filter((c) => c.x === mid.x && c.z === mid.z)).toHaveLength(1);
+    expect(left).toEqual(all.filter((c) => c.x !== mid.x || c.z !== mid.z));
+    expect(shadowCasters(room, new Set())).toEqual(all);
+    const at = (s: ReturnType<typeof contactShadows>) =>
+      s.texels[
+        Math.floor(mid.z * SHADOW_TEXELS) * s.width +
+          Math.floor(mid.x * SHADOW_TEXELS)
+      ];
+    const full = contactShadows(room);
+    expect(at(full)).toBeGreaterThan(200);
+    expect(at(contactShadows(room, new Set([board])))).toBe(0);
+    expect(contactShadows(room, new Set())).toEqual(full);
   });
 
   it("casts a wall-standing locker bank's patch in front of its wall, along it", () => {

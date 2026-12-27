@@ -119,9 +119,14 @@ export function spawnPlayer(room: RoomSpec): Player {
  * console room's fittings (`interiorFootprint`: the console's desk). Flush
  * fixtures, pipe runs, the wall and ceiling props, the flush wall heroes
  * and the flush fittings are left out: they hang on a wall or overhead.
- * Built once per room, not per tick.
+ * The heroes whose indices in `room.heroes` are in `gone` (a board being
+ * ridden, a cloud that flew off) are left out too. Built once per room and
+ * once per change of `gone`, not per tick.
  */
-export function blockersFor(room: RoomSpec): Box[] {
+export function blockersFor(
+  room: RoomSpec,
+  gone: ReadonlySet<number> = new Set(),
+): Box[] {
   const out: Box[] = [];
   for (const f of room.fixtures) {
     const box = footprintOf(f);
@@ -136,7 +141,8 @@ export function blockersFor(room: RoomSpec): Box[] {
     const box = propFootprint(p);
     if (box !== null) out.push(box);
   }
-  for (const h of room.heroes) {
+  for (const [i, h] of room.heroes.entries()) {
+    if (gone.has(i)) continue;
     const box = heroBlocker(h);
     if (box !== null) out.push(box);
   }

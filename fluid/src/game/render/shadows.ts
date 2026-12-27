@@ -5,7 +5,8 @@
  * or a soft disc (an ellipse in a footprint that is not square) for a
  * round thing such as a barrel, a cone or a round table. A larger footprint
  * gives a lighter patch with a wider soft edge. The patches are
- * painted once per room into a small R8 texture over the grid
+ * painted once per room (again when a hero leaves or comes back) into a
+ * small R8 texture over the grid
  * (`SHADOW_TEXELS` a metre), which the scene shader reads on the floor and
  * darkens its light by, before the bands, as far as the look's
  * `contactShadow` says (0 in the looks without them).
@@ -127,8 +128,15 @@ function fromBox(b: Box, round: boolean): Caster {
   };
 }
 
-/** Every patch of the room, in world metres. */
-export function shadowCasters(room: RoomSpec): Caster[] {
+/**
+ * Every patch of the room, in world metres, less those of the heroes whose
+ * indices in `room.heroes` are in `gone` (a board being ridden, a cloud
+ * that flew off).
+ */
+export function shadowCasters(
+  room: RoomSpec,
+  gone: ReadonlySet<number> = new Set(),
+): Caster[] {
   const out: Caster[] = [];
   for (const f of room.fixtures) {
     const box = footprintOf(f);
@@ -163,8 +171,8 @@ export function shadowCasters(room: RoomSpec): Caster[] {
       round: false,
     });
   }
-  for (const h of room.heroes) {
-    if (HERO_FOOTING[h.kind] === "flush") continue;
+  for (const [i, h] of room.heroes.entries()) {
+    if (gone.has(i) || HERO_FOOTING[h.kind] === "flush") continue;
     out.push(fromBox(heroFootprint(h), ROUND_HEROES.has(h.kind)));
   }
   for (const p of room.interior ?? []) {
@@ -192,8 +200,14 @@ function outside(c: Caster, x: number, z: number): number {
   return Math.max(ox, oz);
 }
 
-/** The room's contact shadow: `width` by `depth` texels, 255 the darkest. */
-export function contactShadows(room: RoomSpec): {
+/**
+ * The room's contact shadow without the heroes in `gone` (see
+ * `shadowCasters`): `width` by `depth` texels, 255 the darkest.
+ */
+export function contactShadows(
+  room: RoomSpec,
+  gone: ReadonlySet<number> = new Set(),
+): {
   width: number;
   depth: number;
   texels: Uint8Array;
@@ -201,7 +215,7 @@ export function contactShadows(room: RoomSpec): {
   const width = room.width * CELL * SHADOW_TEXELS;
   const depth = room.depth * CELL * SHADOW_TEXELS;
   const texels = new Uint8Array(width * depth);
-  for (const foot of shadowCasters(room)) {
+  for (const foot of shadowCasters(room, gone)) {
     const c = { ...foot, hx: foot.hx + MARGIN, hz: foot.hz + MARGIN };
     const soft = casterSoftness(foot);
     const inset = Math.min(soft * EDGE_IN, c.hx, c.hz);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createRng } from "../core/seed";
-import { CANNED_BRIDGE, CANNED_HUB, galleryRoom } from "./canned";
+import { CANNED_BRIDGE, CANNED_HUB, galleryRoom, heroHallRoom } from "./canned";
 import { airlockRoom } from "./airlock";
 import { CANNED_DOMAINS } from "./canned";
 import {
@@ -750,11 +750,29 @@ describe("lookDelta", () => {
 });
 
 describe("blockersFor", () => {
-  it("takes no door or fault state: its signature is the room alone", () => {
-    // blockersFor(room: RoomSpec): Box[] - a second parameter (doors, a
-    // fault frame map) would raise this past 1, so no door or fault state
-    // can reach collision.
+  it("takes no door or fault state: the room alone is asked for", () => {
+    // blockersFor(room, gone = none): a second parameter without a default
+    // (doors, a fault frame map) would raise this past 1. The one with a
+    // default is the set of heroes taken out.
     expect(blockersFor.length).toBe(1);
+  });
+
+  it("leaves out the boxes of heroes that are gone, and only those", () => {
+    // Mutation caught: the index read against a filtered list, or an
+    // invisible wall left where the board stood.
+    const room = heroHallRoom();
+    const board = room.heroes.findIndex((h) => h.kind === "hoverboard");
+    const hero = room.heroes[board];
+    if (hero === undefined) throw new Error("no hoverboard");
+    const all = blockersFor(room);
+    const box = heroFootprint(hero);
+    expect(all).toContainEqual(box);
+    const left = blockersFor(room, new Set([board]));
+    expect(left).toHaveLength(all.length - 1);
+    expect(left).toEqual(
+      all.filter((b) => JSON.stringify(b) !== JSON.stringify(box)),
+    );
+    expect(blockersFor(room, new Set())).toEqual(all);
   });
 
   it("collides with every hero but the flush ones (Review Focus 5)", () => {

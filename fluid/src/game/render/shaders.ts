@@ -132,15 +132,18 @@ layout(location = 3) in float aLayer;
 layout(location = 4) in vec3 aTint;
 layout(location = 5) in float aFlag;
 layout(location = 6) in vec3 aInstanceOffset;
-// x: quarter turns, y: slot, the blink bank (H11); 0 for the room, the movers
-// and the props
+// x: quarter turns, y: slot, the blink bank (H11); 0 for the room and every
+// steady prop or mover
 layout(location = 7) in vec2 aInstanceTurn;
 uniform mat4 uViewProjection;
 uniform vec3 uModelOffset;
 uniform vec3 uModelPivot;
 uniform float uModelScale;
+// The height over uModelPivot alone, before uModelScale; 1 for everything but
+// a posed prop
+uniform float uModelStretch;
 // (cos, sin) of the turn about uModelPivot's vertical; (1, 0) for everything
-// but a swinging leaf
+// but a swinging leaf or a posed prop
 uniform vec2 uModelYaw;
 // The room's accent (2.7 C8), taken by every tint carrying the accent mark
 uniform vec3 uAccent;
@@ -163,7 +166,7 @@ void main() {
   mat2 yaw = mat2(uModelYaw.x, -uModelYaw.y, uModelYaw.y, uModelYaw.x);
   vec3 local = placed - uModelPivot;
   vec2 turned = yaw * local.xz;
-  vec3 world = uModelPivot + vec3(turned.x, local.y, turned.y) * uModelScale + uModelOffset;
+  vec3 world = uModelPivot + vec3(turned.x, local.y * uModelStretch, turned.y) * uModelScale + uModelOffset;
   vec2 nxz = yaw * (turn * aNormal.xz);
   vWorld = world;
   vNormal = vec3(nxz.x, aNormal.y, nxz.y);

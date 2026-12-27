@@ -21,7 +21,9 @@
  * with a prop's. Their slot is their kind's blink bank (`HERO_BANK`,
  * `bankSlot`, H11), which the fragment shader reads for their blinking
  * lights. A prop's slot is its kind's bank (`PROP_BANK`, 2.6d C15), 0 for
- * every steady kind.
+ * every steady kind. The heroes that are drawn as movers as a whole
+ * (`WHOLE_MOVERS`: the hoverboard and the flying cloud) have no group, as
+ * their instanced mesh would be empty.
  *
  * Curios are the third family (C1), in a key space of their own
  * (`curioKey`, `curio:<kind>:<variant>`). An instance's height is the
@@ -51,7 +53,7 @@ import { CELL } from "../world/units";
 import { bankSlot } from "./blink";
 import { propAccentPick } from "./looks";
 import { CURIO_BANK } from "./models/curios/common";
-import { HERO_BANK } from "./models/heroes/common";
+import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
 import { INTERIOR_BANK } from "./models/interior/common";
 import { PROP_BANK } from "./models/props/common";
 
@@ -252,21 +254,30 @@ export function propInstances(room: RoomSpec): PropGroup[] {
 
 /**
  * The room's heroes as instance groups, one per distinct kind and variant,
- * sorted by key. Each instance is `x * CELL`, 0 (the instance stands on the
- * floor; a hovering hero's mesh is built at its lift, `heroLift`, C4, so the
- * three floaters hover without a height of their own here), `y * CELL`, the
+ * sorted by key, less the kinds that are movers as a whole
+ * (`WHOLE_MOVERS`). Each instance is `x * CELL`, 0 (the instance stands on the
+ * floor; a hovering hero's mesh is built at its lift, `heroLift`, C4, so it
+ * hovers without a height of its own here), `y * CELL`, the
  * turn and its kind's blink bank slot (`bankSlot(HERO_BANK[kind])`). A room
  * without heroes gives no groups. A pure function: the same room gives
  * equal arrays.
  */
 export function heroInstances(room: RoomSpec): HeroGroup[] {
   return grouped(
-    room.heroes.map((h) => ({
-      key: heroKey(h.kind, h.variant),
-      kind: h.kind,
-      variant: h.variant,
-      floats: [h.x * CELL, 0, h.y * CELL, h.turn, bankSlot(HERO_BANK[h.kind])],
-    })),
+    room.heroes
+      .filter((h) => !WHOLE_MOVERS.has(h.kind))
+      .map((h) => ({
+        key: heroKey(h.kind, h.variant),
+        kind: h.kind,
+        variant: h.variant,
+        floats: [
+          h.x * CELL,
+          0,
+          h.y * CELL,
+          h.turn,
+          bankSlot(HERO_BANK[h.kind]),
+        ],
+      })),
   ).map((g) => ({ ...g, family: "hero" as const }));
 }
 

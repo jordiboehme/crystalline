@@ -134,7 +134,8 @@ function clearOf(x: number, z: number, blockers: readonly Box[]): boolean {
 /**
  * Where the player stands after a reshape (M4 C17): `(x, z)` itself when
  * the cell under it is floor and the point is inside no box of
- * `blockersFor(room)`; else the centre of the floor cell, its centre
+ * `blockersFor(room, gone)`, `gone` the indices of the heroes that are not
+ * in their place (none by default); else the centre of the floor cell, its centre
  * inside no blocker, nearest `(x, z)`, ties broken by row, then column.
  * A room with no such cell at all gives its spawn cell's centre.
  */
@@ -142,8 +143,9 @@ export function settleSpot(
   room: RoomSpec,
   x: number,
   z: number,
+  gone: ReadonlySet<number> = new Set(),
 ): { x: number; z: number } {
-  const blockers = blockersFor(room);
+  const blockers = blockersFor(room, gone);
   if (
     isFloor(room.grid, Math.floor(x / CELL), Math.floor(z / CELL)) &&
     clearOf(x, z, blockers)

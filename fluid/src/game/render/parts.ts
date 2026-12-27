@@ -22,6 +22,11 @@
  * and frames say. Every part but a wing is drawn at yaw 0, and
  * `swungPoint` is the shader's turn on the CPU, so the tests can follow a
  * wing's points to where the GPU draws them.
+ * A prop (a hero, a curio or a part of one that can move) follows the
+ * `MoverPose` the session gives it by its key: moved, turned about its
+ * pivot's vertical, scaled and stretched in height about the pivot. With no
+ * pose it is drawn as it was built, so an untouched room looks as if the
+ * prop were instanced with the others. No other part reads a pose.
  * A null result means the part is not drawn this frame.
  *
  * `restDraw` is the identity every other draw uses: the static room and
@@ -39,11 +44,11 @@ import type { V3 } from "./geometry";
 import type { MoverPart } from "./models/common";
 
 /**
- * What `moverDraw` reads of a mover: its part, its slide (`axis *
- * travel`, the offset when fully open, or at the rotor's top), its pivot
- * (a disc's centre or a wing's hinge in world metres, null for every
- * other part), its rest gain and its swing (the radians a wing turns
- * when fully open, 0 for every other part).
+ * What `moverDraw` reads of a mover: its part, its slide (`axis * travel`,
+ * the offset when fully open, or at the rotor's top), its pivot (a disc's
+ * centre, a wing's hinge or the point a prop's pose works about, in world
+ * metres, null for every other part), its rest gain and its swing (the
+ * radians a wing turns when fully open, 0 for every other part).
  */
 export interface MoverInfo {
   part: MoverPart;
@@ -55,18 +60,47 @@ export interface MoverInfo {
 
 /**
  * One draw's uniforms: `uModelOffset`, `uModelPivot`, `uModelScale`,
- * `uGain`, `uModelYaw` and `uTime`, in that order of the fields. `yaw` is
- * the turn in radians about the vertical through `pivot`, uploaded as its
- * cosine and sine.
+ * `uModelStretch`, `uGain`, `uModelYaw` and `uTime`, in that order of the
+ * fields. `stretch` scales the height over the pivot alone, before `scale`,
+ * and is 1 for every part but a posed prop. `yaw` is the turn in radians
+ * about the vertical through `pivot`, uploaded as its cosine and sine.
  */
 export interface MoverDraw {
   offset: V3;
   pivot: V3;
   scale: number;
+  stretch: number;
   gain: number;
   yaw: number;
   time: number;
 }
+
+/**
+ * Where a prop that can move is drawn, against how it was built: `offset`
+ * in metres, `yaw` in radians about the vertical through its pivot, `scale`
+ * about the pivot, and `stretch` of its height alone about the pivot. At
+ * scale or stretch 0 it is not drawn.
+ */
+export interface MoverPose {
+  offset: V3;
+  yaw: number;
+  scale: number;
+  stretch: number;
+}
+
+/** The pose that leaves a prop as it was built. */
+export const REST_POSE: MoverPose = {
+  offset: [0, 0, 0],
+  yaw: 0,
+  scale: 1,
+  stretch: 1,
+};
+
+/**
+ * The props' poses by their mover's key (`propKey` in `models/common.ts`):
+ * no entry is a prop at rest, null one that is not drawn.
+ */
+export type Poses = ReadonlyMap<string, MoverPose | null>;
 
 /**
  * How long, in seconds, the console room's rotor takes to rise to its top
@@ -111,6 +145,7 @@ export function restDraw(seconds: number): MoverDraw {
     offset: [0, 0, 0],
     pivot: [0, 0, 0],
     scale: 1,
+    stretch: 1,
     gain: 1,
     yaw: 0,
     time: seconds,
@@ -120,15 +155,18 @@ export function restDraw(seconds: number): MoverDraw {
 /**
  * How mover `m` is drawn this frame, given its door's open fraction
  * (`doorOpen`, from `DoorState` by the mover's key, 0 when missing), the
- * running fault frame of its fixture (undefined while none runs) and the
- * frame's time in seconds (which alone drives a rotor). See the module doc for
- * each part; null means the part is not drawn.
+ * running fault frame of its fixture (undefined while none runs), the
+ * frame's time in seconds (which alone drives a rotor) and the pose the
+ * session gives it (`Poses`: undefined at rest, null not drawn), which only
+ * a prop reads. See the module doc for each part; null means the part is not
+ * drawn.
  */
 export function moverDraw(
   m: MoverInfo,
   doorOpen: number,
   frame: FaultFrame | undefined,
   seconds: number,
+  pose: MoverPose | null = REST_POSE,
 ): MoverDraw | null {
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
   const at = (k: number): V3 => [
@@ -140,6 +178,7 @@ export function moverDraw(
     offset,
     pivot: [0, 0, 0],
     scale: 1,
+    stretch: 1,
     gain,
     yaw: 0,
     time: seconds,
@@ -167,6 +206,7 @@ export function moverDraw(
         offset: [0, 0, 0],
         pivot: m.pivot ?? [0, 0, 0],
         scale: f.scale,
+        stretch: 1,
         gain: frame === undefined ? m.rest : f.gain * m.rest,
         yaw: 0,
         time: seconds + f.shift,
@@ -178,11 +218,23 @@ export function moverDraw(
         offset: [0, 0, 0],
         pivot: m.pivot ?? [0, 0, 0],
         scale: 1,
+        stretch: 1,
         gain: 1,
         yaw: m.swing * clamp01(doorOpen),
         time: seconds,
       };
     case "rotor":
       return plain(at(rotorPhase(seconds)), 1);
+    case "prop":
+      if (pose === null || pose.scale <= 0 || pose.stretch <= 0) return null;
+      return {
+        offset: pose.offset,
+        pivot: m.pivot ?? [0, 0, 0],
+        scale: pose.scale,
+        stretch: pose.stretch,
+        gain: m.rest,
+        yaw: pose.yaw,
+        time: seconds,
+      };
   }
 }

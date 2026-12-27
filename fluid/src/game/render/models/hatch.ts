@@ -202,6 +202,7 @@ export function buildHatch(
       pivot: null,
       rest: 1,
       swing: 0,
+      bank: 0,
     },
   ];
 }

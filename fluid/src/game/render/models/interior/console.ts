@@ -331,5 +331,6 @@ export function rotorMover(
     pivot: null,
     rest: 1,
     swing: 0,
+    bank: 0,
   };
 }

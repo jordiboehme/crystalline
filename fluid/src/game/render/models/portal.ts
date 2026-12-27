@@ -158,6 +158,7 @@ export function buildPortal(
       ],
       rest: sealed ? DISC_SEALED_GAIN : 1,
       swing: 0,
+      bank: 0,
     },
   ];
 }

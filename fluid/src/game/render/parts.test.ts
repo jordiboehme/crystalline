@@ -4,6 +4,7 @@ import { LAMP_ON, REST_FRAME, type FaultFrame } from "../world/malfunction";
 import { DISC_SEALED_GAIN, LAMP_IDLE } from "./models";
 import {
   moverDraw,
+  REST_POSE,
   restDraw,
   ROTOR_PERIOD,
   swungPoint,
@@ -29,6 +30,7 @@ describe("moverDraw", () => {
         offset: [0.25, 0, 0],
         pivot: [0, 0, 0],
         scale: 1,
+        stretch: 1,
         gain: 1,
         yaw: 0,
         time: T,
@@ -99,6 +101,7 @@ describe("moverDraw", () => {
           offset: [0, 0, 0],
           pivot,
           scale: 1,
+          stretch: 1,
           gain: rest,
           yaw: 0,
           time: T,
@@ -148,6 +151,7 @@ describe("the identity draw", () => {
       offset: [0, 0, 0],
       pivot: [0, 0, 0],
       scale: 1,
+      stretch: 1,
       gain: 1,
       yaw: 0,
       time: T,
@@ -168,7 +172,11 @@ describe("the identity draw", () => {
       const lx = l[0] ?? 0;
       const ly = l[1] ?? 0;
       const lz = l[2] ?? 0;
-      const turned = [f(f(c * lx) + f(s * lz)), ly, f(f(-s * lx) + f(c * lz))];
+      const turned = [
+        f(f(c * lx) + f(s * lz)),
+        f(ly * d.stretch),
+        f(f(-s * lx) + f(c * lz)),
+      ];
       return [0, 1, 2].map((k) =>
         f(
           f(d.pivot[k as 0] + f((turned[k] ?? 0) * d.scale)) + d.offset[k as 0],
@@ -192,6 +200,7 @@ describe("the identity draw", () => {
   it("is the formula the vertex shader places with", () => {
     expect(SCENE_VS).toContain("uniform vec3 uModelPivot;");
     expect(SCENE_VS).toContain("uniform float uModelScale;");
+    expect(SCENE_VS).toContain("uniform float uModelStretch;");
     expect(SCENE_VS).toContain(
       "vec3 placed = vec3(xz.x, aPosition.y, xz.y) + aInstanceOffset;",
     );
@@ -199,7 +208,7 @@ describe("the identity draw", () => {
     expect(SCENE_VS).toContain("vec3 local = placed - uModelPivot;");
     expect(SCENE_VS).toContain("vec2 turned = yaw * local.xz;");
     expect(SCENE_VS).toContain(
-      "vec3 world = uModelPivot + vec3(turned.x, local.y, turned.y) * uModelScale + uModelOffset;",
+      "vec3 world = uModelPivot + vec3(turned.x, local.y * uModelStretch, turned.y) * uModelScale + uModelOffset;",
     );
   });
 
@@ -285,5 +294,76 @@ describe("wing and rotor parts (2.6e C16)", () => {
     expect(p[1]).toBe(1);
     expect(p[2]).toBeCloseTo(2); // east of the pivot turns to north of it
     expect(swungPoint([3, 1, 3], [2, 0, 3], 0)).toEqual([3, 1, 3]);
+  });
+});
+
+describe("a prop part", () => {
+  const prop: MoverInfo = {
+    part: "prop",
+    slide: [0, 0, 0],
+    pivot: [4, 0.9, 7],
+    rest: 1,
+    swing: 0,
+  };
+
+  it("is drawn as built, about its pivot, with no pose and at the rest pose", () => {
+    // Mutation caught: a prop without a pose skipped (it would just be
+    // missing from an untouched room), or a rest pose that moves it.
+    const rest = { ...restDraw(T), pivot: [4, 0.9, 7] };
+    expect(moverDraw(prop, 0, undefined, T)).toEqual(rest);
+    expect(moverDraw(prop, 0, undefined, T, REST_POSE)).toEqual(rest);
+    // Neither a door nor a fault frame moves it.
+    expect(moverDraw(prop, 1, frame({ open: 1, gain: 2 }), T)).toEqual(rest);
+  });
+
+  it("takes its offset, turn, scale and stretch from the pose", () => {
+    // Mutation caught: a field of the pose dropped, or two swapped.
+    const pose = {
+      offset: [1, 2, 3] as [number, number, number],
+      yaw: 0.4,
+      scale: 0.5,
+      stretch: 0.25,
+    };
+    expect(moverDraw(prop, 0, undefined, T, pose)).toEqual({
+      ...pose,
+      pivot: [4, 0.9, 7],
+      gain: 1,
+      time: T,
+    });
+  });
+
+  it("is not drawn at a null pose, at stretch 0 or at scale 0", () => {
+    const gone = (p: Partial<typeof REST_POSE>) =>
+      moverDraw(prop, 0, undefined, T, { ...REST_POSE, ...p });
+    expect(moverDraw(prop, 0, undefined, T, null)).toBeNull();
+    expect(gone({ stretch: 0 })).toBeNull();
+    expect(gone({ scale: 0 })).toBeNull();
+    expect(gone({})).not.toBeNull();
+  });
+
+  it("is the only part that follows a pose", () => {
+    // Mutation caught: a null pose that hides a door leaf, or a pose read
+    // before the part is looked at.
+    const pose = {
+      ...REST_POSE,
+      offset: [9, 9, 9] as [number, number, number],
+    };
+    const f = frame({ open: 0.5, spark: 2, lamp: LAMP_ON, scale: 0.3 });
+    for (const part of [
+      "leaf",
+      "spark",
+      "lamp",
+      "lid",
+      "disc",
+      "wing",
+      "rotor",
+    ] as const) {
+      const m = info(part, 1, [3, 0, 4]);
+      const plain = moverDraw(m, 0.5, f, T);
+      expect(plain, part).not.toBeNull();
+      expect(plain?.stretch, part).toBe(1);
+      expect(moverDraw(m, 0.5, f, T, pose), part).toEqual(plain);
+      expect(moverDraw(m, 0.5, f, T, null), part).toEqual(plain);
+    }
   });
 });

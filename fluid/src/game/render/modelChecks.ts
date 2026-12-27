@@ -594,6 +594,24 @@ export function placeMesh(m: MeshData, t: number, at: V3): MeshData {
 }
 
 /**
+ * Whether two lists of meshes, each read as one mesh, hold the same
+ * triangles in the same order: every float equal to 0.01 mm. For a prop
+ * whose moving parts are drawn apart from its instanced mesh.
+ */
+export function sameTriangles(
+  a: readonly MeshData[],
+  b: readonly MeshData[],
+): boolean {
+  const floats = (meshes: readonly MeshData[]) =>
+    meshes.flatMap((m) => Array.from(m.vertices));
+  const [x, y] = [floats(a), floats(b)];
+  return (
+    x.length === y.length &&
+    x.every((v, i) => Math.abs(v - (y[i] ?? NaN)) < 1e-5)
+  );
+}
+
+/**
  * Recorded parts turned and placed the same way as `placeMesh` places
  * their mesh, so the glow check sees them where the instance stands.
  */

@@ -8,7 +8,8 @@
  * its normal, stays under the triangle budget, glows only on its body, has
  * no part floating clear of its base or another part (held from its
  * lift), and carries blink
- * parts exactly when its kind's bank (`CURIO_BANK`) blinks. What only a
+ * parts exactly when its kind's bank (`CURIO_BANK`) blinks. The whole
+ * curio is checked, its moving parts in place. What only a
  * kind's own recipe carries is the per-batch tests' job.
  */
 
@@ -23,6 +24,8 @@ import {
 import type { Curio, CurioKind } from "../world/types";
 import { CELL } from "../world/units";
 import { FLAG, createBuilder, type MeshData, type V3 } from "./geometry";
+import { bankSlot } from "./blink";
+import { createKit } from "./kit";
 import { LOOK } from "./looks";
 import {
   floatingGlow,
@@ -31,12 +34,15 @@ import {
   placeMesh,
   placeParts,
   positions,
+  sameTriangles,
   recordingKitAt,
   worstWinding,
   type Part,
 } from "./modelChecks";
-import { buildCurio, buildCurioMesh } from "./models/curios";
+import { propKey } from "./models/common";
+import { buildCurio, buildCurioMesh, buildCurioMovers } from "./models/curios";
 import { CURIO_BANK, curioHalf } from "./models/curios/common";
+import { HILT, SWORD } from "./models/curios/gear";
 
 const EPS = 1e-4;
 /** The instance height every curio is placed at: a surface 0.9 m up. */
@@ -69,7 +75,10 @@ describe("curio models", () => {
       triangles.push(`${kind} ${String(v)}: ${String(mesh.count / 3)}`);
 
       it(`${kind} variant ${String(v)} builds the same floats twice`, () => {
-        const again = buildCurioMesh(kind, v, LOOK);
+        // Built as the checks build it, moving parts in place.
+        const b = createBuilder();
+        buildCurio((f) => createKit(b, f), kind, v, LOOK);
+        const again = b.build();
         expect(again.count).toBe(mesh.count);
         expect(Array.from(again.vertices)).toEqual(Array.from(mesh.vertices));
       });
@@ -137,6 +146,76 @@ describe("curio models", () => {
       }
     }
   }
+
+  it("draws a lit sword's blade once, as a mover, at every turn", () => {
+    // Mutation caught: a blade drawn twice or not at all, built off its
+    // curio's anchor, height or turn, or without the slow pulse's slot.
+    for (const variant of [1, 2])
+      for (let t = 0; t < 4; t++) {
+        const label = `v${String(variant)} t${String(t)}`;
+        const { mesh } = buildRecorded("light-sword", variant);
+        const body = buildCurioMesh("light-sword", variant, LOOK);
+        const at: V3 = [AT.x * CELL, H, AT.y * CELL];
+        const curio: Curio = {
+          kind: "light-sword",
+          variant,
+          ...AT,
+          h: H,
+          turn: t,
+          seed: 0,
+        };
+        const movers = buildCurioMovers(curio, 5, LOOK);
+        expect(
+          movers.map((m) => m.key),
+          label,
+        ).toEqual([propKey("curios", 5)]);
+        const [blade] = movers;
+        expect(blade, label).toMatchObject({
+          part: "prop",
+          fixture: -1,
+          rest: 1,
+          swing: 0,
+          bank: bankSlot("breathe"),
+        });
+        // The pivot is the emitter's top, where the blade starts.
+        const foot = H + SWORD.standBase + HILT.length;
+        expect(blade?.pivot?.[0], label).toBe(at[0]);
+        expect(blade?.pivot?.[1], label).toBeCloseTo(foot, 9);
+        expect(blade?.pivot?.[2], label).toBe(at[2]);
+        const ys = positions(blade?.mesh ?? mesh).map((p) => p[1]);
+        expect(Math.min(...ys), label).toBeCloseTo(foot, 5);
+        expect(body.count, label).toBeGreaterThan(0);
+        expect(
+          sameTriangles(
+            [placeMesh(body, t, at), ...movers.map((m) => m.mesh)],
+            [placeMesh(mesh, t, at)],
+          ),
+          label,
+        ).toBe(true);
+      }
+  });
+
+  it("gives the sword in its cradle and every other curio no mover and its whole mesh", () => {
+    // Mutation caught: a mover for the bladeless sword, or another
+    // curio's part left out of its instanced mesh.
+    for (const kind of CURIO_KINDS)
+      for (let v = 0; v < CURIO_CATALOGUE[kind].variants; v++) {
+        if (kind === "light-sword" && v > 0) continue;
+        const curio: Curio = {
+          kind,
+          variant: v,
+          ...AT,
+          h: H,
+          turn: 1,
+          seed: 0,
+        };
+        const label = `${kind} ${String(v)}`;
+        expect(buildCurioMovers(curio, 0, LOOK), label).toEqual([]);
+        expect(buildCurioMesh(kind, v, LOOK).count, label).toBe(
+          buildRecorded(kind, v).mesh.count,
+        );
+      }
+  });
 
   it("refuses a variant the catalogue does not have", () => {
     expect(() => buildCurioMesh("green-pistol", 1, LOOK)).toThrow(

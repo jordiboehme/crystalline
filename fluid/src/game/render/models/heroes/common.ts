@@ -72,7 +72,8 @@ export function cornerPosts(
  * `frameAt([0, 0, 0], 0)`. Pure in kind, variant, look and `movers`.
  *
  * `movers` says where the kind's moving parts go (only the police box has
- * any, its two door leaves): true builds them in place, closed, as part of
+ * a recipe that asks, for its two door leaves; the kinds in `WHOLE_MOVERS`
+ * are left out by `buildHero`): true builds them in place, closed, as part of
  * the one mesh, which is what the model checks look at; false leaves them
  * out, because `buildHeroMovers` (`heroes/index.ts`) builds them as movers
  * of their own and the instanced mesh must not draw them a second time.
@@ -86,6 +87,16 @@ export type HeroRecipe = (r: {
   kind: HeroKind;
   movers: boolean;
 }) => void;
+
+/**
+ * The hero kinds that are a mover as a whole: the hoverboard, which is
+ * ridden, and the flying cloud, which flies off. Their instanced mesh is
+ * empty, so `heroInstances` gives them no group.
+ */
+export const WHOLE_MOVERS: ReadonlySet<HeroKind> = new Set([
+  "hoverboard",
+  "flying-cloud",
+]);
 
 /**
  * Each hero kind's blink bank (the tables in the 2.6a plan's Task 3 and the

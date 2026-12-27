@@ -81,7 +81,7 @@ import { buildCurioMesh } from "./models/curios";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { buildPropMesh } from "./models/props";
-import { moverDraw, restDraw, type MoverDraw } from "./parts";
+import { moverDraw, restDraw, type MoverDraw, type Poses } from "./parts";
 import { SHADOW_TEXELS, contactShadows } from "./shadows";
 import {
   BRIGHT_FS,
@@ -109,6 +109,17 @@ export interface Camera {
 }
 
 /**
+ * What a frame adds to the room itself: `poses`, where the props that can
+ * move are drawn (`Poses` in `parts.ts`, by `propKey`; empty for a room
+ * nobody touched), and `flash`, 0 to 1, the strength of a soft full-picture
+ * flash. The flash is carried but not drawn yet.
+ */
+export interface FrameExtras {
+  poses: Poses;
+  flash: number;
+}
+
+/**
  * The station's renderer.
  *
  * - `setRoom` builds the meshes, the texture array and the light grid for a
@@ -120,7 +131,12 @@ export interface Camera {
  *   meshes (the room's and any prop model the cache lacks), come before
  *   the old room is released, so the old room stays drawn; only a failure
  *   on the GPU itself leaves nothing to draw. Called again with the same
- *   room object, it keeps the room's prop instance buffers.
+ *   room object, it keeps the room's prop instance buffers. Every hero is
+ *   in its place again afterwards, whatever `setGone` said before.
+ * - `setGone` paints the room's contact shadow again without the heroes at
+ *   these indices of `room.heroes` (a board being ridden, a cloud that flew
+ *   off); an empty set brings every patch back. It moves and hides nothing
+ *   else: a hero is taken away by its pose. Without a room it does nothing.
  * - `resize` rebuilds the offscreen targets for a new canvas size in device
  *   pixels.
  * - `draw` renders one frame: `levels` holds the zones' current light
@@ -135,12 +151,14 @@ export interface Camera {
  *   leaves in place of `doors`; `doors` itself never sees it. `blink` is
  *   the blink banks' gains (`BlinkState.gains`, `BLINK_CHANNELS` floats),
  *   uploaded as `uBlink` for the heroes' and curios' blinking lights.
+ *   `extras` is the frame's `FrameExtras`.
  * - `dispose` frees every GPU object and may be called more than once.
  *
  * `draw` before `setRoom` or after `dispose` draws nothing.
  */
 export interface Renderer {
   setRoom(room: RoomSpec): void;
+  setGone(heroes: ReadonlySet<number>): void;
   resize(width: number, height: number): void;
   draw(
     camera: Camera,
@@ -149,14 +167,16 @@ export interface Renderer {
     doors: ReadonlyMap<string, number>,
     faults: ReadonlyMap<number, FaultFrame>,
     blink: Float32Array,
+    extras: FrameExtras,
   ): void;
   dispose(): void;
 }
 
 /**
  * A moving part on the GPU: its key, part and fixture index, its mesh,
- * its slide (`axis * travel`), its pivot, its rest gain and its swing
- * (the radians a wing turns when fully open, 0 for every other part).
+ * its slide (`axis * travel`), its pivot, its rest gain, its swing
+ * (the radians a wing turns when fully open, 0 for every other part) and
+ * its blink bank's slot.
  */
 interface GpuMover {
   key: string;
@@ -167,6 +187,7 @@ interface GpuMover {
   pivot: V3 | null;
   rest: number;
   swing: number;
+  bank: number;
 }
 
 /**
@@ -292,7 +313,8 @@ export function createRenderer(
   const view = mat4();
   const viewProjection = mat4();
   // The static room and the movers leave the instance attributes
-  // disabled, so they read these generic values: offset 0 and turn 0.
+  // disabled, so they read these generic values: offset 0, turn 0 and slot
+  // 0. A mover whose lights blink sets the slot for its own draw.
   gl.vertexAttrib3f(INSTANCE_OFFSET_LOCATION, 0, 0, 0);
   gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, 0);
 
@@ -514,6 +536,7 @@ export function createRenderer(
         pivot: m.pivot,
         rest: m.rest,
         swing: m.swing,
+        bank: m.bank,
       }));
       const array = createTextureArray(gl, LAYER_SIZE, plan.count);
       textures = array;
@@ -534,6 +557,13 @@ export function createRenderer(
       look = nextLookApplied;
     },
 
+    setGone(heroes) {
+      if (disposed || room === null || shadow === null) return;
+      const next = makeShadow(contactShadows(room, heroes));
+      gl.deleteTexture(shadow.texture);
+      shadow = next;
+    },
+
     resize(width, height) {
       if (disposed) return;
       size = {
@@ -543,7 +573,7 @@ export function createRenderer(
       buildTargets();
     },
 
-    draw(camera, levels, seconds, doors, faults, blink) {
+    draw(camera, levels, seconds, doors, faults, blink, extras) {
       if (
         disposed ||
         mesh === null ||
@@ -647,6 +677,7 @@ export function createRenderer(
       const offset = scene.uniform("uModelOffset");
       const pivot = scene.uniform("uModelPivot");
       const scaleU = scene.uniform("uModelScale");
+      const stretchU = scene.uniform("uModelStretch");
       const gain = scene.uniform("uGain");
       const time = scene.uniform("uTime");
       const yawU = scene.uniform("uModelYaw");
@@ -654,6 +685,7 @@ export function createRenderer(
         gl.uniform3f(offset, ...d.offset);
         gl.uniform3f(pivot, ...d.pivot);
         gl.uniform1f(scaleU, d.scale);
+        gl.uniform1f(stretchU, d.stretch);
         gl.uniform1f(gain, d.gain);
         gl.uniform2f(yawU, Math.cos(d.yaw), Math.sin(d.yaw));
         gl.uniform1f(time, d.time);
@@ -668,11 +700,14 @@ export function createRenderer(
           doors.get(m.key) ?? 0,
           faults.get(m.fixture),
           seconds,
+          extras.poses.get(m.key),
         );
         if (d === null) continue;
         set(d);
+        gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, m.bank);
         m.mesh.draw();
       }
+      gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, 0);
       // Back to the identity before the props, heroes and curios, so their
       // uGain is 1 and only their blink channels move their lights.
       set(restDraw(seconds));
