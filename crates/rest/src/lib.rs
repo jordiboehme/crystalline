@@ -43,6 +43,7 @@ mod engrams;
 mod error;
 mod events;
 mod evolve;
+mod evolve_home_move;
 mod files;
 mod github_app_create;
 mod github_identity;
@@ -200,6 +201,10 @@ use crate::scope::{DomainAccess, DomainRight};
         reflection_takeover::cancel,
         reflection_takeover::resolve,
         reflection_takeover::list,
+        evolve_home_move::status,
+        evolve_home_move::start,
+        evolve_home_move::cancel,
+        evolve_home_move::list,
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
@@ -1288,6 +1293,14 @@ fn routes(state: RestState) -> Router {
             post(reflection_takeover::resolve),
         )
         .route("/reflection/takeovers", get(reflection_takeover::list))
+        // The same for the evolve home alone.
+        .route(
+            "/domains/{domain}/evolve-home/move",
+            get(evolve_home_move::status)
+                .post(evolve_home_move::start)
+                .delete(evolve_home_move::cancel),
+        )
+        .route("/evolve-home/moves", get(evolve_home_move::list))
         .route(
             "/domains/{domain}/reflection/move",
             post(reflections::move_to),

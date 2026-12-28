@@ -1139,6 +1139,116 @@ export type EngramChanged = {
 };
 
 /**
+ * Where the move of a domain's evolve home to this server stands. The route
+ * passes the engine's answer through unchanged; this names its shape for the
+ * generated client.
+ */
+export type EvolveHomeMove = {
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * The other server the evolve home moves away from, also while the move
+     * runs. `null` when there is nothing to move.
+     */
+    home: string | null;
+    /**
+     * Why the last try failed, or what the move waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339; `null` when that is now, or
+     * when it waits for something else.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * The home before the last move.
+     */
+    old_home: string | null;
+    /**
+     * Why no move can start right now, in one sentence.
+     */
+    refusal: string | null;
+    step: EvolveHomeStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * What the admin saw and confirmed.
+ */
+export type EvolveHomeMoveBody = {
+    /**
+     * The status's `home`. The start is refused when the MANIFEST on GitHub
+     * names another one by now.
+     */
+    home: string;
+};
+
+/**
+ * One domain whose evolve home this server could become, or becomes.
+ */
+export type EvolveHomeMoveRow = {
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * The domain.
+     */
+    domain: string;
+    /**
+     * The other server, also while the move from it runs.
+     */
+    home: string;
+    /**
+     * Why the last try failed, or what the move waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * Why the evolve home of this domain cannot move right now.
+     */
+    refusal: string | null;
+    step: EvolveHomeStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * The answer of `GET /evolve-home/moves`.
+ */
+export type EvolveHomeMoves = {
+    /**
+     * Sorted by name.
+     */
+    domains: Array<EvolveHomeMoveRow>;
+};
+
+/**
+ * Where a move stands.
+ */
+export type EvolveHomeStep = 'none' | 'changing_home' | 'waiting_merge' | 'done' | 'declined';
+
+/**
  * What one actor's drafts become when the domain stops reviewing changes.
  */
 export type FoldArg = 'fold' | 'discard';
@@ -6520,6 +6630,148 @@ export type SaveEngramResponses = {
 
 export type SaveEngramResponse = SaveEngramResponses[keyof SaveEngramResponses];
 
+export type CancelEvolveHomeMoveData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type CancelEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing waits, or the change is on GitHub already or may be; the detail says which.
+     */
+    409: ProblemDetail;
+    /**
+     * Not cancelled, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type CancelEvolveHomeMoveError = CancelEvolveHomeMoveErrors[keyof CancelEvolveHomeMoveErrors];
+
+export type CancelEvolveHomeMoveResponses = {
+    /**
+     * Cancelled; `step` is `declined`.
+     */
+    200: EvolveHomeMove;
+};
+
+export type CancelEvolveHomeMoveResponse = CancelEvolveHomeMoveResponses[keyof CancelEvolveHomeMoveResponses];
+
+export type GetEvolveHomeMoveData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type GetEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+};
+
+export type GetEvolveHomeMoveError = GetEvolveHomeMoveErrors[keyof GetEvolveHomeMoveErrors];
+
+export type GetEvolveHomeMoveResponses = {
+    /**
+     * The step. `home` is `null` when there is nothing to move: the domain has no GitHub repository, no evolve home, or this server is it. `step` is `null` when the record of the last move cannot be read; `last_error` says why.
+     */
+    200: EvolveHomeMove;
+};
+
+export type GetEvolveHomeMoveResponse = GetEvolveHomeMoveResponses[keyof GetEvolveHomeMoveResponses];
+
+export type StartEvolveHomeMoveData = {
+    body: EvolveHomeMoveBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type StartEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing was started, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * `home` is missing or no string.
+     */
+    422: ProblemDetail;
+    /**
+     * Nothing was started, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type StartEvolveHomeMoveError = StartEvolveHomeMoveErrors[keyof StartEvolveHomeMoveErrors];
+
+export type StartEvolveHomeMoveResponses = {
+    /**
+     * It started, or one runs already. The step it is at now.
+     */
+    200: EvolveHomeMove;
+};
+
+export type StartEvolveHomeMoveResponse = StartEvolveHomeMoveResponses[keyof StartEvolveHomeMoveResponses];
+
 export type UnacknowledgeFindingData = {
     body: AckBody;
     path: {
@@ -10159,6 +10411,35 @@ export type GetEvolveQueueResponses = {
 };
 
 export type GetEvolveQueueResponse = GetEvolveQueueResponses[keyof GetEvolveQueueResponses];
+
+export type ListEvolveHomeMovesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/evolve-home/moves';
+};
+
+export type ListEvolveHomeMovesErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+};
+
+export type ListEvolveHomeMovesError = ListEvolveHomeMovesErrors[keyof ListEvolveHomeMovesErrors];
+
+export type ListEvolveHomeMovesResponses = {
+    /**
+     * One row per domain, sorted by name. A domain whose evolve home cannot move right now says why in `refusal`.
+     */
+    200: EvolveHomeMoves;
+};
+
+export type ListEvolveHomeMovesResponse = ListEvolveHomeMovesResponses[keyof ListEvolveHomeMovesResponses];
 
 export type GetGithubAccessData = {
     body?: never;

@@ -18,7 +18,7 @@ fn off(home: &str, extra: &str) -> Vec<u8> {
 
 /// `main` with a MANIFEST that names [`HOME`] as the evolve home, holds
 /// `extra` and has no Reflection.
-fn forge_off(extra: &str) -> Arc<MockProvider> {
+pub(super) fn forge_off(extra: &str) -> Arc<MockProvider> {
     let mock = Arc::new(MockProvider::new());
     let mut files = main_tree(HOME);
     files.insert("MANIFEST.md".into(), off(HOME, extra));
@@ -28,17 +28,17 @@ fn forge_off(extra: &str) -> Arc<MockProvider> {
 }
 
 /// The second server, connected.
-async fn connected(tmp: &Path, mock: &Arc<MockProvider>) -> Instance {
+pub(super) async fn connected(tmp: &Path, mock: &Arc<MockProvider>) -> Instance {
     let b = instance(&tmp.join("b"), mock.clone(), OTHER).await;
     b.connect().await;
     b
 }
 
-fn move_file(b: &Instance) -> PathBuf {
+pub(super) fn move_file(b: &Instance) -> PathBuf {
     b.state_dir().join("evolve-home-move.json")
 }
 
-fn move_record(b: &Instance) -> Value {
+pub(super) fn move_record(b: &Instance) -> Value {
     serde_json::from_slice(&std::fs::read(move_file(b)).unwrap()).unwrap()
 }
 
@@ -103,7 +103,7 @@ impl Instance {
     }
 }
 
-fn assert_moved(b: &Instance, status: &Value) {
+pub(super) fn assert_moved(b: &Instance, status: &Value) {
     assert_eq!(status["step"], "done", "{status}");
     assert_eq!(status["home"], Value::Null, "{status}");
     assert_eq!(status["old_home"], HOME, "{status}");

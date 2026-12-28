@@ -219,7 +219,7 @@ pub struct TakeoverChoiceBody {
 /// sentence: the shared mapping words some of them anew, because it does not
 /// know who asks. A refusal is a 409, since the request is fine and the
 /// domain or the server is not ready for it.
-fn takeover_error(e: EngineError) -> ApiError {
+pub(super) fn takeover_error(e: EngineError) -> ApiError {
     let sentence = match &e {
         // The first is the same sentence on every route, and the others hold
         // a path or a cause that belongs in the log.
@@ -240,7 +240,7 @@ fn takeover_error(e: EngineError) -> ApiError {
 }
 
 /// The admin as a share sees them.
-fn actor(caller: &Caller) -> ShareActor {
+pub(super) fn actor(caller: &Caller) -> ShareActor {
     ShareActor::Account(caller.name().to_string())
 }
 

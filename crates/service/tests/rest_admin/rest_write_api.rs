@@ -4157,6 +4157,21 @@ fn write_ops() -> Vec<WriteOp> {
             min_role: Role::Admin,
             read_only_exempt: false,
         },
+        // The same for a move of the evolve home.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/evolve-home/move",
+            body: Some(serde_json::json!({"home": "https://old.example.com"})),
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
+        WriteOp {
+            method: Method::DELETE,
+            path: "/api/v1/domains/eng/evolve-home/move",
+            body: None,
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
         WriteOp {
             method: Method::POST,
             path: "/api/v1/domains/eng/reflection/mark-stale",

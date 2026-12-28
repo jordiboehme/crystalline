@@ -209,6 +209,13 @@ When two clones claim at the same time, the claim the team merges first wins. Th
 
 When the team closes the claim's pull request without merging it, the next run at that instance withdraws the claim: the MANIFEST goes back to the team's copy, the run says so once, and `crystalline doctor` warns that the team declined the claim. The instance does not claim the home again on its own. To claim it again, unset `evolve_home` there with `configure` and run evolve. A local domain and a virtual domain ignore the key. A plain clone that carries `team: github` is a team domain and is refused like any other clone.
 
+The JSON API can move the evolve home to this server, without an evolve run and without the Reflection. The change of the MANIFEST goes to GitHub as a commit or as a pull request, as the domain shares. The move is done once this server pulled it. All routes are for instance admins.
+
+- `GET /api/v1/domains/{domain}/evolve-home/move` says where a move stands, and `home` names the other server that is the evolve home now.
+- `POST` on the same route starts it. The body repeats that `home`.
+- `DELETE` on the same route cancels it, while the change is not on the connected branch.
+- `GET /api/v1/evolve-home/moves` lists the domains whose evolve home is another server.
+
 ### Access that follows GitHub
 
 On a server with a GitHub App (see [Team server with a GitHub App](deployment.md#team-server-with-a-github-app)), every domain connected to a repository follows that repository on GitHub. Each person links their GitHub account once, from their profile in Fluid or through a link their agent hands them. Their role on the repository then decides what they may do with the domain here. Owners, members and invitations set in Crystalline do not count on such a domain.
