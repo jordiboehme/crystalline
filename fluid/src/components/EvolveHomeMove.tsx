@@ -66,8 +66,10 @@ export function EvolveHomeMove({
     setAsked(null);
   }
 
-  // What was here before the last answer. The end of a move is only shown to
-  // who saw it: "declined" can be an old one, of a home that is here by now.
+  // What was here before the last answer. It decides whether the end of a move
+  // is shown when no other server is the home: "declined" can be an old one
+  // then, of a home that is here by now. While another home is offered, the
+  // card is drawn anyway, with an old "declined" too.
   const [before, setBefore] = useState<"offered" | "ran" | null>(null);
   const at = runs ? "ran" : offered ? "offered" : before;
   if (at !== before) {

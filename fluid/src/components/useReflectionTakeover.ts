@@ -125,6 +125,10 @@ export function useReflectionTakeover(
   kind: HomeKind = "reflection",
 ): ReflectionTakeoverState {
   const { listKey, statusKey, fetchStatus } = HOME_MOVES[kind];
+  // While one kind runs the other refuses, and both stand in one danger zone.
+  // Its status is read with this one's, which asks only this server.
+  const { statusKey: otherStatusKey } =
+    HOME_MOVES[kind === "evolve" ? "reflection" : "evolve"];
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState<Failure | null>(null);
   const looking = failure?.outcome === "looking";
@@ -179,6 +183,8 @@ export function useReflectionTakeover(
         );
       });
       void refreshAfterWrite(queryClient, { queryKey: listKey });
+      // The refusal can be the other kind's, started by somebody else.
+      void refreshAfterWrite(queryClient, { queryKey: otherStatusKey(domain) });
     },
   });
 
@@ -213,10 +219,7 @@ export function useReflectionTakeover(
     }
     // The list of all domains names the step too.
     void refreshAfterWrite(queryClient, { queryKey: listKey });
-    // While one kind runs the other refuses, and both stand in one danger
-    // zone. Only this server is asked.
-    const other = HOME_MOVES[kind === "evolve" ? "reflection" : "evolve"];
-    void refreshAfterWrite(queryClient, { queryKey: other.statusKey(domain) });
+    void refreshAfterWrite(queryClient, { queryKey: otherStatusKey(domain) });
     if (kind === "evolve") {
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
@@ -233,7 +236,7 @@ export function useReflectionTakeover(
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
     }
-  }, [domain, kind, listKey, mark, queryClient, step]);
+  }, [domain, kind, listKey, mark, otherStatusKey, queryClient, step]);
 
   const { refetch } = status;
   const read = useCallback(async () => {

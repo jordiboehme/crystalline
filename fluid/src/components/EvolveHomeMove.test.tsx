@@ -465,4 +465,70 @@ describe("beside the takeover of the Reflection", () => {
       expect(button(MOVE_HERE)).toHaveAttribute("aria-disabled", "false");
     });
   });
+
+  /** A press the server refuses, because another admin was faster. */
+  function overtaken(by: () => void, refusal: string, read: () => Json) {
+    return ((_path, init) => {
+      if (init?.method === "POST") {
+        by();
+        throw new ApiProblem(409, "conflict", refusal);
+      }
+      return read();
+    }) satisfies Answer;
+  }
+
+  it("shows the takeover another admin started when a start here is refused", async () => {
+    takeover = OFFERED;
+    serve({
+      routes: {
+        [MOVE]: overtaken(
+          () => {
+            takeover = { ...OFFERED, step: "waiting_merge" };
+            now = status({ refusal: TAKEOVER_RUNS });
+          },
+          TAKEOVER_RUNS,
+          () => now,
+        ),
+      },
+    });
+    renderApp("/d/eng/settings");
+    await card();
+    await screen.findByRole("button", { name: "Take over the Reflection" });
+    await moveIt();
+    expect(
+      await screen.findByRole("group", { name: "Reflection takeover of eng" }),
+    ).toHaveTextContent("Waiting for the merge");
+    expect(count("GET", `${TAKEOVER}?preview=true`)).toBe(0);
+  });
+
+  it("shows the move another admin started when a takeover is refused", async () => {
+    takeover = OFFERED;
+    const start = overtaken(
+      () => {
+        now = WAITING;
+        takeover = { ...OFFERED, refusal: MOVE_RUNS };
+      },
+      MOVE_RUNS,
+      () => takeover,
+    );
+    serve({
+      routes: {
+        [TAKEOVER]: (path, init) =>
+          path.endsWith("?preview=true")
+            ? { ...OFFERED, home: OLD, new_home: "https://new.example.com" }
+            : start(path, init),
+      },
+    });
+    renderApp("/d/eng/settings");
+    await card();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Take over the Reflection" }),
+    );
+    await screen.findByText("The backup is checked. This will happen:");
+    await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    await userEvent.click(button("Confirm takeover"));
+    await waitFor(() => {
+      expect(step()).toHaveTextContent("Waiting for the merge");
+    });
+  });
 });
