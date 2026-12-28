@@ -1,7 +1,7 @@
 /**
- * The words for one takeover, or for one move of the evolve home alone, shared by the full step and the closed row of
- * the list: the chip and the sentence of a step, and the text of a press that
- * failed.
+ * The words for one takeover, or for one move of the evolve home alone, shared
+ * by the full step and the closed row of the list: the chip and the sentence of
+ * a step, and the text of a press that failed.
  */
 
 import { problemDetail } from "../api/client";

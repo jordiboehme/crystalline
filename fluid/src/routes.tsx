@@ -106,7 +106,7 @@ const EngramPage = lazyChunk(() => import("./screens/EngramPage"));
  * little each, but only an admin ever opens them, and the app shell is paid
  * for by everybody who opens the app at all. The frame and its small pages
  * (General) share one chunk; the accounts table, the agents, the invites, the
- * GitHub connection and the takeover of Reflections keep a chunk each, the
+ * GitHub connection and the page that moves homes keep a chunk each, the
  * accounts table being the largest and taking the most off the eager path.
  */
 const AdminArea = lazyChunk(() => import("./screens/AdminArea"));

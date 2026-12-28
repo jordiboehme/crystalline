@@ -343,6 +343,35 @@ describe("the question", () => {
     expect(of("POST")).toEqual([]);
   });
 
+  it("a second press of Move selected leads back to the open question", async () => {
+    put("eng");
+    serve();
+    await open();
+    await pick("eng");
+    await userEvent.click(button("Move selected"));
+    const heading = screen.getByRole("heading", {
+      name: "Move the evolve home of 1 domain to this server?",
+    });
+    const scrolled = vi.fn();
+    heading.scrollIntoView = scrolled;
+    await userEvent.click(button("Move selected"));
+    expect(heading).toHaveFocus();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the reader on the page when the last domain leaves the list", async () => {
+    const eng = put("eng");
+    serve();
+    await open();
+    await pick("eng");
+    await userEvent.click(button("Move selected"));
+    eng.home = null;
+    look();
+    const empty = await screen.findByText(/^There is nothing to move/);
+    expect(question("1 domain")).toBeNull();
+    expect(empty).toHaveFocus();
+  });
+
   it("there is no Check selected and no field to type in", async () => {
     put("eng");
     serve();

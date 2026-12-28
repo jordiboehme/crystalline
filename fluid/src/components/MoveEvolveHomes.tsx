@@ -47,7 +47,12 @@ export function MoveEvolveHomes({
 
   const moveButton = useRef<HTMLButtonElement>(null);
   const progressLine = useRef<HTMLParagraphElement>(null);
+  const emptyLine = useRef<HTMLParagraphElement>(null);
   const question = useRef<HTMLHeadingElement>(null);
+  function goToQuestion() {
+    question.current?.focus({ preventScroll: true });
+    question.current?.scrollIntoView();
+  }
 
   // The selected domains with the home the list names, in the page's order.
   const chosen = domains.flatMap((domain) => {
@@ -66,11 +71,13 @@ export function MoveEvolveHomes({
     const before = asksBefore.current;
     asksBefore.current = asks;
     if (asks) {
-      question.current?.focus({ preventScroll: true });
-      question.current?.scrollIntoView();
+      goToQuestion();
     } else if (before && document.activeElement === document.body) {
-      // It closed by itself, with the focus in it.
-      progressLine.current?.focus({ preventScroll: true });
+      // It closed by itself, with the focus in it. The progress line goes
+      // with the last domain of the list.
+      (progressLine.current ?? emptyLine.current)?.focus({
+        preventScroll: true,
+      });
     }
   }, [asks]);
 
@@ -84,7 +91,11 @@ export function MoveEvolveHomes({
         <p className="text-sm text-muted">Loading...</p>
       )}
       {rows !== undefined && domains.length === 0 && (
-        <p className="max-w-prose text-sm text-muted">
+        <p
+          ref={emptyLine}
+          tabIndex={-1}
+          className={`max-w-prose rounded text-sm text-muted ${FOCUS_RING}`}
+        >
           There is nothing to move: no domain has its evolve home on another
           server.
         </p>
@@ -118,7 +129,9 @@ export function MoveEvolveHomes({
                   chosen.length === 0 ? "evolve-none-selected" : undefined
                 }
                 onClick={() => {
-                  if (chosen.length > 0) {
+                  if (asks) {
+                    goToQuestion();
+                  } else if (chosen.length > 0) {
                     setAsked(chosen);
                   }
                 }}

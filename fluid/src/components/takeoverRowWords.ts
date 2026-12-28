@@ -1,7 +1,8 @@
 /**
- * The closed row of one domain in the list of takeovers, as words: one chip
- * and one short fact. It holds what a person needs to decide or to act
- * without opening the row; everything else is in the details.
+ * The closed row of one domain on the page "Move homes here", in the list of
+ * takeovers or of evolve moves, as words: one chip and one short fact. It
+ * holds what a person needs to decide or to act without opening the row;
+ * everything else is in the details.
  */
 
 import { problemDetail } from "../api/client";

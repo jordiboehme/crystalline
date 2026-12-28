@@ -1,7 +1,7 @@
 /**
- * Administration > Move homes here, the choice "Reflections": one request on opening, checks and
- * starts one after another, one typed address per old server, and rows that
- * stay when their domain leaves the server's list.
+ * Administration > Move homes here, the choice "Reflections": one request on
+ * opening, checks and starts one after another, one typed address per old
+ * server, and rows that stay when their domain leaves the server's list.
  *
  * The server here keeps one takeover per domain, so a start, a cancel and a
  * finished restore change the list the way the real one does.
@@ -668,6 +668,44 @@ describe("the confirmation", () => {
 });
 
 describe("the starts", () => {
+  it("lock the choice of what to move until the last one has its answer", async () => {
+    const first = later();
+    const second = later();
+    put("a").start = () => first.promise;
+    put("b").start = () => second.promise;
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b");
+    const locked = () =>
+      screen
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-disabled"));
+    expect(locked()).toEqual([null, null]);
+    await confirm();
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST a"]);
+    });
+    expect(locked()).toEqual(["true", "true"]);
+
+    const started = { ...NONE, step: "changing_home" };
+    await settle(() => {
+      first.resolve(started);
+    });
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST a", "POST b"]);
+    });
+    expect(locked()).toEqual(["true", "true"]);
+    await userEvent.click(screen.getByRole("radio", { name: /^Only the/ }));
+    expect(screen.getByRole("radio", { name: /^Reflections/ })).toBeChecked();
+
+    await settle(() => {
+      second.resolve(started);
+    });
+    await waitFor(() => {
+      expect(locked()).toEqual([null, null]);
+    });
+  });
+
   it("go one after another, each after its own status, and say what leaving does", async () => {
     const a = put("a");
     const answer = later();
