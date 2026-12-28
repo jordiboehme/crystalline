@@ -15,7 +15,7 @@
 import { screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
 import {
   answersFor,
@@ -92,6 +92,24 @@ function serve(routes: Record<string, Answer> = {}) {
 describe("SyncCard", () => {
   beforeEach(() => {
     apiMock.mockReset();
+  });
+
+  it("shows a 404 that is not the server's own instead of no card", async () => {
+    serve({
+      "/domains/eng/sync": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng");
+    expect(
+      await screen.findByText("the proxy knows no such path"),
+    ).toBeVisible();
   });
 
   it("says what this session is holding and who else is drafting", async () => {

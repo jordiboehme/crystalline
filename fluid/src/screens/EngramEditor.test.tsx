@@ -4246,4 +4246,24 @@ describe("editing an engram that cannot be read", () => {
     expect(within(main).getByText(/HTTP 403/)).toBeVisible();
     expect(screen.queryByText("Engram not found")).toBeNull();
   });
+
+  it("does not call the engram missing after a 404 that is not the server's own", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText("Engram not found")).toBeNull();
+  });
 });

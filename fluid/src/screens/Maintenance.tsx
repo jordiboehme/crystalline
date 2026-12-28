@@ -198,7 +198,10 @@ export default function Maintenance() {
   // reading as the answer to a filter that has not been asked yet.
   const stale = sweep.isPlaceholderData && sweep.isFetching;
 
-  const queue = sweep.data;
+  const noDomain = domain === EVERY_DOMAIN && isMissing(sweep.error);
+  // With no domain left, the findings of an earlier sweep are not this
+  // account's to see any more.
+  const queue = noDomain ? undefined : sweep.data;
   // Every row that came back, drawn as it came: the sweep was already scoped,
   // so there is nothing left here to filter and nothing a filter here could
   // reach.
@@ -214,7 +217,6 @@ export default function Maintenance() {
     (queue?.actions ?? []).map((action) => [action.rule, action]),
   );
   const guidance = queue?.guidance ?? null;
-  const noDomain = domain === EVERY_DOMAIN && isMissing(sweep.error);
 
   return (
     <div className="flex flex-col gap-6">

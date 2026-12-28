@@ -756,7 +756,7 @@ describe("the Reflection home", () => {
     );
     expect(
       screen.getByText(
-        "1 hit. Searched by words only: search by meaning is not ready on this server yet.",
+        "1 hit. Searched by words only. Search by meaning is not available right now.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/r:0b1c2d3e/)).toBeNull();
@@ -1615,4 +1615,24 @@ describe("a Reflection home read that failed", () => {
     );
     focusManager.setFocused(undefined);
   }, 15000);
+
+  it("does not call the domain missing after a 404 that is not the server's own", async () => {
+    asEditor({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng/reflection");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText("Domain not found")).toBeNull();
+  });
 });

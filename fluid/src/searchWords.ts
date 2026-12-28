@@ -10,7 +10,7 @@
  */
 export function searchedAs(asked: string, ran: string | null): string | null {
   return ran === "text" && asked !== ran
-    ? "Searched by words only: search by meaning is not ready on this server yet."
+    ? "Searched by words only. Search by meaning is not available right now."
     : null;
 }
 

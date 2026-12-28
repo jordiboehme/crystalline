@@ -267,7 +267,7 @@ describe("the search screen", () => {
     // Hybrid was asked for; with nothing embedded the engine ran text.
     expect(
       await screen.findByText(
-        "1 result. Searched by words only: search by meaning is not ready on this server yet.",
+        "1 result. Searched by words only. Search by meaning is not available right now.",
       ),
     ).toBeVisible();
   });

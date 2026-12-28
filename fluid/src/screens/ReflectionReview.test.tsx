@@ -221,6 +221,20 @@ describe("the review screen", () => {
     expect(within(queue).queryByRole("button")).toBeNull();
   });
 
+  it("says why there is no review when the status could not be read", async () => {
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the store is not open",
+    );
+    expect(within(main).getByText(/HTTP 500/)).toBeVisible();
+  });
+
   it("says an empty review is good news", async () => {
     serve({
       ...REVIEW,

@@ -11,7 +11,7 @@
  * actor and every draft, and sends an answer that names each of them.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -489,6 +489,32 @@ describe("ReviewModeCard", () => {
     );
     await waitFor(() => {
       expect(calls).toEqual([{ mode: "direct" }]);
+    });
+  });
+
+  it("lets the server decide after a 404 that is not the server's own", async () => {
+    let asked = false;
+    const { region, calls } = await openCard(() => {
+      asked = true;
+      throw new ApiProblem(
+        404,
+        "Not Found",
+        "the proxy knows no such path",
+        {},
+        false,
+      );
+    });
+    await waitFor(() => {
+      expect(asked).toBe(true);
+    });
+    // Nothing on this page says that the answer has landed.
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50));
+    });
+    expect(within(region).queryByText(/Connect this domain/)).toBeNull();
+    await userEvent.click(within(region).getByRole("button", REVIEW));
+    await waitFor(() => {
+      expect(calls).toEqual([{ mode: "overlay" }]);
     });
   });
 });

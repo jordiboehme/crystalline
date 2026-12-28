@@ -41,8 +41,9 @@ import {
   syncStatusKey,
 } from "../api/admin";
 import type { SyncPullResult } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
+import { isMissing } from "../domainRights";
 import { formatInstant, plural, relativeTime } from "../format";
 import { ConflictDialog } from "./ConflictDialog";
 import { BUTTON, FOCUS_RING } from "./primitives";
@@ -584,15 +585,4 @@ function nextSync(
   return at === sync.nextDue
     ? when
     : `${when} (waiting for GitHub's rate limit)`;
-}
-
-/**
- * Whether this failure is the server saying there is nothing at that address.
- *
- * The domain screen's own copy of the same two lines: exporting a helper
- * beside a component is what fast refresh gives up a module over, and one
- * `instanceof` is cheaper than that.
- */
-function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
 }

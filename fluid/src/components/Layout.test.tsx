@@ -1595,6 +1595,23 @@ describe("the sidebar's own width", () => {
     ).toBeNull();
   });
 
+  it("heads the drawer with all domains when the address has none behind it", async () => {
+    stubNarrowWindow();
+    serveInDomain({
+      "/domains/nope/tree": () => {
+        throw new ApiProblem(404, "not found", "domain 'nope' not registered");
+      },
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/d/nope");
+    await screen.findByRole("heading", { name: "Domain not found" });
+    await userEvent.click(screen.getByRole("button", { name: "Domains" }));
+    expect(
+      await screen.findByRole("dialog", { name: "All domains" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "nope" })).toBeNull();
+  });
+
   it("opens the phone drawer as a modal dialog headed by the domain", async () => {
     stubNarrowWindow();
     serveInDomain();
@@ -2971,6 +2988,29 @@ describe("the sidebar at an address with no domain behind it", () => {
       "the tree is shut",
     );
     expect(within(nav).getByText(/HTTP 403/)).toBeVisible();
+  });
+
+  it("shows a 404 that is not the server's own as the failure it is", async () => {
+    serveInDomain({
+      "/domains/eng/tree": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng");
+    const nav = await screen.findByRole("navigation", { name: "Domain eng" });
+    // The page's own read of the tree can redraw the column once.
+    await waitFor(() => {
+      expect(
+        within(nav).getByText("the proxy knows no such path"),
+      ).toBeVisible();
+    });
+    expect(screen.queryByText("Domain not found")).toBeNull();
   });
 });
 

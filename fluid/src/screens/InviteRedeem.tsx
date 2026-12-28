@@ -71,10 +71,14 @@ const ALERT =
   "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200";
 const SUBMIT = `py-2 text-center ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
 
-/** Whether the server says the link itself is bad: unknown, used or over. */
+/**
+ * Whether the server says the link itself is bad: unknown, used or over. An
+ * answer it did not describe is a proxy's, and says nothing about the link.
+ */
 function isDeadLink(error: Error | string | null): error is ApiProblem {
   return (
     error instanceof ApiProblem &&
+    error.described &&
     (error.status === 404 || error.status === 410)
   );
 }

@@ -213,6 +213,12 @@ export default function ReflectionReview(): ReactElement {
         </div>
       </header>
       {status.data && <ReflectionStateNotice status={status.data} />}
+      {status.error && !status.data && (
+        <ProblemNotice
+          error={status.error}
+          className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+        />
+      )}
       {(status.isPending ||
         (status.data?.state === "on" && review.isPending)) && (
         <Loading label="Loading the review" subject={`${domain} review`} />

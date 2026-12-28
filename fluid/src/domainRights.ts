@@ -158,7 +158,11 @@ export function useDomainRights(domain: string) {
   };
 }
 
-/** Whether this failure is the server saying there is nothing at that address. */
+/**
+ * Whether this failure is the server saying there is nothing at that address.
+ * A 404 it did not describe came from something in front of it, and says
+ * nothing about the address.
+ */
 export function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
+  return error instanceof ApiProblem && error.status === 404 && error.described;
 }

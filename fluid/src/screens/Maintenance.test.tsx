@@ -1731,4 +1731,42 @@ describe("maintenance reads that failed", () => {
     );
     expect(screen.queryByText(/You have no domain here/)).toBeNull();
   });
+
+  it("shows a 404 that is not the server's own as an error", async () => {
+    await open({
+      "/evolve": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText(/You have no domain here/)).toBeNull();
+  });
+
+  it("drops the old findings when a refresh says there is no domain any more", async () => {
+    let gone = false;
+    await open({
+      "/evolve": () => {
+        if (gone) {
+          throw new ApiProblem(404, "not found", "no domain here is visible");
+        }
+        return evolvePayload();
+      },
+    });
+    await section(/^Temporal/);
+    gone = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await screen.findByText(/You have no domain here/, {}, LATE),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: /^Temporal/ })).toBeNull();
+    expect(screen.queryByLabelText("Domain")).toBeNull();
+  });
 });

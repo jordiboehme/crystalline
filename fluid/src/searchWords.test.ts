@@ -5,7 +5,7 @@ import { searchedAs } from "./searchWords";
 describe("what a search says when it ran by words only", () => {
   it("says it for both modes that need meaning", () => {
     const said =
-      "Searched by words only: search by meaning is not ready on this server yet.";
+      "Searched by words only. Search by meaning is not available right now.";
     expect(searchedAs("hybrid", "text")).toBe(said);
     expect(searchedAs("semantic", "text")).toBe(said);
   });

@@ -1610,7 +1610,9 @@ function DomainSidebar({
     domain === "" ||
     (reflectionPath === null &&
       tree.error instanceof ApiProblem &&
-      tree.error.status === 404);
+      tree.error.status === 404 &&
+      // Else it is a proxy's, and says nothing about the domain.
+      tree.error.described);
   const content = rail ? (
     /*
       Folded: the two things somebody in the middle of reading still needs
@@ -1732,7 +1734,7 @@ function DomainSidebar({
           >
             <div className="flex items-center gap-2 px-3 pt-3 pb-1">
               <Dialog.Title className="min-w-0 grow truncate px-2.5 text-base font-semibold text-ink">
-                {domain === "" ? "All domains" : domain}
+                {noDomain ? "All domains" : domain}
               </Dialog.Title>
               <IconButton
                 label="Close the sidebar"

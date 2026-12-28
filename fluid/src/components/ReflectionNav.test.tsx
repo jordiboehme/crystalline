@@ -494,4 +494,81 @@ describe("retired pages in the tree", () => {
       );
     },
   );
+
+  it("says why there are no pages when the status could not be read", async () => {
+    serve({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const nav = await screen.findByRole("navigation", {
+      name: "Reflection of eng",
+    });
+    expect(await within(nav).findByText("the store is not open")).toBeVisible();
+    expect(within(nav).getByText(/HTTP 500/)).toBeVisible();
+    // The page beside it is the one that announces it.
+    expect(within(nav).queryByRole("alert")).toBeNull();
+    expect(within(nav).queryByRole("status")).toBeNull();
+  });
+
+  it("leaves an unknown domain to the page beside it", async () => {
+    serve({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(404, "not found", "no domain 'eng'");
+      },
+    });
+    renderApp("/d/eng/reflection");
+    expect(
+      await screen.findByRole("heading", { name: "Domain not found" }),
+    ).toBeVisible();
+    const nav = screen.getByRole("navigation", { name: "Reflection of eng" });
+    expect(within(nav).queryByText(/HTTP 404|no domain/)).toBeNull();
+  });
+
+  it("says it is loading while the status and the tree are read", async () => {
+    let giveStatus: (() => void) | undefined;
+    let giveTree: (() => void) | undefined;
+    serve({
+      "/domains/eng/reflection": async () => {
+        await new Promise<void>((go) => {
+          giveStatus = go;
+        });
+        return {
+          domain: "eng",
+          enabled: true,
+          state: "on",
+          home: "here",
+          home_url: null,
+          right: "edit",
+          engrams_visible: false,
+          pending_engrams: [],
+        };
+      },
+      "/domains/eng/reflection/tree": async () => {
+        await new Promise<void>((go) => {
+          giveTree = go;
+        });
+        return deepTree(2);
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const nav = await screen.findByRole("navigation", {
+      name: "Reflection of eng",
+    });
+    const loading = { name: "Loading the pages" };
+    expect(within(nav).getByRole("status", loading)).toBeVisible();
+    await waitFor(() => {
+      expect(giveStatus).toBeDefined();
+    });
+    giveStatus?.();
+    await within(nav).findByRole("heading", { name: "Pages" });
+    expect(within(nav).getByRole("status", loading)).toBeVisible();
+    await waitFor(() => {
+      expect(giveTree).toBeDefined();
+    });
+    giveTree?.();
+    await within(nav).findByRole("link", { name: "Top page" });
+    expect(within(nav).queryByRole("status")).toBeNull();
+  });
 });

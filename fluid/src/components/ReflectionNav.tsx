@@ -42,6 +42,7 @@ import {
   reflectionTreeKey,
 } from "../api/reflection";
 import { atLeast } from "../api/reflectionDomains";
+import { isMissing } from "../domainRights";
 import { plural } from "../format";
 import {
   reflectionPageRoute,
@@ -50,6 +51,7 @@ import {
 } from "../paths";
 import { useReflectionStatus } from "./ReflectionModeSwitch";
 import { useRetiredPagesShown } from "../retiredPages";
+import { Loading } from "./Loading";
 import { FOCUS_RING, SIDE } from "./primitives";
 import { useFolderOpen, useSidebarState } from "./sidebarState";
 import { WritePact } from "./WritePact";
@@ -104,6 +106,13 @@ export function ReflectionNav({
     enabled: on,
   });
   const listed = on ? tree.data : undefined;
+  // Why there are no pages here. An unknown domain is left to the page beside
+  // this, which says it in words.
+  const problem = on
+    ? tree.error
+    : status.data === undefined && !isMissing(status.error)
+      ? status.error
+      : null;
   const mayEdit =
     status.data !== undefined && atLeast(status.data.right, "edit");
   const mayCurate =
@@ -191,9 +200,12 @@ export function ReflectionNav({
         )}
       </div>
       {on && <h2 className={SIDE.label}>Pages</h2>}
-      {on && tree.error && (
+      {(status.isPending || (on && tree.isPending)) && (
+        <Loading compact label="Loading the pages" className="px-2.5 py-1" />
+      )}
+      {problem && (
         <ProblemNotice
-          error={tree.error}
+          error={problem}
           alert={false}
           className="rounded bg-red-50 px-2.5 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />

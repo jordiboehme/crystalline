@@ -354,4 +354,50 @@ describe("the invite page", () => {
     );
     expect(screen.queryByRole("button", { name: "Accept invite" })).toBeNull();
   });
+
+  it("does not call a link dead after a 404 that is not the server's own", async () => {
+    serve({
+      "/invites/confirm": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp(`/invite#${TOKEN}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(await title("Invite")).toBeVisible();
+    expect(screen.queryByText(/does not work/)).toBeNull();
+  });
+
+  it("keeps the invite open when a proxy answers the accepting", async () => {
+    serve(
+      {
+        "/invites/redeem": () => {
+          throw new ApiProblem(
+            404,
+            "Not Found",
+            "the proxy knows no such path",
+            {},
+            false,
+          );
+        },
+      },
+      true,
+    );
+    renderApp(`/invite#${TOKEN}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Accept invite" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(await title("You are invited")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Accept invite" })).toBeVisible();
+  });
 });
