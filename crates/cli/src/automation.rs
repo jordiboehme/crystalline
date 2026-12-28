@@ -35,6 +35,7 @@ use crate::ExitWith;
 mod claude;
 mod client;
 mod run;
+mod usage;
 
 use claude::*;
 use client::*;

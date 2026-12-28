@@ -305,10 +305,51 @@ fn run_records_the_run_and_releases_the_lease() {
     assert_eq!(d["last_run"]["outcome"], "done", "{s}");
     assert_eq!(d["last_run"]["runner"], "k8s", "{s}");
     assert_eq!(d["last_run"]["done"], 1, "{s}");
+    assert_eq!(d["last_run"]["usage"], Value::Null, "{s}");
     // The fake fixed nothing, so the finding is left for a person and not
     // due again.
     assert_eq!(d["due"], false, "{s}");
     assert_eq!(d["left_for_person"], 1, "{s}");
+}
+
+/// The variables that say which login Claude Code uses, without the
+/// subscription token.
+const OTHER_LOGINS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_MANTLE",
+];
+
+/// The fake's own last `result` names no usage, so this also shows that it
+/// does not take away what the one before it said.
+#[test]
+fn a_run_records_what_the_agent_used() {
+    let env = env_with_domains("us");
+    env.fake_claude(
+        r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"","modelUsage":{"claude-haiku-4-5-20251001":{"inputTokens":570,"outputTokens":707,"cacheReadInputTokens":74642,"cacheCreationInputTokens":11703,"costUSD":0.0349752}}}'"#,
+        SUMMARY,
+        0,
+    );
+    let mut run = env.cli(&["evolve", "run", "--domain", "busy"]);
+    for name in OTHER_LOGINS {
+        run.env_remove(name);
+    }
+    let out = run.env("CLAUDE_CODE_OAUTH_TOKEN", "t").output().unwrap();
+    assert_eq!(code(&out), Some(0), "{}", explain(&out));
+    let s = status_json(&env, "busy");
+    assert_eq!(
+        s["domains"][0]["last_run"]["usage"],
+        json!([{
+            "model": "claude-haiku-4-5-20251001", "input": 570, "output": 707,
+            "cache_read": 74642, "cache_write": 11703, "cost_microusd": 34975,
+            "billing": "plan",
+        }]),
+        "{s}"
+    );
 }
 
 #[test]

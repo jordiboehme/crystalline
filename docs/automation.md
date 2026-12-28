@@ -268,6 +268,20 @@ A runner can say what the run used, so that `status` and the [metrics](deploymen
 - An `expired` run has no usage, because its runner never reported.
 - `automation_status` and `automation_runs` show the list for a run that has one. The JSON API shows it as `usage` in `last_run`, only to someone who may run the loop. For everyone else it is `null`. For a run without usage it is `[]`.
 
+`crystalline <loop> run` and `watch` fill `usage` by themselves. Claude Code names the tokens and an estimated cost per model at the end of a session, and the runner puts them into the record:
+
+- The cost is Claude Code's estimate from list prices. It is not a bill. On a subscription nobody pays it.
+- When Claude Code does not name a number, it is left out. A run that was stopped has no usage, because Claude Code names it only at the end.
+- The runner looks at which login variables are set to decide `billing`. It never prints or logs them. An empty variable counts as not set.
+
+| Login variables | `billing` |
+|---|---|
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or a cloud provider such as `CLAUDE_CODE_USE_BEDROCK` | `api`, also when `CLAUDE_CODE_OAUTH_TOKEN` is set, because Claude Code then does not use the subscription |
+| only `CLAUDE_CODE_OAUTH_TOKEN` | `plan` |
+| none | left out. The run record keeps the cost, but the metrics leave it out, because nobody said how it is paid. They still count the tokens |
+
+The last row is a machine where a person signed in with `/login`. The runner cannot tell there if the login is a subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) when the runs should count as `plan`.
+
 After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also while the loop is held after two runs that wrote without finishing.
 
 A stop signal (SIGTERM or Ctrl-C) stops the agent, records the run as failed and releases the lease. All of it ends within about 25 seconds, so a Kubernetes pod with the default grace period of 30 seconds records its run. A run that cannot record leaves a lease that goes stale by itself within 5 minutes.

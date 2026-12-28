@@ -6,6 +6,7 @@
 //! the record answers.
 
 use super::*;
+use crystalline_core::automation::ModelUsage;
 use crystalline_core::time;
 
 /// How long one renew may take. Well under the five minutes after which a
@@ -253,13 +254,21 @@ pub(super) async fn run_one(
     };
     let renewer = keep_renewed(&lease, period);
     tokio::pin!(renewer);
-    let (ended, last, session) = run_agent(lp, &run, log, renewer.as_mut(), stop.clone()).await;
+    let (ended, seen) = run_agent(lp, &run, log, renewer.as_mut(), stop.clone()).await;
     drop(config);
     let renewing = !matches!(ended, Ended::LeaseLost(_));
 
-    let summary = last.as_deref().and_then(parse_run_summary);
-    let (outcome, text, failure_kind) = judge(&ended, summary.as_ref(), args.max_items, session);
+    let summary = seen.last.as_deref().and_then(parse_run_summary);
+    let (outcome, text, failure_kind) =
+        judge(&ended, summary.as_ref(), args.max_items, seen.session);
     let done = summary.as_ref().map_or(0, |s| s.done);
+    let mut used = seen.usage;
+    let paid = usage::billing(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    });
+    for model in &mut used {
+        model.billing = paid;
+    }
     let share_it = !args.no_share && matches!(ended, Ended::Exited(_));
 
     // The share and the record, with the lease kept fresh beside them until
@@ -287,6 +296,9 @@ pub(super) async fn run_one(
         });
         if let Some(kind) = failure_kind {
             report["failure_kind"] = json!(kind);
+        }
+        if !used.is_empty() {
+            report["usage"] = json!(used);
         }
         (
             share,
@@ -834,7 +846,7 @@ fn prune_logs(dir: &Path, prefix: &str) {
 
 /// The text of the session's final answer: the `result` event's `result`,
 /// else the last assistant message's text; whether the agent called a tool
-/// that writes, and which Crystalline tools it called.
+/// that writes, which Crystalline tools it called, and what the run used.
 #[derive(Default)]
 pub(super) struct Scan {
     result: Option<String>,
@@ -846,6 +858,8 @@ pub(super) struct Scan {
     max_turns: bool,
     /// The Crystalline tools the agent called, without their prefix.
     called: std::collections::BTreeSet<String>,
+    /// What the last `result` event that names any usage says the run used.
+    usage: Vec<ModelUsage>,
 }
 
 /// What a run's stream shows about the agent's session, for [`judge`].
@@ -859,6 +873,17 @@ pub(super) struct Session {
     read_queue: bool,
     /// The session ended at its turn limit (`error_max_turns`).
     max_turns: bool,
+}
+
+/// What [`run_agent`] read from the agent's stream.
+#[derive(Default)]
+struct Seen {
+    /// The text of the final answer.
+    last: Option<String>,
+    session: Session,
+    /// What the run used, per model, still without `billing`. Empty when the
+    /// stream named none.
+    usage: Vec<ModelUsage>,
 }
 
 /// The Crystalline tool that hands the `lp` loop its queue.
@@ -897,6 +922,12 @@ impl Scan {
             Some("result") => {
                 self.succeeded = event["subtype"] == "success" && event["is_error"] == false;
                 self.max_turns = event["subtype"] == "error_max_turns";
+                // Each result holds the running total of the session, and the
+                // last one after a crash may hold zeros.
+                let used = usage::of_result(&event);
+                if !used.is_empty() {
+                    self.usage = used;
+                }
                 if let Some(text) = event["result"].as_str() {
                     self.result = Some(text.to_string());
                 }
@@ -960,20 +991,20 @@ pub(super) fn is_credential_var(name: &str) -> bool {
 }
 
 /// Run the agent of the `lp` loop to its end, writing its stream to `log`,
-/// while `renewer` keeps the lease. Returns how it ended, the text of its
-/// final answer and what the stream showed about its session.
+/// while `renewer` keeps the lease. Returns how it ended and what its stream
+/// showed.
 async fn run_agent<R>(
     lp: Loop,
     run: &ClaudeRun,
     log: std::fs::File,
     mut renewer: std::pin::Pin<&mut R>,
     mut stop: watch::Receiver<bool>,
-) -> (Ended, Option<String>, Session)
+) -> (Ended, Seen)
 where
     R: std::future::Future<Output = String>,
 {
     if *stop.borrow() {
-        return (Ended::Stopped, None, Session::default());
+        return (Ended::Stopped, Seen::default());
     }
     let mut command = tokio::process::Command::from(claude_command(run));
     command
@@ -990,7 +1021,7 @@ where
     command.process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return (Ended::Broken(e.to_string()), None, Session::default()),
+        Err(e) => return (Ended::Broken(e.to_string()), Seen::default()),
     };
     let scan = Arc::new(Mutex::new(Scan::default()));
     let reader = child.stdout.take().map(|stdout| {
@@ -1029,9 +1060,13 @@ where
             abort.abort();
         }
     }
-    let scan = std::mem::take(&mut *scan.lock().unwrap());
-    let session = scan.session(lp);
-    (ended, scan.last(), session)
+    let mut scan = std::mem::take(&mut *scan.lock().unwrap());
+    let seen = Seen {
+        session: scan.session(lp),
+        usage: std::mem::take(&mut scan.usage),
+        last: scan.last(),
+    };
+    (ended, seen)
 }
 
 /// Stop the agent and everything it started: SIGTERM to its process group,
@@ -1504,6 +1539,50 @@ mod tests {
         assert!(!scan.session(Loop::Evolve).read_queue);
         scan.read(&call(&format!("{MCP_TOOL_PREFIX}__evolve_engrams")));
         assert!(scan.session(Loop::Evolve).read_queue);
+    }
+
+    /// A `result` event of a session that used `input` tokens so far.
+    fn result_with_input(subtype: &str, input: u64) -> String {
+        json!({
+            "type": "result", "subtype": subtype, "is_error": subtype != "success",
+            "modelUsage": { "claude-haiku-5-5": { "inputTokens": input } },
+        })
+        .to_string()
+    }
+
+    /// The input tokens of each entry a scan read.
+    fn inputs(scan: &Scan) -> Vec<Option<u64>> {
+        scan.usage.iter().map(|u| u.input).collect()
+    }
+
+    /// Each result holds the running total; the last one after a crash may
+    /// hold zeros.
+    #[test]
+    fn the_last_usage_that_says_something_counts() {
+        let mut scan = Scan::default();
+        scan.read(&result_with_input("success", 100));
+        assert_eq!(inputs(&scan), [Some(100)]);
+        scan.read(&result_with_input("success", 250));
+        assert_eq!(inputs(&scan), [Some(250)]);
+        scan.read(&result_with_input("success", 0));
+        scan.read(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        assert_eq!(inputs(&scan), [Some(250)]);
+    }
+
+    #[test]
+    fn an_error_result_has_usage_too() {
+        let mut scan = Scan::default();
+        scan.read(&result_with_input("error_max_turns", 100));
+        assert_eq!(inputs(&scan), [Some(100)]);
+    }
+
+    #[test]
+    fn a_stream_without_a_result_has_no_usage() {
+        let mut scan = Scan::default();
+        scan.read(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"}],"usage":{"input_tokens":5}}}"#,
+        );
+        assert_eq!(scan.usage, []);
     }
 
     #[test]
