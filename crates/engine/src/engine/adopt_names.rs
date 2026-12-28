@@ -345,7 +345,7 @@ impl Engine {
                     self.adoption_failures
                         .lock()
                         .unwrap()
-                        .insert(old.clone(), e.to_string());
+                        .insert(old.clone(), e.text_to_keep());
                     report.push(json!({
                         "domain": old,
                         "canonical": new,

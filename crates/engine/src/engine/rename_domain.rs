@@ -1183,12 +1183,9 @@ impl Engine {
                         }
                         _ => 0,
                     };
-                    outcome.left_behind.push(LeftBehind {
-                        domain,
-                        path,
-                        references,
-                        reason: Some(e.to_string()),
-                    });
+                    outcome
+                        .left_behind
+                        .push(LeftBehind::failed(domain, path, references, &e));
                 }
             }
         }
@@ -1261,12 +1258,12 @@ impl Engine {
                         "the rename to '{new}' could not read the reflections of this domain: {e}"
                     );
                     if visible {
-                        outcome.left_behind.push(LeftBehind {
-                            domain: domain.clone(),
-                            path: format!("{}/", crystalline_core::reflection::REFLECTIONS_DIR),
-                            references: 0,
-                            reason: Some(e.to_string()),
-                        });
+                        outcome.left_behind.push(LeftBehind::failed(
+                            domain.clone(),
+                            format!("{}/", crystalline_core::reflection::REFLECTIONS_DIR),
+                            0,
+                            &e,
+                        ));
                     }
                     continue;
                 }
@@ -1398,12 +1395,12 @@ impl Engine {
                             "the rename to '{new}' could not respell the links in this reflection: {e}"
                         );
                         if visible {
-                            outcome.left_behind.push(LeftBehind {
-                                domain: domain.clone(),
+                            outcome.left_behind.push(LeftBehind::failed(
+                                domain.clone(),
                                 path,
                                 references,
-                                reason: Some(e.to_string()),
-                            });
+                                &e,
+                            ));
                         }
                     }
                 }
