@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use crystalline_core::time::{self, Day, Stamp};
 use crystalline_remote::RemoteError;
-use crystalline_remote::changes::LocalChange;
+use crystalline_remote::changes::{LocalChange, LocalChanges};
 use crystalline_remote::ops::{self, OriginStatusReport, ProposeOutcome, PullReport};
 use crystalline_remote::state::{DirectRefusal, OriginState, ProposalStatus};
 use serde_json::{Value, json};
@@ -317,15 +317,14 @@ pub(crate) fn status_report_json(
 /// follows, and deliberately so - an empty merged list is a fact somebody
 /// measured, while an empty list here would be a walk that never happened.
 ///
-/// The cost is one walk of the domain root with a hash per file, the same walk
-/// the status itself performs, so a caller that asks for detail pays for two.
-/// That is the price of the decision recorded at [`unshared_work`]: the
-/// aggregate report carries counts, and a change list is fetched by asking
-/// rather than threaded through every reader who did not.
+/// The cost is one walk of the domain root with a hash per file. A status does
+/// not call this: it shapes the walk its own count came from, through
+/// [`changes_block_json`].
 ///
 /// `reflection` is the domain's Reflection mode in effect, the one the
 /// status count beside it and the change list use, so all three agree while
 /// a switch is pending.
+#[cfg(test)]
 pub(crate) fn local_change_detail(
     domain_root: &Path,
     state_dir: &Path,
@@ -339,6 +338,11 @@ pub(crate) fn local_change_detail(
         reflection,
     )
     .ok()?;
+    Some(changes_block_json(&detected))
+}
+
+/// The `{ added, modified, deleted, generated_indexes }` block of one walk.
+pub(crate) fn changes_block_json(detected: &LocalChanges) -> Value {
     let mut added: Vec<&str> = Vec::new();
     let mut modified: Vec<&str> = Vec::new();
     let mut deleted: Vec<&str> = Vec::new();
@@ -354,12 +358,12 @@ pub(crate) fn local_change_detail(
             LocalChange::Deleted { path } => deleted.push(path),
         }
     }
-    Some(json!({
+    json!({
         "added": added,
         "modified": modified,
         "deleted": deleted,
         "generated_indexes": generated_indexes,
-    }))
+    })
 }
 
 /// A text side above this many bytes is answered as `null` with
@@ -834,13 +838,9 @@ impl UnsharedWork {
 /// them is worth failing a status enrichment, a sweep or a Stop hook over.
 ///
 /// The cost is one walk of the domain root with a hash per file, the same walk
-/// `origin status` performs. Callers that already ran a status pay it twice;
-/// that is deliberate, because the alternative is threading a change list out
-/// through an aggregate JSON report that deliberately carries counts. A status
-/// of a domain in REVIEW mode pays for a third: the status walks, `detail` walks
-/// again when it is asked for, and the `out_of_band` list this answers walks
-/// once more, because in that mode a local change is not unshared work but work
-/// that went round review entirely.
+/// `origin status` performs. A status does not pay it twice: it takes its own
+/// list from the walk behind its count, and walks again only while a
+/// Reflection switch is pending and the two readings would differ.
 pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
     let state = OriginState::load(state_dir).ok().flatten()?;
     let detected = crystalline_remote::changes::detect_local_changes_against(

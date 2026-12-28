@@ -3,6 +3,7 @@ use super::*;
 use crate::params::Readers;
 use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
+use crystalline_remote::changes::LocalChanges;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
 /// it does not say who may read the domain. Access there follows GitHub, so
@@ -2046,20 +2047,10 @@ impl Engine {
         let settle_owed_link = !share_running
             && stacks
             && self.share_identity_loaded().mode == ShareIdentityMode::Instance;
-        // The walks below read every file of the domain, so they run on a
-        // blocking thread and never on the one that serves requests.
-        let change_detail = async || {
-            let mut block = if detail {
-                let (root, state_dir) = (root.clone(), state_dir.clone());
-                tokio::task::spawn_blocking(move || {
-                    origin::local_change_detail(&root, &state_dir, reflection)
-                })
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
+        // Both lists below come from the walk the status counted from, so the
+        // working tree is read once and the three always agree.
+        let change_detail = |changes: &LocalChanges| {
+            let mut block = detail.then(|| origin::changes_block_json(changes));
             // Both sides ride inside the same block the paths do, so a caller
             // that asked for them reads one thing rather than two. In a
             // reviewing domain the block's own buckets name the working tree's
@@ -2085,7 +2076,22 @@ impl Engine {
         // so making it absent for a domain that has never been pulled would say
         // "this domain takes changes directly", which is a different and wrong
         // thing.
-        let out_of_band = if entry.is_overlay() {
+        // `unshared_work` reads the declared Reflection mode, the status the
+        // one in effect. Where they agree, the status's walk answers both.
+        let declared =
+            crystalline_core::ReflectionMode::declared(crystalline_core::reflection_at(&root));
+        let out_of_band = async |changes: &LocalChanges| {
+            if !entry.is_overlay() {
+                return None;
+            }
+            if declared == reflection {
+                return Some(
+                    changes
+                        .substantive()
+                        .map(|change| change.path().to_string())
+                        .collect(),
+                );
+            }
             let (root, state_dir) = (root.clone(), state_dir.clone());
             Some(
                 tokio::task::spawn_blocking(move || origin::unshared_work(&root, &state_dir))
@@ -2095,12 +2101,10 @@ impl Engine {
                     .map(|work| work.paths)
                     .unwrap_or_default(),
             )
-        } else {
-            None
         };
         let sharing = crystalline_core::sharing_at(&root);
         let app = self.origin_status_app(&spec.repo).await;
-        let with_out_of_band = |mut value: Value| {
+        let with_out_of_band = |mut value: Value, out_of_band: Option<Vec<String>>| {
             if let Some(object) = value.as_object_mut() {
                 // Read off the folder like the change detail is, so every
                 // status surface says which kind of domain it is looking at.
@@ -2151,7 +2155,7 @@ impl Engine {
             }
             value
         };
-        match ops::status(
+        match ops::status_with_changes(
             &spec,
             &root,
             &state_dir,
@@ -2161,13 +2165,16 @@ impl Engine {
         )
         .await
         {
-            Ok(report) => Ok(with_out_of_band(origin::status_report_json(
-                name,
-                &report,
-                None,
-                change_detail().await,
-                origin::viewer_refusal(&report, viewer, sharing),
-            ))),
+            Ok((report, changes)) => Ok(with_out_of_band(
+                origin::status_report_json(
+                    name,
+                    &report,
+                    None,
+                    change_detail(&changes),
+                    origin::viewer_refusal(&report, viewer, sharing),
+                ),
+                out_of_band(&changes).await,
+            )),
             // A repository the App is not installed on degrades the same way:
             // the report still comes back from local state, with the refusal
             // (and its install url) as the probe error and in `app`.
@@ -2182,16 +2189,25 @@ impl Engine {
                 // credential here too; the retry below runs probe-free, so
                 // status still comes back offline.
                 self.drop_github_credential_on_auth(&e);
-                let report =
-                    ops::status(&spec, &root, &state_dir, None, settle_owed_link, reflection)
-                        .await?;
-                Ok(with_out_of_band(origin::status_report_json(
-                    name,
-                    &report,
-                    Some(e.to_string()),
-                    change_detail().await,
-                    origin::viewer_refusal(&report, viewer, sharing),
-                )))
+                let (report, changes) = ops::status_with_changes(
+                    &spec,
+                    &root,
+                    &state_dir,
+                    None,
+                    settle_owed_link,
+                    reflection,
+                )
+                .await?;
+                Ok(with_out_of_band(
+                    origin::status_report_json(
+                        name,
+                        &report,
+                        Some(e.to_string()),
+                        change_detail(&changes),
+                        origin::viewer_refusal(&report, viewer, sharing),
+                    ),
+                    out_of_band(&changes).await,
+                ))
             }
             Err(e) => Err(e.into()),
         }

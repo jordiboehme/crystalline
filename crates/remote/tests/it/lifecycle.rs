@@ -14086,3 +14086,31 @@ async fn a_status_reads_the_working_tree_off_the_runtime_thread() {
     );
     other.await.unwrap();
 }
+
+/// The list a status hands back is the one its count was taken from.
+#[tokio::test]
+async fn status_with_changes_lists_what_the_status_counted() {
+    let mock = MockProvider::new();
+    let c1 = mock.add_commit(
+        commit_files(&[("MANIFEST.md", b"# Manifest"), ("notes/a.md", b"alpha\n")]),
+        None,
+    );
+    let (sub, _) = subscribe_at(&mock, &c1).await;
+    std::fs::write(sub.domain_root.join("notes/a.md"), b"changed\n").unwrap();
+    std::fs::write(sub.domain_root.join("notes/b.md"), b"new\n").unwrap();
+
+    let (report, changes) = crystalline_remote::ops::status_with_changes(
+        &spec(),
+        &sub.domain_root,
+        &sub.state_dir,
+        None,
+        false,
+        crystalline_core::ReflectionMode::Off,
+    )
+    .await
+    .unwrap();
+
+    let paths: Vec<&str> = changes.substantive().map(|c| c.path()).collect();
+    assert_eq!(paths, ["notes/a.md", "notes/b.md"]);
+    assert_eq!(report.local_changes, paths.len());
+}
