@@ -135,6 +135,7 @@ export function EvolveHomeMove({
             label={workingLabel("Move the evolve home here", busy === "start")}
             confirmLabel="Move"
             keepLabel="Cancel"
+            harmless
             pending={busy !== null}
             disabledReason={reason}
             describedBy={startFailed !== null ? problemId : undefined}

@@ -464,9 +464,7 @@ describe("the moves", () => {
     eng.home = null;
     look();
     await waitFor(() => {
-      expect(row("eng")).toHaveTextContent(
-        "Evolve runs here now. Point your evolve runner at this server.",
-      );
+      expect(row("eng")).toHaveTextContent("Point your evolve runner here.");
     });
     const asked = of("GET /").length;
     look();

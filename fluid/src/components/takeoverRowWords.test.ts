@@ -221,7 +221,7 @@ describe("an evolve move", () => {
       "Not known": "The server cannot read how the last move ended.",
     });
     expect(at("done").fact).toEqual({
-      text: "Evolve runs here now. Point your evolve runner at this server.",
+      text: "Point your evolve runner here.",
       cut: true,
     });
   });

@@ -132,7 +132,7 @@ function stepLine(
   readError: string | null,
   kind: HomeKind,
 ): Line {
-  const { chip: text, variant, says } = stepWords(takeover.step, kind);
+  const { chip: text, variant } = stepWords(takeover.step, kind);
   const { step, number, url } = takeover;
   const reason = sentence(readError ?? takeover.lastError);
   return {
@@ -141,7 +141,7 @@ function stepLine(
       reason ??
       (step === "done"
         ? kind === "evolve"
-          ? sentence(says)
+          ? sentence("Point your evolve runner here.")
           : {
               text: `${plural(takeover.files, "file", "files")} restored`,
               cut: false,

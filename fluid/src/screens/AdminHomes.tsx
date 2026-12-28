@@ -51,7 +51,7 @@ export default function AdminHomes() {
           What to move
         </legend>
         {CHOICES.map((choice) => (
-          <label key={choice.kind} className="flex items-center gap-2">
+          <label key={choice.kind} className="flex items-start gap-2">
             <input
               type="radio"
               name="homes-what"
@@ -65,7 +65,7 @@ export default function AdminHomes() {
                   setKind(choice.kind);
                 }
               }}
-              className={`shrink-0 aria-disabled:opacity-50 ${FOCUS_RING}`}
+              className={`mt-1 shrink-0 aria-disabled:opacity-50 ${FOCUS_RING}`}
             />
             <span>{choice.label}</span>
           </label>

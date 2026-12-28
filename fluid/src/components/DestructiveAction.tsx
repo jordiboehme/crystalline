@@ -10,7 +10,7 @@
  * the browser owns cannot be reached by a test, styled, or dismissed by
  * keyboard the way this can.
  *
- * Three things a caller can ask for beyond a plain confirm:
+ * Things a caller can ask for beyond a plain confirm:
  *
  * * `children`, an extra control rendered between trigger and confirm that
  *   carries its own value through to `onConfirm` - the members card's
@@ -34,7 +34,9 @@
  *   confirm press waits while that is still being found out. The details are
  *   inside the control, so a press on something in them does not count as
  *   leaving the question;
- * * `keepLabel`, for a trigger that itself says "Keep".
+ * * `keepLabel`, for a trigger that itself says "Keep";
+ * * `harmless`, for a question about something that loses nothing: the same
+ *   two steps without the red.
  */
 
 import { focusLeft } from "../focusLeft";
@@ -70,6 +72,9 @@ export const READ_ONLY_REASON =
  */
 export const RENAMING_REASON = "A rename of this domain is already running.";
 
+const SHUT =
+  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent";
+
 export function DestructiveAction({
   label,
   confirmLabel,
@@ -85,6 +90,7 @@ export function DestructiveAction({
   requireMatch,
   hideTrigger = false,
   keepLabel = "Keep",
+  harmless = false,
   confirming,
   onConfirmingChange,
   children,
@@ -135,6 +141,8 @@ export function DestructiveAction({
   hideTrigger?: boolean;
   /** The press that gives the question up, where "Keep" could mean both. */
   keepLabel?: string;
+  /** Whether nothing is lost, so the presses are not drawn as a danger. */
+  harmless?: boolean;
   /** The confirmation's state, for a parent that arms it from elsewhere. */
   confirming?: boolean;
   /** Told whenever the confirmation opens or closes, controlled or not. */
@@ -270,7 +278,7 @@ export function DestructiveAction({
             }
             setOpen(true);
           }}
-          className={`${BUTTON.destructive} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+          className={`${harmless ? BUTTON.secondary : BUTTON.destructive} ${SHUT}`}
         >
           {label}
         </button>
@@ -333,7 +341,11 @@ export function DestructiveAction({
               setValue("");
               onConfirm(confirmed);
             }}
-            className={`${BUTTON.destructive} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+            className={
+              harmless
+                ? `${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`
+                : `${BUTTON.destructive} ${SHUT}`
+            }
           >
             {confirmLabel}
           </button>
