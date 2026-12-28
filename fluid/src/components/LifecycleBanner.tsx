@@ -52,6 +52,11 @@ export interface LifecycleBannerProps {
   supersededBy: LifecycleLink[];
   /** What it replaced, from its `supersedes` relations. */
   supersedes: LifecycleLink[];
+  /**
+   * The read that finds a successor declared from its own side failed, so
+   * an empty `supersededBy` does not mean there is none.
+   */
+  successorUnread?: boolean;
   /** Today, as `YYYY-MM-DD`. Defaults to the day this browser is having. */
   today?: string;
 }
@@ -61,6 +66,7 @@ export function LifecycleBanner({
   staleAfter,
   supersededBy,
   supersedes,
+  successorUnread = false,
   today = localDay(),
 }: LifecycleBannerProps) {
   const retired = isRetired(status);
@@ -83,6 +89,12 @@ export function LifecycleBanner({
             record rather than as current knowledge.
           </p>
           <Chain label="Superseded by" links={supersededBy} />
+          {/* Only this status says there is a successor to look for. */}
+          {successorUnread &&
+            supersededBy.length === 0 &&
+            status?.toLowerCase() === "superseded" && (
+              <p className="mt-1">What replaced it could not be read.</p>
+            )}
           <Chain label="Supersedes" links={supersedes} />
         </aside>
       )}

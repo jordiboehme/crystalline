@@ -928,6 +928,7 @@ export default function EngramPage() {
           "supersedes",
           "superseded_by",
         )}
+        successorUnread={graph.data === undefined && graph.error !== null}
       />
 
       {/*

@@ -356,6 +356,51 @@ describe("the top bar's share action", () => {
       expect(requested()).not.toContain("/sync");
     });
 
+    it("says a failed read and tries again on a press", async () => {
+      let broken = true;
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync" && broken
+          ? Promise.reject(new ApiProblem(500, "internal", "the read failed"))
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      broken = false;
+      const before = reads("/domains/eng/sync");
+      await userEvent.click(action);
+      expect(reads("/domains/eng/sync")).toBeGreaterThan(before);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(action).toHaveTextContent("2");
+      });
+    });
+
+    it("offers nothing on a domain with no origin", async () => {
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync"
+          ? Promise.reject(new ApiProblem(404, "not found", "no origin"))
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      await screen.findByRole("heading", { level: 1 });
+      await waitFor(() => {
+        expect(requested()).toContain("/domains/eng/sync");
+        expect(
+          screen.queryByRole("button", { name: "Share changes" }),
+        ).toBeNull();
+      });
+    });
+
     it("offers a GitHub reader nothing", async () => {
       serveViewer({ may_share: false, read_only: true });
       renderApp("/d/eng");

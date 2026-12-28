@@ -693,6 +693,23 @@ describe("the engram page", () => {
     expect(banner).toHaveTextContent("Superseded by");
   });
 
+  it("says when the successor could not be read from the graph", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({ relations: [], links: [] }),
+      "/graph": () => {
+        throw new ApiProblem(403, "forbidden", "not yours");
+      },
+    });
+
+    renderApp("/d/eng/e/alpha");
+
+    const banner = await screen.findByRole("note");
+    expect(
+      await within(banner).findByText("What replaced it could not be read."),
+    ).toBeVisible();
+  });
+
   it("lists a successor named on both sides only once", async () => {
     serve({
       "/graph": () =>

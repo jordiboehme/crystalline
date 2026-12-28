@@ -61,7 +61,7 @@ import {
   fetchSyncSummary,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
+import { ApiProblem, problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import {
   REFLECTION_DOMAINS_KEY,
@@ -214,6 +214,11 @@ interface ShareAction {
    * count, which leaves the tooltip exactly as it always read.
    */
   waiting: string | null;
+  /**
+   * Read the domain's changes again, where that read failed and nothing else
+   * can answer for it; null everywhere else.
+   */
+  retry: (() => void) | null;
 }
 
 /**
@@ -232,6 +237,7 @@ const NO_SHARE: ShareAction = {
   reason: null,
   count: null,
   waiting: null,
+  retry: null,
 };
 
 /**
@@ -360,6 +366,21 @@ function useShareAction(): ShareAction {
       connection.data?.connected !== false,
   });
 
+  // Such a sharer has nowhere to widen to, so a failed read is said here
+  // rather than taking the button away. A 404 is no failure: no origin.
+  if (
+    visible &&
+    domainSharerOnly &&
+    status.isError &&
+    !(status.error instanceof ApiProblem && status.error.status === 404)
+  ) {
+    return {
+      ...NO_SHARE,
+      visible: true,
+      reason: `The changes in ${routeDomain} could not be read. Press to try again.`,
+      retry: () => void status.refetch(),
+    };
+  }
   if (!visible || (instanceWide && domainSharerOnly)) {
     return NO_SHARE;
   }
@@ -388,6 +409,7 @@ function useShareAction(): ShareAction {
             : `Nothing to share in ${routeDomain}`,
       count: total > 0 ? shareBadgeCount(owned, total) : null,
       waiting: total > 0 ? ownedPhrase(owned, total, "unshared changes") : null,
+      retry: null,
     };
   }
   const waiting = (summary.data?.domains ?? []).filter(
@@ -428,6 +450,7 @@ function useShareAction(): ShareAction {
     count: waiting.length > 0 ? shareBadgeCount(owned, total) : null,
     waiting:
       waiting.length > 0 ? ownedPhrase(owned, known, "unshared changes") : null,
+    retry: null,
   };
 }
 
@@ -1334,11 +1357,12 @@ function ShareChanges({
       <button
         type="button"
         aria-label="Share changes"
-        aria-disabled={!share.enabled}
+        aria-disabled={!share.enabled && !share.retry}
         onClick={() => {
           if (share.enabled) {
             onShare(share.domain);
           }
+          share.retry?.();
         }}
         className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded px-2 text-sm text-slate-600 hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`}
       >
