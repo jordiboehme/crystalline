@@ -9,6 +9,7 @@ import { useEffect, useId, useRef } from "react";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
 import { copyText, useSaid } from "../components/useSaid";
 import { ProblemNotice } from "../components/ProblemNotice";
+import type { Notice } from "./accounts";
 
 /** A page heading with the one line under it that says what the page is for. */
 export function PageHeader({
@@ -32,7 +33,8 @@ export function PageHeader({
  *
  * The value lives only in the caller's component state. Done, or leaving the
  * page, unmounts this and the value is gone. The field takes the focus when
- * it appears, so a keyboard user lands on what to copy.
+ * it appears, so a keyboard user lands on what to copy, and the whole box
+ * comes into view with it: its buttons stand under the field.
  */
 export function ShownOnce({
   label,
@@ -52,15 +54,18 @@ export function ShownOnce({
 }) {
   const [said, say] = useSaid();
   const field = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     field.current?.focus();
     field.current?.select();
+    box.current?.scrollIntoView({ block: "nearest" });
   }, []);
   return (
     <div
+      ref={box}
       role="group"
       aria-label={label}
-      className="flex flex-col gap-2 rounded border border-accent-600/40 bg-accent-50 p-3 dark:border-accent-400/40 dark:bg-accent-950/40"
+      className="flex scroll-my-20 flex-col gap-2 rounded border border-accent-600/40 bg-accent-50 p-3 dark:border-accent-400/40 dark:bg-accent-950/40"
     >
       <label className="flex flex-col gap-1 text-sm font-medium">
         {label}
@@ -102,7 +107,7 @@ export function ShownOnce({
   );
 }
 
-/** A notice at the top of a page: the server's sentence, or what just happened. */
+/** A notice in its box: the server's sentence, or what just happened. */
 export function NoticeLine({
   kind,
   text,
@@ -129,6 +134,70 @@ export function NoticeLine({
     >
       {text}
     </p>
+  );
+}
+
+/**
+ * The answer to an action, drawn in the part that asked for it.
+ *
+ * It takes the focus only when the action left none: the pressed control is
+ * gone, or it is shut now. So the keyboard stays in the part, and an answer
+ * never takes the focus from somebody who went on. While the person is still
+ * in the part, an answer below the edge of the window is brought into it.
+ */
+export function Answer({ notice }: { notice: Notice | null | undefined }) {
+  const box = useRef<HTMLDivElement>(null);
+  // The words and not the object: once per answer, not once per render.
+  const said = notice?.text;
+  useEffect(() => {
+    const answer = box.current;
+    if (!answer) return;
+    const active = document.activeElement;
+    // A page that lost the focus has it on the body, and Safari puts it on
+    // the page's main region at a click: both hold the answer.
+    if (
+      active === null ||
+      active.contains(answer) ||
+      active.matches(":disabled")
+    ) {
+      answer.focus();
+    } else if (
+      (answer.closest("table") ?? answer.parentElement)?.contains(active)
+    ) {
+      answer.scrollIntoView({ block: "nearest" });
+    }
+  }, [said]);
+  if (!notice) return null;
+  return (
+    <div
+      ref={box}
+      tabIndex={-1}
+      className="w-full min-w-0 scroll-my-20 wrap-anywhere focus:outline-none"
+    >
+      <NoticeLine kind={notice.kind} text={notice.text} error={notice.error} />
+    </div>
+  );
+}
+
+/**
+ * The answer about one row of a table, as a row of its own right under it.
+ * It stays at the visible edge of a table that scrolls sideways.
+ */
+export function AnswerRow({
+  notice,
+  columns,
+}: {
+  notice: Notice;
+  columns: number;
+}) {
+  return (
+    <tr>
+      <td colSpan={columns} className="pb-2">
+        <div className="sticky left-0 max-w-[min(100%,calc(100vw-5rem))]">
+          <Answer notice={notice} />
+        </div>
+      </td>
+    </tr>
   );
 }
 

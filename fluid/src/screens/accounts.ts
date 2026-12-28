@@ -3,7 +3,9 @@
  * order, the words for a sign-in kind, and the shape of a notice.
  */
 
+import { ApiProblem, problemDetail } from "../api/client";
 import type { Role, User } from "../api/model";
+import { focusLeft } from "../focusLeft";
 
 /** The roles an account can hold, least privileged first, as the API orders them. */
 export const ROLES: readonly Role[] = ["none", "viewer", "editor", "admin"];
@@ -15,6 +17,32 @@ export interface Notice {
   /** The failure behind a problem, so it can be reported; absent for a
    *  sentence the screen wrote itself. */
   error?: Error | undefined;
+}
+
+/** A failure as a notice: the server's own sentence, and what to report. */
+export function problemOf(error: Error): Notice {
+  return { kind: "problem", text: problemDetail(error), error };
+}
+
+/**
+ * Put the focus on the field a refusal is about. The server names no field,
+ * so the form says which status is about which of its fields: a 409 for a new
+ * account is always about its name. Somebody who went on to another part
+ * keeps their place.
+ */
+export function focusRefused(
+  field: HTMLInputElement | null,
+  error: Error,
+  status: number,
+): void {
+  if (
+    field?.form &&
+    error instanceof ApiProblem &&
+    error.status === status &&
+    !focusLeft(field.form, document.activeElement)
+  ) {
+    field.focus();
+  }
 }
 
 /** How an account signs in, in the words the table and the panel use. */

@@ -1475,6 +1475,443 @@ describe("adding accounts and ending drafts", () => {
   });
 });
 
+/** The group of the panel that holds a control, by the control's name. */
+function partOf(control: HTMLElement): HTMLElement {
+  const part = control.closest<HTMLElement>("form, [data-part]");
+  if (!part) throw new Error("the control is in no part");
+  return part;
+}
+
+function refuse(status: number, sentence: string): never {
+  throw new ApiProblem(status, "refused", sentence);
+}
+
+describe("the answer stands where the person asked", () => {
+  it("a refused new account says so in its form", async () => {
+    let status = 409;
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST"
+          ? refuse(status, "that account was refused")
+          : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    const nameField = within(form).getByLabelText("Login name");
+    const password = within(form).getByLabelText("Password");
+    const add = within(form).getByRole("button", { name: "Add user" });
+    await userEvent.type(nameField, "ada");
+    await userEvent.type(password, "hunter2");
+    await userEvent.click(add);
+
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "that account was refused",
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(nameField).toHaveValue("ada");
+    expect(password).toHaveValue("hunter2");
+    // A 409 is about the name.
+    await waitFor(() => {
+      expect(nameField).toHaveFocus();
+    });
+
+    // Any other refusal names no field: the focus stays in the form.
+    status = 422;
+    await waitFor(() => {
+      expect(add).toBeEnabled();
+    });
+    await userEvent.click(add);
+    await waitFor(() => {
+      expect(within(form).getByRole("alert")).toBeVisible();
+      expect(add).toBeEnabled();
+    });
+    expect(nameField).not.toHaveFocus();
+    expect(form).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("a refused end of drafts says so in its form", async () => {
+    serveAs("admin", {
+      "/users/eddy/drafts": () => refuse(409, "'eddy' is an account"),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = screen.getByRole("region", {
+      name: "End a removed account's drafts",
+    });
+    const nameField = within(form).getByLabelText("Removed account's name");
+    const again = within(form).getByLabelText("Type the name again");
+    await userEvent.type(nameField, "eddy");
+    await userEvent.type(again, "eddy");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "End these drafts" }),
+    );
+
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "'eddy' is an account",
+    );
+    expect(nameField).toHaveValue("eddy");
+    expect(again).toHaveValue("eddy");
+    await waitFor(() => {
+      expect(nameField).toHaveFocus();
+    });
+  });
+
+  it("a new answer replaces the old one in its form and leaves the others", async () => {
+    let refused = true;
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST"
+          ? refuse(409, "the name holds drafts")
+          : listingFor(path),
+      "/users/ada/drafts": () =>
+        refused
+          ? refuse(500, "the disk is full")
+          : {
+              account: "ada",
+              domains: [{ domain: "eng", discarded: 2, left: [] }],
+            },
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    await within(form).findByRole("alert");
+
+    const drafts = screen.getByRole("region", {
+      name: "End a removed account's drafts",
+    });
+    const end = within(drafts).getByRole("button", {
+      name: "End these drafts",
+    });
+    await userEvent.type(
+      within(drafts).getByLabelText("Removed account's name"),
+      "ada",
+    );
+    await userEvent.type(
+      within(drafts).getByLabelText("Type the name again"),
+      "ada",
+    );
+    await userEvent.click(end);
+    await within(drafts).findByRole("alert");
+    refused = false;
+    await waitFor(() => {
+      expect(end).toBeEnabled();
+    });
+    await userEvent.click(end);
+
+    expect(await within(drafts).findByRole("status")).toHaveTextContent(
+      "eng: 2 ended",
+    );
+    expect(within(drafts).queryByRole("alert")).toBeNull();
+    expect(within(form).getByRole("alert")).toHaveTextContent(
+      "the name holds drafts",
+    );
+  });
+
+  it("a refused bulk change says so next to the bar, and keeps the selection", async () => {
+    const user = userEvent.setup();
+    serveAs("admin", { "/users/bulk": () => refuse(422, "too many names") });
+    renderApp("/admin/users");
+    await rowFor("eddy");
+    await user.click(screen.getByRole("checkbox", { name: "Select eddy" }));
+    const bar = screen.getByRole("region", { name: "Selected accounts" });
+    await user.click(within(bar).getByRole("button", { name: "Reactivate" }));
+    await user.click(
+      within(bar).getByRole("button", { name: "Reactivate 1 account" }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("too many names");
+    const answer = bar.nextElementSibling;
+    expect(answer).toContainElement(alert);
+    expect(screen.getByRole("checkbox", { name: "Select eddy" })).toBeChecked();
+    // It goes with the selection it was about.
+    await user.click(
+      within(bar).getByRole("button", { name: "Clear selection" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a refused display name says so in its part and keeps what was typed", async () => {
+    serveAs("admin", {
+      "/users/eddy": () => refuse(422, "a display name is too long"),
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const field = within(panel).getByRole("textbox", {
+      name: "Display name for eddy",
+    });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Edward");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save display for eddy" }),
+    );
+
+    expect(await within(partOf(field)).findByRole("alert")).toHaveTextContent(
+      "a display name is too long",
+    );
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("heading", { name: "Eddy" }),
+      ).toBeInTheDocument();
+    });
+    expect(field).toHaveValue("Edward");
+    expect(field).toHaveFocus();
+    expect(
+      within(panel).getByRole("button", { name: "Save display for eddy" }),
+    ).toBeEnabled();
+  });
+
+  it("a refused role, state and write list each say so in their own part", async () => {
+    serveAs("admin", {
+      "/users/nora": (_path, init) =>
+        refuse(
+          409,
+          typeof init?.body === "string" && init.body.includes("disabled")
+            ? "the state was refused"
+            : "the role was refused",
+        ),
+      "/users/nora/writes": () => refuse(422, "'a/b' is no domain name"),
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const role = within(panel).getByRole("combobox", { name: "Role for nora" });
+    await userEvent.selectOptions(role, "admin");
+    expect(await within(partOf(role)).findByRole("alert")).toHaveTextContent(
+      "the role was refused",
+    );
+    const state = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(state);
+    expect(await within(partOf(state)).findByRole("alert")).toHaveTextContent(
+      "the state was refused",
+    );
+    const list = await within(panel).findByRole("textbox", {
+      name: "Write list for nora",
+    });
+    await userEvent.type(list, "a/b");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save write list for nora" }),
+    );
+    expect(await within(partOf(list)).findByRole("alert")).toHaveTextContent(
+      "'a/b' is no domain name",
+    );
+    expect(list).toHaveValue("a/b");
+    expect(list).toHaveFocus();
+    // The answers of the other parts stay.
+    expect(within(partOf(role)).getByRole("alert")).toBeVisible();
+    expect(within(partOf(state)).getByRole("alert")).toBeVisible();
+  });
+
+  it("a refused password keeps its form, and Cancel and Set password give the focus back", async () => {
+    let refused = true;
+    serveAs("admin", {
+      "/users/eddy/password": () =>
+        refused
+          ? refuse(422, "the password is too short")
+          : { user: account("eddy") },
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const open = () =>
+      within(panel).getByRole("button", { name: "Reset password" });
+    await userEvent.click(open());
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Cancel the password reset for eddy",
+      }),
+    );
+    expect(open()).toHaveFocus();
+
+    await userEvent.click(open());
+    const field = within(panel).getByLabelText("New password for eddy");
+    await userEvent.type(field, "short");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Set password for eddy" }),
+    );
+    expect(await within(partOf(field)).findByRole("alert")).toHaveTextContent(
+      "the password is too short",
+    );
+    expect(field).toHaveValue("short");
+    await waitFor(() => {
+      expect(field).toHaveFocus();
+    });
+
+    // Cancel takes the refusal along with what was typed.
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Cancel the password reset for eddy",
+      }),
+    );
+    expect(within(panel).queryByRole("alert")).toBeNull();
+
+    refused = false;
+    await userEvent.click(open());
+    await userEvent.type(
+      within(panel).getByLabelText("New password for eddy"),
+      "long enough now",
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Set password for eddy" }),
+    );
+    await waitFor(() => {
+      expect(open()).toHaveFocus();
+    });
+    expect(within(partOf(open())).getByRole("status")).toHaveTextContent(
+      "Replaced the password for Eddy (eddy).",
+    );
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("a refused delete says so beside its button", async () => {
+    serveAs("admin", {
+      "/users/eddy": () => refuse(409, "the account owns a domain"),
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const trigger = within(panel).getByRole("button", { name: "Delete eddy" });
+    await userEvent.click(trigger);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    expect(await within(partOf(trigger)).findByRole("alert")).toHaveTextContent(
+      "the account owns a domain",
+    );
+    expect(trigger).toHaveFocus();
+  });
+
+  it("deleting an account says so above the list, with the focus beside it", async () => {
+    let gone = false;
+    serveAs("admin", {
+      "/users": () => {
+        const users = accounts().filter((row) => !gone || row.name !== "eddy");
+        return { users, total: users.length };
+      },
+      "/users/eddy": () => {
+        gone = true;
+      },
+    });
+    renderApp("/admin/users");
+    const panel = await openFromRow("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Delete eddy" }),
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    const said = await screen.findByText("Deleted Eddy (eddy).");
+    expect(said).toHaveAttribute("role", "status");
+    expect(
+      said.compareDocumentPosition(screen.getByRole("table")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Not on the row, which is about to go or gone already.
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Users" })).toHaveFocus();
+    });
+    expect(
+      within(screen.getByRole("table")).queryByRole("link", { name: "eddy" }),
+    ).toBeNull();
+
+    // It is about the list: opening another account takes it away.
+    await openFromRow("nora");
+    expect(screen.queryByText("Deleted Eddy (eddy).")).toBeNull();
+  });
+
+  it("an added account is said in the panel it opens, and only that once", async () => {
+    const users = accounts();
+    serveAs("admin", {
+      "/users": (path, init) => {
+        if (init?.method !== "POST") return listingFor(path, users);
+        const made = { ...account("nora"), name: "ada", display: "Ada" };
+        users.push(made);
+        return { user: made };
+      },
+      "/users/ada": () => ({ user: users.at(-1), writes: null, drafts: [] }),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    const panel = await panelFor("ada");
+    expect(within(panel).getByText("Added Ada (ada).")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    await openFromRow("eddy");
+    expect(screen.queryByText("Added Ada (ada).")).toBeNull();
+    await openFromRow("ada");
+    expect(screen.queryByText("Added Ada (ada).")).toBeNull();
+  });
+
+  it("a late answer names its person and stays out of the panel of another", async () => {
+    let answer: () => void = () => undefined;
+    serveAs("admin", {
+      "/users/eddy/password": () =>
+        new Promise((_resolve, reject) => {
+          answer = () => {
+            reject(new ApiProblem(422, "refused", "the password is too short"));
+          };
+        }),
+    });
+    renderApp("/admin/users/eddy");
+    const eddy = await panelFor("eddy");
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Reset password" }),
+    );
+    await userEvent.type(
+      within(eddy).getByLabelText("New password for eddy"),
+      "short",
+    );
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Set password for eddy" }),
+    );
+    const nora = await openFromRow("nora");
+    act(() => {
+      answer();
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Eddy (eddy): the password is too short");
+    expect(nora).not.toContainElement(alert);
+  });
+
+  it("a delete that is answered late does not close the panel of another", async () => {
+    let answer: () => void = () => undefined;
+    serveAs("admin", {
+      "/users/eddy": () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    renderApp("/admin/users/eddy");
+    const eddy = await panelFor("eddy");
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Delete eddy" }),
+    );
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    await openFromRow("nora");
+    act(() => {
+      answer();
+    });
+    expect(await screen.findByText("Deleted Eddy (eddy).")).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Role for nora" }),
+    ).toBeInTheDocument();
+  });
+});
+
 /** A read the server could not answer. */
 function broken(): never {
   throw new ApiProblem(500, "internal", "the read failed");

@@ -19,7 +19,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 
 import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
@@ -42,7 +42,15 @@ import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
-import { Labelled, NoticeLine, PageHeader, ShownOnce } from "./AdminParts";
+import { problemOf } from "./accounts";
+import {
+  Answer,
+  AnswerRow,
+  Labelled,
+  NoticeLine,
+  PageHeader,
+  ShownOnce,
+} from "./AdminParts";
 import { PersonName } from "../components/PersonName";
 import { ProblemNotice } from "../components/ProblemNotice";
 
@@ -70,29 +78,35 @@ export default function AdminInvites() {
   usePageTitle("Invites");
   const queryClient = useQueryClient();
   const { capabilities } = useAuth();
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [link, setLink] = useState<string | null>(null);
+  // The answer to a revoke: under its row when it was refused, above the
+  // lists when it was done, because the row is gone then.
+  const [refused, setRefused] = useState<{ id: number; notice: Notice } | null>(
+    null,
+  );
+  const [revoked, setRevoked] = useState<Notice | null>(null);
   const [show, setShow] = useState<Show>("current");
 
   const invites = useQuery({ queryKey: INVITES_KEY, queryFn: fetchInvites });
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: INVITES_KEY });
 
-  function problem(error: Error) {
-    setNotice({ kind: "problem", text: problemDetail(error), error });
-  }
-
   // A revoked link leaves the list with the buttons that revoked it, so the
   // focus goes to the list's heading instead of falling to the page body.
   const listHeading = useRef<HTMLHeadingElement | null>(null);
   const revoke = useMutation({
     mutationFn: (invite: Invite) => revokeInvite(invite.id).then(() => invite),
+    onMutate: () => {
+      setRefused(null);
+      setRevoked(null);
+    },
     onSuccess: (invite) => {
-      setNotice({ kind: "done", text: `Revoked ${inviteName(invite)}.` });
+      setRevoked({ kind: "done", text: `Revoked ${inviteName(invite)}.` });
       listHeading.current?.focus();
       void refresh();
     },
-    onError: problem,
+    onError: (error: Error, invite) => {
+      setRefused({ id: invite.id, notice: problemOf(error) });
+    },
   });
 
   const rows = invites.data?.invites ?? [];
@@ -106,6 +120,7 @@ export default function AdminInvites() {
         empty={invites.error ? null : empty}
         invites={rows.filter((invite) => invite.state === state)}
         revokingId={revoke.isPending ? revoke.variables.id : null}
+        refused={refused}
         readOnlyReason={readOnlyReason}
         onRevoke={(invite) => {
           revoke.mutate(invite);
@@ -120,40 +135,10 @@ export default function AdminInvites() {
         Links that let someone join this instance. Each link works once.
       </PageHeader>
 
-      {notice && (
-        <NoticeLine
-          kind={notice.kind}
-          text={notice.text}
-          error={notice.error}
-        />
-      )}
-
-      {link !== null && (
-        <ShownOnce
-          key={link}
-          label="Invite link"
-          copyLabel="Copy the invite link"
-          value={link}
-          note={
-            <p className="text-sm">
-              Hand it over yourself. Crystalline sends no mail.
-            </p>
-          }
-          onDone={() => {
-            setLink(null);
-          }}
-        />
-      )}
-
       <CreateInvite
         offerLocal={invites.data !== undefined && signIn !== "local"}
         disabledReason={readOnlyReason}
-        onCreated={(made) => {
-          setNotice({ kind: "done", text: "Made an invite link." });
-          setLink(made);
-          void refresh();
-        }}
-        onProblem={problem}
+        onCreated={() => void refresh()}
       />
 
       <section aria-labelledby="invites-list" className="flex flex-col gap-4">
@@ -162,7 +147,7 @@ export default function AdminInvites() {
             id="invites-list"
             ref={listHeading}
             tabIndex={-1}
-            className="text-section focus:outline-none"
+            className="scroll-mt-20 text-section focus:outline-none"
           >
             Invite links
           </h2>
@@ -183,6 +168,7 @@ export default function AdminInvites() {
             )}
           </Labelled>
         </div>
+        <Answer notice={revoked} />
         {invites.error && (
           <NoticeLine
             kind="problem"
@@ -217,12 +203,10 @@ function CreateInvite({
   offerLocal,
   disabledReason,
   onCreated,
-  onProblem,
 }: {
   offerLocal: boolean;
   disabledReason: string | undefined;
-  onCreated: (link: string) => void;
-  onProblem: (error: Error) => void;
+  onCreated: () => void;
 }) {
   const ids = useId();
   const [role, setRole] = useState<Role>("viewer");
@@ -240,12 +224,18 @@ function CreateInvite({
   const privateDomains = (domains.data?.domains ?? []).filter(
     (summary) => summary.private,
   );
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const makeButton = useRef<HTMLButtonElement>(null);
   const create = useMutation({
     // Never retried: a POST that committed and then lost its answer would
     // hold a pending place with a link nobody ever sees.
     retry: false,
-    // The link goes to the caller and is not returned, so it never sits in
-    // the mutation cache.
+    onMutate: () => {
+      setNotice(null);
+    },
+    // The link goes to this form's state and is not returned, so it never
+    // sits in the mutation cache.
     mutationFn: async () => {
       const made = await createInvite({
         role,
@@ -255,14 +245,18 @@ function CreateInvite({
         expires_in_days: Number(days),
         local_account: offerLocal && local,
       });
-      onCreated(completeServerLink(made.link, made.relative));
+      setLink(completeServerLink(made.link, made.relative));
       return made.invite.id;
     },
     onSuccess: () => {
+      setNotice({ kind: "done", text: "Made an invite link." });
+      onCreated();
       setLabel("");
       setLocal(false);
     },
-    onError: onProblem,
+    onError: (error: Error) => {
+      setNotice(problemOf(error));
+    },
   });
   const disabled = disabledReason !== undefined || create.isPending;
   return (
@@ -398,8 +392,10 @@ function CreateInvite({
         <p className={HINT}>
           Only private domains can be invited into. A link lives 1 to 30 days.
         </p>
+        <Answer notice={notice} />
         <div className="flex flex-wrap items-center gap-2">
           <button
+            ref={makeButton}
             type="submit"
             aria-disabled={disabled}
             aria-describedby={
@@ -416,6 +412,24 @@ function CreateInvite({
           )}
         </div>
       </form>
+      {link !== null && (
+        <ShownOnce
+          key={link}
+          label="Invite link"
+          copyLabel="Copy the invite link"
+          value={link}
+          note={
+            <p className="text-sm">
+              Hand it over yourself. Crystalline sends no mail.
+            </p>
+          }
+          onDone={() => {
+            setLink(null);
+            setNotice(null);
+            makeButton.current?.focus();
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -426,6 +440,7 @@ function InviteList({
   empty,
   invites,
   revokingId,
+  refused,
   readOnlyReason,
   onRevoke,
 }: {
@@ -435,6 +450,8 @@ function InviteList({
   invites: Invite[];
   /** The link a revoke is running for, so only its row shows it. */
   revokingId: number | null;
+  /** The link whose revoke was refused, and what the server said. */
+  refused: { id: number; notice: Notice } | null;
   readOnlyReason: string | undefined;
   onRevoke: (invite: Invite) => void;
 }) {
@@ -471,70 +488,72 @@ function InviteList({
             </thead>
             <tbody>
               {invites.map((invite) => (
-                <tr
-                  key={invite.id}
-                  className="border-t border-slate-200 align-top dark:border-slate-800"
-                >
-                  <td className="py-2 pr-3 break-words">
-                    {inviteName(invite)}
-                  </td>
-                  <td className="py-2 pr-3">
-                    Role {invite.role}
-                    {invite.domain && (
-                      <span className="block">
-                        {invite.level ?? "viewer"} in {invite.domain}
-                      </span>
-                    )}
-                    {invite.local_account && (
-                      <span className={`block ${HINT}`}>Local account</span>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3 break-all">
-                    <PersonName
-                      login={invite.created_by}
-                      display={invite.created_by_display}
-                      withLogin
-                    />
-                  </td>
-                  <td className="py-2 pr-3">
-                    {invite.state === "used" ? (
-                      <>
-                        {invite.used_at ? formatInstant(invite.used_at) : ""}
-                        {invite.used_by && (
-                          <span className="block break-all">
-                            by{" "}
-                            <PersonName
-                              login={invite.used_by}
-                              display={invite.used_by_display}
-                              withLogin
-                            />
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      formatInstant(invite.expires_at)
-                    )}
-                  </td>
-                  <td className="py-2">
-                    {invite.state === "pending" && (
-                      <DestructiveAction
-                        label="Revoke"
-                        ariaLabel={
-                          invite.label
-                            ? `Revoke ${invite.label} (link ${invite.id})`
-                            : `Revoke link ${invite.id}`
-                        }
-                        confirmLabel="Confirm revoke"
-                        confirmAriaLabel={`Confirm revoke of link ${invite.id}`}
-                        pending={revokingId === invite.id}
-                        disabledReason={readOnlyReason}
-                        onConfirm={() => {
-                          onRevoke(invite);
-                        }}
+                <Fragment key={invite.id}>
+                  <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+                    <td className="py-2 pr-3 break-words">
+                      {inviteName(invite)}
+                    </td>
+                    <td className="py-2 pr-3">
+                      Role {invite.role}
+                      {invite.domain && (
+                        <span className="block">
+                          {invite.level ?? "viewer"} in {invite.domain}
+                        </span>
+                      )}
+                      {invite.local_account && (
+                        <span className={`block ${HINT}`}>Local account</span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 break-all">
+                      <PersonName
+                        login={invite.created_by}
+                        display={invite.created_by_display}
+                        withLogin
                       />
-                    )}
-                  </td>
-                </tr>
+                    </td>
+                    <td className="py-2 pr-3">
+                      {invite.state === "used" ? (
+                        <>
+                          {invite.used_at ? formatInstant(invite.used_at) : ""}
+                          {invite.used_by && (
+                            <span className="block break-all">
+                              by{" "}
+                              <PersonName
+                                login={invite.used_by}
+                                display={invite.used_by_display}
+                                withLogin
+                              />
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        formatInstant(invite.expires_at)
+                      )}
+                    </td>
+                    <td className="py-2">
+                      {invite.state === "pending" && (
+                        <DestructiveAction
+                          label="Revoke"
+                          ariaLabel={
+                            invite.label
+                              ? `Revoke ${invite.label} (link ${invite.id})`
+                              : `Revoke link ${invite.id}`
+                          }
+                          confirmLabel="Confirm revoke"
+                          confirmAriaLabel={`Confirm revoke of link ${invite.id}`}
+                          pending={revokingId === invite.id}
+                          disabledReason={readOnlyReason}
+                          onConfirm={() => {
+                            onRevoke(invite);
+                          }}
+                        />
+                      )}
+                    </td>
+                  </tr>
+                  {refused?.id === invite.id && (
+                    <AnswerRow notice={refused.notice} columns={5} />
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>

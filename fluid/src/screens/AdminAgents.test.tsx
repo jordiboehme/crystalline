@@ -607,4 +607,167 @@ describe("the agents page", () => {
       within(card).getByRole("button", { name: "Issue a token for nightly" }),
     ).toHaveAttribute("aria-disabled", "true");
   });
+
+  it("a refused new agent says so in its form", async () => {
+    serve(
+      {},
+      {
+        "/agents": () => {
+          throw new ApiProblem(409, "Conflict", "the name is taken");
+        },
+      },
+    );
+    renderApp("/admin/agents");
+    await cardFor("curator");
+    const form = screen.getByRole("region", { name: "Add an agent" });
+    const name = within(form).getByLabelText("Name");
+    await userEvent.type(name, "nightly");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add agent" }),
+    );
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "the name is taken",
+    );
+    expect(name).toHaveValue("nightly");
+    await waitFor(() => {
+      expect(name).toHaveFocus();
+    });
+  });
+
+  it("a new token is shown in the agent's own card, and Done gives the focus back", async () => {
+    serve(
+      {},
+      {
+        "/agents/curator/tokens": () => ({
+          id: 6,
+          label: "b",
+          expires_at: inDays(90),
+          token: "cag_second",
+        }),
+      },
+    );
+    renderApp("/admin/agents");
+    const card = await cardFor("curator");
+    const issue = within(card).getByRole("button", {
+      name: "Issue a token for curator",
+    });
+    await userEvent.click(issue);
+    const shown = await within(card).findByRole("group", {
+      name: "Token for curator",
+    });
+    expect(
+      within(card).getByText("Issued a token for curator."),
+    ).toHaveAttribute("role", "status");
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(issue).toHaveFocus();
+    // The sentence goes with the token it was about.
+    expect(screen.queryByText("Issued a token for curator.")).toBeNull();
+  });
+
+  it("the first token is shown with the form, and Done gives the focus back", async () => {
+    serve(
+      {},
+      {
+        "/agents": () => ({
+          agent: { ...reflector(), name: "ada", display: "Ada" },
+          token: {
+            id: 9,
+            label: "x",
+            expires_at: inDays(90),
+            token: "cag_first",
+          },
+        }),
+      },
+    );
+    renderApp("/admin/agents");
+    await cardFor("curator");
+    const form = screen.getByRole("region", { name: "Add an agent" });
+    await userEvent.type(within(form).getByLabelText("Name"), "ada");
+    const add = within(form).getByRole("button", { name: "Add agent" });
+    await userEvent.click(add);
+    await within(form).findByDisplayValue("cag_first");
+    expect(within(form).getByText("Added ada.")).toBeVisible();
+    await userEvent.click(within(form).getByRole("button", { name: "Done" }));
+    expect(add).toHaveFocus();
+    expect(screen.queryByText("Added ada.")).toBeNull();
+  });
+
+  it("each refusal stands beside its button, one in a card at a time", async () => {
+    const no = (sentence: string) => () => {
+      throw new ApiProblem(409, "Conflict", sentence);
+    };
+    serve(
+      {},
+      {
+        "/agents/nightly/tokens": no("two tokens are live"),
+        "/agents/curator/tokens": no("curator was refused"),
+        "/agents/nightly/tokens/2": no("no such token"),
+        "/agents/nightly": no("the agent is at work"),
+      },
+    );
+    renderApp("/admin/agents");
+    const other = await cardFor("curator");
+    await userEvent.click(
+      within(other).getByRole("button", { name: "Issue a token for curator" }),
+    );
+    await within(other).findByRole("alert");
+
+    const card = await cardFor("Nightly runner");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Issue a token for nightly" }),
+    );
+    const form = within(card).getByRole("form", {
+      name: "New token for nightly",
+    });
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "two tokens are live",
+    );
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Revoke soon (token 2)" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm revoke of token 2" }),
+    );
+    const table = within(card).getByRole("table");
+    expect(await within(table).findByRole("alert")).toHaveTextContent(
+      "no such token",
+    );
+    expect(within(card).getAllByRole("alert")).toHaveLength(1);
+
+    const remove = within(card).getByRole("button", { name: "Remove nightly" });
+    await userEvent.click(remove);
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove of nightly" }),
+    );
+    await waitFor(() => {
+      expect(within(card).getByRole("alert")).toHaveTextContent(
+        "the agent is at work",
+      );
+    });
+    expect(remove).toHaveFocus();
+    expect(within(other).getByRole("alert")).toHaveTextContent(
+      "curator was refused",
+    );
+  });
+
+  it("says a removed agent beside the heading that takes the focus", async () => {
+    serve({}, { "/agents/nightly": () => undefined });
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove nightly" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove of nightly" }),
+    );
+    const list = screen.getByRole("region", {
+      name: "Agents on this instance",
+    });
+    const said = await within(list).findByText("Removed nightly.");
+    expect(
+      said.compareDocumentPosition(within(list).getByRole("list")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });

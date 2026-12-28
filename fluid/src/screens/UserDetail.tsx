@@ -15,7 +15,7 @@
  * hands it back to the row when the panel closes.
  *
  * Nothing here asks the server whether an action is allowed before offering
- * it; the server decides and its sentence comes back through `onNotice`. The
+ * it; the server decides, and its sentence stands in the part that asked. The
  * one control left out is the caller's own deactivate, which is not a guess
  * about the rules but a refusal to offer somebody the key to lock themselves
  * out with.
@@ -25,7 +25,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { DraftCount, PatchUserBody, Role, User } from "../api/model";
 import type { AccountDetail, UsersPage } from "../api/users";
 import {
@@ -51,13 +50,35 @@ import { formatDay } from "../format";
 import { PASSWORD_RULE } from "../auth/passwordRule";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import type { Notice } from "./accounts";
-import { ROLES, signInWords } from "./accounts";
+import { ROLES, focusRefused, problemOf, signInWords } from "./accounts";
+import { Answer } from "./AdminParts";
 import { personLabelWithLogin } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useIsHere } from "../useIsHere";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const DANGER = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
 const TERM = "text-xs text-slate-500 dark:text-slate-400";
+
+/** The parts of the panel that ask the server, each with its own answer. */
+type Part =
+  | "display"
+  | "role"
+  | "reflection"
+  | "state"
+  | "password"
+  | "github"
+  | "writes"
+  | "delete";
+
+type Answers = Partial<Record<Part, Notice | null>>;
+
+/** The part a change came from. A role can carry a Reflection level along. */
+function partOfPatch(body: PatchUserBody): Part {
+  if (body.role) return "role";
+  if (body.reflection) return "reflection";
+  return typeof body.disabled === "boolean" ? "state" : "display";
+}
 
 export function UserDetail({
   name,
@@ -65,6 +86,7 @@ export function UserDetail({
   isSelf,
   listTo,
   focusOnOpen,
+  added,
   onNotice,
 }: {
   name: string;
@@ -79,7 +101,13 @@ export function UserDetail({
    * Read once; the list mounts one panel per account.
    */
   focusOnOpen: boolean;
-  onNotice: (notice: Notice | null) => void;
+  /** The account as the server answered when it was just added, to say so. */
+  added: User | undefined;
+  /**
+   * Says something above the list, for an answer whose part is gone: the
+   * account was deleted, or its panel was closed before the answer came.
+   */
+  onNotice: (notice: Notice) => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -110,11 +138,31 @@ export function UserDetail({
     account.data?.user.display ?? fromList?.display,
   );
 
+  const [answers, setAnswers] = useState<Answers>({});
+  const here = useIsHere();
+  /** Answer in the part that asked, or name the person above the list. */
+  function answer(part: Part, notice: Notice) {
+    if (here.current) {
+      setAnswers((old) => ({ ...old, [part]: notice }));
+    } else {
+      onNotice(
+        notice.kind === "problem"
+          ? { ...notice, text: `${who}: ${notice.text}` }
+          : notice,
+      );
+    }
+  }
+  /** A new attempt takes the part's last answer away. */
+  function ask(part: Part) {
+    setAnswers((old) => ({ ...old, [part]: null }));
+  }
+
   const patch = useMutation({
     mutationFn: (body: PatchUserBody) => patchUser(name, body),
     // Optimistic for role, display, Reflection and state: apply to the panel
     // and to every cached page, roll back on refusal, resettle from the server.
     onMutate: async (body) => {
+      ask(partOfPatch(body));
       await queryClient.cancelQueries({ queryKey: USERS_QUERY_KEY });
       const one = queryClient.getQueryData<AccountDetail | null>(userKey(name));
       const pages = queryClient.getQueriesData<UsersPage>({
@@ -137,10 +185,9 @@ export function UserDetail({
             ),
           },
       );
-      onNotice(null);
       return { one, pages };
     },
-    onError: (error: Error, _body, context) => {
+    onError: (error: Error, body, context) => {
       if (context) {
         // A panel still on the table's row had no copy of its own: drop the
         // optimistic one, and the rolled back row shows through again.
@@ -153,29 +200,35 @@ export function UserDetail({
           queryClient.setQueryData(key, page);
         }
       }
-      onNotice({ kind: "problem", text: problemDetail(error), error });
+      answer(partOfPatch(body), problemOf(error));
     },
     onSettled: () => void invalidate(),
   });
 
   const reset = useMutation({
     mutationFn: (password: string) => resetPassword(name, password),
+    onMutate: () => {
+      ask("password");
+    },
     onSuccess: () => {
-      onNotice({
+      answer("password", {
         kind: "done",
         text: `Replaced the password for ${who}. Its sessions and agent connections are signed out.`,
       });
       void invalidate();
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error), error });
+      answer("password", problemOf(error));
     },
   });
 
   const unlink = useMutation({
     mutationFn: () => unlinkUserGithub(name),
+    onMutate: () => {
+      ask("github");
+    },
     onSuccess: (warning) => {
-      onNotice({
+      answer("github", {
         kind: warning ? "problem" : "done",
         text: warning
           ? `Unlinked ${who} from GitHub: ${warning}.`
@@ -184,21 +237,21 @@ export function UserDetail({
       void invalidate();
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error), error });
+      answer("github", problemOf(error));
     },
   });
 
   const writes = useMutation({
     mutationFn: (list: string[] | null) => setUserWrites(name, list),
     onMutate: () => {
-      onNotice(null);
+      ask("writes");
     },
     onSuccess: (stored) => {
       queryClient.setQueryData<AccountDetail | null>(
         userKey(name),
         (old) => old && { ...old, writes: stored },
       );
-      onNotice({
+      answer("writes", {
         kind: "done",
         text:
           stored === null
@@ -207,21 +260,36 @@ export function UserDetail({
       });
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error), error });
+      answer("writes", problemOf(error));
     },
   });
 
   const remove = useMutation({
     mutationFn: () => deleteUser(name),
+    onMutate: () => {
+      ask("delete");
+    },
     onSuccess: () => {
       onNotice({ kind: "done", text: `Deleted ${who}.` });
       queryClient.removeQueries({ queryKey: userKey(name) });
+      // Out of the lists at once, so the focus does not go back to a row
+      // that is about to disappear.
+      queryClient.setQueriesData<UsersPage>(
+        { queryKey: [...USERS_QUERY_KEY, "page"] },
+        (page) => {
+          const users = page?.users.filter((row) => row.name !== name);
+          return page && users && users.length < page.users.length
+            ? { ...page, users, total: page.total - 1 }
+            : page;
+        },
+      );
       void invalidate();
       // Replace, so the back button does not return to the deleted account.
-      void navigate(listTo, { replace: true });
+      // Somebody who opened another account meanwhile stays there.
+      if (here.current) void navigate(listTo, { replace: true });
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error), error });
+      answer("delete", problemOf(error));
     },
   });
 
@@ -238,6 +306,15 @@ export function UserDetail({
       >
         Back to users
       </Link>
+
+      {added && (
+        <Answer
+          notice={{
+            kind: "done",
+            text: `Added ${personLabelWithLogin(added.name, added.display)}.`,
+          }}
+        />
+      )}
 
       {shown === undefined && account.isPending && (
         <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -274,19 +351,18 @@ export function UserDetail({
           detail={shown}
           heading={heading}
           isSelf={isSelf}
-          onPatch={(body) => {
-            patch.mutate(body);
+          answers={answers}
+          onPatch={(body) => patch.mutateAsync(body)}
+          onReset={(password) => reset.mutateAsync(password)}
+          onResetCancelled={() => {
+            ask("password");
           }}
-          onReset={(password) => {
-            reset.mutate(password);
-          }}
+          resettingNow={reset.isPending}
           onUnlink={() => {
             unlink.mutate();
           }}
           unlinking={unlink.isPending}
-          onWrites={(list) => {
-            writes.mutate(list);
-          }}
+          onWrites={(list) => writes.mutateAsync(list)}
           savingWrites={writes.isPending}
           onDelete={() => {
             remove.mutate();
@@ -301,8 +377,11 @@ function AccountFields({
   detail,
   heading,
   isSelf,
+  answers,
   onPatch,
   onReset,
+  onResetCancelled,
+  resettingNow,
   onUnlink,
   unlinking,
   onWrites,
@@ -312,31 +391,60 @@ function AccountFields({
   detail: AccountDetail;
   heading: (node: HTMLHeadingElement | null) => void;
   isSelf: boolean;
-  onPatch: (body: PatchUserBody) => void;
-  onReset: (password: string) => void;
+  answers: Answers;
+  onPatch: (body: PatchUserBody) => Promise<unknown>;
+  onReset: (password: string) => Promise<unknown>;
+  /** The password form was closed, and a refusal in it goes with it. */
+  onResetCancelled: () => void;
+  /** Whether a new password is on its way to the server. */
+  resettingNow: boolean;
   onUnlink: () => void;
   unlinking: boolean;
-  onWrites: (list: string[] | null) => void;
+  onWrites: (list: string[] | null) => Promise<unknown>;
   savingWrites: boolean;
   onDelete: () => void;
 }) {
   const account = detail.user;
-  // The field follows a change made elsewhere (another tab, a refresh) as
-  // long as nothing was typed into it; typed text is never overwritten.
-  const [display, setDisplay] = useState(account.display);
-  const [displayBase, setDisplayBase] = useState(account.display);
-  if (account.display !== displayBase) {
-    setDisplayBase(account.display);
-    if (display === displayBase) setDisplay(account.display);
-  }
+  // What was typed, until the server has taken it: a change made elsewhere
+  // (another tab, a refresh) never overwrites it, and neither does a refusal
+  // that takes the optimistic name back. Without it the field follows the
+  // account.
+  const [typed, setTyped] = useState<string | null>(null);
+  const display = typed ?? account.display;
+  const displayInput = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState("");
   const [resetting, setResetting] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const lastSeen = account.last_seen ?? null;
 
-  /** Give up on the pending delete, and hand the focus back to what asked. */
-  function abandonDelete() {
+  /** Send a change whose answer, good or bad, is said in its part. */
+  function change(body: PatchUserBody) {
+    onPatch(body).catch(() => undefined);
+  }
+
+  const passwordInput = useRef<HTMLInputElement>(null);
+  // The button that opens the password form is not on the page while the form
+  // is, so it takes the focus back when it is drawn again.
+  const resetWantsFocus = useRef(false);
+  const resetButton = useCallback((node: HTMLButtonElement | null) => {
+    if (node && resetWantsFocus.current) {
+      resetWantsFocus.current = false;
+      node.focus();
+    }
+  }, []);
+
+  function closeReset() {
+    // Not from somebody who went on to another control meanwhile.
+    const form = passwordInput.current?.form;
+    resetWantsFocus.current =
+      form != null && !focusLeft(form, document.activeElement);
+    setPassword("");
+    setResetting(false);
+  }
+
+  /** Close the question about the delete, with the focus back on what asked. */
+  function closeDelete() {
     setConfirming(false);
     deleteTrigger.current?.focus();
   }
@@ -376,17 +484,26 @@ function AccountFields({
         className="flex flex-col gap-1"
         onSubmit={(event) => {
           event.preventDefault();
-          onPatch({ display });
+          onPatch({ display }).then(
+            () => {
+              setTyped((now) => (now === display ? null : now));
+            },
+            (error: Error) => {
+              focusRefused(displayInput.current, error, 422);
+            },
+          );
         }}
       >
         <span className={TERM}>Display name</span>
         <div className="flex items-center gap-2">
           <input
             id={`display-${account.name}`}
+            ref={displayInput}
             aria-label={`Display name for ${account.name}`}
             value={display}
             onChange={(event) => {
-              setDisplay(event.target.value);
+              const { value } = event.target;
+              setTyped(value === account.display ? null : value);
             }}
             className={`min-w-0 flex-1 ${FIELD}`}
           />
@@ -399,9 +516,10 @@ function AccountFields({
             Save
           </button>
         </div>
+        <Answer notice={answers.display} />
       </form>
 
-      <div className="flex flex-col gap-1">
+      <div data-part="role" className="flex flex-col gap-1">
         <span className={TERM}>Role</span>
         <select
           id={`role-${account.name}`}
@@ -410,7 +528,7 @@ function AccountFields({
           onChange={(event) => {
             const role = event.target.value as Role;
             const reflection = raiseForNone(role, account.reflection);
-            onPatch(
+            change(
               reflection === account.reflection
                 ? { role }
                 : { role, reflection },
@@ -424,21 +542,23 @@ function AccountFields({
             </option>
           ))}
         </select>
+        <Answer notice={answers.role} />
       </div>
 
-      <div className="flex flex-col gap-1">
+      <div data-part="reflection" className="flex flex-col gap-1">
         <span className={TERM}>Reflection</span>
         <ReflectionLevelSelect
           label={`Reflection for ${account.name}`}
           knowledge={account.role}
           value={account.reflection}
           onChange={(reflection) => {
-            onPatch({ reflection });
+            change({ reflection });
           }}
         />
+        <Answer notice={answers.reflection} />
       </div>
 
-      <div className="flex flex-col gap-1">
+      <div data-part="state" className="flex flex-col gap-1">
         <span className={TERM}>State</span>
         <div className={`flex ${CONTROL_HEIGHT} items-center gap-3 text-sm`}>
           <span>{account.disabled ? "Disabled" : "Active"}</span>
@@ -447,7 +567,7 @@ function AccountFields({
               type="button"
               aria-label={`${account.disabled ? "Reactivate" : "Deactivate"} ${account.name}`}
               onClick={() => {
-                onPatch({ disabled: !account.disabled });
+                change({ disabled: !account.disabled });
               }}
               className={SECONDARY}
             >
@@ -455,18 +575,20 @@ function AccountFields({
             </button>
           )}
         </div>
+        <Answer notice={answers.state} />
       </div>
 
-      <div className="flex flex-col gap-1">
+      <div data-part="password" className="flex flex-col gap-1">
         <span className={TERM}>Password</span>
         {resetting ? (
           <form
             className="flex flex-wrap items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              onReset(password);
-              setPassword("");
-              setResetting(false);
+              if (resettingNow) return;
+              onReset(password).then(closeReset, (error: Error) => {
+                focusRefused(passwordInput.current, error, 422);
+              });
             }}
           >
             <label className="sr-only" htmlFor={`password-${account.name}`}>
@@ -474,6 +596,7 @@ function AccountFields({
             </label>
             <input
               id={`password-${account.name}`}
+              ref={passwordInput}
               type="password"
               autoComplete="new-password"
               required
@@ -496,8 +619,8 @@ function AccountFields({
               type="button"
               aria-label={`Cancel the password reset for ${account.name}`}
               onClick={() => {
-                setPassword("");
-                setResetting(false);
+                closeReset();
+                onResetCancelled();
               }}
               className={SECONDARY}
             >
@@ -509,21 +632,26 @@ function AccountFields({
             >
               {PASSWORD_RULE}
             </p>
+            <Answer notice={answers.password} />
           </form>
         ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setResetting(true);
-            }}
-            className={`self-start ${SECONDARY}`}
-          >
-            Reset password
-          </button>
+          <>
+            <button
+              ref={resetButton}
+              type="button"
+              onClick={() => {
+                setResetting(true);
+              }}
+              className={`self-start ${SECONDARY}`}
+            >
+              Reset password
+            </button>
+            <Answer notice={answers.password} />
+          </>
         )}
       </div>
 
-      <div className="flex flex-col gap-1">
+      <div data-part="github" className="flex flex-col gap-1">
         <span className={TERM}>GitHub</span>
         <div className={`flex ${CONTROL_HEIGHT} items-center gap-3 text-sm`}>
           <span>{account.github_linked ? "Linked" : "Not linked"}</span>
@@ -539,6 +667,7 @@ function AccountFields({
             </button>
           )}
         </div>
+        <Answer notice={answers.github} />
       </div>
 
       <WriteList
@@ -546,6 +675,7 @@ function AccountFields({
         loaded={detail.loaded}
         stored={detail.writes}
         saving={savingWrites}
+        answer={answers.writes}
         onSave={onWrites}
       />
 
@@ -557,11 +687,12 @@ function AccountFields({
         by the keyboard the way the rest of this screen can.
       */}
       <div
+        data-part="delete"
         className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800"
         onKeyDown={(event) => {
           if (event.key === "Escape" && confirming) {
             event.stopPropagation();
-            abandonDelete();
+            closeDelete();
           }
         }}
         onBlur={(event) => {
@@ -595,7 +726,8 @@ function AccountFields({
               aria-label={`Confirm delete of ${account.name}`}
               autoFocus
               onClick={() => {
-                setConfirming(false);
+                // The confirm goes away, so the focus waits where it began.
+                closeDelete();
                 onDelete();
               }}
               className={DANGER}
@@ -605,13 +737,14 @@ function AccountFields({
             <button
               type="button"
               aria-label={`Keep ${account.name}`}
-              onClick={abandonDelete}
+              onClick={closeDelete}
               className={SECONDARY}
             >
               Keep
             </button>
           </>
         )}
+        <Answer notice={answers.delete} />
       </div>
     </>
   );
@@ -636,14 +769,22 @@ function WriteList({
   loaded,
   stored,
   saving,
+  answer,
   onSave,
 }: {
   name: string;
   loaded: boolean;
   stored: string[] | null;
   saving: boolean;
-  onSave: (list: string[] | null) => void;
+  answer: Notice | null | undefined;
+  onSave: (list: string[] | null) => Promise<unknown>;
 }) {
+  const input = useRef<HTMLInputElement>(null);
+  function save(list: string[] | null) {
+    onSave(list).catch((error: Error) => {
+      focusRefused(input.current, error, 422);
+    });
+  }
   const storedText = (stored ?? []).join(", ");
   const [text, setText] = useState(storedText);
   const [base, setBase] = useState(storedText);
@@ -666,7 +807,7 @@ function WriteList({
       className="flex flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave(entries.length === 0 ? null : entries);
+        save(entries.length === 0 ? null : entries);
       }}
     >
       <span className={TERM}>Write list</span>
@@ -681,6 +822,7 @@ function WriteList({
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
+              ref={input}
               aria-label={`Write list for ${name}`}
               value={text}
               autoComplete="off"
@@ -704,7 +846,7 @@ function WriteList({
                 aria-label={`Remove the write list of ${name}`}
                 disabled={saving}
                 onClick={() => {
-                  onSave(null);
+                  save(null);
                 }}
                 className={SECONDARY}
               >
@@ -712,6 +854,7 @@ function WriteList({
               </button>
             )}
           </div>
+          <Answer notice={answer} />
         </>
       )}
     </form>

@@ -336,6 +336,87 @@ describe("the invites page", () => {
   });
 });
 
+describe("the answer stands where the person asked", () => {
+  it("a refused invite link says so in its form", async () => {
+    serve("local", () => {
+      throw new ApiProblem(409, "Conflict", "the account limit is reached");
+    });
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const form = screen.getByRole("region", { name: "Make an invite link" });
+    const label = within(form).getByLabelText("Label");
+    await userEvent.type(label, "for ada");
+    const make = within(form).getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "the account limit is reached",
+    );
+    expect(label).toHaveValue("for ada");
+    expect(make).toHaveFocus();
+  });
+
+  it("a new link is shown with the form, and Done gives the focus back", async () => {
+    serve("local", made("/invite#cin_secret", true));
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const form = screen.getByRole("region", { name: "Make an invite link" });
+    const make = within(form).getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    await within(form).findByRole("group", { name: "Invite link" });
+    expect(within(form).getByText("Made an invite link.")).toBeVisible();
+    await userEvent.click(within(form).getByRole("button", { name: "Done" }));
+    expect(make).toHaveFocus();
+    expect(screen.queryByText("Made an invite link.")).toBeNull();
+  });
+
+  it("a refused revoke says so under its row, a done one above the lists", async () => {
+    let refused = true;
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({
+          invites: invites().filter((row) => refused || row.id !== 4),
+          sign_in: "local",
+        }),
+        "/invites/4": () => {
+          if (refused)
+            throw new ApiProblem(500, "internal", "the disk is full");
+          return undefined;
+        },
+      }),
+    );
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    const revoke = within(pending).getByRole("button", {
+      name: "Revoke for Pia (link 4)",
+    });
+    await userEvent.click(revoke);
+    await userEvent.click(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 4" }),
+    );
+    const alert = await within(pending).findByRole("alert");
+    expect(alert).toHaveTextContent("the disk is full");
+    expect(revoke.closest("tr")?.nextElementSibling).toContainElement(alert);
+
+    refused = false;
+    await userEvent.click(revoke);
+    await userEvent.click(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 4" }),
+    );
+    const list = screen.getByRole("region", { name: "Invite links" });
+    const said = await within(list).findByText("Revoked for Pia.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The row is gone and the answer is still there, before the lists.
+    await screen.findByText("No pending links.");
+    expect(
+      said.compareDocumentPosition(await listFor("Pending")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
 /** A read the server could not answer. */
 function broken(): never {
   throw new ApiProblem(500, "internal", "the read failed");

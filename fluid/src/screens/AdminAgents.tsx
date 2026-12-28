@@ -18,7 +18,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 
 import {
   AGENTS_KEY,
@@ -40,7 +40,15 @@ import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
-import { Labelled, NoticeLine, PageHeader, ShownOnce } from "./AdminParts";
+import { focusRefused, problemOf } from "./accounts";
+import {
+  Answer,
+  AnswerRow,
+  Labelled,
+  NoticeLine,
+  PageHeader,
+  ShownOnce,
+} from "./AdminParts";
 
 /** What the create button says while `auth.mcp` is off. */
 const NEEDS_AUTH_MCP =
@@ -69,18 +77,13 @@ const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disa
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`;
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
 
-/** A token shown once, and which agent it belongs to. */
-interface Revealed {
-  agent: string;
-  token: string;
-}
-
 export default function AdminAgents() {
   usePageTitle("Agents");
   const queryClient = useQueryClient();
   const { capabilities } = useAuth();
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [revealed, setRevealed] = useState<Revealed | null>(null);
+  // The name of the agent removed last: its own card is gone, so the list
+  // says it. Every other answer stands in the card that asked.
+  const [removed, setRemoved] = useState<string | null>(null);
 
   const agents = useQuery({ queryKey: AGENTS_KEY, queryFn: fetchAgents });
   // Unknown until the list answers, and held back until then, so a fast
@@ -99,10 +102,6 @@ export default function AdminAgents() {
 
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: AGENTS_KEY });
-
-  function problem(error: Error) {
-    setNotice({ kind: "problem", text: problemDetail(error), error });
-  }
 
   const rows = agents.data?.agents ?? [];
   // A removed agent's card goes with the buttons that removed it, so the
@@ -155,43 +154,14 @@ export default function AdminAgents() {
           </div>
         )}
 
-      {notice && (
-        <NoticeLine
-          kind={notice.kind}
-          text={notice.text}
-          error={notice.error}
-        />
-      )}
-
-      {revealed && (
-        <ShownOnce
-          key={revealed.token}
-          label={`Token for ${revealed.agent}`}
-          copyLabel="Copy the token"
-          value={revealed.token}
-          note={
-            <p className="text-sm">
-              The runner sends it as{" "}
-              <code className="font-mono">Authorization: Bearer</code>, for
-              example in{" "}
-              <code className="font-mono">CRYSTALLINE_REMOTE_TOKEN</code>.
-            </p>
-          }
-          onDone={() => {
-            setRevealed(null);
-          }}
-        />
-      )}
-
       <CreateAgent
         waiting={agents.data === undefined}
         disabledReason={createReason}
-        onCreated={(name, token) => {
-          setNotice({ kind: "done", text: `Added ${name}.` });
-          setRevealed({ agent: name, token });
+        onCreated={() => {
+          // The new agent can have the name of the one removed last.
+          setRemoved(null);
           void refresh();
         }}
-        onProblem={problem}
       />
 
       <section aria-labelledby="agents-list" className="flex flex-col gap-4">
@@ -199,10 +169,13 @@ export default function AdminAgents() {
           id="agents-list"
           ref={listHeading}
           tabIndex={-1}
-          className="text-section focus:outline-none"
+          className="scroll-mt-20 text-section focus:outline-none"
         >
           Agents on this instance
         </h2>
+        {removed !== null && (
+          <Answer notice={{ kind: "done", text: `Removed ${removed}.` }} />
+        )}
         {agents.error && (
           <NoticeLine
             kind="problem"
@@ -221,28 +194,15 @@ export default function AdminAgents() {
                 <AgentCard
                   agent={agent}
                   readOnly={capabilities.readOnly}
-                  onIssued={(token) => {
-                    setNotice({
-                      kind: "done",
-                      text: `Issued a token for ${agent.name}.`,
-                    });
-                    setRevealed({ agent: agent.name, token });
-                    void refresh();
-                  }}
-                  onRevoked={(label) => {
-                    setNotice({
-                      kind: "done",
-                      text: `Revoked ${label} of ${agent.name}.`,
-                    });
-                    void refresh();
+                  onChanged={() => void refresh()}
+                  onRemoving={() => {
+                    setRemoved(null);
                   }}
                   onRemoved={() => {
-                    setNotice({ kind: "done", text: `Removed ${agent.name}.` });
+                    setRemoved(agent.name);
                     listHeading.current?.focus();
-                    if (revealed?.agent === agent.name) setRevealed(null);
                     void refresh();
                   }}
-                  onProblem={problem}
                 />
               </li>
             ))}
@@ -258,13 +218,11 @@ function CreateAgent({
   waiting,
   disabledReason,
   onCreated,
-  onProblem,
 }: {
   /** The list has not answered yet, so whether agents work is unknown. */
   waiting: boolean;
   disabledReason: string | undefined;
-  onCreated: (name: string, token: string) => void;
-  onProblem: (error: Error) => void;
+  onCreated: () => void;
 }) {
   const ids = useId();
   const [name, setName] = useState("");
@@ -272,12 +230,23 @@ function CreateAgent({
   const [loops, setLoops] = useState<AgentLoops>("both");
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("90");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  // Here and not in the new agent's card: that card comes with the next read
+  // of the list, and a token must not depend on it.
+  const [made, setMade] = useState<{ agent: string; token: string } | null>(
+    null,
+  );
   const create = useMutation({
     // Never retried: a POST that committed and then lost its answer would
     // make a second token nobody ever sees.
     retry: false,
-    // The token goes to the caller and is not returned, so it never sits in
-    // the mutation cache.
+    onMutate: () => {
+      setNotice(null);
+    },
+    // The token goes to this form's state and is not returned, so it never
+    // sits in the mutation cache.
     mutationFn: async () => {
       const created = await createAgent({
         name: name.trim(),
@@ -286,17 +255,23 @@ function CreateAgent({
         label: label.trim() === "" ? null : label.trim(),
         expires_days: Number(days),
       });
-      onCreated(created.agent.name, created.token.token);
+      setMade({ agent: created.agent.name, token: created.token.token });
       return created.agent.name;
     },
-    onSuccess: () => {
+    onSuccess: (agent) => {
+      setNotice({ kind: "done", text: `Added ${agent}.` });
+      onCreated();
       setName("");
       setDisplay("");
       setLoops("both");
       setLabel("");
       setDays("90");
     },
-    onError: onProblem,
+    onError: (error: Error) => {
+      setNotice(problemOf(error));
+      // The name is taken, or still holds drafts.
+      focusRefused(nameInput.current, error, 409);
+    },
   });
   const disabled = waiting || disabledReason !== undefined || create.isPending;
   return (
@@ -320,6 +295,7 @@ function CreateAgent({
             {(id) => (
               <input
                 id={id}
+                ref={nameInput}
                 required
                 autoComplete="off"
                 value={name}
@@ -397,8 +373,10 @@ function CreateAgent({
           The name goes into commits and run records. A token lives 1 to 365
           days.
         </p>
+        <Answer notice={notice} />
         <div className="flex flex-wrap items-center gap-2">
           <button
+            ref={addButton}
             type="submit"
             aria-disabled={disabled}
             aria-describedby={
@@ -415,7 +393,46 @@ function CreateAgent({
           )}
         </div>
       </form>
+      {made && (
+        <NewToken
+          key={made.token}
+          agent={made.agent}
+          token={made.token}
+          onDone={() => {
+            setMade(null);
+            setNotice(null);
+            addButton.current?.focus();
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/** A token shown once, with how the runner sends it. */
+function NewToken({
+  agent,
+  token,
+  onDone,
+}: {
+  agent: string;
+  token: string;
+  onDone: () => void;
+}) {
+  return (
+    <ShownOnce
+      label={`Token for ${agent}`}
+      copyLabel="Copy the token"
+      value={token}
+      note={
+        <p className="text-sm">
+          The runner sends it as{" "}
+          <code className="font-mono">Authorization: Bearer</code>, for example
+          in <code className="font-mono">CRYSTALLINE_REMOTE_TOKEN</code>.
+        </p>
+      }
+      onDone={onDone}
+    />
   );
 }
 
@@ -435,36 +452,55 @@ function loopsWords(loops: AgentLoops): string {
 function AgentCard({
   agent,
   readOnly,
-  onIssued,
-  onRevoked,
+  onChanged,
+  onRemoving,
   onRemoved,
-  onProblem,
 }: {
   agent: Agent;
   readOnly: boolean;
-  onIssued: (token: string) => void;
-  onRevoked: (label: string) => void;
+  /** A token was issued or revoked, so the list is out of date. */
+  onChanged: () => void;
+  onRemoving: () => void;
   onRemoved: () => void;
-  onProblem: (error: Error) => void;
 }) {
   const ids = useId();
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("90");
+  // One answer at a time, drawn beside what asked: the form, the remove, the
+  // row of the token (its id), or the head once that row lost its buttons.
+  const [answer, setAnswer] = useState<{
+    at: "head" | "issue" | "remove" | number;
+    notice: Notice;
+  } | null>(null);
+  const answerAt = (at: "head" | "issue" | "remove") =>
+    answer?.at === at ? answer.notice : null;
+  const [issued, setIssued] = useState<string | null>(null);
+  const issueButton = useRef<HTMLButtonElement>(null);
   const issue = useMutation({
     retry: false,
+    onMutate: () => {
+      setAnswer(null);
+    },
     mutationFn: async () => {
-      const issued = await issueAgentToken(agent.name, {
+      const made = await issueAgentToken(agent.name, {
         label: label.trim() === "" ? null : label.trim(),
         expires_days: Number(days),
       });
-      onIssued(issued.token);
-      return issued.id;
+      setIssued(made.token);
+      return made.id;
     },
     onSuccess: () => {
+      setAnswer({
+        at: "issue",
+        notice: { kind: "done", text: `Issued a token for ${agent.name}.` },
+      });
+      onChanged();
       setLabel("");
       setDays("90");
     },
-    onError: onProblem,
+    onError: (error: Error) => {
+      setAnswer({ at: "issue", notice: problemOf(error) });
+    },
   });
   // A revoked token keeps its row but loses its buttons, so the focus goes
   // to the agent's heading instead of falling to the page body.
@@ -472,16 +508,31 @@ function AgentCard({
   const revoke = useMutation({
     mutationFn: (token: AgentToken) =>
       revokeAgentToken(agent.name, token.id).then(() => token.label),
+    onMutate: () => {
+      setAnswer(null);
+    },
     onSuccess: (revoked) => {
       heading.current?.focus();
-      onRevoked(revoked);
+      setAnswer({
+        at: "head",
+        notice: { kind: "done", text: `Revoked ${revoked} of ${agent.name}.` },
+      });
+      onChanged();
     },
-    onError: onProblem,
+    onError: (error: Error, token) => {
+      setAnswer({ at: token.id, notice: problemOf(error) });
+    },
   });
   const remove = useMutation({
     mutationFn: () => removeAgent(agent.name),
+    onMutate: () => {
+      setAnswer(null);
+      onRemoving();
+    },
     onSuccess: onRemoved,
-    onError: onProblem,
+    onError: (error: Error) => {
+      setAnswer({ at: "remove", notice: problemOf(error) });
+    },
   });
   // Read once when the card mounts: a day is the unit, so a page left open
   // for hours marks a token a little late at worst.
@@ -497,7 +548,7 @@ function AgentCard({
           id={`${ids}-name`}
           ref={heading}
           tabIndex={-1}
-          className="text-base font-semibold break-words focus:outline-none"
+          className="scroll-mt-20 text-base font-semibold break-words focus:outline-none"
         >
           {agent.display}
         </h3>
@@ -513,6 +564,8 @@ function AgentCard({
           </span>
         )}
       </header>
+
+      <Answer notice={answerAt("head")} />
 
       {agent.tokens.length === 0 ? (
         <p className="text-sm text-muted">No tokens.</p>
@@ -550,47 +603,50 @@ function AgentCard({
                   left < WARN_DAYS * DAY_MS;
                 const days = left === null ? 0 : Math.ceil(left / DAY_MS);
                 return (
-                  <tr
-                    key={token.id}
-                    className="border-t border-slate-200 align-top dark:border-slate-800"
-                  >
-                    <td className="py-2 pr-3 break-words">{token.label}</td>
-                    <td className="py-2 pr-3">{stateWords(token.state)}</td>
-                    <td className="py-2 pr-3">
-                      {formatInstant(token.expires_at)}
-                      {soon && (
-                        <span className="mt-0.5 block text-xs text-amber-800 dark:text-amber-200">
-                          {days <= 1
-                            ? "Ends within a day."
-                            : `Ends in ${days} days.`}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2 pr-3">
-                      {token.last_used
-                        ? formatInstant(token.last_used)
-                        : "Never"}
-                    </td>
-                    <td className="py-2">
-                      {token.state === "live" && (
-                        <DestructiveAction
-                          label="Revoke"
-                          ariaLabel={`Revoke ${token.label} (token ${token.id})`}
-                          confirmLabel="Confirm revoke"
-                          confirmAriaLabel={`Confirm revoke of token ${token.id}`}
-                          pending={
-                            revoke.isPending && revoke.variables.id === token.id
-                          }
-                          disabledReason={
-                            readOnly ? READ_ONLY_REASON : undefined
-                          }
-                          onConfirm={() => {
-                            revoke.mutate(token);
-                          }}
-                        />
-                      )}
-                    </td>
-                  </tr>
+                  <Fragment key={token.id}>
+                    <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+                      <td className="py-2 pr-3 break-words">{token.label}</td>
+                      <td className="py-2 pr-3">{stateWords(token.state)}</td>
+                      <td className="py-2 pr-3">
+                        {formatInstant(token.expires_at)}
+                        {soon && (
+                          <span className="mt-0.5 block text-xs text-amber-800 dark:text-amber-200">
+                            {days <= 1
+                              ? "Ends within a day."
+                              : `Ends in ${days} days.`}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3">
+                        {token.last_used
+                          ? formatInstant(token.last_used)
+                          : "Never"}
+                      </td>
+                      <td className="py-2">
+                        {token.state === "live" && (
+                          <DestructiveAction
+                            label="Revoke"
+                            ariaLabel={`Revoke ${token.label} (token ${token.id})`}
+                            confirmLabel="Confirm revoke"
+                            confirmAriaLabel={`Confirm revoke of token ${token.id}`}
+                            pending={
+                              revoke.isPending &&
+                              revoke.variables.id === token.id
+                            }
+                            disabledReason={
+                              readOnly ? READ_ONLY_REASON : undefined
+                            }
+                            onConfirm={() => {
+                              revoke.mutate(token);
+                            }}
+                          />
+                        )}
+                      </td>
+                    </tr>
+                    {answer?.at === token.id && (
+                      <AnswerRow notice={answer.notice} columns={5} />
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -637,7 +693,9 @@ function AgentCard({
             />
           )}
         </Labelled>
+        <Answer notice={answerAt("issue")} />
         <button
+          ref={issueButton}
           type="submit"
           aria-label={`Issue a token for ${agent.name}`}
           aria-disabled={issueDisabled}
@@ -646,6 +704,18 @@ function AgentCard({
           Issue token
         </button>
       </form>
+      {issued !== null && (
+        <NewToken
+          key={issued}
+          agent={agent.name}
+          token={issued}
+          onDone={() => {
+            setIssued(null);
+            setAnswer((now) => (now?.at === "issue" ? null : now));
+            issueButton.current?.focus();
+          }}
+        />
+      )}
       <p className={HINT}>
         Two tokens can be live at once, so a new one can start before the old
         one is revoked.
@@ -666,6 +736,7 @@ function AgentCard({
             remove.mutate();
           }}
         />
+        <Answer notice={answerAt("remove")} />
       </div>
     </section>
   );

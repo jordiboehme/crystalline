@@ -28,7 +28,6 @@ import type { RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type {
   BulkAction,
   BulkResult,
@@ -66,8 +65,10 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import NotFound from "./NotFound";
 import type { Notice } from "./accounts";
-import { ROLES, signInWords } from "./accounts";
+import { ROLES, problemOf, focusRefused, signInWords } from "./accounts";
+import { Answer } from "./AdminParts";
 import { UserDetail } from "./UserDetail";
+import { useIsHere } from "../useIsHere";
 import {
   PAGE_SIZES,
   isFiltered,
@@ -132,7 +133,12 @@ function UsersScreen() {
   const [searchParams, setSearchParams] = useSearchParams();
   const request = readUsersSearch(searchParams);
   const requestKey = JSON.stringify(request);
+  // What a panel says about an account that has no panel any more: it was
+  // deleted, or the person went on before the answer came. Every other answer
+  // stands in the form or the part that asked.
   const [notice, setNotice] = useState<Notice | null>(null);
+  // The account just added, said once in the panel that opens for it.
+  const [added, setAdded] = useState<User | null>(null);
 
   /** Change what is listed; typing replaces the history entry, the rest push. */
   function setRequest(
@@ -184,8 +190,11 @@ function UsersScreen() {
       : [],
   );
 
+  const [bulkProblem, setBulkProblem] = useState<Notice | null>(null);
+
   function select(names: ReadonlySet<string>) {
     setSelection({ key: requestKey, names });
+    setBulkProblem(null);
   }
 
   const [results, setResults] = useState<{
@@ -196,7 +205,7 @@ function UsersScreen() {
   const bulk = useMutation({
     mutationFn: bulkUsers,
     onMutate: () => {
-      setNotice(null);
+      setBulkProblem(null);
       setResults(null);
     },
     onSuccess: (rows, body) => {
@@ -204,50 +213,10 @@ function UsersScreen() {
       select(new Set());
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setBulkProblem(problemOf(error));
     },
     onSettled: () =>
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY }),
-  });
-
-  const add = useMutation({
-    mutationFn: createUser,
-    onSuccess: (created) => {
-      setNotice({
-        kind: "done",
-        text: `Added ${personLabelWithLogin(created.name, created.display)}.`,
-      });
-      void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
-      void navigate(usersAddress(searchParams, created.name));
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
-  });
-
-  const endDrafts = useMutation({
-    mutationFn: discardUserDrafts,
-    onSuccess: ({ domains, error }, name) => {
-      setNotice({
-        kind:
-          error ||
-          domains.some((row) => row.error ?? row.not_hosted) ||
-          domains.some((row) => row.left.length > 0)
-            ? "problem"
-            : "done",
-        text: endedDraftsText(
-          personLabelWithLogin(
-            name,
-            accounts.find((row) => row.name === name)?.display,
-          ),
-          domains,
-          error,
-        ),
-      });
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
   });
 
   const listTo = usersAddress(searchParams);
@@ -262,6 +231,8 @@ function UsersScreen() {
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   if (openName !== shownName) {
     setShownName(openName);
+    if (openName !== undefined) setNotice(null);
+    if (openName !== added?.name) setAdded(null);
     setFocusTarget(
       openName !== undefined
         ? { kind: "panel" }
@@ -300,21 +271,12 @@ function UsersScreen() {
         </p>
       </header>
 
-      {notice &&
-        (notice.kind === "problem" ? (
-          <ProblemNotice
-            error={notice.error ?? notice.text}
-            message={notice.text}
-            className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          />
-        ) : (
-          <p
-            role="status"
-            className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          >
-            {notice.text}
-          </p>
-        ))}
+      {/* In a box of its own, so a late answer does not move the page. */}
+      {notice && (
+        <div>
+          <Answer notice={notice} />
+        </div>
+      )}
 
       <div
         className={
@@ -354,6 +316,7 @@ function UsersScreen() {
               }}
             />
           )}
+          <Answer notice={bulkProblem} />
 
           {request.sort === "last_seen" && (
             <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -441,13 +404,16 @@ function UsersScreen() {
           )}
 
           <CreateForm
-            pending={add.isPending}
-            onCreate={(body) => add.mutateAsync(body)}
+            onCreated={(created) => {
+              setAdded(created);
+              void navigate(usersAddress(searchParams, created.name));
+            }}
           />
 
           <EndDraftsForm
-            pending={endDrafts.isPending}
-            onEnd={(name) => endDrafts.mutateAsync(name)}
+            displayOf={(name) =>
+              accounts.find((row) => row.name === name)?.display
+            }
           />
         </div>
 
@@ -459,6 +425,7 @@ function UsersScreen() {
             fromList={accounts.find((account) => account.name === openName)}
             isSelf={openName === user?.name}
             listTo={listTo}
+            added={added?.name === openName ? added : undefined}
             onNotice={setNotice}
           />
         )}
@@ -1169,17 +1136,46 @@ function endedDraftsText(
  * name is typed twice: what goes cannot be brought back.
  */
 function EndDraftsForm({
-  pending,
-  onEnd,
+  displayOf,
 }: {
-  pending: boolean;
-  onEnd: (name: string) => Promise<unknown>;
+  /** The display name the list shows for a login, if it shows one. */
+  displayOf: (name: string) => string | undefined;
 }) {
   const nameField = useId();
   const confirmField = useId();
   const [name, setName] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const ready = name.trim() !== "" && confirmation === name;
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const end = useMutation({
+    mutationFn: discardUserDrafts,
+    onMutate: () => {
+      setNotice(null);
+    },
+    onSuccess: ({ domains, error }, name) => {
+      setNotice({
+        kind:
+          error ||
+          domains.some((row) => row.error ?? row.not_hosted) ||
+          domains.some((row) => row.left.length > 0)
+            ? "problem"
+            : "done",
+        text: endedDraftsText(
+          personLabelWithLogin(name, displayOf(name)),
+          domains,
+          error,
+        ),
+      });
+      setName("");
+      setConfirmation("");
+    },
+    onError: (error: Error) => {
+      setNotice(problemOf(error));
+      // The name has an account.
+      focusRefused(nameInput.current, error, 409);
+    },
+  });
 
   return (
     <section
@@ -1201,13 +1197,7 @@ function EndDraftsForm({
           if (!ready) {
             return;
           }
-          void onEnd(name).then(
-            () => {
-              setName("");
-              setConfirmation("");
-            },
-            () => undefined,
-          );
+          end.mutate(name);
         }}
       >
         <div className="flex flex-col gap-1">
@@ -1216,6 +1206,7 @@ function EndDraftsForm({
           </label>
           <input
             id={nameField}
+            ref={nameInput}
             className={FIELD}
             value={name}
             autoComplete="off"
@@ -1238,9 +1229,10 @@ function EndDraftsForm({
             }}
           />
         </div>
+        <Answer notice={notice} />
         <button
           type="submit"
-          disabled={pending || !ready}
+          disabled={end.isPending || !ready}
           className={DANGER_BUTTON}
         >
           End these drafts
@@ -1258,13 +1250,8 @@ function EndDraftsForm({
  * already in use is the commonest refusal here, and a form that wiped itself
  * on the way to hearing that would make the fix retyping everything.
  */
-function CreateForm({
-  pending,
-  onCreate,
-}: {
-  pending: boolean;
-  onCreate: (body: Parameters<typeof createUser>[0]) => Promise<unknown>;
-}) {
+function CreateForm({ onCreated }: { onCreated: (created: User) => void }) {
+  const queryClient = useQueryClient();
   const nameField = useId();
   const displayField = useId();
   const roleField = useId();
@@ -1276,6 +1263,30 @@ function CreateForm({
   const [role, setRole] = useState<Role>("viewer");
   const [reflection, setReflection] = useState<ReflectionLevel>("default");
   const [password, setPassword] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState<Notice | null>(null);
+  const here = useIsHere();
+  const add = useMutation({
+    mutationFn: createUser,
+    onMutate: () => {
+      setProblem(null);
+    },
+    onSuccess: (created) => {
+      setName("");
+      setDisplay("");
+      setRole("viewer");
+      setReflection("default");
+      setPassword("");
+      void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
+      // Somebody who left the page meanwhile is not taken back to it.
+      if (here.current) onCreated(created);
+    },
+    onError: (error: Error) => {
+      setProblem(problemOf(error));
+      // The name is taken, or still holds drafts.
+      focusRefused(nameInput.current, error, 409);
+    },
+  });
 
   return (
     <section
@@ -1293,24 +1304,13 @@ function CreateForm({
         className="mt-4 flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          void onCreate({
+          add.mutate({
             name,
             password,
             role,
             ...(reflection === "default" ? {} : { reflection }),
             ...(display === "" ? {} : { display }),
-          }).then(
-            () => {
-              setName("");
-              setDisplay("");
-              setRole("viewer");
-              setReflection("default");
-              setPassword("");
-            },
-            // The refusal is already on screen, put there by the mutation
-            // that owns it. Here it only means: keep what was typed.
-            () => undefined,
-          );
+          });
         }}
       >
         <div className="flex flex-col gap-1">
@@ -1322,6 +1322,7 @@ function CreateForm({
           </label>
           <input
             id={nameField}
+            ref={nameInput}
             required
             autoComplete="off"
             value={name}
@@ -1418,13 +1419,14 @@ function CreateForm({
           </p>
         </div>
 
+        <Answer notice={problem} />
         {/*
           The one primary on the screen, in the app's own accent rather than
           the stray blue this was written in before the tiers existed.
         */}
         <button
           type="submit"
-          disabled={pending}
+          disabled={add.isPending}
           className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
         >
           Add user
