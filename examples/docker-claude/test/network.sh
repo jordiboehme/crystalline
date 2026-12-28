@@ -9,7 +9,8 @@
 # of its own and a stand-in for Claude Code, so it needs no account. The only
 # thing it sends to api.anthropic.com is a TLS handshake. At the end it removes
 # its containers, networks, volumes and the images it built. --keep leaves them
-# there.
+# there. When a check or a step fails, it prints the proxy's log without the
+# tokens before it removes anything.
 #
 # CRYSTALLINE_TAG picks the Crystalline image (default 0.41.0).
 set -euo pipefail
@@ -39,10 +40,17 @@ compose() {
 
 down() { compose down --volumes --remove-orphans --rmi local --timeout 10; }
 
+# Drops every line that holds one of the test's tokens.
+without_tokens() { grep -vF -f <(cat "$TEST_FILES"/*-token) || true; }
+
 started=no
 cleanup() {
   code=$?
   trap - EXIT
+  if [ "$started" = yes ] && [ "$code" -ne 0 ]; then
+    echo "The proxy's log:" >&2
+    compose logs --no-log-prefix proxy 2>&1 | without_tokens >&2 || true
+  fi
   if [ "$started" = yes ] && [ "$keep" = yes ]; then
     echo "Left running as the Compose project crystalline-runner-test, files in $TEST_FILES."
     exit "$code"
@@ -92,7 +100,7 @@ wait_for() {
     if [ $((SECONDS - start)) -ge "$limit" ]; then
       echo "Gave up after $limit seconds waiting for $what:" >&2
       cat "$TEST_FILES/wait" >&2
-      compose logs --tail 30 >&2 || true
+      compose logs --tail 30 2>&1 | without_tokens >&2 || true
       exit 1
     fi
     sleep 2

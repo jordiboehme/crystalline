@@ -68,6 +68,10 @@ jobs:
   # of that name calls reverie.yml. Two of its files are code as well, because the drift test in crates/cli compiles them in:
   # src/reverie/contract.py and tests/fixtures/run-outcomes.json.
   #
+  # A change to the Docker example, to the runner image or to this file sets
+  # the output `docker_claude`, and the job `docker-claude` runs the network
+  # test of the example. The verdict of these files for `code` stays.
+  #
   # The classifier fails safe in every direction: an unknown event, a missing,
   # zeroed or unreachable base, a force push, a git error or an empty file list
   # all set code=true. The gate below reads `!cancelled() && ... != 'false'`, so
@@ -96,6 +100,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       reverie: ${{ steps.classify.outputs.reverie }}
+      docker_claude: ${{ steps.classify.outputs.docker_claude }}
       tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,8 +127,11 @@ jobs:
 
           run_everything() {
             echo "changes: $1, so every job runs."
-            echo "code=true" >>"$GITHUB_OUTPUT"
-            echo "reverie=true" >>"$GITHUB_OUTPUT"
+            {
+              echo "code=true"
+              echo "reverie=true"
+              echo "docker_claude=true"
+            } >>"$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -145,8 +153,11 @@ jobs:
               # A dispatched run exists for the stress job, which does not
               # wait on this one. Skipping the gated jobs is the point.
               echo "changes: a dispatched run is the stress job alone, so the gated jobs skip."
-              echo "code=false" >>"$GITHUB_OUTPUT"
-              echo "reverie=false" >>"$GITHUB_OUTPUT"
+              {
+                echo "code=false"
+                echo "reverie=false"
+                echo "docker_claude=false"
+              } >>"$GITHUB_OUTPUT"
               exit 0
               ;;
             *)
@@ -176,10 +187,14 @@ jobs:
 
           code=false
           reverie=false
+          docker_claude=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
               reverie/*|.github/workflows/reverie.yml) reverie=true ;;
+            esac
+            case "$f" in
+              examples/docker-claude/*|examples/runner/*|.github/workflows/ci.yml) docker_claude=true ;;
             esac
             case "$f" in
               # A workflow change exercises itself. This comes first, so a
@@ -211,14 +226,18 @@ jobs:
             fi
           done <<<"$files"
 
-          echo "code=$code" >>"$GITHUB_OUTPUT"
-          echo "reverie=$reverie" >>"$GITHUB_OUTPUT"
+          {
+            echo "code=$code"
+            echo "reverie=$reverie"
+            echo "docker_claude=$docker_claude"
+          } >>"$GITHUB_OUTPUT"
           if [ "$code" = true ]; then
             echo "changes: this diff touches code, so every job runs."
           else
             echo "changes: nothing the heavy jobs build or test, so they are skipped. style still runs."
           fi
           echo "changes: reverie=$reverie"
+          echo "changes: docker_claude=$docker_claude"
 
       # Only artifacts of runs whose head is in this repository count: a fork's
       # pull request runs its own copy of this file and could upload any name.
@@ -1655,6 +1674,30 @@ jobs:
     # see release.yml's build job for the zizmor ignore.
     uses: ./.github/workflows/reverie.yml # zizmor: ignore[self-repository]
 
+  # The network test of examples/docker-claude, when the example, the runner
+  # image or this file changed: what the runners reach and what they do not.
+  # It builds the runner image and starts the example on the runner's own
+  # Docker, which must be 28 or newer, else the script fails. No secrets: the
+  # tokens are made up or made by the test's own server. On a failed check the
+  # script prints the proxy's log itself, without the tokens, before it
+  # removes the containers, so no later step could.
+  docker-claude:
+    name: docker-claude
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docker_claude != 'false' && needs.changes.outputs.tested != 'true' }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the Docker version
+        run: docker version
+
+      - name: What the runners reach and what they do not
+        run: bash examples/docker-claude/test/network.sh
+
   # The aggregate: every gated job either passed or was skipped on purpose.
   # It is the one required status check of the `main` ruleset, and on a push
   # to main it is what the release waits for.
@@ -1678,7 +1721,10 @@ jobs:
   # tree. workflow-lint is ungated too but waited for: a workflow that fails
   # it should not count as tested. A skipped `reverie` does not hold the
   # proof back: it is skipped whenever its folder did not change, and then main
-  # has nothing to check there either. A matrix job such as `test`, `fluid-unit`
+  # has nothing to check there either. A skipped `docker-claude` does not hold
+  # it back for the same reason: it is skipped whenever the example, the runner
+  # image and this file did not change. A failed or cancelled one fails this
+  # job as any other need does. A matrix job such as `test`, `fluid-unit`
   # or `fluid-smoke` is a success here only when every one of its legs is, so
   # each shard of the unit tests and of the browser smoke is required.
   ci-passed:
@@ -1699,6 +1745,7 @@ jobs:
       - verify-action
       - workflow-lint
       - reverie
+      - docker-claude
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
@@ -1715,7 +1762,7 @@ jobs:
             exit 1
           fi
           echo "ci-passed: every gated job passed or was skipped"
-          jq -r '[to_entries[] | select(.key != "reverie") | .value.result] | "complete=\(all(. == "success"))"' <<<"$RESULTS" >>"$GITHUB_OUTPUT"
+          jq -r '[to_entries[] | select(.key != "reverie" and .key != "docker-claude") | .value.result] | "complete=\(all(. == "success"))"' <<<"$RESULTS" >>"$GITHUB_OUTPUT"
 
       # The commit every job above checked out: refs/pull/N/merge at
       # github.sha.
