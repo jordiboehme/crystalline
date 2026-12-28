@@ -743,8 +743,11 @@ function FindingRow({
         // Quieter, never hidden: a silenced finding is still a finding, and it
         // is only on the page at all because somebody asked to see it. The
         // ground says so beside the chip, and the text stays readable. The grey
-        // chips have the ground's own color in light, so here they are raised.
-        finding.acknowledged ? "bg-sunken [&_.bg-slate-100]:bg-seg-on" : ""
+        // chips have the ground's own color in light, so here they are raised, and
+        // so is a quiet button under the pointer.
+        finding.acknowledged
+          ? "bg-sunken [&_.bg-slate-100]:bg-seg-on [&_[class*='hover:bg-slate-100']:hover]:bg-seg-on"
+          : ""
       }`}
     >
       <div className="flex flex-wrap items-baseline gap-2">

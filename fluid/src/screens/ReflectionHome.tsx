@@ -661,7 +661,9 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                   retired
                 </span>
               )}
-              <p className="text-caption text-slate-600 dark:text-slate-300">
+              <p
+                className={`text-caption ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
+              >
                 {stripHtmlComments(stripIdLines(hit.snippet))}
               </p>
             </li>

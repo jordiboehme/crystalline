@@ -343,17 +343,61 @@ function source(path: string): string {
   return readFileSync(join(SRC, path), "utf8");
 }
 
+/** Tailwind's own ramps, for the steps `index.css` does not set. */
+const tailwind = readFileSync(
+  join(__dirname, "..", "..", "node_modules", "tailwindcss", "theme.css"),
+  "utf8",
+);
+
+/** Tailwind writes its ramps in oklch; the contrast is computed from sRGB. */
+function oklchToHex(lightness: number, chroma: number, hue: number): string {
+  const a = chroma * Math.cos((hue * Math.PI) / 180);
+  const b = chroma * Math.sin((hue * Math.PI) / 180);
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const channels = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((linear) => {
+    const x = Math.min(1, Math.max(0, linear));
+    const encoded = x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+    return Math.round(encoded * 255)
+      .toString(16)
+      .padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
+}
+
 /** What a color value ends up as in one theme: every `var()` followed. */
 function resolved(value: string, theme: "light" | "dark"): string {
   if (/^#[0-9a-f]{6}$/i.test(value)) {
     return value.toLowerCase();
   }
+  const oklch = /^oklch\(([\d.]+)% ([\d.]+) ([\d.]+)\)$/.exec(value);
+  if (oklch) {
+    const [lightness, chroma, hue] = oklch.slice(1).map(Number) as [
+      number,
+      number,
+      number,
+    ];
+    return oklchToHex(lightness / 100, chroma, hue);
+  }
   const name = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
   if (name === undefined) {
     throw new Error(`cannot resolve ${value}`);
   }
-  // The theme's own block, then the light one it builds on, then `@theme`.
-  for (const block of [themeBlock(theme), themeBlock("light"), css]) {
+  // The theme's own block, then the light one it builds on, then `@theme`,
+  // then Tailwind. The dark block is cut out of the file for the third step,
+  // or the light theme would get the dark slate ramp.
+  const shared = css.replace(themeBlock("dark"), "");
+  for (const block of [
+    themeBlock(theme),
+    themeBlock("light"),
+    shared,
+    tailwind,
+  ]) {
     const next = new RegExp(`${name}:\\s*([^;]+);`).exec(block)?.[1];
     if (next !== undefined) {
       return resolved(next.trim(), theme);
@@ -534,5 +578,133 @@ describe("quiet text in the app", () => {
       /placeholder:text-/.test(source(path)),
     );
     expect(own).toEqual([]);
+  });
+});
+
+/** A text color of the light theme and the one that takes its place in dark. */
+type Ink = Record<(typeof THEMES)[number], string>;
+
+/** Every `text-x ... dark:text-y` pair of some source text. */
+function inkPairs(text: string): Ink[] {
+  const pair =
+    /(?<![\w:-])text-((?:slate|amber)-\d+|muted)(?![\w-])[^"`]*?(?<![\w-])dark:text-((?:slate|amber)-\d+|muted)(?![\w-])/g;
+  return [...text.matchAll(pair)].map(([, light, dark]) => ({
+    light: light as string,
+    dark: dark as string,
+  }));
+}
+
+/** The utility color `name` (`sunken`, `slate-800`) in one theme. */
+function utility(name: string, theme: "light" | "dark"): string {
+  return resolved(`var(--color-${name})`, theme);
+}
+
+/** The body of one component. */
+function component(path: string, name: string): string {
+  const text = source(path);
+  const at = text.indexOf(`function ${name}(`);
+  if (at === -1) {
+    throw new Error(`${path}: no ${name}`);
+  }
+  return text.slice(at, text.indexOf("\n}\n", at));
+}
+
+describe("text on rows and in menus", () => {
+  // The page, a panel or a hovered row, and the palette's selected row.
+  const GROUNDS: Record<(typeof THEMES)[number], string[]> = {
+    light: ["canvas", "raised", "sunken", "slate-100"],
+    dark: ["canvas", "raised", "sunken", "slate-800"],
+  };
+
+  function expectReadable(inks: Ink[], theme: "light" | "dark") {
+    for (const ink of inks) {
+      for (const ground of GROUNDS[theme]) {
+        expect(
+          contrastRatio(utility(ink[theme], theme), utility(ground, theme)),
+          `${ink[theme]} on ${ground}, ${theme}`,
+        ).toBeGreaterThanOrEqual(FLOOR);
+      }
+    }
+  }
+
+  it.each(THEMES)("a retired row has 4.5:1 on every ground: %s", (theme) => {
+    // The row's own ink, then the one it gives a link in it.
+    const classes = source("lifecycle.ts").slice(
+      source("lifecycle.ts").indexOf("export const RETIRED_CLASS"),
+    );
+    const own = inkPairs(classes);
+    const link = inkPairs(classes.replaceAll("[&_a]:", ""));
+    expect(own).toHaveLength(1);
+    expect(link).toHaveLength(2);
+    expectReadable([...own, ...link], theme);
+  });
+
+  it.each([
+    "components/AvatarMenuBody.tsx",
+    "components/DomainSwitcherMenu.tsx",
+    "components/CommandPaletteBody.tsx",
+  ])("small text in %s has 4.5:1 on a row, marked or not", (path) => {
+    const text = source(path);
+    // The palette's headings and notes stand on the panel, never on a row that
+    // can be marked, so there only the rows are held to every ground.
+    const rows = text.match(/<Command\.Item[\s\S]*?<\/Command\.Item>/g);
+    const inks = inkPairs(rows === null ? text : rows.join("\n"));
+    expect(inks.length).toBeGreaterThan(0);
+    for (const theme of THEMES) {
+      expectReadable(inks, theme);
+      for (const ink of inkPairs(text)) {
+        expect(
+          contrastRatio(utility(ink[theme], theme), utility("raised", theme)),
+          `${ink[theme]} on the panel, ${theme}`,
+        ).toBeGreaterThanOrEqual(FLOOR);
+      }
+    }
+  });
+
+  it("a menu's section label has 4.5:1 on the menu", () => {
+    for (const path of ["components/menu.ts", "components/primitives.tsx"]) {
+      expect(source(path)).toMatch(
+        /_LABEL =\s+"[^"]*(?<![\w:-])text-muted uppercase"/,
+      );
+    }
+    for (const theme of THEMES) {
+      expect(
+        contrastRatio(utility("muted", theme), utility("raised", theme)),
+        theme,
+      ).toBeGreaterThanOrEqual(FLOOR);
+    }
+  });
+
+  describe("an acknowledged row", () => {
+    const row = component("screens/Maintenance.tsx", "FindingRow");
+    const classes =
+      /finding\.acknowledged\s*\?\s*"([^"]+)"/.exec(row)?.[1] ?? "";
+    const ground = /^bg-([\w-]+)/.exec(classes)?.[1] ?? "";
+    const wash = /:hover\]:bg-([\w-]+)/.exec(classes)?.[1] ?? "";
+
+    it.each(THEMES)("has 4.5:1 for all its text: %s", (theme) => {
+      const inks = inkPairs(row);
+      expect(inks.length).toBeGreaterThan(3);
+      for (const ink of inks) {
+        expect(
+          contrastRatio(utility(ink[theme], theme), utility(ground, theme)),
+          `${ink[theme]}, ${theme}`,
+        ).toBeGreaterThanOrEqual(FLOOR);
+      }
+    });
+
+    it.each(THEMES)("shows the button under the pointer: %s", (theme) => {
+      expect(utility(wash, theme)).not.toBe(utility(ground, theme));
+      const [ghost] = inkPairs(
+        /ghost: `[^`]+`/.exec(source("components/primitives.tsx"))?.[0] ?? "",
+      );
+      expect(ghost).toBeDefined();
+      expect(
+        contrastRatio(
+          utility((ghost as Ink)[theme], theme),
+          utility(wash, theme),
+        ),
+      ).toBeGreaterThanOrEqual(FLOOR);
+    });
   });
 });

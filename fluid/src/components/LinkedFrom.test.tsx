@@ -120,6 +120,10 @@ describe("LinkedFrom", () => {
     );
     expect(old).toHaveClass(RETIRED_CLASS);
     expect(old?.className).not.toContain("opacity-");
+    // The relation is not retired, so its name stays upright.
+    expect(within(old as HTMLElement).getByText("relates_to")).toHaveClass(
+      "not-italic",
+    );
     expect(
       screen.getByRole("link", { name: "New" }).closest("li"),
     ).not.toHaveClass("italic");

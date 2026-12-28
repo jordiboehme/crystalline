@@ -815,7 +815,7 @@ describe("the Reflection home", () => {
             title: "Old",
             section: "_top",
             heading: "",
-            snippet: "x",
+            snippet: "the old rounds",
             retired: true,
           },
           {
@@ -823,7 +823,7 @@ describe("the Reflection home", () => {
             title: "New",
             section: "_top",
             heading: "",
-            snippet: "y",
+            snippet: "the new rounds",
           },
         ],
       }),
@@ -835,6 +835,11 @@ describe("the Reflection home", () => {
     expect(old.closest("li")).toHaveTextContent("retired");
     const fresh = screen.getByRole("link", { name: "New" });
     expect(fresh.closest("li")).not.toHaveClass("italic");
+    // The text under a retired title has the row's ink, no brighter one.
+    expect(screen.getByText("the old rounds").className).not.toMatch(
+      /text-(?:slate|ink)/,
+    );
+    expect(screen.getByText("the new rounds")).toHaveClass("text-slate-600");
   });
 
   it("says once where a Reflection that lives elsewhere is", async () => {
