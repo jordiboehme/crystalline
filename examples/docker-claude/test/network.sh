@@ -50,6 +50,7 @@ cleanup() {
   if [ "$started" = yes ] && [ "$code" -ne 0 ]; then
     echo "The proxy's log:" >&2
     compose logs --no-log-prefix proxy 2>&1 | without_tokens >&2 || true
+    echo "network.sh failed. The reason is above the proxy's log: the FAIL lines, or the last message of the step that failed." >&2
   fi
   if [ "$started" = yes ] && [ "$keep" = yes ]; then
     echo "Left running as the Compose project crystalline-runner-test, files in $TEST_FILES."
@@ -82,13 +83,15 @@ fail() {
 # expect <what> <pattern> <command...>: the output of the command must match the
 # whole pattern. An error of the command itself never matches.
 expect() {
-  local what="$1" pattern="$2" output
+  local what="$1" pattern="$2" output shown
   shift 2
   output="$("$@" 2>&1)" || output="$output (exit code $?)"
   if grep -Eqx -- "$pattern" <<<"${output//$'\n'/ }"; then
     pass "$what"
   else
-    fail "$what" "got '$output', wanted '$pattern'"
+    shown="$(without_tokens <<<"$output")"
+    [ "$shown" = "$output" ] || shown="$shown (without the lines that hold a token)"
+    fail "$what" "got '$shown', wanted '$pattern'"
   fi
 }
 
@@ -99,7 +102,7 @@ wait_for() {
   until "$@" >"$TEST_FILES/wait" 2>&1; do
     if [ $((SECONDS - start)) -ge "$limit" ]; then
       echo "Gave up after $limit seconds waiting for $what:" >&2
-      cat "$TEST_FILES/wait" >&2
+      without_tokens <"$TEST_FILES/wait" >&2
       compose logs --tail 30 2>&1 | without_tokens >&2 || true
       exit 1
     fi
@@ -176,11 +179,17 @@ for target in example.com:443 platform.claude.com:443 x.api.anthropic.com:443 1.
 done
 expect 'no tunnel to example.com:443 with the host header api.anthropic.com' 403 \
   probe connect example.com:443 api.anthropic.com
-for url in http://api.anthropic.com/ http://proxy:3128/squid-internal-mgr/info; do
+# On port 443 only `deny !CONNECT` refuses it. The answer could come from the
+# other side too, so the proxy's log has to have it.
+for url in http://api.anthropic.com/ http://api.anthropic.com:443/ \
+  http://proxy:3128/squid-internal-mgr/info; do
   expect "no plain GET of $url" 403 probe get "$url"
 done
-denied() { compose logs --no-log-prefix proxy | grep -Eo 'TCP_DENIED/403 [0-9]+ CONNECT example.com:443'; }
-expect 'the proxy logs what it refused' '(TCP_DENIED/403 [0-9]+ CONNECT example.com:443 ?)+' denied
+denied() { compose logs --no-log-prefix proxy | grep -Eo "TCP_DENIED/403 [0-9]+ $1 "; }
+for request in 'CONNECT example.com:443' 'GET http://api.anthropic.com:443/'; do
+  expect "the proxy's log has the refused $request" "(TCP_DENIED/403 [0-9]+ $request *)+" \
+    denied "$request"
+done
 
 # What the network refuses. ECONNREFUSED is not in the list: it would come from
 # a host that was reached.
@@ -199,15 +208,27 @@ expect 'no DNS lookup of example.com without the proxy' 'ENOTFOUND|EAI_AGAIN|tim
 default_routes() { runner cat /proc/net/route | awk 'NR > 1 && $2 == "00000000"' | wc -l | tr -d ' '; }
 expect 'no default route' 0 default_routes
 
-# What a process in the runner may do.
+# What a process in a container may do. CapBnd is the set it could ever get: a
+# user other than root has an empty CapEff anyway. Only shell builtins, because
+# the proxy's image has no `cat`.
 rights() {
-  runner cat /proc/self/status |
-    awk '$1 == "Uid:" || $1 == "CapEff:" || $1 == "NoNewPrivs:" { print $1, $2 }'
+  # shellcheck disable=SC2016 # the shell in the container expands these
+  compose exec -T "$1" /bin/sh -c '
+    while read -r key value rest; do
+      case "$key" in Uid: | CapEff: | CapBnd: | NoNewPrivs:) echo "$key $value" ;; esac
+    done </proc/self/status
+    while read -r device folder type options rest; do
+      [ "$folder" != / ] || echo "root: ${options%%,*}"
+    done </proc/self/mounts'
 }
-expect 'user 65532, no capabilities, no new privileges' \
-  'Uid: 65532 CapEff: 0{16} NoNewPrivs: 1' rights
+limited='CapEff: 0{16} CapBnd: 0{16} NoNewPrivs: 1 root: ro'
+expect 'the runner: its user, no capabilities, no new privileges, a read-only file system' \
+  "Uid: 65532 $limited" rights reflect
+expect 'the proxy: its user, no capabilities, no new privileges, a read-only file system' \
+  "Uid: 584792 $limited" rights proxy
 writes() { runner sh -c 'if touch "$1" 2>/dev/null; then echo written; else echo refused; fi' sh "$1"; }
-expect 'no write to /usr/local/x' refused writes /usr/local/x
+# Every user may write to /var/tmp, so only the read-only file system refuses.
+expect 'no write to /var/tmp/x' refused writes /var/tmp/x
 expect 'a write to /data/x' written writes /data/x
 
 # The proxy takes one plain host name and nothing else.

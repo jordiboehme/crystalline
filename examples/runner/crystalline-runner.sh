@@ -3,8 +3,8 @@
 #
 # Checks the login and the way to Crystalline, says what it found, and then
 # becomes `crystalline <loop> watch`. A missing login, a missing Claude Code or
-# a missing token for Crystalline ends it with exit code 2. A Crystalline that does not answer does not:
-# `watch` goes on asking.
+# a missing token for Crystalline ends it with exit code 2. A Crystalline that
+# does not answer does not: `watch` goes on asking.
 #
 # CLAUDE_CODE_OAUTH_TOKEN_FILE names a file with the token from
 # `claude setup-token`, for example a Docker secret. Claude Code does not know

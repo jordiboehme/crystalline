@@ -18,8 +18,12 @@
 #      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.0 \
 #        docker stack deploy --with-registry-auth -c stack.yaml crystalline-loops
 #
-# A Swarm cannot change a secret or a config that is in use. For a new token or
-# a new squid.conf, remove the stack, create the secret again and deploy again.
+# A Swarm cannot change a secret or a config. For a new token, remove the stack
+# and the old secret, then create the secret again as in step 2 and deploy again
+# as in step 4:
+#      docker stack rm crystalline-loops
+#      docker secret rm claude-token
+# For a new squid.conf, remove the stack and deploy again.
 
 x-runner: &runner
   image: ${RUNNER_IMAGE:?set RUNNER_IMAGE to the runner image in your registry}

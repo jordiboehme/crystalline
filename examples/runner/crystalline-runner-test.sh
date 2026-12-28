@@ -84,8 +84,8 @@ begin() {
 }
 
 # run <exit code> <VAR=value...> -- <arguments...>: runs the script with
-# these variables only, after a server and its token. The stand-in for `watch` ends with 7, so 7 means the
-# runner started.
+# these variables only, after a server and its token. The stand-in for `watch`
+# ends with 7, so 7 means the runner started.
 run() {
   want="$1"
   shift

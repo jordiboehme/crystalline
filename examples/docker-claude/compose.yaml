@@ -5,7 +5,9 @@
 # docs/automation.md.
 #
 # The runners have no way out of their network but the proxy, and the proxy
-# opens tunnels to two hosts only: api.anthropic.com and your Crystalline.
+# opens tunnels to two host names only: api.anthropic.com and your Crystalline.
+# Other sites on the same address as your Crystalline can be reached through its
+# tunnel, see "A runner at home" in docs/security.md.
 #
 # You need Docker 28 or newer, and a Crystalline that answers with https on
 # port 443 and has `auth.mcp` on.
@@ -27,6 +29,12 @@
 # 4. Copy .env.example to .env and set CRYSTALLINE_HOST.
 # 5. Start it:
 #      docker compose up -d --build
+#
+# Both tokens end: the one of Crystalline after 90 days unless you gave
+# --expires (at most 365), the one of Claude Code after a year. Make a new one in
+# time (`crystalline agents token home-runner` or `claude setup-token`), write it
+# into its file and restart both runners:
+#   docker compose restart reflect evolve
 #
 # Both loops count against the limits of your plan. To spare them, stop one:
 #   docker compose stop evolve
