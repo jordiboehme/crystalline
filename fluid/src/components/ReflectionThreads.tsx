@@ -12,8 +12,10 @@
  * quote with its occurrence, or the section alone when the passage cannot
  * be placed exactly.
  *
- * A thread on the whole page says "On the page" where a quote would be,
- * paints nothing in the text, is always found and is listed first.
+ * A card opens with where its thread stands: "On the page", "On the
+ * introduction" or "On" and its section's heading, then the quote if any.
+ * A thread on the whole page paints nothing in the text, is always found and
+ * is listed first.
  *
  * A thread's quote is painted on the page while it is still there, judged
  * against the text on screen rather than trusted from the answer: the page
@@ -41,7 +43,7 @@ import {
   Reply,
   X,
 } from "lucide-react";
-import type { ReactElement, ReactNode, RefObject } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import {
   createContext,
   useCallback,
@@ -56,7 +58,7 @@ import {
 import { Dialog } from "radix-ui";
 import { useLocation } from "react-router";
 
-import { keyLabel } from "../platform";
+import { isMac, keyLabel } from "../platform";
 import type {
   AnchorState,
   ReflectionDoc,
@@ -110,6 +112,7 @@ import {
   FIELD,
   FOCUS_RING,
   IconButton,
+  PHONE_TARGET,
   RAIL_LABEL,
 } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
@@ -121,7 +124,14 @@ import { ProblemNotice } from "./ProblemNotice";
 const ALERT = "text-red-800 dark:text-red-200";
 
 /** The quiet tier (spec 3.1): accent text, no box, for actions in a list. */
-const QUIET = `rounded text-[13px] font-medium text-link hover:underline disabled:opacity-50 ${FOCUS_RING}`;
+const QUIET = `rounded text-[13px] font-medium text-link hover:underline disabled:opacity-50 ${PHONE_TARGET} ${FOCUS_RING}`;
+
+/** The box a comment or an answer is written in, with the ring of `FIELD`. */
+const TEXT_AREA = `min-w-0 rounded border border-hair-strong bg-raised px-2 py-1 text-sm ${FOCUS_RING}`;
+
+/** The rule and distance of the column's other parts, below the outline. */
+const AFTER_OUTLINE =
+  "[nav+&]:mt-1 [nav+&]:border-t [nav+&]:border-hair [nav+&]:pt-4";
 
 /** Tailwind's `xl`: where a 340px column fits beside the reading text. */
 const COLUMN_QUERY = "(min-width: 80rem)";
@@ -232,6 +242,59 @@ function useLabel(
   };
 }
 
+/**
+ * The keys of a form's text field. Cmd+Enter on a Mac, Ctrl+Enter elsewhere,
+ * sends the form; Enter alone does what the field does with it. Escape
+ * cancels while there is nothing to lose. A key that belongs to a composition
+ * does neither.
+ */
+function fieldKeys(
+  event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  empty: boolean,
+  onCancel: () => void,
+): void {
+  // Safari marks the key that ended a composition only with the IME key code.
+  if (event.nativeEvent.isComposing || event.keyCode === 229) {
+    return;
+  }
+  if (event.key === "Escape" && empty) {
+    event.preventDefault();
+    onCancel();
+  } else if (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    !event.altKey &&
+    (isMac()
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey)
+  ) {
+    event.preventDefault();
+    event.currentTarget.form?.requestSubmit();
+  }
+}
+
+/**
+ * Lets one send through at a time. `pending` is drawn a moment after the
+ * send, so a second press in that moment would still find it false.
+ */
+function useSendOnce(
+  pending: boolean,
+  error: Error | null,
+): (send: () => void) => void {
+  const sent = useRef(false);
+  useEffect(() => {
+    if (!pending) {
+      sent.current = false;
+    }
+  }, [pending, error]);
+  return (send) => {
+    if (!pending && !sent.current) {
+      sent.current = true;
+      send();
+    }
+  };
+}
+
 /** The label of a thread's opening comment, or null for a plain one. */
 // eslint-disable-next-line react-refresh/only-export-components
 export function openingHead(thread: ThreadView): ConventionalHead | null {
@@ -270,7 +333,10 @@ function EntryWords({ entry }: { entry: ThreadView["entries"][number] }) {
         <strong className="font-semibold text-ink">{labelled.subject}</strong>
       </p>
       {labelled.discussion.trim() !== "" && (
-        <p className={words}>{labelled.discussion}</p>
+        // The empty lines after the subject are drawn as the gap above.
+        <p className={words}>
+          {labelled.discussion.replace(/^(?:[^\S\n]*\n)+/, "")}
+        </p>
       )}
     </div>
   );
@@ -425,9 +491,8 @@ export function effectiveAnchor(
 
 /**
  * A thread card's accessible name: where the thread sits, in words that
- * tell the page, the intro and a gone section apart, as the list does (the
- * page thread says "On the page", a gone section's thread stands under "Not
- * on the page any more").
+ * tell the page, the intro and a gone section apart, as the list does (a
+ * gone section's thread stands under "Not on the page any more").
  */
 function threadName(
   thread: ThreadView,
@@ -440,13 +505,34 @@ function threadName(
   if (state === "section_gone") {
     return "Thread on a removed section";
   }
-  if (heading !== null) {
+  if (heading !== null && heading !== "") {
     return `Thread on ${heading}`;
   }
-  // The review screen knows no headings: only the intro is named there.
+  // The review of an older server names no headings: only the intro is known.
   return thread.anchor.section === TOP_SECTION
     ? "Thread on the introduction"
     : "Thread on a section";
+}
+
+/**
+ * The line that says where a thread stands, or null where nothing can be
+ * said: its section is gone, or an older server did not name it.
+ */
+function placeOf(
+  thread: ThreadView,
+  heading: string | null,
+  state: AnchorState,
+): string | null {
+  if (thread.anchor.section === PAGE_ANCHOR) {
+    return "On the page";
+  }
+  if (state === "section_gone") {
+    return null;
+  }
+  if (thread.anchor.section === TOP_SECTION) {
+    return "On the introduction";
+  }
+  return heading === null || heading === "" ? null : `On ${heading}`;
 }
 
 /** The heading a thread is shown under, or null for the intro and the page. */
@@ -654,6 +740,7 @@ export function ThreadCard({
   const now = new Date();
   const onPage = thread.anchor.section === PAGE_ANCHOR;
   const quote = onPage ? null : quoteOf(thread.anchor.quote);
+  const place = placeOf(thread, heading, state);
   const opening = openingHead(thread);
   // A long thread shows its opening comment and its last entries, with the
   // replies between them behind one button (`RECENT_KEPT`).
@@ -690,11 +777,19 @@ export function ThreadCard({
       aria-label={threadName(thread, heading, state)}
       className="flex scroll-mt-16 flex-col gap-3 text-sm outline-none"
     >
+      {place !== null && (
+        <p className="flex items-center gap-1.5 text-[12.5px] text-muted">
+          {opening !== null && quote === null && (
+            <LabelIcon head={opening} size={13} alone />
+          )}
+          <span className="min-w-0 wrap-anywhere">{place}</span>
+        </p>
+      )}
       {quote !== null && (
         <blockquote
           className={`flex gap-1.5 border-l-2 py-px pl-2.5 text-[13px] leading-normal text-ink-3 ${
-            picked ? "border-accent-400" : "border-(--mark-rule)"
-          }`}
+            place === null ? "" : "-mt-1.5"
+          } ${picked ? "border-accent-400" : "border-(--mark-rule)"}`}
         >
           {/* The opening comment's label, beside the passage it is about. */}
           {opening !== null && (
@@ -706,12 +801,6 @@ export function ThreadCard({
             {shownQuote(quote, thread.anchor.occurrence, source)}
           </span>
         </blockquote>
-      )}
-      {onPage && (
-        <p className="flex items-center gap-1.5 text-[12.5px] text-muted">
-          {opening !== null && <LabelIcon head={opening} size={13} alone />}
-          On the page
-        </p>
       )}
       {state === "text_changed" && (
         <p className="-mt-1 text-[12.5px] text-muted">The text changed.</p>
@@ -1449,6 +1538,16 @@ export function ReflectionThreads({
       Threads
     </h2>
   );
+  // The title and the count: they open the list in the column, and stand in
+  // the sheet's head, which does not scroll.
+  const title = (
+    <>
+      {column ? heading : <Dialog.Title asChild>{heading}</Dialog.Title>}
+      {open.length > 0 && (
+        <span className="text-xs text-muted">{`${String(open.length)} open`}</span>
+      )}
+    </>
+  );
 
   // The page's `##` sections, linked to the section elements the page draws
   // (`s-<id>`, see `PageSection`): this page has no heading ids of its own.
@@ -1476,11 +1575,10 @@ export function ReflectionThreads({
               }
         }
       />
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        {column ? heading : <Dialog.Title asChild>{heading}</Dialog.Title>}
-        {open.length > 0 && (
-          <span className="text-xs text-muted">{`${String(open.length)} open`}</span>
-        )}
+      <div
+        className={`flex flex-wrap items-center gap-x-2.5 gap-y-1.5 ${AFTER_OUTLINE}`}
+      >
+        {column && title}
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
           {blocking.length > 0 && (
             <Switch
@@ -1497,15 +1595,6 @@ export function ReflectionThreads({
             onChange={setShowResolved}
           />
         </span>
-        {!column && (
-          <IconButton
-            label="Close the threads"
-            icon={X}
-            onClick={() => {
-              setSheetOpen(false);
-            }}
-          />
-        )}
       </div>
       <KeptComments domain={domain} path={path} />
       {mayComment && drafting === null && (
@@ -1698,6 +1787,16 @@ export function ReflectionThreads({
               // past the breakpoint) to the column's heading.
               (pillRef.current ?? threadsHeading.current)?.focus();
             }}
+            // Escape in a comment, an answer or an outcome belongs to that
+            // field: it closes the empty form, and never the sheet.
+            onEscapeKeyDown={(event) => {
+              if (
+                event.target instanceof HTMLTextAreaElement ||
+                event.target instanceof HTMLInputElement
+              ) {
+                event.preventDefault();
+              }
+            }}
             // At the thread a tap or a link asked for, else at the heading:
             // the first control (the switch) is not where a reader starts.
             onOpenAutoFocus={(event) => {
@@ -1715,7 +1814,19 @@ export function ReflectionThreads({
               className="mx-auto mt-2 mb-1 h-1 w-10 shrink-0 rounded-full bg-hair-strong"
             />
             {status}
-            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+            <div className="flex shrink-0 items-center gap-x-2.5 border-b border-hair px-4 pt-1 pb-2">
+              {title}
+              <span className="ml-auto">
+                <IconButton
+                  label="Close the threads"
+                  icon={X}
+                  onClick={() => {
+                    setSheetOpen(false);
+                  }}
+                />
+              </span>
+            </div>
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
               {body}
             </div>
           </Dialog.Content>
@@ -1759,6 +1870,7 @@ function CommentForm({
   const label = useLabel(COMMENT_LABEL_KEY, setText);
   const field = useId();
   const box = useRef<HTMLTextAreaElement | null>(null);
+  const sendOnce = useSendOnce(pending, error);
   const onPage = anchor.section === PAGE_ANCHOR;
   const quote = onPage ? null : quoteOf(anchor.quote);
   useEffect(() => {
@@ -1772,8 +1884,10 @@ function CommentForm({
         event.preventDefault();
         // With a label, the words' first line is its subject: words are
         // needed either way.
-        if (text.trim() !== "" && !pending) {
-          onSubmit(composeComment(label.head, text));
+        if (text.trim() !== "") {
+          sendOnce(() => {
+            onSubmit(composeComment(label.head, text));
+          });
         }
       }}
     >
@@ -1801,7 +1915,10 @@ function CommentForm({
         onChange={(event) => {
           label.type(event.target.value);
         }}
-        className="rounded border border-hair-strong bg-raised px-2 py-1"
+        onKeyDown={(event) => {
+          fieldKeys(event, text === "" && label.head === null, onCancel);
+        }}
+        className={TEXT_AREA}
       />
       {error && <ProblemNotice error={error} className={ALERT} />}
       <div className="flex gap-2">
@@ -1823,13 +1940,14 @@ function CommentForm({
 
 /**
  * One labelled field, its send button and Cancel, for a step that takes
- * words. The field takes focus when the form opens. An optional field (a
- * resolve's outcome) sends empty too.
+ * words. The field takes focus when the form opens. A reply is written in a
+ * box of several lines, a resolve's outcome in one line. An optional field
+ * (the outcome) sends empty too.
  */
 function StepForm({
   keep,
   label,
-  labelled = false,
+  reply = false,
   optional = false,
   button,
   pending,
@@ -1840,8 +1958,8 @@ function StepForm({
   /** Where the words in progress are kept while the sheet is shut. */
   keep: string;
   label: string;
-  /** Whether the words may carry a conventional comment label (a reply). */
-  labelled?: boolean;
+  /** A reply: several lines, which may carry a conventional comment label. */
+  reply?: boolean;
   /** Whether the step may be sent with no words. */
   optional?: boolean;
   button: string;
@@ -1854,41 +1972,66 @@ function StepForm({
   const [value, setValue] = useKept(keep, "");
   const head = useLabel(`${keep}-label`, setValue);
   const id = useId();
-  const field = useRef<HTMLInputElement | null>(null);
+  const field = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const sendOnce = useSendOnce(pending, error);
   useEffect(() => {
     field.current?.focus();
+    // Focus alone may leave the last rows and the buttons below the edge.
+    field.current?.form?.scrollIntoView?.({ block: "nearest" });
   }, []);
+  const onKeyDown = (
+    event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    fieldKeys(event, value === "" && head.head === null, onCancel);
+  };
   return (
     <form
-      className="flex w-full flex-col gap-1"
+      className="flex w-full scroll-mb-4 flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if ((optional || value.trim() !== "") && !pending) {
-          onSend(composeComment(labelled ? head.head : null, value));
+        if (optional || value.trim() !== "") {
+          sendOnce(() => {
+            onSend(composeComment(reply ? head.head : null, value));
+          });
         }
       }}
     >
       <label htmlFor={id} className="text-caption">
         {label}
       </label>
-      {labelled && <LabelChip head={head.head} onRemove={head.remove} />}
-      <input
-        ref={field}
-        id={id}
-        value={value}
-        onChange={(event) => {
-          if (labelled) {
+      {reply && <LabelChip head={head.head} onRemove={head.remove} />}
+      {reply ? (
+        <textarea
+          ref={(box) => {
+            field.current = box;
+          }}
+          id={id}
+          value={value}
+          rows={3}
+          onChange={(event) => {
             head.type(event.target.value);
-          } else {
+          }}
+          onKeyDown={onKeyDown}
+          className={TEXT_AREA}
+        />
+      ) : (
+        <input
+          ref={(box) => {
+            field.current = box;
+          }}
+          id={id}
+          value={value}
+          onChange={(event) => {
             setValue(event.target.value);
-          }
-        }}
-        placeholder={optional ? "Optional" : undefined}
-        className={`min-w-0 ${FIELD}`}
-      />
+          }}
+          onKeyDown={onKeyDown}
+          placeholder={optional ? "Optional" : undefined}
+          className={`min-w-0 ${FIELD}`}
+        />
+      )}
       {error && <ProblemNotice error={error} className={ALERT} />}
       <div className="flex gap-2">
-        {labelled && (
+        {reply && (
           <LabelMenu
             head={head.head}
             onChange={head.setHead}
@@ -1981,7 +2124,7 @@ export function OpenActions({
       <StepForm
         keep={`${thread.id}:answer`}
         label="Your answer"
-        labelled
+        reply
         button="Answer"
         pending={answer.isPending}
         error={answer.error}

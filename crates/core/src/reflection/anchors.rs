@@ -3,18 +3,25 @@
 //! text the way `find_section` matches one, so a heading two sections share
 //! anchors nowhere until the thread is moved onto an id.
 
-use crate::reflection::sections::{find_section, split_sections};
+use crate::reflection::sections::{Section, find_section, split_sections};
 use crate::threads::{Anchor, AnchorState, SectionRef, resolve_anchor};
+
+/// The section of the page an anchor names, or `None` for the whole page and
+/// for a section that is gone.
+pub fn anchor_section<'a>(sections: &'a [Section], section: &SectionRef) -> Option<&'a Section> {
+    match section {
+        SectionRef::Id(id) => sections
+            .iter()
+            .find(|s| s.id.as_deref() == Some(id.as_str())),
+        SectionRef::Heading(heading) => find_section(sections, heading),
+    }
+}
 
 /// Where `anchor` stands in the reflection `source` now.
 pub fn anchor_state(source: &str, anchor: &Anchor) -> AnchorState {
     let sections = split_sections(source);
-    resolve_anchor(anchor, &|section| match section {
-        SectionRef::Id(id) => sections
-            .iter()
-            .find(|s| s.id.as_deref() == Some(id.as_str()))
-            .map(|s| s.text.clone()),
-        SectionRef::Heading(heading) => find_section(&sections, heading).map(|s| s.text.clone()),
+    resolve_anchor(anchor, &|section| {
+        anchor_section(&sections, section).map(|s| s.text.clone())
     })
 }
 

@@ -8714,7 +8714,7 @@ export type GetReflectionReviewError = GetReflectionReviewErrors[keyof GetReflec
 
 export type GetReflectionReviewResponses = {
     /**
-     * ReflectionReview: open threads only, grouped by reflection, groups and threads oldest first; `queue` is the ReflectQueue's page 1 at `limit` 50.
+     * ReflectionReview: open threads only, grouped by reflection, groups and threads oldest first; a thread's `anchor.heading` is the heading of its section, null for the introduction, the whole page and a section that is gone; `queue` is the ReflectQueue's page 1 at `limit` 50.
      */
     200: {
         [key: string]: unknown;

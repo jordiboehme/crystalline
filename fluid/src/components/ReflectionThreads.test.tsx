@@ -645,6 +645,53 @@ describe("comments on a reflection", () => {
     ).toHaveLength(1);
   });
 
+  it("a thread says its section, with a quote below it", async () => {
+    const at = (id: string, section: string, quote: string | null) =>
+      thread(id, {
+        anchor: { section, quote, occurrence: 1, state: "found" },
+      });
+    const heading = "Night *deploys* <!-- check -->";
+    const doc = docWith(() => [
+      at("t-00000001", "_page", null),
+      at("t-00000002", "_top", null),
+      at("t-00000003", "7f3a9c2e", null),
+      at("t-00000004", "7f3a9c2e", "Deploys run at night"),
+      at("t-00000005", "0b1c2d3e", null),
+      at("t-00000006", "0b1c2d3e", "It rolled back"),
+    ]);
+    serve([], {
+      "/domains/eng/reflections/guides/deploying.md": (path, init) => ({
+        ...(doc(path, init) as object),
+        markdown: MARKDOWN.replace("Night deploys", heading),
+        sections: [
+          { id: "7f3a9c2e", heading, line: 3, changed: false, sources: [] },
+        ],
+      }),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await screen.findAllByRole("article", { name: /^Thread on/ });
+    const card = (id: string) => document.getElementById(id) as HTMLElement;
+    expect(card("t-00000001")).toHaveTextContent(/^On the page/);
+    expect(card("t-00000002")).toHaveTextContent(/^On the introduction/);
+    // The heading is text as written, less the note for an editor.
+    expect(
+      within(card("t-00000003")).getByText("On Night *deploys*"),
+    ).toBeVisible();
+    const place = within(card("t-00000004")).getByText("On Night *deploys*");
+    const quote = card("t-00000004").querySelector("blockquote");
+    expect(quote).toHaveTextContent("Deploys run at night");
+    expect(
+      place.compareDocumentPosition(quote as Node) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // A section that is gone has no line of its own.
+    for (const id of ["t-00000005", "t-00000006"]) {
+      expect(card(id)).toHaveAccessibleName("Thread on a removed section");
+      expect(within(card(id)).queryByText(/^On /)).toBeNull();
+    }
+    expect(card("t-00000006")).toHaveTextContent(/^It rolled back/);
+  });
+
   it("puts the keyboard on the new thread after a comment on the page", async () => {
     const page = thread("t-00000009", {
       anchor: { section: "_page", quote: null, occurrence: 1, state: "found" },
@@ -981,6 +1028,183 @@ describe("comments on a reflection", () => {
       ).toBeNull();
     });
     expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus();
+  });
+
+  it("an answer can have several lines: Enter makes one, Ctrl+Enter sends once", async () => {
+    let land: (value: unknown) => void = () => undefined;
+    const answered = vi.fn(
+      (_path: string, _init?: RequestInit) =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/answer": (path, init) =>
+        answered(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "Yes.{Enter}{Enter}Since spring.");
+    expect(field).toHaveValue("Yes.\n\nSince spring.");
+    // Cmd+Enter is a Mac's; Shift+Ctrl+Enter is nobody's.
+    fireEvent.keyDown(field, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, shiftKey: true });
+    expect(answered).not.toHaveBeenCalled();
+    // Two presses in one moment, before the form can draw that it sends.
+    act(() => {
+      fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+      fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    });
+    await waitFor(() => {
+      expect(answered).toHaveBeenCalled();
+    });
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    await act(async () => {
+      land(thread("t-00000001"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(within(card).queryByRole("textbox")).toBeNull();
+    });
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(bodyOf(answered.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      text: "Yes.\n\nSince spring.",
+    });
+  });
+
+  it("sends an answer again with Ctrl+Enter after the server refused it", async () => {
+    let refuse = true;
+    const answered = vi.fn(() => {
+      if (refuse) {
+        throw new ApiProblem(409, "Conflict", "Try again.");
+      }
+      return thread("t-00000001");
+    });
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/answer": () => answered(),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "Yes.{Control>}{Enter}{/Control}");
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Try again.",
+    );
+    refuse = false;
+    await userEvent.type(field, "{Control>}{Enter}{/Control}");
+    await waitFor(() => {
+      expect(within(card).queryByRole("textbox")).toBeNull();
+    });
+    expect(answered).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the outcome of a resolve in one line, sent with Enter", async () => {
+    const resolved = vi.fn((_path: string, _init?: RequestInit) =>
+      thread("t-00000001", { status: "resolved" }),
+    );
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/resolve": (path, init) =>
+        resolved(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    const field = within(card).getByRole("textbox", { name: "Outcome" });
+    expect(field.tagName).toBe("INPUT");
+    await userEvent.type(field, "Done.{Enter}");
+    await waitFor(() => {
+      expect(resolved).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(resolved.mock.calls[0]?.[1])).toMatchObject({
+      outcome: "Done.",
+    });
+  });
+
+  it("Escape closes an empty answer and gives the focus back", async () => {
+    serve([thread("t-00000001")]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    for (const name of ["Answer", "Resolve"]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+      const field = within(card).getByRole("textbox");
+      await userEvent.type(field, "Half");
+      await userEvent.keyboard("{Escape}");
+      expect(field).toBeVisible();
+      expect(field).toHaveValue("Half");
+      await userEvent.clear(field);
+      // An Escape that ends a composition is the input method's.
+      fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+      expect(field).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      expect(within(card).queryByRole("textbox")).toBeNull();
+      expect(within(card).getByRole("button", { name })).toHaveFocus();
+    }
+  });
+
+  it("does not close an answer whose label is all it has", async () => {
+    serve([thread("t-00000001")]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "question: {Escape}");
+    expect(field).toBeVisible();
+    // Escape in the Label menu closes the menu alone.
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove the label" }),
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Label" }));
+    await screen.findByRole("menu");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(field).toBeVisible();
+  });
+
+  it("sends a comment with Ctrl+Enter and closes an empty one with Escape", async () => {
+    const opened = vi.fn((_path: string, _init?: RequestInit) =>
+      thread("t-00000002"),
+    );
+    serve([], {
+      "/domains/eng/reflection/threads": (path, init) => opened(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const button = () =>
+      screen.getByRole("button", { name: "Comment on the page" });
+    await screen.findByRole("button", { name: "Comment on the page" });
+    await userEvent.click(button());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("form", { name: "New comment" })).toBeNull();
+    expect(button()).toHaveFocus();
+    await userEvent.click(button());
+    const field = screen.getByRole("textbox", { name: "Your comment" });
+    await userEvent.type(field, "One.{Escape}{Enter}Two.");
+    expect(field).toHaveValue("One.\nTwo.");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => {
+      expect(opened).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(opened.mock.calls[0]?.[1])).toMatchObject({
+      text: "One.\nTwo.",
+    });
   });
 
   it("shows an open thread with two quiet buttons and no form", async () => {
@@ -1585,6 +1809,51 @@ describe("comments on a reflection", () => {
     ]) {
       expect(within(card).getByText(shown)).toBeVisible();
     }
+  });
+
+  it("answers a folded thread in several lines and keeps it folded", async () => {
+    const entry = (index: number, text: string) => ({
+      at: `2026-09-30T1${String(index)}:00:00Z`,
+      kind: "comment",
+      author: { name: "vera", agent: false },
+      text,
+    });
+    const entries = ["One.", "Two.", "Three.", "Four.", "Five.", "Six."].map(
+      (text, index) => entry(index, text),
+    );
+    serve([], {
+      "/domains/eng/reflections/guides/deploying.md": docWith(() => [
+        thread("t-00000001", { entries: [...entries] }),
+      ]),
+      "/domains/eng/reflection/threads/t-00000001/answer": (_path, init) => {
+        entries.push(entry(6, (bodyOf(init) as { text: string }).text));
+        return thread("t-00000001");
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "Seven.{Enter}And eight.");
+    // Opening and closing the fold leaves the words alone.
+    const more = within(card).getByRole("button", {
+      name: "Show 2 earlier replies",
+    });
+    await userEvent.click(more);
+    await userEvent.click(more);
+    expect(field).toHaveValue("Seven.\nAnd eight.");
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    expect(
+      await within(card).findByRole("button", {
+        name: "Show 3 earlier replies",
+      }),
+    ).toHaveAttribute("aria-expanded", "false");
+    const answer = within(card).getByText(/^Seven\./);
+    expect(answer.textContent).toBe("Seven.\nAnd eight.");
+    expect(answer).toBeVisible();
+    expect(within(card).getByText("Four.")).not.toBeVisible();
   });
 
   it("gives the picked thread the wash and paints its quote as the active one", async () => {
@@ -2917,6 +3186,53 @@ describe("threads on a narrow screen", () => {
     ).toBeNull();
   });
 
+  it("keeps the title, the count and Close in a head that does not scroll", async () => {
+    serve([thread("t-00000001")]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show 1 thread" }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Threads" });
+    const scrolls = within(sheet)
+      .getByRole("article")
+      .closest(".overflow-y-auto") as HTMLElement;
+    expect(scrolls).not.toBeNull();
+    expect(scrolls).toContainElement(
+      within(sheet).getByRole("switch", { name: "Show resolved threads" }),
+    );
+    for (const fixed of [
+      within(sheet).getByRole("heading", { name: "Threads" }),
+      within(sheet).getByText("1 open"),
+      within(sheet).getByRole("button", { name: "Close the threads" }),
+    ]) {
+      expect(scrolls).not.toContainElement(fixed);
+    }
+  });
+
+  it("Escape in an answer leaves the sheet open and closes only an empty form", async () => {
+    serve([thread("t-00000001")]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show 1 thread" }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Threads" });
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Answer" }),
+    );
+    const field = within(sheet).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "Half{Escape}");
+    expect(field).toHaveValue("Half");
+    await userEvent.clear(field);
+    await userEvent.keyboard("{Escape}");
+    expect(within(sheet).queryByRole("textbox")).toBeNull();
+    expect(sheet).toBeVisible();
+    expect(within(sheet).getByRole("button", { name: "Answer" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Threads" })).toBeNull();
+    });
+  });
+
   it("comments on a passage selected on the page from inside the sheet", async () => {
     const opened = vi.fn((_path: string, _init?: RequestInit) =>
       thread("t-00000001"),
@@ -3433,6 +3749,21 @@ describe("conventional comment labels", () => {
     expect(quiet).not.toBeNull();
     expect(quiet).not.toHaveClass("text-(--blocking)");
     expect(quiet).toHaveClass("text-muted");
+  });
+
+  it("a comment with an empty line after its subject has no gap", async () => {
+    serve([
+      thread(
+        "t-00000001",
+        labelled(
+          "issue: the window moved\n\n \n  See the runbook.\n\nThen ask.",
+        ),
+      ),
+    ]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const subject = await screen.findByText("the window moved");
+    const discussion = subject.parentElement?.nextElementSibling;
+    expect(discussion?.textContent).toBe("  See the runbook.\n\nThen ask.");
   });
 
   it("filters to blocking threads behind a switch that is there only when one is open", async () => {

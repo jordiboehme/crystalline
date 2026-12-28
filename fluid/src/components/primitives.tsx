@@ -33,6 +33,12 @@ export const FOCUS_RING =
 export const SECONDARY_ACTION = `inline-flex h-8 items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-white aria-expanded:bg-sunken dark:border-slate-700 dark:bg-transparent dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`;
 
 /**
+ * Room for a finger around a small text action below `md`: about 44px high,
+ * with the padding taken back by the margin, so nothing beside it moves.
+ */
+export const PHONE_TARGET = "max-md:-my-3 max-md:py-3";
+
+/**
  * The sidebar's rows (spec 4.4): 14px UI body in quiet ink, a sunken wash
  * under the pointer, and the current row in the accent tint. Shared by the
  * engram tree and the Reflection tree, so both modes read the same.

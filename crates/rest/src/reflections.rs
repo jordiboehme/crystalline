@@ -1412,6 +1412,9 @@ pub async fn queue(
             status = 200,
             description = "ReflectionReview: open threads only, grouped by \
                            reflection, groups and threads oldest first; \
+                           a thread's `anchor.heading` is the heading of its \
+                           section, null for the introduction, the whole page \
+                           and a section that is gone; \
                            `queue` is the ReflectQueue's page 1 at `limit` 50.",
             body = Object,
             example = json!({ "domain": "eng",

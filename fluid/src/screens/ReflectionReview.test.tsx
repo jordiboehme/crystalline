@@ -185,7 +185,7 @@ describe("the review screen", () => {
     expect(
       within(people).getByText("Is the batch window still 2am?"),
     ).toBeVisible();
-    expect(within(people).getByText("2 days ago")).toBeVisible();
+    expect(within(people).getByText(/^\d+ \w+ ago$/)).toBeVisible();
     const agent = screen.getByRole("region", { name: "Waiting for the agent" });
     const texts = within(agent)
       .getAllByText(/Still true\?|Typo here\./)
@@ -290,12 +290,63 @@ describe("the review screen", () => {
     expect(within(introCard).queryByText("On the page")).toBeNull();
     expect(within(card).getByText("Who is this for?")).toBeVisible();
     expect(
-      within(card).getByRole("link", { name: "2 minutes ago" }),
+      within(card).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000004",
     );
     expect(document.querySelector('a[href*="#s-_page"]')).toBeNull();
+  });
+
+  it("names a thread's section, its page link and its time once", async () => {
+    const at = (id: string, anchor: Record<string, unknown>, text: string) => {
+      const base = thread(id, "agent", 120, text);
+      return { ...base, anchor: { ...base.anchor, ...anchor } };
+    };
+    serve({
+      ...REVIEW,
+      waiting_for_people: [],
+      waiting_for_the_agent: [
+        {
+          path: "guides/deploying.md",
+          title: "Deploying",
+          threads: [
+            at("t-00000001", { heading: "Rollout <!-- check -->" }, "Named."),
+            at(
+              "t-00000002",
+              { section: "_top", quote: null, heading: null },
+              "Intro.",
+            ),
+            at("t-00000003", { state: "section_gone", heading: null }, "Gone."),
+            // An older server sends no heading.
+            at("t-00000004", {}, "Old."),
+          ],
+        },
+      ],
+    });
+    renderApp("/d/eng/reflection/review");
+    await screen.findByText("Named.");
+    const card = (id: string) => document.getElementById(id) as HTMLElement;
+    expect(card("t-00000001")).toHaveAccessibleName("Thread on Rollout");
+    expect(card("t-00000001")).toHaveTextContent(
+      /^On RolloutDeploys run at night/,
+    );
+    expect(card("t-00000002")).toHaveTextContent(/^On the introduction/);
+    expect(card("t-00000003")).toHaveAccessibleName(
+      "Thread on a removed section",
+    );
+    expect(card("t-00000003")).toHaveTextContent(/^Deploys run at night/);
+    expect(card("t-00000004")).toHaveAccessibleName("Thread on a section");
+    expect(card("t-00000004")).toHaveTextContent(/^Deploys run at night/);
+    expect(within(card("t-00000001")).getAllByText(/ago$/)).toHaveLength(1);
+    expect(
+      within(card("t-00000001")).getByRole("link", {
+        name: "Open on the page",
+      }),
+    ).toHaveAttribute(
+      "href",
+      "/d/eng/reflection/guides/deploying.md#t-00000001",
+    );
   });
 
   it("links a thread to its place on the page and draws no page link for a row with no path", async () => {
@@ -321,7 +372,7 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     expect(
-      within(people).getByRole("link", { name: "2 days ago" }),
+      within(people).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000002",
@@ -1208,9 +1259,9 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     const card = within(people).getByRole("article");
-    // The time still leads to the thread on its page, beside the actions.
+    // A link leads to the thread on its page, beside the actions.
     expect(
-      within(card).getByRole("link", { name: "2 days ago" }),
+      within(card).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000002",
@@ -1302,7 +1353,7 @@ describe("the review screen", () => {
     ).toHaveFocus();
   });
 
-  it("offers no Answer or Resolve on a server that serves read-only, and keeps the time link", async () => {
+  it("offers no Answer or Resolve on a server that serves read-only, and keeps the link to the page", async () => {
     serve(REVIEW, {}, [], {
       "/auth/me": () => meResponse({ user: userFixture(), read_only: true }),
     });
@@ -1311,7 +1362,7 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     expect(
-      within(people).getByRole("link", { name: "2 days ago" }),
+      within(people).getByRole("link", { name: "Open on the page" }),
     ).toBeVisible();
     for (const name of ["Answer", "Resolve"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();

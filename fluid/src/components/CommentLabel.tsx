@@ -75,7 +75,7 @@ function BlockingDot(): ReactElement {
     <span
       aria-hidden
       data-blocking=""
-      className="size-1.5 shrink-0 rounded-full bg-(--blocking)"
+      className="size-1.5 shrink-0 self-center rounded-full bg-(--blocking)"
     />
   );
 }
@@ -100,7 +100,7 @@ export function LabelIcon({
       aria-hidden
       size={size}
       strokeWidth={1.75}
-      className={`shrink-0 ${alone && isBlocking(head) ? "text-(--blocking)" : "text-muted"}`}
+      className={`shrink-0 self-center ${alone && isBlocking(head) ? "text-(--blocking)" : "text-muted"}`}
     />
   );
 }
@@ -121,12 +121,15 @@ function HeadWords({ head }: { head: ConventionalHead }): ReactElement {
   );
 }
 
-/** The pill a thread draws for a labelled comment. */
+/**
+ * The pill a thread draws for a labelled comment. Its words stand on the line
+ * of the words beside it; the dot and the icon centre themselves.
+ */
 export function LabelPill({ head }: { head: ConventionalHead }): ReactElement {
   return (
     <span
       data-label-pill=""
-      className="mr-1.5 inline-flex items-center gap-1 rounded-full border border-hair-strong px-1.5 align-[1px] text-[12px] leading-[18px] font-medium text-ink-3"
+      className="mr-1.5 inline-flex items-baseline gap-1 rounded-full border border-hair-strong px-1.5 text-[12px] leading-[18px] font-medium text-ink-3"
     >
       {isBlocking(head) && <BlockingDot />}
       <LabelIcon head={head} size={13} />

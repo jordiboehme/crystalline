@@ -415,10 +415,13 @@ test.describe.serial("the Reflection journeys", () => {
     await card.getByRole("button", { name: "Answer", exact: true }).click();
     await card
       .getByRole("textbox", { name: "Your answer" })
-      .fill("Answered from Review.");
-    await card.getByRole("button", { name: "Answer", exact: true }).click();
+      .pressSequentially("Answered from Review.");
+    // Enter makes a line, Cmd or Ctrl+Enter sends.
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("In two lines.");
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect(
-      card.getByText("Answered from Review.", { exact: true }),
+      card.getByText("Answered from Review. In two lines.", { exact: true }),
     ).toBeVisible();
     // Seven entries now: one more reply has moved behind the button.
     await expect(
@@ -427,9 +430,10 @@ test.describe.serial("the Reflection journeys", () => {
     await expect(
       card.getByRole("textbox", { name: "Your answer" }),
     ).toHaveCount(0);
-    // The time still leads to the thread on its page.
+    // The card names its section, and a link leads to the thread on its page.
+    await expect(card.getByText("On Night deploys")).toBeVisible();
     await expect(
-      card.getByRole("link").filter({ hasText: /ago|just now/ }),
+      card.getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute("href", /guides\/welcome\.md#t-/);
   });
 

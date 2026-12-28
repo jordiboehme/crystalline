@@ -60,6 +60,7 @@ import {
   CHROME_LINK,
   FIELD,
   FOCUS_RING,
+  PHONE_TARGET,
   RAIL_LABEL,
 } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
@@ -82,7 +83,7 @@ export const CUSTOM_FRESHNESS_HELP =
 const STEP = `rounded underline-offset-[3px] ${CHROME_LINK} ${FOCUS_RING}`;
 
 /** A small text action beside a heading or a value: Edit, Create. */
-const SMALL_ACTION = `rounded text-caption underline underline-offset-[3px] disabled:opacity-50 ${CHROME_LINK} ${FOCUS_RING}`;
+const SMALL_ACTION = `rounded text-caption underline underline-offset-[3px] disabled:opacity-50 ${PHONE_TARGET} ${CHROME_LINK} ${FOCUS_RING}`;
 
 /** What the view and the form say for a page that follows no page. */
 const NO_FOLLOWS = "No page, only PACT.md";

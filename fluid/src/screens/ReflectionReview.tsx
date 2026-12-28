@@ -12,8 +12,8 @@
  *
  * A person who may comment answers and resolves a thread right here, with the
  * same quiet actions the page's column draws, and the review is read again
- * after each step; the time on each card still leads to the thread on its
- * page. Chips above the threads narrow them by the opening comment's label,
+ * after each step; "Open on the page" on each card leads to the thread on
+ * its page. Chips above the threads narrow them by the opening comment's label,
  * to the blocking ones, or to the threads people or an agent opened; the
  * choice lives on this screen only. The one other write: a person may share a section the queue names as
  * citing a domain fewer people read, on purpose, after answering the
@@ -57,7 +57,13 @@ import { SourceRow } from "../components/SourceRow";
 import { ReviewDiff } from "../components/ReviewDiff";
 import { Loading } from "../components/Loading";
 import { DiscloseDialog } from "../components/DiscloseDialog";
-import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  PHONE_TARGET,
+  RAIL_LABEL,
+} from "../components/primitives";
 import { plural } from "../format";
 import { reflectionPageRoute } from "../paths";
 import { ageText } from "../reflectionText";
@@ -68,6 +74,7 @@ import {
 } from "../reflectionSources";
 import { displayFrom, personLabel } from "../people";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { withoutHtmlComments } from "../markdown/htmlComments";
 import type { Label } from "../markdown/conventionalComment";
 import { LABELS, isBlocking } from "../markdown/conventionalComment";
 import { ProblemNotice } from "../components/ProblemNotice";
@@ -93,11 +100,6 @@ const WHAT_LABEL: Record<string, string> = {
   unreflected: "No page yet",
 };
 
-/** "just now" or "2 days ago". */
-function agoText(seconds: number): string {
-  return seconds < 60 ? "just now" : `${ageText(seconds)} ago`;
-}
-
 /**
  * The folder names of the pact's structure globs. A glob arrives as the
  * pact wrote it, often with a backticked folder and a few words after it
@@ -122,7 +124,7 @@ function whatLabel(what: string): string {
 const MUTED = "text-sm text-muted";
 
 /** The quiet tier, as the thread actions draw it: accent text, no box. */
-const QUIET = `rounded text-[13px] font-medium text-link hover:underline ${FOCUS_RING}`;
+const QUIET = `rounded text-[13px] font-medium text-link hover:underline ${PHONE_TARGET} ${FOCUS_RING}`;
 
 export default function ReflectionReview(): ReactElement {
   const { domain = "" } = useParams();
@@ -207,7 +209,7 @@ export default function ReflectionReview(): ReactElement {
         <>
           <section
             aria-labelledby="review-threads"
-            className="flex flex-col gap-6"
+            className="flex max-w-3xl flex-col gap-6"
           >
             <h2
               ref={threadsHeading}
@@ -568,7 +570,10 @@ function Waiting({
             <div key={thread.id} className="mt-3 border-t border-hair py-4">
               <ThreadCard
                 thread={thread}
-                heading={null}
+                // A comment in the heading is a note for whoever edits it.
+                heading={withoutHtmlComments(
+                  thread.anchor.heading ?? "",
+                ).trim()}
                 state={thread.anchor.state}
                 viewer={user?.name ?? null}
                 actions={
@@ -582,14 +587,12 @@ function Waiting({
                         onResolved={steps.onResolved}
                       />
                     )}
-                    <p className="text-caption text-muted">
-                      <Link
-                        to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
-                        className={LINK}
-                      >
-                        {agoText(thread.ageSecs)}
-                      </Link>
-                    </p>
+                    <Link
+                      to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
+                      className={QUIET}
+                    >
+                      Open on the page
+                    </Link>
                   </>
                 }
               />

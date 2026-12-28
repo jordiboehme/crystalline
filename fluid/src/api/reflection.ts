@@ -123,6 +123,12 @@ export interface ThreadView {
     quote: string | null;
     occurrence: number;
     state: AnchorState;
+    /**
+     * The section's heading, in the review only: null for the introduction,
+     * the whole page and a section that is gone, undefined from an older
+     * server and everywhere else.
+     */
+    heading?: string | null | undefined;
   };
   status: "open" | "resolved";
   waitingOn: "people" | "agent";
@@ -419,6 +425,9 @@ export function readThread(value: unknown): ThreadView | null {
       // shows the quote as text instead of highlighting a guess.
       state:
         state === "found" || state === "section_gone" ? state : "text_changed",
+      ...(anchor?.heading === undefined
+        ? {}
+        : { heading: asString(anchor.heading) }),
     },
     status: record?.status === "resolved" ? "resolved" : "open",
     waitingOn: record?.waiting_on === "people" ? "people" : "agent",
