@@ -82,6 +82,9 @@ fn snapshot_state(home: &Path) -> Vec<BTreeMap<PathBuf, (u64, Option<SystemTime>
     state_folders(home).iter().map(|d| snapshot(d)).collect()
 }
 
+/// The full name of a package that is not Claude Desktop.
+const TERMINAL: &str = "Microsoft.WindowsTerminal_1.24.0.0_x64__8wekyb3d8bbwe";
+
 /// `crystalline` isolated in `home`, packaged when `packaged` is set, with
 /// the task seam answering `task`.
 fn crystalline(home: &Path, packaged: bool, task: &str) -> Command {
@@ -624,7 +627,6 @@ fn a_packaged_doctor_says_it_reads_the_private_copy() {
 /// terminal from the Microsoft Store is not Claude Desktop.
 #[test]
 fn the_note_speaks_of_the_own_package_only() {
-    const TERMINAL: &str = "Microsoft.WindowsTerminal_1.24.0.0_x64__8wekyb3d8bbwe";
     let home = short_home();
     let _stops = StopsDaemon(home.path());
     let own = plant_private_state(home.path(), &[]);
@@ -989,6 +991,45 @@ fn a_packaged_domain_add_with_an_override_and_a_sync_refuses_up_front() {
         .unwrap();
     assert!(alone.status.success(), "{}", text(&alone));
     assert!(other.is_file());
+}
+
+/// The same refusal in a terminal from the Microsoft Store: it is an app
+/// package too, and not Claude Desktop.
+#[test]
+fn the_domain_add_refusal_calls_no_other_package_claude_desktop() {
+    let home = short_home();
+    let work = tempfile::tempdir().unwrap();
+    let dir = domain_folder(work.path(), "kb");
+    let other = work.path().join("other.yaml");
+    let refused = |package: &str| {
+        let out = crystalline(home.path(), true, "missing")
+            .env("CRYSTALLINE_TEST_PACKAGE", package)
+            .args(["domain", "add", "kb", "--path"])
+            .arg(&dir)
+            .arg("--config")
+            .arg(&other)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let terminal = refused(TERMINAL);
+    assert!(
+        terminal.contains(&format!("inside an app package ({TERMINAL})")),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("in a terminal outside this package"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("Claude"), "{terminal}");
+    let claude = refused(PACKAGE);
+    assert!(
+        claude.contains("inside Claude Desktop's app package")
+            && claude.contains("in a terminal outside Claude Desktop"),
+        "{claude}"
+    );
+    assert!(!other.exists(), "nothing was registered");
 }
 
 /// A daemon that accepts the hook's connection and never answers must not

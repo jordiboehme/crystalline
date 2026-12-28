@@ -6442,7 +6442,7 @@ pub fn render_human(report: &DoctorReport) -> String {
         if d.in_private_copy {
             let _ = writeln!(
                 out,
-                "  [problem] the running daemon does not serve this domain: only Claude Desktop's private copy of the config file registers it. {}",
+                "  [problem] the running daemon does not serve this domain: Claude Desktop's private copy of the config file registers it. {}",
                 crystalline_service::desktop_state::way_out(1)
             );
         } else if d.unknown_to_daemon {
@@ -8839,7 +8839,7 @@ mod tests {
         report.domains[0].in_private_copy = true;
         let out = render_human(&report);
         assert!(
-            out.contains("  [problem] the running daemon does not serve this domain: only Claude Desktop's private copy of the config file registers it. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.\n"),
+            out.contains("  [problem] the running daemon does not serve this domain: Claude Desktop's private copy of the config file registers it. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.\n"),
             "{out}"
         );
         assert!(!out.contains("`crystalline status` shows"), "{out}");

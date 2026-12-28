@@ -6130,12 +6130,19 @@ async fn domain_add_dispatch(
     // Inside an app package an override keeps the registration local, and
     // the sync after it would need a local engine, which is never opened
     // there: refused before anything is registered.
-    if crystalline_service::runs_in::PackageContext::here().is_packaged()
+    if let crystalline_service::runs_in::PackageContext::Packaged { full_name } =
+        crystalline_service::runs_in::PackageContext::here()
         && !crystalline_service::use_daemon(db.as_deref(), config.as_deref())
         && !no_sync
     {
+        let (package, outside) = if crystalline_service::desktop_state::is_claude_desktop(full_name)
+        {
+            ("Claude Desktop's app package".to_string(), "Claude Desktop")
+        } else {
+            (format!("an app package ({full_name})"), "this package")
+        };
         anyhow::bail!(
-            "inside Claude Desktop's app package `domain add` with --config or --db can only register the domain, not index it. Add --no-sync, or run the command in a terminal outside Claude Desktop"
+            "inside {package} `domain add` with --config or --db can only register the domain, not index it. Add --no-sync, or run the command in a terminal outside {outside}"
         );
     }
 

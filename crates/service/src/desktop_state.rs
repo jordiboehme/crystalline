@@ -244,14 +244,19 @@ pub fn packaged_read_line() -> Option<String> {
     Some(read_line(full_name, &private))
 }
 
+/// Whether the package `full_name` is Claude Desktop's. Any other one, such
+/// as a terminal from the Microsoft Store, is not to be called by its name.
+pub fn is_claude_desktop(full_name: &str) -> bool {
+    full_name
+        .get(..CLAUDE_FAMILY.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(CLAUDE_FAMILY))
+}
+
 /// [`packaged_read_line`] for the package `full_name` and its folder.
 /// Claude Desktop is the one package known to redirect; any other one, such
 /// as a terminal from the Microsoft Store, is not called by its name.
 fn read_line(full_name: &str, private: &str) -> String {
-    if !full_name
-        .get(..CLAUDE_FAMILY.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(CLAUDE_FAMILY))
-    {
+    if !is_claude_desktop(full_name) {
         return format!(
             "This command runs inside an app package ({full_name}), so what it reads from the Crystalline state folder can come from the package's private copy ({private}). Run it in a terminal outside this package for this machine's own view."
         );
