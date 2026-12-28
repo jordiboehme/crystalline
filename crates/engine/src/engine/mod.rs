@@ -70,7 +70,7 @@ use crate::changes::{
     ReflectionChangeKind, change_label,
 };
 use crate::collab::session::AgentPeer;
-use crate::config_read::{ConfigReadError, ConfigReader};
+use crate::config_read::{ConfigFile, ConfigReadError, ConfigReader};
 use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
 use crate::measured_provider::MeasuredProvider;

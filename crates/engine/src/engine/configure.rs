@@ -282,7 +282,8 @@ impl Engine {
     /// does not parse is an error: saving the snapshot over it would throw
     /// away whatever somebody is editing by hand, and a daemon that did so
     /// put a good file back under a broken one `crystalline status` was about
-    /// to report. The write is refused and the file stays as it is.
+    /// to report. The write is refused and the file stays as it is. Who is
+    /// told why is [`Engine::config_left_as_it_is`]'s to say.
     ///
     /// In document mode the in-memory document is the truth (this engine is
     /// its only writer), so it is the answer and nothing is read.
@@ -291,9 +292,26 @@ impl Engine {
             return Ok(snapshot.clone());
         }
         match self.config_file_path() {
-            Some(path) if path.is_file() => overlay::load_file(&path).map_err(config_left_as_it_is),
+            Some(path) if path.is_file() => self
+                .config_reader
+                .read(&path)
+                .map(ConfigFile::into_config)
+                .map_err(|e| self.config_left_as_it_is(&e)),
             _ => Ok(snapshot.clone()),
         }
+    }
+
+    /// The refusal of a configuration write over a file that cannot be read.
+    /// The path and the reason are for the machine owner
+    /// ([`crate::owner_call`]). Anybody else, an admin over HTTP too, reads
+    /// that the file is the problem and that the log has the details: the
+    /// [`ConfigReader`] that made `error` wrote them there.
+    fn config_left_as_it_is(&self, error: &ConfigReadError) -> EngineError {
+        EngineError::Invalid(if crate::owner_call::may_name_files() {
+            format!("{error}; the configuration file is left as it is until it parses again")
+        } else {
+            CONFIG_UNREADABLE.to_string()
+        })
     }
 
     /// Refuse up front when the configuration file is there and does not
@@ -309,9 +327,11 @@ impl Engine {
             return Ok(());
         }
         match self.config_file_path() {
-            Some(path) if path.is_file() => overlay::load_file(&path)
+            Some(path) if path.is_file() => self
+                .config_reader
+                .read(&path)
                 .map(drop)
-                .map_err(config_left_as_it_is),
+                .map_err(|e| self.config_left_as_it_is(&e)),
             _ => Ok(()),
         }
     }
@@ -1005,12 +1025,10 @@ impl Engine {
     }
 }
 
-/// The refusal of a configuration write over a file that does not parse.
-fn config_left_as_it_is(e: impl std::fmt::Display) -> EngineError {
-    EngineError::Invalid(format!(
-        "{e}; the configuration file is left as it is until it parses again"
-    ))
-}
+/// What a caller who is not the machine owner reads when a configuration write
+/// is refused because the file cannot be read: no path and no reason.
+const CONFIG_UNREADABLE: &str = "the server's config file cannot be read, so it is left as it is; \
+     the server's log has the details";
 
 #[cfg(test)]
 mod document_tests {
@@ -1769,5 +1787,52 @@ mod document_tests {
             std::fs::read(&path).unwrap(),
             std::fs::read(&theirs).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod unreadable_file_tests {
+    use super::*;
+    use crate::failure_watch::tests::capture;
+    use crystalline_index::TursoStore;
+
+    /// A caller who is not the owner is sent to the log, so the log has the
+    /// path and the reason, without the value.
+    #[tokio::test]
+    async fn a_refusal_without_details_leaves_them_in_the_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        let broken = "domains: {}\ndatabase: postgres://u:hunter2@h/db\n";
+        std::fs::write(&path, broken).unwrap();
+        let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+        let engine = Engine::new(store, GlobalConfig::default(), None, Some(path.clone()))
+            .with_state_dir(tmp.path().join("state"));
+        let set = ConfigureAction::Set {
+            key: "service.response_format".into(),
+            value: "json".into(),
+        };
+
+        let (lines, _guard) = capture();
+        let refused = engine.configure(&set).await.unwrap_err().to_string();
+        assert_eq!(refused, CONFIG_UNREADABLE);
+        let warned: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        let logged_path = format!("{:?}", path.display().to_string());
+        assert!(warned[0].contains(&logged_path), "{warned:?}");
+        assert!(warned[0].contains("database: invalid type"), "{warned:?}");
+        assert!(!warned[0].contains("hunter2"), "{warned:?}");
+
+        let refused = crate::owner_call::within(engine.configure(&set))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+        assert!(refused.contains("database: invalid type"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }
 }

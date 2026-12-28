@@ -92,7 +92,18 @@ pub async fn answer_for_test_with_update(
 
 /// Handle one ctl request, returning the response envelope and whether the
 /// daemon should shut down after replying.
+///
+/// Whoever reaches the control socket is the owner of this machine, so an
+/// error may name a file of it ([`crystalline_engine::owner_call`]). The verbs
+/// of a loop's runner are left out: what they answer goes into the record of a
+/// run, which other people read.
 pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
+    let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let owner = !crate::automation_ctl::AUTOMATION_COMMANDS.contains(&cmd);
+    crystalline_engine::owner_call::within_if(owner, handle_request(req, shared)).await
+}
+
+async fn handle_request(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
     let localized = localized_request(req, &shared.engine).await;
     let req = localized.as_ref().unwrap_or(req);
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");

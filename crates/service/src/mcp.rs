@@ -8308,7 +8308,14 @@ impl ServerHandler for McpServer {
                         crystalline_engine::read_limit::within(
                             limit,
                             crystalline_engine::run_writes::within(async move {
-                                let response = server.call_tool_limited(request, context).await;
+                                // Over stdio the caller is the owner of this
+                                // machine, over HTTP never.
+                                let owner = server.transport == Transport::Stdio;
+                                let response = crystalline_engine::owner_call::within_if(
+                                    owner,
+                                    server.call_tool_limited(request, context),
+                                )
+                                .await;
                                 MeasuredCall::end(measured, &response);
                                 if let (Some(usage), Some(acting)) = (server.engine.usage(), acting)
                                     && is_done(&response)
