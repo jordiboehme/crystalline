@@ -1,5 +1,5 @@
 /**
- * A new page of a domain's Reflection: a folder, a title, and the path they
+ * A new page of a domain's Reflection: a title, a folder, and the path they
  * make, said before anything is written. The page is created with its title
  * as its heading and opens in the live editor.
  *
@@ -18,7 +18,7 @@ import { saveReflection } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
 import { pathPermalink } from "../permalink";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, Field } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 // eslint-disable-next-line react-refresh/only-export-components
@@ -100,28 +100,27 @@ export function NewReflectionDialog({
               }
             }}
           >
-            <label htmlFor={folderId} className="text-sm">
-              Folder
-            </label>
-            <input
-              id={folderId}
-              value={where}
-              onChange={(e) => {
-                setWhere(e.target.value);
-              }}
-              className={FIELD}
-            />
-            <label htmlFor={titleId} className="text-sm">
-              Title
-            </label>
-            <input
-              id={titleId}
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-              }}
-              className={FIELD}
-            />
+            <Field id={titleId} label="Title">
+              <input
+                id={titleId}
+                value={title}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                }}
+                className={FIELD}
+              />
+            </Field>
+            <Field id={folderId} label="Folder" helper="Optional">
+              <input
+                id={folderId}
+                aria-describedby={`${folderId}-help`}
+                value={where}
+                onChange={(e) => {
+                  setWhere(e.target.value);
+                }}
+                className={FIELD}
+              />
+            </Field>
             {create.error && (
               <ProblemNotice
                 error={create.error}

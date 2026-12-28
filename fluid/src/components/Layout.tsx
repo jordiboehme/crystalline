@@ -105,6 +105,7 @@ import {
   domainRoute,
   githubSettingsRoute,
   reflectionPathOf,
+  reflectionRoute,
   searchRoute,
   usersRoute,
 } from "../paths";
@@ -141,7 +142,14 @@ import { SharePickerDialog } from "./SharePickerDialog";
 import { ShatterGem } from "./ShatterGem";
 import { ownedPhrase, shareBadgeCount } from "./changes";
 import { Loading, ReadyFlash } from "./Loading";
-import { Chip, FOCUS_RING, IconButton, SIDE, Tooltip } from "./primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  IconButton,
+  SIDE,
+  Tooltip,
+} from "./primitives";
 import type { IconComponent } from "./primitives";
 import { keyLabel } from "../platform";
 import { SidebarStateContext, useSidebarState } from "./sidebarState";
@@ -888,7 +896,7 @@ export function Layout() {
     if (capabilities.canAdminister) {
       frame.push({
         id: "create-domain",
-        title: "Create domain",
+        title: "New domain",
         run: () => {
           createDomain(null);
         },
@@ -998,6 +1006,21 @@ export function Layout() {
             <LayoutTextContext value={text}>
               <EngramsOrderContext value={engramsOrderChoice}>
                 <div className="min-h-screen bg-canvas text-ink">
+                  {/*
+          The first stop of the keyboard, out of sight above the window until
+          it is reached. It moves the focus itself rather than the address:
+          a hash there is a heading of the page.
+        */}
+                  <a
+                    href="#fluid-main"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      mainRef.current?.focus();
+                    }}
+                    className={`fixed top-3 left-3 z-50 -translate-y-20 focus:translate-y-0 print:hidden ${BUTTON.primary}`}
+                  >
+                    Skip to content
+                  </a>
                   <TopBar
                     navToggleRef={navToggleRef}
                     navOpen={navOpen}
@@ -1049,14 +1072,16 @@ export function Layout() {
             cap under it, so no screen has to know anything about the choice to
             be drawn at the width it asks for. The frame's own cap goes with
             it: full width means the window, not a wider column inside the
-            same box.
+            same box. The scroll margin is the bar's height, so a focus
+            that scrolls here does not put the heading under it.
           */}
                     <main
+                      id="fluid-main"
                       ref={mainRef}
                       tabIndex={-1}
                       data-width={fullWidth ? "full" : undefined}
                       data-text={largeText ? "large" : undefined}
-                      className="relative min-w-0 flex-1 py-6 focus:outline-none"
+                      className="relative min-w-0 flex-1 scroll-mt-14 py-6 focus:outline-none"
                     >
                       {capabilities.canAdminister && <GithubAccessBanner />}
                       {capabilities.canAdminister && <MissedPagesBanner />}
@@ -1828,6 +1853,17 @@ function DomainList({
   const noReflections = reflections.data?.length === 0 || reflections.isError;
   // The listing holds only the Reflections this caller may read.
   const withReflection = new Set(reflections.data?.map((row) => row.domain));
+  // As the switcher: the domains this person reaches only through their
+  // Reflection stand among the others, in name order.
+  const rows: { name: string; domain?: DomainSummary }[] = (domains ?? []).map(
+    (domain) => ({ name: domain.name, domain }),
+  );
+  for (const { domain, engramsVisible } of reflections.data ?? []) {
+    if (!engramsVisible && !rows.some((row) => row.name === domain)) {
+      rows.push({ name: domain });
+    }
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
       {/* The first label of the column, so it does not need the gap above it. */}
@@ -1837,12 +1873,9 @@ function DomainList({
       )}
       {error && <SidebarProblem error={error} />}
       <ul className="flex flex-col gap-0.5">
-        {domains?.map((domain) => (
-          <li key={domain.name}>
-            <DomainLink
-              domain={domain}
-              reflection={withReflection.has(domain.name)}
-            />
+        {rows.map((row) => (
+          <li key={row.name}>
+            <DomainLink {...row} reflection={withReflection.has(row.name)} />
           </li>
         ))}
       </ul>
@@ -1903,16 +1936,19 @@ function DomainList({
 }
 
 function DomainLink({
+  name,
   domain,
   reflection,
 }: {
-  domain: DomainSummary;
+  name: string;
+  /** Absent for a domain reached only through its Reflection. */
+  domain?: DomainSummary;
   reflection: boolean;
 }) {
   return (
     <NavLink
-      to={domainRoute(domain.name)}
-      {...PREFETCH.domain}
+      to={domain ? domainRoute(name) : reflectionRoute(name)}
+      {...(domain ? PREFETCH.domain : PREFETCH.reflection)}
       className={({ isActive }) =>
         `${SIDE.row} justify-between ${isActive ? SIDE.current : ""}`
       }
@@ -1928,9 +1964,9 @@ function DomainLink({
         truncated before them.
       */}
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate">{domain.name}</span>
+        <span className="truncate">{name}</span>
         {/* Spaces in the markup keep the row's accessible name in words. */}
-        {domain.private && (
+        {domain?.private && (
           <>
             {" "}
             <DomainMark label="Private domain" icon={Lock} />
@@ -1943,7 +1979,7 @@ function DomainLink({
           </>
         )}
       </span>{" "}
-      {domain.engrams !== null && (
+      {domain && domain.engrams !== null && (
         <span className={SIDE.count}>{domain.engrams}</span>
       )}
     </NavLink>

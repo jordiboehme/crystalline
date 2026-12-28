@@ -35,7 +35,7 @@ export default function GraphView() {
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold">Graph</h1>
+          <h1 className="text-display">Graph</h1>
           {anchor && (
             <p className="flex flex-wrap items-center gap-x-3 text-sm text-slate-500 dark:text-slate-400">
               <Link

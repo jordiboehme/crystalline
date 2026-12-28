@@ -1,7 +1,7 @@
 /**
- * What the avatar menu holds (spec 4.3): who you are, the doors only an
- * administrator has, Maintenance, the Display group, the shortcut map, the
- * Handbook and Log out. The anonymous viewer gets the same menu without the
+ * What the avatar menu holds (spec 4.3): who you are, the door to
+ * Administration for an admin, Maintenance, the Display group, the shortcut
+ * map, the Handbook and Log out. The anonymous viewer gets the same menu without the
  * account rows and with Log in in their place.
  *
  * An admin whose server found a newer release also gets a quiet chip under
@@ -32,7 +32,6 @@ import {
   ALargeSmall,
   User,
   UserRoundX,
-  Users,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
@@ -44,12 +43,7 @@ import { HANDBOOK_URL } from "../handbook";
 import { useLargeText } from "../layoutText";
 import { useFullWidth } from "../layoutWidth";
 import { useMarkSetting } from "../markSetting/context";
-import {
-  githubSettingsRoute,
-  maintenanceRoute,
-  profileRoute,
-  usersRoute,
-} from "../paths";
+import { adminRoute, maintenanceRoute, profileRoute } from "../paths";
 import { PREFETCH } from "../prefetch";
 import { useTheme } from "../theme/context";
 import { useWide } from "../useWide";
@@ -213,7 +207,7 @@ export default function AvatarMenuBody({
       {user && (
         <>
           {/*
-            Ungated, unlike the two rows under it: this one is about the
+            Ungated, unlike the row under it: this one is about the
             account named above rather than about the instance, so every
             signed-in session has one to open. A viewer's says why there is no
             identity to connect there, which is an answer rather than a door
@@ -225,35 +219,14 @@ export default function AvatarMenuBody({
               Profile
             </Link>
           </DropdownMenu.Item>
+          {/* One door: the area behind it lists its own pages. */}
           {capabilities.canAdminister && (
-            <DropdownMenu.Group aria-label="Administration">
-              {/*
-                Headed, so the rows under it read as the instance's and not as
-                the signed-in person's own settings, which is what a bare
-                "Settings" under "Profile" looked like. Each row names what it
-                is about, never only a service, for the same reason.
-              */}
-              <div className={`hidden px-2.5 pt-2 pb-1 md:block ${RAIL_LABEL}`}>
+            <DropdownMenu.Item className={ITEM_CLASSES} asChild>
+              <Link to={adminRoute()} {...PREFETCH.admin}>
+                <Settings {...glyph} className={ICON} />
                 Administration
-              </div>
-              <DropdownMenu.Item className={ITEM_CLASSES} asChild>
-                <Link to={usersRoute()} {...PREFETCH.users}>
-                  <Users {...glyph} className={ICON} />
-                  Users
-                </Link>
-              </DropdownMenu.Item>
-              {/*
-                Named for the one page behind it, the repository connection
-                team domains are tracked with, until the instance settings
-                get a home of their own.
-              */}
-              <DropdownMenu.Item className={ITEM_CLASSES} asChild>
-                <Link to={githubSettingsRoute()} {...PREFETCH.github}>
-                  <Settings {...glyph} className={ICON} />
-                  GitHub connection
-                </Link>
-              </DropdownMenu.Item>
-            </DropdownMenu.Group>
+              </Link>
+            </DropdownMenu.Item>
           )}
         </>
       )}
@@ -265,6 +238,7 @@ export default function AvatarMenuBody({
           </Link>
         </DropdownMenu.Item>
       )}
+      <DropdownMenu.Separator className={MENU_SEPARATOR} />
       {/*
         A plain link with the active state worked out here: the item's slot
         joins class names as text, which a NavLink's class function does not

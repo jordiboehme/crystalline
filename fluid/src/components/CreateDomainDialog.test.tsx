@@ -550,7 +550,7 @@ describe("registering a domain", () => {
     expect(screen.queryByRole("button", { name: "New domain" })).toBeNull();
     await userEvent.keyboard("{Meta>}k{/Meta}");
     await screen.findByRole("option", { name: /keyboard shortcuts/i });
-    expect(screen.queryByRole("option", { name: /create domain/i })).toBeNull();
+    expect(screen.queryByRole("option", { name: "New domain" })).toBeNull();
   });
 
   it("offers the palette entry to an admin", async () => {
@@ -560,7 +560,7 @@ describe("registering a domain", () => {
 
     await userEvent.keyboard("{Meta>}k{/Meta}");
     await userEvent.click(
-      await screen.findByRole("option", { name: /create domain/i }),
+      await screen.findByRole("option", { name: "New domain" }),
     );
 
     expect(
@@ -995,7 +995,7 @@ describe("the focus after the dialog", () => {
     before.focus();
     await userEvent.keyboard("{Meta>}k{/Meta}");
     await userEvent.click(
-      await screen.findByRole("option", { name: /create domain/i }),
+      await screen.findByRole("option", { name: "New domain" }),
     );
     await screen.findByRole("dialog", { name: /new domain/i });
     await userEvent.keyboard("{Escape}");

@@ -1,4 +1,5 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { usePageTitle } from "./usePageTitle";
@@ -48,6 +49,21 @@ describe("usePageTitle", () => {
     expect(document.title).toBe("Loaded - Fluid");
     rerender({ title: null });
     expect(document.title).toBe("Fluid");
+  });
+
+  it("leaves the title to the screen inside while it has none itself", () => {
+    // The inside runs its effect first: a parent with no title must not
+    // take back what the not-found screen it draws has said.
+    function Inside() {
+      usePageTitle("Not found");
+      return null;
+    }
+    function Outside() {
+      usePageTitle(null);
+      return createElement(Inside);
+    }
+    render(createElement(Outside));
+    expect(document.title).toBe("Not found - Fluid");
   });
 
   it("is only the bare title while printing and goes back after", () => {

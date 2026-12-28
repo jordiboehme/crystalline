@@ -17,6 +17,7 @@
  * alert that appears it is announced then.
  */
 
+import { X } from "lucide-react";
 import type { FocusEvent, ReactElement } from "react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
@@ -28,6 +29,7 @@ import {
   subscribeUploadNotices,
   uploadNotices,
 } from "../uploadNotices";
+import { IconButton } from "./primitives";
 
 /**
  * The name of a notice's Dismiss: the files it names, and a number when
@@ -127,17 +129,15 @@ export function UploadNotices(): ReactElement | null {
             <p className="font-medium">{notice.title}</p>
             <p className="break-words text-ink-2">{notice.detail}</p>
           </div>
-          <button
-            type="button"
+          <IconButton
+            label={dismissLabel(notice, shown)}
+            icon={X}
             data-notice={notice.id}
-            aria-label={dismissLabel(notice, shown)}
             onClick={() => {
               dismiss(notice);
             }}
-            className="ml-auto rounded px-1 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
-          >
-            <span aria-hidden="true">x</span>
-          </button>
+            className="-my-1 -mr-1 ml-auto"
+          />
         </div>
       ))}
     </section>

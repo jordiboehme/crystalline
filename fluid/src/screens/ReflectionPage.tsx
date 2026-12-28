@@ -411,7 +411,8 @@ function PageBody({
   }, [clockNewer, clockChecksum, docChecksum, queryClient, domain, path]);
 
   useHeadingFocusRequest(doc.data !== undefined);
-  usePageTitle(doc.error ? null : doc.data?.title);
+  const missing = doc.error instanceof ApiProblem && doc.error.status === 404;
+  usePageTitle(missing ? "Not found" : doc.error ? null : doc.data?.title);
   const remove = useMutation({
     mutationFn: () => deleteReflection(domain, path),
     onSuccess: () => {
@@ -605,7 +606,6 @@ function PageBody({
   );
   useRegisterCommands(commands);
 
-  const missing = doc.error instanceof ApiProblem && doc.error.status === 404;
   // The server says the page is not there: its drafts on this device go,
   // but only when the page is really gone (the rule is written down in
   // `reflectionPageDrafts.ts`).

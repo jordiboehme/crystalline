@@ -166,9 +166,9 @@ describe("the GitHub settings screen", () => {
       await screen.findByRole("button", { name: "Ada Lovelace" }),
     );
     const settings = await screen.findByRole("menuitem", {
-      name: "GitHub connection",
+      name: "Administration",
     });
-    expect(settings).toHaveAttribute("href", "/admin/github");
+    expect(settings).toHaveAttribute("href", "/admin");
   });
 
   it("shows the disconnected state with both connect paths", async () => {

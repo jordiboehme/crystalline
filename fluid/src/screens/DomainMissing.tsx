@@ -15,6 +15,7 @@ import { Loading } from "../components/Loading";
 import { CHROME_LINK } from "../components/primitives";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { reflectionRoute } from "../paths";
+import { usePageTitle } from "../usePageTitle";
 
 /**
  * A domain whose engrams this caller cannot read. For a person with
@@ -62,6 +63,7 @@ export function MissingOrReflection({ domain }: { domain: string }) {
 
 /** The wrong-address screen, which is not the same thing as an empty domain. */
 function DomainNotFound({ domain }: { domain: string }) {
+  usePageTitle("Not found");
   return (
     <div className="flex flex-col items-start gap-3">
       <h1 className="text-display">Domain not found</h1>

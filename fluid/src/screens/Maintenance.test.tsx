@@ -402,7 +402,7 @@ async function open(routes: Record<string, Answer> = {}): Promise<void> {
   serve(routes);
   renderApp("/maintenance");
   await screen.findByRole("heading", {
-    name: "Maintenance - what the knowledge needs next",
+    name: "Maintenance",
   });
 }
 
@@ -1547,7 +1547,7 @@ describe("the way to the maintenance screen", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "Maintenance - what the knowledge needs next",
+        name: "Maintenance",
       }),
     ).toBeVisible();
   });

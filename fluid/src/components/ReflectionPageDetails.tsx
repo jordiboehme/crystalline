@@ -486,7 +486,7 @@ function SettingsForm({
         <button
           type="submit"
           aria-disabled={!dirty || save.isPending}
-          className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+          className={`${BUTTON.primary} aria-disabled:cursor-default aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:bg-slate-800 dark:aria-disabled:text-slate-500`}
         >
           Save
         </button>
@@ -496,7 +496,7 @@ function SettingsForm({
           onClick={() => {
             onDone(false);
           }}
-          className={BUTTON.secondary}
+          className={BUTTON.ghost}
         >
           Cancel
         </button>

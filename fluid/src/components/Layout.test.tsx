@@ -329,6 +329,42 @@ describe("the layout", () => {
     expect(document.activeElement).not.toBe(screen.getByRole("main"));
   });
 
+  it("offers Skip to content as the first stop, which moves the focus to the page", async () => {
+    serveSignedIn();
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const user = userEvent.setup();
+    await user.tab();
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    expect(skip).toHaveFocus();
+    // Out of sight above the window until the keyboard is on it, and then
+    // above the bar (z-40).
+    expect(skip).toHaveClass("-translate-y-20", "focus:translate-y-0", "z-50");
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("main")).toHaveFocus();
+    // The next stop is in the page, not in the frame.
+    await user.tab();
+    expect(screen.getByRole("main")).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+  });
+
+  it("finds New domain in the palette under the name it has everywhere", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains": domainsResponse,
+    });
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const user = userEvent.setup();
+    await user.keyboard("{Meta>}k{/Meta}");
+    await user.type(await screen.findByRole("combobox"), "new");
+    expect(
+      await screen.findByRole("option", { name: "New domain" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("option", { name: "Create domain" })).toBeNull();
+  });
+
   it("lists the instance's domains in the sidebar", async () => {
     serveSignedIn();
 
@@ -371,6 +407,37 @@ describe("the layout", () => {
         "No domains are registered on this instance yet.",
       ),
     ).toBeNull();
+    // Listed as the switcher lists it: to its Reflection, in name order.
+    expect(
+      await within(domains).findByRole("link", { name: /^eng/ }),
+    ).toHaveAttribute("href", "/d/eng/reflection");
+  });
+
+  it("lists the domains of both listings in one order, each one once", async () => {
+    const row = (domain: string, engrams_visible: boolean) => ({
+      domain,
+      state: "on",
+      right: "edit",
+      engrams_visible,
+      home: "here",
+      home_url: null,
+      open_threads: 0,
+    });
+    serveSignedIn({
+      "/domains": twoDomainsResponse,
+      "/reflection/domains": () => ({
+        domains: [row("eng", true), row("lab", false)],
+      }),
+    });
+    renderApp("/");
+    const domains = await screen.findByRole("navigation", { name: "Domains" });
+    await within(domains).findByRole("link", { name: /^lab/ });
+    await within(domains).findByRole("link", { name: /^eng/ });
+    expect(
+      within(domains)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(["/d/eng", "/d/lab/reflection", "/d/ops"]);
   });
 
   it("badges a private domain in the sidebar and leaves a shared one plain", async () => {
@@ -602,7 +669,7 @@ describe("the layout", () => {
       "aria-controls",
       "domain-sidebar",
     );
-    // The GitHub connection is reached through the identity menu's Administration group;
+    // The GitHub connection is reached through the avatar menu's Administration row;
     // the top bar carries no separate door to the same screen.
     expect(
       screen.queryByRole("link", { name: "GitHub connection" }),
@@ -673,22 +740,24 @@ describe("the layout", () => {
     expect(
       screen.getByRole("menuitem", { name: "Maintenance" }),
     ).toHaveAttribute("href", "/maintenance");
-    // Then the two screens this session may reach, then the way out.
-    expect(
-      await screen.findByRole("menuitem", { name: "Users" }),
-    ).toHaveAttribute("href", "/admin/users");
-    // Under a heading of its own, so it reads as the instance's settings
-    // rather than the signed-in person's.
-    expect(
-      screen.getByRole("group", { name: "Administration" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("menuitem", { name: "GitHub connection" }),
-    ).toHaveAttribute("href", "/admin/github");
+    // One door to the instance's pages, not some of them.
+    const administration = screen.getByRole("menuitem", {
+      name: "Administration",
+    });
+    expect(administration).toHaveAttribute("href", "/admin");
+    for (const inside of ["Users", "GitHub connection"]) {
+      expect(screen.queryByRole("menuitem", { name: inside })).toBeNull();
+    }
+    // Every role has Maintenance, so a line keeps it apart from that door.
+    const line = administration.nextElementSibling;
+    expect(line).toHaveAttribute("role", "separator");
+    expect(line?.nextElementSibling).toBe(
+      screen.getByRole("menuitem", { name: "Maintenance" }),
+    );
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeVisible();
   });
 
-  it("offers no accounts row to a session that may not administer", async () => {
+  it("offers no Administration row to a session that may not administer", async () => {
     serveSignedIn();
 
     renderApp("/");
@@ -697,19 +766,17 @@ describe("the layout", () => {
     const user = userEvent.setup();
     await openAvatar(user);
 
-    // The editor's own identity, and the way out. The screens behind Users and
-    // GitHub connection both refuse anyone but an admin, and the frame offers no door
+    // The editor's own identity, and the way out. The pages of
+    // Administration refuse anyone but an admin, and the frame offers no door
     // that will not open.
     expect(
       await screen.findByText("Editor on this instance", { exact: false }),
     ).toBeVisible();
     expect(screen.getByRole("menuitem", { name: "Maintenance" })).toBeVisible();
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeVisible();
-    expect(screen.queryByRole("menuitem", { name: "Users" })).toBeNull();
     expect(
-      screen.queryByRole("menuitem", { name: "GitHub connection" }),
+      screen.queryByRole("menuitem", { name: "Administration" }),
     ).toBeNull();
-    expect(screen.queryByRole("group", { name: "Administration" })).toBeNull();
   });
 
   it("writes the chosen theme onto the document", async () => {
@@ -2439,7 +2506,7 @@ describe("the avatar menu", () => {
       within(menu).getByRole("menuitem", { name: /^Handbook/ }),
     ).toBeVisible();
     // And nothing that needs an account.
-    for (const gone of ["Profile", "Users", "GitHub connection", "Log out"]) {
+    for (const gone of ["Profile", "Administration", "Log out"]) {
       expect(within(menu).queryByRole("menuitem", { name: gone })).toBeNull();
     }
   });

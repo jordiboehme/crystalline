@@ -136,7 +136,7 @@ describe("the home screen", () => {
     // The feed puts an engram in `eng` on 2026-08-04, so that is the card's
     // last activity. A domain the feed never mentions gets no invented date.
     expect(
-      await (await main()).findByText("Last activity 2026-08-04"),
+      await (await main()).findByText("Last activity Aug 4, 2026"),
     ).toBeVisible();
   });
 
@@ -150,7 +150,10 @@ describe("the home screen", () => {
     });
     const entry = await within(feed).findByRole("link", { name: /Beta/ });
     expect(entry).toHaveAttribute("href", "/d/eng/e/notes/beta");
-    expect(within(feed).getByText(/7d/)).toBeVisible();
+    expect(
+      within(feed).getByText("Recorded in the last 7 days."),
+    ).toBeVisible();
+    expect(entry).toHaveTextContent("Aug 4, 2026");
   });
 
   it("says the feed is empty rather than showing an empty box", async () => {
@@ -161,7 +164,7 @@ describe("the home screen", () => {
     renderApp("/");
 
     expect(
-      await screen.findByText(/Nothing was recorded in the last 7d/),
+      await screen.findByText("Nothing was recorded in the last 7 days."),
     ).toBeVisible();
     // An empty feed is a state with a way out of it: what fills it, and a
     // door into the first domain there is.
@@ -207,7 +210,7 @@ describe("the home screen", () => {
 
     renderApp("/");
 
-    await screen.findByText(/Nothing was recorded in the last 7d/);
+    await screen.findByText("Nothing was recorded in the last 7 days.");
     expect(screen.queryByRole("link", { name: /^Start in/ })).toBeNull();
   });
 
@@ -351,9 +354,39 @@ describe("the home screen", () => {
       "/d/lab/reflection",
     );
     expect(within(section).getByText("Not open yet")).toBeVisible();
+    // Nothing to list there, so no empty part above this one.
+    expect(screen.queryByRole("region", { name: "Domains" })).toBeNull();
     expect(
       screen.queryByText("No domains are registered on this instance yet."),
     ).toBeNull();
+  });
+
+  it("keeps the Domains part for an admin, whose way to a new domain it holds", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => ({
+        domains: [
+          {
+            domain: "eng",
+            state: "on",
+            right: "edit",
+            engrams_visible: false,
+            home: "here",
+            home_url: null,
+            open_threads: 0,
+          },
+        ],
+      }),
+    });
+    renderApp("/");
+    await screen.findByRole("region", { name: "Reflection" });
+    expect(
+      within(screen.getByRole("region", { name: "Domains" })).getByRole(
+        "button",
+        { name: "New domain" },
+      ),
+    ).toBeVisible();
   });
 
   it("says what a Reflection hosted by another instance, or without a home, is doing", async () => {

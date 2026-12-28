@@ -27,7 +27,13 @@ import {
 import type { UpdateCheckOff, UpdateCheckState } from "../auth/updateNote";
 import { absoluteUrl } from "../base";
 import { relativeTime } from "../format";
-import { FIELD, FOCUS_RING, RAIL_LABEL, SIDE } from "../components/primitives";
+import {
+  BUTTON,
+  FIELD,
+  FOCUS_RING,
+  RAIL_LABEL,
+  SIDE,
+} from "../components/primitives";
 import { copyText, useSaid } from "../components/useSaid";
 import {
   adminAgentsRoute,
@@ -216,7 +222,7 @@ function UpdateCheckText({
             onClick={() => {
               copyText(UPDATE_AUTO_ON_COMMAND, say);
             }}
-            className={`rounded px-1 text-caption text-ink-3 hover:text-ink ${FOCUS_RING}`}
+            className={BUTTON.ghost}
           >
             Copy
           </button>
@@ -331,7 +337,7 @@ export function AdminGeneral() {
               onClick={() => {
                 copyText(address, say);
               }}
-              className={`rounded px-1 text-caption text-ink-3 hover:text-ink ${FOCUS_RING}`}
+              className={BUTTON.ghost}
             >
               Copy
             </button>

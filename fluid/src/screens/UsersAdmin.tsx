@@ -109,7 +109,10 @@ const KIND_OPTIONS: readonly { value: KindFilter; label: string }[] = [
 
 export default function UsersAdmin() {
   const { capabilities } = useAuth();
-  usePageTitle(capabilities.canAdminister ? "Users" : null);
+  const { name } = useParams();
+  usePageTitle(
+    !capabilities.canAdminister ? null : name ? `${name} - Users` : "Users",
+  );
   if (!capabilities.canAdminister) {
     return <NotFound />;
   }
@@ -767,7 +770,7 @@ function AccountsTable({
                     onClick={() => {
                       onSort(column.sort);
                     }}
-                    className={`inline-flex items-center gap-1 rounded hover:text-slate-900 dark:hover:text-slate-100 ${FOCUS_RING} ${sorted ? "text-slate-900 dark:text-slate-100" : ""}`}
+                    className={`inline-flex min-h-6 items-center gap-1 rounded hover:text-slate-900 dark:hover:text-slate-100 ${FOCUS_RING} ${sorted ? "text-slate-900 dark:text-slate-100" : ""}`}
                   >
                     {column.label}
                     {sorted &&

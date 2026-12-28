@@ -6,6 +6,7 @@
 import { Link } from "react-router";
 
 import { engramsRoute } from "../paths";
+import { usePageTitle } from "../usePageTitle";
 
 export function EngramNotFound({
   domain,
@@ -14,9 +15,10 @@ export function EngramNotFound({
   domain: string;
   permalink: string;
 }) {
+  usePageTitle("Not found");
   return (
     <div className="flex flex-col items-start gap-3">
-      <h1 className="text-xl font-semibold">Engram not found</h1>
+      <h1 className="text-display">Engram not found</h1>
       <p className="text-sm">
         No engram at {`"${permalink}"`} in {`"${domain}"`}.
       </p>

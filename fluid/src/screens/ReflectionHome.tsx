@@ -85,7 +85,11 @@ export default function ReflectionHome(): ReactElement {
   const status = useReflectionStatus(domain);
   useHeadingFocusRequest(!status.isPending);
   usePageTitle(
-    status.isPending || status.error ? null : `${domain} Reflection`,
+    isMissing(status.error)
+      ? "Not found"
+      : status.isPending || status.error
+        ? null
+        : `${domain} Reflection`,
   );
   if (status.isPending) {
     return (
@@ -734,7 +738,7 @@ function LeaveDomain({ domain }: { domain: string }): ReactElement {
   return (
     <section
       aria-labelledby="reflection-leave"
-      className="flex flex-col items-start gap-2"
+      className="mt-10 flex flex-col items-start gap-2"
     >
       <h2 id="reflection-leave" className="text-section">
         Membership

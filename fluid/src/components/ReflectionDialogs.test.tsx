@@ -148,6 +148,13 @@ describe("creating, moving and deleting pages", () => {
       await screen.findByRole("button", { name: "New page" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "New page" });
+    // The title is what a page needs; the folder may stay empty and says so.
+    expect(
+      within(dialog).getByRole("textbox", { name: "Title" }),
+    ).toHaveFocus();
+    expect(
+      within(dialog).getByRole("textbox", { name: "Folder" }),
+    ).toHaveAccessibleDescription("Optional");
     await userEvent.type(
       within(dialog).getByRole("textbox", { name: "Folder" }),
       "guides",

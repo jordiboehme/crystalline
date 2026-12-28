@@ -30,7 +30,7 @@ import { useAuth } from "../auth/AuthContext";
 import { mayWriteIn } from "../domainWritable";
 import { domainRoute, reflectionRoute } from "../paths";
 import { Loading } from "./Loading";
-import { MENU_SEPARATOR } from "./menu";
+import { ITEM_CLASSES, MENU_SEPARATOR } from "./menu";
 import { ProblemNotice } from "./ProblemNotice";
 import { Chip, FOCUS_RING, RAIL_LABEL } from "./primitives";
 
@@ -41,9 +41,6 @@ interface Row {
   engrams: number | null;
   chip: string | null;
 }
-
-const ROW =
-  "flex h-[34px] cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-ink-2 outline-none select-none data-[highlighted]:bg-sunken";
 
 export default function DomainSwitcherMenu({
   domain,
@@ -157,7 +154,7 @@ export default function DomainSwitcherMenu({
       </div>
       <DropdownMenu.Item
         asChild
-        className={ROW}
+        className={ITEM_CLASSES}
         onKeyDown={(event) => {
           // Up from the first row goes back to the field above it.
           if (event.key === "ArrowUp") {
@@ -205,7 +202,7 @@ export default function DomainSwitcherMenu({
           )
         ))}
       {shown.map((row) => (
-        <DropdownMenu.Item key={row.name} asChild className={ROW}>
+        <DropdownMenu.Item key={row.name} asChild className={ITEM_CLASSES}>
           <Link
             to={row.to}
             aria-current={row.name === domain ? "true" : undefined}
@@ -236,7 +233,7 @@ export default function DomainSwitcherMenu({
       {onCreateDomain !== null && (
         <>
           <DropdownMenu.Separator className={MENU_SEPARATOR} />
-          <DropdownMenu.Item className={ROW} onSelect={onCreateDomain}>
+          <DropdownMenu.Item className={ITEM_CLASSES} onSelect={onCreateDomain}>
             <Plus
               aria-hidden="true"
               size={16}

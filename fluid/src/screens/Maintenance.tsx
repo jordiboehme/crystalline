@@ -220,18 +220,17 @@ export default function Maintenance() {
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h1 className="text-display">
-            Maintenance - what the knowledge needs next
-          </h1>
+          <h1 className="text-display">Maintenance</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {/*
               What was actually swept, since the filters below narrow the
               request rather than the page: "every registered domain" is a
               claim, and it stops being true the moment one of them is set.
             */}
+            What the knowledge needs next:{" "}
             {scoped
-              ? "A sweep of what the filter names"
-              : "A sweep of every registered domain"}
+              ? "a sweep of what the filter names"
+              : "a sweep of every registered domain"}
             , ranked. Reading it changes nothing: a finding names what to go and
             read, and the work mostly happens there.
           </p>

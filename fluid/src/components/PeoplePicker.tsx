@@ -163,7 +163,7 @@ export function PeoplePicker({
   };
 
   return (
-    <div className="relative flex flex-col gap-1">
+    <div className="relative flex flex-col">
       <input
         id={id}
         role="combobox"
@@ -281,7 +281,10 @@ export function PeoplePicker({
           })}
         </ul>
       )}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
+      {/* No gap while it is empty, or the field stands higher than others. */}
+      <div
+        className={`flex flex-wrap items-center gap-2 text-sm ${noMatch || failure !== null ? "mt-1" : ""}`}
+      >
         {/*
           Only the sentence is live, so the action beside it is not read out
           with it; the region stays mounted so a new sentence is announced.

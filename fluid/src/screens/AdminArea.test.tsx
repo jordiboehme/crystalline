@@ -220,7 +220,7 @@ describe("the Administration area", () => {
     ).toBeNull();
     expect(callsTo("/users")).toHaveLength(0);
     expect(callsTo("/settings/github")).toHaveLength(0);
-    expect(document.title).toBe("Fluid");
+    expect(document.title).toBe("Not found - Fluid");
   });
 });
 

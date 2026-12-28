@@ -530,8 +530,8 @@ describe("the users table", () => {
       await screen.findByRole("button", { name: "Ada Lovelace" }),
     );
     expect(
-      await screen.findByRole("menuitem", { name: "Users" }),
-    ).toHaveAttribute("href", "/admin/users");
+      await screen.findByRole("menuitem", { name: "Administration" }),
+    ).toHaveAttribute("href", "/admin");
   });
 });
 

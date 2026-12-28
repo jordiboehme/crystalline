@@ -241,7 +241,7 @@ describe("the screens behind a lazy boundary", () => {
     expect(
       await screen.findByRole(
         "heading",
-        { name: "Maintenance - what the knowledge needs next" },
+        { name: "Maintenance" },
         { timeout: SLOW },
       ),
     ).toBeVisible();
