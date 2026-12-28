@@ -129,27 +129,47 @@ function hold(
   };
 }
 
-/** Goes to the element named `id` and holds it there (see {@link hold}). */
+/**
+ * Goes to the element named `id` and holds it there (see {@link hold}), but
+ * only on this page: the next one can have a section of the same name.
+ */
 export function landOn(id: string, article: Element | null): void {
+  const page = window.location.pathname;
   hold(
-    () => document.getElementById(id),
+    () =>
+      window.location.pathname === page ? document.getElementById(id) : null,
     () => article,
     { wait: false },
   );
 }
 
+/** Follows the section that got the focus last, if its name moves on. */
+let renamed: MutationObserver | null = null;
+
 /**
  * Hands the focus to the heading of a section, so the next Tab goes on from
  * there. `section` is the heading itself or what stands around it.
+ *
+ * After a change of the text React may draw another section into the same
+ * element. As long as the focus is still there, it goes along to the element
+ * that has the name now, also when the place is not held any more.
  */
 export function focusSection(section: Element | null): void {
   const headings = "h1, h2, h3, h4, h5, h6";
   const heading = section?.matches(headings)
     ? section
     : section?.querySelector(headings);
-  if (heading instanceof HTMLElement) {
+  if (section && heading instanceof HTMLElement) {
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
+    renamed?.disconnect();
+    const id = section.id;
+    renamed = new MutationObserver(() => {
+      if (section.id !== id && heading === document.activeElement) {
+        focusSection(document.getElementById(id));
+      }
+    });
+    renamed.observe(section, { attributeFilter: ["id"] });
   }
 }
 

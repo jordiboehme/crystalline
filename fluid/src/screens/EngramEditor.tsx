@@ -1664,6 +1664,7 @@ function Surface({
       )}
       {closing.confirming && (
         <ConfirmLeaveDialog
+          text={session.viewRef}
           hardErrors={session.hardErrors}
           onSaveAndClose={closing.saveAndClose}
           onDiscard={closing.discard}

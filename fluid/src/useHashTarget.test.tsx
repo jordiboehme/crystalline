@@ -4,13 +4,13 @@
  * away, and the person's first own move ends that.
  */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { hashId, landOn, useHashTarget } from "./useHashTarget";
+import { focusSection, hashId, landOn, useHashTarget } from "./useHashTarget";
 
 /** The ids scrolled to, in order. */
 let scrolled: string[] = [];
@@ -331,6 +331,22 @@ describe("landOn", () => {
     expect(next).toHaveFocus();
   });
 
+  it("ends when the page changes, also when the next one has the section", () => {
+    const before = window.location.pathname;
+    heading("limits");
+    landOn("limits", null);
+    try {
+      window.history.pushState(null, "", "/another/page");
+      lateContent();
+      expect(scrolled).toEqual(["limits"]);
+      window.history.replaceState(null, "", before);
+      lateContent();
+      expect(scrolled).toEqual(["limits"]);
+    } finally {
+      window.history.replaceState(null, "", before);
+    }
+  });
+
   it("ends when the section is gone, also when it comes back", () => {
     const limits = heading("limits");
     landOn("limits", null);
@@ -339,6 +355,50 @@ describe("landOn", () => {
     heading("limits");
     lateContent();
     expect(scrolled).toEqual(["limits"]);
+  });
+});
+
+describe("focusSection", () => {
+  function heading(id: string): HTMLElement {
+    const element = document.createElement("h2");
+    element.id = id;
+    document.body.append(element);
+    return element;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("goes along with the name when its element becomes another section", async () => {
+    const limits = heading("limits");
+    landOn("limits", null);
+    focusSection(limits);
+    // The person moves, which ends the hold; the focus stays on the heading.
+    window.dispatchEvent(new Event("wheel"));
+    for (const other of ["usage", "setup"]) {
+      const focused = document.activeElement as HTMLElement;
+      focused.id = other;
+      const next = heading("limits");
+      await waitFor(() => {
+        expect(next).toHaveFocus();
+      });
+    }
+    expect(scrolled).toEqual(["limits"]);
+  });
+
+  it("does not take the focus from where the person went", async () => {
+    const limits = heading("limits");
+    focusSection(limits);
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    limits.id = "usage";
+    heading("limits");
+    await new Promise((resolve) => {
+      setTimeout(resolve);
+    });
+    expect(field).toHaveFocus();
   });
 });
 

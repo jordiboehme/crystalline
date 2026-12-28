@@ -497,6 +497,23 @@ describe("the MANIFEST editor", () => {
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
   });
 
+  it("Escape on the question gives the focus back to the text", async () => {
+    serveEditor();
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("Route here for eng.");
+    });
+    await typeIntoBuffer(editor, "More.");
+    await screen.findByText("Unsaved changes");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await screen.findByText("Leave the editor?");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+  });
+
   it("Done asks before leaving unsaved text, and Save and leave keeps it", async () => {
     const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
     serveEditor(savingManifest(put));

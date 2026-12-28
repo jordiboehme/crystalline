@@ -9,7 +9,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter, Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -353,6 +353,25 @@ describe("what the page says about saving", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("staying gives the focus back to the text, with its caret", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    (buffer as HTMLTextAreaElement).setSelectionRange(4, 4);
+    for (const stay of ["{Escape}", "{Enter}"]) {
+      screen.getByRole("link", { name: "Elsewhere" }).focus();
+      await user.keyboard("{Enter}");
+      if (stay === "{Enter}") {
+        screen.getByRole("button", { name: "Keep editing" }).focus();
+      }
+      await user.keyboard(stay);
+      expect(dialog()).toBeNull();
+      await waitFor(() => {
+        expect(buffer).toHaveFocus();
+      });
+      expect((buffer as HTMLTextAreaElement).selectionStart).toBe(4);
+    }
+  });
+
   it("saves and leaves", async () => {
     const { user, buffer } = await joinedPage();
     await user.type(buffer, "!");
@@ -621,6 +640,72 @@ describe("what the page says about saving", () => {
       expect(dialog()).toHaveTextContent(
         "The save has not been answered yet. Leaving now loses what you typed after it, and may or may not lose the rest.",
       );
+    });
+
+    /** The question's buttons, by the element and by what they say. */
+    const buttons = () =>
+      within(screen.getByRole("dialog")).getAllByRole("button");
+
+    async function refusedUnderTheQuestion(request: { refuse: () => void }) {
+      pass(WAIT);
+      const before = buttons();
+      const names = before.map((one) => one.textContent);
+      expect(names).toEqual(["Keep editing", "Leave now"]);
+      expect(before[0]).toHaveFocus();
+      request.refuse();
+      await waitFor(() => {
+        expect(dialog()).toHaveTextContent(
+          "The save was refused, so your text is not saved. Leaving now loses it.",
+        );
+      });
+      // Nothing moves under a click or an Enter that is on its way.
+      expect(buttons()).toEqual(before);
+      expect(buttons().map((one) => one.textContent)).toEqual(names);
+      expect(before[0]).toHaveFocus();
+    }
+
+    it("a save refused under the question changes only its words, for a link", async () => {
+      const { request, user, buffer } = await saving();
+      await user.click(elsewhere());
+      await refusedUnderTheQuestion(request);
+      await user.keyboard("{Enter}");
+      expect(dialog()).toBeNull();
+      expect(buffer).toHaveValue(`${DRAFT.content}!`);
+      await waitFor(() => {
+        expect(buffer).toHaveFocus();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("the save failed");
+      // Asked again, it is the usual question.
+      await user.click(elsewhere());
+      expect(dialog()).toHaveTextContent("Your changes are not saved yet.");
+      expect(
+        screen.getByRole("button", { name: "Save and leave" }),
+      ).toBeVisible();
+    });
+
+    it("a save refused under the question changes only its words, for save and leave", async () => {
+      const request = held();
+      const { user, buffer } = await joinedPage();
+      await user.type(buffer, "!");
+      await user.click(elsewhere());
+      await user.click(screen.getByRole("button", { name: "Save and leave" }));
+      await refusedUnderTheQuestion(request);
+      await user.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(buffer).toHaveValue(`${DRAFT.content}!`);
+      // A later save is not a way out of the page.
+      await user.click(save());
+      await waitFor(() => {
+        expect(state()).toBe("saved");
+      });
+      expect(screen.queryByText("Another page")).toBeNull();
+    });
+
+    it("leaves on a yes after the refusal", async () => {
+      const { request, user } = await saving();
+      await user.click(elsewhere());
+      await refusedUnderTheQuestion(request);
+      await user.click(screen.getByRole("button", { name: "Leave now" }));
+      expect(screen.getByText("Another page")).toBeInTheDocument();
     });
 
     it("leaves no timer behind when the page goes away", async () => {

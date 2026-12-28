@@ -1502,6 +1502,9 @@ describe("the engram editor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     expect(screen.getByLabelText("Engram source")).toBeInTheDocument();
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("puts the frontmatter fields, the findings and the address in a Details rail", async () => {

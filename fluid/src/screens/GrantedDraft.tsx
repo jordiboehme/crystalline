@@ -96,8 +96,10 @@ export default function GrantedDraft(): ReactElement {
   // The way out that was answered with "Save and leave", which the question
   // is therefore not asked about again.
   const [chosen, setChosen] = useState<(() => void) | null>(null);
-  // Whether a way out has waited too long for its save.
-  const [overdue, setOverdue] = useState(false);
+  // Whether a way out has waited too long for its save, and whether that save
+  // was refused while the question about it was open.
+  const [overdue, setOverdue] = useState<false | "waiting" | "refused">(false);
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
 
   const write = useCallback((text: string) => {
     latest.current = text;
@@ -200,9 +202,11 @@ export default function GrantedDraft(): ReactElement {
       }
     },
     onError: (error: Error) => {
-      // A refused "Save and leave" stays. A link that only waited is left
-      // standing, and the question is asked about it.
-      if (guard.leaving && guard.leaving === chosen) stay();
+      // An open question stays, and says so. A refused "Save and leave"
+      // stays on the page. A link that only waited is left standing, and the
+      // question is asked about it.
+      if (guard.leaving && overdue) setOverdue("refused");
+      else if (guard.leaving && guard.leaving === chosen) stay();
       setProblem(error);
     },
   });
@@ -215,11 +219,13 @@ export default function GrantedDraft(): ReactElement {
   const asked = guard.leaving !== null && guard.leaving !== chosen && unsent;
   // A way out that the save will take once it lands.
   const waiting = guard.leaving !== null && !asked;
-  if (!waiting && overdue) setOverdue(false);
+  if (guard.leaving === null ? overdue : !waiting && overdue === "waiting") {
+    setOverdue(false);
+  }
   useEffect(() => {
     if (!waiting) return undefined;
     const timer = window.setTimeout(() => {
-      setOverdue(true);
+      setOverdue("waiting");
     }, UNANSWERED_MS);
     return () => {
       window.clearTimeout(timer);
@@ -339,6 +345,7 @@ export default function GrantedDraft(): ReactElement {
       )}
 
       <textarea
+        ref={textRef}
         aria-label={`${personLabel(draft.owner, draft.owner_display)}'s draft of ${draft.path}`}
         readOnly={!joined}
         value={buffer}
@@ -352,9 +359,16 @@ export default function GrantedDraft(): ReactElement {
       />
       {guard.leaving && (asked || overdue) && (
         <ConfirmLeaveDialog
+          text={textRef}
           hardErrors={0}
           saving={save.isPending}
-          unanswered={overdue ? (unsent ? "and-more" : "sent") : undefined}
+          unanswered={
+            overdue === "waiting"
+              ? unsent
+                ? "and-more"
+                : "sent"
+              : overdue || undefined
+          }
           onSaveAndClose={
             joined && !overdue
               ? () => {
