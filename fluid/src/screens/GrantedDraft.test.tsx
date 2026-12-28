@@ -11,10 +11,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Link, MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { JOIN_KEY_STORAGE, rememberJoin } from "../api/draftLinks";
 import { LayoutWidthContext } from "../layoutWidth";
 import GrantedDraft from "./GrantedDraft";
@@ -199,5 +199,298 @@ describe.each([
     expect(screen.getByLabelText("alice's draft of plan.md")).toHaveAttribute(
       "readonly",
     );
+  });
+});
+
+/**
+ * The joined page beside a link that leaves it, which is what a domain in the
+ * sidebar is.
+ */
+function page() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return (
+    <QueryClientProvider client={client}>
+      <Link to="/elsewhere">Elsewhere</Link>
+      <Routes>
+        <Route path="/draft/:token" element={<GrantedDraft />} />
+        <Route path="*" element={<p>Another page</p>} />
+      </Routes>
+    </QueryClientProvider>
+  );
+}
+
+describe("what the page says about saving", () => {
+  const LABEL = "alice's draft of plan.md";
+
+  /** What each save sends, and how it is answered. */
+  let sent: { content: string; checksum: string }[] = [];
+  let answer: (count: number) => Promise<never>;
+  const saved = (count: number) =>
+    Promise.resolve({
+      ...DRAFT,
+      checksum: `c${String(count)}`,
+      joined: "landed in alice's draft",
+    } as never);
+
+  beforeEach(() => {
+    sent = [];
+    answer = saved;
+    apiMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/draft-links/accept")
+        return Promise.resolve(DRAFT as never);
+      if (path === "/draft-links/join")
+        return Promise.resolve({ ...DRAFT, join_key: "key1" } as never);
+      const headers = init?.headers as Record<string, string>;
+      const body = JSON.parse(init?.body as string) as { content: string };
+      sent.push({
+        content: body.content,
+        checksum: headers["If-Match"] ?? "",
+      });
+      return answer(sent.length);
+    });
+  });
+
+  async function joinedPage() {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/draft/dl_token"]}>
+        {page()}
+      </MemoryRouter>,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Join this draft" }),
+    );
+    const buffer = await screen.findByLabelText(LABEL);
+    await waitFor(() => {
+      expect(buffer).not.toHaveAttribute("readonly");
+    });
+    return { user, buffer };
+  }
+
+  const state = () =>
+    document
+      .querySelector("[data-save-state]")
+      ?.getAttribute("data-save-state");
+  const save = () => screen.getByRole("button", { name: "Save" });
+  const dialog = () => screen.queryByRole("dialog");
+
+  /** A save that waits until the test lets it go. */
+  function held() {
+    let release: () => void = () => undefined;
+    let refuse: () => void = () => undefined;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = () => {
+        resolve();
+      };
+      refuse = () => {
+        reject(new ApiProblem(500, "internal", "the save failed"));
+      };
+    });
+    answer = (count) =>
+      count === 1 ? gate.then(() => saved(1)) : saved(count);
+    return {
+      release: () => {
+        act(release);
+      },
+      refuse: () => {
+        act(refuse);
+      },
+    };
+  }
+
+  function unload(): boolean {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it("typing after a save says there are unsaved changes", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    expect(state()).toBe("unsaved");
+    await user.click(save());
+    expect(
+      await screen.findByText("landed in alice's draft"),
+    ).toBeInTheDocument();
+    expect(state()).toBe("saved");
+    await user.type(buffer, "?");
+    expect(state()).toBe("unsaved");
+    expect(screen.queryByText("landed in alice's draft")).toBeNull();
+    await user.type(buffer, "{Backspace}");
+    expect(state()).toBe("saved");
+  });
+
+  it("text typed while a save runs stays unsaved", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    expect(state()).toBe("saving");
+    await user.type(buffer, " more");
+    request.release();
+    await waitFor(() => {
+      expect(state()).toBe("unsaved");
+    });
+    expect(buffer).toHaveValue(`${DRAFT.content}! more`);
+    expect(screen.queryByText("landed in alice's draft")).toBeNull();
+  });
+
+  it("leaving with unsaved text asks first, and staying keeps it", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(dialog()).toBeNull();
+    expect(screen.getByLabelText(LABEL)).toHaveValue(`${DRAFT.content}!`);
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(screen.getByText("Another page")).toBeInTheDocument();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("saves and leaves", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    expect(await screen.findByText("Another page")).toBeInTheDocument();
+    expect(sent.map((one) => one.content)).toEqual([`${DRAFT.content}!`]);
+  });
+
+  it("saves what was typed during a save before it leaves", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    await user.type(buffer, "?");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    // One save at a time: the second waits for the first one's checksum.
+    expect(sent).toHaveLength(1);
+    request.release();
+    expect(await screen.findByText("Another page")).toBeInTheDocument();
+    expect(sent[1]).toEqual({
+      content: `${DRAFT.content}!?`,
+      checksum: '"c1"',
+    });
+  });
+
+  it("asks while a save of typed-back text is still on its way", async () => {
+    held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    await user.type(buffer, "{Backspace}");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    expect(dialog()).not.toBeNull();
+    expect(unload()).toBe(true);
+  });
+
+  it("stays when the save it was leaving on is refused", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    await user.type(buffer, "?");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    request.refuse();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the save failed",
+    );
+    expect(screen.getByLabelText(LABEL)).toHaveValue(`${DRAFT.content}!?`);
+    expect(sent).toHaveLength(1);
+    // A later save is not a way out of the page.
+    await user.click(save());
+    await waitFor(() => {
+      expect(state()).toBe("saved");
+    });
+    expect(screen.queryByText("Another page")).toBeNull();
+  });
+
+  it("a refused save is announced, keeps the text and still asks", async () => {
+    answer = () =>
+      Promise.reject(new ApiProblem(500, "internal", "the save failed"));
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the save failed",
+    );
+    expect(buffer).toHaveValue(`${DRAFT.content}!`);
+    expect(state()).toBe("unsaved");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("leaving after a save asks nothing", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    await screen.findByText("landed in alice's draft");
+    expect(unload()).toBe(false);
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    expect(dialog()).toBeNull();
+    expect(screen.getByText("Another page")).toBeInTheDocument();
+  });
+
+  it("closing the tab with unsaved text is held back", async () => {
+    const { user, buffer } = await joinedPage();
+    expect(unload()).toBe(false);
+    await user.type(buffer, "!");
+    expect(unload()).toBe(true);
+  });
+
+  it("keeps unsaved text through the end of the join, and a new join", async () => {
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    act(() => {
+      rememberJoin(null);
+    });
+    expect(state()).toBe("unsaved");
+    expect(unload()).toBe(true);
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    // Nothing here can save it now, so the question does not offer to.
+    expect(screen.queryByRole("button", { name: "Save and leave" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await user.click(screen.getByRole("button", { name: "Join this draft" }));
+    await screen.findByRole("button", { name: "Save" });
+    expect(screen.getByLabelText(LABEL)).toHaveValue(`${DRAFT.content}!`);
+    expect(state()).toBe("unsaved");
+  });
+
+  it("asks before Back leaves", async () => {
+    window.history.replaceState(null, "", "/elsewhere");
+    const user = userEvent.setup();
+    render(<BrowserRouter>{page()}</BrowserRouter>);
+    act(() => {
+      window.history.pushState({ idx: 1 }, "", "/draft/dl_token");
+      window.dispatchEvent(
+        new PopStateEvent("popstate", { state: { idx: 1 } }),
+      );
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Join this draft" }),
+    );
+    await screen.findByRole("button", { name: "Save" });
+    await user.type(screen.getByLabelText(LABEL), "!");
+    act(() => {
+      window.history.back();
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(window.location.pathname).toBe("/draft/dl_token");
+    expect(screen.getByLabelText(LABEL)).toHaveValue(`${DRAFT.content}!`);
+    act(() => {
+      window.history.back();
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Discard changes" }),
+    );
+    expect(await screen.findByText("Another page")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/elsewhere");
   });
 });

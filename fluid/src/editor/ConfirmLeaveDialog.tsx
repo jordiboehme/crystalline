@@ -31,8 +31,11 @@ import { BUTTON } from "../components/primitives";
 export interface ConfirmLeaveDialogProps {
   /** How many hard errors hold the save back, or zero when none do. */
   hardErrors: number;
-  /** Save the buffer, and leave on the server's receipt. */
-  onSaveAndClose: () => void;
+  /**
+   * Save the buffer, and leave on the server's receipt. Left out where the
+   * buffer cannot be saved any more, and then the answer is not offered.
+   */
+  onSaveAndClose?: (() => void) | undefined;
   /** Leave without saving, and take the recovery draft with it. */
   onDiscard: () => void;
   /** Stay here. The dialog closes and nothing else happens. */
@@ -73,7 +76,9 @@ export function ConfirmLeaveDialog({
               ? `${String(hardErrors)} hard ${
                   hardErrors === 1 ? "error blocks" : "errors block"
                 } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
-              : "Your changes are not saved yet. Save and leave writes them. Discard changes throws them away."}
+              : onSaveAndClose
+                ? "Your changes are not saved yet. Save and leave writes them. Discard changes throws them away."
+                : "Your changes are not saved yet. Discard changes throws them away."}
           </Dialog.Description>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button
@@ -90,14 +95,16 @@ export function ConfirmLeaveDialog({
             >
               Discard changes
             </button>
-            <button
-              type="button"
-              autoFocus
-              onClick={onSaveAndClose}
-              className={BUTTON.primary}
-            >
-              Save and leave
-            </button>
+            {onSaveAndClose && (
+              <button
+                type="button"
+                autoFocus
+                onClick={onSaveAndClose}
+                className={BUTTON.primary}
+              >
+                Save and leave
+              </button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

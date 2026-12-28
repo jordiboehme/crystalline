@@ -20,12 +20,16 @@
  * the editor's whole chunk in to provide none of them would tax the one screen
  * most likely to be opened cold, from a link, by somebody who has never loaded
  * this app before.
+ *
+ * Saving is told by comparing the buffer with the last text the server took,
+ * so text typed while a save was on its way counts as not saved. While there
+ * is such text, leaving asks first.
  */
 
 import { usePageTitle } from "../usePageTitle";
 import { useMutation } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
 import type { HeldJoin } from "../api/draftLinks";
@@ -40,6 +44,10 @@ import {
 import type { AcceptedDraft } from "../api/model";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { BUTTON } from "../components/primitives";
+import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
+import { SaveState } from "../editor/SaveState";
+import { useLeaveGuard } from "./useLeaveGuard";
 
 /**
  * Whether a held join is a join to THIS draft.
@@ -59,14 +67,13 @@ function sameDraft(held: HeldJoin, draft: AcceptedDraft): boolean {
   );
 }
 
-const BUTTON_CLASSES =
-  "rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
-
 export default function GrantedDraft(): ReactElement {
   const { token = "" } = useParams();
   const [draft, setDraft] = useState<AcceptedDraft | null>(null);
   const [buffer, setBuffer] = useState("");
   const [checksum, setChecksum] = useState("");
+  // The last text the server took, or handed over.
+  const [stored, setStored] = useState("");
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // The draft this window is inside, if any - which need not be THIS one. A
@@ -76,6 +83,16 @@ export default function GrantedDraft(): ReactElement {
   // rather than merely counted.
   const [held, setHeld] = useState<HeldJoin | null>(() => heldJoin());
   const joined = held !== null && draft !== null && sameDraft(held, draft);
+  const dirty = draft !== null && buffer !== stored;
+  // The buffer as it is now, for the answer of a save that started earlier.
+  const latest = useRef("");
+  // Where to go once the save asked for on the way out has landed.
+  const afterSave = useRef<(() => void) | null>(null);
+
+  const write = useCallback((text: string) => {
+    latest.current = text;
+    setBuffer(text);
+  }, []);
 
   // The same event the frame's bar fires on, because the bar is where Leave
   // lives: a screen that did not listen would keep an editable buffer and a
@@ -93,7 +110,8 @@ export default function GrantedDraft(): ReactElement {
   /** Take what a link or a join answered with, and settle the whole screen on it. */
   const settle = (opened: AcceptedDraft): void => {
     setDraft(opened);
-    setBuffer(opened.content);
+    write(opened.content);
+    setStored(opened.content);
     setChecksum(opened.checksum);
     setProblem(null);
   };
@@ -117,7 +135,14 @@ export default function GrantedDraft(): ReactElement {
   const join = useMutation({
     mutationFn: () => joinDraft(token),
     onSuccess: (opened) => {
-      settle(opened);
+      // A join never replaces text that is not saved. The old checksum stays
+      // with it, so a save is refused if the draft moved on meanwhile.
+      if (dirty) {
+        setDraft(opened);
+        setProblem(null);
+      } else {
+        settle(opened);
+      }
       if (opened.join_key) {
         // `rememberJoin` fires the change event and the listener above turns
         // it into this screen's state: one path in, rather than a second copy
@@ -138,7 +163,7 @@ export default function GrantedDraft(): ReactElement {
   });
 
   const save = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (sent: { text: string; checksum: string }) => {
       // Re-read rather than close over the state: Leave can have happened in
       // the bar between the button being drawn and being pressed, and a save
       // aimed at a join that has ended must fail here rather than at the
@@ -147,25 +172,52 @@ export default function GrantedDraft(): ReactElement {
       if (!now || !draft || !sameDraft(now, draft)) {
         throw new Error("this window is not inside that draft any more");
       }
-      return saveJoinedDraft(now, buffer, checksum);
+      return saveJoinedDraft(now, sent.text, sent.checksum);
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, sent) => {
+      setStored(sent.text);
       setChecksum(saved.checksum);
       setProblem(null);
-      setNotice(saved.joined ?? "Saved");
+      setNotice(saved.joined ?? null);
+      const go = afterSave.current;
+      if (!go) return;
+      if (latest.current === sent.text) {
+        afterSave.current = null;
+        go();
+      } else {
+        save.mutate({ text: latest.current, checksum: saved.checksum });
+      }
     },
     onError: (error: Error) => {
-      setNotice(null);
+      afterSave.current = null;
       setProblem(error);
     },
   });
+
+  // Text on its way is not saved yet either.
+  const guard = useLeaveGuard(dirty || save.isPending);
+  const saveNow = () => {
+    save.mutate({ text: buffer, checksum });
+  };
+  const saveAndLeave = (go: () => void) => {
+    guard.stay();
+    if (save.isPending) {
+      // One save at a time: this one's answer carries the next checksum.
+      afterSave.current = go;
+    } else if (dirty) {
+      afterSave.current = go;
+      saveNow();
+    } else {
+      go();
+    }
+  };
 
   // The name the page itself shows: the draft's path, or the placeholder.
   usePageTitle(draft ? draft.path : "A shared draft");
   if (!draft) {
     return (
       <section className="flex flex-col gap-2">
-        <h1 className="text-lg font-semibold">A shared draft</h1>
+        <h1 className="text-display">A shared draft</h1>
         {problem ? (
           <ProblemNotice
             error={problem}
@@ -183,38 +235,43 @@ export default function GrantedDraft(): ReactElement {
   return (
     <section className="flex flex-col gap-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-semibold">{draft.path}</h1>
+        <div className="min-w-0">
+          <h1 className="text-display wrap-anywhere">{draft.path}</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             <span title={draft.owner}>
               {`${personLabel(draft.owner, draft.owner_display)}'s draft in ${draft.domain}, shared with you.`}
             </span>
           </p>
         </div>
-        {draft.editable && !joined && (
-          <button
-            type="button"
-            disabled={join.isPending}
-            onClick={() => {
-              join.mutate();
-            }}
-            className={BUTTON_CLASSES}
-          >
-            Join this draft
-          </button>
-        )}
-        {joined && (
-          <button
-            type="button"
-            disabled={save.isPending}
-            onClick={() => {
-              save.mutate();
-            }}
-            className={BUTTON_CLASSES}
-          >
-            Save
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {(joined || dirty) && (
+            <SaveState
+              state={save.isPending ? "saving" : dirty ? "unsaved" : "saved"}
+            />
+          )}
+          {draft.editable && !joined && (
+            <button
+              type="button"
+              disabled={join.isPending}
+              onClick={() => {
+                join.mutate();
+              }}
+              className={BUTTON.secondary}
+            >
+              Join this draft
+            </button>
+          )}
+          {joined && (
+            <button
+              type="button"
+              disabled={save.isPending}
+              onClick={saveNow}
+              className={BUTTON.primary}
+            >
+              Save
+            </button>
+          )}
+        </div>
       </header>
 
       {draft.reason && (
@@ -231,7 +288,7 @@ export default function GrantedDraft(): ReactElement {
           className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
-      {notice && !problem && (
+      {notice && !problem && !dirty && !save.isPending && (
         <p className="text-sm text-slate-500 dark:text-slate-400">{notice}</p>
       )}
 
@@ -240,11 +297,34 @@ export default function GrantedDraft(): ReactElement {
         readOnly={!joined}
         value={buffer}
         onChange={(event) => {
-          setBuffer(event.target.value);
+          write(event.target.value);
         }}
         rows={24}
         className="w-full rounded border border-slate-300 bg-transparent p-2 font-mono text-sm focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:border-slate-700 dark:focus-visible:ring-accent-400"
       />
+      {guard.leaving && (
+        <ConfirmLeaveDialog
+          hardErrors={0}
+          onSaveAndClose={
+            joined
+              ? () => {
+                  if (guard.leaving) saveAndLeave(guard.leaving);
+                }
+              : undefined
+          }
+          onDiscard={() => {
+            const go = guard.leaving;
+            afterSave.current = null;
+            write(stored);
+            guard.stay();
+            go?.();
+          }}
+          onKeepEditing={() => {
+            afterSave.current = null;
+            guard.stay();
+          }}
+        />
+      )}
     </section>
   );
 }
