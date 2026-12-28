@@ -215,8 +215,8 @@ interface ShareAction {
    */
   waiting: string | null;
   /**
-   * Read the domain's changes again, where that read failed and nothing else
-   * can answer for it; null everywhere else.
+   * Read the changes again, where a read of them failed and there is nothing
+   * to share; null everywhere else.
    */
   retry: (() => void) | null;
 }
@@ -251,6 +251,30 @@ const NO_SHARE: ShareAction = {
  * resolves per observer.
  */
 const PROBE_STALE_MS = SYNC_SUMMARY_STALE_MS;
+
+/**
+ * The failure of a read, kept while a retry of it runs. react-query clears the
+ * error of a read with no data for as long as it reads again, and a button
+ * that says "Looking" then would say it of a read that has just failed.
+ */
+function useReadFailure(
+  query: {
+    error: Error | null;
+    data: unknown;
+    errorUpdateCount: number;
+  },
+  key: string,
+): Error | null {
+  const [seen, setSeen] = useState<{ key: string; error: Error } | null>(null);
+  if (query.error !== null && seen?.error !== query.error) {
+    setSeen({ key, error: query.error });
+  }
+  if (query.error !== null) {
+    return query.error;
+  }
+  const retrying = query.data === undefined && query.errorUpdateCount > 0;
+  return retrying && seen?.key === key ? seen.error : null;
+}
 
 /**
  * The three reads behind the share action, and what they add up to.
@@ -345,8 +369,13 @@ function useShareAction(): ShareAction {
   });
   // A domain with no origin answers 404, and that is not a dead end: the
   // question widens to the whole instance, which is the one somebody standing
-  // in a local domain and pressing Share would have meant anyway.
-  const instanceWide = routeDomain === "" || status.isError;
+  // in a local domain and pressing Share would have meant anyway. Any other
+  // failure widens it too, and is said where the instance has nothing either.
+  const statusError = useReadFailure(status, routeDomain);
+  const noOrigin =
+    statusError instanceof ApiProblem && statusError.status === 404;
+  const unread = !noOrigin && statusError !== null && status.data === undefined;
+  const instanceWide = routeDomain === "" || noOrigin || unread;
   // A sharer of this one domain only has no instance-wide question to ask.
   const domainSharerOnly = !capabilities.canShare;
 
@@ -366,22 +395,13 @@ function useShareAction(): ShareAction {
       connection.data?.connected !== false,
   });
 
-  // Such a sharer has nowhere to widen to, so a failed read is said here
-  // rather than taking the button away. A 404 is no failure: no origin.
-  if (
-    visible &&
-    domainSharerOnly &&
-    status.isError &&
-    !(status.error instanceof ApiProblem && status.error.status === 404)
-  ) {
-    return {
-      ...NO_SHARE,
-      visible: true,
-      reason: `The changes in ${routeDomain} could not be read. Press to try again.`,
-      retry: () => void status.refetch(),
-    };
-  }
-  if (!visible || (instanceWide && domainSharerOnly)) {
+  const summaryFailure = useReadFailure(summary, "");
+  const summaryError =
+    instanceWide && summary.data === undefined ? summaryFailure : null;
+
+  // A sharer of this one domain has nowhere to widen to, so a failed read is
+  // said on the button rather than taking it away.
+  if (!visible || (domainSharerOnly && instanceWide && !unread)) {
     return NO_SHARE;
   }
   // Said before anything about what is waiting, because it is the one reason
@@ -415,6 +435,25 @@ function useShareAction(): ShareAction {
   const waiting = (summary.data?.domains ?? []).filter(
     (entry) => entry.localChanges > 0,
   );
+  // A read that failed is not a read still out, and the button says which one
+  // it was and reads again on a press.
+  if (waiting.length === 0 && (unread || summaryError !== null)) {
+    return {
+      ...NO_SHARE,
+      visible: true,
+      // With no failure of the summary to quote, it is the domain's own.
+      reason:
+        unread || summaryError === null
+          ? `The changes in ${routeDomain} could not be read. Press to try again.`
+          : // The server's own sentence: the reachable case is GitHub switched
+            // off, which says so and says where to turn it on.
+            `${problemDetail(summaryError).replace(/\.$/, "")}. Press to try again.`,
+      retry: () => {
+        if (routeDomain !== "") void status.refetch();
+        if (!domainSharerOnly) void summary.refetch();
+      },
+    };
+  }
   const total = waiting.reduce((sum, entry) => sum + entry.localChanges, 0);
   // The pairing is summed over the domains that ANSWERED with an owned count,
   // both halves of it: a row that said nothing about ownership contributes to
@@ -437,16 +476,9 @@ function useShareAction(): ShareAction {
     reason:
       waiting.length > 0
         ? null
-        : summary.isError
-          ? // A read that failed is not a read still out: retries have been
-            // spent and nothing else is coming, so LOOKING would be a
-            // permanent lie. The server's own sentence is better than a house
-            // one - the reachable case is GitHub switched off, which says so
-            // and says where to turn it on.
-            problemDetail(summary.error)
-          : summary.data === undefined
-            ? LOOKING
-            : "Nothing to share",
+        : summary.data === undefined
+          ? LOOKING
+          : "Nothing to share",
     count: waiting.length > 0 ? shareBadgeCount(owned, total) : null,
     waiting:
       waiting.length > 0 ? ownedPhrase(owned, known, "unshared changes") : null,

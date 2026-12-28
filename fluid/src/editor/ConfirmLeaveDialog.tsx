@@ -36,15 +36,36 @@ export interface ConfirmLeaveDialogProps {
    * buffer cannot be saved any more, and then the answer is not offered.
    */
   onSaveAndClose?: (() => void) | undefined;
+  /** Whether a save is on its way, which leaving cannot call back. */
+  saving?: boolean;
   /** Leave without saving, and take the recovery draft with it. */
   onDiscard: () => void;
   /** Stay here. The dialog closes and nothing else happens. */
   onKeepEditing: () => void;
 }
 
+/** What the two ways out do with text that is not saved. */
+function unsavedWords(saving: boolean, canSave: boolean): string {
+  if (saving) {
+    return [
+      "A save is running and will still be written.",
+      ...(canSave
+        ? ["Save and leave also writes what you typed after it."]
+        : []),
+      "Discard changes throws away only what you typed after it.",
+    ].join(" ");
+  }
+  return [
+    "Your changes are not saved yet.",
+    ...(canSave ? ["Save and leave writes them."] : []),
+    "Discard changes throws them away.",
+  ].join(" ");
+}
+
 export function ConfirmLeaveDialog({
   hardErrors,
   onSaveAndClose,
+  saving = false,
   onDiscard,
   onKeepEditing,
 }: ConfirmLeaveDialogProps): ReactElement {
@@ -76,9 +97,7 @@ export function ConfirmLeaveDialog({
               ? `${String(hardErrors)} hard ${
                   hardErrors === 1 ? "error blocks" : "errors block"
                 } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
-              : onSaveAndClose
-                ? "Your changes are not saved yet. Save and leave writes them. Discard changes throws them away."
-                : "Your changes are not saved yet. Discard changes throws them away."}
+              : unsavedWords(saving, onSaveAndClose !== undefined)}
           </Dialog.Description>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button

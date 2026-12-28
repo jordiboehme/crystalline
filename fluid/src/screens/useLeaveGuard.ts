@@ -5,14 +5,18 @@
  * `navigate()` goes through the navigator's `push` or `replace`, so those two
  * are wrapped while there is something to lose: a sidebar link, the palette
  * and the search box are all asked about. Back is heard at `backGates`, ahead
- * of the router. Closing or reloading the tab is the browser's own question.
+ * of the router, and a way out that is no navigation at `leaveGate`. Closing
+ * or reloading the tab is the browser's own question.
+ *
+ * Only one guard may be active at a time: it puts back the `push` and
+ * `replace` it found, so a second one released out of order would undo it.
  */
 
 import { useContext, useEffect, useState } from "react";
 import { UNSAFE_NavigationContext, useLocation } from "react-router";
 import type { Navigator } from "react-router";
 
-import { backGates } from "../backGates";
+import { backGates, leaveGate } from "../backGates";
 
 export interface LeaveGuard {
   /** The navigation that is waiting for an answer: call it to go. */
@@ -73,15 +77,21 @@ export function useLeaveGuard(holding: boolean): LeaveGuard {
   const { navigator, basename } = useContext(UNSAFE_NavigationContext);
   const { pathname } = useLocation();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  // Nothing left to lose, so no question outlives it.
+  if (!holding && leaving !== null) {
+    setLeaving(null);
+  }
 
   useEffect(() => {
     if (!holding) {
       return undefined;
     }
     const here = basename === "/" ? pathname : `${basename}${pathname}`;
-    const release = holdNavigator(navigator, here, (go) => {
+    const ask = (go: () => void) => {
       setLeaving(() => go);
-    });
+    };
+    const release = holdNavigator(navigator, here, ask);
+    leaveGate.ask = ask;
 
     const at = historyIndex();
     let restoring = false;
@@ -92,6 +102,8 @@ export function useLeaveGuard(holding: boolean): LeaveGuard {
         return;
       }
       const now = historyIndex();
+      // An entry the router did not number cannot be stepped back from, so
+      // Back goes through without a question. No way to reach one is known.
       if (at === null || now === null || now === at) {
         return;
       }
@@ -99,7 +111,7 @@ export function useLeaveGuard(holding: boolean): LeaveGuard {
       event.stopImmediatePropagation();
       restoring = true;
       window.history.go(at - now);
-      setLeaving(() => () => {
+      ask(() => {
         backGates.delete(onBack);
         window.history.go(now - at);
       });
@@ -111,6 +123,7 @@ export function useLeaveGuard(holding: boolean): LeaveGuard {
     window.addEventListener("beforeunload", onUnload);
     return () => {
       release();
+      leaveGate.ask = null;
       backGates.delete(onBack);
       window.removeEventListener("beforeunload", onUnload);
     };

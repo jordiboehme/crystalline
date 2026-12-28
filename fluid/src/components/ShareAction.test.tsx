@@ -712,6 +712,104 @@ describe("the top bar's share action", () => {
     ).toHaveTextContent("Nothing to share");
   });
 
+  describe("a failed read, for an admin", () => {
+    const failed = () => {
+      throw new ApiProblem(500, "internal", "the read failed");
+    };
+
+    async function open(routes: Record<string, Answer>) {
+      serve({
+        "/settings/github": () => githubStatus(),
+        ...domainScreenRoutes("eng"),
+        ...routes,
+      });
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      return action;
+    }
+
+    const tooltip = (text: string) =>
+      waitFor(
+        () => {
+          expect(screen.getByRole("tooltip")).toHaveTextContent(text);
+        },
+        { timeout: 4000 },
+      );
+
+    it("says so where both reads failed, and reads both again", async () => {
+      const action = await open({
+        "/domains/eng/sync": failed,
+        "/sync": failed,
+      });
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+      const before = [reads("/domains/eng/sync"), reads("/sync")];
+      await userEvent.click(action);
+      await waitFor(() => {
+        expect(reads("/domains/eng/sync")).toBeGreaterThan(before[0]!);
+        expect(reads("/sync")).toBeGreaterThan(before[1]!);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }, 15000);
+
+    it("says so where only the domain failed and nothing else waits", async () => {
+      await open({
+        "/domains/eng/sync": failed,
+        "/sync": () => summaryResponse([summaryEntry("ops", 0)]),
+      });
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+    });
+
+    it("keeps the picker where the summary has changes", async () => {
+      const action = await open({
+        "/domains/eng/sync": failed,
+        "/sync": () => summaryResponse([summaryEntry("ops", 1)]),
+      });
+      await waitFor(() => {
+        expect(action).toHaveTextContent("1");
+      });
+      await userEvent.click(action);
+      expect(
+        await screen.findByRole("button", { name: "ops - 1 pending change" }),
+      ).toBeVisible();
+    });
+
+    it("does not say it is looking while a failed read runs again", async () => {
+      let hang = false;
+      const read = () =>
+        hang ? (new Promise(() => undefined) as never) : failed();
+      const action = await open({
+        "/domains/eng/sync": read,
+        "/sync": read,
+      });
+      await tooltip("The changes in eng could not be read.");
+      hang = true;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("The changes in eng could not be read.");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("Looking");
+    }, 15000);
+
+    it("offers to try again where the summary failed outside a domain", async () => {
+      serve({ "/settings/github": () => githubStatus(), "/sync": failed });
+      renderApp("/");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("the read failed. Press to try again.");
+      const before = reads("/sync");
+      await userEvent.click(action);
+      await waitFor(() => {
+        expect(reads("/sync")).toBeGreaterThan(before);
+      });
+    }, 15000);
+  });
+
   it("falls back to the whole instance inside a domain with no origin", async () => {
     serve({
       "/settings/github": () => githubStatus(),

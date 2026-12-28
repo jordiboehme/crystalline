@@ -13,3 +13,20 @@ window.addEventListener("popstate", (event) => {
     gate(event);
   }
 });
+
+/**
+ * The way out that is no navigation, such as logging out: a page with unsaved
+ * text puts its question here while it has any.
+ */
+export const leaveGate: { ask: ((go: () => void) => void) | null } = {
+  ask: null,
+};
+
+/** Take that way out, after the page's question where there is one. */
+export function leaveThrough(go: () => void): void {
+  if (leaveGate.ask) {
+    leaveGate.ask(go);
+  } else {
+    go();
+  }
+}

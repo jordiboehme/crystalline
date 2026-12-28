@@ -38,6 +38,7 @@ import { DropdownMenu } from "radix-ui";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { Link, useMatch } from "react-router";
 
+import { leaveThrough } from "../backGates";
 import { useAuth } from "../auth/AuthContext";
 import { HANDBOOK_URL } from "../handbook";
 import { useLargeText } from "../layoutText";
@@ -380,7 +381,7 @@ export default function AvatarMenuBody({
           <DropdownMenu.Item
             className={ITEM_CLASSES}
             onSelect={() => {
-              void logout();
+              leaveThrough(() => void logout());
             }}
           >
             <LogOut {...glyph} className={ICON} />

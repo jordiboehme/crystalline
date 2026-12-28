@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
 import { ApiProblem, api, setCsrfToken } from "../api/client";
+import { leaveGate } from "../backGates";
 import { FOCUS_HEADING } from "../focusHeading";
 import { defined } from "../test/assert";
 import {
@@ -724,6 +725,34 @@ describe("the layout", () => {
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");
     });
+  });
+
+  it("asks the page with unsaved text before it logs out", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture(), csrf: "sess" }),
+      "/auth/logout": () => ({ ok: true }),
+      "/domains": domainsResponse,
+    });
+    const asked: (() => void)[] = [];
+    leaveGate.ask = (go) => {
+      asked.push(go);
+    };
+
+    renderApp("/");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ada Lovelace" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    const loggedOut = () =>
+      apiMock.mock.calls.some((call) => call[0] === "/auth/logout");
+    expect(asked).toHaveLength(1);
+    expect(loggedOut()).toBe(false);
+    act(() => {
+      asked[0]?.();
+    });
+    expect(loggedOut()).toBe(true);
+    leaveGate.ask = null;
   });
 
   it("ends the session and asks who you are again", async () => {

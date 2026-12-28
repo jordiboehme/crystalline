@@ -23,7 +23,8 @@
  *
  * Saving is told by comparing the buffer with the last text the server took,
  * so text typed while a save was on its way counts as not saved. While there
- * is such text, leaving asks first.
+ * is such text, leaving asks first. A way out taken while the save of all of
+ * it is running is not asked about: it waits and is taken when the save lands.
  */
 
 import { usePageTitle } from "../usePageTitle";
@@ -44,6 +45,7 @@ import {
 import type { AcceptedDraft } from "../api/model";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { ApiProblem } from "../api/client";
 import { BUTTON } from "../components/primitives";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
 import { SaveState } from "../editor/SaveState";
@@ -179,12 +181,14 @@ export default function GrantedDraft(): ReactElement {
       setChecksum(saved.checksum);
       setProblem(null);
       setNotice(saved.joined ?? null);
-      const go = afterSave.current;
-      if (!go) return;
+      // A way out asked for later stands for the one before it.
+      if (guard.leaving) afterSave.current = null;
       if (latest.current === sent.text) {
+        const go = afterSave.current ?? guard.leaving;
         afterSave.current = null;
-        go();
-      } else {
+        guard.stay();
+        go?.();
+      } else if (afterSave.current) {
         save.mutate({ text: latest.current, checksum: saved.checksum });
       }
     },
@@ -196,6 +200,9 @@ export default function GrantedDraft(): ReactElement {
 
   // Text on its way is not saved yet either.
   const guard = useLeaveGuard(dirty || save.isPending);
+  // What leaving now would throw away: with a save running, only the text
+  // that is not on its way.
+  const unsent = save.isPending ? buffer !== save.variables.text : dirty;
   const saveNow = () => {
     save.mutate({ text: buffer, checksum });
   };
@@ -244,7 +251,7 @@ export default function GrantedDraft(): ReactElement {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {(joined || dirty) && (
+          {(joined || dirty || save.isPending) && (
             <SaveState
               state={save.isPending ? "saving" : dirty ? "unsaved" : "saved"}
             />
@@ -288,6 +295,12 @@ export default function GrantedDraft(): ReactElement {
           className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
+      {problem instanceof ApiProblem && problem.status === 412 && (
+        <p className="text-sm">
+          The draft changed since you opened it. Copy your text, then open the
+          link again.
+        </p>
+      )}
       {notice && !problem && !dirty && !save.isPending && (
         <p className="text-sm text-slate-500 dark:text-slate-400">{notice}</p>
       )}
@@ -298,13 +311,17 @@ export default function GrantedDraft(): ReactElement {
         value={buffer}
         onChange={(event) => {
           write(event.target.value);
+          // Typing again means staying.
+          guard.stay();
+          afterSave.current = null;
         }}
         rows={24}
         className="w-full rounded border border-slate-300 bg-transparent p-2 font-mono text-sm focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:border-slate-700 dark:focus-visible:ring-accent-400"
       />
-      {guard.leaving && (
+      {guard.leaving && unsent && (
         <ConfirmLeaveDialog
           hardErrors={0}
+          saving={save.isPending}
           onSaveAndClose={
             joined
               ? () => {
@@ -315,7 +332,8 @@ export default function GrantedDraft(): ReactElement {
           onDiscard={() => {
             const go = guard.leaving;
             afterSave.current = null;
-            write(stored);
+            // What is on its way is written all the same.
+            write(save.isPending ? save.variables.text : stored);
             guard.stay();
             go?.();
           }}

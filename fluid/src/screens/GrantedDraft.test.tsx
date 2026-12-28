@@ -213,8 +213,10 @@ function page() {
   return (
     <QueryClientProvider client={client}>
       <Link to="/elsewhere">Elsewhere</Link>
+      <Link to="/third">Third</Link>
       <Routes>
         <Route path="/draft/:token" element={<GrantedDraft />} />
+        <Route path="/third" element={<p>The third page</p>} />
         <Route path="*" element={<p>Another page</p>} />
       </Routes>
     </QueryClientProvider>
@@ -423,6 +425,96 @@ describe("what the page says about saving", () => {
     expect(state()).toBe("unsaved");
     await user.click(screen.getByRole("link", { name: "Elsewhere" }));
     expect(dialog()).not.toBeNull();
+  });
+
+  const elsewhere = () => screen.getByRole("link", { name: "Elsewhere" });
+
+  /** Save "!" and hold the answer. */
+  async function saving() {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    return { request, user, buffer };
+  }
+
+  it("a link pressed while the save runs leaves when it lands", async () => {
+    const { request, user } = await saving();
+    await user.click(elsewhere());
+    expect(dialog()).toBeNull();
+    expect(state()).toBe("saving");
+    request.release();
+    expect(await screen.findByText("Another page")).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("asks when the save a link waits for is refused", async () => {
+    const { request, user, buffer } = await saving();
+    await user.click(elsewhere());
+    expect(dialog()).toBeNull();
+    request.refuse();
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Your changes are not saved yet.",
+    );
+    expect(buffer).toHaveValue(`${DRAFT.content}!`);
+  });
+
+  it("typing while a link waits for the save stays", async () => {
+    const { request, user, buffer } = await saving();
+    await user.click(elsewhere());
+    await user.type(buffer, "?");
+    request.release();
+    await waitFor(() => {
+      expect(state()).toBe("unsaved");
+    });
+    expect(dialog()).toBeNull();
+    expect(screen.queryByText("Another page")).toBeNull();
+  });
+
+  it("says that newer text alone is thrown away while a save runs", async () => {
+    const { request, user, buffer } = await saving();
+    await user.type(buffer, "?");
+    await user.click(elsewhere());
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "A save is running and will still be written.",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Discard changes throws away only what you typed after it.",
+    );
+    // The save landing leaves the newer text unsaved, so the question stays.
+    request.release();
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "Your changes are not saved yet.",
+      );
+    });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a second link replaces the one a save and leave was waiting for", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(elsewhere());
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    await user.click(screen.getByRole("link", { name: "Third" }));
+    expect(dialog()).toBeNull();
+    request.release();
+    expect(await screen.findByText("The third page")).toBeInTheDocument();
+  });
+
+  it("says how to go on after a save the draft moved past", async () => {
+    answer = () =>
+      Promise.reject(new ApiProblem(412, "conflict", "the draft moved on"));
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(save());
+    expect(
+      await screen.findByText(
+        "The draft changed since you opened it. Copy your text, then open the link again.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("leaving after a save asks nothing", async () => {
