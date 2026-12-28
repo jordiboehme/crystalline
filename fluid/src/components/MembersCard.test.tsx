@@ -1362,3 +1362,30 @@ describe("the members card on a domain GitHub governs", () => {
     expect(within(card).queryByRole("status")).toBeNull();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("invite links that could not be read", () => {
+  it("is not an empty list", async () => {
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({
+          owner: "ada",
+          visibility: "private",
+          can_invite: true,
+        }),
+      "/invites": broken,
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    expect(await within(card).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The invite links could not be read.",
+    );
+  });
+});

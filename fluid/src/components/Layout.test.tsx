@@ -2710,3 +2710,95 @@ describe("the top bar on a phone", () => {
     expect(icon).toHaveFocus();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a domain list that could not be read", () => {
+  async function openSwitcher(): Promise<HTMLElement> {
+    await userEvent.click(
+      await screen.findByRole("button", { name: /switch domain$/ }),
+    );
+    return screen.findByRole("menu");
+  }
+
+  it("says the domain list could not be read", async () => {
+    serveSignedIn({
+      "/domains": broken,
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const menu = await openSwitcher();
+    expect(await within(menu).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The domains could not be read.",
+    );
+    expect(within(menu).queryByText("No domain matches.")).toBeNull();
+    expect(
+      within(menu).getByRole("menuitem", { name: /^All domains/ }),
+    ).not.toHaveTextContent("0");
+  });
+
+  it("keeps the rows from before when a later read fails", async () => {
+    let fail = false;
+    serveSignedIn({
+      "/domains": () => (fail ? broken() : twoDomainsResponse()),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    let menu = await openSwitcher();
+    await within(menu).findByRole("menuitem", { name: /^ops/ });
+    await userEvent.keyboard("{Escape}");
+    fail = true;
+    menu = await openSwitcher();
+    expect(await within(menu).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The domains could not be read.",
+    );
+    expect(within(menu).getByRole("menuitem", { name: /^ops/ })).toBeVisible();
+  });
+
+  it("says an instance with no domain has none, not that nothing matches", async () => {
+    serveSignedIn({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const menu = await openSwitcher();
+    expect(
+      await within(menu).findByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeVisible();
+    expect(within(menu).queryByText("No domain matches.")).toBeNull();
+  });
+});
+
+describe("a sidebar list that was empty and then could not be read", () => {
+  it("claims no empty instance", async () => {
+    let fail = false;
+    serveSignedIn({
+      "/domains": () => (fail ? broken() : { behavior: [], domains: [] }),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const bar = await sidebar();
+    await within(bar).findByText(
+      "No domains are registered on this instance yet.",
+    );
+    fail = true;
+    await userEvent.click(
+      screen.getByRole("button", { name: /switch domain$/ }),
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(await within(bar).findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      within(bar).queryByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeNull();
+  }, 15000);
+});

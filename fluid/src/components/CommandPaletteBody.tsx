@@ -61,6 +61,7 @@ import {
 import { usePaletteCommands } from "../commands";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, searchRoute } from "../paths";
+import { ProblemNotice } from "./ProblemNotice";
 
 /**
  * How many title matches the palette shows.
@@ -268,6 +269,29 @@ export default function CommandPaletteBody({
         placeholder="Jump to a domain, or find an engram by title"
         className="w-full border-b border-slate-200 bg-transparent px-3 py-3 text-sm outline-none dark:border-slate-800"
       />
+      {/* Above the list, not in it: cmdk takes Enter from whatever is
+          inside, so the Copy details button keeps the key to itself. */}
+      <div
+        className="flex flex-col gap-1 px-1.5 pt-1.5 empty:hidden"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.stopPropagation();
+          }
+        }}
+      >
+        {listing.error && (
+          <ProblemNotice
+            error={listing.error}
+            message="The domains could not be read."
+          />
+        )}
+        {titles.error && term === typed && (
+          <ProblemNotice
+            error={titles.error}
+            message="The titles could not be searched."
+          />
+        )}
+      </div>
       <Command.List
         label="Jump to"
         className="max-h-80 overflow-y-auto p-1.5 text-slate-900 dark:text-slate-100"
@@ -406,7 +430,7 @@ export default function CommandPaletteBody({
             Looking for titles
           </p>
         )}
-        {typed === "" && domains.length === 0 && !listing.isPending && (
+        {typed === "" && domains.length === 0 && listing.isSuccess && (
           <p className="px-2 py-1.5 text-sm text-slate-500 dark:text-slate-400">
             No domains are registered on this instance yet.
           </p>

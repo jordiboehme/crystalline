@@ -45,6 +45,7 @@ import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
 import { isOpening, useSearchLimit } from "../opened";
 import { searchTerms } from "../snippet";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function Search() {
   const [params, setParams] = useSearchParams();
@@ -181,10 +182,16 @@ export default function Search() {
         />
       </form>
 
+      {listing.error && (
+        <ProblemNotice
+          error={listing.error}
+          message="The domains could not be read."
+        />
+      )}
       <Facets
         request={request}
         domains={listing.data?.domains.map((domain) => domain.name) ?? []}
-        tags={tags.data ?? []}
+        tags={tags.data ?? tags.error ?? []}
         onChange={apply}
       />
 

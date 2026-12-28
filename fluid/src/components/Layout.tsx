@@ -1772,7 +1772,7 @@ function DomainList({
           </li>
         ))}
       </ul>
-      {domains?.length === 0 && noReflections && (
+      {domains?.length === 0 && !error && noReflections && (
         <p className="px-2.5 py-1.5 text-sm text-muted">
           No domains are registered on this instance yet.
         </p>

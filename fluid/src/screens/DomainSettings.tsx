@@ -21,6 +21,7 @@ import {
   fetchSyncStatus,
   syncStatusKey,
 } from "../api/admin";
+import { ApiProblem } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import { isNoKeptRight, keptQuery } from "../api/kept";
 import type { ManifestSections } from "../api/domain";
@@ -256,6 +257,16 @@ function Settings({
       <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[11rem_minmax(0,720px)] lg:gap-14">
         <SectionIndex links={index} hash={hash} />
         <div className="flex min-w-0 flex-col divide-y divide-hair">
+          {/* A refusal is an answer and draws nothing; anything else is
+              said, so a missing card is not read as "no members". */}
+          {members.error !== null && !isRefused(members.error) && (
+            <div className="py-8 first:pt-0 last:pb-0">
+              <ProblemNotice
+                error={members.error}
+                message="The members could not be read."
+              />
+            </div>
+          )}
           {members.data !== undefined && (
             <div
               id="members"
@@ -265,6 +276,14 @@ function Settings({
             </div>
           )}
 
+          {listing.error && (
+            <div className="py-8 first:pt-0 last:pb-0">
+              <ProblemNotice
+                error={listing.error}
+                message="The domains could not be read."
+              />
+            </div>
+          )}
           {capabilities.canShare && summary !== undefined && (
             <div
               id="review-mode"
@@ -646,4 +665,9 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
       </nav>
     </>
   );
+}
+
+/** Whether the server said no, rather than failed to say. */
+function isRefused(error: Error): boolean {
+  return error instanceof ApiProblem && [401, 403, 404].includes(error.status);
 }

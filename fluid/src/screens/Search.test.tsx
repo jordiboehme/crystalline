@@ -27,7 +27,7 @@ import {
 } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { answersFor, domainsResponse } from "../test/harness";
 import Search from "./Search";
 
@@ -377,5 +377,26 @@ describe("the search screen", () => {
     const row = screen.getByRole("link", { name: /Alpha/ });
     expect(row.querySelector("b")).toBeNull();
     expect(row.textContent).toContain("<b>rule</b>");
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("search filters that could not be read", () => {
+  it("says which ones are missing", async () => {
+    serve({ "/domains": broken, "/vocabulary": broken });
+    mount();
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(
+      await screen.findByText("The tags could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
   });
 });

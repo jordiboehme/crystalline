@@ -456,6 +456,12 @@ function SettingsForm({
         </div>
       )}
       <div className="flex flex-col gap-1">
+        {tree.error && (
+          <ProblemNotice
+            error={tree.error}
+            message="The pages could not be read."
+          />
+        )}
         <label htmlFor={followsId} className="text-muted">
           Follows
         </label>

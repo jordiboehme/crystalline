@@ -277,6 +277,12 @@ export default function RetireDialogBody({
               </fieldset>
               {status === "superseded" && (
                 <div className="flex flex-col gap-1 text-sm">
+                  {titles.error && (
+                    <ProblemNotice
+                      error={titles.error}
+                      message="The engrams could not be searched."
+                    />
+                  )}
                   <label className="flex flex-col gap-1">
                     <span className={LABEL_CLASSES}>Successor</span>
                     <input
@@ -406,7 +412,7 @@ function DeleteWarning({
   onKeepIt,
   onDelete,
 }: {
-  backlinks: Backlink[];
+  backlinks: Backlink[] | Error | null;
   inboundCount: number;
   pending: boolean;
   onKeepIt: () => void;
@@ -414,16 +420,25 @@ function DeleteWarning({
 }) {
   return (
     <div className="mt-3 flex flex-col gap-3">
-      <p className="text-sm">
-        {plural(
-          backlinks.length,
-          "reference into this engram would break",
-          "references into this engram would break",
-        )}
-        :
-      </p>
+      {Array.isArray(backlinks) ? (
+        <p className="text-sm">
+          {plural(
+            backlinks.length,
+            "reference into this engram would break",
+            "references into this engram would break",
+          )}
+          :
+        </p>
+      ) : backlinks ? (
+        <ProblemNotice
+          error={backlinks}
+          message="The links into this engram could not be read."
+        />
+      ) : (
+        <p className="text-sm">Reading the links into this engram</p>
+      )}
       <ul className="flex flex-col gap-1 text-sm">
-        {backlinks.map((backlink) => (
+        {(Array.isArray(backlinks) ? backlinks : []).map((backlink) => (
           <li
             key={`${backlink.node.domain}/${backlink.node.permalink}`}
             className={isRetired(backlink.node.status) ? "opacity-60" : ""}
@@ -432,7 +447,7 @@ function DeleteWarning({
           </li>
         ))}
       </ul>
-      {inboundCount > backlinks.length && (
+      {Array.isArray(backlinks) && inboundCount > backlinks.length && (
         <p className="text-xs text-slate-500 dark:text-slate-400">
           and more across the index: {inboundCount} inbound references counted
         </p>

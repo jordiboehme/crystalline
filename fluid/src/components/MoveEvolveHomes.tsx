@@ -90,7 +90,7 @@ export function MoveEvolveHomes({
       {rows === undefined && error === null && (
         <p className="text-sm text-muted">Loading...</p>
       )}
-      {rows !== undefined && domains.length === 0 && (
+      {rows !== undefined && error === null && domains.length === 0 && (
         <p
           ref={emptyLine}
           tabIndex={-1}

@@ -966,3 +966,52 @@ describe("the GitHub settings screen", () => {
     ).toBeInTheDocument();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a GitHub status that could not be read", () => {
+  it("offers nothing to connect while the state is unknown", async () => {
+    serveAs("admin", { "/settings/github": broken });
+    renderApp("/admin/github");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      screen.getByText("The connection could not be read."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Not connected.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /connect with github/i }),
+    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "GitHub App" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Create GitHub App" }),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/personal access token/i)).toBeNull();
+  });
+
+  it("offers nothing to connect when a refresh fails", async () => {
+    let fail = false;
+    serveAs("admin", {
+      "/settings/github": () => (fail ? broken() : statusPayload()),
+    });
+    renderApp("/admin/github");
+    await screen.findByRole("button", { name: /connect with github/i });
+    fail = true;
+    await queryClient().invalidateQueries();
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("Not connected.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /connect with github/i }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Create GitHub App" }),
+    ).toBeNull();
+  });
+});

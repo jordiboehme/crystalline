@@ -61,6 +61,7 @@ const BUTTON_CLASSES =
 export default function MoveDialogBody({
   engram,
   domains,
+  domainsError,
   reviewing = false,
   onClose,
 }: MoveDialogProps): ReactElement {
@@ -295,6 +296,12 @@ export default function MoveDialogBody({
                   autoFocus
                 />
               </label>
+              {domainsError && (
+                <ProblemNotice
+                  error={domainsError}
+                  message="The domains could not be read."
+                />
+              )}
               {domains.length > 1 && (
                 <label className="flex flex-col gap-1 text-sm">
                   <span className={LABEL_CLASSES}>Into domain</span>

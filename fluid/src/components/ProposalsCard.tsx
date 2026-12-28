@@ -152,11 +152,13 @@ export function ProposalsCard({
       )}
       <KeptBranchNotices kept={answered.keptBranches} />
       {proposals.length === 0 ? (
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          {direct
-            ? `No open proposals; shares commit straight to ${answered.branch ?? "the branch"}.`
-            : "No open proposals."}
-        </p>
+        !status.error && (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {direct
+              ? `No open proposals; shares commit straight to ${answered.branch ?? "the branch"}.`
+              : "No open proposals."}
+          </p>
+        )
       ) : (
         <ul className="flex flex-col">
           {railOrder(proposals, open).map((proposal, index) => {

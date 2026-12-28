@@ -233,6 +233,12 @@ export function AttachmentsSection({
       >
         Attachments
       </h2>
+      {attachments.error && (
+        <ProblemNotice
+          error={attachments.error}
+          message="The attachments could not be read."
+        />
+      )}
       {failure !== null && (
         <ProblemNotice
           error={failure}

@@ -254,6 +254,12 @@ export function DomainInvites({
           </button>
         </div>
       )}
+      {invites.error && (
+        <ProblemNotice
+          error={invites.error}
+          message="The invite links could not be read."
+        />
+      )}
       {mine.length > 0 && (
         <ul aria-label="Your pending links" className="flex flex-col gap-2">
           {mine.map((invite) => (

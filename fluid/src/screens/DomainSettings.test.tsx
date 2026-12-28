@@ -1077,3 +1077,30 @@ describe("the domain settings kept texts section", () => {
     );
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("settings reads that failed", () => {
+  it("says the members could not be read", async () => {
+    serve({ "/domains/eng/members": broken });
+    renderApp("/d/eng/settings");
+    expect(
+      await screen.findByText("The members could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+
+  it("says the domain list could not be read", async () => {
+    serve({ "/domains": broken });
+    renderApp("/d/eng/settings");
+    const main = await screen.findByRole("main");
+    expect(
+      await within(main).findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+});

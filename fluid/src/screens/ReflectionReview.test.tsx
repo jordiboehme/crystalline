@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
@@ -1583,4 +1584,32 @@ describe("the review screen", () => {
     );
     expect(screen.queryByRole("region", { name: "Reflect queue" })).toBeNull();
   });
+});
+
+/** Every read fails from here on, and the window comes back to ask again. */
+function failAndLookAgain(): void {
+  apiMock.mockImplementation(() =>
+    Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+  );
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
+describe("an empty review that then could not be read", () => {
+  it("claims neither an empty queue nor nobody waiting", async () => {
+    serve({
+      waiting_for_people: [],
+      waiting_for_the_agent: [],
+      queue: { items: [], total: 0 },
+    });
+    renderApp("/d/eng/reflection/review");
+    await screen.findByText("The queue is empty.");
+    failAndLookAgain();
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("The queue is empty.")).toBeNull();
+    expect(screen.queryByText("Nobody is waiting.")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

@@ -3239,3 +3239,26 @@ describe("the history section", () => {
     });
   });
 });
+
+describe("the agent's eye without the domain list", () => {
+  it("says the routing lines could not be read", async () => {
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Show what an agent is taught",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "The routing lines could not be read.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toHaveAttribute("role", "alert");
+  }, 15000);
+});

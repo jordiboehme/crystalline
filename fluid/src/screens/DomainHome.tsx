@@ -150,7 +150,7 @@ import {
 } from "../components/ReflectionModeSwitch";
 import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
-import { ProblemNotice } from "../components/ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
 
 export default function DomainHome() {
   const { domain = "" } = useParams();
@@ -168,14 +168,25 @@ export default function DomainHome() {
     return <MissingOrReflection domain={domain} />;
   }
   const folders = tree.data?.folders ?? [];
-  return path === "" ? (
-    <DomainPage
-      domain={domain}
-      folders={folders}
-      manifestPermalink={tree.data?.manifestPermalink ?? null}
-    />
-  ) : (
-    <FolderPage domain={domain} path={path} folders={folders} />
+  return (
+    <>
+      {tree.error && (
+        <ProblemNotice
+          error={tree.error}
+          message="The folders could not be read."
+          className={`mb-4 ${PROBLEM_BOX}`}
+        />
+      )}
+      {path === "" ? (
+        <DomainPage
+          domain={domain}
+          folders={folders}
+          manifestPermalink={tree.data?.manifestPermalink ?? null}
+        />
+      ) : (
+        <FolderPage domain={domain} path={path} folders={folders} />
+      )}
+    </>
   );
 }
 
@@ -345,6 +356,7 @@ function DomainPage({
   }, [domain, queryClient]);
 
   const {
+    listing,
     summary,
     members,
     own,
@@ -730,6 +742,13 @@ function DomainPage({
           <DraftConflictsNotice domain={domain} />
         )}
 
+        {listing.error && (
+          <ProblemNotice
+            error={listing.error}
+            message="The domains could not be read."
+          />
+        )}
+
         <ManifestProsePanel
           domain={domain}
           manifest={manifest.data}
@@ -749,7 +768,7 @@ function DomainPage({
           filtering={filtering}
           listingOrder={listingOrder}
           folders={folders}
-          tags={tags.data ?? []}
+          tags={tags.data ?? tags.error ?? []}
           creating={creating}
           onCreatingChange={setCreating}
           onApply={apply}
@@ -1418,7 +1437,7 @@ function FolderPage({
         filtering={filtering}
         listingOrder={listingOrder}
         folders={folders}
-        tags={tags.data ?? []}
+        tags={tags.data ?? tags.error ?? []}
         creating={creating}
         onCreatingChange={setCreating}
         onApply={apply}
@@ -1507,7 +1526,7 @@ function EngramsSection({
   listingOrder: ListingOrder;
   /** The subfolders of `path`, from the tree. */
   folders: string[];
-  tags: TagCount[];
+  tags: TagCount[] | Error;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   /** Change the URL, which is the whole of the listing's state. */
@@ -1779,7 +1798,7 @@ function FilterBar({
   onChange,
 }: {
   filters: EngramFilters;
-  tags: TagCount[];
+  tags: TagCount[] | Error;
   onChange: (next: {
     type?: string | null;
     status?: string | null;

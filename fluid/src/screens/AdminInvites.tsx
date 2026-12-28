@@ -43,6 +43,7 @@ import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
 import { Labelled, NoticeLine, PageHeader, ShownOnce } from "./AdminParts";
 import { PersonName } from "../components/PersonName";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** The roles a link may give an account it makes: every one below admin. */
 const ROLES: readonly { value: Role; label: string }[] = [
@@ -101,7 +102,7 @@ export default function AdminInvites() {
     return (
       <InviteList
         title={title}
-        empty={empty}
+        empty={invites.error ? null : empty}
         invites={rows.filter((invite) => invite.state === state)}
         revokingId={revoke.isPending ? revoke.variables.id : null}
         readOnlyReason={readOnlyReason}
@@ -190,7 +191,7 @@ export default function AdminInvites() {
         )}
         {invites.isPending ? (
           <p className="text-sm text-muted">Loading...</p>
-        ) : show === "current" ? (
+        ) : invites.data === undefined ? null : show === "current" ? (
           <>
             {list("pending", "Pending", "No pending links.")}
             {list("used", "Used", "No link has been used yet.")}
@@ -269,6 +270,12 @@ function CreateInvite({
       <h2 id={`${ids}-title`} className="text-section">
         Make an invite link
       </h2>
+      {domains.error && (
+        <ProblemNotice
+          error={domains.error}
+          message="The domains could not be read."
+        />
+      )}
       <form
         className="flex flex-col gap-3"
         onSubmit={(event) => {
@@ -419,7 +426,8 @@ function InviteList({
   onRevoke,
 }: {
   title: string;
-  empty: string;
+  /** Null while the read behind the list failed: then it claims nothing. */
+  empty: string | null;
   invites: Invite[];
   /** The link a revoke is running for, so only its row shows it. */
   revokingId: number | null;
@@ -433,7 +441,7 @@ function InviteList({
         {title}
       </h3>
       {invites.length === 0 ? (
-        <p className="text-sm text-muted">{empty}</p>
+        empty !== null && <p className="text-sm text-muted">{empty}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">

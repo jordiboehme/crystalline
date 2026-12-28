@@ -31,6 +31,7 @@ import type { ReactNode } from "react";
 import type { TagCount } from "../api/vocabulary";
 import { SUGGESTED_STATUSES, SUGGESTED_TYPES } from "../filters";
 import { BUTTON, FOCUS_RING } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The classes every text-ish input and select in a filter bar shares. */
 export const FIELD_CLASSES =
@@ -266,16 +267,18 @@ export const MAX_VISIBLE_TAGS = 12;
  * their chips.
  */
 export function TagChips({
-  tags,
+  tags: read,
   chosen,
   onChange,
 }: {
-  tags: TagCount[];
+  /** The tags in use, or why they are not known. */
+  tags: TagCount[] | Error;
   chosen: string[];
   onChange: (tags: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
   const box = useRef<HTMLInputElement>(null);
+  const tags = Array.isArray(read) ? read : [];
 
   const needle = filter.trim().toLowerCase();
   const narrowing = needle !== "";
@@ -303,6 +306,9 @@ export function TagChips({
   const overflowing = tags.length > MAX_VISIBLE_TAGS;
   const hidden = tags.length - shown.length;
 
+  if (read instanceof Error) {
+    return <ProblemNotice error={read} message="The tags could not be read." />;
+  }
   if (tags.length === 0) {
     return null;
   }

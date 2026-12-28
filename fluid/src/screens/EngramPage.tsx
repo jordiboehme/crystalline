@@ -1084,7 +1084,7 @@ export default function EngramPage() {
       {retiring && (
         <RetireDialog
           engram={engram}
-          backlinks={backlinks}
+          backlinks={graph.data ? backlinks : graph.error}
           canDelete={!keepsManifest}
           onClose={() => {
             setRetiring(false);
@@ -1094,6 +1094,7 @@ export default function EngramPage() {
       {moving && (
         <MoveDialog
           engram={engram}
+          domainsError={domains.data ? null : domains.error}
           domains={(domains.data?.domains ?? [])
             .filter(
               (entry) => !entry.writeBlocked || entry.name === engram.domain,

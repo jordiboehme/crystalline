@@ -738,3 +738,28 @@ describe("the danger zone", () => {
     ).toBeNull();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a danger zone whose members read failed", () => {
+  it("offers no change of who may read it", async () => {
+    serve({ "/domains/eng/members": broken }, "admin");
+    renderApp("/d/eng/settings");
+    const card = await dangerZone();
+    expect(
+      await screen.findByText("The members could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(
+      within(card).queryByRole("button", { name: "Make private" }),
+    ).toBeNull();
+    expect(
+      within(card).getByRole("button", { name: "Unregister domain" }),
+    ).toBeInTheDocument();
+  }, 15000);
+});

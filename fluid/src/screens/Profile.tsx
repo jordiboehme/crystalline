@@ -348,7 +348,13 @@ function GithubIdentityCard() {
       {link.isPending ? (
         <p className={MUTED}>Reading your GitHub identity</p>
       ) : app ? (
-        <GithubLinkPanel link={app} sharer={sharer} />
+        <GithubLinkPanel link={app} sharer={sharer} stale={link.isError} />
+      ) : link.error ? (
+        // Whether there is an App is unknown, so nothing is offered.
+        <ProblemNotice
+          error={link.error}
+          message="Your GitHub identity could not be read."
+        />
       ) : sharer ? (
         <IdentityPanel />
       ) : (
@@ -457,9 +463,12 @@ function NoticeLine({ notice }: { notice: Notice }) {
 function GithubLinkPanel({
   link,
   sharer,
+  stale,
 }: {
   link: GithubLink;
   sharer: boolean;
+  /** The last read failed: what shows is from before, and nothing is offered. */
+  stale: boolean;
 }) {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
@@ -559,6 +568,15 @@ function GithubLinkPanel({
         <NoticeLine notice={{ kind: "problem", text: failure }} />
       )}
 
+      {stale && (
+        <NoticeLine
+          notice={{
+            kind: "problem",
+            text: "Your GitHub identity could not be read.",
+          }}
+        />
+      )}
+
       {link.linked ? (
         <div className="flex flex-col gap-1">
           <p className="text-sm">
@@ -571,7 +589,7 @@ function GithubLinkPanel({
           )}
         </div>
       ) : (
-        <p className="text-sm">Not linked</p>
+        !stale && <p className="text-sm">Not linked</p>
       )}
       {expired && (
         <p className="text-sm text-amber-800 dark:text-amber-200">
@@ -587,7 +605,7 @@ function GithubLinkPanel({
         <>
           {link.pending !== null && <DeviceFlow pending={link.pending} />}
           <div className="flex flex-wrap items-center gap-3">
-            {(!link.linked || expired) && link.pending === null && (
+            {(!link.linked || expired) && link.pending === null && !stale && (
               <button
                 type="button"
                 disabled={connect.isPending}
@@ -945,7 +963,9 @@ function IdentityPanel() {
       {identity.isPending ? (
         <p className={MUTED}>Reading your GitHub identity</p>
       ) : (
-        <Standing identity={connection} />
+        (!identity.error || connection?.connected === true) && (
+          <Standing identity={connection} />
+        )
       )}
 
       {/*
@@ -968,77 +988,81 @@ function IdentityPanel() {
           disconnected.
         </p>
       ) : (
-        <>
-          {pending === null ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                disabled={connect.isPending}
-                onClick={() => {
-                  connect.mutate();
+        // Nothing to connect while the identity is unknown.
+        identity.data !== undefined &&
+        !identity.error && (
+          <>
+            {pending === null ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={connect.isPending}
+                  onClick={() => {
+                    connect.mutate();
+                  }}
+                  className={CONNECT_BUTTON}
+                >
+                  Connect with GitHub
+                </button>
+                <span className={MUTED}>
+                  Signs in through a browser, with a short code.
+                </span>
+              </div>
+            ) : (
+              <DeviceFlow pending={pending} />
+            )}
+
+            {connection?.connected === true && (
+              <Disconnect
+                pending={forget.isPending}
+                onDisconnect={() => {
+                  forget.mutate();
                 }}
-                className={CONNECT_BUTTON}
+              />
+            )}
+
+            <form
+              className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
+              onSubmit={(event) => {
+                event.preventDefault();
+                // No argument: the mutation reads the field itself, so the token
+                // never becomes a variable anything keeps.
+                withToken.mutate();
+              }}
+            >
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={tokenField}
+                  className="text-xs text-slate-500 dark:text-slate-400"
+                >
+                  Personal access token
+                </label>
+                <input
+                  id={tokenField}
+                  type="password"
+                  required
+                  autoComplete="off"
+                  value={token}
+                  onChange={(event) => {
+                    setToken(event.target.value);
+                  }}
+                  className={`w-72 ${FIELD}`}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={withToken.isPending}
+                className={SECONDARY_BUTTON}
               >
-                Connect with GitHub
+                Connect with token
               </button>
               <span className={MUTED}>
-                Signs in through a browser, with a short code.
+                For a browser that cannot finish the sign-in. Sent once and
+                stored by the server; this screen never shows it again.
               </span>
-            </div>
-          ) : (
-            <DeviceFlow pending={pending} />
-          )}
-
-          {connection?.connected === true && (
-            <Disconnect
-              pending={forget.isPending}
-              onDisconnect={() => {
-                forget.mutate();
-              }}
-            />
-          )}
-
-          <form
-            className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
-            onSubmit={(event) => {
-              event.preventDefault();
-              // No argument: the mutation reads the field itself, so the token
-              // never becomes a variable anything keeps.
-              withToken.mutate();
-            }}
-          >
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor={tokenField}
-                className="text-xs text-slate-500 dark:text-slate-400"
-              >
-                Personal access token
-              </label>
-              <input
-                id={tokenField}
-                type="password"
-                required
-                autoComplete="off"
-                value={token}
-                onChange={(event) => {
-                  setToken(event.target.value);
-                }}
-                className={`w-72 ${FIELD}`}
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={withToken.isPending}
-              className={SECONDARY_BUTTON}
-            >
-              Connect with token
-            </button>
-            <span className={MUTED}>
-              For a browser that cannot finish the sign-in. Sent once and stored
-              by the server; this screen never shows it again.
-            </span>
-          </form>
-        </>
+            </form>
+          </>
+        )
       )}
     </>
   );
@@ -1316,7 +1340,7 @@ export function AgentAccessCard() {
       {tokens.isPending ? (
         <p className={MUTED}>Reading your tokens</p>
       ) : rows.length === 0 ? (
-        <p className={MUTED}>No tokens issued yet.</p>
+        !tokens.error && <p className={MUTED}>No tokens issued yet.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -1746,7 +1770,7 @@ export function OauthGrantsCard() {
       {grants.isPending ? (
         <p className={MUTED}>Reading your connected clients</p>
       ) : rows.length === 0 ? (
-        <p className={MUTED}>No client connected yet.</p>
+        !grants.error && <p className={MUTED}>No client connected yet.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">

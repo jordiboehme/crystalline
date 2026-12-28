@@ -8,11 +8,17 @@
  * nothing on the screen could open it.
  */
 
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
+import { AuthProvider } from "../auth/AuthProvider";
+import { createQueryClient } from "../query/client";
+import { Tooltips } from "./primitives";
+import ShareDialogBody from "./ShareDialogBody";
 import { acrossElements } from "../test/assert";
 import type { Answer } from "../test/harness";
 import {
@@ -3111,5 +3117,34 @@ describe("the share dialog with draft conflicts", () => {
         within(dialog).queryByRole("button", { name: "notes/a.md" }),
       ).toBeNull();
     });
+  });
+});
+
+describe("the share dialog without the open proposals", () => {
+  it("says they could not be read", async () => {
+    serve({
+      "/domains/eng/sync": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+      "/domains/eng/sync/changes": () => createPlan(),
+    });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={createQueryClient()}>
+          <Tooltips>
+            <AuthProvider>
+              <ShareDialogBody domain="eng" onClose={vi.fn()} />
+            </AuthProvider>
+          </Tooltips>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText(
+        "The open proposals could not be read.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toHaveAttribute("role", "alert");
   });
 });

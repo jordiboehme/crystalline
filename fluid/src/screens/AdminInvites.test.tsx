@@ -335,3 +335,43 @@ describe("the invites page", () => {
     ).toHaveAttribute("aria-disabled", "false");
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a failed read on the invites page", () => {
+  function serveBroken(routes: Record<string, Answer>) {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({ invites: [], sign_in: "local" }),
+        ...routes,
+      }),
+    );
+  }
+
+  it("is not an empty list", async () => {
+    serveBroken({ "/invites": broken });
+    renderApp("/admin/invites");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("No pending links.")).toBeNull();
+    expect(screen.queryByText("No link has been used yet.")).toBeNull();
+  });
+
+  it("says why no domain is on offer", async () => {
+    serveBroken({ "/domains": broken });
+    renderApp("/admin/invites");
+
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+});

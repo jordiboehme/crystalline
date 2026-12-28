@@ -1278,3 +1278,22 @@ describe("the history section", () => {
     ).toContain(`reflection=${encodeURIComponent(pact)}`);
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("page settings whose page list could not be read", () => {
+  it("says the pages could not be read", async () => {
+    serve("curate", { "/domains/eng/reflection/tree": broken });
+    renderApp(`/d/eng/reflection/${PAGE}`);
+    const form = await edit(await details());
+    expect(await within(form).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The pages could not be read.",
+    );
+  });
+});

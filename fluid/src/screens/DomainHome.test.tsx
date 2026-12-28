@@ -14,6 +14,7 @@
 
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -3757,4 +3758,69 @@ describe("a domain's old address", () => {
       await screen.findByRole("heading", { level: 1, name: "eng-knowledge" }),
     ).toBeVisible();
   });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("domain page reads that failed", () => {
+  it("says the folders could not be read", async () => {
+    serve({ "/domains/eng/tree": broken });
+    renderApp("/d/eng/engrams");
+    const body = await screenBody();
+    expect(
+      await within(body).findByText("The folders could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+
+  it("says the tags could not be read", async () => {
+    serve({ "/vocabulary": broken });
+    renderApp("/d/eng/engrams");
+    const body = await screenBody();
+    await userEvent.click(
+      await within(body).findByRole("button", { name: "Filter" }),
+    );
+    expect(
+      await within(body).findByText("The tags could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+});
+
+describe("the domain page without the domain list", () => {
+  it("says the domains could not be read", async () => {
+    serve({ "/domains": broken });
+    renderApp("/d/eng/engrams");
+    const body = await screenBody();
+    expect(
+      await within(body).findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  }, 15000);
+});
+
+describe("proposals that were none and then could not be read", () => {
+  it("claims no open proposals no longer", async () => {
+    serve(
+      { "/domains/eng/sync": () => syncResponse({ proposals: [] }) },
+      "admin",
+    );
+    renderApp("/d/eng");
+    await screen.findByText("No open proposals.");
+    apiMock.mockImplementation(() =>
+      Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+    );
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(
+      () => {
+        expect(screen.queryByText("No open proposals.")).toBeNull();
+      },
+      { timeout: 4000 },
+    );
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

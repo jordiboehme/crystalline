@@ -16,7 +16,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { RetireDialog } from "./RetireDialog";
 import { domainEngramsRoot, singlePage } from "../api/engrams";
 import {
@@ -356,3 +356,54 @@ function trees(): string[] {
     .map(([path]) => path)
     .filter((path) => path.startsWith("/domains/eng/tree"));
 }
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a retire dialog whose reads failed", () => {
+  async function openRetire(): Promise<HTMLElement> {
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Retire" }),
+    );
+    return screen.findByRole("dialog", { name: /retire/i });
+  }
+
+  it("says the engrams could not be searched", async () => {
+    serve({ "/search": broken });
+    const dialog = await openRetire();
+    await userEvent.click(
+      within(dialog).getByRole("radio", { name: "superseded" }),
+    );
+    await userEvent.type(within(dialog).getByLabelText("Successor"), "Beta");
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The engrams could not be searched.");
+  });
+
+  it("does not count no links when the links could not be read", async () => {
+    serve({ "/graph": broken });
+    const dialog = await openRetire();
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "The links into this engram could not be read.",
+        {},
+        LATE,
+      ),
+    ).toHaveAttribute("role", "alert");
+    expect(within(dialog).queryByText(/would break/)).toBeNull();
+  });
+});

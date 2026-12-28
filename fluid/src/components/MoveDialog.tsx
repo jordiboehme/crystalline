@@ -29,6 +29,8 @@ export interface MoveDialogProps {
   engram: EngramDetail;
   /** Every registered domain name, for the optional cross-domain target. */
   domains: string[];
+  /** Why `domains` is empty, when their read failed. */
+  domainsError?: Error | null;
   /**
    * Whether the engram's domain reviews changes before they land. A move
    * there moves the author's draft, and a draft keeps the permalink it

@@ -65,7 +65,7 @@ export function MoveReflections({
       {rows === undefined && error === null && (
         <p className="text-sm text-muted">Loading...</p>
       )}
-      {rows !== undefined && domains.length === 0 && (
+      {rows !== undefined && error === null && domains.length === 0 && (
         <p className="max-w-prose text-sm text-muted">
           There is nothing to take over: no domain with a Reflection has its
           home on another server. To restore a Reflection whose home is this

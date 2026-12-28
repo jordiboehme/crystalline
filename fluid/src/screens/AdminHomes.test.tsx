@@ -10,6 +10,7 @@
 import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1418,4 +1419,27 @@ describe("the keyboard alone", () => {
       expect(of("POST")).toEqual(["POST a"]);
     });
   });
+});
+
+/** Every read fails from here on, and the window comes back to ask again. */
+function failAndLookAgain(): void {
+  apiMock.mockImplementation(() =>
+    Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+  );
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
+describe("a takeover list that was empty and then could not be read", () => {
+  it("claims nothing to take over", async () => {
+    serve({ list: () => ({ domains: [] }) });
+    renderApp(PAGE);
+    await screen.findByText(/^There is nothing to take over/);
+    failAndLookAgain();
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^There is nothing to take over/)).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

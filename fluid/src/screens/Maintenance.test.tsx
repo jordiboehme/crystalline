@@ -1632,3 +1632,31 @@ describe("the last maintenance runs", () => {
     ).toBeNull();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("maintenance reads that failed", () => {
+  it("says the domain list could not be read", async () => {
+    await open({ "/domains": broken });
+    const main = screen.getByRole("main");
+    expect(
+      await within(main).findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+
+  it("claims nothing about a clean sweep once the sweep failed", async () => {
+    let fail = false;
+    await open({ "/evolve": () => (fail ? broken() : cleanPayload()) });
+    await screen.findByText(/nothing is waiting/i);
+    fail = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing is waiting/i)).toBeNull();
+  });
+});

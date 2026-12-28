@@ -37,8 +37,8 @@ export interface FacetsProps {
   request: SearchRequest;
   /** Every registered domain, for the chips. */
   domains: string[];
-  /** The tags in use, commonest first. */
-  tags: TagCount[];
+  /** The tags in use, commonest first, or why they are not known. */
+  tags: TagCount[] | Error;
   /** Apply a change. The screen writes it to the URL; this never navigates. */
   onChange: (next: FacetChange) => void;
 }

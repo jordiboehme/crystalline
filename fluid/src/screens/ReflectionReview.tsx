@@ -219,6 +219,7 @@ export default function ReflectionReview(): ReactElement {
             </h2>
             <OpenThreads
               domain={domain}
+              failed={review.error !== null}
               people={review.data.waitingForPeople}
               agent={review.data.waitingForTheAgent}
               steps={steps}
@@ -236,6 +237,7 @@ export default function ReflectionReview(): ReactElement {
             </h2>
             <Queue
               domain={domain}
+              failed={review.error !== null}
               items={review.data.queue.items}
               titles={titlesOf(tree.data?.nodes ?? [], [
                 ...review.data.waitingForPeople,
@@ -371,6 +373,7 @@ function OpenThreads({
   filters,
   onFilters,
   onCleared,
+  failed,
 }: {
   domain: string;
   people: ReviewGroup[];
@@ -380,6 +383,8 @@ function OpenThreads({
   onFilters: (filters: Filters) => void;
   /** After Clear filters, which goes with the words it stood in. */
   onCleared: () => void;
+  /** The last read failed: an empty list then claims nothing. */
+  failed: boolean;
 }): ReactElement {
   const all = [...threadsOf(people), ...threadsOf(agent)];
   const offer = offered(all);
@@ -494,6 +499,7 @@ function OpenThreads({
             id="review-people"
             title="Waiting for people"
             groups={keptPeople}
+            failed={failed}
             filteredOut={filtering && people.length > 0}
             steps={steps}
           />
@@ -502,6 +508,7 @@ function OpenThreads({
             id="review-agent"
             title="Waiting for the agent"
             groups={keptAgent}
+            failed={failed}
             filteredOut={filtering && agent.length > 0}
             steps={steps}
           />
@@ -524,6 +531,7 @@ function Waiting({
   groups,
   filteredOut = false,
   steps,
+  failed,
 }: {
   domain: string;
   id: string;
@@ -533,6 +541,7 @@ function Waiting({
   filteredOut?: boolean;
   /** Null for a reader who may not comment: the cards draw no actions. */
   steps: Steps | null;
+  failed: boolean;
 }): ReactElement {
   const { user } = useAuth();
   return (
@@ -540,7 +549,7 @@ function Waiting({
       <h3 id={id} className={`mb-1 ${RAIL_LABEL}`}>
         {title}
       </h3>
-      {groups.length === 0 && (
+      {groups.length === 0 && !failed && (
         <p className={MUTED}>
           {filteredOut
             ? "None here matches the filters."
@@ -625,6 +634,7 @@ function Queue({
   titles,
   total,
   engramsVisible,
+  failed,
 }: {
   domain: string;
   items: QueueItem[];
@@ -633,6 +643,7 @@ function Queue({
   /** Source engrams are named only to a reader who may see engrams. */
   engramsVisible: boolean;
   total: number;
+  failed: boolean;
 }): ReactElement {
   // An unreflected row is about engrams, so a reader who may not see them is
   // told nothing of it (the server already leaves it out; this is the gate).
@@ -654,7 +665,9 @@ function Queue({
   );
   return (
     <>
-      {shown.length === 0 && <p className={MUTED}>The queue is empty.</p>}
+      {shown.length === 0 && !failed && (
+        <p className={MUTED}>The queue is empty.</p>
+      )}
       <ul aria-label="Pages in the queue" className="flex flex-col gap-6">
         {grouped.map(([path, list]) => {
           const title =

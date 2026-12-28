@@ -15,7 +15,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { RETIRED_CLASS } from "../lifecycle";
 import {
   answersFor,
@@ -346,5 +346,45 @@ describe("the command palette", () => {
     await waitFor(() => {
       expect(box).toHaveFocus();
     });
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a palette read that failed", () => {
+  async function openPalette() {
+    const user = userEvent.setup();
+    await openApp();
+    await user.keyboard("{Control>}k{/Control}");
+    await screen.findByRole("dialog");
+    return user;
+  }
+
+  it("says the domains could not be read", async () => {
+    serve({ "/domains": broken });
+    await openPalette();
+    expect(
+      await within(palette()).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The domains could not be read.");
+    expect(
+      within(palette()).queryByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeNull();
+  });
+
+  it("says the titles could not be searched", async () => {
+    serve({ "/search": broken });
+    const user = await openPalette();
+    await user.keyboard("alp");
+    expect(
+      await within(palette()).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The titles could not be searched.");
   });
 });

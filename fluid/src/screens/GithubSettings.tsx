@@ -232,7 +232,9 @@ function GithubPanel() {
     usable App makes unused, and the server refuses both while the token comes
     from the environment - so they are offered plainly only without an App.
   */
-  const offerConnect = !route.environmentToken && !status.isPending;
+  // Only on an answer that stands: unknown is not "not connected".
+  const known = status.data !== undefined && !status.error;
+  const offerConnect = !route.environmentToken && known;
   const deviceConnect = (primary: boolean) => (
     <div className="flex flex-wrap items-center gap-3">
       <button
@@ -306,8 +308,10 @@ function GithubPanel() {
 
         {status.isPending ? (
           <p className={HINT}>Reading the connection</p>
-        ) : (
+        ) : known || connection?.connected === true ? (
           <ConnectionLines connection={connection} route={route} />
+        ) : (
+          <p className={HINT}>The connection could not be read.</p>
         )}
 
         {/*
@@ -347,12 +351,14 @@ function GithubPanel() {
         )}
       </section>
 
-      <AppSection
-        app={connection?.app ?? null}
-        loading={status.isPending || connection?.app?.loading === true}
-        shareIdentity={connection?.shareIdentity ?? null}
-        shareIdentityDefault={connection?.shareIdentityDefault === true}
-      />
+      {(status.isPending || known || connection?.app != null) && (
+        <AppSection
+          app={connection?.app ?? null}
+          loading={status.isPending || connection?.app?.loading === true}
+          shareIdentity={connection?.shareIdentity ?? null}
+          shareIdentityDefault={connection?.shareIdentityDefault === true}
+        />
+      )}
 
       {offerConnect && !route.hasApp && (
         <section aria-labelledby="github-token" className={CARD}>

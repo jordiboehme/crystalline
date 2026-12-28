@@ -2051,11 +2051,18 @@ describe("the GitHub App link card", () => {
         "This GitHub account is already linked to another Crystalline account. An admin can unlink it there.",
       ),
     ).toBeInTheDocument();
-    // No App could be read, so the older card shows, and the landing is
-    // still taken out of the address.
+    // Whether there is an App is unknown, so nothing is offered, and the
+    // landing is still taken out of the address.
     expect(
-      await screen.findByRole("button", { name: /connect with github/i }),
+      await screen.findByText(
+        "Your GitHub identity could not be read.",
+        {},
+        { timeout: 4000 },
+      ),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /connect with github/i }),
+    ).toBeNull();
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/profile$/);
     });
@@ -2133,5 +2140,61 @@ describe("the GitHub App link card", () => {
       "href",
       "/api/v1/auth/oidc/login?return_to=%2Fprofile%3Fgithub_error%3Dsession",
     );
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a profile read that failed", () => {
+  it("offers no Connect GitHub and no token form", async () => {
+    serveAs("editor", { "/me/github-link": broken });
+    renderApp("/profile");
+
+    expect(
+      await screen.findByText(
+        "Your GitHub identity could not be read.",
+        {},
+        LATE,
+      ),
+    ).toHaveAttribute("role", "alert");
+    expect(
+      screen.queryByRole("button", { name: /connect( with)? github/i }),
+    ).toBeNull();
+    expect(screen.queryByLabelText("Personal access token")).toBeNull();
+    expect(screen.queryByText("Not connected")).toBeNull();
+  });
+
+  it("does not say not connected when the identity read fails", async () => {
+    serveAs("editor", { "/me/github-identity": broken });
+    renderApp("/profile");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("Not connected")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /connect with github/i }),
+    ).toBeNull();
+    expect(screen.queryByLabelText("Personal access token")).toBeNull();
+  });
+
+  it("does not say no tokens were issued", async () => {
+    serveAs("editor", { "/me/mcp-tokens": broken });
+    renderApp("/profile");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("No tokens issued yet.")).toBeNull();
+  });
+
+  it("does not say no client is connected", async () => {
+    serveAs("editor", { "/me/oauth-grants": broken }, { oauth: true });
+    renderApp("/profile");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("No client connected yet.")).toBeNull();
   });
 });

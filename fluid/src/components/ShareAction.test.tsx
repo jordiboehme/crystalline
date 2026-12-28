@@ -9,12 +9,15 @@
  * nothing on the screen could reach it.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import type { Role } from "../api/model";
+import { createQueryClient } from "../query/client";
+import SharePickerDialogBody from "./SharePickerDialogBody";
 import { acrossElements } from "../test/assert";
 import type { Answer } from "../test/harness";
 import {
@@ -760,5 +763,55 @@ describe("the top bar's share action", () => {
     // The palette has no disabled state, so an act that would refuse is not
     // offered in it at all - the button carries the reason instead.
     expect(screen.queryByRole("option", { name: "Share changes" })).toBeNull();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a share picker whose read failed", () => {
+  it("does not say there is nothing to share", async () => {
+    let fail = false;
+    const client = createQueryClient();
+    serve({
+      "/settings/github": () => githubStatus(),
+      "/sync": () =>
+        fail
+          ? broken()
+          : summaryResponse([summaryEntry("eng", 2), summaryEntry("ops", 1)]),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SharePickerDialogBody onPick={vi.fn()} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("eng");
+    fail = true;
+    await client.invalidateQueries();
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The changes could not be read.");
+    expect(within(dialog).getByText("eng")).toBeVisible();
+  });
+
+  it("says nothing about the changes before they are read", async () => {
+    serve({ "/sync": broken });
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SharePickerDialogBody onPick={vi.fn()} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText("Nothing to share.")).toBeNull();
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The changes could not be read.");
+    expect(within(dialog).queryByText("Nothing to share.")).toBeNull();
   });
 });

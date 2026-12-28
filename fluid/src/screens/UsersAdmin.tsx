@@ -371,7 +371,7 @@ function UsersScreen() {
             />
           )}
 
-          {listing.data && accounts.length === 0 && (
+          {listing.data && !listing.error && accounts.length === 0 && (
             <p className="rounded border border-dashed border-slate-300 px-3 py-6 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
               {isFiltered(request)
                 ? "No account matches."

@@ -30,6 +30,8 @@ import {
 import { plural } from "../format";
 import type { SharePickerDialogProps } from "./SharePickerDialog";
 import { BUTTON, Chip, FOCUS_RING } from "./primitives";
+import { PROBLEM_BOX, ProblemNotice } from "./ProblemNotice";
+import { Loading } from "./Loading";
 
 /** One row: the name, and how much is waiting in it. */
 const ROW_CLASSES = `flex w-full items-baseline justify-between gap-3 rounded border border-slate-300 px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 ${FOCUS_RING}`;
@@ -124,10 +126,21 @@ export default function SharePickerDialogBody({
           <Dialog.Description className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             The team domains holding work nobody else has seen yet.
           </Dialog.Description>
-          {waiting.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
-              Nothing to share.
-            </p>
+          {summary.error && (
+            <ProblemNotice
+              error={summary.error}
+              message="The changes could not be read."
+              className={`mt-3 ${PROBLEM_BOX}`}
+            />
+          )}
+          {summary.isPending ? (
+            <Loading compact label="Reading the changes" className="mt-3" />
+          ) : waiting.length === 0 ? (
+            !summary.error && (
+              <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
+                Nothing to share.
+              </p>
+            )
           ) : (
             <ul className="mt-3 flex flex-col gap-1">
               {waiting.map((entry) => {

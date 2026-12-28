@@ -26,6 +26,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import { AGENTS_EYE_PANEL_ID } from "./ExploreBlock";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** How many characters one token is worth, as a rule of thumb. */
 const CHARS_PER_TOKEN = 4;
@@ -69,6 +70,12 @@ export function AgentsEye({ domain, salience, content, open }: AgentsEyeProps) {
             <p className="text-slate-500 dark:text-slate-400">
               This is what an agent is taught about this knowledge.
             </p>
+            {listing.error && !listing.data && (
+              <ProblemNotice
+                error={listing.error}
+                message="The routing lines could not be read."
+              />
+            )}
             <dl className="flex flex-col gap-3">
               {routing.length > 0 && (
                 <div className="flex flex-col gap-1">

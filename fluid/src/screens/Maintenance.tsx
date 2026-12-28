@@ -292,6 +292,13 @@ export default function Maintenance() {
         </div>
       )}
 
+      {listing.error && (
+        <ProblemNotice
+          error={listing.error}
+          message="The domains could not be read."
+        />
+      )}
+
       {queue && (
         <LastRuns
           domains={domain === EVERY_DOMAIN ? domains : [domain]}
@@ -345,7 +352,7 @@ export default function Maintenance() {
         aria-busy={stale}
         className={`flex flex-col gap-6 ${stale ? "opacity-50" : ""}`}
       >
-        {queue && findings.length === 0 && (
+        {queue && !sweep.error && findings.length === 0 && (
           <Nothing
             scanned={queue.engramsScanned}
             scoped={domain}

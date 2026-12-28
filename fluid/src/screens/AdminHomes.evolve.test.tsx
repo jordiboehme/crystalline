@@ -9,6 +9,7 @@
 
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
@@ -560,4 +561,27 @@ describe("what cannot be moved", () => {
     expect(screen.getByText(PICKS_ONE)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Move selected" })).toBeNull();
   });
+});
+
+/** Every read fails from here on, and the window comes back to ask again. */
+function failAndLookAgain(): void {
+  apiMock.mockImplementation(() =>
+    Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+  );
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
+describe("a list that was empty and then could not be read", () => {
+  it("claims nothing to move", async () => {
+    serve();
+    await open();
+    await screen.findByText(/^There is nothing to move/);
+    failAndLookAgain();
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^There is nothing to move/)).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

@@ -19,7 +19,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import type { AssetHome } from "../api/files";
 import { AttachmentsSection } from "./AttachmentsSection";
 import { Tooltips } from "./primitives";
@@ -456,5 +456,17 @@ describe("focus in the section's questions", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "flow.png" })).toHaveFocus();
     });
+  });
+});
+
+describe("attachments that could not be read", () => {
+  it("says so", async () => {
+    apiMock.mockRejectedValue(
+      new ApiProblem(500, "internal", "the read failed"),
+    );
+    draw();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The attachments could not be read.",
+    );
   });
 });

@@ -10,7 +10,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import {
   answersFor,
   domainsResponse,
@@ -507,3 +507,32 @@ function trees(): string[] {
     .map(([path]) => path)
     .filter((path) => path.startsWith("/domains/eng/tree"));
 }
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a move dialog without the domain list", () => {
+  it("says the domains could not be read", async () => {
+    serve({ "/domains": broken });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Move" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /move/i });
+    expect(
+      await within(dialog).findByText(
+        "The domains could not be read.",
+        {},
+        LATE,
+      ),
+    ).toHaveAttribute("role", "alert");
+  }, 15000);
+});

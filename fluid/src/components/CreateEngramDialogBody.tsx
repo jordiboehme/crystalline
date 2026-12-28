@@ -337,8 +337,14 @@ function PickerBranch({
 }) {
   const tree = useQuery(treeQuery(domain, path));
   const folders = tree.data?.folders ?? [];
+  const unread = tree.error && (
+    <ProblemNotice
+      error={tree.error}
+      message="The folders could not be read."
+    />
+  );
   if (folders.length === 0) {
-    return null;
+    return unread;
   }
   return (
     <ul
@@ -374,6 +380,7 @@ function PickerBranch({
           </li>
         );
       })}
+      {unread && <li>{unread}</li>}
     </ul>
   );
 }

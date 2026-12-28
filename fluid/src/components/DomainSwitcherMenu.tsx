@@ -31,6 +31,7 @@ import { mayWriteIn } from "../domainWritable";
 import { domainRoute, reflectionRoute } from "../paths";
 import { Loading } from "./Loading";
 import { MENU_SEPARATOR } from "./menu";
+import { ProblemNotice } from "./ProblemNotice";
 import { Chip, FOCUS_RING } from "./primitives";
 
 /** One row of the menu, whichever listing it came from. */
@@ -170,20 +171,34 @@ export default function DomainSwitcherMenu({
             className="text-muted"
           />
           All domains
-          <span className="ml-auto text-xs text-faint tabular-nums">
-            {rows.length}
-          </span>
+          {listing.data !== undefined && (
+            <span className="ml-auto text-xs text-faint tabular-nums">
+              {rows.length}
+            </span>
+          )}
         </Link>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className={MENU_SEPARATOR} />
       <DropdownMenu.Label className="px-2.5 pt-2 pb-1.5 text-[11.5px] font-semibold tracking-[0.04em] text-faint uppercase">
         Domains
       </DropdownMenu.Label>
+      {listing.error && (
+        <ProblemNotice
+          error={listing.error}
+          message="The domains could not be read."
+        />
+      )}
       {shown.length === 0 &&
         (listing.isPending ? (
           <Loading compact label="Loading domains" className="px-2.5 py-2" />
         ) : (
-          <p className="px-2.5 py-2 text-muted">No domain matches.</p>
+          !listing.error && (
+            <p className="px-2.5 py-2 text-muted">
+              {rows.length === 0
+                ? "No domains are registered on this instance yet."
+                : "No domain matches."}
+            </p>
+          )
         ))}
       {shown.map((row) => (
         <DropdownMenu.Item key={row.name} asChild className={ROW}>

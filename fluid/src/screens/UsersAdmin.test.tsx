@@ -1473,3 +1473,22 @@ describe("adding accounts and ending drafts", () => {
     expect(await screen.findByText("'eddy' is an account")).toBeVisible();
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("an account list that could not be read", () => {
+  it("does not say there are no accounts", async () => {
+    serveAs("admin", { "/users": broken });
+    renderApp("/admin/users");
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/no accounts yet|no account matches/i),
+    ).toBeNull();
+  });
+});
