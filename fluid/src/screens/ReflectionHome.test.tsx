@@ -1444,7 +1444,7 @@ describe("the last reflect run", () => {
       "Last reflected 2 hours ago by n8n: done.",
     );
     const used = within(card).getByText(
-      "120,000 tokens, on a Claude plan (about $0.42 at API prices)",
+      "The run used 120,000 tokens on a Claude plan (about $0.42 at API prices).",
     );
     expect(used.tagName).toBe("P");
     expect(ran.nextElementSibling).toBe(used);

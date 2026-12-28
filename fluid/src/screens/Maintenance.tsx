@@ -432,9 +432,9 @@ function LastRuns({
         : partial
           ? ` At least ${plural(judgment, "finding waits", "findings wait")} for a person.`
           : ` ${plural(judgment, "finding waits", "findings wait")} for a person.`;
-    return [
-      { name, text: `${sentence}${waiting}`, used: runUsageSentence(run) },
-    ];
+    const usage = runUsageSentence(run);
+    const used = usage === null ? "" : ` ${usage}`;
+    return [{ name, text: `${sentence}${used}${waiting}` }];
   });
   if (rows.length === 0) {
     return null;
@@ -448,7 +448,6 @@ function LastRuns({
         <li key={row.name}>
           <span className="font-mono">{row.name}</span>
           {`: ${row.text}`}
-          {row.used !== null && <span className="block">{row.used}</span>}
         </li>
       ))}
     </ul>

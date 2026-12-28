@@ -509,11 +509,11 @@ n8n allows `require('crypto')` only with `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, a
 
 The Reflection home shows "Last reflected" with the time, the runner and the outcome. It also shows how many items wait for a person. The Maintenance screen shows "Last maintained" per domain and the judgment findings waiting. Nothing is shown when a loop never ran. When a reflect run started after a page fell due and ended without it, an admin sees a banner, and the Maintenance screen lists such pages under "Reflection pages a reflect run missed"; `crystalline doctor` warns about them too (see [Overdue and missed pages](reflection.md#overdue-and-missed-pages)).
 
-Both screens show what the last run used on a line of its own, when the run reported it:
+Both screens say what the last run used, when the run reported it:
 
-- `120,000 tokens, about $0.42` for a run paid per call, and for a run that did not say how it is paid
-- `120,000 tokens, on a Claude plan (about $0.42 at API prices)` for a run on a Claude plan. Every model of the run must be on a plan for this form
-- `120,000 tokens` or `120,000 tokens, on a Claude plan` when no cost is known
+- `The run used 120,000 tokens, about $0.42.` for a run paid per call, and for a run that did not say how it is paid
+- `The run used 120,000 tokens on a Claude plan (about $0.42 at API prices).` for a run on a Claude plan. Every model of the run must be on a plan for this form
+- `The run used 120,000 tokens.` or `The run used 120,000 tokens on a Claude plan.` when no cost is known
 
 The tokens are all input, output and cache tokens of all models added up. When a model did not name one kind of tokens, that kind is not in the sum. The cost is an estimate. It is shown only when every model of the run has one, and below one cent it reads "less than $0.01".
 

@@ -1616,14 +1616,12 @@ describe("the last maintenance runs", () => {
       name: "Last maintenance runs",
     });
     const items = within(list).getAllByRole("listitem");
-    const line = within(items[1]!).getByText("120,000 tokens, about $0.42");
-    expect(line).toHaveClass("block");
-    expect(line.previousSibling).toHaveTextContent(
-      /Last maintained 5 hours ago by n8n: done\./,
+    // What it used stands beside the run, before what waits for a person.
+    expect(items[1]).toHaveTextContent(
+      /Last maintained 5 hours ago by n8n: done\. The run used 120,000 tokens, about \$0\.42\.( \d|$)/,
     );
-    expect(line.nextSibling).toBeNull();
-    // A run without usage gets the domain name and no second line.
-    expect(items[0]!.querySelectorAll("span")).toHaveLength(1);
+    // A run without usage says nothing about it.
+    expect(items[0]).not.toHaveTextContent(/token/);
   });
 
   it("shows nothing when no domain was ever maintained", async () => {

@@ -125,7 +125,8 @@ const DOLLARS = new Intl.NumberFormat("en-US", {
 const CENT_MICROUSD = 10_000;
 
 /**
- * What the last run used, over all its models: "120,000 tokens, about $0.42".
+ * What the last run used, over all its models: "The run used 120,000 tokens,
+ * about $0.42."
  * Null when no tokens were reported, which is also the answer for a caller who
  * may not see them. The cost is named only when every model has one. A run is
  * on a plan only when every model says so.
@@ -148,7 +149,7 @@ export function runUsageSentence(run: LoopRun): string | null {
   if (tokens === 0) {
     return null;
   }
-  const counted = `${NUMBER.format(tokens)} ${tokens === 1 ? "token" : "tokens"}`;
+  const counted = `The run used ${NUMBER.format(tokens)} ${tokens === 1 ? "token" : "tokens"}`;
   const onPlan = usage.every((used) => used.billing === "plan");
   // A cost of 0 beside tokens is one nobody worked out.
   const price =
@@ -159,9 +160,9 @@ export function runUsageSentence(run: LoopRun): string | null {
         : `about ${DOLLARS.format(cost / 1_000_000)}`;
   if (onPlan) {
     const atList = price === null ? "" : ` (${price} at API prices)`;
-    return `${counted}, on a Claude plan${atList}`;
+    return `${counted} on a Claude plan${atList}.`;
   }
-  return price === null ? counted : `${counted}, ${price}`;
+  return price === null ? `${counted}.` : `${counted}, ${price}.`;
 }
 
 /**

@@ -52,32 +52,36 @@ describe("runUsageSentence", () => {
   });
 
   it.each<[string, LoopRunUsage[], string]>([
-    ["paid per call", [model()], "120,000 tokens, about $0.42"],
-    ["no billing", [model({ billing: null })], "120,000 tokens, about $0.42"],
+    ["paid per call", [model()], "The run used 120,000 tokens, about $0.42."],
+    [
+      "no billing",
+      [model({ billing: null })],
+      "The run used 120,000 tokens, about $0.42.",
+    ],
     [
       "a plan",
       [model({ billing: "plan" })],
-      "120,000 tokens, on a Claude plan (about $0.42 at API prices)",
+      "The run used 120,000 tokens on a Claude plan (about $0.42 at API prices).",
     ],
     [
       "two models",
       [small(100_000, 400_000), small(20_000, 20_000)],
-      "120,000 tokens, about $0.42",
+      "The run used 120,000 tokens, about $0.42.",
     ],
     [
       "one model without a cost",
       [small(100_000, 400_000), small(20_000, null)],
-      "120,000 tokens",
+      "The run used 120,000 tokens.",
     ],
     [
       "a plan without a cost",
       [model({ billing: "plan", cost_microusd: null })],
-      "120,000 tokens, on a Claude plan",
+      "The run used 120,000 tokens on a Claude plan.",
     ],
     [
       "a cost of 0 beside tokens",
       [model({ cost_microusd: 0 })],
-      "120,000 tokens",
+      "The run used 120,000 tokens.",
     ],
     [
       "only one of two models on a plan",
@@ -85,34 +89,34 @@ describe("runUsageSentence", () => {
         { ...small(100_000, 400_000), billing: "plan" },
         { ...small(20_000, 20_000), billing: "api" },
       ],
-      "120,000 tokens, about $0.42",
+      "The run used 120,000 tokens, about $0.42.",
     ],
     [
       "less than a cent",
       [model({ cost_microusd: 4_000 })],
-      "120,000 tokens, less than $0.01",
+      "The run used 120,000 tokens, less than $0.01.",
     ],
     [
       "less than a cent on a plan",
       [model({ cost_microusd: 4_000, billing: "plan" })],
-      "120,000 tokens, on a Claude plan (less than $0.01 at API prices)",
+      "The run used 120,000 tokens on a Claude plan (less than $0.01 at API prices).",
     ],
     [
       "exactly one cent",
       [model({ cost_microusd: 10_000 })],
-      "120,000 tokens, about $0.01",
+      "The run used 120,000 tokens, about $0.01.",
     ],
     [
       "just below one cent",
       [model({ cost_microusd: 9_999 })],
-      "120,000 tokens, less than $0.01",
+      "The run used 120,000 tokens, less than $0.01.",
     ],
     [
       "a large run",
       [small(12_345_678, 1_234_500_000)],
-      "12,345,678 tokens, about $1,234.50",
+      "The run used 12,345,678 tokens, about $1,234.50.",
     ],
-    ["one token", [small(1, null)], "1 token"],
+    ["one token", [small(1, null)], "The run used 1 token."],
   ])("words %s", (_, usage, sentence) => {
     expect(runUsageSentence(run(usage))).toBe(sentence);
   });
