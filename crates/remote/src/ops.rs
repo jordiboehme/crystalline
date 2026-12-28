@@ -1657,8 +1657,19 @@ pub async fn status(
 
     // After the probe, not before: a layer the forge just reported declined
     // hands its files back to this count.
-    let local =
-        detect_local_changes_against(domain_root, &unshared_base(&state), state_dir, reflection)?;
+    // The walk reads and hashes every file, which takes minutes on a large
+    // domain: it runs on a blocking thread so the caller's runtime keeps
+    // serving everything else.
+    let local = {
+        let root = domain_root.to_path_buf();
+        let base = unshared_base(&state);
+        let dir = state_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            detect_local_changes_against(&root, &base, &dir, reflection)
+        })
+        .await
+        .map_err(|e| RemoteError::working_tree(".", std::io::Error::other(e)))??
+    };
 
     let open_proposals = state
         .proposals

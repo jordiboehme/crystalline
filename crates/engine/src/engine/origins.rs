@@ -2046,10 +2046,20 @@ impl Engine {
         let settle_owed_link = !share_running
             && stacks
             && self.share_identity_loaded().mode == ShareIdentityMode::Instance;
-        let change_detail = || {
-            let mut block = detail
-                .then(|| origin::local_change_detail(&root, &state_dir, reflection))
-                .flatten();
+        // The walks below read every file of the domain, so they run on a
+        // blocking thread and never on the one that serves requests.
+        let change_detail = async || {
+            let mut block = if detail {
+                let (root, state_dir) = (root.clone(), state_dir.clone());
+                tokio::task::spawn_blocking(move || {
+                    origin::local_change_detail(&root, &state_dir, reflection)
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
             // Both sides ride inside the same block the paths do, so a caller
             // that asked for them reads one thing rather than two. In a
             // reviewing domain the block's own buckets name the working tree's
@@ -2075,11 +2085,19 @@ impl Engine {
         // so making it absent for a domain that has never been pulled would say
         // "this domain takes changes directly", which is a different and wrong
         // thing.
-        let out_of_band = entry.is_overlay().then(|| {
-            origin::unshared_work(&root, &state_dir)
-                .map(|work| work.paths)
-                .unwrap_or_default()
-        });
+        let out_of_band = if entry.is_overlay() {
+            let (root, state_dir) = (root.clone(), state_dir.clone());
+            Some(
+                tokio::task::spawn_blocking(move || origin::unshared_work(&root, &state_dir))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|work| work.paths)
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        };
         let sharing = crystalline_core::sharing_at(&root);
         let app = self.origin_status_app(&spec.repo).await;
         let with_out_of_band = |mut value: Value| {
@@ -2147,7 +2165,7 @@ impl Engine {
                 name,
                 &report,
                 None,
-                change_detail(),
+                change_detail().await,
                 origin::viewer_refusal(&report, viewer, sharing),
             ))),
             // A repository the App is not installed on degrades the same way:
@@ -2171,7 +2189,7 @@ impl Engine {
                     name,
                     &report,
                     Some(e.to_string()),
-                    change_detail(),
+                    change_detail().await,
                     origin::viewer_refusal(&report, viewer, sharing),
                 )))
             }

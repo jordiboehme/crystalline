@@ -14051,3 +14051,38 @@ async fn a_blob_that_does_not_hash_names_digest_mismatch() {
         "nothing was stored"
     );
 }
+
+/// Reading and hashing the working tree takes minutes on a large domain, so a
+/// status must not do it on the thread that serves everything else. On a
+/// current-thread runtime another task runs during a status only if the status
+/// yields, and with no probe the walk is the only thing it can yield for.
+#[tokio::test]
+async fn a_status_reads_the_working_tree_off_the_runtime_thread() {
+    let mock = MockProvider::new();
+    let c1 = mock.add_commit(
+        commit_files(&[("MANIFEST.md", b"# Manifest"), ("notes/a.md", b"alpha\n")]),
+        None,
+    );
+    let (sub, _) = subscribe_at(&mock, &c1).await;
+
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ran.clone();
+    let other = tokio::spawn(async move { flag.store(true, std::sync::atomic::Ordering::SeqCst) });
+
+    status(
+        &spec(),
+        &sub.domain_root,
+        &sub.state_dir,
+        None,
+        false,
+        crystalline_core::ReflectionMode::Off,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        ran.load(std::sync::atomic::Ordering::SeqCst),
+        "the status held the runtime thread for its whole walk"
+    );
+    other.await.unwrap();
+}
