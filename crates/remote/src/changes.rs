@@ -291,6 +291,84 @@ pub fn matches_base_as_lf(state_dir: &Path, rel: &str, stamp: &BaseStamp, disk: 
     }
 }
 
+/// Test seam: one record per working tree walk, so a test can assert where and
+/// how often a tree is read rather than infer it from timing.
+#[cfg(any(test, feature = "testing"))]
+pub mod walk_log {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex, PoisonError};
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    /// One walk of a domain root.
+    #[derive(Debug, Clone)]
+    pub struct Walk {
+        /// The domain root that was walked.
+        pub root: PathBuf,
+        /// The thread the walk ran on.
+        pub thread: ThreadId,
+    }
+
+    static WALKS: Mutex<Vec<Walk>> = Mutex::new(Vec::new());
+    static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static RELEASED: Condvar = Condvar::new();
+
+    /// The longest a held walk waits, so a test that fails never hangs.
+    const HOLD_LIMIT: Duration = Duration::from_secs(20);
+
+    /// Walks of `root` wait where they start until this is dropped: a tree
+    /// that takes as long to read as the test needs it to.
+    pub struct Hold(PathBuf);
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            HELD.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|held| *held != self.0);
+            RELEASED.notify_all();
+        }
+    }
+
+    /// Holds every walk of `root` that starts from now on.
+    pub fn hold(root: &Path) -> Hold {
+        HELD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(root.to_path_buf());
+        Hold(root.to_path_buf())
+    }
+
+    pub(super) fn record(root: &Path) {
+        WALKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Walk {
+                root: root.to_path_buf(),
+                thread: std::thread::current().id(),
+            });
+        let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(RELEASED.wait_timeout_while(held, HOLD_LIMIT, |held| held.iter().any(|h| h == root)));
+    }
+
+    /// How many walks of `root` are in the log.
+    pub fn peek(root: &Path) -> usize {
+        WALKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|walk| walk.root == root)
+            .count()
+    }
+
+    /// The walks of `root` recorded so far, removed from the log. Keyed by
+    /// root so tests running side by side do not see each other's.
+    pub fn take(root: &Path) -> Vec<Walk> {
+        let mut walks = WALKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, kept) = walks.drain(..).partition(|walk| walk.root == root);
+        *walks = kept;
+        taken
+    }
+}
+
 /// [`detect_local_changes`] with the domain's generated-index policy and
 /// Reflection mode supplied rather than read: the pure half, whose only IO is reading the files it
 /// walks. Crate-internal on purpose: a caller outside would be a caller
@@ -304,6 +382,8 @@ pub(crate) fn detect_local_changes_with(
     base_copies: Option<&Path>,
     lf_digests: Option<&BTreeMap<String, String>>,
 ) -> Result<LocalChanges, RemoteError> {
+    #[cfg(any(test, feature = "testing"))]
+    walk_log::record(domain_root);
     // What each path of the domain is. Every class takes part in a share
     // today; a class that never travels with the engrams says so here, on the
     // base and on the walk alike, so it never turns into a proposed deletion.

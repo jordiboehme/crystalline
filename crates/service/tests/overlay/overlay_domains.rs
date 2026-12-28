@@ -11293,3 +11293,140 @@ async fn a_draft_skill_is_served_to_its_author_only() {
     let his = served_skill_md(&f, &other, "merged-checks").await.unwrap();
     assert!(his.contains("The team's text."), "{his}");
 }
+
+/// A status must leave the daemon able to answer others, so none of the walks
+/// behind it may run on the thread that serves requests. A reviewing domain
+/// asked for detail is the status with the most of them, and the probe-free
+/// retry is the other path to them. `tokio::test` runs on the current thread,
+/// which stands for the serving one here.
+#[tokio::test]
+async fn a_status_walks_the_working_tree_only_off_the_serving_thread() {
+    use crystalline_remote::changes::walk_log;
+
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    std::fs::write(
+        root.join("smuggled.md"),
+        PLAN.replace("permalink: plan", "permalink: smuggled"),
+    )
+    .unwrap();
+    let serving = std::thread::current().id();
+
+    for offline in [false, true] {
+        if offline {
+            f.mock().fail_branch_head_offline("main");
+        }
+        walk_log::take(&root);
+        let status = f
+            .engine
+            .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        assert_eq!(status["domains"][0]["probe_error"].is_string(), offline);
+        let walks = walk_log::take(&root);
+        assert!(!walks.is_empty(), "the status did read the tree");
+        assert!(
+            walks.iter().all(|walk| walk.thread != serving),
+            "a walk ran on the serving thread: {walks:?}"
+        );
+    }
+}
+
+/// One HTTP exchange over a blocking socket, so the client needs nothing from
+/// the runtime the server is on. `None` when no answer came in time.
+fn blocking_get(addr: std::net::SocketAddr, path: &str, cookie: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).ok()?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok()?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+/// The point of the whole change, end to end: while a status is still reading a
+/// team domain's tree, the served instance goes on answering everyone else.
+/// One worker thread, so a walk on it would leave nobody to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
+    use crystalline_remote::changes::walk_log;
+
+    let f = build_fixture(MANIFEST, true, true, None, true, true).await;
+    let auth = Arc::new(AuthStore::open(&f.root.join("web-auth.db")).await.unwrap());
+    auth.add_user("alice", "alice", None, Role::Admin, "pw1234567890")
+        .await
+        .unwrap();
+    let router = http_router(
+        f.engine.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        &[],
+        auth,
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let login = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/api/v1/auth/login"))
+        .json(&serde_json::json!({ "name": "alice", "password": "pw1234567890" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let root = f.domain_root("team");
+    walk_log::take(&root);
+    let hold = walk_log::hold(&root);
+    let status = {
+        let cookie = cookie.clone();
+        std::thread::spawn(move || blocking_get(addr, "/api/v1/domains/team/sync", &cookie))
+    };
+    let waiting = std::time::Instant::now();
+    while walk_log::peek(&root) == 0 {
+        assert!(
+            waiting.elapsed() < std::time::Duration::from_secs(10),
+            "the status never reached the tree"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let health = blocking_get(addr, "/health", "");
+    let finished_early = status.is_finished();
+    drop(hold);
+
+    let health = health.expect("/health went unanswered while a status read the tree");
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    assert!(
+        !finished_early,
+        "the status answered before its walk was done"
+    );
+    let status = status
+        .join()
+        .unwrap()
+        .expect("the status answers once read");
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+}
