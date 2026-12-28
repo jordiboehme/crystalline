@@ -23,7 +23,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 
 import { ApiProblem, api, setCsrfToken } from "../api/client";
@@ -91,12 +91,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const me = useQuery({ queryKey: ME_QUERY_KEY, queryFn: probe });
 
+  // What the two mutations below send that nobody may read later. Beside them
+  // and not in their variables: the mutation cache keeps those after the
+  // answer.
+  const secrets = useRef<Secrets | null>(null);
+  const forgetSecrets = () => {
+    secrets.current = null;
+  };
+
   const loginMutation = useMutation({
     // The key rides the mutation that issues the request, which is the one the
     // expired-session recovery inspects: a refusal here is not an expired
     // session, since nobody has a session yet.
     mutationKey: LOGIN_MUTATION_KEY,
-    mutationFn: async ({ name, password }: Credentials) => {
+    mutationFn: async (name: string) => {
+      const password = secrets.current?.password ?? "";
       const session = await api<LoginResponse>("/auth/login", {
         method: "POST",
         body: JSON.stringify({ name, password }),
@@ -110,12 +119,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // than assembled here out of half a payload.
       await queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
     },
+    onSettled: forgetSecrets,
   });
   const { mutateAsync: runLogin } = loginMutation;
 
   const login = useCallback(
     async (name: string, password: string) => {
-      await runLogin({ name, password });
+      secrets.current = { password };
+      await runLogin(name);
     },
     [runLogin],
   );
@@ -130,7 +141,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // would turn one submit into a pair of POSTs the server has to race
     // against itself.
     retry: 0,
-    mutationFn: async ({ name, password, token }: FirstAdmin) => {
+    mutationFn: async (name: string) => {
+      const { password, token } = secrets.current ?? { password: "" };
       // The token is omitted rather than sent empty: an instance that never
       // printed one treats "no token configured" as a closed path, and a
       // caller that has none has nothing to say about it.
@@ -156,12 +168,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
       }
     },
+    onSettled: forgetSecrets,
   });
   const { mutateAsync: runSetup } = setupMutation;
 
   const setup = useCallback(
     async (name: string, password: string, token?: string) => {
-      await runSetup({ name, password, token });
+      secrets.current = { password, token };
+      await runSetup(name);
     },
     [runSetup],
   );
@@ -233,14 +247,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return <AuthContext value={value}>{children}</AuthContext>;
 }
 
-/** What login takes. A single object, so the two strings cannot swap places. */
-interface Credentials {
-  name: string;
+/** A password on its way, and the setup token when one was asked for. */
+interface Secrets {
   password: string;
-}
-
-/** What first-run setup takes: credentials, plus a token when one was asked for. */
-interface FirstAdmin extends Credentials {
   token?: string | undefined;
 }
 

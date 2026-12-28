@@ -5,6 +5,7 @@
  * paraphrased into a house message that says less.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -29,6 +30,22 @@ vi.mock("../api/client", async (importOriginal) => {
     setCsrfToken: vi.fn(),
   };
 });
+
+/** The client the app built, for the test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
+});
+
+/** What the app keeps about every change it has sent. */
+function kept(): string {
+  return JSON.stringify(built.client?.getMutationCache().getAll() ?? []);
+}
 
 const apiMock = vi.mocked(api);
 const setCsrfTokenMock = vi.mocked(setCsrfToken);
@@ -273,6 +290,40 @@ describe("the login screen", () => {
     expect(
       await screen.findByText("the name or password is wrong"),
     ).toBeVisible();
+  });
+
+  it("never lets the password into the mutation cache", async () => {
+    let refuse = true;
+    const whileSent: string[] = [];
+    serve({
+      "/auth/me": () =>
+        refuse ? meResponse() : meResponse({ user: userFixture() }),
+      "/auth/login": (): LoginResponse => {
+        whileSent.push(kept());
+        if (refuse) {
+          throw new ApiProblem(401, "unauthorized", "the password is wrong");
+        }
+        return { csrf: "sess", user: userFixture() };
+      },
+      "/domains": domainsResponse,
+    });
+    renderApp("/login");
+    const user = await signIn();
+    await screen.findByText("the password is wrong");
+    expect(kept()).toContain("the password is wrong");
+    expect(kept()).not.toContain("hunter2");
+
+    refuse = false;
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("heading", { name: "Home" });
+    expect(whileSent).toHaveLength(2);
+    expect(whileSent.join("") + kept()).not.toContain("hunter2");
+    // The second try sent it again.
+    const bodies = apiMock.mock.calls
+      .filter(([path]) => path === "/auth/login")
+      .map(([, init]) => init?.body);
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(bodies[0]).toContain("hunter2");
   });
 
   it("does not re-probe the identity when login itself is refused", async () => {
