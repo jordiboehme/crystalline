@@ -12,6 +12,22 @@ export function visibleWindow(): { top: number; bottom: number } {
 }
 
 /**
+ * Where the part of the window below the editor's sticky bars begins, for a
+ * bar or a menu drawn by `el`: the foot of the Formatting toolbar nearest to
+ * it, which itself stands below the app header.
+ */
+export function belowStickyBars(el: Element): number {
+  const { top } = visibleWindow();
+  for (let at = el.parentElement; at; at = at.parentElement) {
+    const toolbar = at.querySelector(
+      '[role="toolbar"][aria-label="Formatting"]',
+    );
+    if (toolbar) return Math.max(top, toolbar.getBoundingClientRect().bottom);
+  }
+  return top;
+}
+
+/**
  * Runs `run` whenever that part changes: the window turned or resized, the
  * keyboard up or down, the page moved behind it. Returns the way to stop.
  */

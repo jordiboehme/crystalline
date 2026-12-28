@@ -5,7 +5,7 @@
  * keeps its own ground and border: only the row scrolls.
  */
 
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement, ReactNode, RefObject } from "react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 /** Decoration over the row's end: it takes no press and is not read out. */
@@ -15,12 +15,18 @@ const FADE =
 export function ScrollRow({
   className,
   fade,
+  placeRef,
   children,
 }: {
   /** How the row wraps and its padding. */
   className: string;
   /** The gradient's start, which is the bar's own ground. */
   fade: string;
+  /**
+   * How far the row is scrolled, held by a bar that comes and goes: a menu's
+   * focus hides the floating bar for a moment, and it stays where it was.
+   */
+  placeRef?: RefObject<number>;
   children: ReactNode;
 }): ReactElement {
   const row = useRef<HTMLDivElement>(null);
@@ -35,6 +41,9 @@ export function ScrollRow({
     setRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 1);
   }, []);
 
+  useLayoutEffect(() => {
+    if (row.current && placeRef) row.current.scrollLeft = placeRef.current;
+  }, [placeRef]);
   // After every render: the controls in the row may have changed.
   useLayoutEffect(read);
   useLayoutEffect(() => {
@@ -51,7 +60,10 @@ export function ScrollRow({
     <>
       <div
         ref={row}
-        onScroll={read}
+        onScroll={(event) => {
+          if (placeRef) placeRef.current = event.currentTarget.scrollLeft;
+          read();
+        }}
         className={`flex scroll-px-7 items-center gap-0.5 ${className}`}
       >
         {children}

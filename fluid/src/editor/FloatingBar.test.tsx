@@ -853,6 +853,45 @@ describe("placement by an open cell (finding 3)", () => {
     expect(el.style.top).toBe("732px");
   });
 
+  test("it leaves the foot at the selection's end and comes back to it", () => {
+    const tops: string[] = [];
+    const scrollY = vi.spyOn(window, "scrollY", "get").mockReturnValue(0);
+    try {
+      placed({ kind: "text", rect: box(-500, 2000) }, (el) => {
+        for (const y of [1500, 0]) {
+          scrollY.mockReturnValue(y);
+          window.dispatchEvent(new Event("scroll"));
+          tops.push(el.style.top);
+        }
+      });
+    } finally {
+      scrollY.mockRestore();
+    }
+    expect(tops).toEqual(["506px", "732px"]);
+  });
+
+  test("the row keeps its sideways place when the bar is drawn again", () => {
+    const main = soloMain(DOC, [gridExtension(), fencePreviews(false)]);
+    main.focus();
+    const ui = (context: FloatingContext) => (
+      <FloatingBar main={main} context={context} wikilinks />
+    );
+    const text: FloatingContext = { kind: "text", rect: box(300, 320) };
+    const row = () => {
+      const el = quick("Bold").parentElement;
+      if (!el) throw new Error("no row");
+      return el;
+    };
+    const { rerender } = render(ui(text), { wrapper: Tooltips });
+    const first = row();
+    first.scrollLeft = 54;
+    fireEvent.scroll(first);
+    rerender(ui(null));
+    rerender(ui(text));
+    expect(row()).not.toBe(first);
+    expect(row().scrollLeft).toBe(54);
+  });
+
   test("the on-screen keyboard's edge is the foot of the window", () => {
     viewport(400);
     // Below the selection would be behind the keyboard, and above is no room.

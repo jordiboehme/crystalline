@@ -445,15 +445,61 @@ function revealCell(el: HTMLElement): void {
   else if (after > 0) scroller.scrollLeft += Math.min(after, before);
 }
 
-/** How far the drawn table that starts at `from` is scrolled sideways. */
-function scrolledAt(main: EditorView, from: number): number {
-  for (const scroller of main.contentDOM.querySelectorAll<HTMLElement>(
-    ".cm-grid > .cm-grid-scroll",
-  )) {
-    const root = scroller.parentElement;
-    if (root && shownOf.get(root)?.from === from) return scroller.scrollLeft;
+/** Where a drawn table stood sideways just before an update. */
+interface Sideways {
+  /** The table's place, in the document after the update. */
+  pos: number;
+  left: number;
+  /** Its open cell was in sight, or it had none. */
+  follow: boolean;
+}
+
+/** The tables of each view that were scrolled or hold the open cell. */
+const sidewaysOf = new WeakMap<EditorView, Sideways[]>();
+
+/** Whether at least half of what can be seen of `el` at once is in sight. */
+function inSight(el: HTMLElement, scroller: HTMLElement): boolean {
+  const box = scroller.getBoundingClientRect();
+  const cell = el.getBoundingClientRect();
+  const shared =
+    Math.min(cell.right, box.right) - Math.max(cell.left, box.left);
+  return shared * 2 >= Math.min(cell.width, box.width);
+}
+
+/**
+ * Notes how far each drawn table is scrolled sideways, for the ones this
+ * update draws anew. Called while the page still shows the state before the
+ * update, so a table's place is asked of the page and mapped through the
+ * change: a widget that is kept does not know that its table moved.
+ */
+function noteSideways(update: ViewUpdate): void {
+  const { view } = update;
+  const notes: Sideways[] = [];
+  if (update.startState.field(gridField) !== update.state.field(gridField)) {
+    const host = hostOf.get(view);
+    for (const scroller of view.contentDOM.querySelectorAll<HTMLElement>(
+      ".cm-grid > .cm-grid-scroll",
+    )) {
+      const left = scroller.scrollLeft;
+      const hosting = host !== undefined && scroller.contains(host);
+      if (left === 0 && !hosting) continue;
+      notes.push({
+        pos: update.changes.mapPos(view.posAtDOM(scroller), 1),
+        left,
+        follow: !hosting || inSight(host, scroller),
+      });
+    }
   }
-  return 0;
+  sidewaysOf.set(view, notes);
+}
+
+/** Puts a table drawn anew where the one before it stood, once. */
+const settling = new WeakMap<HTMLElement, () => void>();
+
+function settleSideways(root: HTMLElement): void {
+  const settle = settling.get(root);
+  settling.delete(root);
+  if (root.isConnected) settle?.();
 }
 
 /** The grid root drawn for the table holding the open cell, if on screen. */
@@ -497,7 +543,9 @@ export function hostOpenCell(
   if (!cell) return null;
   const root = rootFor(main, cell);
   const el = root ? cellElement(root, cell.row, cell.column) : null;
-  if (!el) return null;
+  if (!root || !el) return null;
+  // First as the table stood before, then to the cell the person goes to.
+  settleSideways(root);
   if (hosts(main, el)) {
     const editor = activeCell(main);
     if (focus === "now") editor?.view.focus();
@@ -612,6 +660,13 @@ export class GridWidget extends WidgetType {
     root.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       const target = event.target as Element;
+      if (target === scroller && scroller.scrollWidth > scroller.clientWidth) {
+        // The table fills its box, so this is the box's scrollbar. The
+        // browser would give the focus to the text around the table, and the
+        // open cell would lose it. The bar scrolls all the same.
+        event.preventDefault();
+        return;
+      }
       const el = target.closest<HTMLElement>("[aria-colindex]");
       if (!el || !root.contains(el)) return;
       if (hosts(view, el)) return; // the cell view handles its own clicks
@@ -632,14 +687,23 @@ export class GridWidget extends WidgetType {
     }
 
     // A table drawn anew (a row or a column more) stays scrolled sideways as
-    // it was, with its open cell in sight. Once CodeMirror has attached it:
-    // a box outside the document cannot scroll.
-    const scrolled = scrolledAt(view, this.table.from);
-    queueMicrotask(() => {
-      if (!root.isConnected) return;
-      scroller.scrollLeft = scrolled;
+    // it was, and an open cell that was in sight stays in sight: a person
+    // who scrolled away from it reads on while somebody else adds a row.
+    // Once CodeMirror has attached it: a box outside the document cannot
+    // scroll.
+    const start = view.state.doc.lineAt(this.table.from).from;
+    const before = sidewaysOf
+      .get(view)
+      ?.find(({ pos }) => pos >= start && pos <= this.table.to);
+    settling.set(root, () => {
+      if (before) scroller.scrollLeft = before.left;
       const hosting = hostOf.get(view);
-      if (hosting && root.contains(hosting)) revealCell(hosting);
+      if (before?.follow !== false && hosting && root.contains(hosting)) {
+        revealCell(hosting);
+      }
+    });
+    queueMicrotask(() => {
+      settleSideways(root);
     });
     return root;
   }
@@ -899,6 +963,7 @@ const hostWatch = ViewPlugin.fromClass(
 
     update(update: ViewUpdate): void {
       if (update.docChanged) mapChromeMenus(update.view, update.changes);
+      noteSideways(update);
       settleHost(update.view);
     }
 
@@ -951,6 +1016,10 @@ const gridTheme = EditorView.baseTheme({
     boxSizing: "border-box",
     overflowY: "auto",
     overscrollBehavior: "contain",
+    // What the browser's own popover style would set otherwise.
+    margin: "0",
+    right: "auto",
+    bottom: "auto",
   },
   ".cm-grid-menu-item": {
     padding: "0.25rem 0.5rem",
@@ -1006,6 +1075,14 @@ const gridTheme = EditorView.baseTheme({
       whiteSpace: "break-spaces",
       flexShrink: "1",
       minWidth: "0",
+    },
+  },
+  "@media print": {
+    // Paper does not scroll: the whole table prints, and words break where
+    // the page would cut a column off.
+    ".cm-grid-scroll": { overflow: "visible" },
+    ".cm-grid th, .cm-grid td, .cm-grid .cm-grid-hosting .cm-content": {
+      overflowWrap: "anywhere",
     },
   },
   ".cm-grid th:focus-visible, .cm-grid td:focus-visible, .cm-grid .cm-grid-hosting:focus-within":

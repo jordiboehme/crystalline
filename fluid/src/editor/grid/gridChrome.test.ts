@@ -442,6 +442,65 @@ describe("the Cell actions menu", () => {
     expect(button("Insert row here")?.style.left).toBe("-18px");
   });
 
+  test("the small button of a cell wider than the box stands at the visible edge", () => {
+    const main = soloMain(DOC, layers());
+    layout(main);
+    const scroller = main.dom.querySelector<HTMLElement>(".cm-grid-scroll");
+    if (!scroller) throw new Error("no scroller");
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 200, 90);
+    const cell = cellEl(main, 1, 0);
+    cell.getBoundingClientRect = () => new DOMRect(0, 30, 900, 30);
+    cell.focus();
+    expect(button("Cell actions")?.style.left).toBe("192px");
+    // Scrolled past it on the right: no part of the cell is in sight.
+    cell.getBoundingClientRect = () => new DOMRect(210, 30, 900, 30);
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(button("Cell actions")).toBeNull();
+  });
+
+  test("the menu stays below the sticky Formatting toolbar", () => {
+    const bar = document.createElement("div");
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "Formatting");
+    bar.getBoundingClientRect = () => new DOMRect(0, 56, 800, 44);
+    const main = soloMain(DOC, layers());
+    main.dom.before(bar);
+    layout(main);
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(270);
+    const room = vi.spyOn(window, "innerHeight", "get").mockReturnValue(390);
+    const menuAt = (y: number) => {
+      cellEl(main, 2, 0).dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 20,
+          clientY: y,
+        }),
+      );
+      return menu();
+    };
+    try {
+      // From 100 to 390, less the margin.
+      expect(menuAt(300)?.style.maxHeight).toBe("274px");
+      expect(menu()?.style.top).toBe("112px");
+      // Flipped above it would begin behind the toolbar.
+      height.mockReturnValue(230);
+      expect(menuAt(300)?.style.top).toBe("152px");
+      // Its cell is scrolled up behind the toolbar.
+      height.mockReturnValue(100);
+      expect(menuAt(20)?.style.top).toBe("100px");
+      // Hardly any room left below the toolbar: the whole window then.
+      bar.getBoundingClientRect = () => new DOMRect(0, 300, 800, 44);
+      expect(menuAt(380)?.style.maxHeight).toBe("374px");
+    } finally {
+      height.mockRestore();
+      room.mockRestore();
+      bar.remove();
+    }
+  });
+
   test("an open menu stays in a window that got smaller", () => {
     const main = soloMain(DOC, layers());
     layout(main);
@@ -977,5 +1036,129 @@ describe("a plus click is its own undo step beside typing", () => {
     expect(rtext.toJSON()).toBe(states[3]);
     walk(main, states);
     expect(rtext.toJSON()).toBe(states[3]);
+  });
+});
+
+describe("a wide table's sideways place", () => {
+  /** Every table in a 150 px box, its cells 100 px wide, scrolled as it is. */
+  function wide(): () => void {
+    const spy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("cm-grid-scroll")) {
+          return new DOMRect(0, 0, 150, 90);
+        }
+        const column = Number(this.getAttribute("aria-colindex") ?? 0);
+        const scroller = this.closest(".cm-grid-scroll");
+        if (column === 0 || !scroller) return new DOMRect(0, 0, 0, 0);
+        const left = (column - 1) * 100 - scroller.scrollLeft;
+        return new DOMRect(left, 0, 100, 30);
+      });
+    return () => {
+      spy.mockRestore();
+    };
+  }
+  function scroller(main: EditorView): HTMLElement {
+    const el = main.dom.querySelector<HTMLElement>(".cm-grid-scroll");
+    if (!el) throw new Error("no scroller");
+    return el;
+  }
+
+  test("a table drawn anew keeps it after typing above the table", async () => {
+    const { main, rtext } = roomMain(DOC, layers());
+    scroller(main).scrollLeft = 70;
+    const old = scroller(main);
+    main.dispatch({ changes: { from: 0, insert: "More words. " } });
+    expect(scroller(main)).toBe(old);
+    rtext.insert(bytes(main.state).indexOf("| 3"), "| x | y |\n");
+    await Promise.resolve();
+    expect(scroller(main)).not.toBe(old);
+    expect(scroller(main).scrollLeft).toBe(70);
+  });
+
+  test("text typed above and a new row in one change keep it too", async () => {
+    const { main } = roomMain(DOC, layers());
+    scroller(main).scrollLeft = 70;
+    main.dispatch({
+      changes: [
+        { from: 0, insert: "More words.\n\n" },
+        { from: DOC.indexOf("| 3"), insert: "| x | y |\n" },
+      ],
+    });
+    await Promise.resolve();
+    expect(scroller(main).scrollLeft).toBe(70);
+  });
+
+  test("another person's row leaves a reader who scrolled away in place", async () => {
+    const done = wide();
+    try {
+      const { main, rtext } = roomMain(DOC, layers());
+      open(main, 1, 0);
+      scroller(main).scrollLeft = 95;
+      rtext.insert(DOC.indexOf("| 3"), "| x | y |\n");
+      await Promise.resolve();
+      expect(where(main)).toEqual([1, 0]);
+      expect(scroller(main).scrollLeft).toBe(95);
+    } finally {
+      done();
+    }
+  });
+
+  test("an open cell that was in sight stays in sight", async () => {
+    const done = wide();
+    try {
+      const { main, rtext } = roomMain(DOC, layers());
+      open(main, 1, 1);
+      expect(scroller(main).scrollLeft).toBe(50);
+      // A new first column pushes the open cell to the right.
+      rtext.doc?.transact(() => {
+        for (const row of ["| 3", "| 1", "| - |", "| a |"]) {
+          rtext.insert(DOC.indexOf(row), row === "| - |" ? "| - " : "| z ");
+        }
+      });
+      await Promise.resolve();
+      const [row, column] = where(main) ?? [0, 0];
+      const at = cellEl(main, row, column).getBoundingClientRect();
+      expect(column).toBe(2);
+      expect(at.left).toBeGreaterThanOrEqual(0);
+      expect(at.right).toBeLessThanOrEqual(150);
+    } finally {
+      done();
+    }
+  });
+
+  test("a person's own new column is in sight even after scrolling away", async () => {
+    const done = wide();
+    try {
+      const main = soloMain(DOC, layers());
+      open(main, 1, 1);
+      scroller(main).scrollLeft = 0;
+      contextMenu(cellEl(main, 1, 1));
+      item("Insert column right").click();
+      await Promise.resolve();
+      expect(where(main)?.[1]).toBe(2);
+      expect(scroller(main).scrollLeft).toBe(150);
+    } finally {
+      done();
+    }
+  });
+
+  test("a press on the table's own scrollbar keeps the open cell", () => {
+    const main = soloMain(DOC, layers());
+    open(main, 1, 0);
+    const press = () => {
+      const event = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      scroller(main).dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // The empty place beside a narrow table: the text's own press.
+    expect(press()).toBe(false);
+    Object.defineProperty(scroller(main), "scrollWidth", { value: 200 });
+    // Else the browser gives the focus to the text around the table.
+    expect(press()).toBe(true);
+    expect(where(main)).toEqual([1, 0]);
   });
 });

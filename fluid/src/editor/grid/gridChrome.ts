@@ -37,7 +37,11 @@ import {
   tableMoveRow,
 } from "../tableVerbs";
 import { isMenuKey } from "../../platform";
-import { onVisibleWindowChange, visibleWindow } from "../visibleWindow";
+import {
+  belowStickyBars,
+  onVisibleWindowChange,
+  visibleWindow,
+} from "../visibleWindow";
 import { activeCell, noteUndoLanding } from "./cellEditor";
 import { closeUndoGroup } from "./gridKeys";
 import {
@@ -169,6 +173,9 @@ export interface MenuAnchor {
 
 /** The small Cell actions button's size; half of it stands outside. */
 const CELL_BUTTON = 16;
+
+/** The least height the menu gets below the sticky bars: some six entries. */
+const MENU_ROOM = 160;
 
 /** Each grid root's menu opener, for the floating bar's "More table actions". */
 const openers = new WeakMap<
@@ -420,14 +427,16 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     }
     const rect = el.getBoundingClientRect();
     const shown = seen();
-    // The corner it stands on is scrolled out of sight.
-    if (rect.right < shown.left || rect.right > shown.right + 1) {
+    // The cell is scrolled out of sight.
+    if (rect.right < shown.left || rect.left > shown.right) {
       hideCellButton();
       return;
     }
     buttonCell = placeOf(el);
     const origin = originOf();
-    cellButton.style.left = `${String(rect.right - origin.left - CELL_BUTTON / 2)}px`;
+    // A cell cut off on the right has the button at the visible edge.
+    const edge = Math.min(rect.right, shown.right);
+    cellButton.style.left = `${String(edge - origin.left - CELL_BUTTON / 2)}px`;
     cellButton.style.top = `${String(rect.top - origin.top - CELL_BUTTON / 2)}px`;
     cellButton.hidden = false;
   };
@@ -444,10 +453,11 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     typeof ResizeObserver === "undefined"
       ? null
       : new ResizeObserver(() => {
-          if (!cellButton.hidden) drawCellButton();
+          drawCellButton();
         });
   const table = root.querySelector("table");
   if (resized && table) resized.observe(table);
+  if (resized && scroller) resized.observe(scroller);
 
   // The table moves under its buttons: a "+" goes (the pointer draws the
   // next one), the cell's button follows its cell.
@@ -492,7 +502,13 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     const x = origin.left + menuAnchor.dx - scrolled();
     const below = origin.top + menuAnchor.dy;
     const above = origin.top + menuAnchor.above;
-    const room = visibleWindow();
+    const { top: windowTop, bottom } = visibleWindow();
+    // Below the editor's sticky bars, unless they leave next to nothing.
+    const ceiling = belowStickyBars(root);
+    const room = {
+      top: bottom - ceiling < MENU_ROOM ? windowTop : ceiling,
+      bottom,
+    };
     // Longer than the window (a phone on its side, a keyboard): it scrolls.
     menu.style.maxHeight = `${String(room.bottom - room.top - 16)}px`;
     const height = menu.offsetHeight;
@@ -664,6 +680,11 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
       event.stopPropagation();
     });
     root.appendChild(el);
+    // In the browser's top layer, so the floating bar cannot cover it.
+    if (typeof el.showPopover === "function") {
+      el.popover = "manual";
+      el.showPopover();
+    }
     menu = el;
     placeMenu();
     cellButton.setAttribute("aria-expanded", "true");

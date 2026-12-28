@@ -649,6 +649,26 @@ test("on a phone the table bar stands in the window and its last button can be r
     expect(at.top).toBeGreaterThanOrEqual(0);
     expect(at.bottom).toBeLessThanOrEqual(390);
     expect(at.right).toBeLessThanOrEqual(844);
+    // No bar of the editor covers an entry. The menu may be longer than the
+    // room it has: what is scrolled out of it does not count.
+    const covered = await menu.evaluate((el) => {
+      const seen = el.getBoundingClientRect();
+      return [...el.children].flatMap((entry, index) => {
+        const { left, top, width, height } = entry.getBoundingClientRect();
+        const y = top + height / 2;
+        if (index > 0 && y > seen.bottom - height) return [];
+        return document.elementFromPoint(left + width / 2, y) === entry
+          ? []
+          : [entry.textContent];
+      });
+    });
+    expect(covered).toEqual([]);
+    const toolbar = await boxOf(
+      page.getByRole("toolbar", { name: "Formatting" }),
+    );
+    if (390 - toolbar.bottom >= 160) {
+      expect(at.top).toBeGreaterThanOrEqual(toolbar.bottom);
+    }
   }).toPass();
   await context.close();
 });
@@ -678,6 +698,15 @@ test("on a phone a wide table shows whole words and scrolls in its own box", asy
   );
   expect(room).toBeGreaterThan(0);
   expect(await pageOverflow(page)).toBe(0);
+
+  // On paper nothing scrolls: the whole table stands in its column.
+  await page.emulateMedia({ media: "print" });
+  const cut = await sideways(page).evaluate((el) => ({
+    overflow: getComputedStyle(el).overflowX,
+    past: el.scrollWidth - el.clientWidth,
+  }));
+  expect(cut).toEqual({ overflow: "visible", past: 0 });
+  await page.emulateMedia({ media: null });
 
   // Opened, a cell keeps its width: the words around it do not move.
   const before = await boxOf(cell(page, 2, 2));
@@ -741,4 +770,66 @@ test("after a sideways scroll the row and column buttons stand at their row and 
     expect(opened.left).toBeGreaterThanOrEqual(seen.left - 1);
     expect(opened.right).toBeLessThanOrEqual(seen.right + 1);
   }).toPass();
+});
+
+test("typing above a scrolled table and a new column keep its sideways place", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const permalink = await createEngram(page, titled("Grid Kept Place"), WIDE);
+  await edit(page, permalink);
+  await sideways(page).evaluate((el) => {
+    el.scrollLeft = 90;
+  });
+  await page.locator(".cm-content > .cm-line", { hasText: "Crew" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and more");
+  await cell(page, 2, 2).click();
+  await expect(openCell(page)).toBeFocused();
+  await page
+    .getByRole("toolbar", { name: "Quick format" })
+    .getByRole("button", { name: "Insert row below" })
+    .click();
+  await expect(cell(page, 4, 1)).toBeAttached();
+  await expect
+    .poll(() => sideways(page).evaluate((el) => el.scrollLeft))
+    .toBeGreaterThan(60);
+});
+
+test("dragging a wide table's scrollbar leaves the open cell open", async ({
+  browser: shared,
+  baseURL,
+}) => {
+  // Playwright hides scrollbars, and this is about one that takes room.
+  const browser = await shared.browserType().launch({
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 500, height: 900 },
+      ...(baseURL === undefined ? {} : { baseURL }),
+    });
+    const page = await context.newPage();
+    await signIn(page);
+    const permalink = await createEngram(page, titled("Grid Bar Drag"), WIDE);
+    await edit(page, permalink);
+    await page.addStyleTag({
+      content: ".cm-grid-scroll::-webkit-scrollbar { height: 14px; }",
+    });
+    await cell(page, 2, 1).click();
+    await expect(openCell(page)).toBeFocused();
+    const box = await boxOf(sideways(page));
+    await page.mouse.move(box.left + 40, box.bottom - 6);
+    await page.mouse.down();
+    await page.mouse.move(box.left + 120, box.bottom - 6, { steps: 5 });
+    await page.mouse.up();
+    expect(
+      await sideways(page).evaluate((el) => el.scrollLeft),
+    ).toBeGreaterThan(20);
+    await expect(openCell(page)).toBeFocused();
+    await page.keyboard.type("Q");
+    await expect(openCell(page)).toContainText("Q");
+  } finally {
+    await browser.close();
+  }
 });

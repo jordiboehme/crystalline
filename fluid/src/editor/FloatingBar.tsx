@@ -107,7 +107,11 @@ import { PictureControls, pictureLabels } from "./PictureControls";
 import { ScrollRow } from "./ScrollRow";
 import { TextStyleMenu } from "./TextStyleMenu";
 import { insertWikilink } from "./toolbar";
-import { onVisibleWindowChange, visibleWindow } from "./visibleWindow";
+import {
+  belowStickyBars,
+  onVisibleWindowChange,
+  visibleWindow,
+} from "./visibleWindow";
 
 export interface FloatingBarProps {
   /** The main view; the open cell's view is found from it when needed. */
@@ -431,8 +435,12 @@ export default function FloatingBar({
   // other way round). For a cell the rect is the table: with no room on
   // either side of it, the bar goes by the caret instead. With no room there
   // either (a selection longer than the window) it stands at the foot of the
-  // visible window, and stays there while the page scrolls.
+  // visible window, and stays there while the page scrolls. A selection
+  // longer than the window is placed again on every scroll: at its end the
+  // bar leaves the foot, and on the way back it returns there.
   const pinned = useRef(false);
+  /** How far the row of buttons is scrolled: kept while the bar is hidden. */
+  const rowPlace = useRef(0);
   const place = useCallback(() => {
     const el = bar.current;
     const parent = el?.offsetParent;
@@ -443,11 +451,8 @@ export default function FloatingBar({
       left: at.left - window.scrollX,
     });
     const box = parent.getBoundingClientRect();
-    const sticky = parent
-      .querySelector('[role="toolbar"][aria-label="Formatting"]')
-      ?.getBoundingClientRect().bottom;
     const seen = visibleWindow();
-    const ceiling = Math.max(seen.top, sticky ?? 0);
+    const ceiling = belowStickyBars(el);
     const height = el.offsetHeight;
     const width = el.offsetWidth;
     const touch = byTouch();
@@ -468,7 +473,10 @@ export default function FloatingBar({
       rect = view(anchor.caret);
       top = beside(rect);
     }
-    pinned.current = top === null;
+    const longer =
+      anchor.caret === null &&
+      anchor.bottom - anchor.top > seen.bottom - ceiling;
+    pinned.current = top === null || longer;
     top ??= Math.max(ceiling, seen.bottom - height - GAP);
     const left = Math.max(
       box.left,
@@ -600,6 +608,7 @@ export default function FloatingBar({
       <ScrollRow
         fade="from-white dark:from-slate-900"
         className="overflow-x-auto overscroll-x-contain p-0.5"
+        placeRef={rowPlace}
       >
         {picture !== null && (
           <PictureControls main={main} context={picture} roving={roving} />
