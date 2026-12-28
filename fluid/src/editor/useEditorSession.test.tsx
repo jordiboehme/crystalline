@@ -273,6 +273,87 @@ describe("useEditorSession", () => {
       expect(stored()).toBeNull();
     });
 
+    it("are not written by the pause in typing after a log out either", () => {
+      vi.useFakeTimers();
+      try {
+        renderHost(<Host save={vi.fn()} />);
+        type("before");
+        act(() => {
+          vi.advanceTimersByTime(1500);
+        });
+        expect(stored()?.content).toBe(`${CONTENT}before`);
+        type(" and after");
+        window.dispatchEvent(new Event(LOGOUT_EVENT));
+        act(() => {
+          vi.advanceTimersByTime(1500);
+        });
+        // The draft from before the log out is the person's own and stays.
+        expect(stored()?.content).toBe(`${CONTENT}before`);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /** Takes the end of the text back to `CONTENT` plus `text`. */
+    function backTo(text: string): void {
+      const view = hooked.session?.viewRef.current;
+      if (!view) throw new Error("no view");
+      act(() => {
+        view.dispatch({
+          changes: {
+            from: CONTENT.length,
+            to: view.state.doc.length,
+            insert: text,
+          },
+        });
+      });
+    }
+
+    it("are kept when they go back to a text whose draft a save cleared", async () => {
+      const save = vi.fn((content: string) =>
+        Promise.resolve({ content, checksum: "c2" }),
+      );
+      const { unmount } = renderHost(<Host save={save} />);
+      type("A");
+      act(() => {
+        hooked.session?.snapshotDraft();
+      });
+      for (const [times, more] of [
+        [1, "B"],
+        [2, ""],
+      ] as const) {
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        await waitFor(() => {
+          expect(hooked.session?.landedSave).toBe(times);
+        });
+        expect(stored()).toBeNull();
+        type(more);
+      }
+      backTo("A");
+      unmount();
+      expect(stored()?.content).toBe(`${CONTENT}A`);
+    });
+
+    it("are kept when they go back to a text the room saved before", () => {
+      const { unmount } = renderHost(
+        <Host save={vi.fn()} transport="collab" atRisk />,
+      );
+      type("A");
+      act(() => {
+        hooked.session?.snapshotDraft();
+      });
+      act(() => {
+        hooked.session?.noteSaved();
+      });
+      type("B");
+      act(() => {
+        hooked.session?.noteSaved();
+      });
+      backTo("A");
+      unmount();
+      expect(stored()?.content).toBe(`${CONTENT}A`);
+    });
+
     it("are not written twice, so a draft that moved on stays moved", () => {
       const { unmount } = renderHost(<Host save={vi.fn()} />);
       type("carried along");

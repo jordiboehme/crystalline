@@ -5,7 +5,8 @@
  * server that is not there at all.
  */
 
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +18,9 @@ import {
   renderApp,
   userFixture,
 } from "../test/harness";
+import { useAuth } from "./AuthContext";
+import { AuthProvider } from "./AuthProvider";
+import { LOGOUT_EVENT } from "./keys";
 
 // Only the transport is replaced. `ApiProblem` and the encoders stay real, so
 // a test failing on a status is failing on the app's reading of it.
@@ -381,5 +385,54 @@ describe("a session that expires while the app is open", () => {
       },
       { timeout: 3000 },
     );
+  });
+});
+
+describe("the word that somebody logged out", () => {
+  it.each([
+    { answer: "the server ended the session", works: true },
+    { answer: "the request did not reach the server", works: false },
+  ])("is given: $works, when $answer", async ({ works }) => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture() }),
+      "/auth/logout": () => {
+        if (!works) throw new ApiProblem(0, "network error", "no answer");
+        return { ok: true };
+      },
+    });
+    const settled = vi.fn();
+    const LogOut = () => {
+      const { logout } = useAuth();
+      return (
+        <button
+          onClick={() => {
+            logout().then(settled, settled);
+          }}
+        >
+          Log out
+        </button>
+      );
+    };
+    const heard = vi.fn();
+    window.addEventListener(LOGOUT_EVENT, heard);
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <AuthProvider>
+            <LogOut />
+          </AuthProvider>
+        </QueryClientProvider>,
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Log out" }),
+      );
+      await waitFor(() => {
+        expect(settled).toHaveBeenCalled();
+      });
+      // The editors go on keeping drafts after a log out that failed.
+      expect(heard).toHaveBeenCalledTimes(works ? 1 : 0);
+    } finally {
+      window.removeEventListener(LOGOUT_EVENT, heard);
+    }
   });
 });

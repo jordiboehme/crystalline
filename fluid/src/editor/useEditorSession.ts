@@ -311,23 +311,39 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
   const abandoned = useRef(false);
 
   /** The text of the newest snapshot. The last look does not write it again,
-   *  so a draft that was carried to another address or discarded stays gone. */
+   *  so a draft that was carried to another address or discarded stays gone.
+   *  A save that clears the draft forgets it: going back to that text later
+   *  is new, unsaved work. */
   const kept = useRef<string | null>(null);
+
+  // Whether this session was logged out. `snapshotDraft` refuses on it like
+  // on a discard: nothing more is written for the next person at this
+  // browser. A draft from before the log out stays, it is the person's own.
+  const loggedOut = useRef(false);
+  useEffect(() => {
+    const onLogout = () => {
+      loggedOut.current = true;
+    };
+    window.addEventListener(LOGOUT_EVENT, onLogout);
+    return () => {
+      window.removeEventListener(LOGOUT_EVENT, onLogout);
+    };
+  }, []);
 
   /**
    * Store the buffer as it stands, in draft space. The debounce below and the
-   * last look when the editor goes run on their own; the deliberate snapshots - taking the
-   * server's version, handing a room's conflict to the file, walking out of a
-   * deleted engram, keeping what a landed save did not carry - go through the
-   * same spelling rather than a second one.
+   * last look when the editor goes run on their own; the deliberate
+   * snapshots - taking the server's version, handing a room's conflict to the
+   * file, walking out of a deleted engram, keeping what a landed save did not
+   * carry - go through the same spelling rather than a second one.
    *
-   * Which is exactly why the walkout latch is checked HERE rather than at any
+   * Which is exactly why the two latches are checked HERE rather than at any
    * one of those call sites: one refusal covers every way this buffer could be
    * written back, including the ones a later change adds.
    */
   const snapshotDraft = useCallback(
     (text: string) => {
-      if (abandoned.current) {
+      if (abandoned.current || loggedOut.current) {
         return;
       }
       kept.current = text;
@@ -373,6 +389,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
         snapshotDraft(docText(view.state));
       } else {
         clearDraft(draftUser, draftDomain, draftSlot);
+        kept.current = null;
       }
       setChecksum(saved.checksum);
       /*
@@ -484,18 +501,8 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
   }, [buffer, dirty, snapshotDraft]);
 
   // The words typed since that pause, when the editor goes: a crash, or a
-  // way out that asks nothing. Not after a discard (`snapshotDraft`), not for
-  // text that is saved, or that the room has, and not on a log out.
-  const loggedOut = useRef(false);
-  useEffect(() => {
-    const onLogout = () => {
-      loggedOut.current = true;
-    };
-    window.addEventListener(LOGOUT_EVENT, onLogout);
-    return () => {
-      window.removeEventListener(LOGOUT_EVENT, onLogout);
-    };
-  }, []);
+  // way out that asks nothing. Not after a discard or a log out
+  // (`snapshotDraft`), and not for text that is saved, or that the room has.
   const keepLastWords = useRef(() => {});
   useEffect(() => {
     keepLastWords.current = () => {
@@ -503,7 +510,6 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
       if (
         text !== savedNow.current &&
         text !== kept.current &&
-        !loggedOut.current &&
         (transport !== "collab" || atRisk)
       ) {
         snapshotDraft(text);
@@ -634,6 +640,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
       // Collab only: the Saved control landed, so the current buffer is the
       // saved text and the draft has done its job.
       clearDraft(draftUser, draftDomain, draftSlot);
+      kept.current = null;
       setSavedText(buffer);
     },
   };

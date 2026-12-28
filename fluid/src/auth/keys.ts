@@ -30,5 +30,5 @@ export const LOGIN_MUTATION_KEY = ["auth", "login"] as const;
  */
 export const SETUP_MUTATION_KEY = ["auth", "setup"] as const;
 
-/** Raised on `window` when somebody logs out, before the screens go. */
+/** Raised on `window` when a log out worked, before the screens go. */
 export const LOGOUT_EVENT = "fluid:logout";

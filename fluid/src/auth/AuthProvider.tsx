@@ -183,13 +183,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await api("/auth/logout", { method: "POST" });
+      // Only once the server has ended the session: after a log out that did
+      // not reach it the editor stays open, and goes on keeping its drafts.
+      window.dispatchEvent(new Event(LOGOUT_EVENT));
     } finally {
       // Whatever the server said, this browser is done with that session: the
       // token goes, and so does every cached answer it was allowed to see, so
       // the next person at this keyboard starts from the server rather than
       // from someone else's cache.
       setCsrfToken(null);
-      window.dispatchEvent(new Event(LOGOUT_EVENT));
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
       });
