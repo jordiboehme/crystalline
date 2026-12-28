@@ -1638,7 +1638,7 @@ function TokenRow({
               aria-disabled={busy}
               onClick={(event) => {
                 if (busy) return;
-                question.ask("rotate", event.currentTarget);
+                question.ask("rotate", event);
               }}
               className={`${SECONDARY_BUTTON} ${HELD}`}
             >
@@ -1651,7 +1651,7 @@ function TokenRow({
               aria-disabled={busy}
               onClick={(event) => {
                 if (busy) return;
-                question.ask("revoke", event.currentTarget);
+                question.ask("revoke", event);
               }}
               className={`${DANGER_BUTTON} ${HELD}`}
             >

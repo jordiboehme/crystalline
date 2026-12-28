@@ -46,10 +46,21 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BUTTON, FIELD } from "./primitives";
 
 /**
- * What ends a press with the mouse. A dragged link, a menu from a right click
- * and the list of a native select send no `mouseup`.
+ * Calls `over` when the mouse button is up again, and returns the way to stop.
+ * A dragged link, a menu or the list of a native select can take the
+ * `mouseup`; then the next move of the mouse says that no button is down.
  */
-const PRESS_ENDS = ["mouseup", "dragend", "contextmenu", "keydown", "change"];
+function onRelease(over: () => void): () => void {
+  const moved = (event: MouseEvent) => {
+    if (event.buttons === 0) over();
+  };
+  document.addEventListener("mouseup", over, true);
+  document.addEventListener("mousemove", moved, true);
+  return () => {
+    document.removeEventListener("mouseup", over, true);
+    document.removeEventListener("mousemove", moved, true);
+  };
+}
 
 /**
  * `readOnly` is a certainty this side already holds, straight off the
@@ -193,19 +204,25 @@ export function DestructiveAction({
   const cancelLeave = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!open) return;
-    const down = () => {
+    const down = (event: MouseEvent) => {
       pressing.current = true;
-    };
-    const up = () => {
-      pressing.current = false;
+      // The second press of a double click on the button that asked: the focus
+      // stays in the question the first one opened.
+      if (
+        event.detail > 1 &&
+        event.target instanceof Element &&
+        event.target.closest("button")
+      ) {
+        event.preventDefault();
+      }
     };
     document.addEventListener("mousedown", down, true);
-    for (const type of PRESS_ENDS) document.addEventListener(type, up, true);
+    const stop = onRelease(() => {
+      pressing.current = false;
+    });
     return () => {
       document.removeEventListener("mousedown", down, true);
-      for (const type of PRESS_ENDS) {
-        document.removeEventListener(type, up, true);
-      }
+      stop();
       pressing.current = false;
       cancelLeave.current?.();
     };
@@ -214,22 +231,16 @@ export function DestructiveAction({
   function leaveAfterPress(box: HTMLElement) {
     cancelLeave.current?.();
     let timer: number | undefined;
-    const unhook = () => {
-      for (const type of PRESS_ENDS) {
-        document.removeEventListener(type, over, true);
-      }
-    };
-    const over = () => {
-      unhook();
+    const stop = onRelease(() => {
+      stop();
       // After the click, which follows the mouseup at once.
       timer = window.setTimeout(() => {
         cancelLeave.current = null;
         if (!box.contains(document.activeElement)) setOpen(false, true);
       }, 0);
-    };
-    for (const type of PRESS_ENDS) document.addEventListener(type, over, true);
+    });
     cancelLeave.current = () => {
-      unhook();
+      stop();
       window.clearTimeout(timer);
       cancelLeave.current = null;
     };

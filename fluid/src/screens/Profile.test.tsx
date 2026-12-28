@@ -866,6 +866,22 @@ describe("the agent access card", () => {
     },
   );
 
+  it("a double click on Rotate leaves its question open with the focus in it", async () => {
+    tokenServer();
+    renderApp("/profile");
+    const rotate = (
+      await screen.findAllByRole("button", { name: /^Rotate / })
+    )[0]!;
+    await userEvent.dblClick(rotate);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(
+      screen.getByRole("button", { name: /^Confirm rotate/ }),
+    ).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByText(/The agent that uses this token/)).toBeNull();
+    expect(rotate).toHaveFocus();
+  });
+
   it("a press below an open question is not lost and keeps the focus", async () => {
     tokenServer();
     renderApp("/profile");

@@ -694,7 +694,7 @@ function AccountFields({
                   question.close();
                   change({ disabled: false });
                 } else {
-                  question.ask("deactivate", event.currentTarget);
+                  question.ask("deactivate", event);
                 }
               }}
               className={HELD}

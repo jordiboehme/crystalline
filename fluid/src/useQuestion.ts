@@ -10,14 +10,17 @@
  * second press on the button that asked closes its question.
  */
 
+import type { MouseEvent } from "react";
 import { useRef, useState } from "react";
 
 export function useQuestion<Name extends string>() {
   const [asking, setAsking] = useState<Name | null>(null);
   const asked = useRef<HTMLButtonElement | null>(null);
 
-  function ask(name: Name, button: HTMLButtonElement) {
-    asked.current = button;
+  function ask(name: Name, press: MouseEvent<HTMLButtonElement>) {
+    // A double click asks once, it does not ask and take back.
+    if (press.detail > 1) return;
+    asked.current = press.currentTarget;
     if (asking === name) close();
     else setAsking(name);
   }
