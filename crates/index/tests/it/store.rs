@@ -6539,6 +6539,108 @@ parity!(
     names_and_stats_describe_the_same_domains
 );
 
+/// The excerpt of a row that no search word is marked in starts with the text:
+/// not with the title the row shows already, and not with the frontmatter a
+/// draft row holds, because it holds the whole file.
+async fn an_excerpt_starts_with_the_text(store: &dyn Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = engram("Night Shift", "night", "engram", "", "The crew checks.\n");
+    write(dir.path(), "night.md", &text);
+    sync_domain(store, "eng", dir.path()).await.unwrap();
+    let domain = store.domain_id("eng").await.unwrap().unwrap();
+    let whole = engram(
+        "Day Shift",
+        "day",
+        "engram",
+        "resource: harbourmaster\n",
+        "The crew paints.\n",
+    );
+    let mut day = record("day.md", "day", &whole, "day");
+    day.title = "Day Shift".to_string();
+    let day = store.upsert_overlay(domain, "ada", &day).await.unwrap();
+    let excerpts = |page: crystalline_index::Page<crystalline_index::SearchHit>| {
+        let mut out: Vec<(String, String)> = page
+            .items
+            .into_iter()
+            .map(|hit| (hit.permalink, hit.snippet))
+            .collect();
+        out.sort();
+        out
+    };
+    let want = vec![
+        ("day".to_string(), "The crew paints.".to_string()),
+        ("night".to_string(), "The crew checks.".to_string()),
+    ];
+
+    // The filter-only listing, newest first and by path.
+    for order in [SearchOrder::RecordedDesc, SearchOrder::PathAsc] {
+        let page = store
+            .search(&SearchQuery {
+                engram_type: Some("engram".to_string()),
+                actor: Some("ada".to_string()),
+                order,
+                limit: 50,
+                page: 1,
+                ..SearchQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(excerpts(page), want, "{order:?}");
+    }
+
+    // A hit by meaning has no word to mark either.
+    let night = store.lookup_id("eng", "night").await.unwrap().unwrap();
+    for (id, text) in [(night, "crew checks"), (day, "crew paints")] {
+        let chunk = NewChunk {
+            seq: 0,
+            text: text.to_string(),
+            text_hash: format!("hash-{}", id.0),
+        };
+        store.replace_chunks(id, &[chunk]).await.unwrap();
+    }
+    let jobs = store
+        .chunks_needing_embedding("m8", None, EMBED_PAGE_SIZE, None)
+        .await
+        .unwrap();
+    let embedded: Vec<EmbeddingRow> = jobs
+        .iter()
+        .map(|j| EmbeddingRow {
+            chunk_id: j.chunk_id,
+            embedding: embed_one(&j.text, 8),
+            dims: 8,
+        })
+        .collect();
+    store.store_embeddings(&embedded, "m8").await.unwrap();
+    let page = store
+        .search(&SearchQuery {
+            actor: Some("ada".to_string()),
+            limit: 50,
+            ..semantic_query("crew", 8, "m8")
+        })
+        .await
+        .unwrap();
+    assert_eq!(excerpts(page), want, "by meaning");
+
+    // A word that stands only in the frontmatter still shows its place.
+    let page = store
+        .search(&SearchQuery {
+            actor: Some("ada".to_string()),
+            ..SearchQuery::text("harbourmaster")
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert!(
+        page.items[0].snippet.contains("resource: harbourmaster"),
+        "{}",
+        page.items[0].snippet
+    );
+}
+parity!(
+    a_lead_excerpt_has_no_title_and_no_frontmatter,
+    an_excerpt_starts_with_the_text
+);
+
 async fn wipe_clears(store: &dyn Store) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

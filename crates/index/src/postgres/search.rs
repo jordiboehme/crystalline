@@ -30,7 +30,7 @@ use super::{
     scalar_i64,
 };
 use crate::rank::{self, SEMANTIC_TOPK, count_occ, like_pattern, terms_of};
-use crate::snippet::{lead, make_snippet};
+use crate::snippet::{engram_lead, lead, make_snippet};
 
 use sqlx::postgres::PgRow;
 
@@ -415,11 +415,7 @@ async fn filter_only(
         .map(|r| {
             let c = Candidate::from_row(r);
             let id = c.id;
-            let snippet = if let Some(d) = c.description.as_ref().filter(|d| !d.is_empty()) {
-                lead(d)
-            } else {
-                lead(&c.content)
-            };
+            let snippet = c.lead_snippet();
             (
                 id,
                 SearchHit {
@@ -1259,12 +1255,13 @@ impl Candidate {
         })
     }
 
-    /// A lead-in snippet for a hit with no term to window around (the semantic
-    /// case): the description if present, else the body.
+    /// A lead-in snippet for a hit with no term to window around (a filter-only
+    /// listing or a hit by meaning): the description if present, else the start
+    /// of the text.
     fn lead_snippet(&self) -> String {
         match self.description.as_ref().filter(|d| !d.is_empty()) {
             Some(d) => lead(d),
-            None => lead(&self.content),
+            None => engram_lead(&self.content, &self.title),
         }
     }
 
