@@ -106,6 +106,31 @@ describe("page titles", () => {
     await titled("Not found - Fluid");
   });
 
+  it("says Not found for a Reflection and for a page in it that are not there", async () => {
+    serve({
+      "/domains/eng/reflection": () => ({
+        domain: "eng",
+        enabled: true,
+        state: "on",
+        home: "local",
+        home_url: null,
+        right: "edit",
+        engrams_visible: true,
+        pending_engrams: [],
+      }),
+    });
+    const first = renderApp("/d/missing/reflection");
+    await screen.findByRole("heading", { name: "Domain not found" });
+    await titled("Not found - Fluid");
+    first.unmount();
+    expect(document.title).toBe("Fluid");
+    // Its chunk is compiled on the first import, which can outlast a find.
+    await import("./screens/ReflectionPage");
+    renderApp("/d/eng/reflection/guides/missing.md");
+    await screen.findByRole("heading", { name: "Page not found" });
+    await titled("Not found - Fluid");
+  });
+
   it("says Not found for an address nothing answers", async () => {
     serve();
     renderApp("/no/such/page");

@@ -361,6 +361,33 @@ describe("the home screen", () => {
     ).toBeNull();
   });
 
+  it("keeps the Domains part while the Reflection listing is still out", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => slow,
+    });
+    renderApp("/");
+    const body = await main();
+    // The activity feed is there, so the empty listing has had its time too.
+    await body.findByText("Beta");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("status", { name: "Loading domains" }),
+      ).toBeNull();
+    });
+    const part = body.getByRole("region", { name: "Domains" });
+    const sentence = "No domains are registered on this instance yet.";
+    expect(within(part).queryByText(sentence)).toBeNull();
+    answer({ domains: [] });
+    expect(await within(part).findByText(sentence)).toBeVisible();
+    // The same part all along, not one that went and came back.
+    expect(part).toBeInTheDocument();
+  });
+
   it("keeps the Domains part for an admin, whose way to a new domain it holds", async () => {
     serve({
       "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),

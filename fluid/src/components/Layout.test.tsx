@@ -349,6 +349,15 @@ describe("the layout", () => {
     );
   });
 
+  it("gives Skip to content the address of the page it is on", async () => {
+    // Not a bare hash: the base tag would make that the app's front page.
+    serveInDomain();
+    renderApp("/d/eng/engrams?path=notes");
+    expect(
+      await screen.findByRole("link", { name: "Skip to content" }),
+    ).toHaveAttribute("href", "/d/eng/engrams?path=notes#fluid-main");
+  });
+
   it("finds New domain in the palette under the name it has everywhere", async () => {
     serve({
       "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),

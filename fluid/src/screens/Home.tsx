@@ -70,6 +70,8 @@ export default function Home() {
 
   const noDomains = listing.data?.domains.length === 0 && !listing.error;
   const nothing = noDomains && noReflections && reflectionOnly.length === 0;
+  const onlyReflections =
+    noDomains && reflectionOnly.length > 0 && !capabilities.canAdminister;
 
   const recorded = useMemo(
     () => lastRecordedByDomain(activity.data),
@@ -89,7 +91,7 @@ export default function Home() {
         Left out where it would be a heading over nothing: a contributor's
         domains stand under Reflection. An admin keeps it for "New domain".
       */}
-      {(!noDomains || nothing || capabilities.canAdminister) && (
+      {!onlyReflections && (
         <section aria-labelledby="home-domains">
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
             <h2 id="home-domains" className="text-section">

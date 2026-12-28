@@ -47,6 +47,7 @@ import {
   Link,
   NavLink,
   Outlet,
+  useHref,
   useLocation,
   useMatch,
   useNavigate,
@@ -665,6 +666,8 @@ export function Layout() {
   // value, rather than in an effect.
   const location = useLocation();
   const at = `${location.pathname}${location.search}`;
+  // The whole address: under the page's base tag a bare hash is the front page.
+  const skipHref = useHref(`${at}#fluid-main`);
   const [navAt, setNavAt] = useState(at);
   if (navAt !== at) {
     setNavAt(at);
@@ -1012,7 +1015,7 @@ export function Layout() {
           a hash there is a heading of the page.
         */}
                   <a
-                    href="#fluid-main"
+                    href={skipHref}
                     onClick={(event) => {
                       event.preventDefault();
                       mainRef.current?.focus();
