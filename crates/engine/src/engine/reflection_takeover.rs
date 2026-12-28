@@ -1516,6 +1516,11 @@ impl Engine {
         if !self.restore_possible_in_principle() || !self.restore_runs_here(domain).await? {
             return Ok(Some(RestoreDecision::NotHome));
         }
+        // The evolve home came along. Before the step is saved, so a crash in
+        // between repeats both.
+        if self.is_evolve_home(domain) {
+            self.forget_declined_evolve_claim(domain);
+        }
         let next = Takeover {
             step: Step::Restoring,
             ..record.clone()

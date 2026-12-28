@@ -115,7 +115,7 @@ impl Engine {
 
     /// Whether the MANIFEST of `domain` here names this server as the evolve
     /// home.
-    fn is_evolve_home(&self, domain: &str) -> bool {
+    pub(super) fn is_evolve_home(&self, domain: &str) -> bool {
         let ContentSource::File { root } = self.read_source(domain) else {
             return false;
         };

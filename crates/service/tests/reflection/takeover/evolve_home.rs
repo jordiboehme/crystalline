@@ -514,6 +514,50 @@ async fn a_mark_of_a_declined_claim_goes_with_the_move() {
     assert!(!mark(&b).exists());
 }
 
+/// A takeover takes the evolve home along when both were the old server.
+#[tokio::test]
+async fn a_mark_of_a_declined_claim_goes_with_a_takeover_that_brings_the_evolve_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, &format!("evolve_home: {HOME}\n"));
+    let b = new_server(tmp.path(), &mock).await;
+    std::fs::write(mark(&b), OTHER).unwrap();
+    b.start().await;
+    mock.set_proposal_state(1, ProposalState::Declined);
+    assert_eq!(b.pass().await["step"], "declined");
+    assert!(mark(&b).exists(), "nothing moved");
+    b.start().await;
+    assert_eq!(b.cancel("ada").await.unwrap()["step"], "declined");
+    assert!(mark(&b).exists(), "cancelled");
+
+    b.start().await;
+    assert!(mark(&b).exists(), "not merged yet");
+    merge(&mock, 3, &takeover_branch(&b));
+    b.pull().await;
+    assert_taken_over(&b).await;
+    assert!(b.local_manifest().contains(MOVED));
+    assert!(!mark(&b).exists());
+
+    // Stopped after the pull, before the next step was saved.
+    std::fs::write(mark(&b), OTHER).unwrap();
+    patch_record(&b, json!({"step": {"name": "home_landed"}}));
+    let b = restarted(b, &mock).await;
+    assert_eq!(b.pass().await["step"], "done");
+    assert!(!mark(&b).exists());
+}
+
+#[tokio::test]
+async fn a_mark_of_a_declined_claim_stays_when_the_evolve_home_does_not_come_along() {
+    for line in [format!("evolve_home: {THIRD}\n"), String::new()] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, &format!("sharing: direct\n{line}"));
+        let b = new_server(tmp.path(), &mock).await;
+        std::fs::write(mark(&b), OTHER).unwrap();
+        b.start().await;
+        assert_taken_over(&b).await;
+        assert!(mark(&b).exists(), "{line:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_backup_on_hold_stays_on_hold() {
     let tmp = tempfile::tempdir().unwrap();
