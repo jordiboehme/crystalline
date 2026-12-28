@@ -31,7 +31,9 @@ use crystalline_core::reflection::ReflectionState;
 use crystalline_remote::github::answers_logged_quietly;
 use crystalline_remote::provider::ProposalState;
 use crystalline_remote::reflections_restore::{self as restore, RestoreOutcome};
-use crystalline_remote::reflections_takeover::{self as takeover, HomeChange, Step, Takeover};
+use crystalline_remote::reflections_takeover::{
+    self as takeover, HomeChange, HomeKey, Step, Takeover,
+};
 use crystalline_remote::state::{DirectRefusal, OriginState};
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 use tracing::Instrument;
@@ -714,6 +716,7 @@ impl Engine {
             set_aside: None,
             commit: None,
             files: 0,
+            key: HomeKey::Reflection,
         };
         tracing::info!(domain = %domain, by = %by, mode, "reflection takeover: started for {domain}");
         if mode == "restore" {
@@ -730,7 +733,7 @@ impl Engine {
             home => home,
         };
         record.step = Step::ChangingHome;
-        record.branch = Some(takeover::takeover_branch(domain));
+        record.branch = Some(takeover::takeover_branch(HomeKey::Reflection, domain));
         {
             let lock = self.origin_lock(domain);
             let _guard = lock.lock().await;
@@ -1385,7 +1388,13 @@ impl Engine {
             move_home(text, &record.new_home)
         };
         let change = answers_logged_quietly(takeover::change_home(
-            provider, spec, domain, &branch, direct, &edit,
+            provider,
+            spec,
+            HomeKey::Reflection,
+            domain,
+            &branch,
+            direct,
+            &edit,
         ))
         .await;
         let step = match (third.into_inner().unwrap(), change) {
