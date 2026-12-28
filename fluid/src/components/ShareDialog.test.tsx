@@ -9,7 +9,14 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -3035,6 +3042,59 @@ describe("the share dialog with draft conflicts", () => {
     expect(
       screen.getByRole("dialog", { name: "Share changes" }),
     ).toBeInTheDocument();
+  });
+
+  it("gives the focus back to the card's button", async () => {
+    serve({ "/domains/eng/sync/changes": () => createPlan() });
+    renderApp("/d/eng");
+    const card = await screen.findByRole("region", { name: "Proposals" });
+    const opener = within(card).getByRole("button", { name: "Share changes" });
+    // As in Safari, which gives a clicked button no focus.
+    screen.getByRole("main").focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "Share changes" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+
+  it("keeps the focus in the share dialog when a conflict closes", async () => {
+    let settled = false;
+    serve({
+      "/domains/eng/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 1 engram from eng",
+        changes: [{ path: "notes/a.md", kind: "modified" }],
+        ...(settled ? {} : { draft_conflicts: [draftEntry("notes/a.md")] }),
+      }),
+      ...draftSidesRoute("notes/a.md"),
+      "/domains/eng/drafts/conflicts/d1234567/resolve": () => {
+        settled = true;
+        return { draft: true, kept: "mine", kept_copy: false, remaining: 0 };
+      },
+    });
+    renderApp("/d/eng");
+    const dialog = await openShareDialog();
+    const path = await within(dialog).findByRole("button", {
+      name: "notes/a.md",
+    });
+    await userEvent.click(path);
+    await screen.findByRole("dialog", { name: "Settle conflict" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(path).toHaveFocus();
+    });
+    // Settled, the path is no way in any more, and the dialog's title takes it.
+    await userEvent.click(path);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep mine" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("heading", { name: "Share changes" }),
+      ).toHaveFocus();
+    });
   });
 
   it("the share dialog offers no share when only conflicted files are left", async () => {

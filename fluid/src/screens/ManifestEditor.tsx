@@ -685,6 +685,7 @@ function EditorSurface({
       )}
       {session.conflict && (
         <ConflictDialog
+          text={session.viewRef}
           conflict={session.conflict}
           mine={session.buffer}
           onClose={() => {

@@ -14,6 +14,7 @@ describe("CollabConflictDialog", () => {
     const onResolve = vi.fn();
     render(
       <CollabConflictDialog
+        text={{ current: null }}
         conflict={{
           kind: "edit",
           theirs: "THEIR text",
@@ -37,6 +38,7 @@ describe("CollabConflictDialog", () => {
     const onResolve = vi.fn();
     render(
       <CollabConflictDialog
+        text={{ current: null }}
         conflict={{
           kind: "deleted",
           theirs: null,
@@ -61,6 +63,7 @@ describe("CollabConflictDialog", () => {
     const onResolve = vi.fn();
     render(
       <CollabConflictDialog
+        text={{ current: null }}
         conflict={{ kind: "edit", theirs: "T", detail: "d" }}
         mine="M"
         onResolve={onResolve}
@@ -75,6 +78,7 @@ describe("CollabConflictDialog", () => {
   it("keeps the session text on screen when the deletion is what is offered", () => {
     render(
       <CollabConflictDialog
+        text={{ current: null }}
         conflict={{ kind: "deleted", theirs: null, detail: "d" }}
         mine="MY unsaved paragraph"
         onResolve={() => undefined}
@@ -94,6 +98,7 @@ describe("CollabConflictDialog", () => {
     // broadcast that carried their bytes predates this tab's subscription.
     render(
       <CollabConflictDialog
+        text={{ current: null }}
         conflict={{ kind: "edit", theirs: null, detail: "d" }}
         mine="MY text"
         onResolve={() => undefined}

@@ -8,7 +8,7 @@
  * the status the sync card already asked for rather than asking again.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -671,6 +671,40 @@ describe("the proposals card", () => {
     expect(await within(card).findByRole("status")).toHaveTextContent(
       "Could not restore: notes/c.md",
     );
+  });
+
+  it("gives the focus back to Withdraw, and to the card once it is withdrawn", async () => {
+    serve({
+      "/domains/eng/sync/proposals/4/withdraw": () => ({
+        number: 4,
+        closed: true,
+        status: "withdrawn",
+        restored: [],
+        deleted: [],
+        skipped_diverged: [],
+      }),
+    });
+    renderApp("/d/eng");
+    const card = await proposalsCard();
+    const opener = within(card).getByRole("button", { name: "Withdraw" });
+    // As in Safari, which gives a clicked button no focus.
+    screen.getByRole("main").focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: /withdraw/i });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+    // The row leaves the list with the next read, so it is not the place.
+    await userEvent.click(opener);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Withdraw proposal" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("heading", { name: "Proposals" }),
+      ).toHaveFocus();
+    });
   });
 
   it("withdraws through the confirm dialog, with the revert checkbox", async () => {

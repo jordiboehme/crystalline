@@ -32,7 +32,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X } from "lucide-react";
 import type { ReactElement } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   fetchSyncStatus,
@@ -92,6 +92,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
   // The conflict being settled, by id, or null while none is. One at a time:
   // settling one is a decision that wants the whole screen.
   const [openConflict, setOpenConflict] = useState<string | null>(null);
+  const conflictOpener = useRef<HTMLElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   // The clock "Last sync" and "Next sync" read their relative phrases against. A minute
   // tick rather than a refetch: the check itself does not move, only how long
@@ -154,7 +156,11 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
       className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm wrap-anywhere"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <h2 id="page-domain-sync" className="text-sm font-semibold">
+        <h2
+          ref={headingRef}
+          id="page-domain-sync"
+          className="text-sm font-semibold"
+        >
           Team sync
         </h2>
         {/* Secondary: keeping up with the origin is maintenance, not the act
@@ -288,7 +294,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                   <button
                     key={conflict.id}
                     type="button"
-                    onClick={() => {
+                    onClick={(event) => {
+                      conflictOpener.current = event.currentTarget;
                       setOpenConflict(conflict.id);
                     }}
                     className={`text-left font-mono underline ${FOCUS_RING}`}
@@ -368,6 +375,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
 
       {openConflict !== null && (
         <ConflictDialog
+          opener={conflictOpener}
+          otherwise={headingRef}
           domain={domain}
           conflictId={openConflict}
           onClose={() => {

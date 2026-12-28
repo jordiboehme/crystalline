@@ -231,6 +231,18 @@ beforeEach(() => {
 });
 
 describe("importing an archive", () => {
+  it("gives the focus back to the menu it was opened from", async () => {
+    serve();
+    await openWithFile();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "More actions" }),
+      ).toHaveFocus();
+    });
+  });
+
   it("previews before it commits", async () => {
     serve({ "/domains/eng/archive/preview": () => previewReport() });
 

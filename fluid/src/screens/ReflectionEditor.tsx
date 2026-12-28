@@ -1191,6 +1191,7 @@ function Surface({
       </div>
       {collab.conflict !== null && resolving && (
         <CollabConflictDialog
+          text={uploadView}
           conflict={collab.conflict}
           mine={ytext.toJSON()}
           problem={resolveProblem}

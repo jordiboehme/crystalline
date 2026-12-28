@@ -9,12 +9,16 @@
  * has been pressed and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const ConflictDialogBody = lazyPart(() => import("./ConflictDialogBody"));
 
 export interface ConflictDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
+  /** What it goes to once the work is done, as the opener leaves then. */
+  otherwise?: RefObject<HTMLElement | null> | undefined;
   /** The team domain the conflict belongs to. */
   domain: string;
   /** The conflict's own id, which is what both routes are addressed by. */

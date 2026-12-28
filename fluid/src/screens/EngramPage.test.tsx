@@ -1762,6 +1762,9 @@ describe("what changed on this page", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Changed" })).toHaveFocus();
+    });
   });
 
   it("opens the share dialog with only this path ticked", async () => {

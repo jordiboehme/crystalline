@@ -12,12 +12,16 @@
  */
 
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { CollabConflict } from "./useCollabSession";
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 import { ProblemNotice } from "../components/ProblemNotice";
 
 export interface CollabConflictDialogProps {
+  /** The text that is edited, which takes the focus when it closes. */
+  text: RefObject<FocusTarget | null>;
   conflict: CollabConflict;
   /** The live buffer, in session space. */
   mine: string;
@@ -47,12 +51,14 @@ const AMBER_BUTTON =
 const THEIRS_UNKNOWN = "The file's text could not be read from here.";
 
 export function CollabConflictDialog({
+  text,
   conflict,
   mine,
   onResolve,
   onClose,
   problem = null,
 }: CollabConflictDialogProps): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(text);
   const deleted = conflict.kind === "deleted";
   return (
     <Dialog.Root
@@ -65,7 +71,10 @@ export function CollabConflictDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(56rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(56rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             {deleted
               ? "This engram's file was deleted outside the session"

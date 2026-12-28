@@ -732,26 +732,24 @@ export function Layout() {
   const createDomain = useCallback((opener: HTMLElement | null) => {
     setCreatingDomain({ current: opener });
   }, []);
-  // Sharing is the frame's for the same reason, and it is two states rather
-  // than one: the domain a share is aimed at, and the question of which domain
-  // that is. Both dialogs are mounted here, because both ways in - the top
-  // bar's button and the palette row - are the frame's.
-  const [shareDomain, setShareDomain] = useState<string | null>(null);
-  const [pickingShare, setPickingShare] = useState(false);
+  // Sharing is the frame's for the same reason: the domain a share is aimed
+  // at, or null for the question of which domain that is, and what the focus
+  // goes back to. Both dialogs are mounted here, because both ways in - the
+  // top bar's button and the palette row - are the frame's.
+  const [sharing, setSharing] = useState<{
+    domain: string | null;
+    opener: RefObject<HTMLElement | null>;
+  } | null>(null);
   const share = useShareAction();
   const mainRef = useRef<HTMLElement | null>(null);
 
   // Which of the two doors the one act opens: straight into the share dialog
   // where the domain is already known, and into the picker where it is not.
   const openShare = useCallback(
-    (domain: string | null) => {
-      if (domain === null) {
-        setPickingShare(true);
-      } else {
-        setShareDomain(domain);
-      }
+    (domain: string | null, opener: HTMLElement | null) => {
+      setSharing({ domain, opener: { current: opener } });
     },
-    [setPickingShare, setShareDomain],
+    [],
   );
 
   // A choice about the shape of the frame outlives the screen it was made on,
@@ -935,7 +933,7 @@ export function Layout() {
         id: "share-changes",
         title: "Share changes",
         run: () => {
-          openShare(share.domain);
+          openShare(share.domain, null);
         },
       });
     }
@@ -1153,22 +1151,23 @@ export function Layout() {
           both belong to the frame, and the picker hands straight over to the
           dialog beside it rather than opening a second one over itself.
         */}
-                  {pickingShare && (
+                  {sharing !== null && sharing.domain === null && (
                     <SharePickerDialog
+                      opener={sharing.opener}
                       onPick={(domain) => {
-                        setPickingShare(false);
-                        setShareDomain(domain);
+                        setSharing({ ...sharing, domain });
                       }}
                       onClose={() => {
-                        setPickingShare(false);
+                        setSharing(null);
                       }}
                     />
                   )}
-                  {shareDomain !== null && (
+                  {sharing !== null && sharing.domain !== null && (
                     <ShareDialog
-                      domain={shareDomain}
+                      opener={sharing.opener}
+                      domain={sharing.domain}
                       onClose={() => {
-                        setShareDomain(null);
+                        setSharing(null);
                       }}
                     />
                   )}
@@ -1233,7 +1232,7 @@ function TopBar({
   navOpen: boolean;
   onToggleNav: () => void;
   /** Share the named domain, or open the picker when there is none. */
-  onShare: (domain: string | null) => void;
+  onShare: (domain: string | null, opener: HTMLElement | null) => void;
   /** Open the keyboard shortcut map, the same one `?` opens. */
   onHelp: (opener: HTMLElement | null) => void;
   /** Register a domain, or null for a session that may not. */
@@ -1406,7 +1405,7 @@ function PhoneModeRow() {
 function ShareChanges({
   onShare,
 }: {
-  onShare: (domain: string | null) => void;
+  onShare: (domain: string | null, opener: HTMLElement | null) => void;
 }) {
   const share = useShareAction();
   if (!share.visible) {
@@ -1424,9 +1423,9 @@ function ShareChanges({
         type="button"
         aria-label="Share changes"
         aria-disabled={!share.enabled && !share.retry}
-        onClick={() => {
+        onClick={(event) => {
           if (share.enabled) {
-            onShare(share.domain);
+            onShare(share.domain, event.currentTarget);
           }
           share.retry?.();
         }}

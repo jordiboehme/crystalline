@@ -10,7 +10,14 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -479,6 +486,45 @@ describe("the top bar's share action", () => {
     expect(
       screen.queryByRole("dialog", { name: "Share from a domain" }),
     ).toBeNull();
+  });
+
+  it("gives the focus back to the button, from the picker and from what it opens", async () => {
+    serve({
+      "/settings/github": () => githubStatus(),
+      "/sync": () => summaryResponse([summaryEntry("ops", 2)]),
+      "/domains/ops/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 2 new engrams from ops",
+        changes: [{ path: "notes/a.md", kind: "added" }],
+      }),
+    });
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const action = await shareAction();
+    await waitFor(() => {
+      expect(action).toHaveAttribute("aria-disabled", "false");
+    });
+    for (const pick of [false, true]) {
+      // As in Safari, which gives a clicked button no focus.
+      screen.getByRole("main").focus();
+      fireEvent.click(action);
+      const picker = await screen.findByRole("dialog", {
+        name: "Share from a domain",
+      });
+      if (pick) {
+        await userEvent.click(
+          within(picker).getByRole("button", {
+            name: "ops - 2 pending changes",
+          }),
+        );
+        await screen.findByRole("dialog", { name: "Share changes" });
+      }
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(action).toHaveFocus();
+      });
+    }
   });
 
   it("stops reading the picked domain's status once the share has landed", async () => {

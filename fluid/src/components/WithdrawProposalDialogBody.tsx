@@ -33,10 +33,13 @@ import { plural } from "../format";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
 import { BUTTON } from "./primitives";
 import { useShareIdentity } from "./useShareIdentity";
+import { useReturnFocus } from "../useReturnFocus";
 import type { WithdrawProposalDialogProps } from "./WithdrawProposalDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 
 export default function WithdrawProposalDialogBody({
+  opener,
+  otherwise,
   domain,
   proposal,
   layersAbove,
@@ -44,6 +47,7 @@ export default function WithdrawProposalDialogBody({
   onNotice,
   onProblem,
 }: WithdrawProposalDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener, otherwise);
   const queryClient = useQueryClient();
   const [revert, setRevert] = useState(false);
   // Closing a proposal is a write on the forge exactly as a share is, so it
@@ -54,6 +58,7 @@ export default function WithdrawProposalDialogBody({
   const withdraw = useMutation({
     mutationFn: () => withdrawProposal(domain, proposal.number, revert),
     onSuccess: (receipt) => {
+      openerLeaves();
       onClose();
       // The one thing a withdraw can fail at while succeeding: a file whose
       // pre-share content is nowhere to be had cannot be put back, and
@@ -96,7 +101,10 @@ export default function WithdrawProposalDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Withdraw proposal #{String(proposal.number)}
           </Dialog.Title>

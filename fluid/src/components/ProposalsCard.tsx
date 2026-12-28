@@ -54,8 +54,8 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { ReactElement } from "react";
-import { useState } from "react";
+import type { ReactElement, RefObject } from "react";
+import { useRef, useState } from "react";
 
 import type { KeptBranch, SyncProposal } from "../api/admin";
 import { fetchSyncStatus, syncStatusKey } from "../api/admin";
@@ -72,6 +72,8 @@ export function ProposalsCard({
   domain: string;
 }): ReactElement | null {
   const [sharing, setSharing] = useState(false);
+  const shareRef = useRef<HTMLButtonElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   // The sync card's own query, to the letter: react-query hands the second
   // subscriber the first one's result, so this is a cache read rather than a
@@ -115,7 +117,11 @@ export function ProposalsCard({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h2 id="page-domain-proposals" className="text-sm font-semibold">
+          <h2
+            ref={headingRef}
+            id="page-domain-proposals"
+            className="text-sm font-semibold"
+          >
             Proposals
           </h2>
           {/* The chain named once, beside its own heading, rather than
@@ -128,6 +134,7 @@ export function ProposalsCard({
             what somebody opens this card to do, and it is about the domain
             rather than about any one proposal already on it. */}
         <button
+          ref={shareRef}
           type="button"
           onClick={() => {
             setSharing(true);
@@ -171,6 +178,7 @@ export function ProposalsCard({
                 key={proposal.number}
                 domain={domain}
                 proposal={proposal}
+                heading={headingRef}
                 first={index === 0}
                 wedged={answered.stackWedged.includes(proposal.number)}
                 rail={!direct}
@@ -204,6 +212,7 @@ export function ProposalsCard({
       )}
       {sharing && (
         <ShareDialog
+          opener={shareRef}
           domain={domain}
           onClose={() => {
             setSharing(false);
@@ -390,6 +399,7 @@ function reviewVariant(state: string): ChipVariant {
 function ProposalRow({
   domain,
   proposal,
+  heading,
   first,
   rail,
   wedged,
@@ -398,6 +408,8 @@ function ProposalRow({
 }: {
   domain: string;
   proposal: SyncProposal;
+  /** The card's heading, which takes the focus when this row leaves. */
+  heading: RefObject<HTMLElement | null>;
   /** Whether this is the head of the rail, which has no line above its node. */
   first: boolean;
   /** Whether there is a chain to draw at all: a direct domain has none. */
@@ -410,6 +422,7 @@ function ProposalRow({
   layersAbove: number;
 }): ReactElement {
   const [confirming, setConfirming] = useState(false);
+  const withdrawRef = useRef<HTMLButtonElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -484,6 +497,7 @@ function ProposalRow({
             {/* Secondary: withdrawing is the exception, and the row's own
                 subject is the proposal rather than the button. */}
             <button
+              ref={withdrawRef}
               type="button"
               onClick={() => {
                 setProblem(null);
@@ -558,6 +572,8 @@ function ProposalRow({
 
         {confirming && (
           <WithdrawProposalDialog
+            opener={withdrawRef}
+            otherwise={heading}
             domain={domain}
             proposal={proposal}
             layersAbove={layersAbove}

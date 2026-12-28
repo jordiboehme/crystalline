@@ -13,7 +13,7 @@
 import { usePageTitle } from "../usePageTitle";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import {
@@ -105,7 +105,9 @@ function Settings({
       );
     }
   }, [location.hash, location.pathname, navigate]);
-  const [importing, setImporting] = useState(false);
+  // Set while its dialog is open, with what the focus goes back to.
+  const [importing, setImporting] =
+    useState<RefObject<HTMLElement | null> | null>(null);
   const [renamingOpen, setRenamingOpen] = useState(false);
   const renameOpener = useRef<HTMLElement | null>(null);
   const manifest = useQuery({
@@ -181,7 +183,7 @@ function Settings({
           id: "import-archive",
           title: "Import archive",
           run: () => {
-            setImporting(true);
+            setImporting({ current: null });
           },
         });
       }
@@ -370,8 +372,8 @@ function Settings({
             <div id="backup" className="scroll-mt-20 py-8 first:pt-0 last:pb-0">
               <BackupCard
                 domain={domain}
-                onImport={() => {
-                  setImporting(true);
+                onImport={(opener) => {
+                  setImporting({ current: opener });
                 }}
                 canImport={canWrite}
                 renaming={isRenaming}
@@ -398,9 +400,10 @@ function Settings({
 
       {importing && (
         <ImportArchiveDialog
+          opener={importing}
           domain={domain}
           onClose={() => {
-            setImporting(false);
+            setImporting(null);
           }}
         />
       )}

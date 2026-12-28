@@ -772,6 +772,23 @@ describe("the reflection editor taking the file version", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
+  it("gives the focus back to the text", async () => {
+    serve("edit");
+    live({
+      ...room(`${PAGE}mine\n`),
+      saveState: "conflict",
+      conflict: { kind: "edit", theirs: PAGE, detail: "d" },
+    });
+    const text = await openEditor();
+    for (const way of ["Keep editing", "Keep the session text"]) {
+      await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+      await userEvent.click(screen.getByRole("button", { name: way }));
+      await waitFor(() => {
+        expect(text).toHaveFocus();
+      });
+    }
+  });
+
   it("keeps this tab's text as an offer that the file version does not overwrite", async () => {
     serve("edit");
     const session = live({

@@ -30,6 +30,10 @@ function takesFocus(target: FocusTarget | null | undefined): boolean {
     return false;
   }
   if (target instanceof HTMLElement) {
+    // A heading or a region is no Tab stop, but it can hold the focus.
+    if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) {
+      target.tabIndex = -1;
+    }
     target.focus({ preventScroll: true });
   } else {
     target.focus();
@@ -52,11 +56,18 @@ function focused(): HTMLElement | null {
  * heading.
  *
  * `skip` is for an action that leaves the page: the new one takes the focus.
+ * `openerLeaves` is for an action after which the opener goes away with the
+ * next read, such as the row of a settled conflict: the focus goes to
+ * `otherwise`, or to the page's heading, and not to an element about to go.
  */
 export function useReturnFocus(
   opener?: RefObject<FocusTarget | null>,
   otherwise?: RefObject<FocusTarget | null>,
-): { onCloseAutoFocus: (event: Event) => void; skip: () => void } {
+): {
+  onCloseAutoFocus: (event: Event) => void;
+  skip: () => void;
+  openerLeaves: () => void;
+} {
   // Read while rendering, because a field with `autoFocus` takes the focus
   // before any effect runs.
   const [before] = useState(focused);
@@ -67,6 +78,7 @@ export function useReturnFocus(
     handedBack.current = focused();
   }, []);
   const skipped = useRef(false);
+  const leaving = useRef(false);
   return {
     onCloseAutoFocus: (event) => {
       event.preventDefault();
@@ -74,17 +86,20 @@ export function useReturnFocus(
       if (skipped.current || focused() !== null) {
         return;
       }
-      if (
-        !takesFocus(opener?.current) &&
-        !takesFocus(before) &&
-        !takesFocus(handedBack.current) &&
-        !takesFocus(otherwise?.current)
-      ) {
+      const back =
+        !leaving.current &&
+        (takesFocus(opener?.current) ||
+          takesFocus(before) ||
+          takesFocus(handedBack.current));
+      if (!back && !takesFocus(otherwise?.current)) {
         focusPageHeading();
       }
     },
     skip: () => {
       skipped.current = true;
+    },
+    openerLeaves: () => {
+      leaving.current = true;
     },
   };
 }

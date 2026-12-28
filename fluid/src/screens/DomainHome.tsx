@@ -840,6 +840,7 @@ function DomainPage({
       )}
       {importing && (
         <ImportArchiveDialog
+          opener={moreRef}
           domain={domain}
           onClose={() => {
             setImporting(false);

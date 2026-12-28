@@ -19,7 +19,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { DraftConflict } from "../api/admin";
 import { draftConflictsKey, fetchDraftConflicts } from "../api/admin";
@@ -50,6 +50,8 @@ export function DraftConflictsNotice({
   domain: string;
 }): ReactElement | null {
   const [open, setOpen] = useState<DraftConflict | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const notice = useRef<HTMLElement | null>(null);
   // No retry: every refusal here is immediate and final.
   const drafts = useQuery({
     queryKey: draftConflictsKey(domain),
@@ -79,7 +81,8 @@ export function DraftConflictsNotice({
       <button
         key={conflict.id}
         type="button"
-        onClick={() => {
+        onClick={(event) => {
+          opener.current = event.currentTarget;
           setOpen(conflict);
         }}
         className={PATH_CLASSES}
@@ -91,7 +94,7 @@ export function DraftConflictsNotice({
 
   const [only] = conflicts;
   return (
-    <section aria-label="Your drafts" className={NOTICE_CLASSES}>
+    <section ref={notice} aria-label="Your drafts" className={NOTICE_CLASSES}>
       {problem !== null && (
         <ProblemNotice error={problem} className={ALERT_CLASSES} />
       )}
@@ -127,6 +130,13 @@ export function DraftConflictsNotice({
       ))}
       {open !== null && (
         <ConflictDialog
+          opener={opener}
+          // With nothing left to settle the notice goes away as well.
+          otherwise={
+            conflicts.some((conflict) => conflict.id !== open.id)
+              ? notice
+              : undefined
+          }
           domain={domain}
           conflictId={open.id}
           draft={{

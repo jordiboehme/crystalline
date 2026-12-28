@@ -9,7 +9,13 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -179,6 +185,33 @@ beforeEach(() => {
 });
 
 describe("the conflict dialog", () => {
+  it("gives the focus back to the path, and to the card once it is settled", async () => {
+    serve({
+      "/domains/eng/sync/conflicts/abc12345/resolve": resolveRoute().route,
+    });
+    renderApp("/d/eng");
+    const card = await screen.findByRole("region", { name: "Team sync" });
+    const path = within(card).getByRole("button", { name: "notes/a.md" });
+    // As in Safari, which gives a clicked button no focus.
+    screen.getByRole("main").focus();
+    fireEvent.click(path);
+    await screen.findByRole("dialog", { name: /conflict/i });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(path).toHaveFocus();
+    });
+    // The path leaves the list with the next read, so it is not the place.
+    await userEvent.click(path);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep mine" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("heading", { name: "Team sync" }),
+      ).toHaveFocus();
+    });
+  });
+
   it("lists a conflict that can be opened as a path, after a colon", async () => {
     serve();
 

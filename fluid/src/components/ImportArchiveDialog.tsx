@@ -10,7 +10,7 @@
  * unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const ImportArchiveDialogBody = lazyPart(
@@ -18,6 +18,8 @@ const ImportArchiveDialogBody = lazyPart(
 );
 
 export interface ImportArchiveDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   /** The domain the archive would be written into. */
   domain: string;
   onClose: () => void;

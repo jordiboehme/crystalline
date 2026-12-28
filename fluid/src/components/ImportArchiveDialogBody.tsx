@@ -36,6 +36,7 @@ import type {
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
+import { useReturnFocus } from "../useReturnFocus";
 import type { ImportArchiveDialogProps } from "./ImportArchiveDialog";
 import { BUTTON, Chip, FIELD } from "./primitives";
 import type { ChipVariant } from "./primitives";
@@ -86,9 +87,11 @@ function statusChip(status: string): ChipVariant {
 }
 
 export default function ImportArchiveDialogBody({
+  opener,
   domain,
   onClose,
 }: ImportArchiveDialogProps): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(opener);
   const queryClient = useQueryClient();
   const fileField = useId();
   const policyGroup = useId();
@@ -180,7 +183,10 @@ export default function ImportArchiveDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(44rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(44rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Import archive
           </Dialog.Title>

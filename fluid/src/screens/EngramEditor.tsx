@@ -1634,6 +1634,7 @@ function Surface({
       </div>
       {conflict !== null && resolving === conflict && (
         <CollabConflictDialog
+          text={session.viewRef}
           conflict={conflict}
           // The live buffer, in the room's own LF space: what the panes show
           // side by side is what each side would end up with.
@@ -1673,6 +1674,7 @@ function Surface({
       )}
       {session.conflict && (
         <ConflictDialog
+          text={session.viewRef}
           conflict={session.conflict}
           mine={session.buffer}
           onClose={session.onConflictClose}

@@ -9,12 +9,14 @@
  * has been pressed and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const ShareDialogBody = lazyPart(() => import("./ShareDialogBody"));
 
 export interface ShareDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   /** The team domain whose local changes would be shared. */
   domain: string;
   /** Leave the dialog: cancelled, dismissed, or a share that landed. */

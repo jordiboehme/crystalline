@@ -1117,6 +1117,7 @@ export default function EngramPage() {
       )}
       {viewingChange && (
         <ChangeDialog
+          opener={chip}
           domain={engram.domain}
           path={changePath}
           onClose={() => {
@@ -1126,6 +1127,7 @@ export default function EngramPage() {
       )}
       {sharingThis && (
         <ShareDialog
+          opener={chip}
           domain={engram.domain}
           only={[changePath]}
           onClose={() => {

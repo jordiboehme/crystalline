@@ -65,6 +65,7 @@ import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
 import { keptKey } from "../api/kept";
+import { useReturnFocus } from "../useReturnFocus";
 import type { ConflictDialogProps } from "./ConflictDialog";
 import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
@@ -178,12 +179,15 @@ function theirsHint(
 }
 
 export default function ConflictDialogBody({
+  opener,
+  otherwise,
   domain,
   conflictId,
   onClose,
   draft,
   onSettled,
 }: ConflictDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener, otherwise);
   const queryClient = useQueryClient();
   const mergedField = useId();
   const mineHintId = useId();
@@ -254,6 +258,7 @@ export default function ConflictDialogBody({
             choice.expectedUpstream,
           ),
     onSuccess: (settled) => {
+      openerLeaves();
       onSettled?.();
       // A receipt with a sentence of its own stays up until it is read; any
       // other settle leaves at once.
@@ -355,7 +360,10 @@ export default function ConflictDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Settle conflict
           </Dialog.Title>

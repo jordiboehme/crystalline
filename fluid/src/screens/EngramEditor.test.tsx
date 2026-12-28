@@ -2411,6 +2411,31 @@ describe("the engram editor", () => {
     ).toBeInTheDocument();
   });
 
+  it("the conflict view gives the focus back to the text", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": (_path, init) => {
+        if (init?.method === "PUT") {
+          throw conflictAnswer();
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    await screen.findByLabelText("Engram source");
+    for (const way of ["Escape", "Take the server version"]) {
+      await saveNow("keyboard");
+      await screen.findByRole("dialog", { name: /someone else saved/i });
+      if (way === "Escape") {
+        await userEvent.keyboard("{Escape}");
+      } else {
+        await userEvent.click(screen.getByRole("button", { name: way }));
+      }
+      await waitFor(() => {
+        expect(screen.getByLabelText("Engram source")).toHaveFocus();
+      });
+    }
+  });
+
   it("overwrite retries with the server's current token and keeps my text", async () => {
     let puts = 0;
     const seen: Array<Record<string, string>> = [];
@@ -3493,6 +3518,9 @@ describe("the engram editor resolving a session conflict", () => {
       ),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Resolve" })).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("offers the deletion its own wording and can restore with the room's text", async () => {

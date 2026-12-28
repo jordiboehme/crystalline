@@ -115,6 +115,7 @@ import { ChangeList } from "./ChangeList";
 import { ConflictDialog } from "./ConflictDialog";
 import { DiffPane } from "./DiffPaneLazy";
 import { DiscardConfirm } from "./DiscardConfirm";
+import { useReturnFocus } from "../useReturnFocus";
 import type { ShareDialogProps } from "./ShareDialog";
 import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
@@ -137,10 +138,14 @@ const ALERT_CLASSES =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
 export default function ShareDialogBody({
+  opener,
   domain,
   onClose,
   only,
 }: ShareDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const settleOpener = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   // Whose work the boxes open ticked for. The session's own account, which is
   // what the engine records as `human:<name>` when this person writes an
@@ -688,6 +693,18 @@ export default function ShareDialogBody({
             and the form is a column of fields; back to the form's own width
             the moment the pane closes. */}
         <Dialog.Content
+          onCloseAutoFocus={(event) => {
+            // The change of one page is shared now, so its chip can go.
+            if (
+              only !== undefined &&
+              outcome !== null &&
+              outcome.conflicts === undefined &&
+              outcome.offerProposal !== true
+            ) {
+              openerLeaves();
+            }
+            onCloseAutoFocus(event);
+          }}
           className={`fixed top-1/2 left-1/2 z-50 ${
             pane === null
               ? "w-[min(28rem,calc(100vw-2rem))]"
@@ -712,7 +729,7 @@ export default function ShareDialogBody({
             }
           }}
         >
-          <Dialog.Title className="text-lg font-semibold">
+          <Dialog.Title ref={heading} className="text-lg font-semibold">
             Share changes
           </Dialog.Title>
           {/*
@@ -791,7 +808,8 @@ export default function ShareDialogBody({
                         <button
                           key={conflict.id}
                           type="button"
-                          onClick={() => {
+                          onClick={(event) => {
+                            settleOpener.current = event.currentTarget;
                             setSettling(conflict);
                           }}
                           className={`font-mono underline underline-offset-2 hover:no-underline ${FOCUS_RING}`}
@@ -1032,7 +1050,8 @@ export default function ShareDialogBody({
                   const conflict = conflictAt.get(path);
                   return conflict === undefined
                     ? undefined
-                    : () => {
+                    : (from) => {
+                        settleOpener.current = from;
                         setSettling(conflict);
                       };
                 }}
@@ -1221,6 +1240,8 @@ export default function ShareDialogBody({
           )}
           {settling !== null && (
             <ConflictDialog
+              opener={settleOpener}
+              otherwise={heading}
               domain={domain}
               conflictId={settling.id}
               draft={{
