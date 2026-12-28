@@ -671,6 +671,19 @@ describe("useCollabSession reconnecting", () => {
     expect(sentControls(retry)).toEqual([]);
   });
 
+  it("says so when the next connection dies with the text still owed", () => {
+    const { socket, server } = joinRoom();
+    act(() => {
+      session().ytext?.insert(0, "x");
+    });
+    reconnect(socket, server);
+    expect(session().status).toBe("connected");
+    act(() => {
+      vi.advanceTimersByTime(2 * ANSWER_MS);
+    });
+    expect(session().status).toBe("reconnecting");
+  });
+
   it("resyncs on the same epoch, keeping the buffer and delivering what was typed offline", () => {
     const { socket, server } = joinRoom();
     const ytext = session().ytext;

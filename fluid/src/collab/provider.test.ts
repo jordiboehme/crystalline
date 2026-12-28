@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import {
+  Awareness,
+  applyAwarenessUpdate,
+  encodeAwarenessUpdate,
+  removeAwarenessStates,
+} from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
@@ -8,7 +13,6 @@ import * as decoding from "lib0/decoding";
 import {
   ANSWER_MS,
   BACKOFF_BASE_MS,
-  BACKOFF_CAP_MS,
   CONNECT_TIMEOUT_MS,
   CollabProvider,
   MESSAGE_AWARENESS,
@@ -651,6 +655,12 @@ describe("a connection that no longer answers", () => {
     return { ...made, server, closes };
   }
 
+  function secondSocket(): FakeSocket {
+    const second = FakeSocket.instances[1];
+    if (!second) throw new Error("no second socket");
+    return second;
+  }
+
   /** How often this socket was asked for what the room holds. */
   function questions(socket: FakeSocket): number {
     return socket.sent.filter(
@@ -724,7 +734,7 @@ describe("a connection that no longer answers", () => {
     provider.destroy();
   });
 
-  it("any frame counts as an answer", () => {
+  it("any frame counts as an answer once the question is out", () => {
     const { doc, provider, socket } = liveProvider();
     type(doc, "a");
     vi.advanceTimersByTime(ANSWER_MS);
@@ -737,6 +747,136 @@ describe("a connection that no longer answers", () => {
     // The next edit is checked again.
     type(doc, "b");
     vi.advanceTimersByTime(2 * ANSWER_MS);
+    expect(statuses).toEqual(["reconnecting"]);
+    provider.destroy();
+  });
+
+  it("a frame before the question does not end the watch", () => {
+    const { doc, provider, socket } = liveProvider();
+    type(doc, "a");
+    vi.advanceTimersByTime(1_000);
+    // A peer's cursor, then the network dies without a word.
+    socket.receive(peerFrame());
+    vi.advanceTimersByTime(ANSWER_MS - 1_000);
+    expect(questions(socket)).toBe(1);
+    vi.advanceTimersByTime(ANSWER_MS);
+    expect(statuses).toEqual(["reconnecting"]);
+    provider.destroy();
+  });
+
+  it("a flush is watched like an edit", () => {
+    const { provider, socket } = liveProvider();
+    expect(provider.flush()).toBe(true);
+    vi.advanceTimersByTime(ANSWER_MS);
+    expect(questions(socket)).toBe(1);
+    vi.advanceTimersByTime(ANSWER_MS);
+    expect(statuses).toEqual(["reconnecting"]);
+    // Refused, so nothing is watched.
+    expect(provider.flush()).toBe(false);
+    provider.destroy();
+  });
+
+  it("gives up a dial that hangs, and one that opens and never greets", () => {
+    const { provider, socket } = liveProvider();
+    socket.dropWith(1006);
+    vi.advanceTimersByTime(FIRST_WAIT_MS);
+    const hanging = secondSocket();
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS);
+    expect(hanging.readyState).toBe(3);
+    vi.advanceTimersByTime(2 * FIRST_WAIT_MS);
+    const mute = FakeSocket.instances[2];
+    if (!mute) throw new Error("no third socket");
+    mute.open();
+    expect(statuses).toEqual(["reconnecting", "connected"]);
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS);
+    expect(mute.readyState).toBe(3);
+    expect(mute.sent).toHaveLength(0);
+    expect(statuses).toEqual(["reconnecting", "connected", "reconnecting"]);
+    provider.destroy();
+  });
+
+  it("an edit and offline before the hello start no question", () => {
+    const { doc, provider, socket, server } = liveProvider();
+    socket.dropWith(1006);
+    vi.advanceTimersByTime(FIRST_WAIT_MS);
+    const second = secondSocket();
+    second.open();
+    type(doc, "a");
+    goOffline();
+    vi.advanceTimersByTime(OFFLINE_ANSWER_MS);
+    expect(second.sent).toHaveLength(0);
+    expect(second.readyState).toBe(1);
+    // The greeting comes late, but it comes.
+    second.receive(concat(helloFrame("e1"), serverStep1(server)));
+    vi.advanceTimersByTime(ANSWER_MS);
+    answer(second, server);
+    vi.advanceTimersByTime(60_000);
+    expect(statuses).toEqual(["reconnecting", "connected"]);
+    provider.destroy();
+  });
+
+  it("offline while a dial waits asks nobody", () => {
+    const { provider, socket } = liveProvider();
+    socket.dropWith(1006);
+    goOffline();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(questions(socket)).toBe(0);
+    provider.destroy();
+  });
+
+  it("says who it is again when its old connection's end took it out", () => {
+    const { awareness, provider, socket } = liveProvider();
+    awareness.setLocalStateField("user", { name: "ada" });
+    // What the others hold: this client's state, then the server's removal.
+    const others = new Awareness(new Y.Doc());
+    applyAwarenessUpdate(
+      others,
+      encodeAwarenessUpdate(awareness, [awareness.clientID]),
+      "test",
+    );
+    removeAwarenessStates(others, [awareness.clientID], "test");
+    // As the server does: a removal carries the next clock.
+    const meta = others.meta.get(awareness.clientID);
+    if (!meta) throw new Error("no clock");
+    others.meta.set(awareness.clientID, { ...meta, clock: meta.clock + 1 });
+    const removal = encoding.createEncoder();
+    encoding.writeVarUint(removal, MESSAGE_AWARENESS);
+    encoding.writeVarUint8Array(
+      removal,
+      encodeAwarenessUpdate(others, [awareness.clientID]),
+    );
+    socket.sent = [];
+    socket.receive(encoding.toUint8Array(removal));
+
+    const said = socket.sent.filter((frame) => frame[0] === MESSAGE_AWARENESS);
+    expect(said).toHaveLength(1);
+    const decoder = decoding.createDecoder(said[0] ?? new Uint8Array());
+    decoding.readVarUint(decoder);
+    applyAwarenessUpdate(others, decoding.readVarUint8Array(decoder), "test");
+    expect(others.getStates().get(awareness.clientID)).toEqual({
+      user: { name: "ada" },
+    });
+    others.destroy();
+    provider.destroy();
+  });
+
+  it("a line that fills as fast as it drains is not cut", () => {
+    const { doc, provider, socket } = liveProvider();
+    const wire = socket as unknown as { bufferedAmount: number };
+    wire.bufferedAmount = 3_000;
+    type(doc, "a");
+    vi.advanceTimersByTime(ANSWER_MS);
+    // As much typed as was sent on: the buffer looks the same.
+    type(doc, "b".repeat(500));
+    vi.advanceTimersByTime(ANSWER_MS);
+    expect(statuses).toEqual([]);
+    // Typed on, and nothing of it left.
+    const before = socket.sent.length;
+    type(doc, "c".repeat(500));
+    wire.bufferedAmount += socket.sent
+      .slice(before)
+      .reduce((sum, frame) => sum + frame.length, 0);
+    vi.advanceTimersByTime(ANSWER_MS);
     expect(statuses).toEqual(["reconnecting"]);
     provider.destroy();
   });
@@ -843,7 +983,7 @@ describe("a connection that no longer answers", () => {
     expect(FakeSocket.instances).toHaveLength(2);
     // The waiting dial is gone, and a second event finds none to hurry.
     goOnline();
-    vi.advanceTimersByTime(BACKOFF_CAP_MS);
+    vi.advanceTimersByTime(BACKOFF_BASE_MS);
     expect(FakeSocket.instances).toHaveLength(2);
     provider.destroy();
   });
@@ -861,8 +1001,7 @@ describe("a connection that no longer answers", () => {
     const { doc, provider, socket, server, closes } = liveProvider();
     goOffline();
     vi.advanceTimersByTime(OFFLINE_ANSWER_MS + FIRST_WAIT_MS);
-    const second = FakeSocket.instances[1];
-    if (!second) throw new Error("no second socket");
+    const second = secondSocket();
     second.open();
     second.receive(concat(helloFrame("e1"), serverStep1(server)));
 
@@ -885,8 +1024,7 @@ describe("a connection that no longer answers", () => {
     vi.advanceTimersByTime(ANSWER_MS);
     socket.dropWith(1006);
     vi.advanceTimersByTime(FIRST_WAIT_MS);
-    const second = FakeSocket.instances[1];
-    if (!second) throw new Error("no second socket");
+    const second = secondSocket();
     second.open();
     second.receive(concat(helloFrame("e1"), serverStep1(server)));
     vi.advanceTimersByTime(60_000);
@@ -950,8 +1088,7 @@ describe("a connection that no longer answers", () => {
     vi.advanceTimersByTime(OFFLINE_ANSWER_MS);
     type(doc, "while away ");
     goOnline();
-    const second = FakeSocket.instances[1];
-    if (!second) throw new Error("no second socket");
+    const second = secondSocket();
     second.open();
     second.receive(concat(helloFrame("e1"), serverStep1(server)));
     applyClientFrames(second, server);
