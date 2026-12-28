@@ -569,7 +569,7 @@ const theme = EditorView.baseTheme({
   ".cm-footnote-label": {
     fontSize: "0.75em",
     fontWeight: "600",
-    color: "var(--color-slate-500)",
+    color: "var(--muted)",
     marginRight: "0.4em",
   },
 });

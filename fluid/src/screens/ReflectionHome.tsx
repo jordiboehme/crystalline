@@ -582,7 +582,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           onChange={(event) => {
             setDraft(event.target.value);
           }}
-          className="min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-muted"
+          className="min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none"
         />
         <span className="relative inline-flex shrink-0 items-center text-[12.5px] text-muted">
           <label htmlFor={modeId} className="sr-only">
@@ -598,7 +598,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                 go(asked, next, 1);
               }
             }}
-            className={`h-8 cursor-pointer appearance-none rounded bg-transparent pr-5 pl-2 text-[12.5px] text-muted hover:bg-sunken ${FOCUS_RING}`}
+            className={`h-8 cursor-pointer appearance-none rounded bg-transparent pr-5 pl-2 text-[12.5px] text-slate-600 hover:bg-sunken dark:text-muted ${FOCUS_RING}`}
           >
             {REFLECTION_SEARCH_MODES.map((value) => (
               <option key={value} value={value}>
@@ -642,8 +642,8 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           {hits.map((hit, index) => (
             // The rank keeps two hits apart that share a path and have no
             // section id yet; the list is redrawn whole on every answer.
-            // A retired page is still found, faded the way every list in
-            // this app fades a retired row, with the word beside it.
+            // A retired page is still found, set apart the way every list
+            // in this app does it, with the word beside it.
             <li
               key={`${String(index)}:${hit.path}#${hit.section ?? ""}`}
               className={hit.retired ? RETIRED_CLASS : undefined}

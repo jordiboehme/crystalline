@@ -5,7 +5,7 @@
  * screen, and it asks for the next page when the reader reaches the bottom -
  * which is the part a virtualized list gets wrong silently, by never asking and
  * leaving a collection that looks complete at fifty rows. And a retired engram
- * fades rather than disappears: the fade is the whole design of the retired
+ * is set apart rather than dropped: the mark is the whole design of the retired
  * statuses, and hiding one would be a lie about what the domain holds.
  */
 
@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { ENGRAM_ROW_HEIGHT, EngramList } from "./EngramList";
+import { RETIRED_CLASS } from "../lifecycle";
 
 /** The nominal viewport `src/test/setup.ts` gives every element. */
 const VIEWPORT = 600;
@@ -171,7 +172,7 @@ describe("the engram list", () => {
     expect(loadPage).toHaveBeenCalledTimes(1);
   });
 
-  it("fades a retired engram rather than hiding it", async () => {
+  it("sets a retired engram apart rather than hiding it", async () => {
     const loadPage = vi.fn(() =>
       Promise.resolve(
         pageOf(
@@ -199,7 +200,7 @@ describe("the engram list", () => {
 
     const current = (await screen.findByRole("link", { name: /Alpha 0/ }))
       .parentElement;
-    expect(current).not.toHaveClass("opacity-60");
+    expect(current).not.toHaveClass("italic");
     for (const [index, status] of [
       "superseded",
       "deprecated",
@@ -211,7 +212,8 @@ describe("the engram list", () => {
       });
       // Still on screen, and still saying what it is.
       expect(link).toHaveTextContent(status);
-      expect(link.parentElement).toHaveClass("opacity-60");
+      expect(link.parentElement).toHaveClass(RETIRED_CLASS);
+      expect(link.parentElement?.className).not.toContain("opacity-");
     }
   });
 

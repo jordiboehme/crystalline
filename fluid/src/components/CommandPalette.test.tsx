@@ -262,7 +262,7 @@ describe("the command palette", () => {
     expect(searches()).toHaveLength(asked);
   });
 
-  it("fades a retired engram, so the jump list says what every other list does", async () => {
+  it("sets a retired engram apart, so the jump list says what every other list does", async () => {
     serve({ "/search": () => page([hit({ status: "deprecated" })]) });
     const user = userEvent.setup();
     await openApp();
@@ -270,7 +270,7 @@ describe("the command palette", () => {
     await user.keyboard("{Meta>}k{/Meta}");
     await user.type(await screen.findByRole("combobox"), "alph");
 
-    // The fade is the whole design of the retired status in this app, and a
+    // The slant is the whole design of the retired status in this app, and a
     // row that jumps somewhere is exactly where it has to hold: a palette
     // that drew a deprecated engram like a current one would send a reader
     // off on it without a word.
@@ -278,10 +278,11 @@ describe("the command palette", () => {
       name: /Alpha/,
     });
     expect(row).toHaveClass(RETIRED_CLASS);
+    expect(row.className).not.toContain("opacity-");
     expect(row).toHaveTextContent("deprecated");
   });
 
-  it("leaves a current engram unfaded", async () => {
+  it("leaves a current engram as it is", async () => {
     serve();
     const user = userEvent.setup();
     await openApp();
@@ -292,7 +293,7 @@ describe("the command palette", () => {
     const row = await within(palette()).findByRole("option", {
       name: /Alpha/,
     });
-    expect(row).not.toHaveClass(RETIRED_CLASS);
+    expect(row).not.toHaveClass("italic");
   });
 
   it("goes to a domain the sidebar knows about", async () => {

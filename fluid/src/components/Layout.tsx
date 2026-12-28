@@ -1466,7 +1466,7 @@ function SearchBox() {
           onChange={(event) => {
             setQuery(event.target.value);
           }}
-          className={`h-[34px] w-full rounded-lg border border-transparent bg-sunken pr-14 pl-8.5 text-[13.5px] text-ink outline-none placeholder:text-faint ${FOCUS_RING}`}
+          className={`h-[34px] w-full rounded-lg border border-transparent bg-sunken pr-14 pl-8.5 text-[13.5px] text-ink outline-none ${FOCUS_RING}`}
         />
         <kbd
           aria-hidden="true"

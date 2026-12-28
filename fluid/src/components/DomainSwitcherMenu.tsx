@@ -32,7 +32,7 @@ import { domainRoute, reflectionRoute } from "../paths";
 import { Loading } from "./Loading";
 import { MENU_SEPARATOR } from "./menu";
 import { ProblemNotice } from "./ProblemNotice";
-import { Chip, FOCUS_RING } from "./primitives";
+import { Chip, FOCUS_RING, RAIL_LABEL } from "./primitives";
 
 /** One row of the menu, whichever listing it came from. */
 interface Row {
@@ -152,7 +152,7 @@ export default function DomainSwitcherMenu({
               event.stopPropagation();
             }
           }}
-          className={`h-8 w-full rounded-lg border border-hair-strong bg-raised pr-2.5 pl-8 text-[13px] text-ink outline-none placeholder:text-faint ${FOCUS_RING}`}
+          className={`h-8 w-full rounded-lg border border-hair-strong bg-raised pr-2.5 pl-8 text-[13px] text-ink outline-none ${FOCUS_RING}`}
         />
       </div>
       <DropdownMenu.Item
@@ -175,14 +175,14 @@ export default function DomainSwitcherMenu({
           />
           All domains
           {listing.data !== undefined && (
-            <span className="ml-auto text-xs text-faint tabular-nums">
+            <span className="ml-auto text-xs text-slate-600 tabular-nums dark:text-muted">
               {rows.length}
             </span>
           )}
         </Link>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className={MENU_SEPARATOR} />
-      <DropdownMenu.Label className="px-2.5 pt-2 pb-1.5 text-[11.5px] font-semibold tracking-[0.04em] text-faint uppercase">
+      <DropdownMenu.Label className={`px-2.5 pt-2 pb-1.5 ${RAIL_LABEL}`}>
         Domains
       </DropdownMenu.Label>
       {listing.error && (
@@ -222,7 +222,7 @@ export default function DomainSwitcherMenu({
             </span>
             <span className="truncate">{row.name}</span>
             {row.name === domain && <span className="sr-only">(current)</span>}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-faint tabular-nums">
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-slate-600 tabular-nums dark:text-muted">
               {row.chip !== null && (
                 <Chip variant={row.chip === "view only" ? "neutral" : "accent"}>
                   {row.chip}

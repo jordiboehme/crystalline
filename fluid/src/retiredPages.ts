@@ -3,7 +3,7 @@
  *
  * Off by default: a retired page is kept for the record, not as part of what
  * a Reflection says now, so the navigation leaves it out. It stays reachable
- * by link and in Reflection search, faded. The choice is remembered in this
+ * by link and in Reflection search, set apart. The choice is remembered in this
  * browser like the other choices of the frame (`fluid.nav`, the width), and
  * shared live by every place the sidebar is drawn (the column and the
  * drawer), so flipping it in one shows in the other at once.

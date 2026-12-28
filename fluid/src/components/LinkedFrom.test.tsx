@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import { LinkedFrom } from "./LinkedFrom";
+import { RETIRED_CLASS } from "../lifecycle";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -104,7 +105,7 @@ describe("LinkedFrom", () => {
     expect(requested()).toEqual(["/domains/eng/inbound/alpha?page=1&limit=20"]);
   });
 
-  it("fades a retired engram", async () => {
+  it("sets a retired engram apart", async () => {
     const page = referencePage(1, 2, [
       ["Old", "relates_to"],
       ["New", "relates_to"],
@@ -114,12 +115,14 @@ describe("LinkedFrom", () => {
 
     mount(2);
 
-    expect(await screen.findByRole("link", { name: "Old" })).toHaveClass(
-      "opacity-60",
+    const old = (await screen.findByRole("link", { name: "Old" })).closest(
+      "li",
     );
-    expect(screen.getByRole("link", { name: "New" })).not.toHaveClass(
-      "opacity-60",
-    );
+    expect(old).toHaveClass(RETIRED_CLASS);
+    expect(old?.className).not.toContain("opacity-");
+    expect(
+      screen.getByRole("link", { name: "New" }).closest("li"),
+    ).not.toHaveClass("italic");
   });
 
   it("counts what exists after repeats are dropped", async () => {

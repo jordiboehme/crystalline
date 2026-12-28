@@ -171,7 +171,7 @@ const COLOUR_WORDS: Record<StatusColour, string> = {
 
 /** A segmented control's track and its segments, the avatar menu's look. */
 const TRACK = "inline-flex shrink-0 gap-0.5 rounded-[9px] bg-seg p-0.5";
-const SEGMENT = `inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-2 text-[13px] text-muted hover:text-ink disabled:cursor-default disabled:opacity-50 aria-pressed:bg-seg-on aria-pressed:text-ink aria-pressed:shadow-[0_1px_2px_rgb(15_23_42/0.1)] ${FOCUS_RING}`;
+const SEGMENT = `inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-2 text-[13px] text-slate-600 dark:text-muted hover:text-ink disabled:cursor-default disabled:opacity-50 aria-pressed:bg-seg-on aria-pressed:text-ink aria-pressed:shadow-[0_1px_2px_rgb(15_23_42/0.1)] ${FOCUS_RING}`;
 
 /** What the bar knows about the callout the caret is in. */
 export interface CalloutFace {

@@ -9,7 +9,7 @@
  * `tsconfig.app.json` (see that file's exclude comment).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it, test } from "vitest";
@@ -267,9 +267,9 @@ describe("the dark syntax-highlighting palette keeps its tokens apart", () => {
 
   it("holds every pair of {string, title, number, comment} at or above the floor", () => {
     const swatches: Record<string, string> = {
-      comment: colorAfter('[data-theme="dark"] .hljs-comment,'),
+      comment: cssVar(themeBlock("dark"), "--color-code-comment"),
       string: colorAfter('[data-theme="dark"] .hljs-string,'),
-      number: colorAfter('[data-theme="dark"] .hljs-number,'),
+      number: cssVar(themeBlock("dark"), "--color-code-number"),
       title: colorAfter('[data-theme="dark"] .hljs-title,'),
     };
     const names = Object.keys(swatches);
@@ -328,5 +328,211 @@ describe("the large-text rules sit outside every cascade layer", () => {
     const blocks = enclosingBlocks(css, at);
     expect(blocks.some((block) => block.startsWith("@layer"))).toBe(false);
     expect(blocks).toEqual(["@media screen"]);
+  });
+});
+
+/**
+ * Every text is readable in both themes. The numbers are computed from the
+ * values in `index.css`, so a variable that changes later is measured again.
+ */
+const SRC = join(__dirname, "..");
+const THEMES = ["light", "dark"] as const;
+const FLOOR = 4.5;
+
+function source(path: string): string {
+  return readFileSync(join(SRC, path), "utf8");
+}
+
+/** What a color value ends up as in one theme: every `var()` followed. */
+function resolved(value: string, theme: "light" | "dark"): string {
+  if (/^#[0-9a-f]{6}$/i.test(value)) {
+    return value.toLowerCase();
+  }
+  const name = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+  if (name === undefined) {
+    throw new Error(`cannot resolve ${value}`);
+  }
+  // The theme's own block, then the light one it builds on, then `@theme`.
+  for (const block of [themeBlock(theme), themeBlock("light"), css]) {
+    const next = new RegExp(`${name}:\\s*([^;]+);`).exec(block)?.[1];
+    if (next !== undefined) {
+      return resolved(next.trim(), theme);
+    }
+  }
+  throw new Error(`${name} is not in index.css`);
+}
+
+/** One declaration of one rule of a CodeMirror theme, as it is written. */
+function declared(path: string, selector: string, property: string): string {
+  const text = source(path);
+  const at = text.indexOf(`"${selector}": {`);
+  const rule = at === -1 ? "" : text.slice(at, text.indexOf("}", at));
+  const value = new RegExp(`\\b${property}: "([^"]+)"`).exec(rule)?.[1];
+  if (value === undefined) {
+    throw new Error(`${path}: no ${property} in ${selector}`);
+  }
+  return value;
+}
+
+/** The color the highlight style gives a tag. */
+function highlighted(tag: string): string {
+  const pattern = new RegExp(`tag: tags\\.${tag}, color: "([^"]+)"`);
+  const value = pattern.exec(editorSetup)?.[1];
+  if (value === undefined) {
+    throw new Error(`no color for tags.${tag}`);
+  }
+  return value;
+}
+
+/** The color of the first rule that names `selector`. */
+function ruleColor(selector: string): string {
+  const at = css.indexOf(selector);
+  const value = /[{;\s]color:\s*([^;]+);/.exec(css.slice(at))?.[1];
+  if (at === -1 || value === undefined) {
+    throw new Error(`no color for ${selector} in index.css`);
+  }
+  return value.trim();
+}
+
+const LINES = "editor/crystallineLines.ts";
+const BLOCKS = "editor/marks/blocks.ts";
+
+describe("text in the editor", () => {
+  // The dark theme redefines the slate ramp and leaves amber alone, so a
+  // step that reads well in one theme does not in the other.
+  it.each([
+    "editor/setup.ts",
+    LINES,
+    BLOCKS,
+    "editor/grid/gridWidget.ts",
+    "editor/preview.ts",
+    "editor/footnotes.ts",
+  ])("the editor names no slate or amber step for text: %s", (path) => {
+    expect(
+      source(path).match(/\bcolor: "[^"]*--color-(?:slate|amber)-[^"]*"/g),
+    ).toBeNull();
+  });
+
+  describe.each(THEMES)(
+    "editor text has 4.5:1 in both schemes: %s",
+    (theme) => {
+      it.each([
+        ".cm-obs-category",
+        ".cm-category-chip",
+        ".cm-relation-chip",
+        ".cm-tag-chip",
+      ])("%s on its own ground", (selector) => {
+        const text = resolved(declared(LINES, selector, "color"), theme);
+        const ground = declared(LINES, selector, "backgroundColor");
+        expect(
+          contrastRatio(text, resolved(ground, theme)),
+        ).toBeGreaterThanOrEqual(FLOOR);
+      });
+
+      it.each([
+        ["a tag", () => declared(LINES, ".cm-line-tag", "color")],
+        ["a bullet", () => declared(BLOCKS, ".cm-list-bullet", "color")],
+        ["a list number", () => declared(BLOCKS, ".cm-list-number", "color")],
+        ["a hard break", () => declared(BLOCKS, ".cm-hard-break", "color")],
+        [
+          "a quote",
+          () => declared(BLOCKS, ".cm-quote-line:not(.callout)", "color"),
+        ],
+        [
+          "the frontmatter",
+          () => declared("editor/preview.ts", ".cm-frontmatter", "color"),
+        ],
+        [
+          "a footnote's label",
+          () => declared("editor/footnotes.ts", ".cm-footnote-label", "color"),
+        ],
+        ["a comment", () => highlighted("comment")],
+        ["a number", () => highlighted("number")],
+        ["a mark", () => highlighted("processingInstruction")],
+        ["a fence's info", () => highlighted("meta")],
+      ])("%s on the page", (_name, value) => {
+        expect(
+          contrastRatio(
+            resolved(value(), theme),
+            resolved("var(--canvas)", theme),
+          ),
+        ).toBeGreaterThanOrEqual(FLOOR);
+      });
+    },
+  );
+
+  it("the reader and the editor draw a comment and a number alike", () => {
+    expect(highlighted("comment")).toBe("var(--color-code-comment)");
+    expect(highlighted("number")).toBe("var(--color-code-number)");
+    expect(ruleColor(".hljs-comment,")).toBe("var(--color-code-comment)");
+    expect(ruleColor(".hljs-number,")).toBe("var(--color-code-number)");
+  });
+
+  it.each(THEMES)("the reader's code has 4.5:1 on its box: %s", (theme) => {
+    const ground = resolved("var(--sunken)", theme);
+    for (const name of ["comment", "number", "string"]) {
+      const text = resolved(`var(--color-code-${name})`, theme);
+      expect(contrastRatio(text, ground), name).toBeGreaterThanOrEqual(FLOOR);
+    }
+    const attr = ruleColor(
+      theme === "dark" ? '[data-theme="dark"] .hljs-attr,' : ".hljs-attr,",
+    );
+    expect(contrastRatio(attr, ground), "attr").toBeGreaterThanOrEqual(FLOOR);
+  });
+});
+
+/**
+ * All that may wear `text-faint`: 2.56:1 in light, so nothing a person has to
+ * read. One line per file: how often it stands there, and what for.
+ */
+const FAINT: Record<string, [number, string]> = {
+  "components/AvatarMenuBody.tsx": [1, "the icon for a link to a new tab"],
+  "components/Breadcrumbs.tsx": [1, "the slash, hidden from screen readers"],
+  "components/DomainSwitcher.tsx": [1, "the arrows on the switcher"],
+  "components/DomainSwitcherMenu.tsx": [1, "the magnifier in the field"],
+  "components/ExploreBlock.tsx": [1, "the icon before a link's words"],
+  "components/Layout.tsx": [1, "the magnifier in the search field"],
+  "components/primitives.tsx": [1, "`SIDE.icon`, the icons of the sidebar"],
+  "screens/ReflectionHome.tsx": [1, "the magnifier in the search field"],
+};
+
+/** The app's own modules, tests left out, as paths under `src`. */
+function modules(): string[] {
+  return readdirSync(SRC, { recursive: true, encoding: "utf8" })
+    .map((path) => path.replaceAll("\\", "/"))
+    .filter((path) => /\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path));
+}
+
+describe("quiet text in the app", () => {
+  it("`text-faint` is only for icons", () => {
+    const found = Object.fromEntries(
+      modules()
+        .map((path) => [path, source(path).split("text-faint").length - 1])
+        .filter(([, count]) => count !== 0),
+    ) as Record<string, number>;
+    expect(found).toEqual(
+      Object.fromEntries(
+        Object.entries(FAINT).map(([path, [count]]) => [path, count]),
+      ),
+    );
+  });
+
+  it("placeholder text has 4.5:1 on every field's ground", () => {
+    for (const theme of THEMES) {
+      const text = resolved(ruleColor("::placeholder {"), theme);
+      for (const ground of ["--canvas", "--raised", "--sunken"]) {
+        expect(
+          contrastRatio(text, resolved(`var(${ground})`, theme)),
+          `${ground}, ${theme}`,
+        ).toBeGreaterThanOrEqual(FLOOR);
+      }
+    }
+  });
+
+  it("no field sets a placeholder color of its own", () => {
+    const own = modules().filter((path) =>
+      /placeholder:text-/.test(source(path)),
+    );
+    expect(own).toEqual([]);
   });
 });

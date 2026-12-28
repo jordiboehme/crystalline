@@ -336,7 +336,7 @@ export default function CommandPaletteBody({
                 <Glyph icon={Library} />
                 <span className="truncate">{domain.name}</span>
                 {domain.engrams !== null && (
-                  <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                  <span className="text-xs text-slate-600 tabular-nums dark:text-slate-400">
                     {domain.engrams}
                   </span>
                 )}
@@ -354,10 +354,10 @@ export default function CommandPaletteBody({
                 onSelect={() => {
                   go(engramRoute(hit.domain, hit.permalink));
                 }}
-                // Faded when it is retired, the same way every list in this
-                // app fades one: a row that jumps somewhere is exactly where
-                // the fade has to hold, or a reader is sent off on a
-                // deprecated engram without a word.
+                // Set apart when it is retired, the same way in every list of
+                // this app: a row that jumps somewhere is exactly where it
+                // has to hold, or a reader is sent off on a deprecated engram
+                // without a word.
                 className={`${ROW_CLASSES} ${
                   isRetired(hit.status) ? RETIRED_CLASS : ""
                 }`}
@@ -367,15 +367,15 @@ export default function CommandPaletteBody({
                 {/*
                   And the word itself, only where it changes what the row
                   means. A status on every row would be noise in a list read
-                  at a glance; the fade alone says something is off without
+                  at a glance; the slant alone says something is off without
                   saying what.
                 */}
                 {isRetired(hit.status) && (
-                  <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                  <span className="truncate text-xs text-slate-600 dark:text-slate-400">
                     {hit.status}
                   </span>
                 )}
-                <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                <span className="truncate text-xs text-slate-600 dark:text-slate-400">
                   {hit.domain}
                 </span>
               </Command.Item>
@@ -394,7 +394,7 @@ export default function CommandPaletteBody({
             >
               <Glyph icon={Search} />
               <span className="truncate">Search for {`"${typed}"`}</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-xs text-slate-600 dark:text-slate-400">
                 titles and text
               </span>
             </Command.Item>

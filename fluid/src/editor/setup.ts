@@ -143,7 +143,9 @@ export function replaceBuffer(
 }
 
 /**
- * The one highlight style; colors lean on the app's slate/sky palette.
+ * The one highlight style. It paints the same under both themes, so a color
+ * here is a scheme variable of `index.css` and never a slate or amber step:
+ * the dark theme moves the slate ramp and leaves amber alone.
  *
  * Exported so the diff pane can wear it too: the pane and the buffer show the
  * same markdown, and a fence that is one color while it is read and another
@@ -167,7 +169,7 @@ export const editorHighlight = HighlightStyle.define([
     textDecoration: "underline",
   },
   { tag: tags.url, color: "var(--link)" },
-  { tag: tags.comment, color: "var(--color-slate-500)" },
+  { tag: tags.comment, color: "var(--color-code-comment)" },
   { tag: tags.keyword, color: "var(--link)" },
   // The accent, not a stock swatch - and scheme-aware despite this style
   // having no `dark` argument to switch on (unlike `editorTheme` below):
@@ -178,9 +180,9 @@ export const editorHighlight = HighlightStyle.define([
   // regression - 2.11:1 on the editor's own slate-950 background - because
   // this style paints identically under both `data-theme` values.
   { tag: tags.string, color: "var(--color-code-string)" },
-  { tag: tags.number, color: "var(--color-amber-700)" },
-  { tag: tags.meta, color: "var(--color-slate-500)" },
-  { tag: tags.processingInstruction, color: "var(--color-slate-400)" },
+  { tag: tags.number, color: "var(--color-code-number)" },
+  { tag: tags.meta, color: "var(--muted)" },
+  { tag: tags.processingInstruction, color: "var(--muted)" },
 ]);
 
 /** The chrome around the text, once per scheme. */

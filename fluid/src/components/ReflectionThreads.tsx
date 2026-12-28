@@ -517,7 +517,7 @@ export function Avatar({
     <span
       aria-hidden
       data-avatar=""
-      className="mt-px inline-grid size-[22px] place-items-center rounded-full border border-hair-strong bg-sunken text-[11px] font-semibold text-muted"
+      className="mt-px inline-grid size-[22px] place-items-center rounded-full border border-hair-strong bg-sunken text-[11px] font-semibold text-slate-600 dark:text-muted"
     >
       {initial}
     </span>

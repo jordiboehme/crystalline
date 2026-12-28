@@ -76,7 +76,7 @@ export type TreeNode =
       title: string;
       openThreads: number;
       sections: number;
-      /** Retired: hidden in the navigation unless asked for, faded where listed. */
+      /** Retired: hidden in the navigation unless asked for, set apart where listed. */
       retired: boolean;
       /** The page that owns it, by path; null for a page on its own. */
       owner: string | null;
@@ -231,7 +231,7 @@ export interface SearchHit {
   section: string | null;
   heading: string;
   snippet: string;
-  /** A retired page: still found, drawn faded. */
+  /** A retired page: still found, drawn set apart. */
   retired: boolean;
 }
 

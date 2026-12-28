@@ -40,7 +40,7 @@ import {
 } from "../api/search";
 import { deleteEngram, retireEngram } from "../api/writes";
 import { plural } from "../format";
-import { isRetired } from "../lifecycle";
+import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramsRoute } from "../paths";
 import { RETIREMENT_STATUSES } from "../retirement";
 import type { RetireDialogProps } from "./RetireDialog";
@@ -441,7 +441,9 @@ function DeleteWarning({
         {(Array.isArray(backlinks) ? backlinks : []).map((backlink) => (
           <li
             key={`${backlink.node.domain}/${backlink.node.permalink}`}
-            className={isRetired(backlink.node.status) ? "opacity-60" : ""}
+            className={
+              isRetired(backlink.node.status) ? RETIRED_CLASS : undefined
+            }
           >
             {backlink.node.title}
           </li>

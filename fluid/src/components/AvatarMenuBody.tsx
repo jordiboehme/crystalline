@@ -55,11 +55,11 @@ import { useTheme } from "../theme/context";
 import { useWide } from "../useWide";
 import type { ThemePreference } from "../theme/context";
 import { ITEM_CLASSES, MENU_SEPARATOR } from "./menu";
-import { Chip } from "./primitives";
+import { Chip, RAIL_LABEL } from "./primitives";
 
 const ICON = "shrink-0 text-muted";
 const SEGMENT =
-  "inline-grid h-8 min-w-[30px] cursor-pointer place-items-center rounded-[5px] px-2 text-[13px] text-muted outline-none select-none data-[highlighted]:text-ink data-[highlighted]:ring-2 data-[highlighted]:ring-accent-600 data-[state=checked]:bg-seg-on data-[state=checked]:text-ink data-[state=checked]:shadow-[0_1px_2px_rgb(15_23_42/0.1)] md:h-6 md:text-xs dark:data-[highlighted]:ring-accent-400";
+  "inline-grid h-8 min-w-[30px] cursor-pointer place-items-center rounded-[5px] px-2 text-[13px] text-slate-600 outline-none dark:text-muted select-none data-[highlighted]:text-ink data-[highlighted]:ring-2 data-[highlighted]:ring-accent-600 data-[state=checked]:bg-seg-on data-[state=checked]:text-ink data-[state=checked]:shadow-[0_1px_2px_rgb(15_23_42/0.1)] md:h-6 md:text-xs dark:data-[highlighted]:ring-accent-400";
 
 /** Left and Right move between the segments of the group the key came from. */
 function walkGroup(event: KeyboardEvent<HTMLDivElement>): void {
@@ -230,7 +230,7 @@ export default function AvatarMenuBody({
                 "Settings" under "Profile" looked like. Each row names what it
                 is about, never only a service, for the same reason.
               */}
-              <div className="hidden px-2.5 pt-2 pb-1 text-[11.5px] font-semibold tracking-wider text-faint uppercase md:block">
+              <div className={`hidden px-2.5 pt-2 pb-1 md:block ${RAIL_LABEL}`}>
                 Administration
               </div>
               <DropdownMenu.Item className={ITEM_CLASSES} asChild>
@@ -287,7 +287,7 @@ export default function AvatarMenuBody({
 
       <DropdownMenu.Separator className={MENU_SEPARATOR} />
       <DropdownMenu.Group aria-label="Display">
-        <div className="hidden px-2.5 pt-1 pb-1 text-[11.5px] font-semibold tracking-wider text-faint uppercase md:block">
+        <div className={`hidden px-2.5 pt-1 pb-1 md:block ${RAIL_LABEL}`}>
           Display
         </div>
         <Choice
@@ -358,7 +358,7 @@ export default function AvatarMenuBody({
         Keyboard shortcuts
         <kbd
           aria-hidden="true"
-          className="text-caption ml-auto rounded border border-hair-strong px-1.5 text-faint"
+          className="text-caption ml-auto rounded border border-hair-strong px-1.5 text-slate-600 dark:text-muted"
         >
           ?
         </kbd>

@@ -19,6 +19,7 @@ import App from "../App";
 import { ApiProblem, api } from "../api/client";
 import { RetireDialog } from "./RetireDialog";
 import { domainEngramsRoot, singlePage } from "../api/engrams";
+import { RETIRED_CLASS } from "../lifecycle";
 import {
   answersFor,
   domainsResponse,
@@ -107,6 +108,34 @@ beforeEach(() => {
 });
 
 describe("the retire dialog", () => {
+  it("sets a retired engram apart among those that point here", async () => {
+    const graph = graphResponse();
+    serve({
+      "/graph": () => ({
+        ...graph,
+        nodes: graph.nodes.map((node) =>
+          node.permalink === "citer" ? { ...node, status: "archived" } : node,
+        ),
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Retire" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /retire/i });
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    const citer = await within(dialog).findByText("Citer");
+    expect(citer).toHaveClass(RETIRED_CLASS);
+    expect(citer.className).not.toContain("opacity-");
+  });
+
   it("retires with successor and valid_to, optimistically", async () => {
     const retired = vi.fn(() => ({
       domain: "eng",

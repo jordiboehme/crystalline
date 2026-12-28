@@ -268,7 +268,7 @@ export function FrontmatterForm({
             </span>
           )}
           <input
-            className="min-w-24 flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-faint"
+            className="min-w-24 flex-1 bg-transparent px-1 py-0.5 text-sm outline-none"
             aria-label="Add tag"
             list="fm-tags"
             value={draftTag}

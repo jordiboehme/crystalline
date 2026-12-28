@@ -1388,6 +1388,10 @@ describe("the acknowledged findings", () => {
     const structure = await section(/^Structure/);
     const row = rowOf(await within(structure).findByText("Beta"));
     expect(row).toHaveTextContent("a deliberate island");
+    // The chip and the ground say it, and nothing on the row is faded.
+    expect(within(row).getByText("acknowledged")).toBeVisible();
+    expect(row).toHaveClass("bg-sunken");
+    expect(row.className).not.toContain("opacity-");
     expect(
       within(row).getByRole("button", { name: "Unacknowledge" }),
     ).toBeVisible();

@@ -306,8 +306,8 @@ export function EngramList({
  *
  * Everything the row knows is on it: what it is called, where it lives, what
  * kind of thing it is, what state it is in and what it is tagged with. A
- * retired one is faded and still readable, which is the whole point of fading
- * rather than filtering.
+ * retired one is set apart by slant and a lighter ink and still readable, which
+ * is the whole point of marking rather than filtering.
  *
  * The second line is ordered by what earns the width. The snippet is the reason
  * a searched row is on screen, so it takes what is left of the line and
@@ -449,9 +449,13 @@ function PlainRow({
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate font-semibold text-ink">{row.title}</span>
+            <span
+              className={`truncate font-semibold ${retired ? "" : "text-ink"}`}
+            >
+              {row.title}
+            </span>
             {folder !== null && (
-              <span className="truncate font-mono text-xs text-muted">
+              <span className="truncate font-mono text-xs text-slate-600 dark:text-muted">
                 {folder}
               </span>
             )}
@@ -466,7 +470,7 @@ function PlainRow({
               // Hidden on a phone, where the description needs the width.
               <span
                 key={tag}
-                className="hidden shrink-0 text-xs text-muted sm:inline"
+                className="hidden shrink-0 text-xs text-slate-600 sm:inline dark:text-muted"
               >
                 #{tag}
               </span>
@@ -474,7 +478,7 @@ function PlainRow({
             {overflow > 0 && (
               <span
                 title={row.tags.join(" ")}
-                className="hidden shrink-0 text-xs text-muted sm:inline"
+                className="hidden shrink-0 text-xs text-slate-600 sm:inline dark:text-muted"
               >
                 +{overflow}
               </span>
@@ -490,7 +494,7 @@ function PlainRow({
           )}
           {row.recordedAt !== null && (
             <span
-              className="ml-1 text-muted tabular-nums"
+              className="ml-1 text-slate-600 tabular-nums dark:text-muted"
               title={row.recordedAt}
             >
               {formatDayLong(row.recordedAt)}
@@ -534,10 +538,7 @@ function Marked({ text, highlight }: { text: string; highlight: string[] }) {
     part.match ? (
       // Keyed by position: the pieces are a cut of one string, so a piece is
       // only ever itself and the list never reorders.
-      <mark
-        key={index}
-        className="bg-amber-100 text-inherit dark:bg-amber-900/60"
-      >
+      <mark key={index} className="bg-amber-100 text-ink dark:bg-amber-900/60">
         {part.text}
       </mark>
     ) : (

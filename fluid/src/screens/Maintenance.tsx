@@ -740,9 +740,11 @@ function FindingRow({
   return (
     <li
       className={`rounded border border-slate-200 px-3 py-2 dark:border-slate-800 ${
-        // Muted, never hidden: a silenced finding is still a finding, and it is
-        // only on the page at all because somebody asked to see it.
-        finding.acknowledged ? "opacity-70" : ""
+        // Quieter, never hidden: a silenced finding is still a finding, and it
+        // is only on the page at all because somebody asked to see it. The
+        // ground says so beside the chip, and the text stays readable. The grey
+        // chips have the ground's own color in light, so here they are raised.
+        finding.acknowledged ? "bg-sunken [&_.bg-slate-100]:bg-seg-on" : ""
       }`}
     >
       <div className="flex flex-wrap items-baseline gap-2">
@@ -789,7 +791,7 @@ function FindingRow({
             {finding.title}
           </span>
         )}
-        <span className="text-caption text-slate-500 dark:text-slate-400">
+        <span className="text-caption text-slate-600 dark:text-slate-400">
           {finding.domain}
           {finding.line !== null && ` line ${String(finding.line)}`}
         </span>
@@ -824,7 +826,7 @@ function FindingRow({
                 `: "${finding.counterpart.lineText}"`}
             </li>
           </ul>
-          <p className="text-caption mt-0.5 text-slate-500 dark:text-slate-400">
+          <p className="text-caption mt-0.5 text-slate-600 dark:text-slate-400">
             {/*
               "Read as", never "contradicts": every visible V302 sentence says
               "possible" or "read as" rather than stating the two engrams
@@ -841,11 +843,11 @@ function FindingRow({
           </p>
         </div>
       )}
-      <p className="text-caption mt-0.5 font-mono break-words text-slate-500 dark:text-slate-400">
+      <p className="text-caption mt-0.5 font-mono break-words text-slate-600 dark:text-slate-400">
         {finding.evidence}
       </p>
       {finding.acknowledged && (
-        <p className="text-caption mt-1 text-slate-500 dark:text-slate-400">
+        <p className="text-caption mt-1 text-slate-600 dark:text-slate-400">
           {finding.ackNote === null
             ? "Ruled intentional, with no note given."
             : `Ruled intentional: ${finding.ackNote}`}
@@ -956,7 +958,7 @@ function FindingRow({
           <span className="flex min-w-0 flex-col gap-1">
             <label
               htmlFor={noteId}
-              className="text-caption text-slate-500 dark:text-slate-400"
+              className="text-caption text-slate-600 dark:text-slate-400"
             >
               Why is this intentional? (optional)
             </label>

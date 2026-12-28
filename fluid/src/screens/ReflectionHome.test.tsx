@@ -17,6 +17,7 @@ import {
   renderApp,
   userFixture,
 } from "../test/harness";
+import { RETIRED_CLASS } from "../lifecycle";
 
 vi.setConfig({ testTimeout: 15000 });
 
@@ -798,7 +799,7 @@ describe("the Reflection home", () => {
     });
   });
 
-  it("finds a retired page and draws it faded, with the word", async () => {
+  it("finds a retired page and sets it apart, with the word", async () => {
     asEditor({
       "/domains/eng/reflection/search": () => ({
         domain: "eng",
@@ -829,10 +830,11 @@ describe("the Reflection home", () => {
     });
     renderApp("/d/eng/reflection?q=night");
     const old = await screen.findByRole("link", { name: "Old" });
-    expect(old.closest("li")?.className).toContain("opacity-60");
+    expect(old.closest("li")).toHaveClass(RETIRED_CLASS);
+    expect(old.closest("li")?.className).not.toContain("opacity-");
     expect(old.closest("li")).toHaveTextContent("retired");
     const fresh = screen.getByRole("link", { name: "New" });
-    expect(fresh.closest("li")?.className ?? "").not.toContain("opacity-60");
+    expect(fresh.closest("li")).not.toHaveClass("italic");
   });
 
   it("says once where a Reflection that lives elsewhere is", async () => {

@@ -237,21 +237,21 @@ export function NeighborhoodGraph({
 }
 
 /**
- * One end of a connection: named, linked, and faded when it is retired, the
+ * One end of a connection: named, linked, and set apart when it is retired, the
  * same way every engram this app lists is.
  */
 function EngramName({ node }: { node: GraphNode }) {
   return (
-    <Link
-      to={engramRoute(node.domain, node.permalink)}
-      {...ENGRAM_PREFETCH}
-      aria-label={`${node.title}, ${node.permalink}`}
-      className={`text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${
-        isRetired(node.status) ? RETIRED_CLASS : ""
-      }`}
-    >
-      {node.title}
-    </Link>
+    <span className={isRetired(node.status) ? RETIRED_CLASS : undefined}>
+      <Link
+        to={engramRoute(node.domain, node.permalink)}
+        {...ENGRAM_PREFETCH}
+        aria-label={`${node.title}, ${node.permalink}`}
+        className="text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+      >
+        {node.title}
+      </Link>
+    </span>
   );
 }
 

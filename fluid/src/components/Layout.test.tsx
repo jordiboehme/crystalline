@@ -1214,7 +1214,7 @@ describe("the sidebar inside a domain", () => {
     // Slanted and in a lighter ink, not faded by opacity: the fade took the
     // row under 4.5:1.
     expect(retired.className).toContain("italic");
-    expect(retired.className).not.toContain("opacity-60");
+    expect(retired.className).not.toContain("opacity-");
   });
 
   it("keeps the MANIFEST out of the tree, and pins no row for it", async () => {

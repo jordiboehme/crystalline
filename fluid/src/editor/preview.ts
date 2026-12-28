@@ -168,7 +168,7 @@ const frontmatterTint = ViewPlugin.fromClass(
 );
 
 const previewTheme = EditorView.baseTheme({
-  ".cm-frontmatter": { color: "var(--color-slate-500)", fontSize: "0.85em" },
+  ".cm-frontmatter": { color: "var(--muted)", fontSize: "0.85em" },
   ".cm-image-atom": {
     display: "inline-block",
     width: "0.8em",

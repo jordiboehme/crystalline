@@ -503,7 +503,13 @@ const blockPlugin = ViewPlugin.fromClass(
 );
 
 const blockTheme = EditorView.baseTheme({
-  ".cm-task-toggle": { verticalAlign: "middle", margin: "0 0.15em" },
+  // The accent of the reading page's box (`TaskBox.tsx`), in both themes.
+  ".cm-task-toggle": {
+    verticalAlign: "middle",
+    margin: "0 0.15em",
+    accentColor: "var(--color-accent-700)",
+  },
+  "&dark .cm-task-toggle": { accentColor: "var(--color-accent-400)" },
   // A box the size of the checkbox beside it, struck through once.
   ".cm-task-na": {
     display: "inline-block",
@@ -511,50 +517,49 @@ const blockTheme = EditorView.baseTheme({
     height: "0.8em",
     margin: "0 0.2em",
     verticalAlign: "-0.05em",
-    border: "1px solid var(--color-slate-400)",
+    border: "1px solid var(--faint)",
     borderRadius: "2px",
     cursor: "pointer",
     background:
-      "linear-gradient(var(--color-slate-500), var(--color-slate-500)) center / 100% 1px no-repeat",
+      "linear-gradient(var(--muted), var(--muted)) center / 100% 1px no-repeat",
   },
   ".cm-list-bullet": {
     display: "inline-block",
     minWidth: "1.25em",
     textAlign: "center",
-    color: "var(--color-slate-500)",
+    color: "var(--muted)",
   },
   ".cm-list-number": {
     display: "inline-block",
     minWidth: "1.5em",
     paddingRight: "0.3em",
     textAlign: "right",
-    color: "var(--color-slate-500)",
+    color: "var(--muted)",
     fontVariantNumeric: "tabular-nums",
   },
   // The bars of a quote: one per depth, a callout keeps its own rule.
   ".cm-quote-line:not(.callout)": {
     paddingLeft: "0.9em",
-    color: "var(--color-slate-600)",
-    boxShadow: "inset 3px 0 0 var(--color-slate-300)",
+    color: "var(--ink-3)",
+    boxShadow: "inset 3px 0 0 var(--hair-strong)",
   },
   ".cm-quote-line.cm-quote-2:not(.callout)": {
     paddingLeft: "1.4em",
-    boxShadow:
-      "inset 3px 0 0 var(--color-slate-300), inset 8px 0 0 var(--color-slate-200)",
+    boxShadow: "inset 3px 0 0 var(--hair-strong), inset 8px 0 0 var(--hair)",
   },
   ".cm-quote-line.cm-quote-3:not(.callout)": {
     paddingLeft: "1.9em",
     boxShadow:
-      "inset 3px 0 0 var(--color-slate-300), inset 8px 0 0 var(--color-slate-200), inset 13px 0 0 var(--color-slate-100)",
+      "inset 3px 0 0 var(--hair-strong), inset 8px 0 0 var(--hair), inset 13px 0 0 var(--sunken)",
   },
   // The backslash that ends a line with a hard break, faded like a mark.
-  ".cm-hard-break": { color: "var(--color-slate-300)" },
+  ".cm-hard-break": { color: "var(--muted)" },
   ".cm-hr": {
     display: "inline-block",
     width: "100%",
     height: "0",
     verticalAlign: "middle",
-    borderTop: "1px solid var(--color-slate-300)",
+    borderTop: "1px solid var(--hair-strong)",
   },
 });
 

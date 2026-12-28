@@ -135,11 +135,11 @@ export function LinkedFrom({
           onChange={(event) => {
             setTyped(event.target.value);
           }}
-          className={`mb-2 h-8 w-full rounded-[7px] border border-hair bg-transparent px-2 text-sm placeholder:text-faint ${FOCUS_RING}`}
+          className={`mb-2 h-8 w-full rounded-[7px] border border-hair bg-transparent px-2 text-sm ${FOCUS_RING}`}
         />
       )}
       {types.length > 1 && (
-        <p className="mb-1 font-mono text-caption text-faint">
+        <p className="mb-1 font-mono text-caption text-muted">
           {types
             .map((entry) => `${entry.rel} ${String(entry.count)}`)
             .join(" · ")}
@@ -166,18 +166,18 @@ export function LinkedFrom({
             {shown.map((hit) => (
               <li
                 key={`${hit.rel}:${hit.domain}/${hit.permalink}`}
-                className="flex items-baseline justify-between gap-3 py-1"
+                className={`flex items-baseline justify-between gap-3 py-1 ${
+                  isRetired(hit.status) ? RETIRED_CLASS : ""
+                }`}
               >
                 <Link
                   to={engramRoute(hit.domain, hit.permalink)}
                   title={`${hit.domain} / ${hit.path || hit.permalink}`}
-                  className={`min-w-0 rounded text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${FOCUS_RING} ${
-                    isRetired(hit.status) ? RETIRED_CLASS : ""
-                  }`}
+                  className={`min-w-0 rounded text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${FOCUS_RING}`}
                 >
                   {hit.title}
                 </Link>
-                <span className="shrink-0 font-mono text-caption text-faint">
+                <span className="shrink-0 font-mono text-caption text-muted">
                   {hit.rel}
                 </span>
               </li>
