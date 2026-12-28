@@ -5,7 +5,8 @@
 
 import { EditorView } from "@codemirror/view";
 import { act, render, screen } from "@testing-library/react";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { MockInstance } from "vitest";
 
 import { FloatingBarSlot } from "./FloatingBarSlot";
 import type { ElementEdit } from "./elementEdit";
@@ -30,6 +31,23 @@ async function settle(): Promise<void> {
   });
 }
 
+let logged: MockInstance<typeof console.error>;
+beforeEach(() => {
+  logged = vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** The one line in the console, which names why the chunk did not load. */
+function expectLogged(): void {
+  expect(logged).toHaveBeenCalledTimes(1);
+  const cause = logged.mock.calls[0]?.[0] as Error;
+  expect((cause.cause as Error).message).toContain(
+    "Failed to fetch dynamically imported module",
+  );
+}
+
 describe("an aid that cannot load", () => {
   test("the floating bar is missing and the page stays", async () => {
     render(
@@ -45,6 +63,7 @@ describe("an aid that cannot load", () => {
     await settle();
     expect(screen.getByText("the text")).toBeInTheDocument();
     expect(screen.queryByRole("toolbar")).toBeNull();
+    expectLogged();
   });
 
   test("the popover is missing, the page stays and the request is closed", async () => {
@@ -68,6 +87,7 @@ describe("an aid that cannot load", () => {
     await settle();
     expect(screen.getByText("the text")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expectLogged();
     expect(openElementEdit(view)).toBeNull();
     view.destroy();
   });
