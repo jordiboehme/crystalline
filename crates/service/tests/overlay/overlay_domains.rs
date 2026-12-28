@@ -4549,9 +4549,10 @@ async fn enabling_review_needs_an_origin_and_refuses_a_virtual_domain() {
         .await
         .expect_err("a domain with nowhere to propose a change reviews nothing");
     assert!(
-        refused
-            .to_string()
-            .contains("connect it to a GitHub repository"),
+        refused.to_string().contains(
+            "domain 'team' is not connected to GitHub, and review mode needs that to propose \
+             changes: connect it to a GitHub repository first, then enable review"
+        ),
         "the refusal names the missing half: {refused}"
     );
 

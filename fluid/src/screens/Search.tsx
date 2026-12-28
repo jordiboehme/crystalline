@@ -44,6 +44,7 @@ import type { FacetChange } from "../components/Facets";
 import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
 import { isOpening, useSearchLimit } from "../opened";
+import { searchedAs } from "../searchWords";
 import { searchTerms } from "../snippet";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { useSidebarAnnounces } from "../components/sidebarState";
@@ -220,7 +221,12 @@ export default function Search() {
           // search already scoped to one would repeat its name on every row.
           showDomain={scope === null}
           summary={(page, shown) => (
-            <StatusLine page={page} shown={shown} asked={request.mode} />
+            <StatusLine
+              page={page}
+              shown={shown}
+              asked={request.mode}
+              words={request.q !== ""}
+            />
           )}
           emptyActions={
             filtering ? (
@@ -259,7 +265,7 @@ export default function Search() {
       ) : (
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Nothing has been searched for yet. Type a query, or turn on a filter
-          to sweep every domain by frontmatter alone.
+          to see every engram that matches it.
         </p>
       )}
     </div>
@@ -286,12 +292,16 @@ function StatusLine({
   page,
   shown,
   asked,
+  words,
 }: {
   page: EngramPage;
   shown: number;
   asked: SearchMode;
+  /** Whether words were searched for, or only a filter is on. */
+  words: boolean;
 }) {
-  const ran = page.mode;
+  // Without words there is nothing to rank by, whatever mode the page names.
+  const ran = words ? page.mode : null;
   // The total survives the merge: a page of fifty out of two hundred is a fact
   // about this search that nothing else on the screen says.
   const counted =
@@ -325,8 +335,8 @@ function statusText(
   if (ran === null) {
     return counted === null ? null : `${counted}.`;
   }
-  if (ran !== asked) {
-    const explained = `Asked for ${asked}, ran as ${ran}: ${asked} needs embeddings and a query to embed them against, so the engine fell back.`;
+  const explained = searchedAs(asked, ran);
+  if (explained !== null) {
     return counted === null ? explained : `${counted}. ${explained}`;
   }
   return counted === null

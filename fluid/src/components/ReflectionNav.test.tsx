@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
 import {
   answersFor,
@@ -180,8 +180,9 @@ describe("the reflection tree", () => {
     const review = await within(nav).findByRole("link", { name: "Review" });
     // Two on the top page and one on the pact: three, drawn in the row and
     // said in words beside it, so the link's name stays "Review".
-    expect(review).toHaveTextContent("3");
-    expect(within(review).getByTitle("3 open threads")).toBeInTheDocument();
+    expect(
+      await within(review).findByTitle("3 open threads"),
+    ).toHaveTextContent("3");
     expect(within(nav).getByText("3 open threads in all")).toBeInTheDocument();
     expect(review).not.toHaveAttribute("aria-current");
     // Away from the home, Overview is not the current row.
@@ -455,4 +456,42 @@ describe("retired pages in the tree", () => {
     await within(nav).findByRole("link", { name: "Top page" });
     expect(within(nav).queryByRole("switch")).toBeNull();
   });
+
+  it.each(["off", "restoring"])(
+    "asks for no tree and offers no page while the Reflection is %s",
+    async (state) => {
+      serve({
+        "/domains/eng/reflection": () => ({
+          domain: "eng",
+          enabled: state !== "off",
+          state,
+          home: "here",
+          home_url: null,
+          right: "curate",
+          engrams_visible: true,
+          pending_engrams: [],
+        }),
+        "/domains/eng/reflection/tree": () => {
+          throw new ApiProblem(409, "conflict", "the Reflection is off");
+        },
+      });
+      // Not on the home, where the pact row is left out anyway.
+      renderApp("/d/eng/reflection/review");
+      const nav = await screen.findByRole("navigation", {
+        name: "Reflection of eng",
+      });
+      await within(screen.getByRole("main")).findByText(
+        /The Reflection is (off|being restored)/,
+      );
+      expect(within(nav).getByRole("link", { name: "Overview" })).toBeVisible();
+      expect(within(nav).queryByRole("heading", { name: "Pages" })).toBeNull();
+      expect(within(nav).queryByRole("button")).toBeNull();
+      expect(within(nav).queryByText("How we write")).toBeNull();
+      expect(screen.queryByText(/HTTP 409/)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(apiMock.mock.calls.map(([path]) => path)).not.toContain(
+        "/domains/eng/reflection/tree",
+      );
+    },
+  );
 });

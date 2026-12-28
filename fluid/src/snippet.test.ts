@@ -54,6 +54,77 @@ describe("a snippet's markup", () => {
     ).toBe("at night after the batch");
   });
 
+  it("loses its table, and keeps the cells", () => {
+    expect(
+      stripSnippetMarkup(
+        "| Pump | Owner | | --- | :---: | | North | ada | | South | bo |",
+      ),
+    ).toBe("Pump Owner North ada South bo");
+    // Cut inside a row and inside the line of dashes.
+    expect(stripSnippetMarkup("...-- | --- | | North | ada | So...")).toBe(
+      "... North ada So...",
+    );
+    expect(stripSnippetMarkup("a | b --- | --- c | d")).toBe("a b c d");
+  });
+
+  it("keeps a line that is no table", () => {
+    for (const text of [
+      "P(a | b) is small",
+      "either a || b",
+      "one - two --- three",
+    ]) {
+      expect(stripSnippetMarkup(text)).toBe(text);
+    }
+    expect(stripSnippetMarkup("run `cat x | sort | uniq` first")).toBe(
+      "run cat x | sort | uniq first",
+    );
+  });
+
+  it("loses the head and the marks of a callout", () => {
+    expect(stripSnippetMarkup("> [!CAUTION] > Do not run it twice.")).toBe(
+      "Do not run it twice.",
+    );
+    expect(
+      stripSnippetMarkup("Before. > [!NOTE]- Good to know > It is slow."),
+    ).toBe("Before. Good to know It is slow.");
+    // Without a callout it may be a comparison.
+    expect(stripSnippetMarkup("when a > b holds")).toBe("when a > b holds");
+  });
+
+  it("loses the boxes of a task list", () => {
+    expect(stripSnippetMarkup("- [ ] pump - [x] valve 1. [X] door")).toBe(
+      "pump valve door",
+    );
+  });
+
+  it("shows the words of a status label, also of one that was cut", () => {
+    expect(stripSnippetMarkup("It is :status[In review]{blue} now")).toBe(
+      "It is In review now",
+    );
+    expect(stripSnippetMarkup("It is :status[In rev...")).toBe(
+      "It is In rev...",
+    );
+    expect(stripSnippetMarkup("It is :status[Done]{gre...")).toBe(
+      "It is Done...",
+    );
+  });
+
+  it("loses bold marks whose other half was cut off", () => {
+    expect(stripSnippetMarkup("...the pump** runs **all ni...")).toBe(
+      "...the pump runs all ni...",
+    );
+    expect(stripSnippetMarkup("all of src/** and 2 ** 3")).toBe(
+      "all of src/** and 2 ** 3",
+    );
+  });
+
+  it("keeps what follows a code fence on the same line", () => {
+    // The engine sends one line, so the fence and its text share it.
+    expect(
+      stripSnippetMarkup("```mermaid sequenceDiagram S->>N: night ``` After."),
+    ).toBe("sequenceDiagram S->>N: night After.");
+  });
+
   it("leaves the words a search matches on where they were", () => {
     // The terms are matched after stripping, so what the mark lands on is the
     // stripped text: a hit next to a heading marker still marks the word.

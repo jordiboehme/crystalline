@@ -5,9 +5,9 @@
  * A source a connected server serves links out to its page on that server,
  * in a tab of its own, whatever its state: this instance holds no copy, and
  * the server may well answer the browser when it did not answer this one.
- * Any other source whose domain cannot be checked here is not linked: there
- * is no engram here to open. An unavailable source says why in a short
- * sentence the server gives.
+ * Any other source that is missing, or whose domain cannot be checked here, is
+ * not linked: there is no engram here to open. An unavailable source says why
+ * in a short sentence the server gives.
  */
 
 import { ExternalLink } from "lucide-react";
@@ -66,7 +66,7 @@ export function SourceRow({
             className="shrink-0"
           />
         </a>
-      ) : source.state === "unavailable" ? (
+      ) : source.state === "unavailable" || source.state === "missing" ? (
         <span className="wrap-anywhere">{name}</span>
       ) : (
         <Link to={engramRoute(domain, source.permalink)} className={LINK}>

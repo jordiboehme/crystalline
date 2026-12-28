@@ -153,6 +153,7 @@ describe("ReviewModeCard", () => {
           calls.push(sent(init));
           return {};
         },
+        "/domains/eng/sync": () => ({ domains: [{ name: "eng" }] }),
       },
       false,
     );
@@ -414,6 +415,80 @@ describe("ReviewModeCard", () => {
       expect(within(region).getByRole("alert")).toHaveTextContent(
         /only one of them can be the file/,
       );
+    });
+  });
+
+  /** The card of a domain that does not review, and what the server was sent. */
+  async function openCard(
+    sync: Answer,
+    row: Record<string, unknown> = {},
+    reviewing = false,
+  ) {
+    const calls: unknown[] = [];
+    serve(
+      {
+        "/domains": () => {
+          const base = listing(reviewing);
+          return {
+            ...base,
+            domains: base.domains.map((each) => ({ ...each, ...row })),
+          };
+        },
+        "/domains/eng/sync": sync,
+        "/domains/eng/review": (_path, init) => {
+          calls.push(sent(init));
+          return reviewing ? planResponse() : {};
+        },
+      },
+      reviewing,
+    );
+    renderApp("/d/eng/settings");
+    const region = await screen.findByRole("region", { name: "Review mode" });
+    return { region, calls };
+  }
+  const REVIEW = { name: "Review changes before they land" };
+  const noOrigin = () => {
+    throw new ApiProblem(404, "not found", "domain 'eng' has no origin");
+  };
+
+  it("says a domain without a repository has to be connected first, and sends nothing", async () => {
+    const { region, calls } = await openCard(noOrigin);
+    const button = within(region).getByRole("button", REVIEW);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toBeEnabled();
+    expect(button).toHaveAccessibleDescription(
+      "Connect this domain to a GitHub repository first.",
+    );
+    await userEvent.click(button);
+    expect(calls).toEqual([]);
+  });
+
+  it("lets the server decide while the sync state failed for another reason", async () => {
+    const { region, calls } = await openCard(() => {
+      throw new ApiProblem(409, "conflict", "GitHub is off");
+    });
+    const button = within(region).getByRole("button", REVIEW);
+    expect(button).not.toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toHaveAccessibleDescription();
+    await userEvent.click(button);
+    await waitFor(() => {
+      expect(calls).toEqual([{ mode: "overlay" }]);
+    });
+  });
+
+  it("does not tell a domain in the database to connect a repository", async () => {
+    const { region } = await openCard(noOrigin, { kind: "virtual" });
+    expect(within(region).queryByText(/Connect this domain/)).toBeNull();
+  });
+
+  it("always takes review mode off, also without a repository", async () => {
+    const { region, calls } = await openCard(noOrigin, {}, true);
+    expect(within(region).queryByText(/Connect this domain/)).toBeNull();
+    await userEvent.click(
+      within(region).getByRole("button", { name: "Take review mode off" }),
+    );
+    await waitFor(() => {
+      expect(calls).toEqual([{ mode: "direct" }]);
     });
   });
 });

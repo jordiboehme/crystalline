@@ -59,6 +59,7 @@ import {
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { CopyAddress } from "../components/DetailsPanel";
 import { DraftLinkDialog } from "../components/DraftLinkDialog";
+import { EngramNotFound } from "../components/EngramNotFound";
 import { Loading } from "../components/Loading";
 import { BUTTON, FOCUS_RING, TOGGLE, Tooltip } from "../components/primitives";
 import { SimilarEngramsPanel } from "../components/SimilarEngramsPanel";
@@ -105,6 +106,7 @@ import {
 } from "../editor/wikilinkChips";
 import { useIgnoredEngram } from "../events/ignored";
 import { moveDraft } from "../editor/drafts";
+import { isMissing } from "../domainRights";
 import { editRoute, engramRoute, engramsRoute } from "../paths";
 import { ENGRAM_PREFETCH } from "../prefetch";
 import { marksOnEditLine } from "../editor/marks/mode";
@@ -372,6 +374,9 @@ export default function EngramEditor() {
   usePageTitle(canWrite && !detail.error ? detail.data?.title : null);
   if (!canWrite) {
     return <NotFound />;
+  }
+  if (isMissing(detail.error)) {
+    return <EngramNotFound domain={domain} permalink={permalink} />;
   }
   if (detail.error) {
     return (

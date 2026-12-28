@@ -90,29 +90,35 @@ export function ReflectionNav({
   domain: string;
   path: string;
 }): ReactElement {
-  const tree = useQuery({
-    queryKey: reflectionTreeKey(domain),
-    queryFn: () => fetchReflectionTree(domain),
-  });
   const at = useLocation().pathname;
   const home = at === reflectionRoute(domain);
   const reviewing = at === reflectionReviewRoute(domain);
   const status = useReflectionStatus(domain);
+  // Only a Reflection that is on has pages to list or a place for a new one.
+  // In any other state the server refuses the tree, and the page beside this
+  // says why.
+  const on = status.data?.state === "on";
+  const tree = useQuery({
+    queryKey: reflectionTreeKey(domain),
+    queryFn: () => fetchReflectionTree(domain),
+    enabled: on,
+  });
+  const listed = on ? tree.data : undefined;
   const mayEdit =
     status.data !== undefined && atLeast(status.data.right, "edit");
   const mayCurate =
     status.data !== undefined && atLeast(status.data.right, "curate");
   const sidebar = useSidebarState();
-  const pact = tree.data?.pact;
-  const threads = tree.data === undefined ? 0 : openThreadCount(tree.data);
+  const pact = listed?.pact;
+  const threads = listed === undefined ? 0 : openThreadCount(listed);
   const [showRetired, setShowRetired] = useRetiredPagesShown();
-  const retiredHere = tree.data !== undefined && anyRetired(tree.data.nodes);
+  const retiredHere = listed !== undefined && anyRetired(listed.nodes);
   const nodes =
-    tree.data === undefined
+    listed === undefined
       ? []
       : showRetired
-        ? tree.data.nodes
-        : withoutRetired(tree.data.nodes, path);
+        ? listed.nodes
+        : withoutRetired(listed.nodes, path);
   return (
     <nav
       aria-label={`Reflection of ${domain}`}
@@ -184,15 +190,15 @@ export function ReflectionNav({
           </span>
         )}
       </div>
-      <h2 className={SIDE.label}>Pages</h2>
-      {tree.error && (
+      {on && <h2 className={SIDE.label}>Pages</h2>}
+      {on && tree.error && (
         <ProblemNotice
           error={tree.error}
           alert={false}
           className="rounded bg-red-50 px-2.5 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
-      {tree.data && (
+      {listed && (
         <ul className="flex flex-col gap-0.5">
           {nodes.map((node) => (
             <Node
@@ -232,7 +238,7 @@ export function ReflectionNav({
           Show retired pages
         </button>
       )}
-      {mayEdit && (
+      {on && mayEdit && (
         <button
           type="button"
           onClick={(event) => {

@@ -170,7 +170,7 @@ export default function Profile() {
       <header>
         <h1 className="text-display">{user.display}</h1>
         <p className={`mt-1 ${MUTED}`}>
-          {user.name} ({capabilities.role})
+          {`${user.name} (${capabilities.role === "none" ? "no role on this instance" : String(capabilities.role)})`}
         </p>
         {!capabilities.readOnly && <DisplayNameForm user={user} />}
       </header>
@@ -366,10 +366,7 @@ function GithubIdentityCard() {
       ) : sharer ? (
         <IdentityPanel />
       ) : (
-        <p className={MUTED}>
-          Sharing is not available for viewer accounts, so there is no GitHub
-          identity to connect here.
-        </p>
+        <p className={MUTED}>Sharing is not available for your role.</p>
       )}
     </section>
   );

@@ -2860,3 +2860,62 @@ describe("the domain switcher on an instance with no local domain", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("the sidebar at an address with no domain behind it", () => {
+  const noTree = () => {
+    throw new ApiProblem(
+      404,
+      "not found",
+      "domain 'nope' not registered; registered: [eng, ops]",
+    );
+  };
+
+  it("lists the domains there are, with no error beside the clear answer", async () => {
+    serveInDomain({
+      "/domains/nope/tree": noTree,
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/d/nope");
+    expect(
+      await screen.findByRole("heading", { name: "Domain not found" }),
+    ).toBeVisible();
+    const nav = await screen.findByRole("navigation", { name: "Domains" });
+    expect(await within(nav).findByRole("link", { name: /eng/ })).toBeVisible();
+    expect(within(nav).getByRole("link", { name: /ops/ })).toBeVisible();
+    expect(within(nav).queryByRole("link", { name: "Overview" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/HTTP 404/)).toBeNull();
+    expect(
+      within(screen.getByRole("main")).getByRole("link", {
+        name: "All domains",
+      }),
+    ).toHaveAttribute("href", "/");
+  });
+
+  it("still shows any other failure of the tree", async () => {
+    serveInDomain({
+      "/domains/eng/tree": () => {
+        throw new ApiProblem(403, "forbidden", "the tree is shut");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const nav = await screen.findByRole("navigation", { name: "Domain eng" });
+    expect(await within(nav).findByRole("alert")).toHaveTextContent(
+      "the tree is shut",
+    );
+    expect(within(nav).getByText(/HTTP 403/)).toBeVisible();
+  });
+});
+
+describe("the menu of an account without a role", () => {
+  it("says there is no role", async () => {
+    serveSignedIn({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "none" }) }),
+    });
+    renderApp("/");
+    await openAvatar(userEvent.setup());
+    expect(
+      await screen.findByText("No role on this instance", { exact: false }),
+    ).toBeVisible();
+  });
+});

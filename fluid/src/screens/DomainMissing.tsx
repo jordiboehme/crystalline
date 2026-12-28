@@ -69,7 +69,7 @@ function DomainNotFound({ domain }: { domain: string }) {
         No domain named {`"${domain}"`} is registered on this instance.
       </p>
       <Link to="/" className={`text-sm ${CHROME_LINK}`}>
-        See the domains that are
+        All domains
       </Link>
     </div>
   );

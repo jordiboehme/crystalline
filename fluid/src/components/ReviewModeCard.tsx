@@ -22,7 +22,10 @@
  *
  * `capabilities.readOnly` is the one certainty this side does hold, so the
  * buttons are disabled rather than offered-then-refused on a read-only
- * instance, each carrying the reason as its accessible description.
+ * instance, each carrying the reason as its accessible description. A domain
+ * without a repository is the other one (`needsOrigin`): review mode proposes
+ * changes there, so the way in says to connect one first. It stays reachable
+ * by keyboard, so its reason is heard. The way out never needs a repository.
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -41,6 +44,9 @@ import { ProblemNotice } from "./ProblemNotice";
 /** Why a control is disabled on an instance that serves reads only. */
 const READ_ONLY_REASON =
   "This instance is read only, so nothing here can be changed.";
+
+/** What a domain without a repository has to do before it can review. */
+const NEEDS_ORIGIN = "Connect this domain to a GitHub repository first.";
 
 /** People by their display names, joined with "and". */
 function namesOf(
@@ -76,10 +82,16 @@ function countOf(row: PlannedActor): string {
 export function ReviewModeCard({
   domain,
   reviewing,
+  needsOrigin,
 }: {
   domain: string;
   /** Whether this domain reviews changes, off the listing. */
   reviewing: boolean;
+  /**
+   * Whether this domain is known to have no GitHub repository. False while
+   * that is unknown: the server then decides.
+   */
+  needsOrigin: boolean;
 }): ReactElement {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
@@ -88,6 +100,7 @@ export function ReviewModeCard({
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [choices, setChoices] = useState<Record<string, FoldChoice>>({});
   const readOnly = capabilities.readOnly;
+  const unconnected = needsOrigin && !reviewing && !readOnly;
 
   function settled() {
     setPlan(null);
@@ -137,10 +150,21 @@ export function ReviewModeCard({
         {!reviewing && (
           <button
             type="button"
-            className={`${BUTTON.secondary} mt-3`}
+            className={`${BUTTON.secondary} mt-3 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
             disabled={readOnly || enable.isPending}
-            aria-describedby={readOnly ? `${headingId}-read-only` : undefined}
-            onClick={() => enable.mutate()}
+            aria-disabled={unconnected || undefined}
+            aria-describedby={
+              readOnly
+                ? `${headingId}-read-only`
+                : unconnected
+                  ? `${headingId}-needs-origin`
+                  : undefined
+            }
+            onClick={() => {
+              if (!unconnected) {
+                enable.mutate();
+              }
+            }}
           >
             Review changes before they land
           </button>
@@ -300,6 +324,14 @@ export function ReviewModeCard({
           </div>
         )}
 
+        {unconnected && (
+          <p
+            id={`${headingId}-needs-origin`}
+            className="mt-2 text-sm text-slate-500 dark:text-slate-400"
+          >
+            {NEEDS_ORIGIN}
+          </p>
+        )}
         {readOnly && (
           <p
             id={`${headingId}-read-only`}

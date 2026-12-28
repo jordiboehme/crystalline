@@ -4194,3 +4194,37 @@ describe("the engram editor asking a room that is not live yet", () => {
     expect(readDraft("ada", "eng", "alpha")).toBeNull();
   });
 });
+
+describe("editing an engram that cannot be read", () => {
+  it("says the engram is not found, with the way back the page has", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(404, "not found", "no engram 'alpha' in 'eng'");
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    expect(
+      await screen.findByRole("heading", { name: "Engram not found" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "See what eng does hold" }),
+    ).toHaveAttribute("href", "/d/eng/engrams");
+    expect(within(screen.getByRole("main")).queryByRole("alert")).toBeNull();
+    expect(within(screen.getByRole("main")).queryByText(/HTTP 404/)).toBeNull();
+  });
+
+  it("still shows any other failure as an error", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(403, "forbidden", "this engram is shut");
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "this engram is shut",
+    );
+    expect(within(main).getByText(/HTTP 403/)).toBeVisible();
+    expect(screen.queryByText("Engram not found")).toBeNull();
+  });
+});

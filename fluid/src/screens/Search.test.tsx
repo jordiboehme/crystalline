@@ -15,7 +15,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -265,7 +265,41 @@ describe("the search screen", () => {
     mount("/search?q=rule");
 
     // Hybrid was asked for; with nothing embedded the engine ran text.
-    expect(await screen.findByText(/ran as text/i)).toBeVisible();
+    expect(
+      await screen.findByText(
+        "1 result. Searched by words only: search by meaning is not ready on this server yet.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("claims nothing about search by meaning when no words were searched for", async () => {
+    serve();
+
+    mount("/search?tags=eng");
+
+    expect(await screen.findByRole("link", { name: /Alpha/ })).toBeVisible();
+    expect(screen.getByText("1 result.")).toBeVisible();
+    expect(screen.queryByText(/by meaning/)).toBeNull();
+  });
+
+  it("writes the modes as the Reflection search does and keeps their values", async () => {
+    serve();
+
+    mount();
+
+    const options = within(await screen.findByLabelText("Mode")).getAllByRole(
+      "option",
+    );
+    const names = options.map((option) => option.textContent);
+    expect(names).toEqual(
+      expect.arrayContaining(["Hybrid", "Text", "Semantic"]),
+    );
+    expect(names).toEqual(
+      names.map((name) => name.charAt(0).toUpperCase() + name.slice(1)),
+    );
+    expect(options.map((option) => option.getAttribute("value"))).toEqual(
+      names.map((name) => name.toLowerCase()),
+    );
   });
 
   it("claims no fallback when the mode asked for is the one that ran", async () => {
@@ -274,7 +308,7 @@ describe("the search screen", () => {
     mount("/search?q=rule&search_type=title");
 
     expect(await screen.findByRole("link", { name: /Alpha/ })).toBeVisible();
-    expect(screen.queryByText(/fell back/i)).toBeNull();
+    expect(screen.queryByText(/by words only/i)).toBeNull();
   });
 
   it("does not search until there is something to search for", async () => {
@@ -285,6 +319,7 @@ describe("the search screen", () => {
     expect(
       await screen.findByText(/nothing has been searched for yet/i),
     ).toBeVisible();
+    expect(screen.queryByText(/frontmatter/i)).toBeNull();
     expect(searches()).toEqual([]);
   });
 

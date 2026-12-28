@@ -736,9 +736,8 @@ impl Engine {
         }
         if entry.origin.is_none() {
             return Err(EngineError::Conflict(format!(
-                "domain '{domain}' has no GitHub origin, and review mode with nothing to propose \
-                 a reviewed change to is a gate with no door: connect it to a GitHub repository \
-                 first, then enable review"
+                "domain '{domain}' is not connected to GitHub, and review mode needs that to \
+                 propose changes: connect it to a GitHub repository first, then enable review"
             )));
         }
         let Some(root) = entry.file_path() else {

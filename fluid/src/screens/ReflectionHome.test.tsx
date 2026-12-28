@@ -756,11 +756,75 @@ describe("the Reflection home", () => {
     );
     expect(
       screen.getByText(
-        "Asked for semantic, ran as text: the pages are not embedded yet.",
+        "1 hit. Searched by words only: search by meaning is not ready on this server yet.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/r:0b1c2d3e/)).toBeNull();
     expect(screen.queryByText(/checked in March/)).toBeNull();
+  });
+
+  it("shows a hit's text without its Markdown and marks the searched words", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": () => ({
+        domain: "eng",
+        query: "night",
+        mode: "text",
+        total: 1,
+        page: 1,
+        limit: 20,
+        count: 1,
+        hits: [
+          {
+            path: "a.md",
+            title: "A",
+            section: "_top",
+            heading: "",
+            snippet:
+              "> [!NOTE] > Read this. - [ ] check the pump | Shift | State | | --- | --- | | **Night** | :status[Done]{green} |",
+          },
+        ],
+      }),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const mark = await screen.findByText("Night", { selector: "mark" });
+    expect(mark.closest("p")).toHaveTextContent(
+      /^Read this\. check the pump Shift State Night Done$/,
+    );
+  });
+
+  it("says that a search runs, and its count in a status region that was there before", async () => {
+    let land: (value: unknown) => void = () => undefined;
+    asEditor({
+      "/domains/eng/reflection/search": () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    await screen.findByText("Searching the Reflection");
+    // The empty region that the answer will be said in.
+    const regions = screen.getAllByRole("status");
+    land({
+      domain: "eng",
+      query: "night",
+      mode: "hybrid",
+      total: 1,
+      page: 1,
+      limit: 20,
+      count: 1,
+      hits: [
+        {
+          path: "a.md",
+          title: "A",
+          section: "_top",
+          heading: "",
+          snippet: "Intro.",
+        },
+      ],
+    });
+    const count = await screen.findByText("1 hit, ranked by hybrid.");
+    expect(regions).toContain(count.closest('[role="status"]'));
+    expect(screen.queryByText("Searching the Reflection")).toBeNull();
   });
 
   it("links a hit on the intro to the page's top and pages through a long answer", async () => {
@@ -836,10 +900,9 @@ describe("the Reflection home", () => {
     const fresh = screen.getByRole("link", { name: "New" });
     expect(fresh.closest("li")).not.toHaveClass("italic");
     // The text under a retired title has the row's ink, no brighter one.
-    expect(screen.getByText("the old rounds").className).not.toMatch(
-      /text-(?:slate|ink)/,
-    );
-    expect(screen.getByText("the new rounds")).toHaveClass("text-slate-600");
+    const line = (text: string) => screen.getByText(text).closest("p");
+    expect(line("the old rounds")?.className).not.toMatch(/text-(?:slate|ink)/);
+    expect(line("the new rounds")).toHaveClass("text-slate-600");
   });
 
   it("says once where a Reflection that lives elsewhere is", async () => {
@@ -1089,7 +1152,9 @@ describe("the Reflection home, fix round 1", () => {
   it("says no page matches when the answer is empty", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(0, []) });
     renderApp("/d/eng/reflection?q=night");
-    expect(await screen.findByText("No page matches.")).toBeVisible();
+    const none = await screen.findByText("No page matches.");
+    expect(none).toBeVisible();
+    expect(none.closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByText(/hits?, ranked by/)).toBeNull();
   });
 

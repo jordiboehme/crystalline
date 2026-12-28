@@ -89,7 +89,12 @@ export default function OauthConsent() {
     return <p className={MUTED}>Reading the request</p>;
   }
   if (authorization.isError) {
-    return <ProblemNotice error={authorization.error} className={PROBLEM} />;
+    return (
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6">
+        <h1 className="text-display">Connect a client</h1>
+        <ProblemNotice error={authorization.error} className={PROBLEM} />
+      </div>
+    );
   }
 
   const view = authorization.data;

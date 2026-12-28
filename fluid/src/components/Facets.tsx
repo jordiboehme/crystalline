@@ -14,6 +14,7 @@
 import type { SearchMode, SearchRequest } from "../api/search";
 import { SEARCH_MODES, hasSearchFilters } from "../api/search";
 import type { TagCount } from "../api/vocabulary";
+import { modeName } from "../searchWords";
 import {
   Chip,
   ChipRow,
@@ -139,7 +140,7 @@ function ModeSelect({
       >
         {SEARCH_MODES.map((value) => (
           <option key={value} value={value}>
-            {value}
+            {modeName(value)}
           </option>
         ))}
       </select>

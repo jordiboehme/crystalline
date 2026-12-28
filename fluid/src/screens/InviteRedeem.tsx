@@ -41,7 +41,7 @@ import { CARD_FIELD, CARD_LABEL } from "../auth/card";
 import { ME_QUERY_KEY } from "../auth/keys";
 import { PASSWORD_RULE } from "../auth/passwordRule";
 import { GemTrio } from "../components/GemGlyph";
-import { BUTTON } from "../components/primitives";
+import { BUTTON, CHROME_LINK } from "../components/primitives";
 import { formatInstant } from "../format";
 import { domainRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
@@ -57,6 +57,9 @@ export function tokenFromHash(hash: string): string | null {
   return token.trim() === "" ? null : token.trim();
 }
 
+/** The heading over every bad link. */
+const DEAD_TITLE = "This invite does not work";
+
 const LEVEL_WORDS: Record<MemberLevel, string> = {
   none: "No access",
   viewer: "Viewer",
@@ -68,15 +71,12 @@ const ALERT =
   "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200";
 const SUBMIT = `py-2 ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
 
-/** The sentence for a refused confirm: the one sentence for a bad link. */
-function confirmProblem(error: Error): string {
-  if (
+/** Whether the server says the link itself is bad: unknown, used or over. */
+function isDeadLink(error: Error | string | null): error is ApiProblem {
+  return (
     error instanceof ApiProblem &&
     (error.status === 404 || error.status === 410)
-  ) {
-    return INVALID_LINK;
-  }
-  return problemDetail(error);
+  );
 }
 
 export default function InviteRedeem() {
@@ -124,22 +124,29 @@ export default function InviteRedeem() {
     void queryClient.invalidateQueries({ queryKey: DOMAINS_QUERY_KEY });
   }
 
+  // What the page is, in one line. While the link is read, and when reading
+  // it failed for another reason, nothing is known about it yet.
+  let title = "Invite";
   let body: ReactNode;
   if (token === null) {
-    body = <p className={ALERT}>{INVALID_LINK}</p>;
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={INVALID_LINK} />;
   } else if (result !== null) {
+    title = "Joined";
     body = <Joined result={result} />;
   } else if (offer.isPending) {
     body = <p className="text-sm text-muted">Reading the invite...</p>;
+  } else if (isDeadLink(offer.error)) {
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={INVALID_LINK} />;
   } else if (offer.isError) {
-    body = (
-      <ProblemNotice
-        error={offer.error}
-        message={confirmProblem(offer.error)}
-        className={ALERT}
-      />
-    );
+    body = <ProblemNotice error={offer.error} className={ALERT} />;
+  } else if (isDeadLink(problem)) {
+    // It was good when the page opened, and is used or over by now.
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={problemDetail(problem)} />;
   } else {
+    title = "You are invited";
     body = (
       <>
         <OfferFacts offer={offer.data} />
@@ -169,11 +176,29 @@ export default function InviteRedeem() {
           <GemTrio size={64} />
         </div>
         <h1 className="text-display text-center text-slate-900 dark:text-slate-50">
-          You are invited
+          {title}
         </h1>
         {body}
       </div>
     </main>
+  );
+}
+
+/** A link that cannot be used: why, whom to ask, and the way on. */
+function DeadLink({ signedIn, why }: { signedIn: boolean; why: string }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <p role="alert" className={ALERT}>
+        {why}
+      </p>
+      <p className="text-sm">Ask the person who sent it for a new link.</p>
+      <Link
+        to={signedIn ? "/" : "/login"}
+        className={`self-start text-sm ${CHROME_LINK}`}
+      >
+        {signedIn ? "All domains" : "Log in"}
+      </Link>
+    </div>
   );
 }
 

@@ -90,4 +90,22 @@ describe("a source row", () => {
     expect(screen.getByText("corp")).toHaveClass("wrap-anywhere");
     expect(screen.getByText(`${note}.`)).toHaveClass("wrap-anywhere");
   });
+
+  it("shows a missing source as text, because there is no engram to open", () => {
+    const missing: SourceView = {
+      permalink: "notes/gone",
+      title: "notes/gone",
+      state: "missing",
+      domain: null,
+      webUrl: null,
+    };
+    row(missing);
+    expect(screen.getByText("notes/gone")).toHaveClass("wrap-anywhere");
+    expect(screen.getByText("missing")).toBeVisible();
+    expect(screen.queryByRole("link")).toBeNull();
+    cleanup();
+    // A changed one is still there to read.
+    row({ ...missing, state: "changed" });
+    expect(screen.getByRole("link", { name: "notes/gone" })).toBeVisible();
+  });
 });

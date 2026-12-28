@@ -146,7 +146,10 @@ function Who(): ReactElement {
     );
   }
   const role = capabilities.role ?? "viewer";
-  const roleWords = `${role.charAt(0).toUpperCase()}${role.slice(1)} on this instance`;
+  const roleWords =
+    role === "none"
+      ? "No role on this instance"
+      : `${role.charAt(0).toUpperCase()}${role.slice(1)} on this instance`;
   return (
     <div className="flex items-center gap-3 px-2.5 pt-2.5 pb-3">
       <span aria-hidden="true" className="avatar avatar-lg">

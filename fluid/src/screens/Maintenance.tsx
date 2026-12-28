@@ -92,6 +92,7 @@ import {
 } from "../api/evolve";
 import { deleteAttachment } from "../api/files";
 import { useAuth } from "../auth/AuthContext";
+import { isMissing } from "../domainRights";
 import { mayWriteIn } from "../domainWritable";
 import { Loading } from "../components/Loading";
 import {
@@ -213,6 +214,7 @@ export default function Maintenance() {
     (queue?.actions ?? []).map((action) => [action.rule, action]),
   );
   const guidance = queue?.guidance ?? null;
+  const noDomain = domain === EVERY_DOMAIN && isMissing(sweep.error);
 
   return (
     <div className="flex flex-col gap-6">
@@ -334,7 +336,16 @@ export default function Maintenance() {
         <Loading label="Sweeping the domains" subject="the domains" />
       )}
 
-      {sweep.error && (
+      {/*
+        Asked about every domain, a 404 says this account sees none. With a
+        domain in the filter it is about that domain, and stays an error.
+      */}
+      {noDomain && (
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          You have no domain here, so there is nothing to look after.
+        </p>
+      )}
+      {sweep.error && !noDomain && (
         <ProblemNotice
           error={sweep.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"

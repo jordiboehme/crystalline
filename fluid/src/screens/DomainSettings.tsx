@@ -295,6 +295,12 @@ function Settings({
               <ReviewModeCard
                 domain={domain}
                 reviewing={summary.review !== null}
+                // A 404 says the domain has no repository. A domain in the
+                // database has none either, but cannot connect one: there the
+                // server says what to do.
+                needsOrigin={
+                  isMissing(syncStatus.error) && summary.kind !== "virtual"
+                }
               />
             </div>
           )}

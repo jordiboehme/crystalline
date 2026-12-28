@@ -126,7 +126,7 @@ const PENDING = {
 
 /** The app, signed in as `ada` in the given role. */
 function serveAs(
-  role: "admin" | "editor" | "viewer",
+  role: "admin" | "editor" | "viewer" | "none",
   routes: Record<string, Answer> = {},
   me: Partial<MeResponse> = {},
 ) {
@@ -403,13 +403,26 @@ describe("the profile screen", () => {
     renderApp("/profile");
 
     expect(
-      await screen.findByText(/sharing is not available for viewer accounts/i),
+      await screen.findByText("Sharing is not available for your role."),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /connect with github/i }),
     ).not.toBeInTheDocument();
     // The route refuses a viewer anyway, so the card does not go and ask.
     expect(identityCalls()).toHaveLength(0);
+  });
+
+  it("says that an account has no role, in words", async () => {
+    serveAs("none");
+    renderApp("/profile");
+
+    expect(
+      await screen.findByText("ada (no role on this instance)"),
+    ).toBeVisible();
+    expect(
+      await screen.findByText("Sharing is not available for your role."),
+    ).toBeVisible();
+    expect(screen.queryByText(/viewer/)).toBeNull();
   });
 
   it("offers no way to connect on a read-only instance", async () => {

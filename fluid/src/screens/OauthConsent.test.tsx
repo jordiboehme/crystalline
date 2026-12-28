@@ -181,4 +181,24 @@ describe("the consent screen", () => {
       await screen.findByText(/this request has expired/i),
     ).toBeInTheDocument();
   });
+
+  it("keeps the heading and the column around a read that failed", async () => {
+    serve({
+      "/oauth/authorizations/req-9": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/authorize?request=req-9");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the store is not open",
+    );
+    const heading = screen.getByRole("heading", {
+      level: 1,
+      name: "Connect a client",
+    });
+    expect(heading.closest(".max-w-md")).toContainElement(
+      screen.getByRole("alert"),
+    );
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
 });

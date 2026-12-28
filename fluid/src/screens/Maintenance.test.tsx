@@ -1694,4 +1694,41 @@ describe("maintenance reads that failed", () => {
     expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
     expect(screen.queryByText(/nothing is waiting/i)).toBeNull();
   });
+
+  it("says calmly that an account without a domain has nothing to look after", async () => {
+    await open({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/evolve": () => {
+        throw new ApiProblem(
+          404,
+          "not found",
+          "no domain here is visible to this account, so there is nothing to sweep",
+        );
+      },
+    });
+    expect(
+      await screen.findByText(
+        "You have no domain here, so there is nothing to look after.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/HTTP 404/)).toBeNull();
+  });
+
+  it("keeps the error for a domain in the filter that is gone", async () => {
+    await open({
+      "/evolve": (path) => {
+        if (path.includes("domains=")) {
+          throw new ApiProblem(404, "not found", "domain 'ops' not registered");
+        }
+        return evolvePayload();
+      },
+    });
+    await section(/^Temporal/);
+    await userEvent.selectOptions(domainFilter(), "ops");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "domain 'ops' not registered",
+    );
+    expect(screen.queryByText(/You have no domain here/)).toBeNull();
+  });
 });

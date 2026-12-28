@@ -53,6 +53,7 @@ import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
 import { Avatar } from "../components/ReflectionThreads";
 import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
+import { Marked } from "../components/Marked";
 import { WritePact } from "../components/WritePact";
 import { Loading } from "../components/Loading";
 import { plural, relativeTime } from "../format";
@@ -63,12 +64,11 @@ import {
   reflectionSearchRoute,
 } from "../paths";
 import { useHeadingFocusRequest } from "../focusHeading";
-import {
-  stripHtmlComments,
-  withoutHtmlComments,
-} from "../markdown/htmlComments";
+import { withoutHtmlComments } from "../markdown/htmlComments";
 import { RETIRED_CLASS } from "../lifecycle";
 import { stripIdLines } from "../reflectionText";
+import { modeName, searchedAs } from "../searchWords";
+import { searchTerms, stripSnippetMarkup } from "../snippet";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
@@ -494,10 +494,11 @@ function searchStatus(
   if (ran === null) {
     return null;
   }
-  if (ran !== asked) {
-    return `Asked for ${asked}, ran as ${ran}: the pages are not embedded yet.`;
-  }
-  return `${plural(total, "hit", "hits")}, ranked by ${ran}.`;
+  const hits = plural(total, "hit", "hits");
+  const explained = searchedAs(asked, ran);
+  return explained === null
+    ? `${hits}, ranked by ${ran}.`
+    : `${hits}. ${explained}`;
 }
 
 function SearchSection({ domain }: { domain: string }): ReactElement {
@@ -605,7 +606,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           >
             {REFLECTION_SEARCH_MODES.map((value) => (
               <option key={value} value={value}>
-                {value.charAt(0).toUpperCase() + value.slice(1)}
+                {modeName(value)}
               </option>
             ))}
           </select>
@@ -630,16 +631,20 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           className="text-sm text-red-800 dark:text-red-200"
         />
       )}
-      {status !== null && (
-        <p className="text-caption text-slate-600 dark:text-slate-300">
-          {status}
-        </p>
-      )}
-      {hits?.length === 0 && (
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          No page matches.
-        </p>
-      )}
+      {search.isLoading && <Loading compact label="Searching the Reflection" />}
+      {/* Always there, so a screen reader hears the answer arrive in it. */}
+      <div role="status" className="empty:sr-only">
+        {status !== null && (
+          <p className="text-caption text-slate-600 dark:text-slate-300">
+            {status}
+          </p>
+        )}
+        {hits?.length === 0 && (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No page matches.
+          </p>
+        )}
+      </div>
       {hits && hits.length > 0 && (
         <ul className="flex flex-col gap-3">
           {hits.map((hit, index) => (
@@ -667,7 +672,10 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
               <p
                 className={`text-caption wrap-anywhere ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
               >
-                {stripHtmlComments(stripIdLines(hit.snippet))}
+                <Marked
+                  text={stripSnippetMarkup(stripIdLines(hit.snippet))}
+                  highlight={searchTerms(asked)}
+                />
               </p>
             </li>
           ))}

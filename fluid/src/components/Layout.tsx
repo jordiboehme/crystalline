@@ -62,6 +62,7 @@ import {
   syncStatusKey,
 } from "../api/admin";
 import { ApiProblem, problemDetail } from "../api/client";
+import { treeQuery } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import {
   REFLECTION_DOMAINS_KEY,
@@ -1572,6 +1573,18 @@ function DomainSidebar({
     : rest.startsWith("edit/")
       ? rest.slice(5)
       : "";
+  // An address with no domain behind it: the screen says so, and the column
+  // lists the domains there are instead of the failed tree. The same read the
+  // tree makes, asked for only while the tree is drawn.
+  const tree = useQuery({
+    ...treeQuery(domain, ""),
+    enabled: domain !== "" && reflectionPath === null && (wide ? !rail : open),
+  });
+  const noDomain =
+    domain === "" ||
+    (reflectionPath === null &&
+      tree.error instanceof ApiProblem &&
+      tree.error.status === 404);
   const content = rail ? (
     /*
       Folded: the two things somebody in the middle of reading still needs
@@ -1607,7 +1620,7 @@ function DomainSidebar({
         />
       )}
     </div>
-  ) : domain === "" ? (
+  ) : noDomain ? (
     <DomainList
       domains={listing.data?.domains}
       mounted={listing.data?.mounted}
@@ -1634,7 +1647,7 @@ function DomainSidebar({
       <DomainNav domain={domain} permalink={permalink} />
     </>
   );
-  const label = domain === "" ? "Domains" : `Domain ${domain}`;
+  const label = noDomain ? "Domains" : `Domain ${domain}`;
 
   // Below the medium breakpoint the sidebar is a drawer: a modal dialog from
   // the left edge, on the same radix primitive every other dialog here uses,

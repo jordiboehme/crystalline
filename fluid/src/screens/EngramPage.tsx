@@ -55,7 +55,6 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { discardChanges, refusalSentence } from "../api/admin";
 import { conflictOf, saveEngram } from "../api/writes";
-import { ApiProblem } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail } from "../api/engram";
@@ -70,6 +69,7 @@ import {
 } from "../api/graph";
 import { useAuth } from "../auth/AuthContext";
 import { DomainLockChip } from "../components/DomainLockChip";
+import { isMissing } from "../domainRights";
 import { CHECKING_LOCK, useDomainWritable } from "../domainWritable";
 import { absoluteUrl } from "../base";
 import { NO_COMMANDS, useRegisterCommands } from "../commands";
@@ -81,6 +81,7 @@ import { ChangeDialog } from "../components/ChangeDialog";
 import { CopyAddress, DetailsPanel } from "../components/DetailsPanel";
 import { DiscardConfirm } from "../components/DiscardConfirm";
 import { EngramActions, documentSlug } from "../components/EngramActions";
+import { EngramNotFound } from "../components/EngramNotFound";
 import type { EngramActionHandlers } from "../components/EngramActions";
 import { LifecycleBanner } from "../components/LifecycleBanner";
 import type { LifecycleLink } from "../components/LifecycleBanner";
@@ -1244,30 +1245,6 @@ function GraphSection({
   );
 }
 
-/** The wrong-address screen, which is not the same thing as an empty engram. */
-function EngramNotFound({
-  domain,
-  permalink,
-}: {
-  domain: string;
-  permalink: string;
-}) {
-  return (
-    <div className="flex flex-col items-start gap-3">
-      <h1 className="text-xl font-semibold">Engram not found</h1>
-      <p className="text-sm">
-        No engram at {`"${permalink}"`} in {`"${domain}"`}.
-      </p>
-      <Link
-        to={engramsRoute(domain)}
-        className="text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
-      >
-        See what {domain} does hold
-      </Link>
-    </div>
-  );
-}
-
 /** How long the status line stays after a change. A newer one resets it. */
 export const RECENT_CHANGE_MS = 60_000;
 
@@ -1352,9 +1329,4 @@ function recentChangeText(change: RecentChange): string {
   return change.actor
     ? `${verb} by ${formatActor(change.actor, change.actorDisplay, change.actorAgent)}`
     : verb;
-}
-
-/** Whether this failure is the server saying there is nothing at that address. */
-function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
 }
