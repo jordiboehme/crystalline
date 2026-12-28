@@ -5723,6 +5723,80 @@ async fn a_domain_with_engrams_and_no_manifest_says_so() {
     assert_eq!(void["has_manifest"], false, "{void}");
 }
 
+/// When only the read of the MANIFEST names fails, the listing keeps its count
+/// and says nothing about a MANIFEST, instead of a wrong "no".
+///
+/// The names query is the one of the two that reads `engram.path`, so renaming
+/// that column breaks it and leaves the counts alone. Sequential: the store
+/// that wrote the rows is closed before the column is renamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_of_the_manifest_names_leaves_the_field_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("index.db");
+    let dir = tmp.path().join("eng");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- eng\n\n## When to Use\n\n- eng questions\n",
+    )
+    .unwrap();
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("eng".to_string(), DomainEntry::file(dir));
+    let config_path = tmp.path().join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let auth = Arc::new(
+        AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
+        .await
+        .unwrap();
+    let engine_now = async || {
+        let store = TursoStore::open(&db).await.unwrap();
+        Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg.clone(),
+            None,
+            Some(config_path.clone()),
+        ))
+    };
+    let engine = engine_now().await;
+    engine.sync(None).await.unwrap();
+    drop(engine);
+    {
+        let name = db.to_string_lossy().to_string();
+        let raw = match turso::Builder::new_local(&name)
+            .experimental_multiprocess_wal(true)
+            .build()
+            .await
+        {
+            Ok(raw) => raw,
+            Err(_) => turso::Builder::new_local(&name).build().await.unwrap(),
+        };
+        raw.connect()
+            .unwrap()
+            .execute_batch("ALTER TABLE engram RENAME COLUMN path TO path_gone;")
+            .await
+            .unwrap();
+    }
+
+    let addr = serve_test_router(engine_now().await, auth);
+    let (token, csrf) = login(addr, "root", "rootpw-rootpw").await;
+    let listed: serde_json::Value =
+        as_session(addr, reqwest::Method::GET, "/api/v1/domains", &token, &csrf)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    let eng = &listed["domains"][0];
+    assert_eq!(eng["engrams"], 1, "the count is still read: {eng}");
+    assert!(eng.get("has_manifest").is_none(), "{eng}");
+}
+
 /// A write whose client goes away before it is served still finishes, and the
 /// store takes the next write. The store's lock is held so the save waits
 /// inside its handler; the client gives up on it there and drops the

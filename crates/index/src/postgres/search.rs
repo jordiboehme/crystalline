@@ -30,7 +30,7 @@ use super::{
     scalar_i64,
 };
 use crate::rank::{self, SEMANTIC_TOPK, count_occ, like_pattern, terms_of};
-use crate::snippet::{engram_lead, lead, make_snippet};
+use crate::snippet::{engram_lead, hit_snippet, lead, make_snippet};
 
 use sqlx::postgres::PgRow;
 
@@ -1144,10 +1144,10 @@ struct Candidate {
     description: Option<String>,
     content: String,
     // Lowercased title, description and content, computed once by `lower` on the
-    // lexical scoring path and reused by `score`, `into_hit` and `text_snippet`
-    // so those methods never re-lowercase per term. Left empty on the semantic
-    // and filter-only paths, which never term-score, so those paths pay nothing;
-    // the methods that read these run only on lexically constructed candidates.
+    // lexical scoring path and reused by `score` and `into_hit` so those methods
+    // never re-lowercase per term. Left empty on the semantic and filter-only
+    // paths, which never term-score, so those paths pay nothing; the methods
+    // that read these run only on lexically constructed candidates.
     title_lower: String,
     desc_lower: String,
     content_lower: String,
@@ -1229,20 +1229,15 @@ impl Candidate {
             });
         }
 
-        let snippet_src = if in_title || !in_desc {
-            if terms.iter().any(|t| count_occ(&self.content_lower, t) > 0) {
-                self.content.clone()
-            } else if let Some(d) = self.description.clone().filter(|d| !d.is_empty()) {
-                d
-            } else {
-                self.title.clone()
-            }
+        // A word in the description, and none in the title: the description.
+        let snippet = if in_desc && !in_title {
+            make_snippet(self.description.as_deref().unwrap_or_default(), terms)
         } else {
-            self.description.clone().unwrap_or_default()
+            self.text_snippet(terms)
         };
 
         Ok(SearchHit {
-            snippet: make_snippet(&snippet_src, terms),
+            snippet,
             recorded_at: None,
             kind: HitKind::Engram,
             domain: self.domain,
@@ -1265,17 +1260,16 @@ impl Candidate {
         }
     }
 
-    /// A snippet windowed around the first matching term, for the lexical half
-    /// of a hybrid hit.
+    /// The excerpt of a hit that a search word found: a window around the word,
+    /// where the row does not show it already.
     fn text_snippet(&self, terms: &[String]) -> String {
-        let src = if terms.iter().any(|t| count_occ(&self.content_lower, t) > 0) {
-            &self.content
-        } else if let Some(d) = self.description.as_ref().filter(|d| !d.is_empty()) {
-            d
-        } else {
-            &self.title
-        };
-        make_snippet(src, terms)
+        hit_snippet(
+            &self.content,
+            &self.title,
+            &self.permalink,
+            self.description.as_deref(),
+            terms,
+        )
     }
 
     /// Build an engram-level hit with a precomputed snippet and score.

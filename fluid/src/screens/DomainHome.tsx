@@ -530,8 +530,8 @@ function DomainPage({
       ? null
       : prose.eyebrow;
   // The MANIFEST is the page itself, so it is not listed again below it.
-  // The root tree says whether there is one, so every count on the page
-  // leaves it out the same way from the first render.
+  // The root tree says whether the list's own total has one in it; the
+  // domain listing says it for its count itself.
   const listedTotal =
     engramTotal === null
       ? null

@@ -19,22 +19,26 @@ pub(crate) fn lead(text: &str) -> String {
     }
 }
 
-/// The lead of an engram's own text: without the frontmatter a draft row
-/// holds, because it holds the whole file, and without a `# ` heading at the
-/// top that only repeats the title, which every row shows beside the lead.
-/// Text that is nothing but that heading keeps it.
+/// The lead of an engram's [`own_text`]. Text that is nothing but the title's
+/// heading keeps it.
 pub(crate) fn engram_lead(content: &str, title: &str) -> String {
-    let text = without_frontmatter(content).trim_start();
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let body = match parse_heading(first) {
-        Some((1, heading)) if same_letters(&heading, title) => rest,
-        _ => text,
-    };
-    let kept = [body, text]
+    let kept = [own_text(content, title), without_frontmatter(content)]
         .into_iter()
         .find(|part| !part.trim().is_empty())
         .unwrap_or(content);
     lead(kept)
+}
+
+/// What an engram says beside what its row shows: without the frontmatter a
+/// draft row and a virtual domain's row hold, because they hold the whole
+/// file, and without a `# ` heading at the top that only repeats the title.
+fn own_text<'a>(content: &'a str, title: &str) -> &'a str {
+    let text = without_frontmatter(content).trim_start();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    match parse_heading(first) {
+        Some((1, heading)) if same_letters(&heading, title) => rest,
+        _ => text,
+    }
 }
 
 /// `content` after the frontmatter block it starts with. Text between two
@@ -85,6 +89,45 @@ pub(crate) fn make_snippet(text: &str, terms: &[String]) -> String {
         out.push_str("...");
     }
     out
+}
+
+/// The excerpt of a hit that the lowercased `terms` found: a window around the
+/// first one in the engram's [`own_text`]. A word that is not there but in the
+/// title, the permalink or the description is found again in the frontmatter
+/// line that holds it, which tells a reader nothing new, so only a word that
+/// stands nowhere else opens a window on the frontmatter. Without either, the
+/// description or the lead.
+pub(crate) fn hit_snippet(
+    content: &str,
+    title: &str,
+    permalink: &str,
+    description: Option<&str>,
+    terms: &[String],
+) -> String {
+    let text = own_text(content, title);
+    if holds_any(text, terms) {
+        return make_snippet(text, terms);
+    }
+    let description = description.filter(|d| !d.is_empty());
+    let shown = [title, permalink, description.unwrap_or_default()].map(str::to_lowercase);
+    let hidden: Vec<String> = terms
+        .iter()
+        .filter(|term| !shown.iter().any(|field| field.contains(term.as_str())))
+        .cloned()
+        .collect();
+    if holds_any(content, &hidden) {
+        return make_snippet(content, &hidden);
+    }
+    match description {
+        Some(d) => make_snippet(d, terms),
+        None => engram_lead(content, title),
+    }
+}
+
+/// Whether one of the lowercased `terms` is in `text`, in any case.
+fn holds_any(text: &str, terms: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    terms.iter().any(|term| lower.contains(term.as_str()))
 }
 
 /// Where `needle_lower` first starts in `haystack`, as a char index. The
@@ -213,5 +256,24 @@ mod tests {
             engram_lead(&content, "über"),
             format!("{}...", "ä".repeat(200))
         );
+    }
+
+    #[test]
+    fn a_hit_shows_a_place_the_row_does_not_show_already() {
+        let hit = |description: Option<&str>, terms: &[&str]| {
+            let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+            hit_snippet(DRAFT, "Night Shift", "rounds/night", description, &terms)
+        };
+        let text = "The crew checks the pumps.";
+        assert_eq!(hit(None, &["pumps"]), text);
+        assert_eq!(hit(None, &["shift"]), text);
+        assert_eq!(hit(None, &["rounds"]), text);
+        // Only the frontmatter holds it, also beside a word of the title.
+        assert!(hit(None, &["stable"]).contains("status: stable"));
+        assert!(hit(None, &["shift", "stable"]).contains("status: stable"));
+        // The description comes before the lead, not before the text.
+        assert_eq!(hit(Some("Who works."), &["shift"]), "Who works.");
+        assert_eq!(hit(Some("Who works."), &["works"]), "Who works.");
+        assert_eq!(hit(Some("Who works."), &["pumps"]), text);
     }
 }

@@ -6669,6 +6669,79 @@ parity!(
     an_excerpt_starts_with_the_text
 );
 
+/// The excerpt of a hit that a word found shows the text: the title and the
+/// permalink stand on the row already, so the frontmatter lines that repeat
+/// them are no excerpt. A word that stands only in another line of the
+/// frontmatter still shows its place. A file row, whose content has no
+/// frontmatter, and a draft row, which holds the whole file, answer alike.
+async fn a_word_shows_the_text_around_it(store: &dyn Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = |title: &str, permalink: &str| {
+        engram(
+            title,
+            permalink,
+            "engram",
+            "resource: harbourmaster\n",
+            "The crew checks the pumps at night.\n",
+        )
+    };
+    write(
+        dir.path(),
+        "rounds/a-file.md",
+        &whole("Night Shift", "rounds/a-file"),
+    );
+    sync_domain(store, "eng", dir.path()).await.unwrap();
+    let domain = store.domain_id("eng").await.unwrap().unwrap();
+    let text = whole("Night Shift", "rounds/a-draft");
+    let mut row = record("rounds/a-draft.md", "rounds/a-draft", &text, "d");
+    row.title = "Night Shift".to_string();
+    store.upsert_overlay(domain, "ada", &row).await.unwrap();
+
+    let ask = |text: &str, mode: SearchMode| SearchQuery {
+        actor: Some("ada".to_string()),
+        mode,
+        limit: 50,
+        ..SearchQuery::text(text)
+    };
+    for (word, mode) in [
+        // In the title and in the text.
+        ("night", SearchMode::Text),
+        // Only in the title.
+        ("shift", SearchMode::Text),
+        ("shift", SearchMode::Title),
+        // Only in the permalink.
+        ("rounds", SearchMode::Permalink),
+    ] {
+        let page = store.search(&ask(word, mode)).await.unwrap();
+        assert_eq!(page.total, 2, "{word} {mode:?}");
+        for hit in page.items {
+            assert_eq!(
+                hit.snippet, "The crew checks the pumps at night.",
+                "{word} {mode:?} {}",
+                hit.permalink
+            );
+        }
+    }
+    let page = store
+        .search(&ask("harbourmaster", SearchMode::Text))
+        .await
+        .unwrap();
+    let hit = page
+        .items
+        .iter()
+        .find(|hit| hit.permalink == "rounds/a-draft")
+        .unwrap();
+    assert!(
+        hit.snippet.contains("resource: harbourmaster"),
+        "{}",
+        hit.snippet
+    );
+}
+parity!(
+    a_word_hit_shows_the_text_and_not_the_frontmatter,
+    a_word_shows_the_text_around_it
+);
+
 async fn wipe_clears(store: &dyn Store) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

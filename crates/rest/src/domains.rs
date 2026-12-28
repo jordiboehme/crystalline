@@ -86,11 +86,11 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                            for an engram of the domain: true for a signed-in \
                            person where the domain is connected to GitHub \
                            and GitHub is switched on here. `engrams` \
-                           counts every row of the domain, the MANIFEST \
-                           too, and `has_manifest` says whether there is \
-                           one, so a client can count the engrams without \
-                           it; it is left out when the index did not \
-                           say.\n\n\
+                           counts every shared engram of the domain, the \
+                           MANIFEST too; drafts are not in it. \
+                           `has_manifest` says whether there is a MANIFEST \
+                           in that number, so a client can take it off; \
+                           it is left out when the index did not say.\n\n\
                            For an instance admin, `mounted` lists the \
                            domains this machine offers from connected \
                            servers (`crystalline connect`): each one's \
@@ -198,7 +198,7 @@ pub async fn list(
                 .and_then(Value::as_str)
                 .is_some_and(|name| state.engine.offers_history(name, &reader));
             row["history"] = json!(history);
-            // Whether `engrams` counts a MANIFEST. Left out where the index
+            // Whether `engrams` has a MANIFEST in it. Left out where the index
             // gave no count or no answer: unknown is not "no".
             if let Some(names) = &with_manifest
                 && row["engrams"].is_number()
