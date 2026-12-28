@@ -1817,6 +1817,8 @@ impl Engine {
             let _ = tx.send(WatchEvent::Remove(old.to_string()));
             let _ = tx.send(WatchEvent::Add(new.to_string(), root));
         }
+        // The old name is free for another domain, as after a removal.
+        self.note_freed_name(old);
         Ok(())
     }
 

@@ -1048,6 +1048,10 @@ pub struct Engine {
     // added mid-session is served from the database, not mistaken for a file
     // domain with an empty root.
     discovered_domains: std::sync::RwLock<HashMap<String, DomainEntry>>,
+    // The names that were freed here since the last look at the config file.
+    // `None` until a look is started, so nothing collects them where none
+    // runs; each look empties it. See `Engine::note_freed_name`.
+    freed_names: std::sync::Mutex<Option<HashSet<String>>>,
     // Told about domains discovered this way so the daemon's watcher can pick
     // them up without a restart. `None` outside the daemon.
     watch_tx: Option<tokio::sync::mpsc::UnboundedSender<WatchEvent>>,
@@ -1758,6 +1762,9 @@ pub struct Engine {
     // And a hold on the next take-in of a look at the config file.
     #[cfg(any(test, feature = "testing"))]
     take_in_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next removal of a domain, after one of its steps.
+    #[cfg(any(test, feature = "testing"))]
+    removal_hold: std::sync::Mutex<Option<(RemovalStep, Arc<crate::rename::RenameHold>)>>,
     #[cfg(any(test, feature = "testing"))]
     rename_hold:
         std::sync::Mutex<Option<(crate::rename::RenameStep, Arc<crate::rename::RenameHold>)>>,
@@ -2859,6 +2866,7 @@ impl Engine {
             persisted: None,
             config_base: None,
             discovered_domains: std::sync::RwLock::new(HashMap::new()),
+            freed_names: std::sync::Mutex::new(None),
             watch_tx: None,
             embed_tx: None,
             embed_gate: Arc::default(),
@@ -3067,6 +3075,8 @@ impl Engine {
             adoption_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             take_in_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            removal_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             rename_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -9759,6 +9769,8 @@ impl Engine {
         if let Some(tx) = &self.watch_tx {
             let _ = tx.send(WatchEvent::Remove(name.to_string()));
         }
+        // Last: a look that hears of it finds everything above done.
+        self.note_freed_name(name);
     }
 
     /// Resolve an identifier to a descriptor and the content source to read
@@ -10386,7 +10398,7 @@ pub use backup_editors::DisplayNames;
 mod close_folders;
 pub use close_folders::FolderProbe;
 mod config_look;
-pub use config_look::ConfigLook;
+pub use config_look::{ConfigLook, RemovalStep};
 mod configure;
 mod content_frontmatter;
 mod context;

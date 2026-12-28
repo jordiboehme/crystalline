@@ -1273,7 +1273,7 @@ pub async fn run_serve(
     // here, beside the watcher's.
     if let Some(every) = config_look_every() {
         let e = engine.clone();
-        let look = ConfigLook::new(engine.config().domains.into_keys());
+        let look = engine.start_config_look();
         let rx = shared.watch();
         tokio::spawn(async move {
             run_config_look(e, look, every, rx).await;
@@ -2400,6 +2400,41 @@ fn drain_overflow(
     true
 }
 
+/// The domains the watcher of this instance looks after.
+#[derive(Default)]
+struct Watched {
+    /// Every one of them, armed or not: a full rescan walks them all.
+    domains: Vec<(String, PathBuf)>,
+    /// The names whose watch is live.
+    armed: std::collections::HashSet<String>,
+}
+
+impl Watched {
+    /// Look after `name` at `root`, and try to arm its watch.
+    fn add(&mut self, watcher: &mut impl Watcher, name: &str, root: PathBuf) -> notify::Result<()> {
+        let armed = watcher.watch(&root, RecursiveMode::Recursive);
+        if armed.is_ok() {
+            self.armed.insert(name.to_string());
+        }
+        self.domains.push((name.to_string(), root));
+        armed
+    }
+
+    /// Whether the watch of `name` is live, at `root`.
+    fn is_armed(&self, name: &str, root: &Path) -> bool {
+        self.armed.contains(name) && self.domains.iter().any(|(n, r)| n == name && r == root)
+    }
+
+    fn remove(&mut self, watcher: &mut impl Watcher, name: &str) {
+        if let Some(pos) = self.domains.iter().position(|(n, _)| n == name) {
+            let (_, root) = self.domains.remove(pos);
+            if self.armed.remove(name) {
+                let _ = watcher.unwatch(&root);
+            }
+        }
+    }
+}
+
 /// Watch every domain root, debounce bursts by ~300ms and sync the touched
 /// domains, then schedule an embedding pass on the worker (falling back to an
 /// inline pass only if the worker channel is unwired or its receiver already
@@ -2421,9 +2456,9 @@ fn drain_overflow(
 /// `new_roots` carries domains discovered after startup (see
 /// `Engine::domain_root`'s fresh-config fallback): a `domain add` while this
 /// daemon is running adds a watch here without a restart, and a `domain
-/// remove` drops one the same way. The watcher's own list holds only domains
-/// whose watch is armed, so an `Add` for a folder that could not be watched
-/// before tries again.
+/// remove` drops one the same way. A domain whose folder could not be watched
+/// stays in the watcher's list ([`Watched`]): a full rescan covers it, and the
+/// next `Add` for it tries to arm the watch again.
 ///
 /// Ordering invariant: a watch is always armed before the matching sync scans
 /// the same root, never after. On Linux inotify reports only events registered
@@ -2456,16 +2491,13 @@ async fn run_watcher(
     // live instance is skipped and served read-from-database only. Claiming
     // before arming keeps the watch-before-scan ordering the invariant needs.
     let startup = domains;
-    let mut domains: Vec<(String, PathBuf)> = Vec::new();
+    let mut watched = Watched::default();
     for (name, root) in startup {
         match engine.claim_host(&name, take_over).await {
             Ok(HostClaim::Acquired { .. }) => {
-                match watcher.watch(&root, RecursiveMode::Recursive) {
-                    Ok(()) => domains.push((name, root)),
-                    Err(err) => tracing::warn!(
-                        "could not watch domain '{name}' at {}: {err}",
-                        root.display()
-                    ),
+                let shown = root.display().to_string();
+                if let Err(err) = watched.add(&mut watcher, &name, root) {
+                    tracing::warn!("could not watch domain '{name}' at {shown}: {err}");
                 }
             }
             Ok(HostClaim::HeldByOther(host)) => {
@@ -2492,7 +2524,7 @@ async fn run_watcher(
             event = new_roots.recv() => {
                 match event {
                     Some(WatchEvent::Add(name, root))
-                        if domains.iter().any(|(n, r)| *n == name && *r == root) =>
+                        if watched.is_armed(&name, &root) =>
                     {
                         // A domain this daemon watches already and took back
                         // from another instance: its watch never stopped, but
@@ -2503,23 +2535,17 @@ async fn run_watcher(
                         }
                     }
                     Some(WatchEvent::Add(name, root)) => {
-                        // The name came back with another folder: the watch
-                        // of the old one goes.
-                        if let Some(pos) = domains.iter().position(|(n, _)| *n == name) {
-                            let (_, old) = domains.remove(pos);
-                            let _ = watcher.unwatch(&old);
-                        }
+                        // The name may come back with another folder: the
+                        // watch of the old one goes.
+                        watched.remove(&mut watcher, &name);
                         // Claim the host lock before arming, as at startup: a
                         // domain another live instance hosts is not watched
                         // here and is served read-from-database only.
                         match engine.claim_host(&name, false).await {
                             Ok(HostClaim::Acquired { .. }) => {
-                                match watcher.watch(&root, RecursiveMode::Recursive) {
-                                    Ok(()) => domains.push((name.clone(), root)),
-                                    Err(err) => tracing::warn!(
-                                        "could not watch new domain '{name}' at {}: {err}",
-                                        root.display()
-                                    ),
+                                let shown = root.display().to_string();
+                                if let Err(err) = watched.add(&mut watcher, &name, root) {
+                                    tracing::warn!("could not watch new domain '{name}' at {shown}: {err}");
                                 }
                                 // Catch-up sync now that the watch is armed: it
                                 // closes the window between the sync that
@@ -2550,10 +2576,7 @@ async fn run_watcher(
                         }
                     }
                     Some(WatchEvent::Remove(name)) => {
-                        if let Some(pos) = domains.iter().position(|(n, _)| *n == name) {
-                            let (_, root) = domains.remove(pos);
-                            let _ = watcher.unwatch(&root);
-                        }
+                        watched.remove(&mut watcher, &name);
                     }
                     // The engine that owns the sending half is gone, which only
                     // happens alongside the daemon itself going away.
@@ -2566,16 +2589,16 @@ async fn run_watcher(
                 // window, escalating a domain to a full rescan whenever a batch
                 // cannot be reduced to clean markdown paths (see DirtyPaths).
                 let mut dirty: HashMap<String, DirtyPaths> = HashMap::new();
-                accumulate_tick(&mut dirty, first, &domains);
+                accumulate_tick(&mut dirty, first, &watched.domains);
                 while let Ok(Some(tick)) =
                     tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
                 {
-                    accumulate_tick(&mut dirty, tick, &domains);
+                    accumulate_tick(&mut dirty, tick, &watched.domains);
                 }
                 // A burst that outran the channel escalates this flush to a full
                 // rescan of every watched domain, so nothing the callback could
                 // not queue is lost.
-                if drain_overflow(&overflow, &mut dirty, &domains) {
+                if drain_overflow(&overflow, &mut dirty, &watched.domains) {
                     tracing::warn!(
                         "watcher event queue overflowed ({WATCH_TICK_CAPACITY} ticks); falling back to a full rescan"
                     );
@@ -4206,12 +4229,25 @@ async fn run_config_look(
     every: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let adoptions = Arc::new(Coalesced::default());
     loop {
         tokio::select! {
             _ = wait_true(&mut shutdown) => break,
             _ = tokio::time::sleep(every) => {}
         }
-        engine.look_at_config(&mut look).await;
+        if engine.look_at_config(&mut look).await.is_empty() {
+            continue;
+        }
+        // Off this task, as in `run_watcher`: the adoption waits on
+        // `domain_admin`, which a registration holds across a whole download,
+        // and the next new domain must not wait for that.
+        let engine = engine.clone();
+        adoptions.request(move || {
+            let engine = engine.clone();
+            async move {
+                engine.adopt_domain_names_after("the config look").await;
+            }
+        });
     }
 }
 
@@ -5305,6 +5341,63 @@ mod tests {
         let _ = stop.send(true);
         let _ = watcher.await;
         assert!(walked, "the domain taken back is walked once");
+    }
+
+    /// The name adoption waits for `domain_admin`, which a registration holds
+    /// across a whole download. The look goes on meanwhile.
+    #[tokio::test]
+    async fn a_long_registration_holds_up_no_look() {
+        use crystalline_core::config::{self, DomainEntry, GlobalConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        config::save_yaml(&path, &GlobalConfig::default()).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Arc::new(Engine::new(
+            Arc::new(crystalline_index::StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            Some(path.clone()),
+        ));
+        let (stop, stopped) = watch::channel(false);
+        let looking = tokio::spawn(run_config_look(
+            engine.clone(),
+            engine.start_config_look(),
+            Duration::from_millis(20),
+            stopped,
+        ));
+        let registration = engine.domain_admin().await;
+        for name in ["one", "two"] {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("a.md"),
+                "---\ntype: engram\ntitle: A\nstatus: stable\n---\n\n# A\n",
+            )
+            .unwrap();
+            let mut cfg: GlobalConfig = config::load_yaml(&path).unwrap();
+            cfg.domains
+                .insert(name.to_string(), DomainEntry::file(root));
+            config::save_yaml(&path, &cfg).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                {
+                    let store = engine.store();
+                    let store = store.lock().await;
+                    if let Some(id) = store.domain_id(name).await.unwrap()
+                        && store.file_stamps(id).await.unwrap().contains_key("a.md")
+                    {
+                        break;
+                    }
+                }
+                assert!(Instant::now() < deadline, "'{name}' is never served");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        drop(registration);
+        let _ = stop.send(true);
+        looking.await.unwrap();
     }
 
     /// A domain whose folder could not be watched is armed by the next `Add`:
@@ -7411,6 +7504,28 @@ mod tests {
         accumulate_tick(&mut dirty, WatchTick::Rescan, &domains);
         assert!(dirty["a"].full);
         assert!(dirty["b"].full);
+    }
+
+    /// A domain whose folder cannot be watched is still walked by a full
+    /// rescan, and counts as not armed until a watch works.
+    #[test]
+    fn a_rescan_covers_a_domain_whose_watch_is_not_armed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("late");
+        let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut watched = Watched::default();
+        assert!(watched.add(&mut watcher, "late", root.clone()).is_err());
+        assert!(!watched.is_armed("late", &root));
+        let mut dirty: HashMap<String, DirtyPaths> = HashMap::new();
+        accumulate_tick(&mut dirty, WatchTick::Rescan, &watched.domains);
+        assert!(dirty.get("late").is_some_and(|work| work.full));
+
+        std::fs::create_dir_all(&root).unwrap();
+        watched.remove(&mut watcher, "late");
+        assert!(watched.add(&mut watcher, "late", root.clone()).is_ok());
+        assert!(watched.is_armed("late", &root));
+        assert!(!watched.is_armed("late", tmp.path()), "another folder");
+        assert_eq!(watched.domains.len(), 1);
     }
 
     // drain_overflow: a set flag escalates the flush to a full rescan of every

@@ -1563,7 +1563,10 @@ impl Engine {
     /// its freshly-indexed rows wiped by this call's tail, since both resolve
     /// the same `DomainId` by name. Closing this needs the add verbs to take
     /// the same per-name lock this verb would need to hold across its own
-    /// tail, which is a cross-verb change out of scope here.
+    /// tail, which is a cross-verb change out of scope here. On a daemon the
+    /// next look at the config file repairs it: the name is noted as freed
+    /// ([`Engine::note_freed_name`]), so a domain the file holds under it is
+    /// taken in and synced anew.
     ///
     /// [`Engine::domain_admin`] narrows the window without closing it, and it
     /// is worth being exact about which half. [`Engine::unregister_domain`] -
@@ -1616,6 +1619,7 @@ impl Engine {
             self.commit_config(&mut file_guard, file)?;
             removed
         };
+        self.take_removal_hold(RemovalStep::Saved).await;
         // Record whether the entry was a file domain before removing it.
         let files_kept = !removed.is_virtual();
         // A local copy a mount hid is gone now, so nothing hides it any more,
@@ -1625,6 +1629,7 @@ impl Engine {
         // Tell the runtime: drop it from the discovered overlay and stop
         // watching its root.
         self.forget_domain(name);
+        self.take_removal_hold(RemovalStep::Forgotten).await;
 
         // Index rows: resolve the DomainId the way `reindex(full)` does
         // before it calls `clear_domain` and clear them.
@@ -1671,6 +1676,9 @@ impl Engine {
             }
         }
         drop(store);
+        // Once more, now that the rows are gone: a look that took the name in
+        // again since `forget_domain` synced it into the rows cleared here.
+        self.note_freed_name(name);
 
         self.refresh_routing_cache().await;
 

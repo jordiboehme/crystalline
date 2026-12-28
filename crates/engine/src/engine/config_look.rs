@@ -16,11 +16,13 @@ pub struct ConfigLook {
     /// Time and size of the file when it was last read. `None` when that
     /// read failed or found no file, so the next look reads again.
     stamp: Option<(SystemTime, u64)>,
-    /// The names of the file that need no more work.
+    /// The names of the file that need no more work. Never derived from what
+    /// the engine holds in memory; a name that was freed here leaves it.
     met: HashSet<String>,
     /// The names of the file that could not be served yet.
     waiting: HashMap<String, Waiting>,
     folders: FailureWatch,
+    checks: FolderChecks,
 }
 
 /// A new domain that waits for a later look.
@@ -41,7 +43,20 @@ impl ConfigLook {
             met: names.into_iter().collect(),
             waiting: HashMap::new(),
             folders: FailureWatch::new("domain folder"),
+            checks: FolderChecks::new(),
         }
+    }
+
+    /// Check folders with `check` instead of asking the disk, for tests: a
+    /// check may hang there as a network folder does.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn check_folders_with(
+        &mut self,
+        limit: std::time::Duration,
+        check: impl Fn(&Path) -> Option<String> + Send + Sync + 'static,
+    ) {
+        self.checks.limit = limit;
+        self.checks.check = Arc::new(check);
     }
 
     /// `name` needs no more work.
@@ -62,6 +77,15 @@ impl ConfigLook {
             .failed(name, &reason, std::time::Instant::now());
         waiting.reason = Some(reason);
     }
+}
+
+/// The steps of [`Engine::domain_remove`] a look can fall between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalStep {
+    /// The configuration without the domain is saved.
+    Saved,
+    /// The engine forgot the domain; its index rows are still there.
+    Forgotten,
 }
 
 /// What the file says to one look.
@@ -91,7 +115,9 @@ enum TakeIn {
 impl Engine {
     /// Take in every domain the config file gained since the last look, sync
     /// it, and answer the names that are served now. One stat when the file
-    /// is the same as before.
+    /// is the same as before. The caller lines up the names of served domains
+    /// with their MANIFESTs ([`Engine::adopt_domain_names_after`]), which may
+    /// wait long.
     ///
     /// A look runs to its end, a sync of a large domain included, and the
     /// caller starts no other one meanwhile. In document mode the file does
@@ -103,6 +129,19 @@ impl Engine {
         let Some(path) = self.config_file_path() else {
             return Vec::new();
         };
+        // Taken before the file is read: a name freed from here on waits for
+        // the next look. What is taken here is not lost when the read fails,
+        // because it has left `met` for good and no stamp stands.
+        let freed: Vec<String> = match self.freed_names.lock().unwrap().as_mut() {
+            Some(freed) => freed.drain().collect(),
+            None => Vec::new(),
+        };
+        for name in &freed {
+            look.met.remove(name);
+            look.waiting.remove(name);
+            look.folders.forget(name);
+            look.stamp = None;
+        }
         let engine = self.clone();
         let last = look.stamp;
         let read_anyway = !look.waiting.is_empty();
@@ -138,10 +177,58 @@ impl Engine {
             }
         }
         if !served.is_empty() {
-            self.adopt_domain_names_after("the config look").await;
             self.request_embed();
         }
         served
+    }
+
+    /// The look of a daemon that starts now: it knows the domains of the
+    /// startup snapshot, which the watcher and the first sync cover.
+    /// From here on the engine notes the names that are freed, unless the
+    /// database holds the domains and no look ever reads the file.
+    pub fn start_config_look(&self) -> ConfigLook {
+        if !self.config_in_document() && self.config_file_path().is_some() {
+            self.freed_names.lock().unwrap().get_or_insert_default();
+        }
+        ConfigLook::new(self.config().domains.into_keys())
+    }
+
+    /// `name` was freed here, by a removal or a rename. The next look forgets
+    /// what it knew of the name: another domain the file holds under it by
+    /// then is new, although no look saw the file without the name.
+    pub(super) fn note_freed_name(&self, name: &str) {
+        if let Some(freed) = self.freed_names.lock().unwrap().as_mut() {
+            freed.insert(name.to_string());
+        }
+    }
+
+    /// Hold the next removal of a domain after `step` until the answered hold
+    /// is released.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_removal_after(&self, step: RemovalStep) -> Arc<crate::rename::RenameHold> {
+        let hold = Arc::new(crate::rename::RenameHold::default());
+        *self.removal_hold.lock().unwrap() = Some((step, hold.clone()));
+        hold
+    }
+
+    /// The hold above, for the removal that just finished `step`. Does
+    /// nothing outside a test build.
+    pub(super) async fn take_removal_hold(&self, step: RemovalStep) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hold = {
+                let mut armed = self.removal_hold.lock().unwrap();
+                match &*armed {
+                    Some((at, _)) if *at == step => armed.take().map(|(_, hold)| hold),
+                    _ => None,
+                }
+            };
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+        }
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = step;
     }
 
     /// Hold the next take-in of a look after its checks, right before it
@@ -187,7 +274,7 @@ impl Engine {
             return false;
         }
         if let Some(root) = entry.file_path().filter(|_| !entry.is_virtual())
-            && let Some(reason) = folder_problem(root).await
+            && let Some(reason) = look.checks.problem(&root).await
         {
             look.failed(name, reason);
             return false;
@@ -222,8 +309,14 @@ impl Engine {
                 false
             }
             Ok(_) => {
-                if again {
-                    self.take_in_from_file(name, true).await;
+                if again
+                    && !matches!(
+                        self.take_in_from_file(name, true).await,
+                        TakeIn::Done { .. }
+                    )
+                {
+                    // The watcher has not heard of it, so it waits on.
+                    return false;
                 }
                 look.settled(name);
                 // A domain a tool or a settings change brought is in the
@@ -334,19 +427,62 @@ fn passed_over(report: &Value) -> &[Value] {
     report["skipped"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Why the folder of a domain cannot be served, `None` when it can. On the
-/// blocking pool and outside every lock: a network folder can hang.
-async fn folder_problem(root: PathBuf) -> Option<String> {
-    let looked = tokio::task::spawn_blocking(move || {
-        let shown = root.display();
-        match std::fs::metadata(&root) {
-            Ok(meta) if meta.is_dir() => None,
-            Ok(_) => Some(format!("{shown} is not a folder")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Some(format!("the folder {shown} does not exist"))
-            }
-            Err(e) => Some(format!("the folder {shown} cannot be opened: {e}")),
+/// Says why a folder cannot be served, `None` when it can.
+type FolderCheck = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// The checks of the folders of new domains.
+struct FolderChecks {
+    check: FolderCheck,
+    /// How long a look waits for one folder.
+    limit: std::time::Duration,
+    /// The checks that did not answer in time. While one still hangs, its
+    /// folder is not asked again: each check holds a thread.
+    late: HashMap<PathBuf, tokio::task::JoinHandle<Option<String>>>,
+}
+
+impl FolderChecks {
+    fn new() -> FolderChecks {
+        FolderChecks {
+            check: Arc::new(folder_problem),
+            limit: std::time::Duration::from_secs(5),
+            late: HashMap::new(),
         }
-    });
-    looked.await.unwrap_or_else(|e| Some(e.to_string()))
+    }
+
+    /// Why `root` cannot be served, `None` when it can. Outside every lock and
+    /// for a limited time: a network folder can hang, and the other new
+    /// domains must not wait for it.
+    async fn problem(&mut self, root: &Path) -> Option<String> {
+        let too_late = format!(
+            "the folder {} did not answer within {:?}",
+            root.display(),
+            self.limit
+        );
+        self.late.retain(|_, check| !check.is_finished());
+        if self.late.contains_key(root) {
+            return Some(too_late);
+        }
+        let (check, asked) = (self.check.clone(), root.to_path_buf());
+        let mut checking = tokio::task::spawn_blocking(move || check(&asked));
+        match tokio::time::timeout(self.limit, &mut checking).await {
+            Ok(answer) => answer.unwrap_or_else(|e| Some(e.to_string())),
+            Err(_) => {
+                self.late.insert(root.to_path_buf(), checking);
+                Some(too_late)
+            }
+        }
+    }
+}
+
+/// Why the folder of a domain cannot be served, `None` when it can.
+fn folder_problem(root: &Path) -> Option<String> {
+    let shown = root.display();
+    match std::fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(_) => Some(format!("{shown} is not a folder")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Some(format!("the folder {shown} does not exist"))
+        }
+        Err(e) => Some(format!("the folder {shown} cannot be opened: {e}")),
+    }
 }

@@ -9,7 +9,9 @@ use std::time::Duration;
 use crystalline_core::config::{self, DomainEntry, GlobalConfig, NameOrigin};
 use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Scope;
-use crystalline_service::engine::{ConfigLook, ConfigureAction, Engine, RenameStep, WatchEvent};
+use crystalline_service::engine::{
+    ConfigLook, ConfigureAction, Engine, RemovalStep, RenameStep, WatchEvent,
+};
 use crystalline_service::params::{ListDomainsParams, SearchParams};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -56,13 +58,13 @@ impl Fixture {
         let store: Arc<StoreLock<dyn Store>> =
             Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
         let (tx, watched) = tokio::sync::mpsc::unbounded_channel();
-        let look = ConfigLook::new(cfg.domains.keys().cloned());
         let engine = Engine::new(store, cfg, None, Some(path))
             .with_state_dir(tmp.path().join("state"))
             .with_watch_channel(tx);
         engine.sync(None).await.unwrap();
         // Records `canonical_seen`, so no later adoption writes the file.
         engine.adopt_domain_names().await.unwrap();
+        let look = engine.start_config_look();
         Fixture {
             tmp,
             engine: Arc::new(engine),
@@ -123,6 +125,74 @@ impl Fixture {
             .await
             .unwrap();
         names(&hits["hits"], |hit| hit["domain"].as_str())
+    }
+
+    /// The engrams a search for `word` finds, as `domain/permalink`.
+    async fn hits(&self, word: &str) -> Vec<String> {
+        let hits = self
+            .engine
+            .search_engrams(
+                &SearchParams {
+                    query: Some(word.to_string()),
+                    search_type: Some("text".to_string()),
+                    ..SearchParams::default()
+                },
+                &Scope::Unrestricted,
+            )
+            .await
+            .unwrap();
+        let mut found: Vec<String> = hits["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                format!(
+                    "{}/{}",
+                    h["domain"].as_str().unwrap(),
+                    h["permalink"].as_str().unwrap()
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The folders the watcher was told to add since the last call.
+    fn added_roots(&mut self) -> Vec<PathBuf> {
+        let mut added = Vec::new();
+        while let Ok(event) = self.watched.try_recv() {
+            if let WatchEvent::Add(_, root) = event {
+                added.push(root);
+            }
+        }
+        added
+    }
+
+    /// Another folder for the domain `name`, whose one engram is `fresh` with
+    /// the word `lantern` in it.
+    fn other_folder(&self, name: &str) -> PathBuf {
+        let root = folder(&self.tmp.path().join("other"), name);
+        std::fs::remove_file(root.join("note.md")).unwrap();
+        std::fs::write(
+            root.join("fresh.md"),
+            "---\ntype: engram\ntitle: Fresh\npermalink: fresh\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Fresh\n\nThe lantern.\n",
+        )
+        .unwrap();
+        root
+    }
+
+    /// `name` is served from its new folder `root`, and nothing of the old
+    /// one is left.
+    async fn assert_served_anew(&mut self, name: &str, root: &Path) {
+        assert!(self.registered().await.contains(&name.to_string()));
+        assert_eq!(self.hits("lantern").await, [format!("{name}/fresh")]);
+        assert!(
+            !self.hits("turbine").await.contains(&format!("{name}/note")),
+            "the engram of the old folder is gone"
+        );
+        assert_eq!(self.added_roots(), [root], "one add, with the new folder");
+        assert_eq!(self.look().await, Vec::<String>::new());
+        assert_eq!(self.added_roots(), Vec::<PathBuf>::new());
     }
 
     /// The names the watcher was told to add since the last call.
@@ -483,4 +553,237 @@ async fn a_look_during_a_rename_waits_for_it() {
     f.look().await;
     assert_eq!(f.registered().await, ["eng", "journal"]);
     assert_eq!(f.found().await, ["eng", "journal"]);
+}
+
+/// A domain is removed and added again with another folder before the next
+/// look: for the look the file held the name all the time.
+#[tokio::test]
+async fn a_domain_removed_and_added_again_between_two_looks_is_served() {
+    for from_start in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = if from_start { "eng" } else { "notes" };
+        if !from_start {
+            f.add_file_domain("notes", &folder(f.tmp.path(), "notes"));
+        }
+        f.look().await;
+        f.added_roots();
+
+        f.engine.domain_remove(name).await.unwrap();
+        let root = f.other_folder(name);
+        f.add_file_domain(name, &root);
+        assert_eq!(f.look().await, [name]);
+        f.assert_served_anew(name, &root).await;
+    }
+}
+
+/// The name comes back between the save of a removal and the engine's
+/// forgetting, and a look runs in between.
+#[tokio::test]
+async fn a_name_that_comes_back_inside_a_removal_is_served_after_it() {
+    for step in [RemovalStep::Saved, RemovalStep::Forgotten] {
+        let mut f = Fixture::new().await;
+        f.add_file_domain("notes", &folder(f.tmp.path(), "notes"));
+        assert_eq!(f.look().await, ["notes"]);
+
+        let hold = f.engine.hold_removal_after(step);
+        let removing = {
+            let engine = f.engine.clone();
+            tokio::spawn(async move { engine.domain_remove("notes").await })
+        };
+        tokio::time::timeout(LIMIT, hold.reached())
+            .await
+            .expect("the removal reaches its hold");
+        let root = f.other_folder("notes");
+        f.add_file_domain("notes", &root);
+        f.look().await;
+        hold.release();
+        removing.await.unwrap().unwrap();
+        // The adds of a look inside the removal are not what counts.
+        f.added_roots();
+
+        assert_eq!(f.look().await, ["notes"], "{step:?}");
+        f.assert_served_anew("notes", &root).await;
+    }
+}
+
+/// The same while a long look still syncs the domain: its end must not hide
+/// the removal from the next look.
+#[tokio::test]
+async fn a_domain_removed_and_added_again_while_a_look_syncs_it_is_served() {
+    let mut f = Fixture::new().await;
+    f.add_file_domain("notes", &folder(f.tmp.path(), "notes"));
+    let (entered, release) = f.engine.hold_next_apply_until();
+    let looking = {
+        let engine = f.engine.clone();
+        let mut look = std::mem::replace(&mut f.look, ConfigLook::new([]));
+        tokio::spawn(async move {
+            engine.look_at_config(&mut look).await;
+            look
+        })
+    };
+    tokio::time::timeout(LIMIT, entered.notified())
+        .await
+        .expect("the sync reaches its apply");
+    f.engine.domain_remove("notes").await.unwrap();
+    let root = f.other_folder("notes");
+    f.add_file_domain("notes", &root);
+    release.notify_one();
+    f.look = looking.await.unwrap();
+    f.added_roots();
+
+    assert_eq!(f.look().await, ["notes"]);
+    f.assert_served_anew("notes", &root).await;
+}
+
+/// A look that hears of the removal and cannot read the file does not lose
+/// the name, and a removal with nothing added brings nothing back.
+#[tokio::test]
+async fn a_removal_is_remembered_over_a_broken_file() {
+    let mut f = Fixture::new().await;
+    f.look().await;
+    f.engine.domain_remove("eng").await.unwrap();
+    let good = std::fs::read(f.path()).unwrap();
+    std::fs::write(f.path(), "domains: [unclosed\n").unwrap();
+    assert_eq!(f.look().await, Vec::<String>::new());
+
+    std::fs::write(f.path(), good).unwrap();
+    let root = f.other_folder("eng");
+    f.add_file_domain("eng", &root);
+    assert_eq!(f.look().await, ["eng"]);
+    f.assert_served_anew("eng", &root).await;
+
+    f.engine.domain_remove("eng").await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(f.look().await, Vec::<String>::new());
+    }
+    assert_eq!(f.registered().await, Vec::<String>::new());
+    assert_eq!(f.added_roots(), Vec::<PathBuf>::new());
+}
+
+/// A rename frees its old name as a removal does.
+#[tokio::test]
+async fn the_old_name_of_a_rename_can_be_added_again_at_once() {
+    let mut f = Fixture::new().await;
+    f.look().await;
+    f.engine
+        .rename_domain_local(
+            "eng",
+            "machines",
+            NameOrigin::Explicit,
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let root = f.other_folder("eng");
+    f.add_file_domain("eng", &root);
+    assert!(f.look().await.contains(&"eng".to_string()));
+    assert_eq!(f.registered().await, ["eng", "machines"]);
+    assert_eq!(f.hits("lantern").await, ["eng/fresh"]);
+    assert_eq!(f.hits("turbine").await, ["machines/note"]);
+}
+
+/// A sync that works after a failed one settles the domain only when the
+/// file still holds it readable: the watcher has to hear of it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repeated_sync_settles_only_when_the_file_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new().await;
+    let root = folder(f.tmp.path(), "notes");
+    f.add_file_domain("notes", &root);
+    let good = std::fs::read(f.path()).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read_dir(&root).is_ok() {
+        return; // root reads it anyway
+    }
+    f.look().await;
+    mode(0o755);
+    assert_eq!(f.added(), ["notes"]);
+
+    let (entered, release) = f.engine.hold_next_apply_until();
+    let looking = {
+        let engine = f.engine.clone();
+        let mut look = std::mem::replace(&mut f.look, ConfigLook::new([]));
+        tokio::spawn(async move {
+            let served = engine.look_at_config(&mut look).await;
+            (served, look)
+        })
+    };
+    tokio::time::timeout(LIMIT, entered.notified())
+        .await
+        .expect("the sync reaches its apply");
+    std::fs::write(f.path(), "domains: [unclosed\n").unwrap();
+    release.notify_one();
+    let (served, look) = looking.await.unwrap();
+    f.look = look;
+    assert_eq!(served, Vec::<String>::new());
+    assert_eq!(f.added(), Vec::<String>::new());
+
+    std::fs::write(f.path(), good).unwrap();
+    assert_eq!(f.look().await, ["notes"]);
+    assert_eq!(f.added(), ["notes"], "the watcher hears of it");
+}
+
+/// A folder that hangs holds up no other new domain, and its check is not
+/// started again while the first one still hangs.
+#[tokio::test]
+async fn a_folder_that_hangs_holds_up_no_other_domain() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    /// Frees the hanging check however the test ends.
+    struct Free(Arc<AtomicBool>);
+    impl Drop for Free {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let (logs, _guard) = crate::support::capture_logs();
+    let mut f = Fixture::new().await;
+    let slow = folder(f.tmp.path(), "away");
+    f.add_file_domain("away", &slow);
+    f.add_file_domain("notes", &folder(f.tmp.path(), "notes"));
+    let free = Free(Arc::new(AtomicBool::new(false)));
+    let started = Arc::new(AtomicUsize::new(0));
+    let (answers, count) = (free.0.clone(), started.clone());
+    f.look
+        .check_folders_with(Duration::from_secs(2), move |root| {
+            if root == slow {
+                count.fetch_add(1, Ordering::SeqCst);
+                while !answers.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            None
+        });
+    let served = tokio::time::timeout(LIMIT, f.look())
+        .await
+        .expect("a hanging folder ends no look");
+    assert_eq!(served, ["notes"]);
+    for _ in 0..3 {
+        assert_eq!(f.look().await, Vec::<String>::new());
+    }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "one check for the folder"
+    );
+    let warned: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.starts_with("WARN") && line.contains("domain folder"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("did not answer"), "{warned:?}");
+
+    free.0.store(true, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + LIMIT;
+    while f.look().await != ["away"] {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "it is served in the end"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
