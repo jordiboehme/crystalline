@@ -27,6 +27,8 @@ struct Inner {
     branches: HashMap<String, String>,
     blobs: HashMap<String, Vec<u8>>,
     proposals: BTreeMap<u64, (String, String, ProposalState)>,
+    /// The title and the body each proposal was opened with.
+    proposal_texts: HashMap<u64, String>,
     counter: u64,
     calls: Vec<String>,
     /// What `file_commits` lists per path, newest first.
@@ -93,6 +95,16 @@ impl Forge {
         };
         let head = &inner.branches[branch];
         inner.commits[head].keys().cloned().collect()
+    }
+
+    /// The title and the body pull request `number` was opened with.
+    pub fn proposal_text(&self, number: u64) -> String {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .proposal_texts
+            .get(&number)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Applies `writes` to `files` the way GitHub's tree API does: inline
@@ -438,6 +450,9 @@ impl Provider for Forge {
             ),
         );
         inner.calls.push(format!("create_proposal:{}", req.branch));
+        inner
+            .proposal_texts
+            .insert(number, format!("{}\n{}", req.title, req.body));
         Ok(ProposalHandle {
             number,
             url: format!("https://github.test/acme/pull/{number}"),

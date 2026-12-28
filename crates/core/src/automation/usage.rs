@@ -147,10 +147,18 @@ fn has_aws_address(raw: &str) -> bool {
         .any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric()))
 }
 
-/// An AWS account number: a run of exactly 12 digits.
+/// The digits of an AWS account number.
+pub const ACCOUNT_NUMBER_DIGITS: usize = 12;
+
+/// The length of every run of digits in `raw`, and 0 between two signs that
+/// are no digits.
+pub fn digit_runs(raw: &str) -> impl Iterator<Item = usize> + '_ {
+    raw.split(|c: char| !c.is_ascii_digit()).map(str::len)
+}
+
+/// An AWS account number: a run of exactly [`ACCOUNT_NUMBER_DIGITS`] digits.
 fn has_account_number(raw: &str) -> bool {
-    raw.split(|c: char| !c.is_ascii_digit())
-        .any(|digits| digits.len() == 12)
+    digit_runs(raw).any(|digits| digits == ACCOUNT_NUMBER_DIGITS)
 }
 
 /// `RunReport.usage` as serde reads it: [`read_usage`], which never fails.

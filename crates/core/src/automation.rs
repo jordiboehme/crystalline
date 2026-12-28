@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 mod usage;
 
 pub use usage::{
-    Billing, MODEL_MAX_CHARS, ModelUsage, OTHER_MODEL, USAGE_MAX_ENTRIES, clean_model, read_usage,
+    ACCOUNT_NUMBER_DIGITS, Billing, MODEL_MAX_CHARS, ModelUsage, OTHER_MODEL, USAGE_MAX_ENTRIES,
+    clean_model, digit_runs, read_usage,
 };
 
 /// A lease that was not renewed for this many seconds is stale: its runner

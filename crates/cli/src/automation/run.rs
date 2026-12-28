@@ -6,7 +6,9 @@
 //! the record answers.
 
 use super::*;
-use crystalline_core::automation::{ModelUsage, SUMMARY_MAX_BYTES, cap_summary};
+use crystalline_core::automation::{
+    ACCOUNT_NUMBER_DIGITS, ModelUsage, SUMMARY_MAX_BYTES, cap_summary, digit_runs,
+};
 use crystalline_core::time;
 
 /// How long one renew may take. Well under the five minutes after which a
@@ -262,6 +264,9 @@ pub(super) async fn run_one(
     let (outcome, text, failure_kind) =
         judge(&ended, summary.as_ref(), args.max_items, seen.session);
     let done = summary.as_ref().map_or(0, |s| s.done);
+    if let Some(said) = claude_said(outcome, &ended, seen.error.as_deref()) {
+        eprintln!("{said}");
+    }
     let mut used = seen.usage;
     let paid = usage::billing(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
@@ -668,22 +673,52 @@ pub(super) fn judge(
 /// The most of Claude Code's reason that goes into a run record.
 const REASON_MAX_BYTES: usize = 300;
 
-/// `text` with the reason Claude Code gave after it, on one line, when the run
-/// failed and no stop or lost lease of ours ended it. `text` is cut where the
-/// server's cap on the summary would otherwise cut the reason off.
-fn with_reason(text: String, outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> String {
+/// Whether `word` may name an account or be a key: an AWS address, a number
+/// of [`ACCOUNT_NUMBER_DIGITS`] digits or more, or `sk-` at its start or
+/// after a quote, a bracket, `=` or `:`.
+fn is_private_word(word: &str) -> bool {
+    word.contains("arn:")
+        || digit_runs(word).any(|digits| digits >= ACCOUNT_NUMBER_DIGITS)
+        || word.match_indices("sk-").any(|(at, _)| {
+            at == 0 || word[..at].ends_with(['"', '\'', '`', '(', '[', '{', '<', '=', ':'])
+        })
+}
+
+/// `line` with every private word ([`is_private_word`]) as `[hidden]`.
+fn masked(line: &str) -> String {
+    line.split_inclusive(char::is_whitespace)
+        .map(|piece| {
+            let word = piece.trim_end();
+            if is_private_word(word) {
+                format!("[hidden]{}", &piece[word.len()..])
+            } else {
+                piece.to_string()
+            }
+        })
+        .collect()
+}
+
+/// The sentence that says why Claude Code failed, when the run failed and no
+/// stop or lost lease of ours ended it: on one line, private words hidden,
+/// cut to [`REASON_MAX_BYTES`].
+fn claude_said(outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> Option<String> {
     if outcome != RunOutcome::Failed || matches!(ended, Ended::Stopped | Ended::LeaseLost(_)) {
-        return text;
+        return None;
     }
-    let line = error
-        .unwrap_or_default()
-        .replace("\r\n", " ")
-        .replace(['\r', '\n'], " ");
-    let reason = cap_summary(line.trim(), REASON_MAX_BYTES);
-    if reason.is_empty() {
+    let line = error?.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    // Masked before the cut, which could leave half of a word readable.
+    let line = masked(line.trim());
+    let reason = cap_summary(&line, REASON_MAX_BYTES);
+    (!reason.is_empty()).then(|| format!("Claude Code said: {reason}"))
+}
+
+/// `text` with [`claude_said`] after it. `text` is cut where the server's cap
+/// on the summary would otherwise cut the reason off.
+fn with_reason(text: String, outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> String {
+    let Some(said) = claude_said(outcome, ended, error) else {
         return text;
-    }
-    let said = format!("\n\nClaude Code said: {reason}");
+    };
+    let said = format!("\n\n{said}");
     format!(
         "{}{said}",
         cap_summary(&text, SUMMARY_MAX_BYTES - said.len())
@@ -1726,6 +1761,59 @@ mod tests {
         );
         assert_eq!(text.len(), SUMMARY_MAX_BYTES);
         assert!(text.ends_with("x\n\nClaude Code said: You've hit your session limit"));
+    }
+
+    #[test]
+    fn the_reason_hides_account_numbers_and_keys() {
+        let said = |error: &str| {
+            let text = with_reason(
+                "x".to_string(),
+                RunOutcome::Failed,
+                &Ended::Exited(Some(1)),
+                Some(error),
+            );
+            text.strip_prefix("x\n\nClaude Code said: ")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            said("User: arn:aws:sts::123456789012:assumed-role/runner/x is not authorized (403)"),
+            "User: [hidden] is not authorized (403)"
+        );
+        assert_eq!(
+            said("Account 123456789012 is over its quota"),
+            "Account [hidden] is over its quota"
+        );
+        assert_eq!(said("id=1234567890123, ok"), "[hidden] ok");
+        assert_eq!(
+            said("Request 12345678901 failed"),
+            "Request 12345678901 failed"
+        );
+        for key in [
+            "sk-ant-api03-abc",
+            "'sk-ant-api03-abc'",
+            "\"sk-ant-api03-abc\"",
+            "(sk-ant-api03-abc)",
+            "key=sk-ant-api03-abc",
+            "key:sk-ant-api03-abc",
+        ] {
+            assert_eq!(
+                said(&format!("Bad key {key} given")),
+                "Bad key [hidden] given"
+            );
+        }
+        for plain in [
+            "You've hit your session limit · resets 3:45pm",
+            "The task-runner is at risk-level 3",
+        ] {
+            assert_eq!(said(plain), plain);
+        }
+        // Masked before the cut: a cut first would leave half of the number.
+        let start = "a ".repeat(146);
+        assert_eq!(
+            said(&format!("{start}123456789012 end")),
+            format!("{start}[hidden]")
+        );
     }
 
     #[test]

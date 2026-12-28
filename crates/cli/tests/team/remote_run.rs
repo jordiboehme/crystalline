@@ -85,10 +85,21 @@ impl Runner {
         self.home.path().join("go")
     }
 
+    /// [`Runner::fake_claude_ending`] with a session that ended with the
+    /// summary block.
+    fn fake_claude(&self) {
+        self.fake_claude_ending(
+            &format!(
+                r#"{{"type":"result","subtype":"success","is_error":false,"result":"{SUMMARY}"}}"#
+            ),
+            0,
+        );
+    }
+
     /// A `claude` that notes the path of its `--mcp-config`, waits for the
     /// test to make the agent's write, then prints the stream of a session
-    /// that ended with the summary block.
-    fn fake_claude(&self) {
+    /// that ends with the `result` line and exits `code`.
+    fn fake_claude_ending(&self, result: &str, code: u8) {
         std::fs::create_dir_all(self.bin()).unwrap();
         let script = format!(
             r#"#!/bin/sh
@@ -102,8 +113,10 @@ echo '{{"type":"system","subtype":"init","tools":[]}}'
 n=0
 while [ ! -f "{go}" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done
 printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{SUMMARY}"}}]}}}}'
-printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"{SUMMARY}"}}'
-exit 0
+cat <<'RESULT'
+{result}
+RESULT
+exit {code}
 "#,
             seen = self.seen().display(),
             go = self.go().display(),
@@ -259,20 +272,8 @@ fn agent_writes(config: &Value) {
     );
 }
 
-/// A share the forge refuses does not vanish: the recorded run and the JSON
-/// both say so, with the fix.
-#[test]
-fn a_refused_share_is_in_the_recorded_run_and_the_json() {
-    let forge = Arc::new(Forge::with_main(repository()));
-    let refusal = "This instance shares with personal GitHub identities through its GitHub App.";
-    forge.refuse_proposals(refusal);
-    let server = CliServer::start_team(forge.clone());
-    let runner = Runner {
-        home: tempfile::tempdir().unwrap(),
-        url: server.origin.clone(),
-        token: server.agent_token("runner"),
-    };
-    runner.fake_claude();
+/// One `evolve run` on `brand` whose agent makes one write.
+fn run_with_a_write(runner: &Runner) -> Output {
     let start = Instant::now();
     while runner.status()["domains"][0]["due"] != true {
         assert!(start.elapsed() < Duration::from_secs(30), "never due");
@@ -302,7 +303,54 @@ fn a_refused_share_is_in_the_recorded_run_and_the_json() {
         serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     agent_writes(&config);
     std::fs::write(runner.go(), b"").unwrap();
-    let out = run.wait_with_output().unwrap();
+    run.wait_with_output().unwrap()
+}
+
+/// Claude Code's reason goes into the recorded run and onto stderr, masked,
+/// and never into the text of the pull request.
+#[test]
+fn the_reason_of_a_failed_run_is_not_in_its_pull_request() {
+    let forge = Arc::new(Forge::with_main(repository()));
+    let server = CliServer::start_team(forge.clone());
+    let runner = Runner {
+        home: tempfile::tempdir().unwrap(),
+        url: server.origin.clone(),
+        token: server.agent_token("runner"),
+    };
+    runner.fake_claude_ending(
+        r#"{"type":"result","subtype":"success","is_error":true,"result":"session limit for 123456789012"}"#,
+        1,
+    );
+    let out = run_with_a_write(&runner);
+    assert_eq!(out.status.code(), Some(2), "{}", explain(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let answer: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout is one json answer: {e}: {}", explain(&out)));
+    let said = "Claude Code said: session limit for [hidden]";
+    let summary = answer["run"]["summary"].as_str().unwrap_or_default();
+    assert!(summary.ends_with(said), "{answer}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.lines().any(|line| line == said), "{}", explain(&out));
+    let text = forge.proposal_text(1);
+    assert!(text.contains("exited with code 1"), "{text}");
+    assert!(!text.contains("session limit"), "{text}");
+}
+
+/// A share the forge refuses does not vanish: the recorded run and the JSON
+/// both say so, with the fix.
+#[test]
+fn a_refused_share_is_in_the_recorded_run_and_the_json() {
+    let forge = Arc::new(Forge::with_main(repository()));
+    let refusal = "This instance shares with personal GitHub identities through its GitHub App.";
+    forge.refuse_proposals(refusal);
+    let server = CliServer::start_team(forge.clone());
+    let runner = Runner {
+        home: tempfile::tempdir().unwrap(),
+        url: server.origin.clone(),
+        token: server.agent_token("runner"),
+    };
+    runner.fake_claude();
+    let out = run_with_a_write(&runner);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let answer: Value = stdout
         .lines()
