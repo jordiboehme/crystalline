@@ -474,11 +474,18 @@ function GithubLinkPanel({
   const forget = useMutation({
     retry: false,
     mutationFn: disconnectMyGithubIdentity,
+    onMutate: () => {
+      setNotice(null);
+    },
     onSuccess: (gone) => {
       setNotice(
         gone.warning === null
-          ? { kind: "done", text: "The older sign-in is forgotten." }
-          : { kind: "problem", text: gone.warning },
+          ? {
+              kind: "done",
+              text: "The older sign-in is forgotten.",
+              takesFocus: true,
+            }
+          : { kind: "problem", text: gone.warning, takesFocus: true },
       );
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_IDENTITY_KEY });
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_LINK_KEY });
@@ -551,6 +558,7 @@ function GithubLinkPanel({
   });
 
   const unlinkText = useId();
+  const forgetText = useId();
   const failure = link.pending === null ? link.error : null;
   const expired = link.linked && !link.tokenLive;
 
@@ -635,16 +643,22 @@ function GithubLinkPanel({
                   ? "You still have an older GitHub sign-in."
                   : `You still have an older GitHub sign-in as @${olderLogin}.`}
               </span>
-              <button
-                type="button"
-                disabled={forget.isPending}
-                onClick={() => {
+              <DestructiveAction
+                label="Forget it"
+                confirmLabel="Confirm forget"
+                confirmAriaLabel="Confirm forget of the older GitHub sign-in"
+                confirmDescribedBy={forgetText}
+                pending={forget.isPending}
+                details={
+                  <p id={forgetText} className="text-sm">
+                    Shares stop using this sign-in. Until you connect GitHub,
+                    your shared work cannot carry your GitHub name.
+                  </p>
+                }
+                onConfirm={() => {
                   forget.mutate();
                 }}
-                className={SECONDARY_BUTTON}
-              >
-                Forget it
-              </button>
+              />
             </div>
           )}
         </>

@@ -2078,17 +2078,27 @@ describe("the GitHub App link card", () => {
       ),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Forget it" }));
-    await waitFor(() => {
-      expect(forgotten).toHaveBeenCalled();
+    // One press only asks, and says what stops.
+    expect(forgotten).not.toHaveBeenCalled();
+    const confirm = screen.getByRole("button", {
+      name: "Confirm forget of the older GitHub sign-in",
     });
-    expect(
-      await screen.findByText("The older sign-in is forgotten."),
-    ).toHaveAttribute("role", "status");
+    expect(confirm).toHaveAccessibleDescription(
+      "Shares stop using this sign-in. Until you connect GitHub, your shared work cannot carry your GitHub name.",
+    );
+    await userEvent.click(confirm);
+    await waitFor(() => {
+      expect(forgotten).toHaveBeenCalledTimes(1);
+    });
+    const said = await screen.findByText("The older sign-in is forgotten.");
+    expect(said).toHaveAttribute("role", "status");
     await waitFor(() => {
       expect(
         screen.queryByText(/older GitHub sign-in/),
       ).not.toBeInTheDocument();
     });
+    // The button went away with the sign-in, so the answer has the focus.
+    expect(said.parentElement).toHaveFocus();
   });
 
   it("names no account for an older sign-in GitHub gave no login for", async () => {
