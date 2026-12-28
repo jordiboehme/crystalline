@@ -21,6 +21,7 @@ import { readDraft } from "../editor/drafts";
 import type { CollabHello } from "./provider";
 import {
   ANSWER_MS,
+  ASK_ROUNDS,
   BACKOFF_BASE_MS,
   CONNECT_TIMEOUT_MS,
   MESSAGE_AWARENESS,
@@ -655,8 +656,10 @@ describe("useCollabSession reconnecting", () => {
     });
     const retry = reconnect(socket, server);
     act(() => {
-      vi.advanceTimersByTime(ANSWER_MS);
-      answerStep1(retry, server);
+      for (let round = 0; round < ASK_ROUNDS; round += 1) {
+        vi.advanceTimersByTime(ANSWER_MS);
+        answerStep1(retry, server);
+      }
       vi.advanceTimersByTime(60_000);
     });
     expect(sentControls(retry)).toEqual([{ kind: "flush" }]);

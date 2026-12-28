@@ -22,10 +22,14 @@
  * that slept. So ANSWER_MS after an own edit or a `flush` (the owner sends one
  * when a connection becomes live and text still waits for its receipt), or at
  * once on the browser's `offline` event, the provider asks the room for its
- * state, which it answers at any time. No frame at all within the wait after that counts as a close with
- * code 1006. A frame from before the question proves nothing about the text,
- * silence alone proves nothing (a quiet room sends nothing), nor does
- * `offline` (the server may run on this machine).
+ * state, which it answers at any time. No frame at all within the wait after
+ * that counts as a close with code 1006. An answer says nothing about what was
+ * sent after the question, nor whether the text is saved, so the provider asks
+ * on until the room says what became of it (`saved`, `save-failed` or
+ * `conflict`), at most ASK_ROUNDS times: an older server answers no `flush`
+ * that has nothing to save. A frame from before the question proves nothing
+ * about the text, silence alone proves nothing (a quiet room sends nothing),
+ * nor does `offline` (the server may run on this machine).
  *
  * The epoch discipline, and why no y-sync leaves before the server's hello is
  * accepted: a daemon restart replaces the session with a fresh doc seeded
@@ -64,9 +68,12 @@ export const MESSAGE_CONTROL = 4;
 export const CONNECT_TIMEOUT_MS = 8000;
 export const BACKOFF_BASE_MS = 500;
 export const BACKOFF_CAP_MS = 10_000;
-/** How long after an own edit or a flush the provider asks the room for an answer, and
- *  how long that question may then go without any frame. */
+/** How long after an own edit or a flush the provider asks the room for an
+ *  answer, and how long that question may then go without any frame. */
 export const ANSWER_MS = 4_000;
+/** How often it asks for one edit or flush. 20 seconds together: longer than
+ *  the server puts off a save (15). */
+export const ASK_ROUNDS = 5;
 /** The wait for an answer after the browser said it is offline. */
 export const OFFLINE_ANSWER_MS = 2_000;
 /** A timer this much too late ran in a tab that slept or was slowed down: the
@@ -222,6 +229,10 @@ export class CollabProvider {
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
   /** Whether the question is out, so that any frame ends the check. */
   private asked = false;
+  /** How many questions are left for what still waits for its receipt. */
+  private rounds = 0;
+  /** Whether something was sent that no question has followed yet. */
+  private unasked = false;
   /** All bytes ever handed to a socket, to tell what a wait added. */
   private sentBytes = 0;
   /** The join deadline: one per provider, armed at construction and cleared
@@ -304,7 +315,7 @@ export class CollabProvider {
   flush(): boolean {
     const sent = this.sendControl({ kind: "flush" });
     if (sent) {
-      this.askSoon();
+      this.watch();
     }
     return sent;
   }
@@ -436,6 +447,8 @@ export class CollabProvider {
   private lost(close: CollabClose): void {
     this.socket = null;
     this.live = false;
+    this.rounds = 0;
+    this.unasked = false;
     this.stopCheck();
     if (this.closed) {
       return;
@@ -486,6 +499,22 @@ export class CollabProvider {
     this.expect(CONNECT_TIMEOUT_MS, this.awaitHello);
   };
 
+  /** Something was sent that waits for its receipt. */
+  private watch(): void {
+    this.rounds = ASK_ROUNDS;
+    this.unasked = true;
+    this.askSoon();
+  }
+
+  /** The room said what became of the text it had by then. What was sent
+   *  since the last question may be younger, so that gets one more. */
+  private settle(): void {
+    this.rounds = this.unasked ? 1 : 0;
+    if (this.rounds === 0) {
+      this.stopCheck();
+    }
+  }
+
   /** Ask in a while, unless a check runs already: typing on does not put it
    *  off, and neither does a frame that comes before the question. */
   private askSoon(): void {
@@ -496,6 +525,8 @@ export class CollabProvider {
 
   /** Ask the room for its state, and expect any frame within `wait`. */
   private ask(wait: number): void {
+    this.rounds = Math.max(0, this.rounds - 1);
+    this.unasked = false;
     this.sendStep1();
     this.expect(wait, () => {
       this.ask(ANSWER_MS);
@@ -578,6 +609,9 @@ export class CollabProvider {
     }
     if (this.asked) {
       this.stopCheck(); // any frame shows that the connection is alive
+      if (this.rounds > 0) {
+        this.askSoon();
+      }
     }
     const decoder = decoding.createDecoder(frame);
     // Several protocol messages may share one WS frame.
@@ -615,6 +649,12 @@ export class CollabProvider {
           this.retries = 0;
           this.stopCheck();
           this.greet();
+        } else if (
+          control.kind === "saved" ||
+          control.kind === "save-failed" ||
+          control.kind === "conflict"
+        ) {
+          this.settle();
         }
         this.handlers.onControl(control);
         continue;
@@ -684,7 +724,7 @@ export class CollabProvider {
     syncProtocol.writeUpdate(encoder, update);
     this.send(encoding.toUint8Array(encoder));
     if (this.live) {
-      this.askSoon();
+      this.watch();
     }
   };
 

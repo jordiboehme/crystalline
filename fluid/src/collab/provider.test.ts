@@ -12,6 +12,7 @@ import * as decoding from "lib0/decoding";
 
 import {
   ANSWER_MS,
+  ASK_ROUNDS,
   BACKOFF_BASE_MS,
   CONNECT_TIMEOUT_MS,
   CollabProvider,
@@ -682,6 +683,12 @@ describe("a connection that no longer answers", () => {
     socket.receive(encoding.toUint8Array(encoder));
   }
 
+  function receipt(socket: FakeSocket): void {
+    socket.receive(
+      controlFrame({ kind: "saved", checksum: "c2", permalink: "alpha" }),
+    );
+  }
+
   function peerFrame(): Uint8Array {
     const peer = new Awareness(new Y.Doc());
     peer.setLocalStateField("user", { name: "ada" });
@@ -740,6 +747,9 @@ describe("a connection that no longer answers", () => {
     vi.advanceTimersByTime(ANSWER_MS);
     expect(questions(socket)).toBe(1);
     socket.receive(peerFrame());
+    vi.advanceTimersByTime(ANSWER_MS - 1);
+    expect(statuses).toEqual([]);
+    receipt(socket);
     vi.advanceTimersByTime(60_000);
     expect(questions(socket)).toBe(1);
     expect(statuses).toEqual([]);
@@ -748,6 +758,70 @@ describe("a connection that no longer answers", () => {
     type(doc, "b");
     vi.advanceTimersByTime(2 * ANSWER_MS);
     expect(statuses).toEqual(["reconnecting"]);
+    provider.destroy();
+  });
+
+  it("an edit sent while the question is open is watched after the answer", () => {
+    const { doc, provider, socket, server } = liveProvider();
+    type(doc, "a");
+    vi.advanceTimersByTime(ANSWER_MS);
+    type(doc, "b");
+    // The receipt of the first edit answers the question, not the second one.
+    receipt(socket);
+    vi.advanceTimersByTime(ANSWER_MS);
+    expect(questions(socket)).toBe(2);
+    answer(socket, server);
+    vi.advanceTimersByTime(60_000);
+    expect(questions(socket)).toBe(2);
+    expect(statuses).toEqual([]);
+    provider.destroy();
+  });
+
+  it("asks on until the receipt, so a line that dies after an answer is noticed", () => {
+    const { doc, provider, socket, server } = liveProvider();
+    type(doc, "a");
+    vi.advanceTimersByTime(ANSWER_MS);
+    answer(socket, server);
+    // No receipt yet, and now the line dies without a word.
+    vi.advanceTimersByTime(2 * ANSWER_MS);
+    expect(statuses).toEqual(["reconnecting"]);
+    provider.destroy();
+  });
+
+  it.each([
+    { kind: "saved", checksum: "c2", permalink: "alpha" },
+    { kind: "save-failed", detail: "no frontmatter" },
+    { kind: "conflict", conflict_kind: "edit", theirs: "", detail: "" },
+  ])("stops asking once the room says $kind", (verdict) => {
+    const { doc, provider, socket, server } = liveProvider();
+    type(doc, "a");
+    vi.advanceTimersByTime(ANSWER_MS);
+    answer(socket, server);
+    socket.receive(controlFrame(verdict));
+    vi.advanceTimersByTime(60_000);
+    expect(questions(socket)).toBe(1);
+    expect(statuses).toEqual([]);
+    provider.destroy();
+  });
+
+  it("does not ask a server for ever that never sends a receipt", () => {
+    const { doc, provider, socket, server } = liveProvider();
+    const minute = () => {
+      const before = questions(socket);
+      for (let at = 0; at < 60_000; at += 500) {
+        const asked = questions(socket);
+        vi.advanceTimersByTime(500);
+        if (questions(socket) > asked) answer(socket, server);
+      }
+      return questions(socket) - before;
+    };
+    expect(provider.flush()).toBe(true);
+    expect(minute()).toBe(ASK_ROUNDS);
+    expect(minute()).toBe(0);
+    // The next edit is watched afresh.
+    type(doc, "a");
+    expect(minute()).toBe(ASK_ROUNDS);
+    expect(statuses).toEqual([]);
     provider.destroy();
   });
 
@@ -886,6 +960,7 @@ describe("a connection that no longer answers", () => {
     type(doc, "a");
     vi.advanceTimersByTime(2 * ANSWER_MS - 1);
     answer(socket, server);
+    receipt(socket);
     vi.advanceTimersByTime(60_000);
     expect(statuses).toEqual([]);
     expect(FakeSocket.instances).toHaveLength(1);
@@ -1043,6 +1118,7 @@ describe("a connection that no longer answers", () => {
     expect(statuses).toEqual([]);
     expect(questions(socket)).toBe(2);
     answer(socket, server);
+    receipt(socket);
     vi.advanceTimersByTime(60_000);
     expect(statuses).toEqual([]);
 
