@@ -432,3 +432,41 @@ describe("what the list says", () => {
     expect(batch.followed.get("constructor")).toBe(OLD);
   });
 });
+
+describe("a list without checks", () => {
+  it("send starts domains that had no check", () => {
+    const batch = after(
+      lists({ a: OLD, b: OLDER, c: OLD }),
+      pick("a", "b", "c"),
+      {
+        type: "send",
+        starts: [
+          { domain: "a", home: OLD },
+          { domain: "b", home: OLDER },
+        ],
+      },
+    );
+    expect(batch.starts).toEqual([
+      { domain: "a", home: OLD },
+      { domain: "b", home: OLDER },
+    ]);
+    expect(batch.selected).toEqual(["c"]);
+    expect([...batch.followed]).toEqual([["a", OLD]]);
+    expect(progressOf(batch)).toEqual({
+      doing: "start",
+      domain: "a",
+      at: 1,
+      of: 2,
+    });
+  });
+
+  it("sends a domain once, also when it is asked for again", () => {
+    const send: BatchAction = {
+      type: "send",
+      starts: [{ domain: "a", home: OLD }],
+    };
+    expect(after(lists({ a: OLD }), pick("a"), send, send).starts).toHaveLength(
+      1,
+    );
+  });
+});

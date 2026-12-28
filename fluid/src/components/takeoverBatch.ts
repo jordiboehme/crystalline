@@ -82,6 +82,8 @@ export type BatchAction =
   | { type: "checked"; domain: string; result: CheckResult }
   /** Start those of `domains` that passed their check. */
   | { type: "start"; domains: readonly string[] }
+  /** Start these, which need no check. */
+  | { type: "send"; starts: readonly FromServer[] }
   | { type: "answered"; domain: string; unsent?: Unsent }
   /** What the server's list allows now. */
   | {
@@ -143,21 +145,22 @@ function apply(batch: Batch, action: BatchAction): Batch {
     }
     case "start": {
       const { domains } = action;
-      return {
-        ...deselect(batch, domains),
-        starts: [
-          ...batch.starts,
-          ...domains.flatMap((domain) => {
-            const home = homeToTake(batch, domain);
-            return home === null ||
-              batch.starts.some((s) => s.domain === domain)
-              ? []
-              : [{ domain, home }];
-          }),
-        ],
-        startsDone: batch.starts.length === 0 ? 0 : batch.startsDone,
-        unsent: without(batch.unsent, domains),
-      };
+      return queued(
+        batch,
+        domains,
+        domains.flatMap((domain) => {
+          const home = homeToTake(batch, domain);
+          return home === null ? [] : [{ domain, home }];
+        }),
+      );
+    }
+    case "send": {
+      const { starts } = action;
+      return queued(
+        batch,
+        starts.map(({ domain }) => domain),
+        starts,
+      );
     }
     case "answered": {
       const { domain, unsent: why } = action;
@@ -221,6 +224,26 @@ function apply(batch: Batch, action: BatchAction): Batch {
       };
     }
   }
+}
+
+/** Put `starts` behind the ones that wait. `domains`, which hold them, are done
+ *  with their selection and their check. */
+function queued(
+  batch: Batch,
+  domains: readonly string[],
+  starts: readonly FromServer[],
+): Batch {
+  return {
+    ...deselect(batch, domains),
+    starts: [
+      ...batch.starts,
+      ...starts.filter(
+        ({ domain }) => !batch.starts.some((s) => s.domain === domain),
+      ),
+    ],
+    startsDone: batch.starts.length === 0 ? 0 : batch.startsDone,
+    unsent: without(batch.unsent, domains),
+  };
 }
 
 /** Give the next check, or the next start, its turn. */

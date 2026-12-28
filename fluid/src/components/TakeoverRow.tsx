@@ -1,5 +1,5 @@
 /**
- * One domain on the page that takes over several Reflections: a closed line
+ * One domain on the page that moves several homes here: a closed line
  * (`TakeoverLine`) with the details below it when they are asked for.
  *
  * It draws the server's list until its own takeover is followed. From then on
@@ -15,13 +15,14 @@ import type { ReactElement } from "react";
 import { useEffect, useEffectEvent, useId, useState } from "react";
 
 import { problemDetail } from "../api/client";
+import type { HomeKind } from "../api/homeMoves";
 import { takeoverOfRow, takeoverRuns } from "../api/reflectionTakeover";
 import type {
   ReflectionTakeover,
   ReflectionTakeoverRow,
 } from "../api/reflectionTakeover";
 import { ProblemNotice } from "./ProblemNotice";
-import { CheckNote, HomeHere } from "./TakeoverCheckNote";
+import { CheckNote, NotSent } from "./TakeoverCheckNote";
 import { TakeoverFailure } from "./TakeoverFailure";
 import { TakeoverLine, shortAddress } from "./TakeoverLine";
 import { TakeoverStep } from "./TakeoverStep";
@@ -47,6 +48,7 @@ export function TakeoverRow({
   followed,
   start: place,
   unsent,
+  kind = "reflection",
   onSelect,
   onAnswered,
 }: {
@@ -64,13 +66,14 @@ export function TakeoverRow({
   /** Where its start is: waiting for the ones before it, or its turn. */
   start: "waiting" | "turn" | undefined;
   unsent: Unsent | undefined;
+  kind?: HomeKind;
   onSelect: (on: boolean) => void;
   /** The start has its answer, or was not sent. */
   onAnswered: (unsent?: Unsent) => void;
 }): ReactElement {
   const id = useId();
   const { takeover, error, read, busy, problem, run, start, clearProblem } =
-    useReflectionTakeover(domain, followed, LIST_IS_FRESH_MS);
+    useReflectionTakeover(domain, followed, LIST_IS_FRESH_MS, kind);
   const {
     area,
     step: stepBlock,
@@ -139,22 +142,25 @@ export function TakeoverRow({
   const held = drawn?.step === "backup_held" && drawn.mode === "restore";
   const readError = followed || unsent === "unread" ? error : null;
   const result = offered && typeof check === "object" ? check : undefined;
-  const line = lineOf({
-    place,
-    sending: busy === "start",
-    failed:
-      startFailed === null
-        ? null
-        : {
-            says: failureText(startFailed),
-            refused: startFailed.outcome === "refused",
-          },
-    unsent,
-    takeover: drawn,
-    readError: readError === null ? null : problemDetail(readError),
-    refusal,
-    check: offered ? check : undefined,
-  });
+  const line = lineOf(
+    {
+      place,
+      sending: busy === "start",
+      failed:
+        startFailed === null
+          ? null
+          : {
+              says: failureText(startFailed),
+              refused: startFailed.outcome === "refused",
+            },
+      unsent,
+      takeover: drawn,
+      readError: readError === null ? null : problemDetail(readError),
+      refusal,
+      check: offered ? check : undefined,
+    },
+    kind,
+  );
 
   const [open, setOpen] = useState(false);
   const failure =
@@ -248,6 +254,7 @@ export function TakeoverRow({
               ref={stepBlock}
               domain={domain}
               takeover={drawn}
+              kind={kind}
               announce={false}
               busy={busy}
               problem={problem}
@@ -262,14 +269,8 @@ export function TakeoverRow({
               onResolve={held ? press : undefined}
             />
           )}
-          {unsent === "home_here" && (
-            <HomeHere domain={domain}>{" Nothing was started."}</HomeHere>
-          )}
-          {unsent === "unread" && (
-            <p>
-              Nothing was started, because the server could not say where the
-              takeover of this domain stands.
-            </p>
+          {unsent !== undefined && (
+            <NotSent domain={domain} why={unsent} kind={kind} />
           )}
           {readError !== null && (
             <ProblemNotice error={readError} alert={false} />

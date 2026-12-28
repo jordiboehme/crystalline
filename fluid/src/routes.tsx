@@ -38,6 +38,7 @@ import {
 } from "./components/ReflectionModeSwitch";
 import {
   adminGeneralRoute,
+  adminHomesRoute,
   engramsRoute,
   githubSettingsRoute,
   reflectionRoute,
@@ -114,7 +115,7 @@ const AdminGeneral = lazyChunk(() =>
 );
 const AdminAgents = lazyChunk(() => import("./screens/AdminAgents"));
 const AdminInvites = lazyChunk(() => import("./screens/AdminInvites"));
-const AdminReflections = lazyChunk(() => import("./screens/AdminReflections"));
+const AdminHomes = lazyChunk(() => import("./screens/AdminHomes"));
 const GithubSettings = lazyChunk(() => import("./screens/GithubSettings"));
 const UsersAdmin = lazyChunk(() => import("./screens/UsersAdmin"));
 
@@ -665,12 +666,17 @@ export function AppRoutes() {
               }
             />
             <Route
-              path="reflections"
+              path="homes"
               element={
                 <LazyBoundary fallback={ADMIN_FALLBACK}>
-                  <AdminReflections />
+                  <AdminHomes />
                 </LazyBoundary>
               }
+            />
+            {/* The page's address before 0.42.0. */}
+            <Route
+              path="reflections"
+              element={<MovedAdminPage to={adminHomesRoute()} />}
             />
             <Route
               path="github"

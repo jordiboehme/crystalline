@@ -1,17 +1,18 @@
 /**
  * What the check of a selected domain found, in the details of its row. The
  * closed row says the short of it, and the page announces it, so this stays
- * quiet. `HomeHere` is also what a start that was not sent says.
+ * quiet. `NotSent` says why a start was not sent.
  */
 
 import type { ReactElement, ReactNode } from "react";
 import { Link } from "react-router";
 
+import type { HomeKind } from "../api/homeMoves";
 import { domainSettingsRoute } from "../paths";
 import { ProblemNotice } from "./ProblemNotice";
 import { TakeoverPreview } from "./TakeoverPreview";
 import { FOCUS_RING } from "./primitives";
-import type { CheckResult } from "./takeoverBatch";
+import type { CheckResult, Unsent } from "./takeoverBatch";
 
 export function CheckNote({
   domain,
@@ -50,7 +51,33 @@ export function CheckNote({
   return <TakeoverPreview preview={check.preview} inRow />;
 }
 
-export function HomeHere({
+export function NotSent({
+  domain,
+  why,
+  kind,
+}: {
+  domain: string;
+  why: Unsent;
+  kind: HomeKind;
+}): ReactElement {
+  if (why === "unread") {
+    return (
+      <p>
+        {`Nothing was started, because the server could not say where the ${kind === "evolve" ? "move" : "takeover"} of this domain stands.`}
+      </p>
+    );
+  }
+  return kind === "evolve" ? (
+    <p>
+      No other server is the evolve home of this domain now. Nothing was
+      started.
+    </p>
+  ) : (
+    <HomeHere domain={domain}>{" Nothing was started."}</HomeHere>
+  );
+}
+
+function HomeHere({
   domain,
   children,
 }: {

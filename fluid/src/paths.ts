@@ -256,9 +256,12 @@ export function adminInvitesRoute(): string {
   return "/admin/invites";
 }
 
-/** Taking the Reflections of several domains over from another server. */
-export function adminReflectionsRoute(): string {
-  return "/admin/reflections";
+/**
+ * Making this server the home of several domains. It was `/admin/reflections`
+ * before 0.42.0, and that address still leads here.
+ */
+export function adminHomesRoute(): string {
+  return "/admin/homes";
 }
 
 /**

@@ -5,6 +5,7 @@
  */
 
 import { problemDetail } from "../api/client";
+import type { HomeKind } from "../api/homeMoves";
 import type {
   ReflectionTakeover,
   ReflectionTakeoverPreview,
@@ -12,7 +13,8 @@ import type {
 import { setAsideCount } from "../api/reflectionTakeover";
 import { plural } from "../format";
 import type { ChipVariant } from "./primitives";
-import type { CheckResult, Unsent } from "./takeoverBatch";
+import { progressOf, sumOf } from "./takeoverBatch";
+import type { Batch, CheckResult, Unsent } from "./takeoverBatch";
 import { stepWords } from "./takeoverWords";
 
 /** Everything that is known of the domain. */
@@ -53,6 +55,22 @@ export interface Line {
 
 const HOME_HERE = "The home is this server by now.";
 
+/** Why a start was not sent. */
+const UNSENT: Record<HomeKind, Record<Unsent, string>> = {
+  reflection: {
+    home_here: HOME_HERE,
+    unread: "The server could not say where the takeover stands.",
+  },
+  evolve: {
+    home_here: "No other server is the evolve home of this domain now.",
+    unread: "The server could not say where the move stands.",
+  },
+};
+
+/** What a page says while it still has starts to send. */
+export const STAY_HERE =
+  "Keep this page open until every start is sent. If you leave it, the rest is not started.";
+
 function chip(text: string, variant: ChipVariant): Line["chip"] {
   return { text, variant };
 }
@@ -72,7 +90,7 @@ export function countsOf(preview: ReflectionTakeoverPreview): string {
   ].join(", ");
 }
 
-export function lineOf(state: LineState): Line {
+export function lineOf(state: LineState, kind: HomeKind = "reflection"): Line {
   const { place, sending, failed, unsent, takeover, refusal, check } = state;
   if (place === "waiting") {
     return { chip: chip("Waiting for its start", "neutral"), fact: null };
@@ -91,11 +109,7 @@ export function lineOf(state: LineState): Line {
   if (unsent !== undefined) {
     return {
       chip: chip("Not started", "caution"),
-      fact: sentence(
-        unsent === "home_here"
-          ? HOME_HERE
-          : "The server could not say where the takeover stands.",
-      ),
+      fact: sentence(UNSENT[kind][unsent]),
     };
   }
   // Both are there only while a new takeover can be asked for, so the last one
@@ -107,7 +121,7 @@ export function lineOf(state: LineState): Line {
     return checkLine(check);
   }
   if (takeover !== undefined && takeover.step !== "none") {
-    return stepLine(takeover, state.readError);
+    return stepLine(takeover, state.readError, kind);
   }
   return { chip: null, fact: sentence(state.readError) };
 }
@@ -115,8 +129,9 @@ export function lineOf(state: LineState): Line {
 function stepLine(
   takeover: ReflectionTakeover,
   readError: string | null,
+  kind: HomeKind,
 ): Line {
-  const { chip: text, variant } = stepWords(takeover.step);
+  const { chip: text, variant, says } = stepWords(takeover.step, kind);
   const { step, number, url } = takeover;
   const reason = sentence(readError ?? takeover.lastError);
   return {
@@ -124,10 +139,12 @@ function stepLine(
     fact:
       reason ??
       (step === "done"
-        ? {
-            text: `${plural(takeover.files, "file", "files")} restored`,
-            cut: false,
-          }
+        ? kind === "evolve"
+          ? sentence(says)
+          : {
+              text: `${plural(takeover.files, "file", "files")} restored`,
+              cut: false,
+            }
         : step === "backup_held" && takeover.mode === "restore"
           ? sentence("Choose which one to keep.")
           : null),
@@ -166,4 +183,34 @@ function checkLine(check: NonNullable<LineState["check"]>): Line {
     chip: chip("Ready", "positive"),
     fact: { text: countsOf(preview), cut: false },
   };
+}
+
+/** The line above the list: what runs now, or how the selection stands. */
+export function progressText(batch: Batch): string {
+  const now = progressOf(batch);
+  if (now !== null) {
+    const at = `${String(now.at)} of ${String(now.of)}: ${now.domain}.`;
+    return now.doing === "check"
+      ? `Checking the backup ${at} This can take a while.`
+      : `Sending start ${at}`;
+  }
+  const { selected, ready, leftOut, unchecked } = sumOf(batch);
+  const parts = [
+    ...(ready > 0 ? [`${String(ready)} ready`] : []),
+    ...(leftOut > 0 ? [`${String(leftOut)} left out`] : []),
+    // Before the first check it goes without saying.
+    ...(unchecked > 0 && unchecked < selected
+      ? [`${String(unchecked)} not checked`]
+      : []),
+  ];
+  const sum =
+    selected === 0
+      ? ""
+      : `${String(selected)} selected${parts.length > 0 ? `: ${parts.join(", ")}` : ""}`;
+  if (!batch.started) {
+    return sum;
+  }
+  return sum === ""
+    ? "Every start has its answer. Each row shows how its domain goes on."
+    : `${sum}. Every start has its answer.`;
 }

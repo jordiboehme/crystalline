@@ -69,9 +69,9 @@ test.describe("the Administration area", () => {
     const listed = page.waitForResponse((response) =>
       response.url().endsWith("/api/v1/reflection/takeovers"),
     );
-    await nav.getByRole("link", { name: "Take over Reflections" }).click();
+    await nav.getByRole("link", { name: "Move homes here" }).click();
     await expect(
-      page.getByRole("heading", { name: "Take over Reflections", level: 1 }),
+      page.getByRole("heading", { name: "Move homes here", level: 1 }),
     ).toBeVisible();
     expect((await listed).status()).toBe(200);
     expect(await (await listed).json()).toEqual({ domains: [] });
@@ -290,7 +290,7 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   const sent = await serveTakeovers(page);
   await signIn(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("admin/reflections");
+  await page.goto("admin/homes");
   const list = page.getByRole("list", {
     name: "Domains with their home on another server",
   });

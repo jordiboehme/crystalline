@@ -1,5 +1,5 @@
 /**
- * Administration > Take over Reflections: one request on opening, checks and
+ * Administration > Move homes here, the choice "Reflections": one request on opening, checks and
  * starts one after another, one typed address per old server, and rows that
  * stay when their domain leaves the server's list.
  *
@@ -8,10 +8,12 @@
  */
 
 import { onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import App from "../App";
 import { ApiProblem, api } from "../api/client";
 import type { MeResponse, Role } from "../api/model";
 import type { Answer } from "../test/harness";
@@ -30,7 +32,7 @@ vi.mock("../api/client", async (importOriginal) => {
 
 const apiMock = vi.mocked(api);
 
-const PAGE = "/admin/reflections";
+const PAGE = "/admin/homes";
 const LIST = "/reflection/takeovers";
 const OLD = "https://old.example.com";
 const OLDER = "https://older.example.com";
@@ -294,6 +296,26 @@ describe("opening the page", () => {
     expect(sent()).toEqual([]);
   });
 
+  it("the old address leads to the page with its query", async () => {
+    serve();
+    let at = "";
+    function Where() {
+      const { pathname, search, hash } = useLocation();
+      at = pathname + search + hash;
+      return null;
+    }
+    render(
+      <MemoryRouter initialEntries={["/admin/reflections?keep=1#here"]}>
+        <App />
+        <Where />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Move homes here" }),
+    ).toBeVisible();
+    expect(at).toBe("/admin/homes?keep=1#here");
+  });
+
   it("sends one request, also with a takeover that runs", async () => {
     put("eng");
     put("ops", OLD, WAITING);
@@ -302,7 +324,7 @@ describe("opening the page", () => {
     expect(
       await screen.findByRole("heading", {
         level: 1,
-        name: "Take over Reflections",
+        name: "Move homes here",
       }),
     ).toBeVisible();
     await list();

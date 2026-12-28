@@ -1,6 +1,7 @@
 /**
  * One domain's Reflection takeover: its status, kept fresh while something
- * runs, and the four things an instance admin can do about it.
+ * runs, and the four things an instance admin can do about it. The move of the
+ * evolve home alone (`kind`) is followed the same way; it has no choices.
  *
  * One mutation for all four, because they exclude each other: while one is on
  * its way nothing else can be pressed, and the last failure belongs to the
@@ -14,15 +15,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { syncStatusKey } from "../api/admin";
 import { ApiProblem, isUnanswered } from "../api/client";
 import { manifestKey } from "../api/domain";
+import { HOME_MOVES } from "../api/homeMoves";
+import type { HomeKind } from "../api/homeMoves";
 import { invalidateReflection } from "../api/reflectionDomains";
 import {
   LOOKING_POLL_MS,
-  TAKEOVERS_KEY,
-  cancelTakeover,
-  fetchTakeover,
   resolveTakeover,
-  startTakeover,
-  takeoverKey,
   takeoverPollMs,
 } from "../api/reflectionTakeover";
 import type {
@@ -79,12 +77,16 @@ type Press =
   | { act: "start"; confirmed: ConfirmedTakeover }
   | { act: Exclude<TakeoverAct, "start"> };
 
-function send(domain: string, press: Press): Promise<ReflectionTakeover> {
+function send(
+  kind: HomeKind,
+  domain: string,
+  press: Press,
+): Promise<ReflectionTakeover> {
   switch (press.act) {
     case "start":
-      return startTakeover(domain, press.confirmed);
+      return HOME_MOVES[kind].start(domain, press.confirmed);
     case "cancel":
-      return cancelTakeover(domain);
+      return HOME_MOVES[kind].cancel(domain);
     default:
       return resolveTakeover(domain, press.act);
   }
@@ -120,13 +122,15 @@ export function useReflectionTakeover(
   domain: string,
   enabled: boolean,
   freshMs = 0,
+  kind: HomeKind = "reflection",
 ): ReflectionTakeoverState {
+  const { listKey, statusKey, fetchStatus } = HOME_MOVES[kind];
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState<Failure | null>(null);
   const looking = failure?.outcome === "looking";
   const status = useQuery({
-    queryKey: takeoverKey(domain),
-    queryFn: () => fetchTakeover(domain),
+    queryKey: statusKey(domain),
+    queryFn: () => fetchStatus(domain),
     enabled,
     staleTime: freshMs,
     refetchInterval: (query) => {
@@ -144,13 +148,13 @@ export function useReflectionTakeover(
 
   const press = useMutation({
     mutationFn: ({ press }: { press: Press; mark: string | undefined }) =>
-      send(domain, press),
+      send(kind, domain, press),
     retry: false,
     // Offline it fails at once, as a lost answer. Kept for later, it would go
     // out when nobody expects it any more.
     networkMode: "always",
     onSuccess: (answer) => {
-      const queryKey = takeoverKey(domain);
+      const queryKey = statusKey(domain);
       // A read that left before this answer would put the old step back.
       void queryClient.cancelQueries({ queryKey, exact: true });
       queryClient.setQueryData(queryKey, answer);
@@ -166,7 +170,7 @@ export function useReflectionTakeover(
       // A refusal often means that the step moved on meanwhile. Only what this
       // read brings still belongs to the press.
       void refreshAfterWrite(queryClient, {
-        queryKey: takeoverKey(domain),
+        queryKey: statusKey(domain),
       }).then(() => {
         setFailure((was) =>
           was?.error === error && was.outcome === "refused"
@@ -174,7 +178,7 @@ export function useReflectionTakeover(
             : was,
         );
       });
-      void refreshAfterWrite(queryClient, { queryKey: TAKEOVERS_KEY });
+      void refreshAfterWrite(queryClient, { queryKey: listKey });
     },
   });
 
@@ -199,6 +203,7 @@ export function useReflectionTakeover(
 
   // Once the home or the folder changed, everything drawn from them is old:
   // the Reflection and its state, the MANIFEST's policies and the sync card.
+  // The evolve home is not the Reflection's, but says where the loop runs.
   const seen = useRef(mark);
   useEffect(() => {
     const before = seen.current;
@@ -207,13 +212,24 @@ export function useReflectionTakeover(
       return;
     }
     // The list of all domains names the step too.
-    void refreshAfterWrite(queryClient, { queryKey: TAKEOVERS_KEY });
-    if (step === "restoring" || step === "done" || step === "backup_held") {
+    void refreshAfterWrite(queryClient, { queryKey: listKey });
+    if (kind === "evolve") {
+      void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
+      void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
+      void refreshAfterWrite(queryClient, {
+        // Whatever was asked for (`automationKey`).
+        queryKey: ["automation", domain],
+      });
+    } else if (
+      step === "restoring" ||
+      step === "done" ||
+      step === "backup_held"
+    ) {
       invalidateReflection(queryClient, domain);
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
     }
-  }, [domain, mark, queryClient, step]);
+  }, [domain, kind, listKey, mark, queryClient, step]);
 
   const { refetch } = status;
   const read = useCallback(async () => {
@@ -225,7 +241,7 @@ export function useReflectionTakeover(
     setFailure(null);
     // From the cache: right after a `read` its answer is not drawn yet.
     const pressedAt = markOf(
-      queryClient.getQueryData<ReflectionTakeover>(takeoverKey(domain)),
+      queryClient.getQueryData<ReflectionTakeover>(statusKey(domain)),
     );
     press.mutate(
       { press: what, mark: pressedAt },

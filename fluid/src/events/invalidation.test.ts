@@ -165,4 +165,14 @@ describe("the invalidation table", () => {
     expect(has(keys, ["reflection-takeovers"])).toBe(true);
     expect(has(keysForEngram(change()), ["reflection-takeovers"])).toBe(false);
   });
+
+  it("a MANIFEST.md change also reaches the moves of evolve homes, the list and the domain's own", () => {
+    const moved = keysForEngram(change({ path: "MANIFEST.md" }));
+    for (const key of [["evolve-home-moves"], ["evolve-home-move", "eng"]]) {
+      expect(has(moved, key), JSON.stringify(key)).toBe(true);
+      expect(has(keysForEngram(change()), key), JSON.stringify(key)).toBe(
+        false,
+      );
+    }
+  });
 });

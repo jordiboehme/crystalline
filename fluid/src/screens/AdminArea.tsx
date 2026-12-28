@@ -32,8 +32,8 @@ import { copyText, useSaid } from "../components/useSaid";
 import {
   adminAgentsRoute,
   adminGeneralRoute,
+  adminHomesRoute,
   adminInvitesRoute,
-  adminReflectionsRoute,
   githubSettingsRoute,
   maintenanceRoute,
   usersRoute,
@@ -60,7 +60,7 @@ const PAGES: readonly AdminPage[] = [
     label: "GitHub connection",
     warm: PREFETCH.github,
   },
-  { to: adminReflectionsRoute(), label: "Take over Reflections" },
+  { to: adminHomesRoute(), label: "Move homes here" },
 ];
 
 export default function AdminArea() {

@@ -82,7 +82,7 @@ describe("the Administration area", () => {
       "Agents",
       "Invites",
       "GitHub connection",
-      "Take over Reflections",
+      "Move homes here",
     ]) {
       expect(
         within(nav).getByRole("link", { name: other }),
@@ -114,7 +114,7 @@ describe("the Administration area", () => {
       Agents: "/admin/agents",
       Invites: "/admin/invites",
       "GitHub connection": "/admin/github",
-      "Take over Reflections": "/admin/reflections",
+      "Move homes here": "/admin/homes",
       Maintenance: "/maintenance",
     });
     // The select that stands in for the navigation at drawer width names
@@ -206,6 +206,7 @@ describe("the Administration area", () => {
     "/admin/general",
     "/admin/users",
     "/admin/github",
+    "/admin/homes",
     "/admin/reflections",
   ])("is not there for a non-admin at %s", async (address) => {
     serveAs("editor");

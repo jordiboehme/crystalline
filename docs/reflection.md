@@ -528,13 +528,15 @@ After a stopped restore, the pages here are the old folder of this server, which
 
 ### Take over several domains
 
-Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
+Open "Move homes here" in Administration (`/admin/homes`) and keep the choice "Reflections". It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
 
 1. Select the domains and press "Check selected". The server downloads each backup and shows what would change. Nothing is changed yet.
 2. Under "Confirm the takeover", type the address of the old server and press the button for its domains. You confirm once for each old server.
 3. The page starts the domains one after another. Keep it open until every start is sent. When you leave it, the rest is not started.
 
 A domain that fails does not stop the others. Each row shows how its domain goes on.
+
+To move only the evolve home, see [One evolve runner per team domain](teams.md#one-evolve-runner-per-team-domain).
 
 ### Restore on the home itself
 
