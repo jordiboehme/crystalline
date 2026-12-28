@@ -57,8 +57,24 @@ if [ -n "$file" ]; then
 fi
 
 # The login Claude Code takes before the subscription, the first one first.
+# A cloud provider comes before every other login. 0, false and empty count as
+# off. The list is the one in crates/cli/src/automation/usage.rs.
 paid=''
-if [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+value=''
+for name in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
+  CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_MANTLE; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    '' | 0 | [Ff][Aa][Ll][Ss][Ee]) ;;
+    *)
+      paid="$name"
+      break
+      ;;
+  esac
+done
+if [ -n "$paid" ]; then
+  :
+elif [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
   paid=ANTHROPIC_AUTH_TOKEN
 elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   paid=ANTHROPIC_API_KEY

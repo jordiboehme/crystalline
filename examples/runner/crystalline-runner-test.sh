@@ -214,6 +214,32 @@ run 7 ANTHROPIC_AUTH_TOKEN="$key" -- reflect
 says 'Login: ANTHROPIC_AUTH_TOKEN, paid per call.'
 got "ANTHROPIC_AUTH_TOKEN=$key"
 
+# The cloud providers, the same list as in crates/cli/src/automation/usage.rs.
+for switch in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
+  CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_MANTLE; do
+  begin "only $switch"
+  run 7 "$switch=1" -- reflect
+  says "Login: $switch, paid per call."
+  silent_on Warning
+  got "$switch=1"
+  begin "token and $switch"
+  run 7 CLAUDE_CODE_OAUTH_TOKEN_FILE="$tmp/token" "$switch=true" -- reflect
+  says "Warning: $switch is set too. Claude Code uses it instead of your subscription, and every call costs money."
+done
+for off in '' 0 false FALSE; do
+  begin "token and a provider switched off with '$off'"
+  run 7 CLAUDE_CODE_OAUTH_TOKEN_FILE="$tmp/token" CLAUDE_CODE_USE_BEDROCK="$off" -- reflect
+  silent_on Warning
+  begin "only a provider switched off with '$off'"
+  run 2 CLAUDE_CODE_USE_BEDROCK="$off" -- reflect
+  says "$no_login"
+done
+begin 'a provider beside both paid logins and the token'
+run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" ANTHROPIC_API_KEY="$key" ANTHROPIC_AUTH_TOKEN="$key" \
+  CLAUDE_CODE_USE_VERTEX=1 -- reflect
+says_part 'Warning: CLAUDE_CODE_USE_VERTEX is set too.'
+silent_on 'Warning: ANTHROPIC'
+
 # Claude Code.
 begin 'Claude Code does not start'
 : >"$tmp/state/claude-broken"
