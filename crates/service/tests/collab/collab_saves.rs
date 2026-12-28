@@ -533,10 +533,11 @@ async fn a_flush_with_nothing_to_save_is_answered_to_the_asker_and_writes_nothin
     // after the reconnect. The room holds nothing unsaved, so it says so.
     let (tmp, engine, _scratch) = engine_fixture().await;
     let path = tmp.path().join("eng/alpha.md");
-    let sessions = CollabSessions::new(engine);
+    let sessions = CollabSessions::new(engine.clone());
     let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
     let mut other = sessions.join("eng", "alpha", None).await.unwrap();
     let doc = sync_client(&joined).await;
+    let loaded = engine.changes().last_id();
     append_line(&joined, &doc, "saved while away").await;
     joined
         .session
@@ -546,6 +547,9 @@ async fn a_flush_with_nothing_to_save_is_answered_to_the_asker_and_writes_nothin
     assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
     assert_eq!(next_control(&mut other.rx).await, saved);
     let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+    // The save made a revision: every one is announced to the open tabs.
+    let revision = engine.changes().last_id();
+    assert_ne!(revision, loaded);
 
     // The same receipt as the save's own, and again when asked again.
     assert_eq!(flush_answers(&joined).await, std::slice::from_ref(&saved));
@@ -557,13 +561,14 @@ async fn a_flush_with_nothing_to_save_is_answered_to_the_asker_and_writes_nothin
         written,
         "the file is not touched"
     );
+    assert_eq!(engine.changes().last_id(), revision, "and no new revision");
     // Nobody else asked, so nobody else is told.
     assert!(other.rx.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn a_flush_gets_no_receipt_for_text_that_is_not_saved() {
-    let (_tmp, engine, _scratch) = engine_fixture().await;
+    let (tmp, engine, _scratch) = engine_fixture().await;
     let sessions = CollabSessions::new(engine);
     let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
     let doc = sync_client(&joined).await;
@@ -600,6 +605,31 @@ async fn a_flush_gets_no_receipt_for_text_that_is_not_saved() {
         next_control(&mut joined.rx).await,
         Control::Saved { .. }
     ));
+
+    // The file is deleted and the room accepts it. The room still holds what
+    // it saved last, but no file does.
+    std::fs::remove_file(tmp.path().join("eng/alpha.md")).unwrap();
+    append_line(&joined, &doc, "typed after the deletion").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Conflict { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
+    replace_all(&joined, &doc, &good).await;
+    let theirs = Control::Resolve {
+        choice: "theirs".into(),
+    };
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&theirs))
+        .await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Closed { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
 
     // Over: nothing is promised any more.
     joined.session.poison().await;
