@@ -14,7 +14,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { ENGRAM_ROW_HEIGHT, EngramList } from "./EngramList";
@@ -561,6 +561,63 @@ describe("the lower edge of the engram list", () => {
       await screen.findByRole("button", { name: "Try again" }),
     ).toBeVisible();
     expect(fade()).toBeNull();
+  });
+});
+
+describe("the row height and the text size", () => {
+  const root = document.documentElement;
+  const Observer = globalThis.ResizeObserver;
+  afterEach(() => {
+    root.style.fontSize = "";
+    globalThis.ResizeObserver = Observer;
+  });
+
+  function list() {
+    return (
+      <EngramList
+        queryKey={["test", "size"]}
+        loadPage={() => Promise.resolve(numberedPage(1, PAGE_SIZE))}
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />
+    );
+  }
+
+  it("grows the rows with the browser's text size", async () => {
+    root.style.fontSize = "32px";
+    mount(list());
+    const link = await screen.findByRole("link", { name: /Alpha 1,/ });
+    const item = link.parentElement;
+    expect(item?.style.height).toBe("152px");
+    expect(item?.style.transform).toBe("translateY(152px)");
+    expect(screen.getByRole("list", { name: "Engrams" }).style.height).toBe(
+      `${String(PAGE_SIZE * 152)}px`,
+    );
+  });
+
+  it("measures again when the text size changes", async () => {
+    const watching: ResizeObserverCallback[] = [];
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        watching.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    mount(list());
+    const link = await screen.findByRole("link", { name: /Alpha 1,/ });
+    expect(link.parentElement?.style.transform).toBe("translateY(76px)");
+
+    root.style.fontSize = "24px";
+    act(() => {
+      watching.forEach((callback) => {
+        callback([], new Observer(() => undefined));
+      });
+    });
+    expect(link.parentElement?.style.height).toBe("114px");
+    expect(link.parentElement?.style.transform).toBe("translateY(114px)");
   });
 });
 

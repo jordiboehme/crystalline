@@ -1110,9 +1110,9 @@ describe("the domain screen", () => {
   it("counts no MANIFEST among the matches, and says when it is listed", async () => {
     serve(withManifestRow());
 
-    // The MANIFEST has no tag, so the filter leaves it out: 2 of the 2.
+    // One engram has the tag, and the MANIFEST has none.
     const tagged = renderApp("/d/eng?tags=eng");
-    expect(await screen.findByText(/^\d+ of 2 engrams$/)).toBeVisible();
+    expect(await screen.findByText("1 of 2 engrams")).toBeVisible();
     tagged.unmount();
 
     const current = renderApp("/d/eng?status=current");
@@ -1127,16 +1127,19 @@ describe("the domain screen", () => {
     ).toBeVisible();
   });
 
-  it("asks for the MANIFEST when a long filtered list may still hold it", async () => {
+  /** 61 match with the MANIFEST, which is on a page not loaded yet. */
+  function withLongFilteredList(question?: Answer): Record<string, Answer> {
     const routes = withManifestRow();
     const listing = routes["/domains/eng/engrams"] as (
       path: string,
     ) => Record<string, unknown>;
-    serve({
+    return {
       ...routes,
       "/domains/eng/engrams": (path) => {
+        if (question !== undefined && path.includes("type=manifest")) {
+          return question(path);
+        }
         const page = listing(path);
-        // 61 match with the MANIFEST, which is on a later page.
         return path.includes("status=current") && !path.includes("type=")
           ? {
               ...page,
@@ -1149,12 +1152,169 @@ describe("the domain screen", () => {
             ? page
             : { ...page, total: 61 };
       },
-    });
+    };
+  }
+
+  /** The requests that asked for the MANIFEST of a filtered list. */
+  function manifestQuestions(): string[] {
+    return apiMock.mock.calls
+      .map(([path]) => path)
+      .filter((path) => path.includes("type=manifest"));
+  }
+
+  /** The line beside the Engrams heading that says how many match. */
+  function countLine(engrams: HTMLElement): HTMLElement {
+    const beside = within(engrams).getByRole("heading", {
+      level: 2,
+      name: "Engrams",
+    }).nextElementSibling;
+    if (!(beside instanceof HTMLElement)) {
+      throw new Error("no line stands beside the heading");
+    }
+    expect(beside).toHaveAttribute("role", "status");
+    return beside;
+  }
+
+  it("asks for the MANIFEST when a long filtered list may still hold it", async () => {
+    serve(withLongFilteredList());
 
     renderApp("/d/eng?status=current");
     expect(
       await screen.findByText("60 of 60 engrams, and the MANIFEST"),
     ).toBeVisible();
+  });
+
+  it("shows no number before the MANIFEST question is answered", async () => {
+    let answer: (page: unknown) => void = () => undefined;
+    const asked = new Promise<unknown>((resolve) => {
+      answer = resolve;
+    });
+    serve(withLongFilteredList(() => asked));
+
+    renderApp("/d/eng?status=current");
+    const engrams = await screen.findByRole("region", { name: "Engrams" });
+    await within(engrams).findByRole("link", { name: /Alpha/ });
+    await waitFor(() => {
+      expect(manifestQuestions()).toHaveLength(1);
+    });
+    const count = countLine(engrams);
+    expect(count).toBeEmptyDOMElement();
+
+    const listing = withManifestRow()["/domains/eng/engrams"] as Answer;
+    answer(listing("?type=manifest"));
+    await waitFor(() => {
+      expect(count).toHaveTextContent("60 of 60 engrams, and the MANIFEST");
+    });
+  });
+
+  it("says how many match when another read behind the count fails", async () => {
+    const broken = () => {
+      throw new ApiProblem(500, "internal", "the read broke");
+    };
+    const routes = withManifestRow();
+
+    // The unfiltered listing: how many there are at all stays unknown.
+    const listing = routes["/domains/eng/engrams"] as Answer;
+    serve({
+      ...routes,
+      "/domains/eng/engrams": (path) =>
+        path.includes("status=") ? listing(path) : broken(),
+    });
+    const all = renderApp("/d/eng?status=current");
+    expect(await screen.findByText("3 match")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    all.unmount();
+
+    // The root tree: which row is the MANIFEST stays unknown.
+    serve({ ...routes, "/domains/eng/tree": broken });
+    const tree = renderApp("/d/eng?type=manifest");
+    expect(await screen.findByText("1 matches")).toBeVisible();
+    tree.unmount();
+
+    // The MANIFEST question itself.
+    serve(withLongFilteredList(broken));
+    renderApp("/d/eng?status=current");
+    expect(await screen.findByText("61 match")).toBeVisible();
+  });
+
+  it("says no number when the filtered list itself fails", async () => {
+    serve({
+      "/domains/eng/engrams": (path) => {
+        if (path.includes("status=")) {
+          throw new ApiProblem(500, "internal", "the read broke");
+        }
+        return engramsResponse(path);
+      },
+    });
+    renderApp("/d/eng?status=current");
+    const engrams = await screen.findByRole("region", { name: "Engrams" });
+    expect(await within(engrams).findByText(/the read broke/)).toBeVisible();
+    expect(countLine(engrams)).toBeEmptyDOMElement();
+  });
+
+  it("keeps the count in a new order and asks no question again", async () => {
+    const routes = withLongFilteredList();
+    const listing = routes["/domains/eng/engrams"] as Answer;
+    serve({
+      ...routes,
+      // The lists in the new order never arrive.
+      "/domains/eng/engrams": (path) =>
+        path.includes("dir=asc") ? new Promise(() => undefined) : listing(path),
+    });
+    renderApp("/d/eng?status=current");
+    const words = "60 of 60 engrams, and the MANIFEST";
+    const count = await screen.findByText(words);
+    expect(manifestQuestions()).toHaveLength(1);
+
+    // Every change of the line is one a screen reader reads out.
+    const said: string[] = [];
+    const watch = new MutationObserver(() => {
+      said.push(count.textContent);
+    });
+    watch.observe(count, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Order: Newest first" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Oldest first" }),
+    );
+    await waitFor(() => {
+      expect(
+        apiMock.mock.calls.some(
+          ([path]) => path.includes("dir=asc") && path.includes("status="),
+        ),
+      ).toBe(true);
+    });
+    expect(count).toHaveTextContent(words);
+    expect(said).toEqual([]);
+    expect(manifestQuestions()).toHaveLength(1);
+    watch.disconnect();
+  });
+
+  it("does not keep the count of another filter", async () => {
+    const listing = withManifestRow()["/domains/eng/engrams"] as Answer;
+    serve({
+      ...withManifestRow(),
+      "/domains/eng/engrams": (path) =>
+        path.includes("status=draft")
+          ? new Promise(() => undefined)
+          : listing(path),
+    });
+    renderApp("/d/eng?status=current");
+    const count = await screen.findByText("2 of 2 engrams, and the MANIFEST");
+    const status = screen.getByRole("combobox", { name: "Status" });
+    await userEvent.clear(status);
+    await userEvent.type(status, "draft");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(count).toBeEmptyDOMElement();
+    });
   });
 
   it("breaks a long word in the names and headings over the prose", async () => {

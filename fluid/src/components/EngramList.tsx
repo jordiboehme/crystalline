@@ -12,12 +12,13 @@
  *
  * Rows are a fixed height on purpose. A measured row would let a long title
  * push the list around while a reader scrolls it, and the row is built to
- * truncate instead: everything a row says is one line of it.
+ * truncate instead: everything a row says is one line of it. The height
+ * follows the browser's text size alone.
  */
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 
@@ -33,8 +34,25 @@ import { Loading } from "./Loading";
 import { BUTTON, Chip, statusVariant } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
-/** How tall one row is, in pixels. The tests scroll by it, so it is exported. */
+/**
+ * How tall one row is, in pixels, at the browser's default text size. The
+ * tests scroll by it, so it is exported.
+ */
 export const ENGRAM_ROW_HEIGHT = 76;
+
+/** The root font size `ENGRAM_ROW_HEIGHT` is meant for. */
+const DEFAULT_ROOT_SIZE = 16;
+
+/**
+ * How tall one row is now: a reader who set larger text in the browser gets
+ * rows that grow with it, so two neighbours never run into each other.
+ */
+function rowHeight(): number {
+  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(root)
+    ? (ENGRAM_ROW_HEIGHT * root) / DEFAULT_ROOT_SIZE
+    : ENGRAM_ROW_HEIGHT;
+}
 
 /**
  * How many of a row's tags are drawn before the rest become a count.
@@ -100,8 +118,8 @@ export interface EngramListProps {
 }
 
 /** Whether some of `count` rows are left below the lower edge of `box`. */
-function rowsBelow(box: HTMLElement, count: number): boolean {
-  return count * ENGRAM_ROW_HEIGHT - box.scrollTop - box.clientHeight > 1;
+function rowsBelow(box: HTMLElement, count: number, height: number): boolean {
+  return count * height - box.scrollTop - box.clientHeight > 1;
 }
 
 export function EngramList({
@@ -117,6 +135,9 @@ export function EngramList({
   skip,
 }: EngramListProps) {
   const scroller = useRef<HTMLDivElement>(null);
+  // One rem wide, so it resizes when the browser's text size changes.
+  const ruler = useRef<HTMLSpanElement>(null);
+  const [height, setHeight] = useState(rowHeight);
 
   const query = useInfiniteQuery({
     queryKey,
@@ -144,9 +165,13 @@ export function EngramList({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ENGRAM_ROW_HEIGHT,
+    estimateSize: () => height,
     overscan: OVERSCAN,
   });
+  // The virtualizer keeps the sizes it has read until it is told.
+  useLayoutEffect(() => {
+    virtualizer.measure();
+  }, [virtualizer, height]);
   const drawn = virtualizer.getVirtualItems();
 
   // Whether the box had to scroll, which is the one condition the sign-off at
@@ -162,8 +187,9 @@ export function EngramList({
       return;
     }
     const measure = () => {
+      setHeight(rowHeight());
       setScrolled(box.scrollHeight - box.clientHeight > 1);
-      setBelow(rowsBelow(box, rows.length));
+      setBelow(rowsBelow(box, rows.length, height));
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -171,10 +197,13 @@ export function EngramList({
     }
     const observer = new ResizeObserver(measure);
     observer.observe(box);
+    if (ruler.current !== null) {
+      observer.observe(ruler.current);
+    }
     return () => {
       observer.disconnect();
     };
-  }, [rows.length]);
+  }, [rows.length, height]);
 
   // Reaching the last row is the request for the next page. Watching the drawn
   // window rather than a scroll handler is what makes that true whatever moved
@@ -248,12 +277,17 @@ export function EngramList({
         capping rather than fixing is all the virtualizer needs.
       */}
       <div className="relative">
+        <span
+          ref={ruler}
+          aria-hidden="true"
+          className="invisible absolute h-px w-4"
+        />
         <div
           ref={scroller}
           // Takes the focus from "Try again", which goes away on success.
           tabIndex={-1}
           onScroll={(event) => {
-            setBelow(rowsBelow(event.currentTarget, rows.length));
+            setBelow(rowsBelow(event.currentTarget, rows.length, height));
           }}
           // The scroll padding keeps a row the keyboard reaches off the fade.
           className={`max-h-[60vh] scroll-pb-8 overflow-y-auto ${
@@ -279,6 +313,7 @@ export function EngramList({
                   key={`${row.domain}/${row.permalink}`}
                   row={row}
                   offset={item.start}
+                  height={height}
                   highlight={highlight}
                   showDomain={showDomain}
                   plain={plain}
@@ -342,12 +377,14 @@ export function EngramList({
 function Row({
   row,
   offset,
+  height,
   highlight,
   showDomain,
   plain,
 }: {
   row: EngramRow;
   offset: number;
+  height: number;
   highlight: string[];
   showDomain: boolean;
   plain: boolean;
@@ -361,6 +398,7 @@ function Row({
       <PlainRow
         row={row}
         offset={offset}
+        height={height}
         path={path}
         retired={retired}
         tags={tags}
@@ -372,7 +410,7 @@ function Row({
     <li
       className={`absolute top-0 left-0 w-full px-1 ${retired ? RETIRED_CLASS : ""}`}
       style={{
-        height: `${String(ENGRAM_ROW_HEIGHT)}px`,
+        height: `${String(height)}px`,
         transform: `translateY(${String(offset)}px)`,
       }}
     >
@@ -447,6 +485,7 @@ function Row({
 function PlainRow({
   row,
   offset,
+  height,
   path,
   retired,
   tags,
@@ -454,6 +493,7 @@ function PlainRow({
 }: {
   row: EngramRow;
   offset: number;
+  height: number;
   path: string;
   retired: boolean;
   tags: string[];
@@ -465,7 +505,7 @@ function PlainRow({
     <li
       className={`absolute top-0 left-0 w-full border-b border-hair ${retired ? RETIRED_CLASS : ""}`}
       style={{
-        height: `${String(ENGRAM_ROW_HEIGHT)}px`,
+        height: `${String(height)}px`,
         transform: `translateY(${String(offset)}px)`,
       }}
     >

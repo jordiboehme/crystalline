@@ -92,6 +92,7 @@ import type {
 import {
   NO_FILTERS,
   domainEngramsKey,
+  domainEngramsRoot,
   fetchDomainEngrams,
   hasFilters,
   hasNextPage,
@@ -132,7 +133,11 @@ import {
 import { slugAssigner } from "../anchors";
 import { MissingOrReflection } from "./DomainMissing";
 import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
-import { orderQuery, useEngramsOrder } from "../engramsOrder";
+import {
+  DEFAULT_ENGRAMS_ORDER,
+  orderQuery,
+  useEngramsOrder,
+} from "../engramsOrder";
 import { frontmatterFilters } from "../filters";
 import { isWebAddress, plural } from "../format";
 import { statusLabelWords } from "../markdown/statusText";
@@ -1757,13 +1762,29 @@ function EngramsSection({
   );
 }
 
+/** What the count of a filtered list has read for one filter. */
+interface CountFacts {
+  /** The domain and the filter these belong to, whatever the order. */
+  of: string;
+  /** How many rows match, a MANIFEST among them included. */
+  matched: number | undefined;
+  /** How many engrams the domain has, the MANIFEST left out. */
+  all: number | undefined;
+  /** Whether the MANIFEST is one of the matching rows. */
+  listed: boolean | undefined;
+}
+
 /**
  * How many of the domain's engrams match the filter: "12 of 72 engrams".
  *
  * The MANIFEST is the domain's page and not one of its engrams, so neither
  * number counts it. A filter still finds it, and the line says so then. In a
  * list with more pages than are loaded it may be on a later one, so then it is
- * asked for by itself. No number stands here until all of that is known.
+ * asked for by itself. No number stands here until all of that is known, or
+ * until a read has failed: then it says how many rows match, and no more.
+ *
+ * A new order changes none of it, so what was read before stands until the
+ * list in the new order says it again.
  */
 function FilterCount({
   domain,
@@ -1774,51 +1795,89 @@ function FilterCount({
   filters: EngramFilters;
   listingOrder: ListingOrder;
 }) {
-  const root = useQuery(treeQuery(domain, "")).data;
-  const manifest = root?.manifestPermalink ?? null;
-  const all = useInfiniteQuery(listingQuery(domain, NO_FILTERS, listingOrder))
-    .data?.pages[0]?.total;
+  const root = useQuery(treeQuery(domain, ""));
+  const every = useInfiniteQuery(
+    listingQuery(domain, NO_FILTERS, listingOrder),
+  );
   const matching = useInfiniteQuery(
     listingQuery(domain, filters, listingOrder),
   );
-  const pages = matching.data?.pages ?? [];
-  const matched = pages[0]?.total;
+  const manifest = root.data?.manifestPermalink ?? null;
+  const pages = matching.data?.pages;
   const isManifest = (row: EngramRow) => row.permalink === manifest;
-  const loaded = pages.some((page) => page.hits.some(isManifest));
+  const loaded = pages?.some((page) => page.hits.some(isManifest)) === true;
   const ask =
     manifest !== null &&
     filters.type === null &&
     matching.hasNextPage &&
     !loaded;
+  const { type, status, tags, path } = filters;
   const asked = useQuery({
+    // Not the order: the answer is the same in every one.
     queryKey: [
-      ...domainEngramsKey(domain, filters, listingOrder),
+      ...domainEngramsRoot(domain),
       "the MANIFEST",
+      status,
+      tags,
+      path,
     ],
     queryFn: () =>
       fetchDomainEngrams(
         domain,
         { ...filters, type: "manifest" },
         1,
-        listingOrder,
+        orderQuery(DEFAULT_ENGRAMS_ORDER),
       ),
     enabled: ask,
   });
-  const listed = loaded || (ask && asked.data?.hits.some(isManifest) === true);
-  const known =
-    root !== undefined &&
-    all !== undefined &&
-    matched !== undefined &&
-    (!ask || asked.data !== undefined);
+
+  const total = every.data?.pages[0]?.total;
+  const now: CountFacts = {
+    of: JSON.stringify([domain, type, status, tags, path]),
+    matched: pages?.[0]?.total,
+    all:
+      root.data === undefined || total === undefined
+        ? undefined
+        : total - (manifest === null ? 0 : 1),
+    listed:
+      root.data === undefined || pages === undefined
+        ? undefined
+        : loaded || (ask ? asked.data?.hits.some(isManifest) : false),
+  };
+  const [kept, setKept] = useState(now);
+  const before = kept.of === now.of ? kept : now;
+  const facts: CountFacts = {
+    of: now.of,
+    matched: now.matched ?? before.matched,
+    all: now.all ?? before.all,
+    listed: now.listed ?? before.listed,
+  };
+  if (
+    kept.of !== facts.of ||
+    kept.matched !== facts.matched ||
+    kept.all !== facts.all ||
+    kept.listed !== facts.listed
+  ) {
+    setKept(facts);
+  }
+
+  const { matched, all, listed } = facts;
+  // Counted by its failures, so a read that is tried again says no less.
+  const failed = [root, every, asked].some(
+    (read) => read.data === undefined && read.errorUpdateCount > 0,
+  );
+  let words = "";
+  if (matched === undefined || matching.isLoadingError) {
+    // The list is not there, or says itself what went wrong.
+  } else if (all !== undefined && listed !== undefined) {
+    words = `${String(matched - (listed ? 1 : 0))} of ${plural(all, "engram", "engrams")}${listed ? ", and the MANIFEST" : ""}`;
+  } else if (failed) {
+    words = plural(matched, "matches", "match");
+  }
   return (
     // Here before its words are, so a screen reader hears them arrive.
     <p role="status" className="text-sm text-muted tabular-nums">
-      {known &&
-        `${String(matched - (listed ? 1 : 0))} of ${plural(
-          all - (manifest === null ? 0 : 1),
-          "engram",
-          "engrams",
-        )}${listed ? ", and the MANIFEST" : ""}`}
+      {words}
     </p>
   );
 }
