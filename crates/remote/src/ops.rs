@@ -1536,6 +1536,28 @@ pub async fn status(
     settle_owed_link: bool,
     reflection: crystalline_core::ReflectionMode,
 ) -> Result<OriginStatusReport, RemoteError> {
+    status_with_changes(
+        spec,
+        domain_root,
+        state_dir,
+        probe,
+        settle_owed_link,
+        reflection,
+    )
+    .await
+    .map(|(report, _)| report)
+}
+
+/// [`status`], with the local changes its count was taken from, so a caller
+/// that also lists them reads the working tree once rather than twice.
+pub async fn status_with_changes(
+    spec: &OriginSpec,
+    domain_root: &Path,
+    state_dir: &Path,
+    probe: Option<&dyn Provider>,
+    settle_owed_link: bool,
+    reflection: crystalline_core::ReflectionMode,
+) -> Result<(OriginStatusReport, LocalChanges), RemoteError> {
     let mut state = OriginState::load(state_dir)?.ok_or_else(|| {
         RemoteError::Refused(
             "this domain has no origin state; add the domain from its origin first".to_string(),
@@ -1692,13 +1714,13 @@ pub async fn status(
         .map(|p| p.number)
         .collect();
 
-    Ok(OriginStatusReport {
+    let report = OriginStatusReport {
         repo: state.repo.clone(),
         branch: state.branch.clone(),
         base_commit: state.base_commit.clone(),
         behind,
         local_changes: local.substantive_count(),
-        skipped_large: local.skipped_large,
+        skipped_large: local.skipped_large.clone(),
         open_proposals,
         declined_proposals,
         merged_unconsumed,
@@ -1721,7 +1743,8 @@ pub async fn status(
             .filter(|b| b.kept.is_some())
             .cloned()
             .collect(),
-    })
+    };
+    Ok((report, local))
 }
 
 /// The recorded layers that still carry an OPEN layer above them, in chain
