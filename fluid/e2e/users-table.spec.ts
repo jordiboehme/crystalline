@@ -181,6 +181,9 @@ test("the table fits the Administration column at a laptop's width", async ({
   const off = `${stem}-viewer`;
   await page.goto(`admin/users/${off}`);
   await page.getByRole("button", { name: `Deactivate ${off}` }).click();
+  await page
+    .getByRole("button", { name: `Confirm deactivate of ${off}` })
+    .click();
   await expect(
     page.getByRole("button", { name: `Reactivate ${off}` }),
   ).toBeVisible();

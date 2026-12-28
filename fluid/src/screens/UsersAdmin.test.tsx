@@ -808,14 +808,130 @@ describe("an account's detail panel", () => {
     });
   });
 
-  it("unlinks GitHub and passes on the warning", async () => {
-    serveAs("admin", {
-      "/users/eddy/github-link": () => ({
-        linked: false,
-        unlinked: true,
-        warning: "unlinked here; revoke it in your GitHub settings",
-      }),
+  it("deactivate asks first and says what ends, reactivate is one press", async () => {
+    let disabled = false;
+    const sent: unknown[] = [];
+    serveAs(
+      "admin",
+      {
+        "/users/nora": (_path, init) => {
+          const body = JSON.parse(init?.body as string) as {
+            disabled: boolean;
+          };
+          sent.push(body);
+          disabled = body.disabled;
+          return { user: { ...account("nora"), disabled } };
+        },
+      },
+      {
+        nora: () => ({
+          ...detailOf("nora"),
+          user: { ...account("nora"), disabled },
+        }),
+      },
+    );
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
     });
+    await userEvent.click(button);
+    expect(sent).toEqual([]);
+    const text = "Signs nora out and ends the agent connections.";
+    expect(within(panel).getByText(text)).toBeVisible();
+    await userEvent.click(within(panel).getByRole("button", { name: "Keep" }));
+    expect(button).toHaveFocus();
+    expect(within(panel).queryByText(text)).toBeNull();
+
+    await userEvent.click(button);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm deactivate of nora" }),
+    );
+    expect(
+      await within(panel).findByText("Deactivated Nora (nora)."),
+    ).toBeVisible();
+    expect(sent).toEqual([{ disabled: true }]);
+    // The same button, which now does the other thing at one press.
+    expect(button).toHaveAccessibleName("Reactivate nora");
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    expect(
+      await within(panel).findByText("Reactivated Nora (nora)."),
+    ).toBeVisible();
+    expect(sent).toEqual([{ disabled: true }, { disabled: false }]);
+  });
+
+  it("a changed role says Saved, a refused one goes back and says why", async () => {
+    const patch = held();
+    let role = "editor";
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        eddy: () => ({
+          ...detailOf("eddy"),
+          user: { ...account("eddy"), role },
+        }),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    // Not before the server took it.
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    role = "admin";
+    patch.give({ user: { ...account("eddy"), role } });
+    expect(await within(partOf(select)).findByRole("status")).toHaveTextContent(
+      "Saved",
+    );
+
+    await userEvent.selectOptions(select, "viewer");
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    patch.refuse();
+    expect(await within(partOf(select)).findByRole("alert")).toHaveTextContent(
+      "that was refused",
+    );
+    expect(select).toHaveValue("admin");
+  });
+
+  it("does not say Saved while a newer role is on its way", async () => {
+    const patch = held();
+    serveAs("admin", { "/users/eddy": () => patch.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.give({ user: { ...account("eddy"), role: "admin" } });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    expect(await within(panel).findByText("Saved")).toBeVisible();
+  });
+
+  it("unlinks GitHub and passes on the warning", async () => {
+    let linked = true;
+    serveAs(
+      "admin",
+      {
+        "/users/eddy/github-link": () => ({
+          linked: false,
+          unlinked: true,
+          warning: "unlinked here; revoke it in your GitHub settings",
+        }),
+      },
+      {
+        eddy: () => ({
+          ...detailOf("eddy"),
+          user: { ...account("eddy"), github_linked: linked },
+        }),
+      },
+    );
     renderApp("/admin/users/eddy");
     const panel = await panelFor("eddy");
     expect(within(panel).getByText("Linked")).toBeInTheDocument();
@@ -823,9 +939,23 @@ describe("an account's detail panel", () => {
     await userEvent.click(
       within(panel).getByRole("button", { name: "Unlink eddy from GitHub" }),
     );
-    expect(
-      await screen.findByText(/revoke it in your GitHub settings/),
-    ).toHaveAttribute("role", "alert");
+    // One press only asks, and says what goes.
+    const sent = () =>
+      apiMock.mock.calls.filter(([, init]) => init?.method === "DELETE").length;
+    expect(sent()).toBe(0);
+    expect(within(panel).getByText(/Until eddy links again/)).toBeVisible();
+    linked = false;
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Confirm unlink of eddy from GitHub",
+      }),
+    );
+    const said = await screen.findByText(/revoke it in your GitHub settings/);
+    expect(said).toHaveAttribute("role", "alert");
+    expect(sent()).toBe(1);
+    // The button goes with the link, and the answer has the focus.
+    expect(await within(panel).findByText("Not linked")).toBeVisible();
+    expect(document.activeElement).toContainElement(said);
     expect(
       apiMock.mock.calls.some(
         ([path, init]) =>
@@ -1703,6 +1833,11 @@ describe("the answer stands where the person asked", () => {
       name: "Deactivate nora",
     });
     await userEvent.click(state);
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Confirm deactivate of nora",
+      }),
+    );
     expect(await within(partOf(state)).findByRole("alert")).toHaveTextContent(
       "the state was refused",
     );

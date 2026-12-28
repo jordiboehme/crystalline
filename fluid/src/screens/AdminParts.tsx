@@ -141,7 +141,7 @@ export function NoticeLine({
  * The answer to an action, drawn in the part that asked for it.
  *
  * It takes the focus only when the action left none: the pressed control is
- * gone, or it is shut now. So the keyboard stays in the part, and an answer
+ * gone, is shut now, or goes with the answer (`takesFocus`). So the keyboard stays in the part, and an answer
  * never takes the focus from somebody who went on. While the person is still
  * in the part, an answer below the edge of the window is brought into it.
  */
@@ -149,24 +149,26 @@ export function Answer({ notice }: { notice: Notice | null | undefined }) {
   const box = useRef<HTMLDivElement>(null);
   // The words and not the object: once per answer, not once per render.
   const said = notice?.text;
+  const takesFocus = notice?.takesFocus === true;
   useEffect(() => {
     const answer = box.current;
     if (!answer) return;
     const active = document.activeElement;
+    const part = answer.closest("table") ?? answer.parentElement;
+    const inPart = part?.contains(active) === true;
     // A page that lost the focus has it on the body, and Safari puts it on
     // the page's main region at a click: both hold the answer.
     if (
       active === null ||
       active.contains(answer) ||
-      active.matches(":disabled")
+      active.matches(":disabled") ||
+      (takesFocus && inPart)
     ) {
       answer.focus();
-    } else if (
-      (answer.closest("table") ?? answer.parentElement)?.contains(active)
-    ) {
+    } else if (inPart) {
       answer.scrollIntoView({ block: "nearest" });
     }
-  }, [said]);
+  }, [said, takesFocus]);
   if (!notice) return null;
   return (
     <div
@@ -180,9 +182,29 @@ export function Answer({ notice }: { notice: Notice | null | undefined }) {
 }
 
 /**
- * The answer about one row of a table, as a row of its own right under it.
- * It stays at the visible edge of a table that scrolls sideways.
+ * A row of its own right under the row of a table it is about, for a question
+ * or an answer. What it holds stays at the visible edge of a table that
+ * scrolls sideways.
  */
+export function RowBelow({
+  columns,
+  children,
+}: {
+  columns: number;
+  children: ReactNode;
+}) {
+  return (
+    <tr>
+      <td colSpan={columns} className="pb-2">
+        <div className="sticky left-0 max-w-[min(100%,calc(100vw-5rem))]">
+          {children}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+/** The answer about one row of a table, right under it. */
 export function AnswerRow({
   notice,
   columns,
@@ -191,13 +213,9 @@ export function AnswerRow({
   columns: number;
 }) {
   return (
-    <tr>
-      <td colSpan={columns} className="pb-2">
-        <div className="sticky left-0 max-w-[min(100%,calc(100vw-5rem))]">
-          <Answer notice={notice} />
-        </div>
-      </td>
-    </tr>
+    <RowBelow columns={columns}>
+      <Answer notice={notice} />
+    </RowBelow>
   );
 }
 

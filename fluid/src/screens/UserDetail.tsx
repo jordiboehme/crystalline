@@ -22,7 +22,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import type { DraftCount, PatchUserBody, Role, User } from "../api/model";
@@ -55,6 +55,8 @@ import { Answer } from "./AdminParts";
 import { personLabelWithLogin } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { useIsHere } from "../useIsHere";
+import { DestructiveAction } from "../components/DestructiveAction";
+import { useQuestion } from "../useQuestion";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 /** A button that keeps the focus while it is held back. */
@@ -152,8 +154,8 @@ export function UserDetail({
     } else {
       onNotice(
         notice.kind === "problem"
-          ? { ...notice, text: `${who}: ${notice.text}` }
-          : notice,
+          ? { ...notice, text: `${who}: ${notice.text}`, takesFocus: false }
+          : { ...notice, takesFocus: false },
       );
     }
   }
@@ -162,12 +164,18 @@ export function UserDetail({
     setAnswers((old) => ({ ...old, [part]: null }));
   }
 
+  // Counts the changes sent per part: "Saved" is said for the last one only,
+  // not while a newer one is on its way.
+  const sent = useRef<Partial<Record<Part, number>>>({});
   const patch = useMutation({
     mutationFn: (body: PatchUserBody) => patchUser(name, body),
     // Optimistic for role, display, Reflection and state: apply to the panel
     // and to every cached page, roll back on refusal, resettle from the server.
     onMutate: async (body) => {
-      ask(partOfPatch(body));
+      const part = partOfPatch(body);
+      ask(part);
+      const turn = (sent.current[part] ?? 0) + 1;
+      sent.current[part] = turn;
       await queryClient.cancelQueries({ queryKey: USERS_QUERY_KEY });
       const one = queryClient.getQueryData<AccountDetail | null>(userKey(name));
       const pages = queryClient.getQueriesData<UsersPage>({
@@ -190,7 +198,19 @@ export function UserDetail({
             ),
           },
       );
-      return { one, pages };
+      return { one, pages, turn };
+    },
+    onSuccess: (_saved, body, context) => {
+      const part = partOfPatch(body);
+      // Nothing to say to somebody who left the panel: the list shows it.
+      if (!here.current || sent.current[part] !== context.turn) return;
+      answer(part, {
+        kind: "done",
+        text:
+          part === "state"
+            ? `${body.disabled ? "Deactivated" : "Reactivated"} ${who}.`
+            : "Saved",
+      });
     },
     onError: (error: Error, body, context) => {
       if (context) {
@@ -244,6 +264,7 @@ export function UserDetail({
         text: warning
           ? `Unlinked ${who} from GitHub: ${warning}.`
           : `Unlinked ${who} from GitHub.`,
+        takesFocus: true,
       });
       void invalidate();
     },
@@ -365,6 +386,9 @@ export function UserDetail({
           isSelf={isSelf}
           answers={answers}
           onPatch={(body) => patch.mutateAsync(body)}
+          changingState={
+            patch.isPending && typeof patch.variables.disabled === "boolean"
+          }
           onReset={(password) => {
             newPassword.current = password;
             return reset.mutateAsync();
@@ -394,6 +418,7 @@ function AccountFields({
   isSelf,
   answers,
   onPatch,
+  changingState,
   onReset,
   onResetToggled,
   resettingNow,
@@ -408,6 +433,8 @@ function AccountFields({
   isSelf: boolean;
   answers: Answers;
   onPatch: (body: PatchUserBody) => Promise<unknown>;
+  /** Whether a deactivate or a reactivate is on its way to the server. */
+  changingState: boolean;
   onReset: (password: string) => Promise<unknown>;
   /** The password form was opened or cancelled: its last answer goes. */
   onResetToggled: () => void;
@@ -430,8 +457,12 @@ function AccountFields({
   const [password, setPassword] = useState("");
   const [resetting, setResetting] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const question = useQuestion<"deactivate">();
+  const deactivateText = useId();
+  const unlinkText = useId();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const lastSeen = account.last_seen ?? null;
+  const deactivating = question.asking !== null && !account.disabled;
 
   /** Send a change whose answer, good or bad, is said in its part. */
   function change(body: PatchUserBody) {
@@ -578,18 +609,47 @@ function AccountFields({
         <div className={`flex ${CONTROL_HEIGHT} items-center gap-3 text-sm`}>
           <span>{account.disabled ? "Disabled" : "Active"}</span>
           {!isSelf && (
+            // One button for both, so the focus stays on it when it turns
+            // from one into the other.
             <button
               type="button"
               aria-label={`${account.disabled ? "Reactivate" : "Deactivate"} ${account.name}`}
-              onClick={() => {
-                change({ disabled: !account.disabled });
+              aria-expanded={account.disabled ? undefined : deactivating}
+              aria-disabled={changingState}
+              onClick={(event) => {
+                if (changingState) return;
+                if (account.disabled) {
+                  change({ disabled: false });
+                } else {
+                  question.ask("deactivate", event.currentTarget);
+                }
               }}
-              className={SECONDARY}
+              className={HELD}
             >
               {account.disabled ? "Reactivate" : "Deactivate"}
             </button>
           )}
         </div>
+        {deactivating && (
+          <DestructiveAction
+            hideTrigger
+            label="Deactivate"
+            confirmLabel="Confirm deactivate"
+            confirmAriaLabel={`Confirm deactivate of ${account.name}`}
+            confirmDescribedBy={deactivateText}
+            pending={changingState}
+            details={
+              <p id={deactivateText} className="text-sm wrap-anywhere">
+                Signs {account.name} out and ends the agent connections.
+              </p>
+            }
+            confirming
+            onConfirmingChange={question.close}
+            onConfirm={() => {
+              change({ disabled: true });
+            }}
+          />
+        )}
         <Answer notice={answers.state} />
       </div>
 
@@ -678,18 +738,25 @@ function AccountFields({
 
       <div data-part="github" className="flex flex-col gap-1">
         <span className={TERM}>GitHub</span>
-        <div className={`flex ${CONTROL_HEIGHT} items-center gap-3 text-sm`}>
+        <div className="flex min-h-8 flex-wrap items-center gap-3 text-sm">
           <span>{account.github_linked ? "Linked" : "Not linked"}</span>
           {account.github_linked && (
-            <button
-              type="button"
-              aria-label={`Unlink ${account.name} from GitHub`}
-              disabled={unlinking}
-              onClick={onUnlink}
-              className={SECONDARY}
-            >
-              Unlink
-            </button>
+            <DestructiveAction
+              label="Unlink"
+              ariaLabel={`Unlink ${account.name} from GitHub`}
+              confirmLabel="Confirm unlink"
+              confirmAriaLabel={`Confirm unlink of ${account.name} from GitHub`}
+              confirmDescribedBy={unlinkText}
+              pending={unlinking}
+              details={
+                <p id={unlinkText} className="wrap-anywhere">
+                  Until {account.name} links again, their shared work cannot
+                  carry their GitHub name, and they have no access that comes
+                  from their GitHub account.
+                </p>
+              }
+              onConfirm={onUnlink}
+            />
           )}
         </div>
         <Answer notice={answers.github} />

@@ -13,7 +13,7 @@
  * The agent access half pins the opposite direction: that the card is offered
  * to a viewer exactly as it is to an editor and never gated by an instance's
  * read-only setting, that a freshly issued or rotated secret is shown exactly
- * once and gone from the DOM the moment its dialog is dismissed, that the
+ * once, stays until its Done and is gone from the DOM then, that the
  * listing never carries the secret at all, that every one of its four failure
  * surfaces shows the server's own words, that a revoke abandoned by Escape or
  * Keep hands focus back to the row's own Revoke button, and that a failed
@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   focusManager,
 } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -549,6 +549,61 @@ describe("the display name control", () => {
   });
 });
 
+/** Press a button that asks first, then the one that means it. */
+async function press(ask: string, confirm: string) {
+  await userEvent.click(await screen.findByRole("button", { name: ask }));
+  await userEvent.click(screen.getByRole("button", { name: confirm }));
+}
+
+/**
+ * A server that keeps its tokens as the real one does: a rotate takes the old
+ * row away and makes a new one with a new number.
+ */
+function tokenServer() {
+  const row = (id: number, label: string) => ({
+    id,
+    label,
+    created_at: "2026-08-01T00:00:00Z",
+    last_used: null,
+  });
+  const state = {
+    rows: [row(3, "laptop")],
+    next: 10,
+    rotated: 0,
+    refusal: null as ApiProblem | null,
+    wait: null as Promise<void> | null,
+  };
+  const make = (label: string) => {
+    const id = state.next++;
+    state.rows = [row(id, label), ...state.rows];
+    return { id, label, token: `cmt_${String(id)}` };
+  };
+  const byId: Record<string, Answer> = {};
+  for (const id of [3, 10, 11, 12]) {
+    const drop = () => {
+      state.rows = state.rows.filter((one) => one.id !== id);
+    };
+    byId[`/me/mcp-tokens/${String(id)}`] = drop;
+    byId[`/me/mcp-tokens/${String(id)}/rotate`] = async () => {
+      state.rotated += 1;
+      if (state.refusal) throw state.refusal;
+      const label = state.rows.find((one) => one.id === id)?.label ?? "";
+      await state.wait;
+      drop();
+      return make(label);
+    };
+  }
+  serveAs("editor", {
+    "/me/mcp-tokens": (_path, init) => {
+      if (init?.method !== "POST") return state.rows;
+      const { label } = JSON.parse(init.body as string) as { label: string };
+      return make(label);
+    },
+    ...byId,
+  });
+  return state;
+}
+
 describe("the agent access card", () => {
   it("lists the caller's own tokens, never a secret", async () => {
     serveAs("editor", {
@@ -633,49 +688,171 @@ describe("the agent access card", () => {
       expect(field).toHaveValue("");
     });
 
-    const dialog = await screen.findByRole("dialog", { name: "laptop" });
-    expect(within(dialog).getByText("cmt_deadbeef")).toBeInTheDocument();
+    const shown = await screen.findByRole("group", {
+      name: "Token for laptop",
+    });
+    const secret = within(shown).getByDisplayValue("cmt_deadbeef");
+    expect(secret).toHaveFocus();
     expect(
-      within(dialog).getByText(
-        (_text, node) =>
-          node?.textContent ===
-          "Add this as header Authorization: Bearer cmt_deadbeef to the crystalline entry in your agent's MCP registration.",
-      ),
+      within(shown).getByText("Authorization: Bearer cmt_deadbeef"),
     ).toBeInTheDocument();
 
-    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
-    // Dismissed, and gone from the DOM for good - the secret is held nowhere
-    // this screen could show it back from.
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.queryByText("cmt_deadbeef")).not.toBeInTheDocument();
+    // A new token stays until Done: nothing else closes it.
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(
+      screen.getByRole("heading", { name: "Agent access" }),
+    );
+    await userEvent.click(document.body);
+    expect(secret).toBeInTheDocument();
+
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    // Gone from the DOM for good - the secret is held nowhere this screen
+    // could show it back from.
+    expect(document.body.innerHTML).not.toContain("cmt_deadbeef");
+    expect(screen.queryByDisplayValue("cmt_deadbeef")).toBeNull();
+    expect(field).toHaveFocus();
     expect(await screen.findByText("laptop")).toBeInTheDocument();
   });
 
-  it("rotates a token and reveals the fresh secret", async () => {
-    const listing = [
-      {
-        id: 3,
-        label: "laptop",
-        created_at: "2026-08-01T00:00:00Z",
-        last_used: null,
-      },
-    ];
-    serveAs("editor", {
-      "/me/mcp-tokens": () => listing,
-      "/me/mcp-tokens/3/rotate": () => ({
-        id: 3,
-        label: "laptop",
-        token: "cmt_freshbeef",
-      }),
-    });
+  it("rotate asks first and says what stops working", async () => {
+    const state = tokenServer();
     renderApp("/profile");
+    const rotate = await screen.findByRole("button", { name: "Rotate laptop" });
 
+    await userEvent.click(rotate);
+    expect(state.rotated).toBe(0);
+    const text =
+      "The agent that uses this token loses its access until it has the new one.";
+    expect(screen.getByText(text)).toBeVisible();
+    const confirm = screen.getByRole("button", {
+      name: "Confirm rotate laptop",
+    });
+    expect(confirm).toHaveFocus();
+    expect(confirm).toHaveAccessibleDescription(text);
+    await userEvent.keyboard("{Escape}");
+    expect(rotate).toHaveFocus();
+    expect(state.rotated).toBe(0);
+
+    await userEvent.click(rotate);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm rotate laptop" }),
+    );
+    const shown = await screen.findByRole("group", {
+      name: "Token for laptop",
+    });
+    expect(state.rotated).toBe(1);
+    expect(within(shown).getByDisplayValue("cmt_10")).toHaveFocus();
+    // The row is another one now, and its button takes the focus.
+    await waitFor(() => {
+      expect(rotate).not.toBeInTheDocument();
+    });
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue("cmt_10")).toBeNull();
+    expect(screen.getByRole("button", { name: "Rotate laptop" })).toHaveFocus();
+  });
+
+  it("asks one question at a time, and leaves the focus where the person went", async () => {
+    tokenServer();
+    renderApp("/profile");
     await userEvent.click(
       await screen.findByRole("button", { name: "Rotate laptop" }),
     );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Revoke laptop" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Confirm rotate laptop" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Confirm revoke laptop" }),
+    ).toHaveFocus();
+    const field = screen.getByLabelText("Label");
+    await userEvent.click(field);
+    expect(
+      screen.queryByRole("button", { name: "Confirm revoke laptop" }),
+    ).toBeNull();
+    expect(field).toHaveFocus();
+  });
 
-    const dialog = await screen.findByRole("dialog", { name: "laptop" });
-    expect(within(dialog).getByText("cmt_freshbeef")).toBeInTheDocument();
+  it("keeps two new tokens beside each other, and a rotate or a revoke ends only its own", async () => {
+    tokenServer();
+    renderApp("/profile");
+    const field = await screen.findByLabelText("Label");
+    for (const secret of ["cmt_10", "cmt_11"]) {
+      await userEvent.type(field, "ci");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Issue token" }),
+      );
+      await screen.findByDisplayValue(secret);
+    }
+    // One label twice: the number tells the boxes and the buttons apart.
+    const box = screen.getByRole("group", { name: "Token for ci (token 10)" });
+    expect(within(box).getByDisplayValue("cmt_10")).toBeVisible();
+    expect(
+      screen.getByRole("group", { name: "Token for ci (token 11)" }),
+    ).toBeVisible();
+
+    await press("Rotate ci (token 10)", "Confirm rotate ci (token 10)");
+    await screen.findByDisplayValue("cmt_12");
+    expect(screen.queryByDisplayValue("cmt_10")).toBeNull();
+    expect(screen.getByDisplayValue("cmt_11")).toBeVisible();
+
+    await press("Revoke ci (token 11)", "Confirm revoke ci (token 11)");
+    expect(await screen.findByText("The token ci is revoked.")).toBeVisible();
+    expect(screen.queryByDisplayValue("cmt_11")).toBeNull();
+    expect(screen.getByDisplayValue("cmt_12")).toBeVisible();
+    // Its row goes with the button that had the focus.
+    expect(screen.getByRole("heading", { name: "Agent access" })).toHaveFocus();
+  });
+
+  it("a refused rotate says so under its row, and names the token once the row is gone", async () => {
+    const state = tokenServer();
+    state.refusal = new ApiProblem(409, "conflict", "not now");
+    renderApp("/profile");
+    const rotate = await screen.findByRole("button", { name: "Rotate laptop" });
+    await press("Rotate laptop", "Confirm rotate laptop");
+    expect(
+      await within(screen.getByRole("table")).findByRole("alert"),
+    ).toHaveTextContent("not now");
+    expect(rotate).toHaveFocus();
+    expect(screen.queryByRole("group", { name: /^Token for/ })).toBeNull();
+
+    // The token was revoked elsewhere: the list is read again and the row goes.
+    state.refusal = new ApiProblem(404, "not found", "no such MCP token");
+    state.rows = [];
+    await press("Rotate laptop", "Confirm rotate laptop");
+    expect(await screen.findByText(/no tokens issued yet/i)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "laptop: no such MCP token",
+    );
+  });
+
+  it("shows the token of a rotate whose row is gone when the answer comes", async () => {
+    const state = tokenServer();
+    let answer: () => void = () => undefined;
+    state.wait = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    renderApp("/profile");
+    await press("Rotate laptop", "Confirm rotate laptop");
+    const rotate = screen.getByRole("button", { name: "Rotate laptop" });
+    expect(rotate).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(rotate);
+    expect(
+      screen.queryByRole("button", { name: "Confirm rotate laptop" }),
+    ).toBeNull();
+    state.rows = [];
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+    await screen.findByText(/no tokens issued yet/i);
+    act(() => {
+      answer();
+    });
+    expect(await screen.findByDisplayValue("cmt_10")).toBeVisible();
+    expect(state.rotated).toBe(1);
   });
 
   it("revokes a token behind a two-step confirm", async () => {
@@ -771,7 +948,7 @@ describe("the agent access card", () => {
     expect(
       await screen.findByText(/you already hold the maximum/i),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Token for/ })).toBeNull();
   });
 
   it("shows the server's own words when rotating a token is refused", async () => {
@@ -794,12 +971,10 @@ describe("the agent access card", () => {
     });
     renderApp("/profile");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Rotate laptop" }),
-    );
+    await press("Rotate laptop", "Confirm rotate laptop");
 
     expect(await screen.findByText(/no such mcp token/i)).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^Token for/ })).toBeNull();
   });
 
   it("shows the server's own words when revoking a token is refused", async () => {
@@ -932,8 +1107,20 @@ describe("the agent access card", () => {
           if (init?.method === "POST") {
             return { id: 11, label: "laptop", token: "cmt_deadbeef" };
           }
-          return [];
+          return [
+            {
+              id: 11,
+              label: "laptop",
+              created_at: "2026-09-07T00:00:00Z",
+              last_used: null,
+            },
+          ];
         },
+        "/me/mcp-tokens/11/rotate": () => ({
+          id: 12,
+          label: "laptop",
+          token: "cmt_freshbeef",
+        }),
       }),
     );
     const client = new QueryClient({
@@ -951,14 +1138,22 @@ describe("the agent access card", () => {
     const field = await screen.findByLabelText("Label");
     await userEvent.type(field, "laptop");
     await userEvent.click(screen.getByRole("button", { name: "Issue token" }));
-    await screen.findByRole("dialog", { name: "laptop" });
+    await screen.findByRole("group", { name: "Token for laptop" });
 
     // The mutation cache is inspected directly - not the DOM - because the
     // point is what React Query itself retains, which the screen could not
     // reveal either way.
-    expect(JSON.stringify(client.getMutationCache().getAll())).not.toContain(
-      "cmt_deadbeef",
-    );
+    const kept = () =>
+      JSON.stringify([
+        ...client.getMutationCache().getAll(),
+        ...client.getQueryCache().getAll(),
+      ]);
+    expect(kept()).not.toContain("cmt_deadbeef");
+
+    // The same for the secret a rotate answers with.
+    await press("Rotate laptop", "Confirm rotate laptop");
+    await screen.findByDisplayValue("cmt_freshbeef");
+    expect(kept()).not.toContain("cmt_");
   });
 
   // The race behind a red `mcp-tokens.spec.ts` in CI: the list's first read
@@ -1012,16 +1207,17 @@ describe("the agent access card", () => {
     expect(await screen.findByText("Reading your tokens")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Label"), "laptop");
     await userEvent.click(screen.getByRole("button", { name: "Issue token" }));
-    const dialog = await screen.findByRole("dialog", { name: "laptop" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const shown = await screen.findByRole("group", {
+      name: "Token for laptop",
+    });
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("group", { name: /^Token for/ })).toBeNull();
 
     // Only now does the first read answer, with the list as it stood
     // before the insert.
     answerFirstRead();
 
-    // The dialog is gone, so this is the row in the list and not the
-    // dialog's own title.
+    // The token is gone, so this is the row in the list.
     expect(await screen.findByText("laptop")).toBeInTheDocument();
     expect(screen.queryByText(/no tokens issued yet/i)).not.toBeInTheDocument();
     expect(reads).toBe(2);
@@ -1527,7 +1723,16 @@ describe("the SSO identity card", () => {
       screen.queryByRole("link", { name: "Link Contoso" }),
     ).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Unlink" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Unlink https://idp.example" }),
+    );
+    expect(links).toHaveLength(1);
+    expect(screen.getByText(/Sign in with your password then/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Confirm unlink of https://idp.example",
+      }),
+    );
 
     expect(await screen.findByRole("status")).toHaveTextContent(
       "The identity is unlinked.",
@@ -1535,6 +1740,47 @@ describe("the SSO identity card", () => {
     expect(
       await screen.findByText(/no provider identity linked/i),
     ).toBeInTheDocument();
+    // The button went away with the link, so the answer has the focus.
+    expect(screen.getByRole("status").parentElement).toHaveFocus();
+  });
+
+  it("says another identity is left when one of two goes without a password", async () => {
+    serveAs(
+      "editor",
+      withProvider({
+        "/me/identity-links": () => ({
+          links: [
+            linkPayload(),
+            linkPayload({ issuer: "https://old.example", subject: "sub-2" }),
+          ],
+          has_password: false,
+        }),
+      }),
+    );
+    renderApp("/profile");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unlink https://old.example" }),
+    );
+    expect(screen.getByText(/another identity in this list/)).toBeVisible();
+    expect(screen.queryByText(/only way in/i)).toBeNull();
+  });
+
+  it("keeps the card and its answer when the last identity of a provider that is off goes", async () => {
+    let links = [linkPayload({ linked_by: "cli" })];
+    serveAs("editor", {
+      "/me/identity-links": () => ({ links, has_password: true }),
+      "/me/identity-links/https%3A%2F%2Fidp.example": () => {
+        links = [];
+        return undefined;
+      },
+    });
+    renderApp("/profile");
+    await press(
+      "Unlink https://idp.example",
+      "Confirm unlink of https://idp.example",
+    );
+    await screen.findByText(/no provider identity linked/i);
+    expect(screen.getByText("The identity is unlinked.")).toBeVisible();
   });
 
   it("shows the server's own words when the last way in cannot be given up", async () => {
@@ -1565,7 +1811,13 @@ describe("the SSO identity card", () => {
     ).toBeInTheDocument();
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Unlink" }),
+      await screen.findByRole("button", { name: "Unlink https://idp.example" }),
+    );
+    expect(screen.getByText(/The server refuses to unlink it/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Confirm unlink of https://idp.example",
+      }),
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -1587,7 +1839,9 @@ describe("the SSO identity card", () => {
       await screen.findByRole("heading", { name: "SSO identity" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/linked by an administrator/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Unlink" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Unlink https://idp.example" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -1646,9 +1900,18 @@ describe("the GitHub App link card", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Unlink GitHub" }),
     );
+    // One press only asks, and says what goes.
+    expect(link).toBe(LINKED);
+    expect(screen.getByText(/Until you link again/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm unlink of GitHub" }),
+    );
     expect(
       await screen.findByRole("button", { name: "Connect GitHub" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText("Your GitHub account is unlinked.").parentElement,
+    ).toHaveFocus();
     expect(screen.queryByText("Linked to @ada-gh")).not.toBeInTheDocument();
   });
 
@@ -1665,9 +1928,7 @@ describe("the GitHub App link card", () => {
     });
     renderApp("/profile");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Unlink GitHub" }),
-    );
+    await press("Unlink GitHub", "Confirm unlink of GitHub");
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "unlinked here; revoke it in your GitHub settings",
     );
@@ -1857,9 +2118,7 @@ describe("the GitHub App link card", () => {
     const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
     renderApp("/profile");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Unlink GitHub" }),
-    );
+    await press("Unlink GitHub", "Confirm unlink of GitHub");
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({
         queryKey: ["me-github-identity"],

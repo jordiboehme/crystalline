@@ -48,9 +48,7 @@
 import { focusLeft } from "../focusLeft";
 import { usePageTitle } from "../usePageTitle";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
-import { Dialog } from "radix-ui";
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Navigate, useLocation, useSearchParams } from "react-router";
 
 import {
@@ -104,10 +102,20 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
-  IconButton,
 } from "../components/primitives";
+import { DestructiveAction } from "../components/DestructiveAction";
 import { formatDay } from "../format";
+import { useQuestion } from "../useQuestion";
+import {
+  Answer,
+  AnswerRow,
+  NoticeLine,
+  RowBelow,
+  ShownOnce,
+} from "./AdminParts";
 import NotFound from "./NotFound";
+import type { Notice } from "./accounts";
+import { problemOf } from "./accounts";
 import { grantEndedText } from "./grantEnded";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
@@ -116,21 +124,21 @@ import { ProblemNotice } from "../components/ProblemNotice";
 /** How often the identity is asked again while a device flow is running. */
 const POLL_MS = 3000;
 
-/** What the card is currently saying, and whether it is bad news. */
-interface Notice {
-  kind: "problem" | "done";
-  text: string;
-  /** The failure behind a problem, so it can be reported; absent for a
-   *  sentence the screen wrote itself. */
-  error?: Error | undefined;
-}
-
 /** The card's one primary: the way in most people will take. */
 const CONNECT_BUTTON = `${CONTROL_HEIGHT} ${BUTTON.primary}`;
 
 const SECONDARY_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 
 const DANGER_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
+
+/** The face of a button that keeps the focus while its request runs. */
+const HELD = "aria-disabled:cursor-default aria-disabled:opacity-50";
+
+/** A cell on the line of its row's buttons, higher when its text wraps. */
+const CELL = "flex min-h-8 items-center";
+/** A name in such a cell: it breaks anywhere, but keeps a readable width. */
+const NAME_CELL = `${CELL} min-w-20 wrap-anywhere sm:min-w-28`;
+const DATE_CELL = `${CELL} whitespace-nowrap`;
 
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
@@ -205,7 +213,7 @@ function DisplayNameForm({ user }: { user: User }) {
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -250,7 +258,7 @@ function DisplayNameForm({ user }: { user: User }) {
         Shown to others instead of your login name. Leave it empty to use{" "}
         {user.name}.
       </p>
-      {notice && <NoticeLine notice={notice} />}
+      <Answer notice={notice} />
     </div>
   );
 }
@@ -344,7 +352,7 @@ function GithubIdentityCard() {
           )}
         </p>
       </div>
-      {landing && <NoticeLine notice={landing} />}
+      {landing && <NoticeLine {...landing} />}
       {link.isPending ? (
         <p className={MUTED}>Reading your GitHub identity</p>
       ) : app ? (
@@ -427,27 +435,6 @@ function landingNotice(params: URLSearchParams): Notice | null {
   return null;
 }
 
-/** A notice line: an alert for bad news, a status for good. */
-function NoticeLine({ notice }: { notice: Notice }) {
-  if (notice.kind === "problem") {
-    return (
-      <ProblemNotice
-        error={notice.error ?? notice.text}
-        message={notice.text}
-        className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-      />
-    );
-  }
-  return (
-    <p
-      role="status"
-      className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-    >
-      {notice.text}
-    </p>
-  );
-}
-
 /**
  * The link through the instance's GitHub App: connect, see who you are
  * linked to, unlink.
@@ -500,7 +487,7 @@ function GithubLinkPanel({
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_LINK_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
   const olderSignIn = sharer && !link.linked && older.data?.connected === true;
@@ -541,13 +528,20 @@ function GithubLinkPanel({
   const unlink = useMutation({
     retry: false,
     mutationFn: unlinkMyGithubLink,
+    onMutate: () => {
+      setNotice(null);
+    },
     onSuccess: (warning) => {
       // The unlink happened here either way; a warning means the token may
       // still work at GitHub, and the person is the one who can revoke it.
       setNotice(
         warning === null
-          ? { kind: "done", text: "Your GitHub account is unlinked." }
-          : { kind: "problem", text: warning },
+          ? {
+              kind: "done",
+              text: "Your GitHub account is unlinked.",
+              takesFocus: true,
+            }
+          : { kind: "problem", text: warning, takesFocus: true },
       );
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_LINK_KEY });
       // The share dialog reads the personal identity, and the unlink took
@@ -555,27 +549,23 @@ function GithubLinkPanel({
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_IDENTITY_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
+  const unlinkText = useId();
   const failure = link.pending === null ? link.error : null;
   const expired = link.linked && !link.tokenLive;
 
   return (
     <>
-      {notice && <NoticeLine notice={notice} />}
-      {failure !== null && (
-        <NoticeLine notice={{ kind: "problem", text: failure }} />
-      )}
+      {failure !== null && <NoticeLine kind="problem" text={failure} />}
 
       {stale !== null && (
         <NoticeLine
-          notice={{
-            kind: "problem",
-            text: "Your GitHub identity could not be read.",
-            error: stale,
-          }}
+          kind="problem"
+          text="Your GitHub identity could not be read."
+          error={stale}
         />
       )}
 
@@ -622,16 +612,23 @@ function GithubLinkPanel({
                 </button>
               )}
             {link.linked && (
-              <button
-                type="button"
-                disabled={unlink.isPending}
-                onClick={() => {
+              <DestructiveAction
+                label="Unlink GitHub"
+                confirmLabel="Confirm unlink"
+                confirmAriaLabel="Confirm unlink of GitHub"
+                confirmDescribedBy={unlinkText}
+                pending={unlink.isPending}
+                details={
+                  <p id={unlinkText} className="text-sm">
+                    Until you link again, your shared work cannot carry your
+                    GitHub name, and you have no access that comes from your
+                    GitHub account.
+                  </p>
+                }
+                onConfirm={() => {
                   unlink.mutate();
                 }}
-                className={DANGER_BUTTON}
-              >
-                Unlink GitHub
-              </button>
+              />
             )}
           </div>
           {olderSignIn && (
@@ -655,6 +652,7 @@ function GithubLinkPanel({
           )}
         </>
       )}
+      <Answer notice={notice} />
     </>
   );
 }
@@ -680,6 +678,7 @@ function GithubLinkPanel({
  */
 function SsoIdentityCard({ user }: { user: User }) {
   const queryClient = useQueryClient();
+  const unlinkText = useId();
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const providers = useQuery({
@@ -694,15 +693,22 @@ function SsoIdentityCard({ user }: { user: User }) {
 
   const unlink = useMutation({
     mutationFn: (issuer: string) => unlinkIdentity(issuer),
+    onMutate: () => {
+      setNotice(null);
+    },
     onSuccess: () => {
-      setNotice({ kind: "done", text: "The identity is unlinked." });
+      setNotice({
+        kind: "done",
+        text: "The identity is unlinked.",
+        takesFocus: true,
+      });
       void refreshAfterWrite(queryClient, { queryKey: IDENTITY_LINKS_KEY });
     },
     onError: (error: Error) => {
       // Including the refusal that keeps an account reachable, whose words
       // name `crystalline users passwd`. A house message pasted over it would
       // leave somebody stuck with no idea what to do next.
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -718,7 +724,7 @@ function SsoIdentityCard({ user }: { user: User }) {
       navigateTo(started.location);
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -731,12 +737,17 @@ function SsoIdentityCard({ user }: { user: User }) {
   // the truth, and it would offer them a link button they must not press. So
   // the card waits for the answer and shows the failure when there is one.
   const unknown = identities.isPending || identities.isError;
-  if (!configured && (unknown || links.length === 0)) {
+  // An answer keeps the card: unlinking the last identity of a provider that
+  // was turned off would otherwise take the card and its answer away.
+  if (!configured && notice === null && (unknown || links.length === 0)) {
     return null;
   }
   // One identity per provider is the rule, so a configured provider this
   // account has not linked yet is exactly the case the link button is for.
   const canLink = configured && !unknown && links.length === 0;
+  const hasPassword = identities.data?.has_password !== false;
+  // The server refuses to unlink this one, and says so in its own words.
+  const onlyWayIn = !hasPassword && links.length === 1;
 
   return (
     <section
@@ -753,8 +764,6 @@ function SsoIdentityCard({ user }: { user: User }) {
           match.
         </p>
       </div>
-
-      {notice && <NoticeLine notice={notice} />}
 
       {identities.isError && (
         <ProblemNotice
@@ -777,7 +786,7 @@ function SsoIdentityCard({ user }: { user: User }) {
               className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 dark:border-slate-800"
             >
               <div className="min-w-0">
-                <p className="truncate text-sm text-slate-900 dark:text-slate-100">
+                <p className="text-sm wrap-anywhere text-slate-900 dark:text-slate-100">
                   {link.issuer}
                 </p>
                 <p
@@ -791,16 +800,26 @@ function SsoIdentityCard({ user }: { user: User }) {
                   {linkedByLine(link, user.name)} on {formatDay(link.linked_at)}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={unlink.isPending}
-                onClick={() => {
+              <DestructiveAction
+                label="Unlink"
+                ariaLabel={`Unlink ${link.issuer}`}
+                confirmLabel="Confirm unlink"
+                confirmAriaLabel={`Confirm unlink of ${link.issuer}`}
+                confirmDescribedBy={unlinkText}
+                pending={unlink.isPending}
+                details={
+                  <p id={unlinkText} className="text-sm">
+                    {onlyWayIn
+                      ? "This identity is your only way in. The server refuses to unlink it while the account has no password."
+                      : hasPassword
+                        ? "This identity no longer signs you in to this account. Sign in with your password then."
+                        : "This identity no longer signs you in to this account. Sign in with another identity in this list then."}
+                  </p>
+                }
+                onConfirm={() => {
                   unlink.mutate(link.issuer);
                 }}
-                className={DANGER_BUTTON}
-              >
-                Unlink
-              </button>
+              />
             </li>
           ))}
         </ul>
@@ -825,13 +844,14 @@ function SsoIdentityCard({ user }: { user: User }) {
           </button>
         </div>
       )}
-      {identities.data?.has_password === false && links.length > 0 && (
+      {onlyWayIn && (
         <p className={MUTED}>
           This account has no password, so this identity is its only way in.
           Giving it up is refused until an administrator sets a password with{" "}
           <code>crystalline users passwd</code>.
         </p>
       )}
+      <Answer notice={notice} />
     </section>
   );
 }
@@ -897,7 +917,7 @@ function IdentityPanel() {
       // Including the one refusal that is nobody's mistake: there is one
       // sign-in slot per instance, and somebody else is in it. The server says
       // so in its own words, and waiting is the whole of the fix.
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -919,7 +939,7 @@ function IdentityPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -939,7 +959,7 @@ function IdentityPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setNotice(problemOf(error));
     },
   });
 
@@ -957,7 +977,7 @@ function IdentityPanel() {
 
   return (
     <>
-      {notice && <NoticeLine notice={notice} />}
+      <Answer notice={notice} />
 
       {identity.error && (
         <ProblemNotice
@@ -1212,8 +1232,15 @@ function Disconnect({
   );
 }
 
-/** How long a clipboard outcome stays announced. */
-const COPY_CONFIRMED_FOR_MS = 2000;
+/** A token still shown, and whether a rotate made it. It lives only here. */
+interface ShownToken extends IssuedMcpToken {
+  rotated: boolean;
+}
+
+/** The id of a row's Rotate button, which takes the focus back after Done. */
+function rotateButtonId(id: number): string {
+  return `rotate-token-${String(id)}`;
+}
 
 /**
  * The card an agent's own MCP token lives behind: issue, rotate, revoke.
@@ -1230,9 +1257,10 @@ const COPY_CONFIRMED_FOR_MS = 2000;
  * runs with `auth.mcp` on, and a reading agent cannot connect at all without
  * one. Nothing here asks the server whether that is allowed before offering
  * it, the same rule the account-admin screen follows: the server decides,
- * every time, and a refusal comes back in its own words through `notice`.
+ * every time, and a refusal comes back in its own words, beside the form or
+ * under the row that asked.
  *
- * The one secret this screen ever holds is the freshly issued or rotated
+ * The one secret this screen ever holds is a freshly issued or rotated
  * token, and it lives in {@link reveal} alone - a plain field of this
  * component, never a browser store, and never React Query's own data either.
  * `useMutation` caches whatever a `mutationFn` returns for as long as the
@@ -1241,9 +1269,11 @@ const COPY_CONFIRMED_FOR_MS = 2000;
  * which a query-core mutation resolves to a promise before this component
  * could act on it). So `issue` and `rotate` below never let the secret reach
  * that return value at all: their `mutationFn` calls the route, hands the raw
- * reply to `reveal` as a side effect, and returns only the row's id - a
- * number with nothing to hold. Dismissing the dialog clears `reveal`, which is
- * what takes the token out of the DOM for good.
+ * reply to `reveal` as a side effect, and returns nothing. A token stands in
+ * the card until its Done, which takes it out of `reveal` and so out of the
+ * DOM for good; nothing else on the page closes it, except that the token
+ * itself ends (a revoke, or the next rotate). A second token does not replace
+ * the first.
  */
 // Exported, unlike every other card in this file, so a test can mount it
 // under a `QueryClient` of its own and inspect that client's
@@ -1255,8 +1285,16 @@ export function AgentAccessCard() {
   const queryClient = useQueryClient();
   const labelField = useId();
   const [label, setLabel] = useState("");
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [reveal, setReveal] = useState<IssuedMcpToken | null>(null);
+  // One answer at a time: beside the form, under the row of a token, or under
+  // the heading when that row is gone.
+  const [answer, setAnswer] = useState<{
+    at: "head" | "issue" | McpTokenInfo;
+    notice: Notice;
+  } | null>(null);
+  // The newest first.
+  const [reveal, setReveal] = useState<ShownToken[]>([]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const labelInput = useRef<HTMLInputElement>(null);
 
   const tokens = useQuery({
     queryKey: MCP_TOKENS_KEY,
@@ -1276,49 +1314,30 @@ export function AgentAccessCard() {
     retry: false,
     mutationFn: async (issuedLabel: string) => {
       const issued = await issueMcpToken(issuedLabel);
-      setReveal(issued);
-      return issued.id;
+      setReveal((old) => [{ ...issued, rotated: false }, ...old]);
     },
-    onSuccess: () => {
-      setLabel("");
-      setNotice(null);
+    onMutate: () => {
+      setAnswer(null);
+    },
+    onSuccess: (_done, sent) => {
+      // What was typed for the next one meanwhile stays.
+      setLabel((now) => (now === sent ? "" : now));
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
-  });
-
-  const rotate = useMutation({
-    // Same reasoning as `issue`: a retried rotate is a second live secret for
-    // one request.
-    retry: false,
-    mutationFn: async (id: number) => {
-      const issued = await rotateMcpToken(id);
-      setReveal(issued);
-      return issued.id;
-    },
-    onSuccess: () => {
-      setNotice(null);
-      void invalidate();
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
-  });
-
-  const revoke = useMutation({
-    mutationFn: (id: number) => revokeMcpToken(id),
-    onSuccess: () => {
-      setNotice({ kind: "done", text: "The token is revoked." });
-      void invalidate();
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setAnswer({ at: "issue", notice: problemOf(error) });
     },
   });
 
   const rows = tokens.data ?? [];
+  const about = answer !== null && typeof answer.at === "object" && answer.at;
+  const answeredRow = about && rows.find((token) => token.id === about.id);
+  const headNotice =
+    answer === null || answer.at === "issue" || answeredRow
+      ? null
+      : about
+        ? { ...answer.notice, text: `${about.label}: ${answer.notice.text}` }
+        : answer.notice;
 
   return (
     <section
@@ -1326,7 +1345,12 @@ export function AgentAccessCard() {
       className="flex flex-col gap-4 rounded border border-slate-200 p-4 dark:border-slate-800"
     >
       <div>
-        <h2 id="agent-access" className="text-section">
+        <h2
+          id="agent-access"
+          ref={heading}
+          tabIndex={-1}
+          className="scroll-mt-20 text-section focus:outline-none"
+        >
           Agent access
         </h2>
         <p className={`mt-1 ${MUTED}`}>
@@ -1336,7 +1360,49 @@ export function AgentAccessCard() {
         </p>
       </div>
 
-      {notice && <NoticeLine notice={notice} />}
+      <Answer notice={headNotice} />
+
+      {/* Above the list: it grows by the new token's row a moment later, which
+          would push the token's buttons out of the window. */}
+      {reveal.map((one) => (
+        <div key={one.token} className="flex flex-col gap-2">
+          <Answer
+            notice={{
+              kind: "done",
+              text: one.rotated
+                ? `Rotated ${one.label}. The old token does not work any more.`
+                : `Issued a token for ${one.label}.`,
+            }}
+          />
+          <ShownOnce
+            label={
+              reveal.length > 1
+                ? `Token for ${one.label} (token ${String(one.id)})`
+                : `Token for ${one.label}`
+            }
+            copyLabel="Copy the token"
+            value={one.token}
+            note={
+              <div className="flex flex-col gap-1 text-sm">
+                <p>
+                  Add this header to the crystalline entry in your agent&apos;s
+                  MCP registration:
+                </p>
+                <code className="rounded bg-slate-100 px-2 py-1 wrap-anywhere dark:bg-slate-800">
+                  Authorization: Bearer {one.token}
+                </code>
+              </div>
+            }
+            onDone={() => {
+              setReveal((old) => old.filter((other) => other !== one));
+              const asked = one.rotated
+                ? document.getElementById(rotateButtonId(one.id))
+                : null;
+              (asked ?? labelInput.current)?.focus();
+            }}
+          />
+        </div>
+      ))}
 
       {tokens.error && (
         <ProblemNotice
@@ -1369,20 +1435,48 @@ export function AgentAccessCard() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+            <tbody>
               {rows.map((token) => (
-                <TokenRow
-                  key={token.id}
-                  token={token}
-                  rotating={rotate.isPending && rotate.variables === token.id}
-                  revoking={revoke.isPending && revoke.variables === token.id}
-                  onRotate={() => {
-                    rotate.mutate(token.id);
-                  }}
-                  onRevoke={() => {
-                    revoke.mutate(token.id);
-                  }}
-                />
+                <Fragment key={token.id}>
+                  <TokenRow
+                    token={token}
+                    name={
+                      rows.filter((row) => row.label === token.label).length > 1
+                        ? `${token.label} (token ${String(token.id)})`
+                        : token.label
+                    }
+                    onAsked={() => {
+                      setAnswer(null);
+                    }}
+                    onRotated={(issued) => {
+                      // The token it replaced is dead, shown or not.
+                      setReveal((old) => [
+                        { ...issued, rotated: true },
+                        ...old.filter((one) => one.id !== token.id),
+                      ]);
+                    }}
+                    onRevoked={() => {
+                      setReveal((old) =>
+                        old.filter((one) => one.id !== token.id),
+                      );
+                      setAnswer({
+                        at: "head",
+                        notice: {
+                          kind: "done",
+                          text: `The token ${token.label} is revoked.`,
+                        },
+                      });
+                    }}
+                    onRefused={(error) => {
+                      setAnswer({ at: token, notice: problemOf(error) });
+                    }}
+                    onSettled={() => void invalidate()}
+                    toHeading={() => heading.current?.focus()}
+                  />
+                  {answeredRow === token && answer && (
+                    <AnswerRow notice={answer.notice} columns={4} />
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -1393,6 +1487,7 @@ export function AgentAccessCard() {
         className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
         onSubmit={(event) => {
           event.preventDefault();
+          if (issue.isPending) return;
           issue.mutate(label);
         }}
       >
@@ -1405,6 +1500,7 @@ export function AgentAccessCard() {
           </label>
           <input
             id={labelField}
+            ref={labelInput}
             required
             autoComplete="off"
             placeholder="laptop, or the agent it is for"
@@ -1415,253 +1511,181 @@ export function AgentAccessCard() {
             className={`w-56 ${FIELD}`}
           />
         </div>
+        <Answer notice={answer?.at === "issue" ? answer.notice : null} />
         <button
           type="submit"
-          disabled={issue.isPending}
-          className={CONNECT_BUTTON}
+          aria-disabled={issue.isPending}
+          className={`${CONNECT_BUTTON} ${HELD}`}
         >
           Issue token
         </button>
       </form>
-
-      {reveal && (
-        <RevealDialog
-          issued={reveal}
-          onClose={() => {
-            setReveal(null);
-          }}
-        />
-      )}
     </section>
   );
 }
 
-/** One token row: what it is called, when it was issued, when it last resolved. */
+/**
+ * One token row: what it is called, when it was issued, when it last
+ * resolved, and its two buttons. Both ask first, one question at a time,
+ * under the row and across its whole width.
+ */
 function TokenRow({
   token,
-  rotating,
-  revoking,
-  onRotate,
-  onRevoke,
+  name,
+  onAsked,
+  onRotated,
+  onRevoked,
+  onRefused,
+  onSettled,
+  toHeading,
 }: {
   token: McpTokenInfo;
-  rotating: boolean;
-  revoking: boolean;
-  onRotate: () => void;
-  onRevoke: () => void;
+  /** What its buttons call it: the label, with the number beside a twin. */
+  name: string;
+  /** A change is being sent, so the last answer goes. */
+  onAsked: () => void;
+  /** Handed the new secret, which goes nowhere else. */
+  onRotated: (issued: IssuedMcpToken) => void;
+  onRevoked: () => void;
+  onRefused: (error: Error) => void;
+  /** The list has to be read again: also after a refusal, which can mean that
+   *  the token is gone, or that a change was made and its answer lost. */
+  onSettled: () => void;
+  /** Takes the focus of a row that is about to go. */
+  toHeading: () => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const question = useQuestion<"rotate" | "revoke">();
+  const row = useRef<HTMLTableRowElement>(null);
+  const rotateText = useId();
 
-  /** Give up on the pending revoke, and hand the focus back to what asked. */
-  function abandon() {
-    setConfirming(false);
-    trigger.current?.focus();
-  }
+  const rotate = useMutation({
+    // Same reasoning as `issue`: a retried rotate is a second live secret for
+    // one request.
+    retry: false,
+    onMutate: onAsked,
+    mutationFn: async () => {
+      onRotated(await rotateMcpToken(token.id));
+    },
+    onError: onRefused,
+    onSettled,
+  });
+
+  const revoke = useMutation({
+    onMutate: onAsked,
+    mutationFn: () => revokeMcpToken(token.id),
+    onSuccess: () => {
+      // Not from somebody who went on to another control meanwhile.
+      const active = document.activeElement;
+      if (
+        row.current ? !focusLeft(row.current, active) : active === document.body
+      ) {
+        toHeading();
+      }
+      onRevoked();
+    },
+    onError: onRefused,
+    onSettled,
+  });
+
+  const busy = rotate.isPending || revoke.isPending;
 
   return (
-    <tr className="align-top">
-      <th scope="row" className="px-2 py-2 font-normal">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {token.label}
-        </span>
-      </th>
-      <td className="px-2 py-2 tabular-nums">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {formatDay(token.created_at)}
-        </span>
-      </td>
-      <td className="px-2 py-2 tabular-nums">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {token.last_used == null ? (
-            <span className="text-slate-500 dark:text-slate-400">Never</span>
-          ) : (
-            formatDay(token.last_used)
-          )}
-        </span>
-      </td>
-      <td className="px-2 py-2">
-        {/*
-          Two steps rather than a browser confirm, for the reason every other
-          destructive control on this screen gives: a dialog the browser owns
-          cannot be reached by a test, cannot be styled and cannot be
-          dismissed by the keyboard the way this can.
-        */}
-        <div
-          className="flex flex-wrap items-center gap-2"
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && confirming) {
-              event.stopPropagation();
-              abandon();
-            }
-          }}
-          onBlur={(event) => {
-            const next = event.relatedTarget;
-            if (confirming && focusLeft(event.currentTarget, next)) {
-              setConfirming(false);
-            }
-          }}
-        >
-          <button
-            type="button"
-            aria-label={`Rotate ${token.label}`}
-            disabled={rotating || confirming}
-            onClick={onRotate}
-            className={SECONDARY_BUTTON}
-          >
-            Rotate
-          </button>
-          {/*
-            Rendered unconditionally, the way `Disconnect` next door renders
-            its own trigger: `abandon()` below focuses this ref, and a ref
-            behind a ternary's other branch is null the moment `confirming`
-            flips true, which sends Escape and Keep's focus to
-            `document.body` instead of back to this button.
-          */}
-          <button
-            ref={trigger}
-            type="button"
-            aria-label={`Revoke ${token.label}`}
-            aria-expanded={confirming}
-            disabled={revoking}
-            onClick={() => {
-              setConfirming(true);
-            }}
-            className={DANGER_BUTTON}
-          >
-            Revoke
-          </button>
-          {confirming && (
-            <>
-              <button
-                type="button"
-                autoFocus
-                aria-label={`Confirm revoke ${token.label}`}
-                disabled={revoking}
-                onClick={() => {
-                  setConfirming(false);
-                  onRevoke();
-                }}
-                className={DANGER_BUTTON}
-              >
-                Confirm revoke
-              </button>
-              <button
-                type="button"
-                onClick={abandon}
-                className={SECONDARY_BUTTON}
-              >
-                Keep
-              </button>
-            </>
-          )}
-        </div>
-      </td>
-    </tr>
-  );
-}
-
-/**
- * The one-time reveal: the freshly issued or rotated token, a copy button and
- * the exact line to paste into an agent's own MCP registration.
- *
- * The token lives only in `issued`, which the caller holds in a plain field
- * rather than in any cache - see {@link AgentAccessCard}. Closing this dialog
- * (Done, the overlay, Escape) unmounts it, which is what takes the token out
- * of the DOM for good; there is no way back into a dismissed reveal.
- */
-function RevealDialog({
-  issued,
-  onClose,
-}: {
-  issued: IssuedMcpToken;
-  onClose: () => void;
-}) {
-  const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
-
-  useEffect(() => {
-    if (copied === "idle") {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setCopied("idle");
-    }, COPY_CONFIRMED_FOR_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [copied]);
-
-  return (
-    <Dialog.Root
-      open
-      onOpenChange={(next) => {
-        if (!next) {
-          onClose();
-        }
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-          <Dialog.Title className="text-lg font-semibold">
-            {issued.label}
-          </Dialog.Title>
-          <Dialog.Description className={`mt-1 ${MUTED}`}>
-            Shown once. Copy it now - this screen never shows it again.
-          </Dialog.Description>
-
-          <div className="mt-3 flex items-center gap-2">
-            <code className="flex-1 overflow-x-auto rounded border border-slate-200 bg-slate-50 px-2 py-1 text-sm dark:border-slate-800 dark:bg-slate-900">
-              {issued.token}
-            </code>
-            <IconButton
-              label="Copy token"
-              icon={Copy}
-              onClick={() => {
-                void (async () => {
-                  try {
-                    await navigator.clipboard.writeText(issued.token);
-                    setCopied("copied");
-                  } catch {
-                    setCopied("failed");
-                  }
-                })();
+    <>
+      <tr
+        ref={row}
+        className="border-t border-slate-200 align-top dark:border-slate-800"
+      >
+        <th scope="row" className="px-2 py-2 font-normal">
+          <span className={NAME_CELL}>{token.label}</span>
+        </th>
+        <td className="px-2 py-2 tabular-nums">
+          <span className={DATE_CELL}>{formatDay(token.created_at)}</span>
+        </td>
+        <td className="px-2 py-2 tabular-nums">
+          <span className={DATE_CELL}>
+            {token.last_used == null ? (
+              <span className="text-slate-500 dark:text-slate-400">Never</span>
+            ) : (
+              formatDay(token.last_used)
+            )}
+          </span>
+        </td>
+        <td className="px-2 py-2">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <button
+              id={rotateButtonId(token.id)}
+              type="button"
+              aria-label={`Rotate ${name}`}
+              aria-expanded={question.asking === "rotate"}
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (busy) return;
+                question.ask("rotate", event.currentTarget);
+              }}
+              className={`${SECONDARY_BUTTON} ${HELD}`}
+            >
+              Rotate
+            </button>
+            <button
+              type="button"
+              aria-label={`Revoke ${name}`}
+              aria-expanded={question.asking === "revoke"}
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (busy) return;
+                question.ask("revoke", event.currentTarget);
+              }}
+              className={`${DANGER_BUTTON} ${HELD}`}
+            >
+              Revoke
+            </button>
+          </div>
+        </td>
+      </tr>
+      {question.asking === "rotate" && (
+        <RowBelow columns={4}>
+          <div className="px-2">
+            <DestructiveAction
+              hideTrigger
+              label="Rotate"
+              confirmLabel="Confirm rotate"
+              confirmAriaLabel={`Confirm rotate ${name}`}
+              confirmDescribedBy={rotateText}
+              pending={busy}
+              details={
+                <p id={rotateText}>
+                  The agent that uses this token loses its access until it has
+                  the new one.
+                </p>
+              }
+              confirming
+              onConfirmingChange={question.close}
+              onConfirm={() => {
+                rotate.mutate();
               }}
             />
           </div>
-          <span
-            role="status"
-            aria-live="polite"
-            aria-label="Copy token result"
-            className="mt-1 block text-xs text-slate-500 dark:text-slate-400"
-          >
-            {copied === "copied"
-              ? "Copied"
-              : copied === "failed"
-                ? "Copy refused"
-                : ""}
-          </span>
-
-          <p className="mt-4 text-sm">
-            Add this as header{" "}
-            <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
-              Authorization: Bearer {issued.token}
-            </code>{" "}
-            to the crystalline entry in your agent&apos;s MCP registration.
-          </p>
-
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className={SECONDARY_BUTTON}
-            >
-              Done
-            </button>
+        </RowBelow>
+      )}
+      {question.asking === "revoke" && (
+        <RowBelow columns={4}>
+          <div className="px-2">
+            <DestructiveAction
+              hideTrigger
+              label="Revoke"
+              confirmLabel="Confirm revoke"
+              confirmAriaLabel={`Confirm revoke ${name}`}
+              pending={busy}
+              confirming
+              onConfirmingChange={question.close}
+              onConfirm={() => {
+                revoke.mutate();
+              }}
+            />
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        </RowBelow>
+      )}
+    </>
   );
 }
 
@@ -1711,7 +1735,9 @@ function RevealDialog({
 export function OauthGrantsCard() {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
+  // Under the heading, or under the row of the grant whose revoke was refused.
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [refusedId, setRefusedId] = useState<number | null>(null);
 
   const grants = useQuery({
     queryKey: OAUTH_GRANTS_KEY,
@@ -1724,11 +1750,15 @@ export function OauthGrantsCard() {
 
   const revoke = useMutation({
     mutationFn: (id: number) => revokeOauthGrant(id),
+    onMutate: () => {
+      setNotice(null);
+      setRefusedId(null);
+    },
     onSuccess: () => {
       setNotice({ kind: "done", text: "The client is disconnected." });
       void invalidate();
     },
-    onError: (error: Error) => {
+    onError: (error: Error, id) => {
       // A grant that is already gone - revoked from another tab, expired,
       // whatever - is not a failure of this press: the button's job (making
       // sure this client is disconnected) is done either way. Refresh and
@@ -1739,7 +1769,8 @@ export function OauthGrantsCard() {
         void invalidate();
         return;
       }
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setRefusedId(id);
+      setNotice(problemOf(error));
     },
   });
 
@@ -1750,6 +1781,7 @@ export function OauthGrantsCard() {
   const all = grants.data ?? [];
   const rows = all.filter((grant) => grant.ended == null);
   const ended = all.filter((grant) => grant.ended != null);
+  const refusedRow = rows.find((grant) => grant.id === refusedId);
 
   return (
     <section
@@ -1766,7 +1798,7 @@ export function OauthGrantsCard() {
         </p>
       </div>
 
-      {notice && <NoticeLine notice={notice} />}
+      <Answer notice={refusedRow ? null : notice} />
 
       {grants.error && (
         <ProblemNotice
@@ -1805,16 +1837,20 @@ export function OauthGrantsCard() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+            <tbody>
               {rows.map((grant) => (
-                <GrantRow
-                  key={grant.id}
-                  grant={grant}
-                  revoking={revoke.isPending && revoke.variables === grant.id}
-                  onRevoke={() => {
-                    revoke.mutate(grant.id);
-                  }}
-                />
+                <Fragment key={grant.id}>
+                  <GrantRow
+                    grant={grant}
+                    revoking={revoke.isPending && revoke.variables === grant.id}
+                    onRevoke={() => {
+                      revoke.mutate(grant.id);
+                    }}
+                  />
+                  {refusedRow === grant && notice && (
+                    <AnswerRow notice={notice} columns={6} />
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -1858,24 +1894,18 @@ function GrantRow({
   }
 
   return (
-    <tr className="align-top">
+    <tr className="border-t border-slate-200 align-top dark:border-slate-800">
       <th scope="row" className="px-2 py-2 font-normal">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {grant.client_name}
-        </span>
+        <span className={NAME_CELL}>{grant.client_name}</span>
       </th>
       <td className="px-2 py-2">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {grant.redirect_host}
-        </span>
+        <span className={CELL}>{grant.redirect_host}</span>
       </td>
       <td className="px-2 py-2 tabular-nums">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {formatDay(grant.created_at)}
-        </span>
+        <span className={DATE_CELL}>{formatDay(grant.created_at)}</span>
       </td>
       <td className="px-2 py-2 tabular-nums">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
+        <span className={DATE_CELL}>
           {grant.last_used == null ? (
             <span className="text-slate-500 dark:text-slate-400">Never</span>
           ) : (
@@ -1884,9 +1914,7 @@ function GrantRow({
         </span>
       </td>
       <td className="px-2 py-2 tabular-nums">
-        <span className={`flex ${CONTROL_HEIGHT} items-center`}>
-          {formatDay(grant.refresh_expires_at)}
-        </span>
+        <span className={DATE_CELL}>{formatDay(grant.refresh_expires_at)}</span>
       </td>
       <td className="px-2 py-2">
         {/*

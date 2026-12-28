@@ -17,6 +17,9 @@ export interface Notice {
   /** The failure behind a problem, so it can be reported; absent for a
    *  sentence the screen wrote itself. */
   error?: Error | undefined;
+  /** The pressed control goes away with this answer, so the answer takes the
+   *  focus over from the part it stands in. */
+  takesFocus?: boolean;
 }
 
 /** A failure as a notice: the server's own sentence, and what to report. */
