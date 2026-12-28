@@ -568,6 +568,87 @@ describe("useCollabSession", () => {
     expect(session().saveState).toBe("ok");
   });
 
+  it("names the newest reason when a later save is refused for another one", () => {
+    const { socket } = joinRoom();
+    typeKey();
+    act(() => {
+      socket.receive(REFUSED);
+    });
+    typeKey();
+    act(() => {
+      socket.receive(
+        controlFrame({ kind: "save-failed", detail: "the disk is full" }),
+      );
+    });
+    expect(session().saveState).toBe("failed");
+    expect(session().saveDetail).toBe("the disk is full");
+  });
+
+  it("takes the conflict away when the save after 'mine' is refused", () => {
+    // The server saves nothing while an edit conflict stands, so a refused
+    // save says that somebody resolved it.
+    const { socket } = joinRoom();
+    act(() => {
+      socket.receive(CONFLICT);
+      session().resolve("mine");
+      socket.receive(REFUSED);
+    });
+    expect(session().conflict).toBeNull();
+    expect(session().saveState).toBe("failed");
+    expect(session().saveDetail).toBe("the file is read only");
+  });
+
+  it("keeps the question about a deleted engram when it could not be restored", () => {
+    const { socket } = joinRoom();
+    act(() => {
+      socket.receive(
+        controlFrame({
+          kind: "conflict",
+          conflict_kind: "deleted",
+          theirs: null,
+          detail: "gone",
+        }),
+      );
+      session().resolve("mine");
+      socket.receive(REFUSED);
+    });
+    expect(session().conflict?.kind).toBe("deleted");
+    expect(session().saveState).toBe("failed");
+  });
+
+  it("keeps a conflict it could only guess at when a save is refused", async () => {
+    // The read failed, so this may be a deletion whose restore was refused:
+    // the server still waits for a choice then.
+    detailMock.mockRejectedValue(new Error("no answer"));
+    const { socket } = joinRoom({ save_state: "conflict" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(session().conflict?.theirs).toBeNull();
+    act(() => {
+      socket.receive(REFUSED);
+    });
+    expect(session().conflict).not.toBeNull();
+  });
+
+  it("raises a joiner's conflict although somebody types before the text is read", async () => {
+    let land: (detail: EngramDetail) => void = () => undefined;
+    detailMock.mockReturnValue(
+      new Promise<EngramDetail>((resolve) => {
+        land = resolve;
+      }),
+    );
+    joinRoom({ save_state: "conflict" });
+    typeKey();
+    expect(session().saveState).toBe("conflict");
+    await act(async () => {
+      land(detailOf("THEIR text"));
+      await Promise.resolve();
+    });
+    expect(session().conflict?.theirs).toBe("THEIR text");
+    expect(session().saveState).toBe("conflict");
+  });
+
   it("a merged control in a healthy room leaves the save state alone", () => {
     const { socket } = joinRoom();
     act(() => {
@@ -943,6 +1024,67 @@ describe("useCollabSession reconnecting", () => {
       retry.receive(concat(helloFrame("e1"), serverStep1(server)));
     });
     expect(session().saveState).toBe("pending");
+  });
+
+  /** Drops the connection after `before`, types if asked, and is greeted
+   *  again by the same room. */
+  function comeBack(
+    before: Uint8Array,
+    hello: Partial<CollabHello>,
+    typed = "",
+  ): FakeSocket {
+    const { socket, server } = joinRoom();
+    act(() => {
+      session().ytext?.insert(0, "x");
+      socket.receive(before);
+      socket.dropWith(1006);
+    });
+    act(() => {
+      if (typed !== "") session().ytext?.insert(0, typed);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
+    });
+    const retry = socketAt(1);
+    act(() => {
+      retry.open();
+      retry.receive(concat(helloFrame("e1", hello), serverStep1(server)));
+      applyClientFrames(retry, server);
+      answerStep1(retry, server);
+    });
+    return retry;
+  }
+  const refused = controlFrame({ kind: "save-failed", detail: "read only" });
+
+  it("asks for the receipt after a refusal, for a key that was still on its way", () => {
+    // The key was typed before the refusal, but the refused save may not
+    // have had it, and the connection died with it.
+    const retry = comeBack(refused, {});
+    expect(session().saveState).toBe("pending");
+    expect(sentControls(retry)).toEqual([{ kind: "flush" }]);
+  });
+
+  it("goes on saying that saves are refused when the room greets with it", () => {
+    comeBack(
+      refused,
+      { save_state: "failed", detail: "read only" },
+      "offline ",
+    );
+    expect(session().saveState).toBe("failed");
+    expect(session().saveDetail).toBe("read only");
+  });
+
+  it("drops a conflict that ended while the connection was away", () => {
+    // A room that greets with a refused save has no conflict any more.
+    comeBack(
+      controlFrame({
+        kind: "conflict",
+        conflict_kind: "edit",
+        theirs: "their text",
+        detail: "an agent rewrote this engram",
+      }),
+      { save_state: "failed", detail: "read only" },
+    );
+    expect(session().conflict).toBeNull();
+    expect(session().saveState).toBe("failed");
   });
 
   it.each([

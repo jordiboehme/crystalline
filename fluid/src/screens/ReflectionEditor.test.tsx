@@ -23,6 +23,7 @@ import {
   soloCollabSession,
   userFixture,
 } from "../test/harness";
+import { LOGOUT_EVENT } from "../auth/keys";
 import { typeText } from "../test/markKit";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -679,8 +680,8 @@ describe("the reflection editor keeps what is owed", () => {
     const session = live(room(PAGE));
     await openEditor();
     session.set({ saveState: "failed", saveDetail: REFUSAL });
-    // A keystroke makes the hook say "pending"; the server does not repeat
-    // the same refusal.
+    // After a reconnect the hook can say "pending" while the text of the
+    // refused save is still owed.
     session.set({ saveState: "pending", saveDetail: null });
     type(session.get(), "more\n");
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}more\n`);
@@ -708,6 +709,19 @@ describe("the reflection editor keeps what is owed", () => {
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}offline\n`);
     await userEvent.click(screen.getByRole("link", { name: "Done" }));
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}offline\n`);
+  });
+
+  it("writes nothing more after a log out, and leaves the copy from before", async () => {
+    serve("edit");
+    const session = live(room(PAGE));
+    const { unmount } = renderApp("/d/eng/reflection-edit/guides/a.md");
+    await screen.findByRole("textbox", { name: "Page source" });
+    session.set({ saveState: "failed", saveDetail: REFUSAL });
+    type(session.get(), "before\n");
+    window.dispatchEvent(new Event(LOGOUT_EVENT));
+    type(session.get(), "after\n");
+    unmount();
+    expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}before\n`);
   });
 
   it("keeps no draft of a pending text left on a connected room", async () => {

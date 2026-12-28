@@ -102,6 +102,7 @@ import {
   useAttachmentUploads,
   useUploadScreen,
 } from "../editor/useAttachmentUploads";
+import { useLoggedOut } from "../editor/useLoggedOut";
 import { useRoomExit } from "../editor/useRoomExit";
 import { formatInstant } from "../format";
 import {
@@ -446,8 +447,8 @@ function Surface({
    * something stands between it and the file (a refusal, a conflict, a lost
    * connection, an ended room). A latch rather than a reading of the current
    * verdict, because a connection that is back leaves the verdict at
-   * "pending" for text that is not saved yet; only the next
-   * landed save (or a healthy connection with nothing pending) releases it.
+   * "pending" for text that is not saved yet; only the next landed save (or
+   * a healthy connection with nothing pending) releases it.
    * An ended room whose last verdict is "ok" owes nothing, unless the page
    * was deleted or moved somewhere this person cannot open: then the text in
    * this tab is the only copy they have. A page moved where they can follow
@@ -713,8 +714,12 @@ function Surface({
     });
   }, [view, previews, previewHome]);
 
+  const loggedOut = useLoggedOut();
   const keep = useMemo(
     () => () => {
+      if (loggedOut()) {
+        return;
+      }
       writeDraft(account, domain, key, {
         content: ytext.toJSON(),
         baseChecksum: "",
@@ -722,7 +727,7 @@ function Surface({
       });
       wrote.current = true;
     },
-    [account, domain, key, ytext],
+    [account, domain, key, ytext, loggedOut],
   );
   // What a diagram's open field held when the room ended: kept in the draft, or
   // shown as lost. Null with nothing to say.

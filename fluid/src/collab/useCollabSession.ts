@@ -306,15 +306,20 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
       saveStateRef.current = next;
       setSaveState(next);
     };
-    // Whether this tab typed since the room last said saved, refused or
-    // conflict. A refusal does not turn into "pending" at the next key, so
-    // this is what remembers the newer text when the refusal ends without a
-    // receipt.
+    // Whether this tab typed since the last receipt. A refusal does not turn
+    // into "pending" at the next key, so this is what remembers the text when
+    // the refusal ends without a receipt. A refusal or a conflict does not
+    // reset it: a key may still have been on its way when it was sent.
     let typed = false;
     /** A refusal or a conflict is over, and no receipt said so. */
     const heal = () => {
       setSave(typed ? "pending" : "ok");
       setSaveDetail(null);
+    };
+    /** Take the conflict off the screen, whatever saving says. */
+    const dropConflict = () => {
+      conflictRef.current = null;
+      setConflict(null);
     };
     /**
      * The conflict is over: the room converged and saving is live again.
@@ -329,8 +334,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
      * conflict somebody typed into (`heal`).
      */
     const clearConflict = () => {
-      conflictRef.current = null;
-      setConflict(null);
+      dropConflict();
       if (saveStateRef.current === "conflict") {
         heal();
       }
@@ -360,7 +364,9 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
                 // otherwise read "Saved" over an engram nothing has written
                 // since the refusal. The reason rides the greeting; a server
                 // that does not send one leaves the alert wordless rather
-                // than inventing a cause.
+                // than inventing a cause. A room in conflict greets with
+                // that, so one this tab still shows has ended meanwhile.
+                dropConflict();
                 setSave("failed");
                 setSaveDetail(control.detail ?? null);
                 break;
@@ -395,7 +401,17 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
             break;
           }
           case "save-failed": {
-            typed = false;
+            // While an edit conflict stands the server saves nothing, so a
+            // refused save says that somebody resolved it. A deletion is
+            // different: its restore was refused, and the room still has to
+            // choose. A joiner that could not read the other text (no
+            // `theirs`) does not know which of the two it is, so it stays.
+            if (
+              conflictRef.current?.kind === "edit" &&
+              conflictRef.current.theirs !== null
+            ) {
+              dropConflict();
+            }
             setSave("failed");
             setSaveDetail(control.detail);
             break;
@@ -421,7 +437,6 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
             break;
           }
           case "conflict": {
-            typed = false;
             setSave("conflict");
             setSaveDetail(control.detail);
             const raised: CollabConflict = {

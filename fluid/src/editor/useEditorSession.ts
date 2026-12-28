@@ -19,9 +19,9 @@ import type { ValidateResponse } from "../api/model";
 import type { SaveConflict } from "../api/writes";
 import { conflictOf } from "../api/writes";
 import type { Draft } from "./drafts";
-import { LOGOUT_EVENT } from "../auth/keys";
 import { clearDraft, DRAFT_DEBOUNCE_MS, readDraft, writeDraft } from "./drafts";
 import { docText, replaceBuffer } from "./setup";
+import { useLoggedOut } from "./useLoggedOut";
 import { useValidationGate } from "./useValidationGate";
 
 export interface Notice {
@@ -316,19 +316,8 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
    *  is new, unsaved work. */
   const kept = useRef<string | null>(null);
 
-  // Whether this session was logged out. `snapshotDraft` refuses on it like
-  // on a discard: nothing more is written for the next person at this
-  // browser. A draft from before the log out stays, it is the person's own.
-  const loggedOut = useRef(false);
-  useEffect(() => {
-    const onLogout = () => {
-      loggedOut.current = true;
-    };
-    window.addEventListener(LOGOUT_EVENT, onLogout);
-    return () => {
-      window.removeEventListener(LOGOUT_EVENT, onLogout);
-    };
-  }, []);
+  // `snapshotDraft` refuses on a log out like on a discard.
+  const loggedOut = useLoggedOut();
 
   /**
    * Store the buffer as it stands, in draft space. The debounce below and the
@@ -343,7 +332,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
    */
   const snapshotDraft = useCallback(
     (text: string) => {
-      if (abandoned.current || loggedOut.current) {
+      if (abandoned.current || loggedOut()) {
         return;
       }
       kept.current = text;
@@ -355,7 +344,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
         savedAt: new Date().toISOString(),
       });
     },
-    [draftUser, draftDomain, draftSlot, checksum, asStoredDraft],
+    [draftUser, draftDomain, draftSlot, checksum, asStoredDraft, loggedOut],
   );
 
   // Every save gets the next number when it starts; the newest one that
