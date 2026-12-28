@@ -491,6 +491,83 @@ describe("useCollabSession", () => {
     expect(session().saveState).toBe("ok");
   });
 
+  /** One key in the shared text, as the editor's binding writes it. */
+  function typeKey(): void {
+    act(() => {
+      session().ytext?.insert(0, "x");
+    });
+  }
+
+  const REFUSED = controlFrame({
+    kind: "save-failed",
+    detail: "the file is read only",
+  });
+  const CONFLICT = controlFrame({
+    kind: "conflict",
+    conflict_kind: "edit",
+    theirs: "their text",
+    detail: "an agent rewrote this engram",
+  });
+  const SAVED = controlFrame({
+    kind: "saved",
+    checksum: "c2",
+    permalink: "alpha",
+  });
+
+  it("goes on saying that a save was refused while somebody types, until one lands", () => {
+    // The server says a refusal once and does not repeat the same one.
+    const { socket } = joinRoom();
+    typeKey();
+    act(() => {
+      socket.receive(REFUSED);
+    });
+    typeKey();
+    typeKey();
+    expect(session().saveState).toBe("failed");
+    expect(session().saveDetail).toBe("the file is read only");
+    act(() => {
+      socket.receive(SAVED);
+    });
+    expect(session().saveState).toBe("ok");
+    expect(session().saveDetail).toBeNull();
+    typeKey();
+    expect(session().saveState).toBe("pending");
+  });
+
+  it("goes on saying that a conflict holds the saves while somebody types", () => {
+    const { socket } = joinRoom();
+    act(() => {
+      socket.receive(CONFLICT);
+    });
+    typeKey();
+    expect(session().saveState).toBe("conflict");
+    expect(session().saveDetail).toBe("an agent rewrote this engram");
+    act(() => {
+      socket.receive(SAVED);
+    });
+    expect(session().saveState).toBe("ok");
+    expect(session().conflict).toBeNull();
+  });
+
+  it("asks for the receipt when their version ends a conflict somebody typed into", () => {
+    const { socket } = joinRoom();
+    act(() => {
+      socket.receive(CONFLICT);
+    });
+    typeKey();
+    act(() => {
+      socket.receive(controlFrame({ kind: "merged" }));
+    });
+    // Whether the last keys went with the conflict only the server knows.
+    expect(session().conflict).toBeNull();
+    expect(session().saveState).toBe("pending");
+    expect(sentControls(socket)).toEqual([{ kind: "flush" }]);
+    act(() => {
+      socket.receive(SAVED);
+    });
+    expect(session().saveState).toBe("ok");
+  });
+
   it("a merged control in a healthy room leaves the save state alone", () => {
     const { socket } = joinRoom();
     act(() => {
@@ -867,6 +944,40 @@ describe("useCollabSession reconnecting", () => {
     });
     expect(session().saveState).toBe("pending");
   });
+
+  it.each([
+    controlFrame({ kind: "save-failed", detail: "the file is read only" }),
+    controlFrame({
+      kind: "conflict",
+      conflict_kind: "edit",
+      theirs: "their text",
+      detail: "an agent rewrote this engram",
+    }),
+  ])(
+    "does not call offline text saved when the room is healthy again (%#)",
+    (verdict) => {
+      const { socket, server } = joinRoom();
+      act(() => {
+        socket.receive(verdict);
+        socket.dropWith(1006);
+      });
+      act(() => {
+        session().ytext?.insert(0, "offline ");
+        vi.advanceTimersByTime(BACKOFF_BASE_MS);
+      });
+      const retry = socketAt(1);
+      act(() => {
+        retry.open();
+        retry.receive(concat(helloFrame("e1"), serverStep1(server)));
+        applyClientFrames(retry, server);
+        answerStep1(retry, server);
+      });
+      expect(session().conflict).toBeNull();
+      expect(session().saveDetail).toBeNull();
+      expect(session().saveState).toBe("pending");
+      expect(sentControls(retry)).toEqual([{ kind: "flush" }]);
+    },
+  );
 
   it("falls back to solo when sockets keep opening and dropping without a greeting", () => {
     // The first skeleton wedge: an open socket sets `everConnected`, so a

@@ -104,6 +104,9 @@ export interface CollabSession {
   epoch: string | null;
   separator: "\r\n" | "\n";
   status: CollabStatus;
+  /** What the room last said about saving. A refusal and a conflict stand,
+   *  with their reason, while somebody types on, until the room says that
+   *  they are over; "pending" is new text with nothing against it. */
   saveState: "ok" | "pending" | "failed" | "conflict";
   saveDetail: string | null;
   conflict: CollabConflict | null;
@@ -303,6 +306,16 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
       saveStateRef.current = next;
       setSaveState(next);
     };
+    // Whether this tab typed since the room last said saved, refused or
+    // conflict. A refusal does not turn into "pending" at the next key, so
+    // this is what remembers the newer text when the refusal ends without a
+    // receipt.
+    let typed = false;
+    /** A refusal or a conflict is over, and no receipt said so. */
+    const heal = () => {
+      setSave(typed ? "pending" : "ok");
+      setSaveDetail(null);
+    };
     /**
      * The conflict is over: the room converged and saving is live again.
      *
@@ -312,14 +325,14 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
      * the document and says Merged, with no save of its own. Both are handled,
      * and the save state only heals when it was the conflict that suspended
      * it: a Merged arriving in a room that is merely mid-save must not
-     * overwrite "Saving..." with "Saved".
+     * overwrite "Saving..." with "Saved", and neither may one that ends a
+     * conflict somebody typed into (`heal`).
      */
     const clearConflict = () => {
       conflictRef.current = null;
       setConflict(null);
       if (saveStateRef.current === "conflict") {
-        setSave("ok");
-        setSaveDetail(null);
+        heal();
       }
     };
     const handlers: ProviderHandlers = {
@@ -363,8 +376,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
                 // edits made offline are still owed, and adopting it would
                 // call them saved.
                 if (saveStateRef.current === "failed") {
-                  setSave("ok");
-                  setSaveDetail(null);
+                  heal();
                 }
                 break;
               }
@@ -374,6 +386,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
           case "saved": {
             checksumRef.current = control.checksum;
             setPermalink(control.permalink);
+            typed = false;
             setSave("ok");
             setSaveDetail(null);
             // A save landing IS the end of a conflict resolved as "mine":
@@ -382,6 +395,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
             break;
           }
           case "save-failed": {
+            typed = false;
             setSave("failed");
             setSaveDetail(control.detail);
             break;
@@ -397,10 +411,17 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
             }, MERGE_NOTICE_MS);
             // And a converged room IS the end of a conflict resolved as
             // "theirs", which sends no Saved of its own.
+            const held = saveStateRef.current === "conflict";
             clearConflict();
+            if (held && typed) {
+              // Whether the text typed meanwhile went with the conflict or
+              // is still to be saved, only the room knows: its receipt says.
+              provider.flush();
+            }
             break;
           }
           case "conflict": {
+            typed = false;
             setSave("conflict");
             setSaveDetail(control.detail);
             const raised: CollabConflict = {
@@ -524,6 +545,15 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
     const onUpdate = (_update: Uint8Array, origin: unknown) => {
       if (origin === provider) {
         return; // the server's own text, not an edit waiting to be saved
+      }
+      typed = true;
+      if (
+        saveStateRef.current === "failed" ||
+        saveStateRef.current === "conflict"
+      ) {
+        // Still true, and the server does not repeat the same refusal: it
+        // stands until the room says that it is over.
+        return;
       }
       setSave("pending");
       setSaveDetail(null);

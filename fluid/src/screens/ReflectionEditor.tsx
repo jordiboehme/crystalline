@@ -445,8 +445,8 @@ function Surface({
    * What this tab owes the person: text the server has not confirmed while
    * something stands between it and the file (a refusal, a conflict, a lost
    * connection, an ended room). A latch rather than a reading of the current
-   * verdict, because a keystroke after a refusal turns the verdict into
-   * "pending" and the server does not repeat the same refusal; only the next
+   * verdict, because a connection that is back leaves the verdict at
+   * "pending" for text that is not saved yet; only the next
    * landed save (or a healthy connection with nothing pending) releases it.
    * An ended room whose last verdict is "ok" owes nothing, unless the page
    * was deleted or moved somewhere this person cannot open: then the text in
@@ -468,8 +468,8 @@ function Surface({
   const latches = troubled && !(ended && collab.saveState === "ok" && !lost);
   const [owed, setOwed] = useState(latches);
   const [wasHealthy, setWasHealthy] = useState(healthy);
-  // The server's refusal, held while the latch holds: a keystroke clears the
-  // hook's `saveDetail`, but the sentence is still true until a save lands.
+  // The server's refusal, held while the latch holds: the greeting of a
+  // reconnect can clear the hook's `saveDetail` before a save lands.
   const [refusal, setRefusal] = useState<string | null>(null);
   if (healthy !== wasHealthy) {
     setWasHealthy(healthy);
