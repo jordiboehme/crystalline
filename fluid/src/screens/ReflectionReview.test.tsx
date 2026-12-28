@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { focusManager } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1296,6 +1296,165 @@ describe("the review screen", () => {
     await waitFor(() => {
       expect(document.getElementById("t-00000002")).toHaveFocus();
     });
+  });
+
+  /** The review with the thread waiting for people moved to the agent's list. */
+  function movedReview() {
+    const moved = thread("t-00000002", "agent", 60, "Somebody else wrote.");
+    return {
+      ...REVIEW,
+      waiting_for_people: [],
+      waiting_for_the_agent: [
+        {
+          ...REVIEW.waiting_for_the_agent[0],
+          threads: [...(REVIEW.waiting_for_the_agent[0]?.threads ?? []), moved],
+        },
+      ],
+    };
+  }
+
+  /** Read the review again, as a change from elsewhere does. */
+  async function readAgain() {
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await Promise.resolve();
+    });
+    focusManager.setFocused(undefined);
+  }
+
+  /** Open the answer form of the thread waiting for people. */
+  async function openAnswer(): Promise<HTMLTextAreaElement> {
+    const people = await screen.findByRole("region", {
+      name: "Waiting for people",
+    });
+    await userEvent.click(
+      within(people).getByRole("button", { name: "Answer" }),
+    );
+    return within(people).getByRole("textbox", { name: "Your answer" });
+  }
+
+  const inAgentList = () =>
+    within(
+      screen.getByRole("region", { name: "Waiting for the agent" }),
+    ).findByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+
+  it("keeps an answer in work, its form and the caret when the thread moves to the other list", async () => {
+    let review: unknown = REVIEW;
+    serve(REVIEW, {}, [], { "/domains/eng/reflection/review": () => review });
+    renderApp("/d/eng/reflection/review");
+    const field = await openAnswer();
+    await userEvent.type(field, "Half a thought");
+    field.setSelectionRange(4, 4);
+    review = movedReview();
+    await readAgain();
+    const again = await inAgentList();
+    expect(again).toHaveValue("Half a thought");
+    expect(again).toHaveFocus();
+    expect(again.selectionStart).toBe(4);
+    // The thread is resolved elsewhere, and later open again: no old words.
+    review = {
+      ...REVIEW,
+      waiting_for_people: [],
+    };
+    await readAgain();
+    await waitFor(() => {
+      expect(document.getElementById("t-00000002")).toBeNull();
+    });
+    review = movedReview();
+    await readAgain();
+    await screen.findByText("Somebody else wrote.");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("leaves the focus alone when a form is drawn anew without it", async () => {
+    let review: unknown = REVIEW;
+    serve(REVIEW, {}, [], { "/domains/eng/reflection/review": () => review });
+    renderApp("/d/eng/reflection/review");
+    await userEvent.type(await openAnswer(), "Half");
+    const heading = screen.getByRole("heading", { name: "Open threads" });
+    act(() => {
+      heading.focus();
+    });
+    review = movedReview();
+    await readAgain();
+    expect(await inAgentList()).toHaveValue("Half");
+    expect(heading).toHaveFocus();
+  });
+
+  it("keeps an answer in work while a filter hides its card", async () => {
+    serve();
+    renderApp("/d/eng/reflection/review");
+    await userEvent.type(await openAnswer(), "Half");
+    const people = screen.getByRole("button", { name: "People" });
+    await userEvent.click(people);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await userEvent.click(people);
+    expect(
+      await screen.findByRole("textbox", { name: "Your answer" }),
+    ).toHaveValue("Half");
+    expect(people).toHaveFocus();
+  });
+
+  it.each(["lands", "is refused"])(
+    "follows a send that %s after the thread moved",
+    async (end) => {
+      let review: unknown = REVIEW;
+      let settle: () => void = () => undefined;
+      const answer = vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () => {
+              if (end === "lands") {
+                resolve(null);
+              } else {
+                reject(new ApiProblem(409, "Conflict", "Try again."));
+              }
+            };
+          }),
+      );
+      serve(REVIEW, {}, [], {
+        "/domains/eng/reflection/review": () => review,
+        "/domains/eng/reflection/threads/t-00000002/answer": () => answer(),
+      });
+      renderApp("/d/eng/reflection/review");
+      const field = await openAnswer();
+      await userEvent.type(field, "Yes.{Control>}{Enter}{/Control}");
+      // The change is heard before the answer to the send is here.
+      review = movedReview();
+      await readAgain();
+      const again = await inAgentList();
+      expect(again).toHaveAttribute("readonly");
+      await userEvent.type(again, "{Control>}{Enter}{/Control}");
+      expect(answer).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        settle();
+        await Promise.resolve();
+      });
+      if (end === "lands") {
+        await waitFor(() => {
+          expect(screen.queryByRole("textbox")).toBeNull();
+        });
+      } else {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Try again.",
+        );
+        expect(again).toHaveValue("Yes.");
+        expect(again).not.toHaveAttribute("readonly");
+      }
+    },
+  );
+
+  it("takes the link to the page away while a form is open", async () => {
+    serve();
+    renderApp("/d/eng/reflection/review");
+    await openAnswer();
+    const card = document.getElementById("t-00000002") as HTMLElement;
+    expect(within(card).queryByRole("link")).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(
+      within(card).getByRole("link", { name: "Open on the page" }),
+    ).toBeVisible();
   });
 
   it("resolves a thread from the review and puts the keyboard on the threads heading", async () => {

@@ -50,6 +50,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -162,38 +163,109 @@ function useColumn(): boolean {
 }
 
 /**
- * Half-typed words and open forms, kept by the column rather than by the
- * forms: the sheet unmounts what it shows when it closes, and closing it must
- * not throw away an answer in progress.
+ * Half-typed words and open forms, kept by the screen rather than by the
+ * forms: a sheet that closes, a filter and a thread that moves to another
+ * list all draw a form anew, and none of them may throw away an answer in
+ * progress. What is written here is drawn at once, also by a form drawn anew
+ * while the one that wrote it is gone.
  */
-const Kept = createContext<{
-  store: Map<string, unknown>;
+class KeptWords {
+  private readonly values = new Map<string, unknown>();
+  private readonly listeners = new Set<() => void>();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  get(at: string): unknown {
+    return this.values.get(at);
+  }
+
+  set(at: string, value: unknown): void {
+    this.values.set(at, value);
+    this.tell();
+  }
+
+  delete(at: string): void {
+    if (this.values.delete(at)) {
+      this.tell();
+    }
+  }
+
+  /**
+   * Forget the words of every thread of `page` that is not in `open`: they
+   * have nowhere to go back to. What a reader unfolded stays.
+   */
+  keepOnly(page: string, open: ReadonlySet<string>): void {
+    const prefix = `${page}\n`;
+    for (const at of [...this.values.keys()]) {
+      const id = at.startsWith(prefix)
+        ? (at.slice(prefix.length).split(":")[0] ?? "")
+        : "";
+      if (id.startsWith("t-") && !open.has(id) && !at.endsWith(":expanded")) {
+        this.delete(at);
+      }
+    }
+  }
+
+  private tell(): void {
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+}
+
+interface KeptOn {
+  store: KeptWords;
   page: string;
-} | null>(null);
+}
+
+const Kept = createContext<KeptOn | null>(null);
+
+/** Gives the thread cards inside it one place to keep words, see `useKeptOn`. */
+export const KeptProvider = Kept.Provider;
+
+/** The kept words of one screen, told apart by `page`. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useKeptOn(page: string): KeptOn {
+  const [store] = useState(() => new KeptWords());
+  return useMemo(() => ({ store, page }), [store, page]);
+}
+
+function useKeptHere(): KeptOn {
+  const kept = useContext(Kept);
+  if (kept === null) {
+    throw new Error("a thread card needs a KeptProvider around it");
+  }
+  return kept;
+}
 
 /** A piece of state that outlives its component, under `key` on this page. */
 function useKept<T>(key: string, initial: T): [T, (next: T) => void] {
-  const kept = useContext(Kept);
-  const at = `${kept?.page ?? ""}\n${key}`;
-  const [value, setValue] = useState<T>(() =>
-    kept?.store.has(at) ? (kept.store.get(at) as T) : initial,
+  const { store, page } = useKeptHere();
+  const at = `${page}\n${key}`;
+  const value = useSyncExternalStore(
+    store.subscribe,
+    () => (store.get(at) as T | undefined) ?? initial,
   );
   const set = (next: T) => {
     if (next === initial) {
-      kept?.store.delete(at);
+      store.delete(at);
     } else {
-      kept?.store.set(at, next);
+      store.set(at, next);
     }
-    setValue(next);
   };
   return [value, set];
 }
 
 /** Forget what `useKept` holds under `key` on this page. */
 function useForget(): (key: string) => void {
-  const kept = useContext(Kept);
+  const { store, page } = useKeptHere();
   return (key) => {
-    kept?.store.delete(`${kept.page}\n${key}`);
+    store.delete(`${page}\n${key}`);
   };
 }
 
@@ -245,19 +317,20 @@ function useLabel(
 /**
  * The keys of a form's text field. Cmd+Enter on a Mac, Ctrl+Enter elsewhere,
  * sends the form; Enter alone does what the field does with it. Escape
- * cancels while there is nothing to lose. A key that belongs to a composition
+ * cancels while there is nothing to lose: no words, and no send whose refusal
+ * would then never be seen. A key that belongs to a composition
  * does neither.
  */
 function fieldKeys(
   event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
-  empty: boolean,
+  idle: boolean,
   onCancel: () => void,
 ): void {
   // Safari marks the key that ended a composition only with the IME key code.
   if (event.nativeEvent.isComposing || event.keyCode === 229) {
     return;
   }
-  if (event.key === "Escape" && empty) {
+  if (event.key === "Escape" && idle) {
     event.preventDefault();
     onCancel();
   } else if (
@@ -931,11 +1004,7 @@ export function ReflectionThreads({
   // The passage Escape sent the bar away from, by value: the key coming up
   // reads the same selection again, as a new object.
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const [store] = useState(() => new Map<string, unknown>());
-  const kept = useMemo(
-    () => ({ store, page: `${domain}/${path}` }),
-    [store, domain, path],
-  );
+  const kept = useKeptOn(`${domain}/${path}`);
   const commentKey = `${kept.page}\n${COMMENT_KEY}`;
   const commentLabelKey = `${kept.page}\n${COMMENT_LABEL_KEY}`;
   const [said, say] = useSaid(4000);
@@ -1171,20 +1240,8 @@ export function ReflectionThreads({
     );
   }, []);
 
-  // Words kept for a thread that is no longer open (resolved, or gone) have
-  // nowhere to go back to.
   useEffect(() => {
-    const live = new Set(open.map((o) => o.thread.id));
-    const prefix = `${kept.page}\n`;
-    for (const key of [...kept.store.keys()]) {
-      if (!key.startsWith(prefix)) {
-        continue;
-      }
-      const id = key.slice(prefix.length).split(":")[0] ?? "";
-      if (id.startsWith("t-") && !live.has(id)) {
-        kept.store.delete(key);
-      }
-    }
+    kept.store.keepOnly(kept.page, new Set(open.map((o) => o.thread.id)));
   }, [open, kept]);
 
   // A comment just sent: its thread takes the keyboard once it is listed,
@@ -1732,7 +1789,7 @@ export function ReflectionThreads({
 
   if (column) {
     return (
-      <Kept.Provider value={kept}>
+      <KeptProvider value={kept}>
         <aside
           aria-label="Threads"
           className="flex flex-col gap-3 print:hidden"
@@ -1741,14 +1798,14 @@ export function ReflectionThreads({
           {body}
         </aside>
         {bar}
-      </Kept.Provider>
+      </KeptProvider>
     );
   }
 
   const pill =
     open.length === 0 ? "Threads" : plural(open.length, "thread", "threads");
   return (
-    <Kept.Provider value={kept}>
+    <KeptProvider value={kept}>
       {!sheetOpen && status}
       {bar}
       <Dialog.Root open={sheetOpen} onOpenChange={setSheetOpen}>
@@ -1832,7 +1889,7 @@ export function ReflectionThreads({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-    </Kept.Provider>
+    </KeptProvider>
   );
 }
 
@@ -1912,11 +1969,17 @@ function CommentForm({
         id={field}
         value={text}
         rows={3}
+        // Words typed now would go with the ones being sent.
+        readOnly={pending}
         onChange={(event) => {
           label.type(event.target.value);
         }}
         onKeyDown={(event) => {
-          fieldKeys(event, text === "" && label.head === null, onCancel);
+          fieldKeys(
+            event,
+            text === "" && label.head === null && !pending,
+            onCancel,
+          );
         }}
         className={TEXT_AREA}
       />
@@ -1952,6 +2015,7 @@ function StepForm({
   button,
   pending,
   error,
+  opened,
   onSend,
   onCancel,
 }: {
@@ -1965,6 +2029,8 @@ function StepForm({
   button: string;
   pending: boolean;
   error: Error | null;
+  /** The person opened it just now; false for a form drawn anew. */
+  opened: boolean;
   /** Sends the words; the caller closes the form once they landed. */
   onSend: (text: string) => void;
   onCancel: () => void;
@@ -1974,15 +2040,38 @@ function StepForm({
   const id = useId();
   const field = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const sendOnce = useSendOnce(pending, error);
-  useEffect(() => {
-    field.current?.focus();
-    // Focus alone may leave the last rows and the buttons below the edge.
-    field.current?.form?.scrollIntoView?.({ block: "nearest" });
-  }, []);
+  // The field takes the focus when the person opened the form. A form drawn
+  // anew leaves the focus alone, unless the person was writing in it: a
+  // thread that moves to another list draws its form anew there in the same
+  // moment, and the caret goes with it.
+  const { store, page } = useKeptHere();
+  const caretAt = `${page}\n${keep}-caret`;
+  const mounted = useRef({ opened, caretAt });
+  useLayoutEffect(() => {
+    const at = mounted.current;
+    const box = field.current;
+    const caret = store.get(at.caretAt) as [number, number] | undefined;
+    if (box !== null && (at.opened || caret !== undefined)) {
+      box.focus();
+      if (caret !== undefined) {
+        box.setSelectionRange(...caret);
+      }
+      // Focus alone may leave the last rows and the buttons below the edge.
+      box.form?.scrollIntoView?.({ block: "nearest" });
+    }
+    return () => {
+      if (box !== null && document.activeElement === box) {
+        store.set(at.caretAt, [box.selectionStart ?? 0, box.selectionEnd ?? 0]);
+        queueMicrotask(() => {
+          store.delete(at.caretAt);
+        });
+      }
+    };
+  }, [store]);
   const onKeyDown = (
     event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => {
-    fieldKeys(event, value === "" && head.head === null, onCancel);
+    fieldKeys(event, value === "" && head.head === null && !pending, onCancel);
   };
   return (
     <form
@@ -2008,6 +2097,7 @@ function StepForm({
           id={id}
           value={value}
           rows={3}
+          readOnly={pending}
           onChange={(event) => {
             head.type(event.target.value);
           }}
@@ -2021,6 +2111,7 @@ function StepForm({
           }}
           id={id}
           value={value}
+          readOnly={pending}
           onChange={(event) => {
             setValue(event.target.value);
           }}
@@ -2055,8 +2146,9 @@ type Step = "answer" | "resolve";
  * The write actions of an open thread: a quiet row of two buttons, each
  * opening its own form on demand. One form is open at a time, and closing it
  * (Cancel or a send that landed) returns focus to the button that opened it.
- * Review draws it too, outside the column: there its words live in plain
- * state, as nothing keeps them past the card.
+ * Review draws it too, with `besides`, its link to the page: that one goes
+ * while a form is open, so a press beside a button of the form never leaves
+ * the screen.
  */
 export function OpenActions({
   domain,
@@ -2064,103 +2156,109 @@ export function OpenActions({
   thread,
   onAnswered,
   onResolved,
+  besides = null,
 }: {
   domain: string;
   path: string;
   thread: ThreadView;
   onAnswered: () => Promise<unknown>;
   onResolved: () => Promise<unknown>;
+  /** What stands beside the two buttons. */
+  besides?: ReactNode;
 }): ReactElement {
   const [form, setForm] = useKept<Step | null>(`${thread.id}:form`, null);
+  // The send and its refusal are kept with the words, not read off the
+  // mutation: the thread may move to another list and draw this row anew
+  // before the answer to the send is here.
+  const [sending, setSending] = useKept<Step | null>(
+    `${thread.id}:sending`,
+    null,
+  );
+  const [failure, setFailure] = useKept<Error | null>(
+    `${thread.id}:failure`,
+    null,
+  );
+  const [opened, setOpened] = useState(false);
   const forget = useForget();
   const answerButton = useRef<HTMLButtonElement | null>(null);
   const resolveButton = useRef<HTMLButtonElement | null>(null);
-  // Set when a form closes, so focus goes back once its button is drawn again.
-  const backTo = useRef<Step | null>(null);
-  useEffect(() => {
-    if (form === null && backTo.current !== null) {
-      const button = backTo.current === "answer" ? answerButton : resolveButton;
-      backTo.current = null;
-      button.current?.focus();
+  // A form that closed and took the focus with it gives it to the button that
+  // opened it. A resolve that landed has put it on the heading by then.
+  const last = useRef(form);
+  useLayoutEffect(() => {
+    const closed = last.current;
+    last.current = form;
+    const focus = document.activeElement;
+    if (
+      closed !== null &&
+      form === null &&
+      (focus === null || focus === document.body)
+    ) {
+      (closed === "answer" ? answerButton : resolveButton).current?.focus();
     }
   }, [form]);
   const close = (step: Step) => {
     forget(`${thread.id}:${step}`);
     forget(`${thread.id}:${step}-label`);
     forget(`${thread.id}:${step}-label-removed`);
-    backTo.current = step;
+    setFailure(null);
     setForm(null);
   };
-  // The kept words go when the step lands, at the mutation rather than in
-  // the call's own callback: a sheet shut in between unmounts this row, and
-  // only the mutation's callbacks still run then.
+  // What follows a send runs at the mutation rather than in the call's own
+  // callback: a row drawn anew in between is another one, and only the
+  // mutation's callbacks still run then.
   const answer = useMutation({
     mutationFn: (text: string) =>
       stepThread(domain, thread.id, "answer", { path, text }),
     onSuccess: () => {
-      forget(`${thread.id}:answer`);
-      forget(`${thread.id}:answer-label`);
-      forget(`${thread.id}:answer-label-removed`);
-      forget(`${thread.id}:form`);
+      close("answer");
       void onAnswered();
+    },
+    onError: setFailure,
+    onSettled: () => {
+      setSending(null);
     },
   });
   const resolve = useMutation({
     mutationFn: (outcome: string) =>
       stepThread(domain, thread.id, "resolve", { path, outcome }),
     onSuccess: () => {
-      forget(`${thread.id}:resolve`);
-      forget(`${thread.id}:form`);
+      close("resolve");
       void onResolved();
     },
+    onError: setFailure,
+    onSettled: () => {
+      setSending(null);
+    },
   });
+  const send = (step: Step, text: string) => {
+    setFailure(null);
+    setSending(step);
+    (step === "answer" ? answer : resolve).mutate(text);
+  };
   const openForm = (step: Step) => {
-    answer.reset();
-    resolve.reset();
+    setFailure(null);
+    setOpened(true);
     setForm(step);
   };
-  if (form === "answer") {
+  if (form !== null) {
+    const reply = form === "answer";
     return (
       <StepForm
-        keep={`${thread.id}:answer`}
-        label="Your answer"
-        reply
-        button="Answer"
-        pending={answer.isPending}
-        error={answer.error}
+        key={form}
+        keep={`${thread.id}:${form}`}
+        label={reply ? "Your answer" : "Outcome"}
+        reply={reply}
+        optional={!reply}
+        button={reply ? "Answer" : "Resolve"}
+        pending={sending === form}
+        error={failure}
+        opened={opened}
         onSend={(text) => {
-          answer.mutate(text, {
-            onSuccess: () => {
-              close("answer");
-            },
-          });
+          send(form, text);
         }}
         onCancel={() => {
-          close("answer");
-        }}
-      />
-    );
-  }
-  if (form === "resolve") {
-    return (
-      <StepForm
-        keep={`${thread.id}:resolve`}
-        label="Outcome"
-        optional
-        button="Resolve"
-        pending={resolve.isPending}
-        error={resolve.error}
-        onSend={(text) => {
-          resolve.mutate(text, {
-            onSuccess: () => {
-              // The thread moves out of this list, so focus goes to the
-              // column's heading (set by `onResolved`), not back here.
-              setForm(null);
-            },
-          });
-        }}
-        onCancel={() => {
-          close("resolve");
+          close(form);
         }}
       />
     );
@@ -2187,6 +2285,7 @@ export function OpenActions({
       >
         Resolve
       </button>
+      {besides}
     </div>
   );
 }

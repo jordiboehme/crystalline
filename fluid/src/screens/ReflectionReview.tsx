@@ -46,10 +46,12 @@ import { useAuth } from "../auth/AuthContext";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
 import {
+  KeptProvider,
   OpenActions,
   Switch,
   ThreadCard,
   openingHead,
+  useKeptOn,
 } from "../components/ReflectionThreads";
 import { LabelIcon } from "../components/CommentLabel";
 import { Chip as FilterChip, ChipRow } from "../components/FilterControls";
@@ -167,6 +169,22 @@ export default function ReflectionReview(): ReactElement {
       document.getElementById(id)?.focus();
     }
   }, [review.data]);
+  // An answer in work outlives its card: a new message moves the thread to
+  // the other list, and a filter hides it.
+  const kept = useKeptOn(domain);
+  useEffect(() => {
+    if (review.data !== undefined) {
+      const { waitingForPeople, waitingForTheAgent } = review.data;
+      kept.store.keepOnly(
+        kept.page,
+        new Set(
+          threadsOf([...waitingForPeople, ...waitingForTheAgent]).map(
+            (thread) => thread.id,
+          ),
+        ),
+      );
+    }
+  }, [review.data, kept]);
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: reflectionKey(domain) });
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -219,16 +237,18 @@ export default function ReflectionReview(): ReactElement {
             >
               Open threads
             </h2>
-            <OpenThreads
-              domain={domain}
-              failed={review.error !== null}
-              people={review.data.waitingForPeople}
-              agent={review.data.waitingForTheAgent}
-              steps={steps}
-              filters={filters}
-              onFilters={setFilters}
-              onCleared={() => threadsHeading.current?.focus()}
-            />
+            <KeptProvider value={kept}>
+              <OpenThreads
+                domain={domain}
+                failed={review.error !== null}
+                people={review.data.waitingForPeople}
+                agent={review.data.waitingForTheAgent}
+                steps={steps}
+                filters={filters}
+                onFilters={setFilters}
+                onCleared={() => threadsHeading.current?.focus()}
+              />
+            </KeptProvider>
           </section>
           <section
             aria-labelledby="review-queue"
@@ -472,7 +492,8 @@ function OpenThreads({
               })}
             </ChipRow>
           )}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {/* Room below md for the press area of Clear filters. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 max-md:mt-2 max-md:gap-y-4">
             {offer.blocking && (
               <Switch
                 on={active.blockingOnly}
@@ -546,6 +567,14 @@ function Waiting({
   failed: boolean;
 }): ReactElement {
   const { user } = useAuth();
+  const link = (path: string, thread: string) => (
+    <Link
+      to={`${reflectionPageRoute(domain, path)}#${thread}`}
+      className={QUIET}
+    >
+      Open on the page
+    </Link>
+  );
   return (
     <section aria-labelledby={id} className="flex flex-col">
       <h3 id={id} className={`mb-1 ${RAIL_LABEL}`}>
@@ -577,23 +606,18 @@ function Waiting({
                 state={thread.anchor.state}
                 viewer={user?.name ?? null}
                 actions={
-                  <>
-                    {steps !== null && (
-                      <OpenActions
-                        domain={domain}
-                        path={thread.path}
-                        thread={thread}
-                        onAnswered={() => steps.onAnswered(thread.id)}
-                        onResolved={steps.onResolved}
-                      />
-                    )}
-                    <Link
-                      to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
-                      className={QUIET}
-                    >
-                      Open on the page
-                    </Link>
-                  </>
+                  steps === null ? (
+                    link(group.path, thread.id)
+                  ) : (
+                    <OpenActions
+                      domain={domain}
+                      path={thread.path}
+                      thread={thread}
+                      onAnswered={() => steps.onAnswered(thread.id)}
+                      onResolved={steps.onResolved}
+                      besides={link(group.path, thread.id)}
+                    />
+                  )
                 }
               />
             </div>

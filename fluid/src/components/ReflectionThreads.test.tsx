@@ -1156,6 +1156,84 @@ describe("comments on a reflection", () => {
     }
   });
 
+  it("sends nothing while an input method composes", async () => {
+    const answered = vi.fn(() => thread("t-00000001"));
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/answer": () => answered(),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "Yes.");
+    const press = { key: "Enter", ctrlKey: true };
+    fireEvent.keyDown(field, { ...press, isComposing: true });
+    fireEvent.keyDown(field, { ...press, keyCode: 229 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(answered).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, press);
+    await waitFor(() => {
+      expect(answered).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("holds a form still while its send runs, so a refusal is seen", async () => {
+    let refuse: () => void = () => undefined;
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/resolve": () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(409, "Conflict", "Not yours to resolve."));
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    // An outcome may be empty, so Escape would close this form when idle.
+    const field = within(card).getByRole("textbox", { name: "Outcome" });
+    await userEvent.type(field, "{Enter}");
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    await userEvent.type(field, "Late{Escape}");
+    expect(field).toHaveValue("");
+    expect(field).toBeVisible();
+    await act(async () => {
+      refuse();
+      await Promise.resolve();
+    });
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Not yours to resolve.",
+    );
+    expect(field).not.toHaveAttribute("readonly");
+  });
+
+  it("holds a comment still while its send runs", async () => {
+    serve([], {
+      "/domains/eng/reflection/threads": () => new Promise(() => undefined),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    const field = screen.getByRole("textbox", { name: "Your comment" });
+    await userEvent.type(field, "One.{Control>}{Enter}{/Control}");
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    await userEvent.type(field, " Late");
+    expect(field).toHaveValue("One.");
+  });
+
   it("does not close an answer whose label is all it has", async () => {
     serve([thread("t-00000001")]);
     renderApp("/d/eng/reflection/guides/deploying.md");
