@@ -616,6 +616,16 @@ function AgentCard({
                 {days <= 1 ? "Ends within a day." : `Ends in ${days} days.`}
               </span>
             )}
+            {/* On a phone, instead of the column. */}
+            <span className="mt-0.5 block text-xs text-ink-3 sm:hidden">
+              {token.last_used ? (
+                <>
+                  Last used <TableInstant value={token.last_used} />
+                </>
+              ) : (
+                "Never used"
+              )}
+            </span>
           </td>
           <td className="py-2 pr-3 whitespace-nowrap max-sm:hidden">
             {token.last_used ? (

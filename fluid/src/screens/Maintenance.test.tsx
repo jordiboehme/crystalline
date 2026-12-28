@@ -18,7 +18,13 @@
  * silences is counted under the queue whether or not anybody asks to see it.
  */
 
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1903,8 +1909,25 @@ describe("a long queue", () => {
     await open({
       "/evolve": () => sweepOf(findingsOf("V102", 100, "Beta"), { total: 101 }),
     });
+    const note = await screen.findByText(
+      "The first 100 findings are shown, and a group counts only these. Choose a domain or a family to see what comes after them.",
+    );
+    // Over the groups, because it is about their numbers.
     expect(
-      await screen.findByText(/^The first 100 findings are shown\./),
+      note.compareDocumentPosition(await section(/^Structure/)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The advice names only what can still narrow the queue.
+    await userEvent.selectOptions(domainFilter(), "eng");
+    expect(
+      await screen.findByText(/these\. Choose a family to see/),
+    ).toBeVisible();
+    await userEvent.click(familyChip("Structure"));
+    expect(
+      await screen.findByText(
+        "The first 100 findings are shown, and a group counts only these. The rest follows as these are settled.",
+      ),
     ).toBeVisible();
   });
 
@@ -1960,6 +1983,284 @@ describe("long evidence", () => {
     await open({ "/evolve": () => sweepOf(findingsOf("V102", 1, "Beta")) });
     await screen.findByText("links_to eng/nowhere");
     expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
+  });
+});
+
+/** A promise and the call that settles it. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open = () => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+/** What a settled finding leaves on the page until the queue is read again. */
+describe("a settled finding", () => {
+  const acknowledge = (title: string) =>
+    screen.getByRole("button", { name: `Acknowledge: V102 on ${title}` });
+  const link = (title: string) => screen.queryByRole("link", { name: title });
+  /** Two findings, and reads that wait once the first one is acknowledged. */
+  function slow(count = 2) {
+    let done = false;
+    const later = gate();
+    const all = findingsOf("V102", count, "Beta");
+    return {
+      later,
+      routes: {
+        "/evolve": async (path: string) => {
+          if (done) await later.wait;
+          const shown = path.includes("include_acknowledged=true");
+          const left = all.filter(
+            (finding) => !done || finding.permalink !== "beta-1",
+          );
+          return shown
+            ? sweepOf(
+                all.map((finding) => ({
+                  ...finding,
+                  acknowledged: done && finding.permalink === "beta-1",
+                })),
+                { acknowledged: { total: 1, by_family: {} } },
+              )
+            : left.length === 0
+              ? cleanPayload()
+              : sweepOf(left, { acknowledged: { total: 1, by_family: {} } });
+        },
+        "/domains/eng/evolve/ack": () => {
+          done = true;
+          return undefined;
+        },
+      } satisfies Record<string, Answer>,
+    };
+  }
+
+  it("stays away while a new filter is on its way", async () => {
+    const server = slow();
+    await open(server.routes);
+    await section(/^Structure/);
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // The rows of the old filter stand in until the new one answers.
+    await userEvent.selectOptions(domainFilter(), "eng");
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("stays away in a filter that was read before", async () => {
+    const server = slow();
+    await open(server.routes);
+    await section(/^Structure/);
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await waitFor(() => {
+      expect(lastSweep()).toContain("eng");
+    });
+    await waitFor(() => {
+      expect(link("Beta 1")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // The older answer for every domain is still kept, and still holds it.
+    await userEvent.selectOptions(domainFilter(), "");
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("is back when a later read still has it", async () => {
+    await open({
+      // A read takes longer than the clock's smallest step.
+      "/evolve": async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return sweepOf(findingsOf("V102", 2, "Beta"));
+      },
+      "/domains/eng/evolve/ack": () => undefined,
+    });
+    await section(/^Structure/);
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    // The read after it says what is waiting, whatever was pressed.
+    expect(await screen.findByRole("link", { name: "Beta 1" })).toBeVisible();
+  });
+
+  it("is off the tally at once, and the last one leaves a line", async () => {
+    const server = slow(1);
+    await open(server.routes);
+    await section(/^Structure/);
+    expect(screen.getByText(/1 finding\. Structure 1/)).toBeVisible();
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+
+    expect(
+      await screen.findByText(
+        "Every finding shown here is settled. The queue is being read again.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/swept, 0 findings\.$/)).toBeVisible();
+    act(() => {
+      server.later.open();
+    });
+    expect(await screen.findByText(/^Nothing is waiting/)).toBeVisible();
+    expect(screen.queryByText(/^Every finding shown here/)).toBeNull();
+  });
+
+  it("is marked at once while acknowledged findings are shown", async () => {
+    const server = slow();
+    await open(server.routes);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await waitFor(() => {
+      expect(lastSweep()).toContain("include_acknowledged=true");
+    });
+    await waitFor(() => {
+      expect(link("Beta 1")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("on purpose{Enter}");
+
+    // No read has answered since.
+    expect(
+      await screen.findByText("Ruled intentional: on purpose"),
+    ).toBeVisible();
+    const row = rowOf(screen.getByRole("link", { name: "Beta 1" }));
+    expect(within(row).getByText("acknowledged")).toBeVisible();
+    expect(
+      within(row).getByRole("button", {
+        name: "Unacknowledge: V102 on Beta 1",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: BROKEN })).toHaveTextContent(
+      "2 findings, 1 acknowledged",
+    );
+  });
+});
+
+describe("a question about a finding", () => {
+  it("is not answered by the held key that asked it", async () => {
+    let written = 0;
+    await open({
+      "/evolve": orphanPayload,
+      "/domains/eng/evolve/ack": () => {
+        written += 1;
+        return undefined;
+      },
+      "/domains/eng/files/assets/2026/08/orphan.png": () => {
+        written += 1;
+        return undefined;
+      },
+    });
+    await section(/^Structure/);
+    // jsdom sends no click for a repeated key by itself, so what counts is
+    // that the browser is told to do nothing with it.
+    const held = () =>
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Enter",
+        repeat: true,
+      });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete attachment" }),
+    );
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    expect(held()).toBe(false);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V101 on Alpha" }),
+    );
+    const note = screen.getByLabelText(/why is this intentional/i);
+    expect(note).toHaveFocus();
+    expect(held()).toBe(false);
+    // A held letter still writes.
+    expect(fireEvent.keyDown(note, { key: "a", repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(note, { key: "Enter" })).toBe(true);
+    expect(written).toBe(0);
+  });
+
+  it("keeps its finding on the page when the group folds or its rank falls", async () => {
+    const all = findingsOf("V102", 8, "Beta");
+    let ranked = all;
+    await open({ "/evolve": () => sweepOf(ranked) });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Show all 8/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 7" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText(/why is this intentional/i),
+      "half a",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+    expect(ruleTitles(BROKEN)).toEqual(
+      [1, 2, 3, 4, 5, 7].map((n) => `Beta ${n}`),
+    );
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveValue(
+      "half a",
+    );
+
+    // Opening goes to the first one that was folded, the sixth.
+    await userEvent.click(screen.getByRole("button", { name: /^Show all 8/ }));
+    expect(rowOf(screen.getByRole("link", { name: "Beta 6" }))).toHaveFocus();
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+
+    // Given up, it stays until the group is folded again: the focus is on it.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const asked = screen.getByRole("button", {
+      name: "Acknowledge: V102 on Beta 7",
+    });
+    expect(asked).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: /^Show all 8/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+    expect(ruleRows(BROKEN)).toHaveLength(5);
+
+    // And one of the first five falls behind them in the next read.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 1" }),
+    );
+    ranked = [...all.slice(1), ...all.slice(0, 1)];
+    act(() => {
+      screen.getByRole("button", { name: "Refresh" }).click();
+    });
+    await waitFor(() => {
+      expect(ruleTitles(BROKEN)).toEqual(
+        [2, 3, 4, 5, 6, 1].map((n) => `Beta ${n}`),
+      );
+    });
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
+  });
+
+  it("names the other half of a pair", async () => {
+    await open({ "/evolve": twinPayload });
+    await section(/^Meaning/);
+    for (const name of [
+      "Acknowledge: V301 on Hub with eng/first",
+      "Acknowledge: V301 on Hub with eng/second",
+      "How to work this: V301 on Hub with eng/first",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+    }
+  });
+
+  it("names the other engram of a contradiction by its title", async () => {
+    await open({ "/evolve": contradictionPayload });
+    expect(
+      await screen.findByRole("button", {
+        name: "Acknowledge: V302 on CI runtime with Node version",
+      }),
+    ).toBeVisible();
   });
 });
 

@@ -109,8 +109,8 @@ export function ShownOnce({
 }
 
 /**
- * An instant in a table, on one line. In a narrow table, as on a phone, it is
- * the day alone: with the time beside it there is no room left for the name in
+ * An instant in a table, on one line. In a narrow table, as on a phone, the
+ * time stands under the day: beside it there is no room left for the name in
  * the same row. The box around the table is the `@container` it is measured
  * by, because the sidebar takes its part of the window.
  */
@@ -118,8 +118,13 @@ export function TableInstant({ value }: { value: string }) {
   const [day, time] = formatInstant(value).split(" ");
   return (
     <span className="whitespace-nowrap">
-      {day}
-      {time !== undefined && <span className="@max-lg:hidden"> {time}</span>}
+      <span>{day}</span>
+      {time !== undefined && (
+        <>
+          {" "}
+          <span className="@max-lg:block">{time}</span>
+        </>
+      )}
     </span>
   );
 }

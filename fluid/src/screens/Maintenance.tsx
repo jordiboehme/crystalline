@@ -69,7 +69,7 @@
 
 import { usePageTitle } from "../usePageTitle";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router";
@@ -155,6 +155,14 @@ const SHOWN_PER_RULE = 5;
 
 /** What was done about a finding. */
 type Settled = "acknowledged" | "taken back" | "deleted";
+
+/** A write about a finding, and when it landed. */
+interface Settlement {
+  what: Settled;
+  at: number;
+  /** The note it was acknowledged with. */
+  note: string;
+}
 
 /**
  * Where the focus goes once a finding is settled: the first of `to` that is
@@ -248,16 +256,21 @@ export default function Maintenance() {
   // so there is nothing left here to filter and nothing a filter here could
   // reach.
   const findings = queue?.queue ?? [];
-  // A settled finding is off the page at once, and not only when the sweep
-  // after it lands. That holds for the read it was settled in: the next one
-  // says itself what is still waiting.
-  const [settled, setSettled] = useState<ReadonlyMap<string, number>>(
+  // What was settled shows at once, and not only when the sweep after it
+  // lands. The time decides, because another filter can bring back an answer
+  // from before the write: only a later read says itself what is waiting. Rows
+  // that stand in for a filter on its way have the time 0.
+  const [settled, setSettled] = useState<ReadonlyMap<string, Settlement>>(
     new Map(),
   );
   const read = sweep.dataUpdatedAt;
-  const groups = groupByFamily(
-    rowsOf(findings).filter((row) => settled.get(row.key) !== read),
+  const { rows, gone, silenced } = afterWrites(
+    rowsOf(findings),
+    settled,
+    read,
+    showAcknowledged,
   );
+  const groups = groupByFamily(rows);
   // The rules somebody opened, by id: kept here, so they stay open when the
   // list is read again.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -281,13 +294,12 @@ export default function Maintenance() {
   });
 
   /** A write about a finding landed: take it off the list, and move on. */
-  const settle = (key: string, what: Settled) => {
+  const settle = (key: string, what: Settled, note: string) => {
     const now = latest.current;
     const leaves =
       what === "deleted" || (what === "acknowledged" && !now.showAcknowledged);
-    if (leaves) {
-      setSettled((was) => new Map(was).set(key, now.read));
-    }
+    const at = Date.now();
+    setSettled((was) => new Map(was).set(key, { what, at, note }));
     // An earlier read can land between the write and its answer, and take the
     // row away first. Then its place is the one it had when it was pressed.
     const found = placeOf(now.groups, key) ?? placeOf(groups, key);
@@ -330,6 +342,14 @@ export default function Maintenance() {
     (queue?.actions ?? []).map((action) => [action.rule, action]),
   );
   const guidance = queue?.guidance ?? null;
+  const partial = queue !== undefined && findings.length < queue.total;
+  const acknowledged = (queue?.acknowledged.total ?? 0) + silenced;
+  // What can still narrow a queue that did not fit the page.
+  const narrower = [
+    ...(domain === EVERY_DOMAIN && domains.length > 1 ? ["a domain"] : []),
+    ...(families.length === 0 ? ["a family"] : []),
+    ...(families.length > 1 ? ["one family"] : []),
+  ].join(" or ");
 
   return (
     <div className="flex flex-col gap-6">
@@ -407,7 +427,7 @@ export default function Maintenance() {
               );
             }}
           />
-          <Tally queue={queue} busy={stale} />
+          <Tally queue={without(queue, gone)} busy={stale} />
         </div>
       )}
 
@@ -423,7 +443,7 @@ export default function Maintenance() {
         <LastRuns
           domains={domain === EVERY_DOMAIN ? domains : [domain]}
           findings={findings}
-          partial={findings.length < queue.total}
+          partial={partial}
         />
       )}
 
@@ -434,7 +454,7 @@ export default function Maintenance() {
       */}
       <MissedPagesList />
 
-      {queue && (guidance !== null || queue.acknowledged.total > 0) && (
+      {queue && (guidance !== null || acknowledged > 0) && (
         <div className="flex flex-col gap-2">
           {guidance !== null && (
             <Disclosure label="How to work this: the whole queue">
@@ -448,9 +468,9 @@ export default function Maintenance() {
             </Disclosure>
           )}
 
-          {queue.acknowledged.total > 0 && (
+          {acknowledged > 0 && (
             <Acknowledged
-              total={queue.acknowledged.total}
+              total={acknowledged}
               showing={showAcknowledged}
               onToggle={() => {
                 setShowAcknowledged((was) => !was);
@@ -504,6 +524,24 @@ export default function Maintenance() {
           />
         )}
 
+        {findings.length > 0 && rows.length === 0 && (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Every finding shown here is settled.{" "}
+            {sweep.isFetching
+              ? "The queue is being read again."
+              : "Refresh reads the queue again."}
+          </p>
+        )}
+
+        {partial && rows.length > 0 && (
+          <p className="text-caption text-slate-500 dark:text-slate-400">
+            {`The first ${plural(rows.length, "finding is", "findings are")} shown, and a group counts only these. `}
+            {narrower === ""
+              ? "The rest follows as these are settled."
+              : `Choose ${narrower} to see what comes after them.`}
+          </p>
+        )}
+
         {groups.map((group) => (
           <FamilySection
             key={group.key}
@@ -517,12 +555,6 @@ export default function Maintenance() {
           />
         ))}
       </div>
-
-      {queue && findings.length < queue.total && (
-        <p className="text-caption text-slate-500 dark:text-slate-400">
-          {`The first ${plural(findings.length, "finding is", "findings are")} shown. Choose a domain or a family to see what comes after them.`}
-        </p>
-      )}
 
       {queue && queue.truncations.length > 0 && (
         <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
@@ -847,7 +879,7 @@ interface QueueProps {
   actions: Map<string, EvolveAction>;
   onOpen: (rule: string, open: boolean) => void;
   canWriteIn: (domain: string) => boolean;
-  onSettled: (key: string, what: Settled) => void;
+  onSettled: (key: string, what: Settled, note: string) => void;
   onChanged: () => Promise<void>;
 }
 
@@ -893,8 +925,12 @@ function FamilySection({
 /**
  * The findings of one rule: the first ones, and the rest on request.
  *
- * Opening it puts the focus on the first finding that was folded. It stands
- * where the button stood, while the button moves to the end of the list.
+ * Opening it puts the focus on the first finding that was folded.
+ *
+ * A finding somebody asked a question about stays drawn, wherever a read or a
+ * fold puts it: a note half written is in it. It goes back under the fold when
+ * the group is folded after the question is closed, so the focus never goes
+ * with it.
  */
 function RuleGroup({
   rule,
@@ -913,6 +949,18 @@ function RuleGroup({
   const summary = action?.summary ?? null;
   const name = summary === null ? rule : `${rule} ${summary}`;
   const acknowledged = rows.filter((row) => row.finding.acknowledged).length;
+  const asking = useRef(new Set<string>());
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
+  const onAsking = useCallback((key: string, on: boolean) => {
+    if (on) {
+      asking.current.add(key);
+      setKept((was) => new Set(was).add(key));
+    } else {
+      asking.current.delete(key);
+    }
+  }, []);
+  const isShown = (row: Row, index: number) =>
+    open || index < SHOWN_PER_RULE || kept.has(row.key);
   const face = open
     ? `Show the first ${String(SHOWN_PER_RULE)}`
     : `Show all ${String(rows.length)}`;
@@ -937,7 +985,7 @@ function RuleGroup({
         aria-labelledby={headingId}
         className="flex w-full flex-col gap-2"
       >
-        {(open ? rows : rows.slice(0, SHOWN_PER_RULE)).map((row) => (
+        {rows.filter(isShown).map((row) => (
           <FindingRow
             key={row.key}
             place={row.key}
@@ -945,8 +993,9 @@ function RuleGroup({
             instruction={action?.instruction ?? null}
             summary={summary}
             canWrite={canWriteIn(row.finding.domain)}
-            onSettled={(what) => {
-              onSettled(row.key, what);
+            onAsking={onAsking}
+            onSettled={(what, note) => {
+              onSettled(row.key, what, note);
             }}
             onChanged={onChanged}
           />
@@ -961,14 +1010,16 @@ function RuleGroup({
           className={BUTTON.secondary}
           onClick={(event) => {
             const button = event.currentTarget;
+            const folded = rows.findIndex((row, index) => !isShown(row, index));
             flushSync(() => {
+              if (open) setKept(new Set(asking.current));
               onOpen(rule, !open);
             });
             if (open) {
               button.scrollIntoView({ block: "nearest" });
               return;
             }
-            const first = list.current?.children[SHOWN_PER_RULE];
+            const first = list.current?.children[folded];
             if (first instanceof HTMLElement) first.focus();
           }}
         >
@@ -1063,6 +1114,7 @@ function FindingRow({
   instruction,
   summary,
   canWrite,
+  onAsking,
   onSettled,
   onChanged,
 }: {
@@ -1073,12 +1125,24 @@ function FindingRow({
   /** The catalog's four-word name for the rule, heading the instruction. */
   summary: string | null;
   canWrite: boolean;
+  /** Told when the row opens a question, and when it is closed. */
+  onAsking: (place: string, on: boolean) => void;
   /** Told as soon as a write landed, before the queue is read again. */
-  onSettled: (what: Settled) => void;
+  onSettled: (what: Settled, note: string) => void;
   onChanged: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const asks = asking !== null;
+  useEffect(() => {
+    if (!asks) {
+      return;
+    }
+    onAsking(place, true);
+    return () => {
+      onAsking(place, false);
+    };
+  }, [asks, place, onAsking]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Error | string | null>(null);
@@ -1098,8 +1162,10 @@ function FindingRow({
 
   // A queue is many rows drawn from this one component, and a list of
   // controls all called the same is a list nobody can choose from: the rule
-  // and its subject tell them apart.
-  const about = `${finding.rule} on ${finding.title}`;
+  // and its subject tell them apart, and the other half where a rule is about
+  // a pair.
+  const other = otherHalf(finding);
+  const about = `${finding.rule} on ${finding.title}${other === null ? "" : ` with ${other}`}`;
 
   /** Give the question up: the focus goes back to the button that asked it. */
   const giveUp = () => {
@@ -1112,10 +1178,15 @@ function FindingRow({
     });
     asked.current?.focus();
   };
-  const onEscape = (event: KeyboardEvent) => {
+  const onQuestionKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.stopPropagation();
       giveUp();
+    }
+    // The focus is in the question as soon as it opens, so the rest of a held
+    // Enter that opened it lands here. It is no answer.
+    if (event.key === "Enter" && event.repeat) {
+      event.preventDefault();
     }
   };
 
@@ -1130,7 +1201,7 @@ function FindingRow({
       try {
         await work();
         setAsking(null);
-        onSettled(what);
+        onSettled(what, note);
         await onChanged();
       } catch (cause) {
         setFailure(cause instanceof Error ? cause : String(cause));
@@ -1357,7 +1428,7 @@ function FindingRow({
       {asking === "ack" && (
         <form
           className="mt-2 flex flex-wrap items-end gap-2"
-          onKeyDown={onEscape}
+          onKeyDown={onQuestionKey}
           onSubmit={(event) => {
             event.preventDefault();
             run("acknowledged", () =>
@@ -1411,7 +1482,7 @@ function FindingRow({
         </form>
       )}
       {asking === "delete" && attachmentPath !== null && (
-        <div className="mt-2 flex flex-col gap-2" onKeyDown={onEscape}>
+        <div className="mt-2 flex flex-col gap-2" onKeyDown={onQuestionKey}>
           <span className="text-caption text-slate-600 dark:text-slate-300">
             {`Delete ${attachmentPath}? Nothing references it, and the bytes do not come back.`}
           </span>
@@ -1469,6 +1540,82 @@ function rowsOf(findings: EvolveFinding[]): Row[] {
     seen.set(name, before + 1);
     return { key: `${name} ${String(before)}`, finding };
   });
+}
+
+/**
+ * The rows as they stand after what was settled since `read`, the findings that
+ * went, and by how many more findings are acknowledged than the read says.
+ */
+function afterWrites(
+  all: Row[],
+  settled: ReadonlyMap<string, Settlement>,
+  read: number,
+  showAcknowledged: boolean,
+): { rows: Row[]; gone: EvolveFinding[]; silenced: number } {
+  const rows: Row[] = [];
+  const gone: EvolveFinding[] = [];
+  let silenced = 0;
+  for (const row of all) {
+    const { key, finding } = row;
+    const settlement = settled.get(key);
+    if (settlement === undefined || settlement.at < read) {
+      rows.push(row);
+      continue;
+    }
+    const { what, note } = settlement;
+    const acknowledged = what === "acknowledged";
+    if (what !== "deleted") {
+      silenced += Number(acknowledged) - Number(finding.acknowledged);
+    }
+    if (what === "deleted" || (acknowledged && !showAcknowledged)) {
+      gone.push(finding);
+      continue;
+    }
+    const said = note.trim();
+    rows.push({
+      key,
+      finding: {
+        ...finding,
+        acknowledged,
+        ackStale: false,
+        ackNote: acknowledged && said !== "" ? said : null,
+        ackScope: acknowledged ? finding.scope : null,
+      },
+    });
+  }
+  return { rows, gone, silenced };
+}
+
+/** The queue as the tally counts it: without the findings that went. */
+function without(queue: EvolveQueue, gone: EvolveFinding[]): EvolveQueue {
+  return {
+    ...queue,
+    queue: queue.queue.filter((finding) => !gone.includes(finding)),
+    total: queue.total - gone.length,
+    families: queue.families
+      .map(({ family, findings }) => ({
+        family,
+        findings:
+          findings -
+          gone.filter(({ rule }) => evolveFamily(rule) === family).length,
+      }))
+      .filter(({ findings }) => findings > 0),
+  };
+}
+
+/**
+ * What a finding about a pair holds against its own engram: the other engram,
+ * or the two folders of a folder pair. Null for a finding about one engram.
+ */
+function otherHalf(finding: EvolveFinding): string | null {
+  if (finding.counterpart !== null) {
+    return finding.counterpart.title;
+  }
+  const own = `${finding.domain}/${finding.permalink}`;
+  const others = (finding.scope ?? "")
+    .split(", ")
+    .filter((half) => half !== "" && half !== own);
+  return others.length === 0 ? null : others.join(" and ");
 }
 
 /**

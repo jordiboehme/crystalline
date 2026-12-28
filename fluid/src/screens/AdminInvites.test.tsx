@@ -158,18 +158,29 @@ describe("the invites page", () => {
     expect(await listFor("Expired")).toHaveTextContent("old");
   });
 
-  it("leaves out who made a link on a phone and keeps its date on one line", async () => {
+  it("says who made a link under its name on a phone, and the time under the day", async () => {
     serve();
     renderApp("/admin/invites");
     const pending = await listFor("Pending");
     expect(
       within(pending).getByRole("columnheader", { name: "Made by" }),
     ).toHaveClass("max-sm:hidden");
-    const [, , madeBy, expires] = within(pending).getAllByRole("cell");
+    const [name, , madeBy, expires] = within(pending).getAllByRole("cell");
     expect(madeBy).toHaveClass("max-sm:hidden", "wrap-anywhere");
+    // One of the two is drawn at any width, so it is read once.
+    expect(name?.lastElementChild).toHaveTextContent(
+      `by ${madeBy?.textContent ?? "nobody"}`,
+    );
+    expect(name?.lastElementChild).toHaveClass("sm:hidden");
+    const [day, time] = expires?.querySelectorAll("span span") ?? [];
     expect(expires?.firstElementChild).toHaveClass("whitespace-nowrap");
+    expect(day).toHaveTextContent(/^\d{4}-\d\d-\d\d$/);
+    expect(time).toHaveTextContent(/^\d\d:\d\d$/);
+    expect(time).toHaveClass("@max-lg:block");
     const used = await listFor("Used");
-    expect(within(used).getByText(/^by/)).toHaveClass("wrap-anywhere");
+    const usedBy = within(used).getAllByText(/^by/)[1];
+    expect(usedBy).toHaveTextContent("by nina");
+    expect(usedBy).toHaveClass("wrap-anywhere");
   });
 
   it("makes a link for a private domain and shows it once", async () => {

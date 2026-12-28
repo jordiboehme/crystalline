@@ -258,15 +258,22 @@ describe("the agents page", () => {
     ).toBeVisible();
   });
 
-  it("leaves out the last use on a phone and keeps a date on one line", async () => {
+  it("says the last use under the expiry on a phone", async () => {
     serve();
     renderApp("/admin/agents");
     const card = await cardFor("Nightly runner");
     const row = within(card).getByRole("row", { name: /^soon/ });
     const [label, , expires, used] = within(row).getAllByRole("cell");
     expect(label).toHaveClass("wrap-anywhere");
-    expect(expires?.firstElementChild).toHaveClass("whitespace-nowrap");
     expect(used).toHaveClass("max-sm:hidden", "whitespace-nowrap");
+    // One of the two is drawn at any width, so it is read once.
+    const small = expires?.lastElementChild;
+    expect(small).toHaveClass("sm:hidden");
+    expect(small).toHaveTextContent(
+      used?.textContent === "Never"
+        ? "Never used"
+        : `Last used ${used?.textContent ?? "nothing"}`,
+    );
     expect(
       within(card).getByRole("columnheader", { name: "Last used" }),
     ).toHaveClass("max-sm:hidden");

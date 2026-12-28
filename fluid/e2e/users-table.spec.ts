@@ -370,6 +370,12 @@ test("on a phone the admin tables read without scrolling sideways", async ({
   await expect(tokens.getByText("scheduled")).toBeVisible();
   expect(await lines(tokens.getByText("scheduled"))).toBe(1);
   expect(await lines(tokens.getByText(/^\d{4}-\d{2}-\d{2}/).first())).toBe(1);
+  // The column is gone, and what it held stands under the expiry.
+  await expect(
+    tokens.getByRole("columnheader", { name: "Last used" }),
+  ).toBeHidden();
+  await expect(tokens.getByText(/^Last used \d{4}/).first()).toBeVisible();
+  await expect(tokens.getByText(/^\d{2}:\d{2}$/).first()).toBeVisible();
   await expect(tokens.getByText("first", { exact: true })).toBeHidden();
   await page.getByRole("button", { name: "2 ended tokens" }).click();
   await expect(tokens.getByText("first", { exact: true })).toBeVisible();
@@ -379,7 +385,7 @@ test("on a phone the admin tables read without scrolling sideways", async ({
   await page.goto("admin/invites");
   const pending = page.getByRole("table", { name: "Pending invite links" });
   await expect(pending.getByText("contributor")).toBeVisible();
-  expect(await lines(pending.getByText("contributor"))).toBe(1);
+  await expect(pending.getByText("by ada")).toBeVisible();
   expect(await lines(pending.getByText(/^\d{4}-\d{2}-\d{2}/))).toBe(1);
   expect(await overflow(pending)).toBeLessThanOrEqual(0);
   expect(await pageOverflow(page)).toBeLessThanOrEqual(0);

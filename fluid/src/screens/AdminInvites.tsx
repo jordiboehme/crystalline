@@ -540,6 +540,15 @@ function InviteList({
                   <tr className="border-t border-slate-200 align-top dark:border-slate-800">
                     <td className="min-w-24 py-2 pr-3 wrap-anywhere">
                       {inviteName(invite)}
+                      {/* On a phone, instead of the column. */}
+                      <span className={`block sm:hidden ${HINT}`}>
+                        by{" "}
+                        <PersonName
+                          login={invite.created_by}
+                          display={invite.created_by_display}
+                          withLogin
+                        />
+                      </span>
                     </td>
                     <td className="py-2 pr-3 wrap-anywhere">
                       Role {invite.role}
@@ -552,7 +561,7 @@ function InviteList({
                         <span className={`block ${HINT}`}>Local account</span>
                       )}
                     </td>
-                    <td className="py-2 pr-3 wrap-anywhere max-sm:hidden">
+                    <td className="min-w-16 py-2 pr-3 wrap-anywhere max-sm:hidden">
                       <PersonName
                         login={invite.created_by}
                         display={invite.created_by_display}

@@ -488,6 +488,16 @@ describe("the filters on a phone", () => {
       await screen.findByRole("button", { name: "Filter, 2 active" }),
     ).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("name a mode that is not the usual one", async () => {
+    serve();
+    mount("/search?q=rule&search_type=text&status=stable");
+    expect(
+      await screen.findByRole("button", {
+        name: "Filter, Text mode, 1 active",
+      }),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("many domains", () => {
@@ -531,5 +541,29 @@ describe("many domains", () => {
     expect(chips()).toEqual(names);
     expect(more).toHaveFocus();
     expect(more).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keep one that was turned off until the list is folded again", async () => {
+    serve({ "/domains": listing(12) });
+    mount("/search?domains=team-11");
+    const chip = await screen.findByRole("button", {
+      name: "team-11",
+      pressed: true,
+    });
+    chip.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(chip).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(chip).toHaveFocus();
+    expect(chips()).toEqual([...names.slice(0, 7), "team-11"]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "+4 more domains" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show fewer domains" }),
+    );
+    expect(chips()).toEqual(names.slice(0, 8));
   });
 });

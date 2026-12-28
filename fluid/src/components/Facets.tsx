@@ -11,15 +11,20 @@
  * means all of them, which is the engine's own default rather than a shortcut.
  *
  * Below `md` all of it waits behind one button, so the results start near the
- * top of a phone. The button says how many filters are active, because a
- * folded filter still decides what is found.
+ * top of a phone. The button says how many filters are active, and the mode
+ * when it is not the usual one, because both still decide what is found.
  */
 
 import { ListFilter } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { SearchMode, SearchRequest } from "../api/search";
-import { SEARCH_MODES, activeFilters, hasSearchFilters } from "../api/search";
+import {
+  DEFAULT_SEARCH_MODE,
+  SEARCH_MODES,
+  activeFilters,
+  hasSearchFilters,
+} from "../api/search";
 import type { TagCount } from "../api/vocabulary";
 import { modeName } from "../searchWords";
 import {
@@ -59,6 +64,13 @@ export function Facets({ request, domains, tags, onChange }: FacetsProps) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const active = activeFilters(request);
+  const face = [
+    "Filter",
+    ...(request.mode === DEFAULT_SEARCH_MODE
+      ? []
+      : [`${modeName(request.mode)} mode`]),
+    ...(active === 0 ? [] : [`${String(active)} active`]),
+  ].join(", ");
   return (
     <div className="flex flex-col items-start gap-3">
       <button
@@ -71,7 +83,7 @@ export function Facets({ request, domains, tags, onChange }: FacetsProps) {
         className={`md:hidden ${SECONDARY_ACTION}`}
       >
         <ListFilter aria-hidden="true" size={14} strokeWidth={1.75} />
-        {active === 0 ? "Filter" : `Filter, ${String(active)} active`}
+        {face}
       </button>
       <div
         id={id}
@@ -135,7 +147,8 @@ export function Facets({ request, domains, tags, onChange }: FacetsProps) {
  * The domains to sweep. Of a long list the first ones are drawn and every
  * chosen one, however far down it stands: a filter that is on needs the chip
  * that turns it off. The chips keep the order of the list, so choosing one
- * moves none of the others.
+ * moves none of the others. One that is turned off stays until the list is
+ * folded again, because the focus is on it.
  */
 function DomainChips({
   domains,
@@ -148,9 +161,12 @@ function DomainChips({
 }) {
   const [all, setAll] = useState(false);
   const overflowing = domains.length > MAX_VISIBLE_DOMAINS;
-  const on = domains.filter((name) => chosen.includes(name));
+  const [turnedOff, setTurnedOff] = useState<string[]>([]);
+  const on = domains.filter(
+    (name) => chosen.includes(name) || turnedOff.includes(name),
+  );
   const first = domains
-    .filter((name) => !chosen.includes(name))
+    .filter((name) => !on.includes(name))
     .slice(0, Math.max(0, MAX_VISIBLE_DOMAINS - on.length));
   const shown =
     all || !overflowing
@@ -171,6 +187,7 @@ function DomainChips({
             }
             onClick={() => {
               setAll(!all);
+              setTurnedOff([]);
             }}
             className={`rounded text-xs text-slate-500 underline underline-offset-2 hover:no-underline dark:text-slate-400 ${FOCUS_RING}`}
           >
@@ -184,6 +201,7 @@ function DomainChips({
           key={name}
           on={chosen.includes(name)}
           onClick={() => {
+            if (chosen.includes(name)) setTurnedOff([...turnedOff, name]);
             onChange(
               chosen.includes(name)
                 ? chosen.filter((each) => each !== name)

@@ -389,6 +389,23 @@ describe("the users table", () => {
     );
   });
 
+  it("says on a phone what a hidden column sorts by", async () => {
+    const user = userEvent.setup();
+    serveAs("admin");
+    renderApp("/admin/users?sort=display&dir=desc");
+    await screen.findByRole("table");
+    expect(screen.getByText("Sorted by display name, descending.")).toHaveClass(
+      "sm:hidden",
+    );
+    await user.click(screen.getByRole("button", { name: "Role" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/^Sorted by/)).toBeNull();
+    });
+    await user.click(screen.getByRole("button", { name: "Last seen" }));
+    const line = await screen.findByText(/^Sorted by last seen/);
+    expect(within(line).getByText(", descending")).toHaveClass("sm:hidden");
+  });
+
   it("searches after a pause, and from the first page", async () => {
     const user = userEvent.setup();
     serveAs("admin");

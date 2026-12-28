@@ -90,10 +90,10 @@ type FocusTarget = { kind: "panel" } | { kind: "row"; name: string };
 /** How long typing in the search waits before the list follows it. */
 export const SEARCH_DELAY_MS = 300;
 
-/** The table's columns, in order, with the sort each one asks for. */
 /**
- * `wide` columns are left out on a phone, where the account's own page has
- * them: login, role and state then fit without scrolling sideways.
+ * The table's columns, in order, with the sort each one asks for. `wide`
+ * ones are left out on a phone, where the account's own page has them: login,
+ * role and state then fit without scrolling sideways.
  */
 const COLUMNS: readonly { sort: SortColumn; label: string; wide?: true }[] = [
   { sort: "name", label: "Name" },
@@ -106,6 +106,11 @@ const COLUMNS: readonly { sort: SortColumn; label: string; wide?: true }[] = [
 
 /** A column that is not drawn on a phone. */
 const WIDE = "max-sm:hidden";
+
+/** The direction of the sort, in a word. */
+function direction(request: UsersPageRequest): string {
+  return request.dir === "asc" ? "ascending" : "descending";
+}
 
 const KIND_OPTIONS: readonly { value: KindFilter; label: string }[] = [
   { value: "password", label: "Password" },
@@ -168,6 +173,9 @@ function UsersScreen() {
     placeholderData: keepPreviousData,
   });
   const accounts = listing.data?.users ?? [];
+  const hiddenSort = COLUMNS.find(
+    (column) => column.wide && column.sort === request.sort,
+  );
   const total = listing.data?.total ?? 0;
   const lastPage = Math.max(1, Math.ceil(total / request.size));
 
@@ -348,8 +356,15 @@ function UsersScreen() {
 
           {request.sort === "last_seen" && (
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Sorted by last seen: an account that signs in while you page can
-              move to another page.
+              Sorted by last seen
+              <span className="sm:hidden">, {direction(request)}</span>: an
+              account that signs in while you page can move to another page.
+            </p>
+          )}
+          {/* The arrow is in a header that a phone does not draw. */}
+          {hiddenSort !== undefined && request.sort !== "last_seen" && (
+            <p className="text-sm text-slate-500 sm:hidden dark:text-slate-400">
+              {`Sorted by ${hiddenSort.label.toLowerCase()}, ${direction(request)}.`}
             </p>
           )}
 
