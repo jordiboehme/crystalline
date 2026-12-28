@@ -172,7 +172,11 @@ function touchesTable(state: EditorState, from: number, to: number): boolean {
 
 const EMPTY = { left: 0, top: 0, right: 0, bottom: 0 };
 
-/** The box around `from`..`to` in `view`, or null where nothing is laid out. */
+/**
+ * The box around `from`..`to` in `view`, or null where nothing is laid out.
+ * Only the lines around the window are drawn, and a place outside them has
+ * no coordinates: of a longer selection it is the box of the drawn part.
+ */
 function rangeBox(
   view: EditorView,
   from: number,
@@ -180,9 +184,13 @@ function rangeBox(
 ): { left: number; top: number; right: number; bottom: number } | null {
   let start: ReturnType<EditorView["coordsAtPos"]>;
   let end: ReturnType<EditorView["coordsAtPos"]>;
+  const drawn = (pos: number) =>
+    Math.min(view.viewport.to, Math.max(view.viewport.from, pos));
+  const first = drawn(from);
+  const last = drawn(to);
   try {
-    start = view.coordsAtPos(from, 1);
-    end = from === to ? start : view.coordsAtPos(to, -1);
+    start = view.coordsAtPos(first, 1);
+    end = first === last ? start : view.coordsAtPos(last, -1);
   } catch {
     return null; // no layout to ask (jsdom)
   }

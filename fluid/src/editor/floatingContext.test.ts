@@ -161,6 +161,27 @@ describe("floatingContextListener", () => {
   });
 });
 
+describe("the text context's rect", () => {
+  test("reads the part of a long selection that is drawn", async () => {
+    const { main, last } = setup();
+    // The way a page many screens long is drawn: only the lines around the
+    // window, and no coordinates for a place outside them.
+    Object.defineProperty(main, "viewport", {
+      configurable: true,
+      get: () => ({ from: 2, to: 9 }),
+    });
+    main.coordsAtPos = (pos: number) =>
+      pos < 2 || pos > 9
+        ? null
+        : { left: pos * 10, right: pos * 10, top: pos * 20, bottom: pos * 20 };
+    main.dispatch({ selection: { anchor: 0, head: 11 } });
+    await vi.waitFor(() => {
+      expect(last()?.kind).toBe("text");
+    });
+    expect([last()?.rect.top, last()?.rect.bottom]).toEqual([40, 180]);
+  });
+});
+
 describe("the cell context's rect (finding 3)", () => {
   function tableBox(main: EditorView, rect: DOMRect): void {
     const table = main.dom.querySelector("table");

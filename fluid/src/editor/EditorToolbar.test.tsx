@@ -15,7 +15,14 @@ import type { Extension } from "@codemirror/state";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { RenderResult } from "@testing-library/react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -1098,5 +1105,49 @@ describe("the pressed format buttons", () => {
     });
     await press("Bold");
     expect(docText(v.state)).toBe("a**b cd** ef");
+  });
+});
+
+describe("the one row on a phone", () => {
+  /** Gives the row a layout jsdom does not have, scrolled to `left`. */
+  function scrolled(row: HTMLElement, left: number, content = 580): void {
+    Object.defineProperties(row, {
+      clientWidth: { configurable: true, value: 358 },
+      scrollWidth: { configurable: true, value: content },
+      scrollLeft: { configurable: true, writable: true, value: left },
+    });
+    fireEvent.scroll(row);
+  }
+
+  const fades = () =>
+    [...document.querySelectorAll("[data-more]")].map((el) =>
+      el.getAttribute("data-more"),
+    );
+
+  test("the toolbar shows a fade while buttons follow", () => {
+    render(<EditorToolbar bare view={null} />, { wrapper: Tooltips });
+    const row = screen.getByRole("button", { name: "Bold" }).parentElement;
+    if (!row) throw new Error("no row");
+    expect(fades()).toEqual([]);
+
+    scrolled(row, 0);
+    expect(fades()).toEqual(["right"]);
+    scrolled(row, 100);
+    expect(fades()).toEqual(["left", "right"]);
+    // A browser may stop half a pixel before the end.
+    scrolled(row, 221.5);
+    expect(fades()).toEqual(["left"]);
+    scrolled(row, 0, 358);
+    expect(fades()).toEqual([]);
+  });
+
+  test("the fade is decoration and takes no press", () => {
+    render(<EditorToolbar bare view={null} />, { wrapper: Tooltips });
+    const row = screen.getByRole("button", { name: "Bold" }).parentElement;
+    if (!row) throw new Error("no row");
+    scrolled(row, 0);
+    const fade = document.querySelector("[data-more]");
+    expect(fade).toHaveAttribute("aria-hidden", "true");
+    expect(fade).toHaveClass("pointer-events-none");
   });
 });

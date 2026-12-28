@@ -429,6 +429,33 @@ function host(
   return editor;
 }
 
+/**
+ * Scrolls a table wider than its box sideways until the cell `el` is in
+ * sight. Sideways only: the page keeps its place. Not for a press, whose
+ * cell must stay under the pointer.
+ */
+function revealCell(el: HTMLElement): void {
+  const scroller = el.closest<HTMLElement>(".cm-grid-scroll");
+  if (!scroller) return;
+  const box = scroller.getBoundingClientRect();
+  const cell = el.getBoundingClientRect();
+  const before = cell.left - box.left;
+  const after = cell.right - box.right;
+  if (before < 0) scroller.scrollLeft += before;
+  else if (after > 0) scroller.scrollLeft += Math.min(after, before);
+}
+
+/** How far the drawn table that starts at `from` is scrolled sideways. */
+function scrolledAt(main: EditorView, from: number): number {
+  for (const scroller of main.contentDOM.querySelectorAll<HTMLElement>(
+    ".cm-grid > .cm-grid-scroll",
+  )) {
+    const root = scroller.parentElement;
+    if (root && shownOf.get(root)?.from === from) return scroller.scrollLeft;
+  }
+  return 0;
+}
+
 /** The grid root drawn for the table holding the open cell, if on screen. */
 function rootFor(main: EditorView, cell: GridCell): HTMLElement | null {
   for (const root of main.contentDOM.querySelectorAll<HTMLElement>(
@@ -474,9 +501,12 @@ export function hostOpenCell(
   if (hosts(main, el)) {
     const editor = activeCell(main);
     if (focus === "now") editor?.view.focus();
+    revealCell(el);
     return editor;
   }
-  return host(main, el, focus);
+  const editor = host(main, el, focus);
+  if (editor) revealCell(el);
+  return editor;
 }
 
 /** Opens the cell `el` stands for, with the caret under `coords`. */
@@ -568,7 +598,12 @@ export class GridWidget extends WidgetType {
     });
     grid.append(head, body);
     gridNavKeys(view, grid);
-    root.appendChild(grid);
+    // A table wider than the column scrolls in a box of its own. The buttons
+    // stay outside it, on the root: they stand half over the table's edge.
+    const scroller = document.createElement("div");
+    scroller.className = "cm-grid-scroll";
+    scroller.appendChild(grid);
+    root.appendChild(scroller);
     mainOf.set(root, view);
     shownOf.set(root, this.table);
     patch(root, view);
@@ -595,6 +630,17 @@ export class GridWidget extends WidgetType {
       const el = cellElement(root, cell.row, cell.column);
       if (el) host(view, el, open.focused ? "later" : "none");
     }
+
+    // A table drawn anew (a row or a column more) stays scrolled sideways as
+    // it was, with its open cell in sight. Once CodeMirror has attached it:
+    // a box outside the document cannot scroll.
+    const scrolled = scrolledAt(view, this.table.from);
+    queueMicrotask(() => {
+      if (!root.isConnected) return;
+      scroller.scrollLeft = scrolled;
+      const hosting = hostOf.get(view);
+      if (hosting && root.contains(hosting)) revealCell(hosting);
+    });
     return root;
   }
 
@@ -902,6 +948,9 @@ const gridTheme = EditorView.baseTheme({
     color: "var(--ink)",
     boxShadow: "0 4px 12px rgb(0 0 0 / 0.15)",
     fontSize: "0.875rem",
+    boxSizing: "border-box",
+    overflowY: "auto",
+    overscrollBehavior: "contain",
   },
   ".cm-grid-menu-item": {
     padding: "0.25rem 0.5rem",
@@ -924,6 +973,15 @@ const gridTheme = EditorView.baseTheme({
   "&dark .cm-grid-menu-item:focus, &dark .cm-grid-menu-item:hover": {
     background: "var(--color-slate-700)",
   },
+  ".cm-grid-scroll": {
+    // No width of its own to ask for: a wide table would widen the text
+    // column around it instead of scrolling.
+    width: "0",
+    minWidth: "100%",
+    overflowX: "auto",
+    overflowY: "hidden",
+    overscrollBehaviorX: "contain",
+  },
   ".cm-grid table": { borderCollapse: "collapse" },
   ".cm-grid table:focus": { outline: "none" },
   ".cm-grid th, .cm-grid td": {
@@ -932,6 +990,23 @@ const gridTheme = EditorView.baseTheme({
     textAlign: "left",
     verticalAlign: "top",
     cursor: "text",
+  },
+  // Whole words, as on the reading page: the text around the table breaks
+  // anywhere, and a cell and the editor open in it would inherit that.
+  ".cm-grid th, .cm-grid td, .cm-grid .cm-grid-hosting .cm-content": {
+    overflowWrap: "break-word",
+    wordBreak: "normal",
+  },
+  "@media (width < 48rem)": {
+    // On a phone an empty cell is still wide enough for a finger.
+    ".cm-grid th, .cm-grid td": { minWidth: "3rem" },
+    // And the open cell keeps its lines: on one line a sentence would be
+    // several phones wide.
+    ".cm-grid .cm-grid-hosting .cm-content": {
+      whiteSpace: "break-spaces",
+      flexShrink: "1",
+      minWidth: "0",
+    },
   },
   ".cm-grid th:focus-visible, .cm-grid td:focus-visible, .cm-grid .cm-grid-hosting:focus-within":
     {

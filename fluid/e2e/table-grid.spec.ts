@@ -572,3 +572,173 @@ test("the grid in the dark theme", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await shot(page, "08-dark.png");
 });
+
+/** A phone in a person's hand: its width, and a finger for a pointer. */
+const PHONE = {
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  isMobile: true,
+};
+
+/** Four columns of 14 letter words: wider than a phone's text column. */
+const WIDE = [
+  "## Crew",
+  "",
+  "| Name | Role | Tide | Place |",
+  "| --- | --- | --- | --- |",
+  "| Maintenanceman | Harbourmasters | Counterweights | Superintendent |",
+  "| Weatherproofed | Maintenanceman | Harbourmasters | Counterweights |",
+  "",
+  "After the table.",
+  "",
+].join("\n");
+
+/** The box a table wider than the column scrolls sideways in. */
+function sideways(page: Page): Locator {
+  return page.locator(".cm-grid-scroll");
+}
+
+async function boxOf(
+  target: Locator,
+): Promise<{ left: number; right: number; top: number; bottom: number }> {
+  return target.evaluate((el) => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    return { left, right, top, bottom };
+  });
+}
+
+/** Whether the page itself is wider than the window. */
+function pageOverflow(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+}
+
+test("on a phone the table bar stands in the window and its last button can be reached", async ({
+  browser,
+}) => {
+  const context = await browser.newContext(PHONE);
+  const page = await context.newPage();
+  await signIn(page);
+  const permalink = await createEngram(page, titled("Grid Phone Bar"), WIDE);
+  await edit(page, permalink);
+  await cell(page, 2, 1).tap();
+  await expect(openCell(page)).toBeFocused();
+
+  const bar = page.getByRole("toolbar", { name: "Quick format" });
+  await expect(bar).toBeVisible();
+  const stands = await boxOf(bar);
+  expect(stands.left).toBeGreaterThanOrEqual(0);
+  expect(stands.right).toBeLessThanOrEqual(390);
+  expect(await pageOverflow(page)).toBe(0);
+
+  const last = bar.getByRole("button", { name: "More table actions" });
+  await last.scrollIntoViewIfNeeded();
+  const reached = await boxOf(last);
+  expect(reached.right).toBeLessThanOrEqual(stands.right);
+  await last.tap();
+  const menu = page.getByRole("menu", { name: "Cell actions" });
+  await expect(menu).toBeVisible();
+
+  // The phone turned while the menu is open: the menu stays in the window.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(async () => {
+    const at = await boxOf(menu);
+    expect(at.top).toBeGreaterThanOrEqual(0);
+    expect(at.bottom).toBeLessThanOrEqual(390);
+    expect(at.right).toBeLessThanOrEqual(844);
+  }).toPass();
+  await context.close();
+});
+
+test("on a phone a wide table shows whole words and scrolls in its own box", async ({
+  browser,
+}) => {
+  const context = await browser.newContext(PHONE);
+  const page = await context.newPage();
+  await signIn(page);
+  const permalink = await createEngram(page, titled("Grid Phone Wide"), WIDE);
+  await edit(page, permalink);
+
+  // One line of text per word: a broken word would have two boxes.
+  const lines = await page.locator(".cm-grid td").evaluateAll((cells) =>
+    cells.map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set(
+        [...range.getClientRects()].map((rect) => Math.round(rect.top)),
+      ).size;
+    }),
+  );
+  expect(lines).toEqual(Array.from({ length: 8 }, () => 1));
+  const room = await sideways(page).evaluate(
+    (el) => el.scrollWidth - el.clientWidth,
+  );
+  expect(room).toBeGreaterThan(0);
+  expect(await pageOverflow(page)).toBe(0);
+
+  // Opened, a cell keeps its width: the words around it do not move.
+  const before = await boxOf(cell(page, 2, 2));
+  await cell(page, 2, 1).tap();
+  await expect(openCell(page)).toBeFocused();
+  expect((await boxOf(cell(page, 2, 2))).left).toBeCloseTo(before.left, 0);
+  await context.close();
+});
+
+test("after a sideways scroll the row and column buttons stand at their row and column", async ({
+  page,
+}) => {
+  // A narrow window with a mouse: a "+" is the pointer's.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const permalink = await createEngram(page, titled("Grid Scrolled"), WIDE);
+  await edit(page, permalink);
+  await cell(page, 2, 2).click();
+  await expect(openCell(page)).toBeFocused();
+  await sideways(page).evaluate((el) => {
+    el.scrollLeft = 90;
+  });
+
+  const small = page.getByRole("button", { name: "Cell actions" });
+  await expect(async () => {
+    const at = await boxOf(cell(page, 2, 2));
+    const button = await boxOf(small);
+    expect((button.left + button.right) / 2).toBeCloseTo(at.right, 0);
+    expect((button.top + button.bottom) / 2).toBeCloseTo(at.top, 0);
+  }).toPass();
+
+  const header = await boxOf(cell(page, 1, 2));
+  const middle = (header.top + header.bottom) / 2;
+  await page.mouse.move(header.right - 30, middle);
+  await page.mouse.move(header.right - 3, middle, { steps: 4 });
+  const column = await boxOf(
+    page.getByRole("button", { name: "Insert column here" }),
+  );
+  expect((column.left + column.right) / 2).toBeCloseTo(header.right, 0);
+
+  const first = await boxOf(cell(page, 2, 1));
+  const edge = (await boxOf(sideways(page))).left;
+  await page.mouse.move(edge + 20, first.bottom - 12);
+  await page.mouse.move(edge + 20, first.bottom - 3, { steps: 4 });
+  const row = await boxOf(
+    page.getByRole("button", { name: "Insert row here" }),
+  );
+  expect((row.top + row.bottom) / 2).toBeCloseTo(first.bottom, 0);
+  // The first column is cut off: the button stands at the visible edge.
+  expect(row.right).toBeCloseTo(edge, 0);
+
+  // A column added at the far end is in sight, and so is its open cell.
+  await cell(page, 2, 3).click();
+  await page
+    .getByRole("toolbar", { name: "Quick format" })
+    .getByRole("button", { name: "Insert column right" })
+    .click();
+  await expect(cell(page, 1, 5)).toBeAttached();
+  await expect(async () => {
+    const opened = await boxOf(cell(page, 2, 4));
+    const seen = await boxOf(sideways(page));
+    expect(opened.left).toBeGreaterThanOrEqual(seen.left - 1);
+    expect(opened.right).toBeLessThanOrEqual(seen.right + 1);
+  }).toPass();
+});

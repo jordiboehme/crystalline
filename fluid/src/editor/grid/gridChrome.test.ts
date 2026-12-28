@@ -396,6 +396,85 @@ describe("the Cell actions menu", () => {
     expect(button("Cell actions")).not.toBeNull();
   });
 
+  test("the table scrolls in a box of its own and the buttons stay out of it", () => {
+    const main = soloMain(DOC, layers());
+    const scroller = main.dom.querySelector(".cm-grid > .cm-grid-scroll");
+    expect(scroller?.querySelector(":scope > table")).not.toBeNull();
+    // Clipped there, a button on the table's edge would lose its outer half.
+    expect(scroller?.querySelector(".cm-grid-chrome")).toBeNull();
+  });
+
+  test("the buttons follow their row and column when the table scrolls sideways", () => {
+    const main = soloMain(DOC, layers());
+    layout(main);
+    const scroller = main.dom.querySelector<HTMLElement>(".cm-grid-scroll");
+    if (!scroller) throw new Error("no scroller");
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 200, 90);
+    const shift = (by: number) => {
+      for (const column of [0, 1]) {
+        for (const row of [0, 1, 2]) {
+          cellEl(main, row, column).getBoundingClientRect = () =>
+            new DOMRect(column * 100 - by, row * 30, 100, 30);
+        }
+      }
+      scroller.dispatchEvent(new Event("scroll"));
+    };
+    cellEl(main, 1, 0).focus();
+    expect(button("Cell actions")?.style.left).toBe("92px");
+    shift(40);
+    expect(button("Cell actions")?.style.left).toBe("52px");
+    // The cell's corner is out of sight: no button beside the table.
+    shift(120);
+    expect(button("Cell actions")).toBeNull();
+    shift(0);
+    expect(button("Cell actions")?.style.left).toBe("92px");
+
+    // A plus stood at the old place: gone, and drawn at the new one.
+    move(cellEl(main, 0, 0), 98, 15);
+    expect(button("Insert column here")?.style.left).toBe("91px");
+    shift(40);
+    expect(button("Insert column here")).toBeNull();
+    move(cellEl(main, 0, 0), 58, 15);
+    expect(button("Insert column here")?.style.left).toBe("51px");
+    // The first column is cut off on the left: the row plus stands at the
+    // table's visible edge.
+    move(cellEl(main, 2, 0), 20, 61);
+    expect(button("Insert row here")?.style.left).toBe("-18px");
+  });
+
+  test("an open menu stays in a window that got smaller", () => {
+    const main = soloMain(DOC, layers());
+    layout(main);
+    cellEl(main, 2, 0).dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 75,
+      }),
+    );
+    const open = menu();
+    if (!open) throw new Error("no menu");
+    expect(open.style.top).toBe("75px");
+    Object.defineProperty(open, "offsetHeight", { get: () => 200 });
+    vi.stubGlobal("innerHeight", 220);
+    try {
+      window.dispatchEvent(new Event("resize"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // It never gets taller than the window, and scrolls inside.
+    expect(open.style.maxHeight).toBe("204px");
+    expect(open.style.top).toBe("12px");
+
+    // The turned page moved the cell out of the window: the menu stays in.
+    const root = main.dom.querySelector<HTMLElement>(".cm-grid");
+    if (!root) throw new Error("no grid");
+    root.getBoundingClientRect = () => new DOMRect(0, 2000, 200, 90);
+    window.dispatchEvent(new Event("resize"));
+    expect(open.style.top).toBe(`${String(window.innerHeight - 200)}px`);
+  });
+
   test("a new row is opened in its first cell after Insert row below", () => {
     const main = soloMain(DOC, layers());
     contextMenu(cellEl(main, 1, 1));

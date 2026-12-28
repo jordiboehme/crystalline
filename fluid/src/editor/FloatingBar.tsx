@@ -4,6 +4,10 @@
  * whose cell is open, with what makes sense there. A table with no room on
  * either side, or taller than the viewport, has the bar by the caret. On a
  * selected picture it is named "Picture options" and stands by the image.
+ * On a touch screen it stands below the selection first, because the
+ * system's own menu is above it. It is never wider than the text column (its
+ * buttons scroll sideways then) and never outside the part of the window the
+ * person sees.
  *
  * - On text: Bold, Italic, Strikethrough, Inline code, the "Aa" text style
  *   menu, Link and Wiki link: the sticky bar's own commands under its own
@@ -100,8 +104,10 @@ import { formatRefusal, toggleFormat } from "./marks/formatting";
 import { headingQuestion } from "./marks/deleting";
 import { focusBack } from "./focusBack";
 import { PictureControls, pictureLabels } from "./PictureControls";
+import { ScrollRow } from "./ScrollRow";
 import { TextStyleMenu } from "./TextStyleMenu";
 import { insertWikilink } from "./toolbar";
+import { onVisibleWindowChange, visibleWindow } from "./visibleWindow";
 
 export interface FloatingBarProps {
   /** The main view; the open cell's view is found from it when needed. */
@@ -121,6 +127,20 @@ const MARK = "data-floating-bar";
 
 /** The gap between the bar and the selection it stands by, in pixels. */
 const GAP = 6;
+
+/** The gap below a selection made by touch, past the handle hanging there. */
+const HANDLE_GAP = 28;
+
+/**
+ * Whether the person points with a finger. A phone then shows its own menu
+ * (Copy, Look up) above the selection, where this bar would be under it.
+ */
+function byTouch(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
 
 interface Item {
   label: string;
@@ -402,13 +422,18 @@ export default function FloatingBar({
     return {
       ...page(context.rect),
       caret: context.kind === "cell" ? page(context.caret) : null,
+      /** Whether a touch selection's handle hangs below the rect. */
+      handles: context.kind === "text",
     };
   }, [context]);
 
-  // Placed above the rect, or below it with no room above; never over it.
-  // For a cell the rect is the table: with no room on either side of it, the
-  // bar goes by the caret instead.
-  useLayoutEffect(() => {
+  // Placed above the rect, or below it with no room above (by touch the
+  // other way round). For a cell the rect is the table: with no room on
+  // either side of it, the bar goes by the caret instead. With no room there
+  // either (a selection longer than the window) it stands at the foot of the
+  // visible window, and stays there while the page scrolls.
+  const pinned = useRef(false);
+  const place = useCallback(() => {
     const el = bar.current;
     const parent = el?.offsetParent;
     if (!el || !(parent instanceof HTMLElement) || !anchor) return;
@@ -421,22 +446,50 @@ export default function FloatingBar({
     const sticky = parent
       .querySelector('[role="toolbar"][aria-label="Formatting"]')
       ?.getBoundingClientRect().bottom;
-    const ceiling = Math.max(0, sticky ?? 0);
+    const seen = visibleWindow();
+    const ceiling = Math.max(seen.top, sticky ?? 0);
     const height = el.offsetHeight;
     const width = el.offsetWidth;
+    const touch = byTouch();
+    const gapBelow = touch && anchor.handles ? HANDLE_GAP : GAP;
+    /** The bar's top by `at`, or null with no room above or below it. */
+    const beside = (at: { top: number; bottom: number }): number | null => {
+      const above = at.top - height - GAP;
+      const below = at.bottom + gapBelow;
+      const fits = [
+        ...(above >= ceiling ? [above] : []),
+        ...(below + height <= seen.bottom ? [below] : []),
+      ];
+      return (touch ? fits.at(-1) : fits[0]) ?? null;
+    };
     let rect = view(anchor);
-    const above = rect.top - height - GAP >= ceiling;
-    const below = rect.bottom + GAP + height <= window.innerHeight;
-    if (anchor.caret && !above && !below) rect = view(anchor.caret);
-    let top = rect.top - height - GAP;
-    if (top < ceiling) top = rect.bottom + GAP;
+    let top = beside(rect);
+    if (top === null && anchor.caret) {
+      rect = view(anchor.caret);
+      top = beside(rect);
+    }
+    pinned.current = top === null;
+    top ??= Math.max(ceiling, seen.bottom - height - GAP);
     const left = Math.max(
       box.left,
       Math.min(rect.left, box.left + box.width - width),
     );
     el.style.top = `${String(top - box.top)}px`;
     el.style.left = `${String(left - box.left)}px`;
-  });
+  }, [anchor]);
+  useLayoutEffect(place);
+  useEffect(() => {
+    if (!visible) return;
+    const onScroll = () => {
+      if (pinned.current) place();
+    };
+    const stop = onVisibleWindowChange(place);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      stop();
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [visible, place]);
 
   if (!visible) return null;
 
@@ -542,88 +595,93 @@ export default function FloatingBar({
       {...{ [MARK]: "" }}
       onMouseDown={keepSelection}
       onKeyDown={onKeyDown}
-      className="absolute z-20 flex items-center gap-0.5 rounded-md border border-slate-200 bg-white p-0.5 shadow-md print:hidden dark:border-slate-700 dark:bg-slate-900"
+      className="absolute z-20 w-max max-w-full rounded-md border border-slate-200 bg-white shadow-md print:hidden dark:border-slate-700 dark:bg-slate-900"
     >
-      {picture !== null && (
-        <PictureControls main={main} context={picture} roving={roving} />
-      )}
-      {formatWhy !== null && picture === null && (
-        <span id={whyId} className="sr-only">
-          {formatWhy}
-        </span>
-      )}
-      {formatItems.map(button)}
-      {style && (
-        <TextStyleMenu
-          view={main}
-          disabled={styleOff}
-          allow={(view) => verbTarget(view) === view}
-          // The document's question, as the buffer carries it: the bar is
-          // drawn only off Raw, where the hidden-mark layer holds it.
-          question={main.state.facet(headingQuestion)}
-          trigger={roving("Text style")}
-          inline
-          layer={{ [MARK]: "" }}
-        />
-      )}
-      {otherItems.map(button)}
-      {inCell && (
-        <>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <IconButton
-                label="Align"
-                icon={AlignColumnIcon}
-                disabled={alignOff}
-                {...roving("Align")}
-              />
-            </DropdownMenu.Trigger>
-            {/*
+      <ScrollRow
+        fade="from-white dark:from-slate-900"
+        className="overflow-x-auto overscroll-x-contain p-0.5"
+      >
+        {picture !== null && (
+          <PictureControls main={main} context={picture} roving={roving} />
+        )}
+        {formatWhy !== null && picture === null && (
+          <span id={whyId} className="sr-only">
+            {formatWhy}
+          </span>
+        )}
+        {formatItems.map(button)}
+        {style && (
+          <TextStyleMenu
+            view={main}
+            disabled={styleOff}
+            allow={(view) => verbTarget(view) === view}
+            // The document's question, as the buffer carries it: the bar is
+            // drawn only off Raw, where the hidden-mark layer holds it.
+            question={main.state.facet(headingQuestion)}
+            trigger={roving("Text style")}
+            inline
+            layer={{ [MARK]: "" }}
+          />
+        )}
+        {otherItems.map(button)}
+        {inCell && (
+          <>
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <IconButton
+                  label="Align"
+                  icon={AlignColumnIcon}
+                  disabled={alignOff}
+                  {...roving("Align")}
+                />
+              </DropdownMenu.Trigger>
+              {/*
               No portal: the menu stays inside the bar, so the focus moving
               into it never reads as the focus leaving the editor.
             */}
-            <DropdownMenu.Content
-              align="start"
-              sideOffset={6}
-              className={MENU_CLASSES}
-              {...{ [MARK]: "" }}
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                (verbTarget(main) ?? main).focus();
+              <DropdownMenu.Content
+                align="start"
+                sideOffset={6}
+                className={MENU_CLASSES}
+                {...{ [MARK]: "" }}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  (verbTarget(main) ?? main).focus();
+                }}
+              >
+                {ALIGNMENTS.map(({ label, icon: Icon }) => (
+                  <DropdownMenu.Item
+                    key={label}
+                    className={ITEM_CLASSES}
+                    onSelect={() => {
+                      runCellAction(main, label);
+                      origin.current = null;
+                    }}
+                  >
+                    <Icon aria-hidden="true" size={16} strokeWidth={1.75} />
+                    {label}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Root>
+            <IconButton
+              label="More table actions"
+              icon={Ellipsis}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                openCellActions(main, {
+                  x: rect.left,
+                  y: rect.bottom,
+                  top: rect.top,
+                });
+                origin.current = null;
               }}
-            >
-              {ALIGNMENTS.map(({ label, icon: Icon }) => (
-                <DropdownMenu.Item
-                  key={label}
-                  className={ITEM_CLASSES}
-                  onSelect={() => {
-                    runCellAction(main, label);
-                    origin.current = null;
-                  }}
-                >
-                  <Icon aria-hidden="true" size={16} strokeWidth={1.75} />
-                  {label}
-                </DropdownMenu.Item>
-              ))}
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-          <IconButton
-            label="More table actions"
-            icon={Ellipsis}
-            aria-haspopup="menu"
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              openCellActions(main, {
-                x: rect.left,
-                y: rect.bottom,
-                top: rect.top,
-              });
-              origin.current = null;
-            }}
-            {...roving("More table actions")}
-          />
-        </>
-      )}
+              {...roving("More table actions")}
+            />
+          </>
+        )}
+      </ScrollRow>
     </div>
   );
 }

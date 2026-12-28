@@ -37,6 +37,7 @@ import {
   tableMoveRow,
 } from "../tableVerbs";
 import { isMenuKey } from "../../platform";
+import { onVisibleWindowChange, visibleWindow } from "../visibleWindow";
 import { activeCell, noteUndoLanding } from "./cellEditor";
 import { closeUndoGroup } from "./gridKeys";
 import {
@@ -373,11 +374,26 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
   let menuFocused = false;
   /** The open menu's anchor, relative to the grid root's box. */
   let menuAnchor: { dx: number; dy: number; above: number } | null = null;
+  /** Ends the open menu's watch on the visible window. */
+  let stopWatching: (() => void) | null = null;
   let returnTo: HTMLElement | null = null;
 
   const originOf = (): { left: number; top: number } => {
     const rect = root.getBoundingClientRect();
     return { left: rect.left, top: rect.top };
+  };
+
+  /** The box a table wider than the column scrolls sideways in. */
+  const scroller = root.querySelector<HTMLElement>(".cm-grid-scroll");
+  /** How far the table is scrolled sideways. */
+  const scrolled = (): number => scroller?.scrollLeft ?? 0;
+  /** The table's visible part, from left to right. */
+  const seen = (): { left: number; right: number } => {
+    const rect = scroller?.getBoundingClientRect();
+    // No layout (jsdom): nothing is cut off.
+    return rect && rect.width > 0
+      ? { left: rect.left, right: rect.right }
+      : { left: -Infinity, right: Infinity };
   };
 
   const hideCellButton = (): void => {
@@ -402,9 +418,15 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
       hideCellButton();
       return;
     }
+    const rect = el.getBoundingClientRect();
+    const shown = seen();
+    // The corner it stands on is scrolled out of sight.
+    if (rect.right < shown.left || rect.right > shown.right + 1) {
+      hideCellButton();
+      return;
+    }
     buttonCell = placeOf(el);
     const origin = originOf();
-    const rect = el.getBoundingClientRect();
     cellButton.style.left = `${String(rect.right - origin.left - CELL_BUTTON / 2)}px`;
     cellButton.style.top = `${String(rect.top - origin.top - CELL_BUTTON / 2)}px`;
     cellButton.hidden = false;
@@ -427,9 +449,22 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
   const table = root.querySelector("table");
   if (resized && table) resized.observe(table);
 
+  // The table moves under its buttons: a "+" goes (the pointer draws the
+  // next one), the cell's button follows its cell.
+  scroller?.addEventListener(
+    "scroll",
+    () => {
+      hidePlus();
+      drawCellButton();
+    },
+    { passive: true },
+  );
+
   const closeMenu = (refocus: boolean): void => {
     document.removeEventListener("mousedown", outside, true);
     document.removeEventListener("scroll", follow, true);
+    stopWatching?.();
+    stopWatching = null;
     const open = menu;
     menu = null;
     menuFocused = false;
@@ -454,15 +489,21 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
   const placeMenu = (): void => {
     if (!menu || !menuAnchor) return;
     const origin = originOf();
-    const x = origin.left + menuAnchor.dx;
+    const x = origin.left + menuAnchor.dx - scrolled();
     const below = origin.top + menuAnchor.dy;
     const above = origin.top + menuAnchor.above;
+    const room = visibleWindow();
+    // Longer than the window (a phone on its side, a keyboard): it scrolls.
+    menu.style.maxHeight = `${String(room.bottom - room.top - 16)}px`;
     const height = menu.offsetHeight;
     const width = menu.offsetWidth;
-    const room = window.innerHeight;
     let top = below;
-    if (below + height > room && above - height >= 0) top = above - height;
-    else if (below + height > room) top = Math.max(0, room - height);
+    if (below + height > room.bottom) {
+      top =
+        above - height >= room.top ? above - height : room.bottom - height - 8;
+    }
+    // Its cell may be out of the window (a phone turned): the menu is not.
+    top = Math.max(room.top, Math.min(top, room.bottom - height));
     const left = Math.max(0, Math.min(x, window.innerWidth - width));
     menu.style.left = `${String(left)}px`;
     menu.style.top = `${String(top)}px`;
@@ -536,7 +577,8 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     el.style.position = "fixed";
     const origin = originOf();
     menuAnchor = {
-      dx: anchor.x - origin.left,
+      // From the table's own left edge, so the menu follows it sideways.
+      dx: anchor.x - origin.left + scrolled(),
       dy: anchor.y - origin.top,
       above: (anchor.top ?? anchor.y) - origin.top,
     };
@@ -630,6 +672,7 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
       capture: true,
       passive: true,
     });
+    stopWatching = onVisibleWindowChange(follow);
     el.querySelector<HTMLElement>('[role^="menuitem"]')?.focus({
       preventScroll: true,
     });
@@ -692,7 +735,8 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
       }
       if (border > 0) {
         rowBorder = border;
-        placeButton(rowPlus, rect.left - 9, y, 9);
+        // A first column cut off on the left has no edge to stand at.
+        placeButton(rowPlus, Math.max(rect.left, seen().left) - 9, y, 9);
       }
     }
   });

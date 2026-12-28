@@ -757,8 +757,14 @@ describe("placement by an open cell (finding 3)", () => {
   const box = (top: number, bottom: number, left = 20) =>
     new DOMRect(left, top, 200, bottom - top);
 
-  /** Renders the bar for `context`, with a layout jsdom does not have. */
-  function placed(context: FloatingContext): HTMLElement {
+  /**
+   * Renders the bar for `context`, with a layout jsdom does not have, and
+   * runs `then` on it while that layout stands.
+   */
+  function placed(
+    context: FloatingContext,
+    then: (el: HTMLElement) => void = () => undefined,
+  ): HTMLElement {
     const main = soloMain(DOC, [gridExtension(), fencePreviews(false)]);
     main.focus();
     const stubs = [
@@ -779,6 +785,7 @@ describe("placement by an open cell (finding 3)", () => {
       render(<FloatingBar main={main} context={context} wikilinks />, {
         wrapper: Tooltips,
       });
+      then(bar());
     } finally {
       for (const stub of stubs) stub.mockRestore();
     }
@@ -828,6 +835,66 @@ describe("placement by an open cell (finding 3)", () => {
     });
     expect(el.style.top).toBe("314px");
     expect(el.style.left).toBe("80px");
+  });
+
+  /** What the on-screen keyboard leaves of the 768 px window. */
+  function viewport(height: number, offsetTop = 0): EventTarget {
+    const seen = Object.assign(new EventTarget(), { height, offsetTop });
+    vi.stubGlobal("visualViewport", seen);
+    return seen;
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("a selection longer than the window has the bar at the window's foot", () => {
+    const el = placed({ kind: "text", rect: box(-500, 2000) });
+    // jsdom's window is 768 px tall: 768 - 30 - 6.
+    expect(el.style.top).toBe("732px");
+  });
+
+  test("the on-screen keyboard's edge is the foot of the window", () => {
+    viewport(400);
+    // Below the selection would be behind the keyboard, and above is no room.
+    expect(placed({ kind: "text", rect: box(10, 380) }).style.top).toBe(
+      "364px",
+    );
+  });
+
+  test("the part of the page above the visible window is no room", () => {
+    viewport(400, 200);
+    expect(placed({ kind: "text", rect: box(220, 240) }).style.top).toBe(
+      "246px",
+    );
+  });
+
+  test("the bar moves when the keyboard comes up", () => {
+    const seen = viewport(768);
+    const tops: string[] = [];
+    placed({ kind: "text", rect: box(10, 600) }, (el) => {
+      tops.push(el.style.top);
+      Object.assign(seen, { height: 400 });
+      seen.dispatchEvent(new Event("resize"));
+      tops.push(el.style.top);
+    });
+    expect(tops).toEqual(["606px", "364px"]);
+  });
+
+  test("on a touch screen it stands below, clear of the system's own menu", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    // Past the selection's handle too.
+    expect(placed({ kind: "text", rect: box(300, 320) }).style.top).toBe(
+      "348px",
+    );
+    cleanup();
+    // No room below: above, as with a mouse.
+    expect(placed({ kind: "text", rect: box(700, 740) }).style.top).toBe(
+      "664px",
+    );
   });
 });
 
