@@ -113,6 +113,7 @@ import {
   RAIL_LABEL,
 } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { hashId } from "../useHashTarget";
 import { personLabel } from "../people";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
@@ -687,7 +688,7 @@ export function ThreadCard({
       // sheet opening at it, puts the keyboard here.
       tabIndex={-1}
       aria-label={threadName(thread, heading, state)}
-      className="flex flex-col gap-3 text-sm outline-none"
+      className="flex scroll-mt-16 flex-col gap-3 text-sm outline-none"
     >
       {quote !== null && (
         <blockquote
@@ -878,7 +879,7 @@ export function ReflectionThreads({
   const [seenHash, setSeenHash] = useState<string | null>(null);
   if (hash !== seenHash) {
     setSeenHash(hash);
-    const id = decodeURIComponent(hash.slice(1));
+    const id = hashId(hash);
     if (doc.threads.some((t) => t.id === id)) {
       setPicked(id);
       if (!column) {

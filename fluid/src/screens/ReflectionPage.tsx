@@ -110,6 +110,7 @@ import { FOCUS_HEADING, useHeadingFocusRequest } from "../focusHeading";
 import { NO_COMMANDS, useRegisterCommands } from "../commands";
 import { saveBlob } from "../components/downloads";
 import { lazyChunk } from "../lazyChunk";
+import { useHashTarget } from "../useHashTarget";
 import { useLapsingState } from "../useLapsingState";
 import { followsMove, isOpening, useFollowsMove } from "../opened";
 import { discardPageDrafts } from "../reflectionPageDrafts";
@@ -570,14 +571,12 @@ function PageBody({
   // A link to a section (`#s-<id>`) or a thread (`#<thread id>`, which is
   // t-<hex> already: add no prefix) scrolls there once
   // the page has something to scroll to.
-  useEffect(() => {
-    if (!doc.data || hash.length < 2) {
-      return;
-    }
-    document
-      .getElementById(decodeURIComponent(hash.slice(1)))
-      ?.scrollIntoView({ block: "start" });
-  }, [doc.data, hash]);
+  useHashTarget({
+    hash,
+    page: `${domain}/${path}`,
+    ready: doc.data !== undefined,
+    article: articleRef,
+  });
 
   // The page as received for this reader, minus the `reflection:` block
   // (Crystalline's own provenance). Id lines and other keys stay as written.
@@ -1059,7 +1058,8 @@ function PageSection({
     <section
       id={domId}
       {...{ [SECTION_ATTR]: key }}
-      className="flex flex-col gap-1"
+      // A link lands here: below the bar at the top of the window.
+      className="flex scroll-mt-16 flex-col gap-1"
     >
       {/*
         No `domain`: it would resolve `assets/` links through the engram

@@ -6,8 +6,11 @@
 
 import { useEffect, useState } from "react";
 
-/** The band that counts: from the window's top down to a third of its height. */
-const BAND = "0px 0px -66% 0px";
+/**
+ * The band that counts: from below the bar at the window's top, where a
+ * followed link puts its section, down to a third of the window's height.
+ */
+const BAND = "-64px 0px -66% 0px";
 
 export function useActiveHeading(ids: readonly string[]): string | null {
   const [active, setActive] = useState<string | null>(null);

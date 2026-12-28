@@ -558,24 +558,27 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
         release();
       }
     };
-    const onScroll = () => {
+    const inView = new Set<string>();
+    // The one place that decides, asked by the scroll and by the observer in
+    // whatever order they come: at the end of the page the last section,
+    // which may be too short to reach the observer's band, otherwise the
+    // first one in view.
+    const mark = () => {
       const root = document.scrollingElement ?? document.documentElement;
-      const last = order[order.length - 1];
-      if (
-        last !== undefined &&
+      const atEnd =
         root.scrollTop > 0 &&
-        root.scrollTop + root.clientHeight >= root.scrollHeight - 2
-      ) {
-        setSeen(last);
+        root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
+      const now = atEnd ? order.at(-1) : order.find((id) => inView.has(id));
+      if (now !== undefined) {
+        setSeen(now);
       }
     };
     window.addEventListener("wheel", release, { passive: true });
     window.addEventListener("touchmove", release, { passive: true });
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", mark, { passive: true });
     let observer: IntersectionObserver | null = null;
     if (typeof IntersectionObserver !== "undefined") {
-      const inView = new Set<string>();
       observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
@@ -585,10 +588,7 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
               inView.delete(entry.target.id);
             }
           }
-          const first = order.find((id) => inView.has(id));
-          if (first !== undefined) {
-            setSeen(first);
-          }
+          mark();
         },
         { rootMargin: "-80px 0px -60% 0px" },
       );
@@ -604,7 +604,7 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
       window.removeEventListener("wheel", release);
       window.removeEventListener("touchmove", release);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", mark);
     };
   }, [ids]);
   const current = picked ?? seen ?? links[0]?.id ?? null;

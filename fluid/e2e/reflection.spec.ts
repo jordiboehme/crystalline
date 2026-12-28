@@ -1200,3 +1200,74 @@ test.describe.serial("the Reflection journeys", () => {
     await expect(first).toContainText("Who is this page for?");
   });
 });
+
+/*
+ * On its own, outside the story above: it writes its page and removes it.
+ */
+test("a link to a section lands on it below the bar, and a tick further down stays where it is", async ({
+  page,
+}) => {
+  await signIn(page, USER, PASSWORD);
+  const file = `e2e-section-link-${String(Date.now())}.md`;
+  const at = `${BASE_PATH}/api/v1/domains/${DOMAIN}/reflections/${file}`;
+  const me = await page.request.get(`${BASE_PATH}/api/v1/auth/me`);
+  const headers = {
+    "X-CSRF-Token": ((await me.json()) as { csrf: string }).csrf,
+  };
+  const lines = (count: number): string =>
+    Array.from({ length: count }, (_, n) => `Line ${String(n)}.\n`).join("\n");
+  const steps = Array.from(
+    { length: 12 },
+    (_, n) => `  S${String(n)}[Step ${String(n)}] --> S${String(n + 1)}`,
+  ).join("\n");
+  const put = await page.request.put(at, {
+    headers,
+    data: {
+      markdown: `# Section link\n\n${lines(4)}\n## The way\n\n\`\`\`mermaid\nflowchart TD\n${steps}\n\`\`\`\n\n## What to watch for\n\n${lines(40)}\n## Checks\n\n- [ ] Look at the lamp\n\n${lines(40)}`,
+      create: true,
+    },
+  });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  try {
+    const heading = page.getByRole("heading", { name: "What to watch for" });
+    const bar = page.locator("[data-app-header]");
+    const landed = () =>
+      expect
+        .poll(async () => {
+          const top = (await heading.boundingBox())?.y ?? -1;
+          const box = await bar.boundingBox();
+          return top - ((box?.y ?? 0) + (box?.height ?? 0));
+        })
+        .toBeCloseTo(7, -1);
+
+    // The id the server gave the section.
+    const id = /## What to watch for\n<!-- r:([^ ]+) -->/.exec(
+      await pageSource(page, file),
+    )?.[1];
+    expect(id).toBeDefined();
+    await page.goto(`${HOME}/${file}#s-${id ?? ""}`);
+    // The diagram above gets its height after the page is drawn.
+    const diagram = page.locator('main svg[id^="mermaid-"]').first();
+    await expect(diagram).toBeVisible();
+    await landed();
+
+    const box = page.getByRole("checkbox", { name: "Look at the lamp" });
+    await box.scrollIntoViewIfNeeded();
+    const before = await page.evaluate(() => window.scrollY);
+    await box.click();
+    await expect.poll(() => pageSource(page, file)).toContain("- [x] Look");
+    await expect(box).toBeChecked();
+    await expect(box).toBeEnabled();
+    expect(await page.evaluate(() => window.scrollY)).toBe(before);
+
+    // "On this page" puts it at the same height and marks it.
+    const entry = page
+      .getByRole("navigation", { name: "On this page" })
+      .getByRole("link", { name: "What to watch for" });
+    await entry.click();
+    await landed();
+    await expect(entry).toHaveAttribute("aria-current", "location");
+  } finally {
+    await page.request.delete(at, { headers });
+  }
+});

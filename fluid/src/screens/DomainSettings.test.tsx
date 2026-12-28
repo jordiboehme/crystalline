@@ -320,6 +320,73 @@ describe("the domain settings screen", () => {
     }
   });
 
+  it.each([
+    ["before", ["observer", "scroll"]],
+    ["after", ["scroll", "observer"]],
+  ])(
+    "marks the last section at the end of the page when the observer answers %s the scroll",
+    async (_name, order) => {
+      let callback: IntersectionObserverCallback = () => {};
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(cb: IntersectionObserverCallback) {
+            callback = cb;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const root = document.documentElement;
+      const place = (values: Record<string, number>) => {
+        for (const [key, value] of Object.entries(values)) {
+          Object.defineProperty(root, key, { configurable: true, value });
+        }
+      };
+      try {
+        serve();
+        renderApp("/d/eng/settings");
+        const nav = await screen.findByRole("navigation", {
+          name: "Settings sections",
+        });
+        place({ scrollTop: 400, clientHeight: 800, scrollHeight: 1200 });
+        for (const who of order) {
+          act(() => {
+            if (who === "scroll") {
+              window.dispatchEvent(new Event("scroll"));
+              return;
+            }
+            callback(
+              [
+                {
+                  isIntersecting: true,
+                  target: document.getElementById("tag-aliases"),
+                } as unknown as IntersectionObserverEntry,
+              ],
+              {} as IntersectionObserver,
+            );
+          });
+        }
+        expect(
+          within(nav).getByRole("link", { name: "Danger zone" }),
+        ).toHaveAttribute("aria-current", "location");
+        // Up again: the section in view, with no new word of the observer.
+        place({ scrollTop: 300 });
+        act(() => {
+          window.dispatchEvent(new Event("scroll"));
+        });
+        expect(
+          within(nav).getByRole("link", { name: "Tag aliases" }),
+        ).toHaveAttribute("aria-current", "location");
+      } finally {
+        for (const key of ["scrollTop", "clientHeight", "scrollHeight"]) {
+          Reflect.deleteProperty(root, key);
+        }
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("leaves Backup and the Danger zone out of a non-admin's index", async () => {
     serve({}, "editor");
     renderApp("/d/eng/settings");

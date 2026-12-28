@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import { useActiveHeading } from "../useActiveHeading";
 import { worthAnOutline } from "../useBodyHeadings";
+import { landOn } from "../useHashTarget";
 import { FOCUS_RING, RAIL_LABEL } from "./primitives";
 
 export interface OutlineHeading {
@@ -55,7 +56,7 @@ export function PageOutline({
                 const target = document.getElementById(heading.id);
                 if (target) {
                   event.preventDefault();
-                  target.scrollIntoView({ block: "start" });
+                  landOn(target, target.closest("article"));
                   setPicked({ id: heading.id, at: active });
                 }
                 onNavigate?.();

@@ -1531,6 +1531,47 @@ describe("task boxes on a reflection page", () => {
     ).toBeVisible();
   });
 
+  it("does not go back to the linked section when a box is ticked", async () => {
+    const scrolled: string[] = [];
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+    try {
+      let version = 1;
+      serve("edit", true, {
+        [PAGE_PATH]: (_path, init) => {
+          if (init?.method === "PUT") {
+            version += 1;
+            return { checksum: "c2", landed: "file", present: [] };
+          }
+          return { ...taskDoc(), checksum: `c${String(version)}` };
+        },
+      });
+      renderApp("/d/eng/reflection/guides/deploying.md#s-aaaa1111");
+      const box = await secondBox();
+      expect(scrolled).toEqual(["s-aaaa1111"]);
+      const before = reads();
+      await userEvent.click(box);
+      await waitFor(() => {
+        expect(reads()).toBeGreaterThan(before);
+      });
+      await waitFor(() => {
+        expect(box).toBeEnabled();
+      });
+      expect(scrolled).toEqual(["s-aaaa1111"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("opens with a hash that is not encoded right", async () => {
+    serve("edit", true, { [PAGE_PATH]: () => taskDoc() });
+    renderApp("/d/eng/reflection/guides/deploying.md#%E4");
+    expect(await secondBox()).toBeVisible();
+  });
+
   it("reads the page again and says so when it changed underneath", async () => {
     serve("edit", true, {
       [PAGE_PATH]: (_path, init) => {
