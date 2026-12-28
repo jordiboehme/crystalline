@@ -324,11 +324,11 @@ const OTHER_LOGINS: &[&str] = &[
     "CLAUDE_CODE_USE_MANTLE",
 ];
 
-/// The fake's own last `result` names no usage, so this also shows that it
-/// does not take away what the one before it said.
-#[test]
-fn a_run_records_what_the_agent_used() {
-    let env = env_with_domains("us");
+/// The usage one run records, with `token` as the subscription token. The
+/// fake's own last `result` names no usage, so this also shows that it does
+/// not take away what the one before it said.
+fn recorded_usage(tag: &str, token: Option<&str>) -> Value {
+    let env = env_with_domains(tag);
     env.fake_claude(
         r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"","modelUsage":{"claude-haiku-4-5-20251001":{"inputTokens":570,"outputTokens":707,"cacheReadInputTokens":74642,"cacheCreationInputTokens":11703,"costUSD":0.0349752}}}'"#,
         SUMMARY,
@@ -338,17 +338,36 @@ fn a_run_records_what_the_agent_used() {
     for name in OTHER_LOGINS {
         run.env_remove(name);
     }
-    let out = run.env("CLAUDE_CODE_OAUTH_TOKEN", "t").output().unwrap();
+    match token {
+        Some(token) => run.env("CLAUDE_CODE_OAUTH_TOKEN", token),
+        None => run.env_remove("CLAUDE_CODE_OAUTH_TOKEN"),
+    };
+    let out = run.output().unwrap();
     assert_eq!(code(&out), Some(0), "{}", explain(&out));
-    let s = status_json(&env, "busy");
+    status_json(&env, "busy")["domains"][0]["last_run"]["usage"].clone()
+}
+
+#[test]
+fn a_run_records_what_the_agent_used() {
     assert_eq!(
-        s["domains"][0]["last_run"]["usage"],
+        recorded_usage("us", Some("t")),
         json!([{
             "model": "claude-haiku-4-5-20251001", "input": 570, "output": 707,
             "cache_read": 74642, "cache_write": 11703, "cost_microusd": 34975,
             "billing": "plan",
-        }]),
-        "{s}"
+        }])
+    );
+}
+
+/// With no login variable at all, nobody said how the run is paid.
+#[test]
+fn a_run_without_a_login_variable_records_no_billing() {
+    assert_eq!(
+        recorded_usage("nl", None),
+        json!([{
+            "model": "claude-haiku-4-5-20251001", "input": 570, "output": 707,
+            "cache_read": 74642, "cache_write": 11703, "cost_microusd": 34975,
+        }])
     );
 }
 

@@ -271,7 +271,8 @@ A runner can say what the run used, so that `status` and the [metrics](deploymen
 `crystalline <loop> run` and `watch` fill `usage` by themselves. Claude Code names the tokens and an estimated cost per model at the end of a session, and the runner puts them into the record:
 
 - The cost is Claude Code's estimate from list prices. It is not a bill. On a subscription nobody pays it.
-- When Claude Code does not name a number, it is left out. A run that was stopped has no usage, because Claude Code names it only at the end.
+- When Claude Code does not name a number, it is left out. A run that was stopped before Claude Code named any has no usage.
+- When several entries of one model are added up and one of them does not name a number, that number is left out for the model.
 - The runner looks at which login variables are set to decide `billing`. It never prints or logs them. An empty variable counts as not set.
 
 | Login variables | `billing` |

@@ -73,15 +73,18 @@ fn of_model(key: &str, entry: &Value) -> Option<ModelUsage> {
 }
 
 /// The cost in millionths of a US dollar. A cost of 0 means that Claude Code
-/// knows no price, and so does `costBasis: "unknown"`.
+/// knows no price, and so does `costBasis: "unknown"`. A cost that rounds to
+/// 0 is no cost either.
 fn cost_microusd(entry: &Value) -> Option<u64> {
     if entry["costBasis"] == "unknown" {
         return None;
     }
     entry["costUSD"]
         .as_f64()
-        .filter(|usd| usd.is_finite() && *usd > 0.0)
+        .filter(|usd| usd.is_finite())
+        // A negative cost becomes 0 here and goes with it.
         .map(|usd| (usd * 1e6).round() as u64)
+        .filter(|microusd| *microusd > 0)
 }
 
 /// Add `more` to `sum`. A number that one of the two does not know stays
@@ -199,6 +202,8 @@ mod tests {
         for cost in [
             json!({ "inputTokens": 5, "costUSD": 0.5, "costBasis": "unknown" }),
             json!({ "inputTokens": 5, "costUSD": 0 }),
+            // Below half a millionth of a dollar.
+            json!({ "inputTokens": 5, "costUSD": 0.000_000_4 }),
         ] {
             assert_eq!(
                 read(json!({ "m": cost })),
