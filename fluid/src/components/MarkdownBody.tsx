@@ -71,6 +71,7 @@ import { printUrl } from "../printUrl";
 import { SOURCE_ATTR, spanPieces } from "../reflectionQuotes";
 import { WIKILINK, referenceState, wikilinkWords } from "../wikilinks";
 import type { WikilinkResolution, WikilinkResolver } from "../wikilinks";
+import { hashId } from "../useHashTarget";
 import Callout from "./Callout";
 import CopyCode from "./CopyCode";
 import DiagramOverlay from "./DiagramOverlay";
@@ -1713,13 +1714,7 @@ function revealFragment(root: HTMLElement | null, fragment: string): boolean {
   if (root === null || fragment.length < 2) {
     return false;
   }
-  let id = fragment.slice(1);
-  try {
-    id = decodeURIComponent(id);
-  } catch {
-    // A hash that is not encoded stays as it is.
-  }
-  const target = document.getElementById(id);
+  const target = document.getElementById(hashId(fragment));
   if (target === null || !root.contains(target)) {
     return false;
   }
@@ -1952,12 +1947,7 @@ export default function MarkdownBody({
     if (!anchored || hash.length < 2) {
       return;
     }
-    let id = hash.slice(1);
-    try {
-      id = decodeURIComponent(id);
-    } catch {
-      // A hash that is not encoded stays as it is.
-    }
+    const id = hashId(hash);
     // `getElementById` rather than a selector: a slug keeps the letters the
     // heading was written with, and a selector would need those escaped
     // through a `CSS.escape` this app cannot assume.

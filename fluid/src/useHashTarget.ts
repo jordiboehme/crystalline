@@ -17,6 +17,7 @@ import { useLocation } from "react-router";
  * navigates, so the press never ends the landing it asks for.
  */
 const OWN_MOVES = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+const OPTIONS = { capture: true, passive: true };
 
 /** The id a location hash names, "" for none. A broken encoding stays as it is. */
 export function hashId(hash: string): string {
@@ -28,38 +29,65 @@ export function hashId(hash: string): string {
   }
 }
 
-/** Calls `then` at the person's first own move. Returns a stop. */
-function onOwnMove(then: () => void): () => void {
-  const options = { capture: true, passive: true };
-  for (const kind of OWN_MOVES) {
-    window.addEventListener(kind, then, options);
-  }
-  return () => {
-    for (const kind of OWN_MOVES) {
-      window.removeEventListener(kind, then, options);
-    }
-  };
+interface Held {
+  /** Goes to the element again if another one has the name now. */
+  check: () => void;
+  stop: () => void;
 }
 
 /** Lets go of the place held now. The window has one scroll, so there is one. */
 let letGo: () => void = () => undefined;
 
 /**
- * Scrolls to `target` and holds it there while the page around it changes
- * height, until the person's first own move. Returns a stop.
+ * Scrolls to the element `find` answers and holds it there while the page
+ * around it changes height, until the person's first own move. The element is
+ * asked for every time: after a change of the text React may draw another
+ * heading into the same element.
  */
-export function landOn(target: Element, article: Element | null): () => void {
+function hold(
+  find: () => HTMLElement | null,
+  article: () => Element | null,
+  {
+    wait,
+    landed,
+  }: {
+    /** While there is no such element, wait for it instead of ending. */
+    wait: boolean;
+    /** Called at the first landing. */
+    landed?: ((target: HTMLElement) => void) | undefined;
+  },
+): Held {
   letGo();
+  let held: HTMLElement | null = null;
+  let seen = false;
+  let over = false;
+  let watched: Element | null = null;
   let at = 0;
   let height = 0;
   const place = () => {
-    if (!target.isConnected) {
+    const before = held;
+    held = find();
+    if (held === null && !wait) {
       stop();
       return;
     }
-    target.scrollIntoView({ block: "start" });
+    // The focus on the old element would now be on another section.
+    if (held !== before && before?.contains(document.activeElement)) {
+      focusSection(held);
+    }
+    // The article for when a longer column beside it keeps the body's height.
+    const around = article();
+    if (around !== null && around !== watched) {
+      watched = around;
+      observer.observe(around);
+    }
+    held?.scrollIntoView({ block: "start" });
     at = window.scrollY;
     height = document.documentElement.scrollHeight;
+    if (held !== null && !seen) {
+      seen = true;
+      landed?.(held);
+    }
   };
   // Not every scroll has a press before it: a dragged scroll bar or a screen
   // reader may send none. A scroll that no change of height explains is the
@@ -75,81 +103,125 @@ export function landOn(target: Element, article: Element | null): () => void {
     }
   };
   const observer = new ResizeObserver(place);
-  const forget = onOwnMove(() => {
-    stop();
-  });
   const stop = () => {
+    over = true;
     observer.disconnect();
-    forget();
+    for (const kind of OWN_MOVES) {
+      window.removeEventListener(kind, stop, OPTIONS);
+    }
     window.removeEventListener("scroll", onScroll);
   };
   letGo = stop;
-  window.addEventListener("scroll", onScroll, { passive: true });
-  // The body for what changes above the article, the article for when a
-  // longer column beside it keeps the body's height.
-  observer.observe(document.body);
-  if (article !== null) {
-    observer.observe(article);
+  for (const kind of OWN_MOVES) {
+    window.addEventListener(kind, stop, OPTIONS);
   }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  // The body for what changes above the article.
+  observer.observe(document.body);
   place();
-  return stop;
+  return {
+    check: () => {
+      if (!over && find() !== held) {
+        place();
+      }
+    },
+    stop,
+  };
+}
+
+/** Goes to the element named `id` and holds it there (see {@link hold}). */
+export function landOn(id: string, article: Element | null): void {
+  hold(
+    () => document.getElementById(id),
+    () => article,
+    { wait: false },
+  );
+}
+
+/**
+ * Hands the focus to the heading of a section, so the next Tab goes on from
+ * there. `section` is the heading itself or what stands around it.
+ */
+export function focusSection(section: Element | null): void {
+  const headings = "h1, h2, h3, h4, h5, h6";
+  const heading = section?.matches(headings)
+    ? section
+    : section?.querySelector(headings);
+  if (heading instanceof HTMLElement) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
 }
 
 /** One press of a link, or one arrival with a hash. */
 interface Landing {
   id: string;
-  /** Landed, or the person moved before there was anything to land on. */
-  over: boolean;
-  stop: () => void;
+  held: Held | null;
+  undo: () => void;
 }
 
 /**
  * Lands on the element `hash` names, once per `page`, `hash` and press of a
  * link. `ready` says that the page is drawn. An element that comes with a
- * later read of the page is still landed on, unless the person moved first.
+ * later read of the page, or goes and comes back, is landed on as well, until
+ * the person moves on their own.
  */
 export function useHashTarget({
   hash,
   page,
   ready,
   article,
+  inside = false,
+  landed,
 }: {
   hash: string;
   page: string;
   ready: boolean;
   article: RefObject<HTMLElement | null>;
+  /** Whether only an element inside `article` counts. */
+  inside?: boolean;
+  /** Called once per landing; what it returns runs when the landing is left. */
+  landed?: (target: HTMLElement) => () => void;
 }): void {
   // New with every navigation, so also when the same link is pressed again.
   const { key } = useLocation();
   const landing = useRef<Landing | null>(null);
   useEffect(() => {
-    const id = hashId(hash);
-    if (id === "") {
-      return;
-    }
-    const now: Landing = { id, over: false, stop: () => undefined };
+    const now: Landing = {
+      id: hashId(hash),
+      held: null,
+      undo: () => undefined,
+    };
     landing.current = now;
     return () => {
       landing.current = null;
-      now.stop();
+      now.held?.stop();
+      now.undo();
     };
   }, [hash, page, key]);
-  // After every draw, because any of them can bring the element.
+  // After every draw, because any of them can bring the element or put
+  // another one in its place.
   useEffect(() => {
     const now = landing.current;
-    if (!ready || now === null || now.over) {
+    if (!ready || now === null || now.id === "") {
       return;
     }
-    now.stop();
-    const target = document.getElementById(now.id);
-    if (target !== null) {
-      now.over = true;
-      now.stop = landOn(target, article.current);
+    if (now.held !== null) {
+      now.held.check();
       return;
     }
-    now.stop = onOwnMove(() => {
-      now.over = true;
-      now.stop();
-    });
+    now.held = hold(
+      () => {
+        const target = document.getElementById(now.id);
+        return !inside || article.current?.contains(target) ? target : null;
+      },
+      () => article.current,
+      {
+        wait: true,
+        landed: (target) => {
+          now.undo = landed?.(target) ?? now.undo;
+        },
+      },
+    );
   });
 }

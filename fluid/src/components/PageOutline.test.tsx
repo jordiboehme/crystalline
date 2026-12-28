@@ -3,8 +3,10 @@
  * heading otherwise, and the section being read marked while scrolling.
  */
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Dialog } from "radix-ui";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { headingSlug } from "../anchors";
@@ -134,12 +136,82 @@ describe("PageOutline", () => {
       grow();
       expect(spy).toHaveBeenCalledTimes(2);
       expect(spy.mock.contexts[1]).toBe(document.getElementById("limits"));
+      // Somebody adds a section above: React draws the new list into the
+      // same elements, so the last one now carries another name.
+      const reused = document.getElementById("limits") as HTMLElement;
+      reused.id = "usage-2";
+      const limits = document.createElement("h2");
+      limits.id = "limits";
+      article.append(limits);
+      grow();
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(spy.mock.contexts[2]).toBe(limits);
       window.dispatchEvent(new Event("wheel"));
       grow();
-      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenCalledTimes(3);
     } finally {
       spy.mockRestore();
       globalThis.ResizeObserver = sharedResizeObserver;
     }
+  });
+
+  describe("the focus after a press", () => {
+    function page(): OutlineHeading[] {
+      const list = headings([
+        ["Setup", 2],
+        ["Usage", 2],
+        ["Limits", 2],
+      ]);
+      const article = document.createElement("article");
+      for (const h of list) {
+        // A Reflection page's target is the section around the heading.
+        const section = document.createElement("section");
+        section.id = h.id;
+        section.append(document.createElement("h2"));
+        article.append(section);
+      }
+      document.body.append(article);
+      return list;
+    }
+
+    it("goes to the heading of the section", async () => {
+      render(<PageOutline headings={page()} />);
+      await userEvent.click(screen.getByRole("link", { name: "Limits" }));
+      expect(document.querySelector("#limits h2")).toHaveFocus();
+    });
+
+    it("goes there once the dialog around the outline has closed", async () => {
+      const list = page();
+      function Sheet() {
+        const [open, setOpen] = useState(true);
+        return (
+          <Dialog.Root open={open}>
+            <button type="button">Threads</button>
+            <Dialog.Portal>
+              <Dialog.Content
+                aria-describedby={undefined}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  screen.getByRole("button", { name: "Threads" }).focus();
+                }}
+              >
+                <Dialog.Title>Sheet</Dialog.Title>
+                <PageOutline
+                  headings={list}
+                  onNavigate={() => {
+                    setOpen(false);
+                  }}
+                />
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        );
+      }
+      render(<Sheet />);
+      await userEvent.click(screen.getByRole("link", { name: "Limits" }));
+      await waitFor(() => {
+        expect(document.querySelector("#limits h2")).toHaveFocus();
+      });
+    });
   });
 });

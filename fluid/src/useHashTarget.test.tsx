@@ -148,12 +148,33 @@ describe("useHashTarget", () => {
     expect(scrolled).toEqual(["s-two"]);
   });
 
-  it("a page that goes away and comes back does not scroll again", () => {
+  it("a page that goes away and comes back is gone back to while the person has not moved", () => {
     const page = open("/page#s-two");
     page.show(false);
     page.show(true);
-    expect(scrolled).toEqual(["s-two"]);
+    expect(scrolled).toEqual(["s-two", "s-two"]);
+    // And held again.
+    lateContent();
+    expect(scrolled).toHaveLength(3);
   });
+
+  it.each(["before", "after"])(
+    "a page that goes away and comes back does not scroll again when the person moved %s it went",
+    (when) => {
+      const page = open("/page#s-two");
+      if (when === "before") {
+        window.dispatchEvent(new Event("wheel"));
+      }
+      page.show(false);
+      lateContent();
+      if (when === "after") {
+        window.dispatchEvent(new Event("wheel"));
+      }
+      page.show(true);
+      lateContent();
+      expect(scrolled).toEqual(["s-two"]);
+    },
+  );
 
   it("a new hash does, and so does the same section on another page", async () => {
     open("/page#s-two");
@@ -237,6 +258,15 @@ describe("useHashTarget", () => {
     expect(scrolled).toEqual([]);
   });
 
+  it("a scroll without a press before the section was there counts too", () => {
+    setScroll({ scrollY: 0, height: 2000 });
+    const page = open("/page#s-new");
+    setScroll({ scrollY: 500 });
+    window.dispatchEvent(new Event("scroll"));
+    page.show(true, [...PAGE_IDS, "s-new"]);
+    expect(scrolled).toEqual([]);
+  });
+
   it("a key pressed while the page still loads does not cancel the link", () => {
     const page = open("/page#s-two", false);
     window.dispatchEvent(new Event("keydown"));
@@ -261,20 +291,54 @@ describe("useHashTarget", () => {
 });
 
 describe("landOn", () => {
-  it("lets go of the place held before, and of one that is gone", () => {
-    const first = document.createElement("h2");
-    first.id = "first";
-    const second = document.createElement("h2");
-    second.id = "second";
-    document.body.append(first, second);
-    landOn(first, null);
-    landOn(second, null);
+  function heading(id: string): HTMLElement {
+    const element = document.createElement("h2");
+    element.id = id;
+    document.body.append(element);
+    return element;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("lets go of the place held before", () => {
+    heading("first");
+    heading("second");
+    landOn("first", null);
+    landOn("second", null);
     lateContent();
     expect(scrolled).toEqual(["first", "second", "second"]);
-    second.remove();
+  });
+
+  it("finds the section again when its element became another one", () => {
+    const limits = heading("limits");
+    landOn("limits", null);
+    limits.id = "usage";
+    heading("limits");
     lateContent();
-    expect(scrolled).toEqual(["first", "second", "second"]);
-    first.remove();
+    expect(scrolled).toEqual(["limits", "limits"]);
+  });
+
+  it("takes the focus along to the element that has the name now", () => {
+    const limits = heading("limits");
+    landOn("limits", null);
+    limits.tabIndex = -1;
+    limits.focus();
+    limits.id = "usage";
+    const next = heading("limits");
+    lateContent();
+    expect(next).toHaveFocus();
+  });
+
+  it("ends when the section is gone, also when it comes back", () => {
+    const limits = heading("limits");
+    landOn("limits", null);
+    limits.id = "usage";
+    lateContent();
+    heading("limits");
+    lateContent();
+    expect(scrolled).toEqual(["limits"]);
   });
 });
 
