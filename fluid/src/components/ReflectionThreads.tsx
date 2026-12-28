@@ -587,11 +587,13 @@ export function waitingWords(
 }
 
 /**
- * A thread longer than this shows only its opening comment and its latest
- * entry until a reader asks for the rest. At three entries or fewer the one
- * or two replies a button would hide take no more room than the button.
+ * A long thread always shows its opening comment and its last `RECENT_KEPT`
+ * entries. The ones between wait behind a button, but only when there are at
+ * least `FOLD_AT_LEAST` of them: one hidden reply takes no more room than the
+ * button.
  */
-const COLLAPSE_AFTER = 3;
+const RECENT_KEPT = 3;
+const FOLD_AT_LEAST = 2;
 
 /** One entry of a thread: who wrote it, when, and the words. */
 function Entry({
@@ -652,14 +654,14 @@ export function ThreadCard({
   const onPage = thread.anchor.section === PAGE_ANCHOR;
   const quote = onPage ? null : quoteOf(thread.anchor.quote);
   const opening = openingHead(thread);
-  // A long thread shows its opening comment and its latest entry, with the
-  // replies between them behind one button (`COLLAPSE_AFTER`).
+  // A long thread shows its opening comment and its last entries, with the
+  // replies between them behind one button (`RECENT_KEPT`).
   const [expanded, setExpanded] = useKept(`${thread.id}:expanded`, false);
   const earlierId = useId();
   const [first, ...rest] = thread.entries;
-  const long = thread.entries.length > COLLAPSE_AFTER;
-  const earlier = long ? rest.slice(0, -1) : [];
-  const shown = long ? rest.slice(-1) : rest;
+  const between = rest.slice(0, -RECENT_KEPT);
+  const earlier = between.length >= FOLD_AT_LEAST ? between : [];
+  const shown = rest.slice(earlier.length);
   const earlierWords = plural(
     earlier.length,
     "earlier reply",

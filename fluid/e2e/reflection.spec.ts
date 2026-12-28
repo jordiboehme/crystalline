@@ -377,16 +377,35 @@ test.describe.serial("the Reflection journeys", () => {
   }) => {
     await signIn(page, USER, PASSWORD);
     await page.goto(`${HOME}/review`);
-    // Comment, answer, resolve and reopen: four entries, so the two in the
-    // middle wait behind a button.
+    // Comment, answer, resolve and reopen: four entries. Two more answers
+    // make six, so the two after the opening wait behind a button.
     const card = page
       .getByRole("main")
       .getByRole("article")
       .filter({ hasText: "Is this still true?" });
     await expect(card.getByText("Reopened", { exact: true })).toBeVisible();
+    for (const words of ["First night went well.", "Second night too."]) {
+      await card.getByRole("button", { name: "Answer", exact: true }).click();
+      await card.getByRole("textbox", { name: "Your answer" }).fill(words);
+      await card.getByRole("button", { name: "Answer", exact: true }).click();
+      await expect(card.getByText(words, { exact: true })).toBeVisible();
+      await expect(
+        card.getByRole("textbox", { name: "Your answer" }),
+      ).toHaveCount(0);
+    }
     const more = card.getByRole("button", { name: "Show 2 earlier replies" });
     await expect(more).toHaveAttribute("aria-expanded", "false");
     await expect(card.getByText("Still true.", { exact: true })).toBeHidden();
+    await expect(
+      card.getByText("Resolved: Checked with the night shift."),
+    ).toBeHidden();
+    for (const words of [
+      "Reopened",
+      "First night went well.",
+      "Second night too.",
+    ]) {
+      await expect(card.getByText(words, { exact: true })).toBeVisible();
+    }
     await more.click();
     await expect(
       card.getByRole("button", { name: "Hide 2 earlier replies" }),
@@ -401,6 +420,10 @@ test.describe.serial("the Reflection journeys", () => {
     await expect(
       card.getByText("Answered from Review.", { exact: true }),
     ).toBeVisible();
+    // Seven entries now: one more reply has moved behind the button.
+    await expect(
+      card.getByRole("button", { name: "Hide 3 earlier replies" }),
+    ).toHaveAttribute("aria-expanded", "true");
     await expect(
       card.getByRole("textbox", { name: "Your answer" }),
     ).toHaveCount(0);
