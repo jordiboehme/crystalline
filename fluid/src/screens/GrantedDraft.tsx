@@ -25,6 +25,8 @@
  * so text typed while a save was on its way counts as not saved. While there
  * is such text, leaving asks first. A way out taken while the save of all of
  * it is running is not asked about: it waits and is taken when the save lands.
+ * The page says that it waits, and a save that stays unanswered is asked about
+ * after all.
  */
 
 import { usePageTitle } from "../usePageTitle";
@@ -69,6 +71,9 @@ function sameDraft(held: HeldJoin, draft: AcceptedDraft): boolean {
   );
 }
 
+/** How long a way out waits for a save before the question is asked, in ms. */
+const UNANSWERED_MS = 10_000;
+
 export default function GrantedDraft(): ReactElement {
   const { token = "" } = useParams();
   const [draft, setDraft] = useState<AcceptedDraft | null>(null);
@@ -88,8 +93,11 @@ export default function GrantedDraft(): ReactElement {
   const dirty = draft !== null && buffer !== stored;
   // The buffer as it is now, for the answer of a save that started earlier.
   const latest = useRef("");
-  // Where to go once the save asked for on the way out has landed.
-  const afterSave = useRef<(() => void) | null>(null);
+  // The way out that was answered with "Save and leave", which the question
+  // is therefore not asked about again.
+  const [chosen, setChosen] = useState<(() => void) | null>(null);
+  // Whether a way out has waited too long for its save.
+  const [overdue, setOverdue] = useState(false);
 
   const write = useCallback((text: string) => {
     latest.current = text;
@@ -181,19 +189,20 @@ export default function GrantedDraft(): ReactElement {
       setChecksum(saved.checksum);
       setProblem(null);
       setNotice(saved.joined ?? null);
-      // A way out asked for later stands for the one before it.
-      if (guard.leaving) afterSave.current = null;
+      const go = guard.leaving;
+      if (!go) return;
       if (latest.current === sent.text) {
-        const go = afterSave.current ?? guard.leaving;
-        afterSave.current = null;
-        guard.stay();
-        go?.();
-      } else if (afterSave.current) {
+        stay();
+        go();
+      } else if (go === chosen) {
+        // Text typed before "Save and leave" still has to be written.
         save.mutate({ text: latest.current, checksum: saved.checksum });
       }
     },
     onError: (error: Error) => {
-      afterSave.current = null;
+      // A refused "Save and leave" stays. A link that only waited is left
+      // standing, and the question is asked about it.
+      if (guard.leaving && guard.leaving === chosen) stay();
       setProblem(error);
     },
   });
@@ -203,20 +212,37 @@ export default function GrantedDraft(): ReactElement {
   // What leaving now would throw away: with a save running, only the text
   // that is not on its way.
   const unsent = save.isPending ? buffer !== save.variables.text : dirty;
+  const asked = guard.leaving !== null && guard.leaving !== chosen && unsent;
+  // A way out that the save will take once it lands.
+  const waiting = guard.leaving !== null && !asked;
+  if (!waiting && overdue) setOverdue(false);
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const timer = window.setTimeout(() => {
+      setOverdue(true);
+    }, UNANSWERED_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [waiting]);
+
+  /** Forget the way out, and stay. */
+  const stay = () => {
+    guard.stay();
+    setChosen(null);
+  };
   const saveNow = () => {
     save.mutate({ text: buffer, checksum });
   };
   const saveAndLeave = (go: () => void) => {
-    guard.stay();
-    if (save.isPending) {
-      // One save at a time: this one's answer carries the next checksum.
-      afterSave.current = go;
-    } else if (dirty) {
-      afterSave.current = go;
-      saveNow();
-    } else {
+    if (!save.isPending && !dirty) {
+      stay();
       go();
+      return;
     }
+    setChosen(() => go);
+    // One save at a time: a running one's answer carries the next checksum.
+    if (!save.isPending) saveNow();
   };
 
   // The name the page itself shows: the draft's path, or the placeholder.
@@ -248,6 +274,13 @@ export default function GrantedDraft(): ReactElement {
             <span title={draft.owner}>
               {`${personLabel(draft.owner, draft.owner_display)}'s draft in ${draft.domain}, shared with you.`}
             </span>
+          </p>
+          {/* There before it has anything to say, so that it is heard. */}
+          <p
+            aria-live="polite"
+            className="text-sm text-slate-600 dark:text-slate-300"
+          >
+            {waiting && !overdue ? "Leaving when the save is done." : null}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -312,18 +345,18 @@ export default function GrantedDraft(): ReactElement {
         onChange={(event) => {
           write(event.target.value);
           // Typing again means staying.
-          guard.stay();
-          afterSave.current = null;
+          stay();
         }}
         rows={24}
         className="w-full rounded border border-slate-300 bg-transparent p-2 font-mono text-sm focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:border-slate-700 dark:focus-visible:ring-accent-400"
       />
-      {guard.leaving && unsent && (
+      {guard.leaving && (asked || overdue) && (
         <ConfirmLeaveDialog
           hardErrors={0}
           saving={save.isPending}
+          unanswered={overdue ? (unsent ? "and-more" : "sent") : undefined}
           onSaveAndClose={
-            joined
+            joined && !overdue
               ? () => {
                   if (guard.leaving) saveAndLeave(guard.leaving);
                 }
@@ -331,16 +364,12 @@ export default function GrantedDraft(): ReactElement {
           }
           onDiscard={() => {
             const go = guard.leaving;
-            afterSave.current = null;
-            // What is on its way is written all the same.
+            // What is on its way may be written all the same.
             write(save.isPending ? save.variables.text : stored);
-            guard.stay();
+            stay();
             go?.();
           }}
-          onKeepEditing={() => {
-            afterSave.current = null;
-            guard.stay();
-          }}
+          onKeepEditing={stay}
         />
       )}
     </section>

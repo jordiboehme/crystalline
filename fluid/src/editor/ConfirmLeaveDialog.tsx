@@ -38,11 +38,23 @@ export interface ConfirmLeaveDialogProps {
   onSaveAndClose?: (() => void) | undefined;
   /** Whether a save is on its way, which leaving cannot call back. */
   saving?: boolean;
+  /**
+   * The question for a save that has had no answer for a long time: whether
+   * the text sent is all there is to lose ("sent"), or there is newer text
+   * beside it ("and-more").
+   */
+  unanswered?: "sent" | "and-more" | undefined;
   /** Leave without saving, and take the recovery draft with it. */
   onDiscard: () => void;
   /** Stay here. The dialog closes and nothing else happens. */
   onKeepEditing: () => void;
 }
+
+const UNANSWERED_WORDS = {
+  sent: "The save has not been answered yet. Leaving now may or may not lose your text.",
+  "and-more":
+    "The save has not been answered yet. Leaving now loses what you typed after it, and may or may not lose the rest.",
+};
 
 /** What the two ways out do with text that is not saved. */
 function unsavedWords(saving: boolean, canSave: boolean): string {
@@ -66,6 +78,7 @@ export function ConfirmLeaveDialog({
   hardErrors,
   onSaveAndClose,
   saving = false,
+  unanswered,
   onDiscard,
   onKeepEditing,
 }: ConfirmLeaveDialogProps): ReactElement {
@@ -97,7 +110,9 @@ export function ConfirmLeaveDialog({
               ? `${String(hardErrors)} hard ${
                   hardErrors === 1 ? "error blocks" : "errors block"
                 } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
-              : unsavedWords(saving, onSaveAndClose !== undefined)}
+              : unanswered
+                ? UNANSWERED_WORDS[unanswered]
+                : unsavedWords(saving, onSaveAndClose !== undefined)}
           </Dialog.Description>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button
@@ -112,7 +127,7 @@ export function ConfirmLeaveDialog({
               onClick={onDiscard}
               className={BUTTON.destructive}
             >
-              Discard changes
+              {unanswered ? "Leave now" : "Discard changes"}
             </button>
             {onSaveAndClose && (
               <button

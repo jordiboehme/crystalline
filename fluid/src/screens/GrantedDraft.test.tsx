@@ -12,10 +12,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter, Link, MemoryRouter, Route, Routes } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import { JOIN_KEY_STORAGE, rememberJoin } from "../api/draftLinks";
+import { leaveThrough } from "../backGates";
 import { LayoutWidthContext } from "../layoutWidth";
 import GrantedDraft from "./GrantedDraft";
 
@@ -515,6 +516,139 @@ describe("what the page says about saving", () => {
         "The draft changed since you opened it. Copy your text, then open the link again.",
       ),
     ).toBeInTheDocument();
+  });
+
+  const WAITING = "Leaving when the save is done.";
+  const waitingLine = () => screen.queryByText(WAITING);
+
+  it("says that a link pressed during a save is waiting for it", async () => {
+    const { user, buffer } = await saving();
+    expect(waitingLine()).toBeNull();
+    await user.click(elsewhere());
+    expect(waitingLine()).toHaveAttribute("aria-live", "polite");
+    await user.type(buffer, "?");
+    expect(waitingLine()).toBeNull();
+  });
+
+  it("says that a log out is waiting for the save", async () => {
+    const { request } = await saving();
+    let went = false;
+    act(() => {
+      leaveThrough(() => {
+        went = true;
+      });
+    });
+    expect(waitingLine()).not.toBeNull();
+    request.release();
+    await waitFor(() => {
+      expect(went).toBe(true);
+    });
+    expect(waitingLine()).toBeNull();
+  });
+
+  it("says that it is waiting after save and leave", async () => {
+    held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(elsewhere());
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    expect(dialog()).toBeNull();
+    expect(waitingLine()).not.toBeNull();
+  });
+
+  describe("a save that is not answered", () => {
+    const WAIT = 10_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function pass(milliseconds: number) {
+      act(() => {
+        vi.advanceTimersByTime(milliseconds);
+      });
+    }
+
+    it("asks after all, and offers to stay or to leave", async () => {
+      const { user } = await saving();
+      await user.click(elsewhere());
+      pass(WAIT - 1000);
+      expect(dialog()).toBeNull();
+      pass(1000);
+      expect(dialog()).toHaveTextContent(
+        "The save has not been answered yet. Leaving now may or may not lose your text.",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Save and leave" }),
+      ).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(dialog()).toBeNull();
+      expect(waitingLine()).toBeNull();
+      pass(WAIT);
+      expect(dialog()).toBeNull();
+    });
+
+    it("leaves on a yes", async () => {
+      const { user } = await saving();
+      await user.click(elsewhere());
+      pass(WAIT);
+      await user.click(screen.getByRole("button", { name: "Leave now" }));
+      expect(screen.getByText("Another page")).toBeInTheDocument();
+    });
+
+    it("goes where the person wanted when it lands under the question", async () => {
+      const { request, user } = await saving();
+      await user.click(elsewhere());
+      pass(WAIT);
+      expect(dialog()).not.toBeNull();
+      request.release();
+      expect(await screen.findByText("Another page")).toBeInTheDocument();
+      expect(dialog()).toBeNull();
+    });
+
+    it("says that newer text is lost when leaving now", async () => {
+      held();
+      const { user, buffer } = await joinedPage();
+      await user.type(buffer, "!");
+      await user.click(save());
+      await user.type(buffer, "?");
+      await user.click(elsewhere());
+      await user.click(screen.getByRole("button", { name: "Save and leave" }));
+      pass(WAIT);
+      expect(dialog()).toHaveTextContent(
+        "The save has not been answered yet. Leaving now loses what you typed after it, and may or may not lose the rest.",
+      );
+    });
+
+    it("leaves no timer behind when the page goes away", async () => {
+      const set = vi.spyOn(window, "setTimeout");
+      const cleared = vi.spyOn(window, "clearTimeout");
+      held();
+      const user = userEvent.setup();
+      const drawn = render(
+        <MemoryRouter initialEntries={["/draft/dl_token"]}>
+          {page()}
+        </MemoryRouter>,
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Join this draft" }),
+      );
+      await screen.findByRole("button", { name: "Save" });
+      await user.type(screen.getByLabelText(LABEL), "!");
+      await user.click(save());
+      await user.click(elsewhere());
+      const timer = set.mock.results[
+        set.mock.calls.findIndex((call) => call[1] === WAIT)
+      ]?.value as number;
+      expect(timer).toBeDefined();
+      drawn.unmount();
+      expect(cleared).toHaveBeenCalledWith(timer);
+      set.mockRestore();
+      cleared.mockRestore();
+    });
   });
 
   it("leaving after a save asks nothing", async () => {
