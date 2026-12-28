@@ -619,6 +619,91 @@ fn a_packaged_doctor_says_it_reads_the_private_copy() {
     );
 }
 
+/// The reported case: the domain stands in Claude Desktop's private copy of
+/// the config file only, so the daemon does not know it. The commands a
+/// person tries next say so on stderr, with the way out. Outside the package
+/// they say nothing, and nothing once the daemon serves the domain.
+#[test]
+fn packaged_commands_name_the_domains_only_the_private_copy_holds() {
+    let home = short_home();
+    // Declared before the guard, so the daemon stops before the folder
+    // it serves is removed.
+    let work = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(home.path());
+    let private = plant_private_state(home.path(), &["notes"]);
+    let folder = domain_folder(work.path(), "notes");
+    let folder = folder.to_str().unwrap();
+    let run = |packaged: bool, args: &[&str]| {
+        bounded(
+            crystalline(home.path(), packaged, "serve").args(args),
+            home.path(),
+        )
+    };
+    let list = run(true, &["domain", "list"]);
+    let list_json = run(true, &["domain", "list", "--json"]);
+    let sync = run(true, &["sync", "--domain", "notes"]);
+    let outside = run(false, &["domain", "list"]);
+    let outside_sync = run(false, &["sync"]);
+    let add = run(true, &["domain", "add", "notes", "--path", folder]);
+    let after = [
+        run(true, &["domain", "list"]),
+        run(true, &["sync", "--domain", "notes"]),
+    ];
+    stop_daemon(home.path());
+
+    for (what, out) in [
+        ("domain list", &list),
+        ("domain list --json", &list_json),
+        ("sync", &sync),
+        ("domain add", &add),
+    ] {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for part in [
+            "runs inside Claude Desktop's app package",
+            "private copy",
+            private.to_str().unwrap(),
+            "1 domain the daemon does not serve: notes.",
+            "Nothing is lost",
+            "quit Claude Desktop",
+            "in a terminal outside Claude Desktop",
+            "crystalline doctor --fix --merge-desktop-state",
+        ] {
+            assert!(
+                stderr.contains(part),
+                "{what} misses {part:?}: {}",
+                text(out)
+            );
+        }
+        assert_eq!(
+            stderr.matches("does not serve").count(),
+            1,
+            "{what} says it once: {}",
+            text(out)
+        );
+    }
+    assert!(list.status.success(), "{}", text(&list));
+    let json: serde_json::Value = serde_json::from_slice(&list_json.stdout)
+        .unwrap_or_else(|e| panic!("stdout is JSON alone: {e}: {}", text(&list_json)));
+    assert!(json.is_array() || json.is_object(), "{json}");
+    assert!(!sync.status.success(), "{}", text(&sync));
+    assert!(add.status.success(), "{}", text(&add));
+    for out in [&outside, &outside_sync] {
+        assert!(
+            !text(out).contains("private copy"),
+            "outside the package: {}",
+            text(out)
+        );
+    }
+    for out in &after {
+        assert!(out.status.success(), "{}", text(out));
+        assert!(
+            !text(out).contains("private copy"),
+            "the daemon serves it now: {}",
+            text(out)
+        );
+    }
+}
+
 /// `prompt system` inside a package reads the daemon's configuration; with
 /// no daemon it falls back to its own read and says where that came from.
 #[test]

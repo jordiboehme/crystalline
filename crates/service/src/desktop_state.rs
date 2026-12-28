@@ -242,6 +242,44 @@ pub fn packaged_read_line() -> Option<String> {
     ))
 }
 
+/// What a command inside an app package says when the private copy it reads
+/// registers domains the daemon does not serve: what it reads, which
+/// domains, that nothing is lost and what to run where. `registered` are the
+/// names the daemon answers for. `None` outside a package and when the
+/// daemon serves every private domain. The one text for `domain list`,
+/// `sync` and `domain add`.
+pub fn private_copy_note(registered: &[String]) -> Option<String> {
+    let reads = packaged_read_line()?;
+    let mut states = scan_here();
+    for state in &mut states {
+        state.compare_with(registered);
+    }
+    unserved_words(&reads, &states)
+}
+
+/// [`private_copy_note`]'s text for compared `states`, after `reads`.
+fn unserved_words(reads: &str, states: &[DesktopState]) -> Option<String> {
+    let mut unserved: Vec<&str> = states
+        .iter()
+        .flat_map(|state| state.unserved.iter().flatten())
+        .map(String::as_str)
+        .collect();
+    unserved.sort_unstable();
+    unserved.dedup();
+    if unserved.is_empty() {
+        return None;
+    }
+    let one = unserved.len() == 1;
+    Some(format!(
+        "{reads} The private copy registers {} domain{} the daemon does not serve: {}. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain{}. To add {} to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.",
+        unserved.len(),
+        if one { "" } else { "s" },
+        unserved.join(", "),
+        if one { "" } else { "s" },
+        if one { "it" } else { "them" },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +350,30 @@ mod tests {
         let mut state = scan(Some(local.path()), None).remove(0);
         state.compare_with(&["work".to_string()]);
         assert_eq!(state.unserved, Some(vec!["notes".to_string()]));
+    }
+
+    #[test]
+    fn the_private_copy_note_says_what_happened_and_what_to_run() {
+        let local = tempfile::tempdir().unwrap();
+        plant(
+            local.path(),
+            "Claude_x",
+            "domains:\n  work:\n    path: /w\n  notes:\n    path: /n\n",
+        );
+        let mut states = scan(Some(local.path()), None);
+        assert!(unserved_words("Read.", &states).is_none(), "not compared");
+        states[0].compare_with(&["work".to_string()]);
+        assert_eq!(
+            unserved_words("Read.", &states).unwrap(),
+            "Read. The private copy registers 1 domain the daemon does not serve: notes. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop."
+        );
+        states[0].compare_with(&[]);
+        assert_eq!(
+            unserved_words("Read.", &states).unwrap(),
+            "Read. The private copy registers 2 domains the daemon does not serve: notes, work. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domains. To add them to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop."
+        );
+        states[0].compare_with(&["notes".to_string(), "work".to_string()]);
+        assert!(unserved_words("Read.", &states).is_none(), "all served");
     }
 
     #[test]

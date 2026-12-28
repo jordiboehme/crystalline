@@ -3792,6 +3792,13 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
     // phrasing says "asked to bind" on purpose: these are the exposure facts
     // the daemon recorded on the way up, not a listener this command probed.
     if let Some(started_by) = data.get("started_by").and_then(Value::as_str) {
+        // An older daemon does not say which config file it reads.
+        if let Some(path) = data.get("config_path").and_then(Value::as_str) {
+            println!(
+                "Config: {}",
+                crystalline_service::shaping::without_verbatim(path)
+            );
+        }
         let bound = data["http"]
             .as_str()
             .map(str::to_string)

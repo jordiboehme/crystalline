@@ -3482,7 +3482,7 @@ async fn status_dispatch(
         let loaded = cmd::load(config.as_deref());
         let config_error = loaded.as_ref().err().map(|e| e.to_string());
         // What this shell would have started against what the daemon says
-        // it serves: one line per difference a variable set here explains.
+        // it serves: one line per difference.
         let mismatches = match (crystalline_service::instance::ask_holder().await, &loaded) {
             (Some(facts), Ok(loaded)) => crystalline_service::shaping::config_mismatches(
                 &facts,
@@ -3805,6 +3805,7 @@ async fn sync_dispatch(
     if accept_disk && domain.is_none() {
         anyhow::bail!(crystalline_index::ACCEPT_DISK_NEEDS_DOMAIN);
     }
+    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
     let mut cfg = cmd::load(config.as_deref())?.effective;
     let route = cmd::reach_index(
         Some(json!({
@@ -5629,6 +5630,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             Ok(())
         }),
         DomainCommand::List { config } => on_runtime_current_thread(move || async move {
+            desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
             cmd::domain_list(config.as_deref(), db.as_deref(), json).await
         }),
         DomainCommand::Import {
@@ -6098,6 +6100,9 @@ async fn domain_add_dispatch(
     json: bool,
     private_owner: Option<&str>,
 ) -> anyhow::Result<(String, bool, bool)> {
+    // Before the registration: after it the daemon serves the new name, and
+    // nobody learns why the domain was missing.
+    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
     if let Some(origin_spec) = origin {
         return domain_add_origin_dispatch(
             name,

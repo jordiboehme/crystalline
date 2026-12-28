@@ -137,6 +137,13 @@ async fn handle_request(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 "auth_mcp": shared.engine.auth_mcp_state(),
                 "http_sessions": shared.http_session_count(),
                 "read_only": shared.engine.read_only(),
+                // The config file this daemon reads, null when it has none
+                // to name. Here and not in `Engine::status_report`, which
+                // answers people who may not see a path of this machine.
+                "config_path": shared
+                    .engine
+                    .config_file_path()
+                    .map(|path| crate::shaping::canonical_config_path(&path)),
                 // How this daemon came to be running, and the Host allow-list
                 // it serves with: a probe that cannot see these cannot tell a
                 // managed daemon from one a client spawned. Both come from the

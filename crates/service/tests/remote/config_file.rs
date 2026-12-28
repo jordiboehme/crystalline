@@ -496,3 +496,29 @@ async fn the_base_config_file_is_named_to_the_owner_only() {
     assert!(!answer.contains(path), "HTTP remove: {answer}");
     serving.abort();
 }
+
+/// The owner's `status` names the config file the daemon reads. The report
+/// behind it, which other doors may use, and the `status` a connected
+/// machine gets do not, not even for an admin.
+#[tokio::test]
+async fn status_names_the_config_file_on_the_socket_only() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    write_config(&server, "domains: {}\n");
+    let boss = server.token_for("boss").await;
+    let answer: Value =
+        serde_json::from_str(&socket(&server, json!({ "cmd": "status" })).await).unwrap();
+    assert_eq!(
+        answer["data"]["config_path"],
+        json!(crystalline_service::shaping::canonical_config_path(
+            &server.tmp.path().join("config.yaml")
+        )),
+        "{answer}"
+    );
+    let report = server.engine.status_report().await.unwrap();
+    assert!(!report.to_string().contains("config.yaml"), "{report}");
+    let (_, remote) = server
+        .ctl(Some(&boss), json!({ "v": 1, "cmd": "status" }))
+        .await;
+    assert_eq!(remote["data"]["admin"], true, "{remote}");
+    assert_silent(&server, "remote ctl status", &remote.to_string());
+}

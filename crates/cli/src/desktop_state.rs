@@ -62,6 +62,37 @@ pub fn unserved_line(state: &DesktopState) -> Option<String> {
     ))
 }
 
+/// Say on stderr, inside an app package, that this command reads the
+/// package's private copy and which of its domains the daemon does not
+/// serve ([`crystalline_service::desktop_state::private_copy_note`]). For
+/// the commands a person tries when a domain is missing. Outside a package
+/// it returns before the daemon is asked. A daemon that does not answer, or
+/// one too old for the question, says nothing here: the command itself says
+/// what is wrong. An override names an exact file, so it is never compared.
+///
+/// The names come from `routing_config`, which knows a domain registered
+/// after the daemon started; the `registered` list of `status` does not.
+pub async fn print_private_copy_note(config: Option<&Path>, db: Option<&Path>) {
+    if !crystalline_service::runs_in::PackageContext::here().is_packaged()
+        || !crystalline_service::use_daemon(db, config)
+    {
+        return;
+    }
+    let Ok(Some(data)) =
+        crystalline_service::ctl_routed(serde_json::json!({ "v": 1, "cmd": "routing_config" }))
+            .await
+    else {
+        return;
+    };
+    let Some(domains) = data["config"]["domains"].as_object() else {
+        return;
+    };
+    let registered: Vec<String> = domains.keys().cloned().collect();
+    if let Some(note) = crystalline_service::desktop_state::private_copy_note(&registered) {
+        eprintln!("note: {note}");
+    }
+}
+
 /// The one line `crystalline status` prints, `None` without a split state.
 pub fn status_line(states: &[DesktopState]) -> Option<String> {
     let first = states.first()?;
