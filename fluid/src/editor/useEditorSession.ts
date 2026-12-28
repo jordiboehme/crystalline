@@ -19,6 +19,7 @@ import type { ValidateResponse } from "../api/model";
 import type { SaveConflict } from "../api/writes";
 import { conflictOf } from "../api/writes";
 import type { Draft } from "./drafts";
+import { LOGOUT_EVENT } from "../auth/keys";
 import { clearDraft, DRAFT_DEBOUNCE_MS, readDraft, writeDraft } from "./drafts";
 import { docText, replaceBuffer } from "./setup";
 import { useValidationGate } from "./useValidationGate";
@@ -115,9 +116,12 @@ export interface EditorSessionOptions {
   /** Collab only: whether the room's connection is live; a Save pressed
    *  while it was not is asked again once it is. */
   live?: boolean;
+  /** Collab only: whether the buffer holds text that the room does not have
+   *  or cannot save. Only then are the last words kept as a draft when the
+   *  editor goes; the room's own text needs none. */
+  atRisk?: boolean;
   /** Collab only: maps the LF buffer to file space for draft snapshots so
-   *  drafts stay interchangeable with the solo flow's. ONE writer: the
-   *  hook's debounce is the only draft writer in either mode. */
+   *  drafts stay interchangeable with the solo flow's. */
   draftContent?: (buffer: string) => string;
 }
 
@@ -237,13 +241,26 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
     transport = "solo",
     flush,
     live = false,
+    atRisk = false,
     draftContent,
   } = options;
   const viewRef = useRef<EditorView | null>(null);
   // What the server holds, moved forward on every successful save.
   const [checksum, setChecksum] = useState(initialChecksum);
-  const [savedText, setSavedText] = useState(initialContent);
-  const [buffer, setBuffer] = useState(initialContent);
+  const [savedText, setSavedTextState] = useState(initialContent);
+  const [buffer, setBufferState] = useState(initialContent);
+  // Both once more as they are now, for the last look when the editor goes:
+  // a crash or a navigation takes it before the render that would show them.
+  const savedNow = useRef(initialContent);
+  const bufferNow = useRef(initialContent);
+  const setSavedText = useCallback((text: string) => {
+    savedNow.current = text;
+    setSavedTextState(text);
+  }, []);
+  const setBuffer = useCallback((text: string) => {
+    bufferNow.current = text;
+    setBufferState(text);
+  }, []);
   const [notice, setNotice] = useState<Notice | null>(null);
   // The 412 view: set on a stale save, cleared by every one of its exits.
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
@@ -293,9 +310,13 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
    */
   const abandoned = useRef(false);
 
+  /** The text of the newest snapshot. The last look does not write it again,
+   *  so a draft that was carried to another address or discarded stays gone. */
+  const kept = useRef<string | null>(null);
+
   /**
-   * Store the buffer as it stands, in draft space. The debounce below is the
-   * only writer that runs on its own; the deliberate snapshots - taking the
+   * Store the buffer as it stands, in draft space. The debounce below and the
+   * last look when the editor goes run on their own; the deliberate snapshots - taking the
    * server's version, handing a room's conflict to the file, walking out of a
    * deleted engram, keeping what a landed save did not carry - go through the
    * same spelling rather than a second one.
@@ -309,6 +330,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
       if (abandoned.current) {
         return;
       }
+      kept.current = text;
       writeDraft(draftUser, draftDomain, draftSlot, {
         // In collab mode the buffer is LF session space; `draftContent` maps
         // it to file space so the stored draft matches the solo flow's.
@@ -460,6 +482,40 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
       clearTimeout(timer);
     };
   }, [buffer, dirty, snapshotDraft]);
+
+  // The words typed since that pause, when the editor goes: a crash, or a
+  // way out that asks nothing. Not after a discard (`snapshotDraft`), not for
+  // text that is saved, or that the room has, and not on a log out.
+  const loggedOut = useRef(false);
+  useEffect(() => {
+    const onLogout = () => {
+      loggedOut.current = true;
+    };
+    window.addEventListener(LOGOUT_EVENT, onLogout);
+    return () => {
+      window.removeEventListener(LOGOUT_EVENT, onLogout);
+    };
+  }, []);
+  const keepLastWords = useRef(() => {});
+  useEffect(() => {
+    keepLastWords.current = () => {
+      const text = bufferNow.current;
+      if (
+        text !== savedNow.current &&
+        text !== kept.current &&
+        !loggedOut.current &&
+        (transport !== "collab" || atRisk)
+      ) {
+        snapshotDraft(text);
+      }
+    };
+  });
+  useEffect(
+    () => () => {
+      keepLastWords.current();
+    },
+    [],
+  );
 
   // Closing the tab or reloading it loses the draft's covering banner, so it
   // gets its own prompt; in-app navigation is already covered by the draft.

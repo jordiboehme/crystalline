@@ -34,7 +34,12 @@ import { ServerAnswered, ServerDown } from "../components/ServerDown";
 import { isServerDown } from "../api/problemReport";
 import { AuthContext } from "./AuthContext";
 import type { AuthValue, Capabilities } from "./AuthContext";
-import { LOGIN_MUTATION_KEY, ME_QUERY_KEY, SETUP_MUTATION_KEY } from "./keys";
+import {
+  LOGIN_MUTATION_KEY,
+  LOGOUT_EVENT,
+  ME_QUERY_KEY,
+  SETUP_MUTATION_KEY,
+} from "./keys";
 import { updateAvailableOf, updateCheckOf } from "./updateNote";
 
 /**
@@ -170,6 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // the next person at this keyboard starts from the server rather than
       // from someone else's cache.
       setCsrfToken(null);
+      window.dispatchEvent(new Event(LOGOUT_EVENT));
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
       });

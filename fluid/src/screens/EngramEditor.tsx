@@ -857,6 +857,13 @@ function Surface({
     // `flush` would be a Save button that silently does nothing.
     flush: collab.flush,
     live: collab.live,
+    // A room that ended has its text kept by the close handling below.
+    atRisk:
+      inRoom &&
+      !collab.closed &&
+      (collab.saveState === "failed" ||
+        collab.saveState === "conflict" ||
+        (collab.saveState === "pending" && !collab.live)),
     draftContent,
   });
 
@@ -1381,6 +1388,10 @@ function Surface({
                 className="underline underline-offset-2 hover:no-underline"
                 onClick={() => {
                   const permalink = movedTo.permalink ?? engram.permalink;
+                  if (!inRoom && session.dirty) {
+                    // No room closed here, so no snapshot was taken.
+                    session.snapshotDraft();
+                  }
                   // The snapshot taken when the room closed goes to the new
                   // address, where the editor offers it when it differs.
                   moveDraft(

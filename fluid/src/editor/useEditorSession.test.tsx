@@ -6,14 +6,22 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
+import { Component, useEffect, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api/client";
+import { LOGOUT_EVENT } from "../auth/keys";
 import CmEditor from "./CmEditor";
-import { readDraft, writeDraft } from "./drafts";
+import { clearDraft, readDraft, writeDraft } from "./drafts";
 import { baseExtensions, lineSeparatorFor } from "./setup";
 import { useEditorSession } from "./useEditorSession";
 
@@ -36,15 +44,23 @@ const apiMock = vi.mocked(api);
 
 const CONTENT = "---\ntitle: A\n---\n\nbody\n";
 
+/** The session of the mounted host, for the exits a screen would press. */
+const hooked: { session: ReturnType<typeof useEditorSession> | null } = {
+  session: null,
+};
+
 function Host({
   save,
   initialChecksum = "c1",
+  ...room
 }: {
   save: (
     content: string,
     token: string,
   ) => Promise<{ content: string; checksum: string }>;
   initialChecksum?: string;
+  transport?: "solo" | "collab";
+  atRisk?: boolean;
 }) {
   const session = useEditorSession({
     initialContent: CONTENT,
@@ -60,6 +76,10 @@ function Host({
       ...baseExtensions(false),
     ],
     ariaLabel: "Test source",
+    ...room,
+  });
+  useEffect(() => {
+    hooked.session = session;
   });
   return (
     <div>
@@ -136,5 +156,157 @@ describe("useEditorSession", () => {
     const save = vi.fn();
     renderHost(<Host save={save} />);
     expect(screen.getByRole("button", { name: "Restore draft" })).toBeVisible();
+  });
+
+  describe("the last words before the editor goes", () => {
+    /** Types without a pause, so the draft's own second has not passed. */
+    function type(text: string): void {
+      const view = hooked.session?.viewRef.current;
+      if (!view) throw new Error("no view");
+      act(() => {
+        view.dispatch({
+          changes: { from: view.state.doc.length, insert: text },
+        });
+      });
+    }
+    const stored = () => readDraft("ada", "eng", "alpha");
+
+    it("are kept as a draft when the page crashes", () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const Fragile = () => {
+        const [broken, setBroken] = useState(false);
+        if (broken) throw new Error("a part of the page broke");
+        return (
+          <button
+            onClick={() => {
+              setBroken(true);
+            }}
+          >
+            Break
+          </button>
+        );
+      };
+      class Boundary extends Component<{ children: ReactNode }> {
+        state = { broken: false };
+        static getDerivedStateFromError() {
+          return { broken: true };
+        }
+        render() {
+          return this.state.broken ? <p>stopped</p> : this.props.children;
+        }
+      }
+      renderHost(
+        <Boundary>
+          <Host save={vi.fn()} />
+          <Fragile />
+        </Boundary>,
+      );
+      type("last words");
+      expect(stored()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Break" }));
+      expect(screen.getByText("stopped")).toBeInTheDocument();
+      expect(stored()?.content).toBe(`${CONTENT}last words`);
+      expect(stored()?.baseChecksum).toBe("c1");
+      vi.restoreAllMocks();
+    });
+
+    it("are not written when nothing was typed or everything is saved", async () => {
+      const first = renderHost(<Host save={vi.fn()} />);
+      first.unmount();
+      expect(stored()).toBeNull();
+
+      const save = vi.fn((content: string) =>
+        Promise.resolve({ content, checksum: "c2" }),
+      );
+      const second = renderHost(<Host save={save} />);
+      type("saved words");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByRole("status");
+      second.unmount();
+      expect(stored()).toBeNull();
+    });
+
+    it("leave no draft when the save that lands is what closes the editor", async () => {
+      // The screen navigates inside the save, so the editor goes in the same
+      // render that would tell it that the text is saved.
+      const Screen = () => {
+        const [open, setOpen] = useState(true);
+        return open ? (
+          <Host
+            save={(content) => {
+              setOpen(false);
+              return Promise.resolve({ content, checksum: "c2" });
+            }}
+          />
+        ) : (
+          <p>left</p>
+        );
+      };
+      renderHost(<Screen />);
+      type("saved words");
+      act(() => {
+        hooked.session?.requestSave();
+      });
+      await screen.findByText("left");
+      await waitFor(() => {
+        expect(stored()).toBeNull();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(stored()).toBeNull();
+    });
+
+    it("are gone for good after a discard", () => {
+      const { unmount } = renderHost(<Host save={vi.fn()} />);
+      type("thrown away");
+      act(() => {
+        hooked.session?.abandon();
+      });
+      unmount();
+      expect(stored()).toBeNull();
+    });
+
+    it("are not written on a log out", () => {
+      const { unmount } = renderHost(<Host save={vi.fn()} />);
+      type("not for the next person");
+      window.dispatchEvent(new Event(LOGOUT_EVENT));
+      unmount();
+      expect(stored()).toBeNull();
+    });
+
+    it("are not written twice, so a draft that moved on stays moved", () => {
+      const { unmount } = renderHost(<Host save={vi.fn()} />);
+      type("carried along");
+      act(() => {
+        hooked.session?.snapshotDraft();
+      });
+      expect(stored()?.content).toBe(`${CONTENT}carried along`);
+      clearDraft("ada", "eng", "alpha"); // as `moveDraft` does
+      unmount();
+      expect(stored()).toBeNull();
+    });
+
+    it("are kept in a room only when the room does not have them", () => {
+      const held = renderHost(<Host save={vi.fn()} transport="collab" />);
+      type("the room has it");
+      held.unmount();
+      expect(stored()).toBeNull();
+
+      const cut = renderHost(<Host save={vi.fn()} transport="collab" atRisk />);
+      type("only this tab has it");
+      cut.unmount();
+      expect(stored()?.content).toBe(`${CONTENT}only this tab has it`);
+    });
+
+    it("leave no draft in a room that said it saved them", () => {
+      const { unmount } = renderHost(
+        <Host save={vi.fn()} transport="collab" atRisk />,
+      );
+      type("saved by the room");
+      act(() => {
+        hooked.session?.noteSaved();
+      });
+      unmount();
+      expect(stored()).toBeNull();
+    });
   });
 });

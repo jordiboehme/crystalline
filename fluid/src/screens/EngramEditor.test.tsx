@@ -12,7 +12,13 @@
 import { undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1647,6 +1653,134 @@ describe("the engram editor", () => {
     ).toBeInTheDocument();
     expect(put).not.toHaveBeenCalled();
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
+  });
+
+  /*
+   * The words of the last second, which the draft's own pause has not kept
+   * yet, on each way out of the editor.
+   */
+  describe("the last words", () => {
+    const stored = (permalink = "alpha") =>
+      readDraft("ada", "eng", permalink)?.content;
+
+    it("are kept when the page goes without a question", async () => {
+      serveEditor();
+      const { unmount } = renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      unmount();
+      expect(stored()).toContain("Last words.");
+    });
+
+    it("leave no draft after Discard changes", async () => {
+      serveEditor();
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Discard changes" }),
+      );
+      await screen.findByRole("heading", { name: "Alpha", level: 1 });
+      expect(stored()).toBeUndefined();
+    });
+
+    it("leave no draft after Save and leave", async () => {
+      serveEditor({
+        "/domains/eng/engrams/alpha": (_path, init) =>
+          init?.method === "PUT"
+            ? detailResponse({
+                content: `${CONTENT}Last words.`,
+                checksum: "next111",
+              })
+            : detailResponse(),
+      });
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Save and leave" }),
+      );
+      await screen.findByRole("heading", { name: "Alpha", level: 1 });
+      expect(stored()).toBeUndefined();
+    });
+
+    it("leave no draft after a log out", async () => {
+      let signedIn = true;
+      serveEditor({
+        "/auth/me": () =>
+          signedIn ? meResponse({ user: userFixture() }) : meResponse(),
+        "/auth/logout": () => {
+          signedIn = false;
+          return { ok: true };
+        },
+      });
+      renderApp("/d/eng/edit/alpha");
+      const editor = await openBuffer();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Ada Lovelace" }),
+      );
+      const logOut = await screen.findByRole("menuitem", { name: "Log out" });
+      typeAtEnd(editor, "Last words.");
+      fireEvent.click(logOut);
+      await screen.findByLabelText("Name");
+      expect(stored()).toBeUndefined();
+    });
+
+    it.each([
+      { saveState: "pending", live: true, kept: false },
+      { saveState: "ok", live: true, kept: false },
+      { saveState: "pending", live: false, kept: true },
+      { saveState: "failed", live: true, kept: true },
+      { saveState: "conflict", live: true, kept: true },
+    ] as const)(
+      "in a room that is $saveState (live: $live) are kept: $kept",
+      async ({ saveState, live, kept }) => {
+        joinedSession({ saveState, live });
+        serveEditor();
+        const { unmount } = renderApp("/d/eng/edit/alpha");
+        typeAtEnd(await openBuffer(), "Last words.");
+        unmount();
+        expect(stored()?.includes("Last words.") ?? false).toBe(kept);
+      },
+    );
+
+    it("go along to a moved engram and leave no draft at the old address", async () => {
+      collabMock.mockReturnValue({
+        ...soloCollabSession(),
+        movedTo: {
+          domain: "eng",
+          path: "guides/alpha.md",
+          permalink: "guides/alpha",
+        },
+      });
+      serveEditor({
+        "/domains/eng/engrams/guides/alpha": () =>
+          detailResponse({ permalink: "guides/alpha" }),
+      });
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Open it there" }));
+      await screen.findByRole("button", { name: "Restore draft" });
+      expect(stored("guides/alpha")).toContain("Last words.");
+      expect(stored()).toBeUndefined();
+    });
+
+    it("of a deleted engram are in the draft its notice names, once", async () => {
+      joinedSession({
+        closed: true,
+        closedReason: "deleted",
+        saveState: "pending",
+        live: false,
+      });
+      serveEditor();
+      const { unmount } = renderApp("/d/eng/edit/alpha");
+      await screen.findByText(
+        "This engram was deleted; your text is kept as a draft",
+      );
+      const before = localStorage.getItem("fluid.draft.ada.eng/alpha");
+      expect(before).not.toBeNull();
+      unmount();
+      expect(localStorage.getItem("fluid.draft.ada.eng/alpha")).toBe(before);
+    });
   });
 
   it("Save and leave keeps the author here when the findings refuse the save", async () => {
