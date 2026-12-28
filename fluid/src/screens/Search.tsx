@@ -46,10 +46,10 @@ import { plural } from "../format";
 import { isOpening, useSearchLimit } from "../opened";
 import { searchTerms } from "../snippet";
 import { ProblemNotice } from "../components/ProblemNotice";
-import { useWide } from "../useWide";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function Search() {
-  const wide = useWide();
+  const sidebarAnnounces = useSidebarAnnounces();
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   usePageTitle("Search");
@@ -188,7 +188,7 @@ export default function Search() {
         <ProblemNotice
           error={listing.error}
           message="The domains could not be read."
-          alert={!wide}
+          alert={!sidebarAnnounces}
         />
       )}
       <Facets

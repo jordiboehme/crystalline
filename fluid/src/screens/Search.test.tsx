@@ -392,10 +392,10 @@ describe("search filters that could not be read", () => {
   it("says which ones are missing", async () => {
     serve({ "/domains": broken, "/vocabulary": broken });
     mount();
-    // The sidebar is the alert for the domains; `mount` draws no sidebar.
+    // `mount` draws no sidebar, so the page announces both.
     expect(
       await screen.findByText("The domains could not be read.", {}, LATE),
-    ).not.toHaveAttribute("role");
+    ).toHaveAttribute("role", "alert");
     expect(
       await screen.findByText("The tags could not be read.", {}, LATE),
     ).toHaveAttribute("role", "alert");

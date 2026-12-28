@@ -407,6 +407,50 @@ describe("the home screen", () => {
   });
 });
 
+describe("an instance with no domain while the Reflections are still read", () => {
+  it("waits for them before it says there is none", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    renderApp("/");
+    const body = await main();
+    await waitFor(() => {
+      expect(
+        body.queryByRole("status", { name: "Loading domains" }),
+      ).toBeNull();
+    });
+    expect(body.queryByText(/No domains are registered/)).toBeNull();
+
+    answer({ domains: [] });
+    expect(
+      await body.findByText("No domains are registered on this instance yet."),
+    ).toBeVisible();
+  });
+
+  it("says it too when they could not be read", async () => {
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => {
+        throw new ApiProblem(500, "internal", "the listing broke");
+      },
+    });
+    renderApp("/");
+    const body = await main();
+    expect(
+      await body.findByText(
+        "No domains are registered on this instance yet.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toBeVisible();
+  });
+});
+
 describe("a domain list that was empty and then could not be read", () => {
   it("claims no empty instance any longer", async () => {
     let fail = false;

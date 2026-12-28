@@ -698,6 +698,7 @@ export function Layout() {
   );
   const sidebarState = useMemo<SidebarState>(
     () => ({
+      rail,
       folders,
       setFolder: (key, open) => {
         setFolders((was) =>
@@ -706,7 +707,7 @@ export function Layout() {
       },
       create: setSidebarCreate,
     }),
-    [folders],
+    [folders, rail],
   );
   // Registering a domain is the frame's own act rather than any screen's: it
   // is what the sidebar lists, and the sidebar is on every screen.

@@ -55,7 +55,7 @@ import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
 import { ProblemNotice } from "../components/ProblemNotice";
-import { useWide } from "../useWide";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function DomainSettings() {
   const { domain = "" } = useParams();
@@ -81,7 +81,7 @@ function Settings({
   domain: string;
   treeAnswered: boolean;
 }) {
-  const wide = useWide();
+  const sidebarAnnounces = useSidebarAnnounces();
   const { user, capabilities } = useAuth();
   const { canWrite, canShare, domainLocked } = useDomainWritable(domain);
   const navigate = useNavigate();
@@ -283,7 +283,7 @@ function Settings({
               <ProblemNotice
                 error={listing.error}
                 message="The domains could not be read."
-                alert={!wide}
+                alert={!sidebarAnnounces}
               />
             </div>
           )}

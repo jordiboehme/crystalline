@@ -6,10 +6,13 @@
  * drawer that is shut and opened again, mounts the rows anew, so anything
  * held in them would be lost: folders a reader opened by hand, and a create
  * dialog with half-typed text. Both live here instead, provided once by the
- * frame (`Layout.tsx`), which also draws the dialogs.
+ * frame (`Layout.tsx`), which also draws the dialogs. Whether the column is
+ * folded is here too, for the pages that have to know what it says.
  */
 
 import { createContext, useContext, useEffect, useState } from "react";
+
+import { useWide } from "../useWide";
 
 /** A create dialog the sidebar asked for, with the control that asked. */
 export type SidebarCreate =
@@ -22,6 +25,8 @@ export type SidebarCreate =
     };
 
 export interface SidebarState {
+  /** Whether the column is folded to a rail of icons. */
+  rail: boolean;
   /** Folder key to open or shut, for every folder somebody has decided. */
   folders: Readonly<Record<string, boolean>>;
   setFolder: (key: string, open: boolean) => void;
@@ -34,6 +39,16 @@ export const SidebarStateContext = createContext<SidebarState | null>(null);
 /** The frame's sidebar state, or null outside the frame (a bare test). */
 export function useSidebarState(): SidebarState | null {
   return useContext(SidebarStateContext);
+}
+
+/**
+ * Whether the sidebar beside the page announces a failed domain list. Only an
+ * open column does: a rail has no room for the notice, and a drawer is shut.
+ * A page that shows the same failure announces it exactly when this is false.
+ */
+export function useSidebarAnnounces(): boolean {
+  const wide = useWide();
+  return useSidebarState()?.rail === false && wide;
 }
 
 /**

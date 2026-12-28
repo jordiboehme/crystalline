@@ -34,12 +34,12 @@ import { formatDay, plural } from "../format";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, reflectionRoute } from "../paths";
 import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
-import { useWide } from "../useWide";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function Home() {
   usePageTitle("Home");
-  const wide = useWide();
+  const sidebarAnnounces = useSidebarAnnounces();
   const { capabilities } = useAuth();
   // Its own, rather than the frame's: the dialog carries everything it needs,
   // so a second mount is one boolean, while threading the frame's state down
@@ -63,6 +63,9 @@ export default function Home() {
   const reflectionOnly = (reflections.data ?? []).filter(
     (row) => !row.engramsVisible,
   );
+  // As the sidebar (`noReflections` in `Layout.tsx`): "none" waits for the
+  // Reflection listing too, and a failed one counts as none.
+  const noReflections = reflections.data?.length === 0 || reflections.isError;
 
   const recorded = useMemo(
     () => lastRecordedByDomain(activity.data),
@@ -111,19 +114,20 @@ export default function Home() {
           <Loading label="Loading domains" subject="the domains" />
         )}
         {/*
-          One failure, one announcement. From the medium breakpoint up the
-          sidebar beside this screen reads the same query and is the alert;
-          below it the sidebar is a closed drawer, so this line is.
+          One failure, one announcement. While the sidebar beside this screen
+          is an open column it reads the same query and is the alert; folded
+          to a rail, or a closed drawer on a phone, it is not, so this line is.
         */}
         {listing.error && (
           <ProblemNotice
             error={listing.error}
-            alert={!wide}
+            alert={!sidebarAnnounces}
             className="text-sm text-red-800 dark:text-red-200"
           />
         )}
         {listing.data?.domains.length === 0 &&
           !listing.error &&
+          noReflections &&
           reflectionOnly.length === 0 && (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               No domains are registered on this instance yet.
