@@ -678,7 +678,10 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                 className={`text-caption wrap-anywhere ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
               >
                 <Marked
-                  text={stripSnippetMarkup(stripIdLines(hit.snippet))}
+                  text={stripSnippetMarkup(
+                    stripIdLines(hit.snippet),
+                    searchTerms(asked),
+                  )}
                   highlight={searchTerms(asked)}
                 />
               </p>

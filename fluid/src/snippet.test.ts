@@ -80,6 +80,64 @@ describe("a snippet's markup", () => {
     );
   });
 
+  it("loses a table written without spaces", () => {
+    expect(stripSnippetMarkup("|a|b| |---|---| |c|d|")).toBe("a b c d");
+    expect(stripSnippetMarkup("|a|b| |---|---| |x -- y|--all|")).toBe(
+      "a b x -- y --all",
+    );
+    expect(stripSnippetMarkup("|a|b| |:--|--:| |`x|y`|d|")).toBe("a b x|y d");
+  });
+
+  it("keeps the bars of a command, which mean something", () => {
+    for (const text of [
+      "cat a | sort | uniq -c",
+      "...then cat a | sort | uniq -c and so on...",
+    ]) {
+      expect(stripSnippetMarkup(text)).toBe(text);
+    }
+    // A row with no line of dashes in the window.
+    expect(stripSnippetMarkup("| North | ada |")).toBe("North ada");
+    expect(stripSnippetMarkup("...| North | ada | So...")).toBe(
+      "... North ada So...",
+    );
+  });
+
+  it("keeps stars that are no pair", () => {
+    for (const text of [
+      "call **kwargs now",
+      "f(*args, **kwargs) and g(**opts)",
+      "2 * 3 * 4 and 2**3 or 4**5",
+      "src/*.ts and lib/*.js",
+    ]) {
+      expect(stripSnippetMarkup(text)).toBe(text);
+    }
+    expect(stripSnippetMarkup("a *small* and **big** step")).toBe(
+      "a small and big step",
+    );
+  });
+
+  it("keeps a code span as it was written", () => {
+    expect(
+      stripSnippetMarkup(
+        "use `**kw` or `[!note]` or `- [ ] x` or `<!-- a -->`",
+      ),
+    ).toBe("use **kw or [!note] or - [ ] x or <!-- a -->");
+    // A tick inside a comment opens nothing.
+    expect(stripSnippetMarkup("a <!-- it`s --> and `b | c` d")).toBe(
+      "a and b | c d",
+    );
+  });
+
+  it("keeps a callout type or a language that was searched for", () => {
+    expect(stripSnippetMarkup("> [!WARNING] > Hot.", ["warn"])).toBe(
+      "WARNING Hot.",
+    );
+    expect(stripSnippetMarkup("```mermaid pie ``` x", ["mermaid"])).toBe(
+      "mermaid pie x",
+    );
+    expect(stripSnippetMarkup("a ```code``` b")).toBe("a code b");
+  });
+
   it("loses the head and the marks of a callout", () => {
     expect(stripSnippetMarkup("> [!CAUTION] > Do not run it twice.")).toBe(
       "Do not run it twice.",
@@ -88,7 +146,12 @@ describe("a snippet's markup", () => {
       stripSnippetMarkup("Before. > [!NOTE]- Good to know > It is slow."),
     ).toBe("Before. Good to know It is slow.");
     // Without a callout it may be a comparison.
-    expect(stripSnippetMarkup("when a > b holds")).toBe("when a > b holds");
+    for (const text of ["when a > b holds", "text [!note] and a > b holds"]) {
+      expect(stripSnippetMarkup(text)).toBe(text);
+    }
+    expect(stripSnippetMarkup("when a > b. > [!TIP] > Yes.")).toBe(
+      "when a > b. Yes.",
+    );
   });
 
   it("loses the boxes of a task list", () => {

@@ -587,7 +587,9 @@ function PlainRow({
  * matched against what is left, so the mark lands on the word the reader sees.
  */
 function Snippet({ text, highlight }: { text: string; highlight: string[] }) {
-  return <Marked text={stripSnippetMarkup(text)} highlight={highlight} />;
+  return (
+    <Marked text={stripSnippetMarkup(text, highlight)} highlight={highlight} />
+  );
 }
 
 /**
