@@ -233,6 +233,9 @@ async fn the_api_document_names_every_field_of_a_move() {
         let step = schema["properties"]["step"].to_string();
         assert!(step.contains("\"null\""), "{name}: {step}");
     }
+    // A move always has a home in this test, so the loop does not see it.
+    let home = schemas["EvolveHomeMove"]["properties"]["home"].to_string();
+    assert!(home.contains("\"null\""), "EvolveHomeMove: {home}");
     assert_eq!(
         schemas["EvolveHomeStep"]["enum"],
         json!(["none", "changing_home", "waiting_merge", "done", "declined"])

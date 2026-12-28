@@ -211,10 +211,10 @@ When the team closes the claim's pull request without merging it, the next run a
 
 The JSON API can move the evolve home to this server, without an evolve run and without the Reflection. The change of the MANIFEST goes to GitHub as a commit or as a pull request, as the domain shares. The move is done once this server pulled it. All routes are for instance admins.
 
-- `GET /api/v1/domains/{domain}/evolve-home/move` says where a move stands, and `home` names the other server that is the evolve home now.
+- `GET /api/v1/domains/{domain}/evolve-home/move` says where a move stands. `home` names the server the evolve home moves away from. It is `null` when there is nothing to move.
 - `POST` on the same route starts it. The body repeats that `home`.
 - `DELETE` on the same route cancels it, while the change is not on the connected branch.
-- `GET /api/v1/evolve-home/moves` lists the domains whose evolve home is another server.
+- `GET /api/v1/evolve-home/moves` lists the domains whose evolve home is another server. The list also holds the domains whose evolve home moves to this server right now.
 
 ### Access that follows GitHub
 
