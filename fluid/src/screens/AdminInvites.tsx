@@ -74,16 +74,27 @@ type Show = "current" | "revoked" | "expired";
 const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
 
+/** A link shown once, and the invite it belongs to. */
+interface ShownLink {
+  id: number;
+  name: string;
+  link: string;
+}
+
 export default function AdminInvites() {
   usePageTitle("Invites");
   const queryClient = useQueryClient();
   const { capabilities } = useAuth();
   // The answer to a revoke: under its row when it was refused, above the
-  // lists when it was done, because the row is gone then.
-  const [refused, setRefused] = useState<{ id: number; notice: Notice } | null>(
-    null,
-  );
+  // lists when that row is not on the screen, as after a revoke that was done.
+  const [refused, setRefused] = useState<{
+    invite: Invite;
+    notice: Notice;
+  } | null>(null);
   const [revoked, setRevoked] = useState<Notice | null>(null);
+  // The links still shown, the newest first. Here and not in the form,
+  // because a revoke in the list ends one.
+  const [links, setLinks] = useState<ShownLink[]>([]);
   const [show, setShow] = useState<Show>("current");
 
   const invites = useQuery({ queryKey: INVITES_KEY, queryFn: fetchInvites });
@@ -101,15 +112,21 @@ export default function AdminInvites() {
     },
     onSuccess: (invite) => {
       setRevoked({ kind: "done", text: `Revoked ${inviteName(invite)}.` });
+      setLinks((old) => old.filter((one) => one.id !== invite.id));
       listHeading.current?.focus();
       void refresh();
     },
     onError: (error: Error, invite) => {
-      setRefused({ id: invite.id, notice: problemOf(error) });
+      setRefused({ invite, notice: problemOf(error) });
     },
   });
 
   const rows = invites.data?.invites ?? [];
+  const shownStates: InviteState[] =
+    show === "current" ? ["pending", "used"] : [show];
+  const refusedRowShown = rows.some(
+    (row) => row.id === refused?.invite.id && shownStates.includes(row.state),
+  );
   const signIn = invites.data?.sign_in ?? "local";
   const readOnlyReason = capabilities.readOnly ? READ_ONLY_REASON : undefined;
 
@@ -138,6 +155,13 @@ export default function AdminInvites() {
       <CreateInvite
         offerLocal={invites.data !== undefined && signIn !== "local"}
         disabledReason={readOnlyReason}
+        links={links}
+        onMade={(link) => {
+          setLinks((old) => [link, ...old]);
+        }}
+        onDone={(link) => {
+          setLinks((old) => old.filter((one) => one !== link));
+        }}
         onCreated={() => void refresh()}
       />
 
@@ -168,7 +192,16 @@ export default function AdminInvites() {
             )}
           </Labelled>
         </div>
-        <Answer notice={revoked} />
+        <Answer
+          notice={
+            refused && !refusedRowShown
+              ? {
+                  ...refused.notice,
+                  text: `${inviteName(refused.invite)}: ${refused.notice.text}`,
+                }
+              : revoked
+          }
+        />
         {invites.error && (
           <NoticeLine
             kind="problem"
@@ -202,10 +235,16 @@ function inviteName(invite: Invite): string {
 function CreateInvite({
   offerLocal,
   disabledReason,
+  links,
+  onMade,
+  onDone,
   onCreated,
 }: {
   offerLocal: boolean;
   disabledReason: string | undefined;
+  links: ShownLink[];
+  onMade: (link: ShownLink) => void;
+  onDone: (link: ShownLink) => void;
   onCreated: () => void;
 }) {
   const ids = useId();
@@ -224,17 +263,16 @@ function CreateInvite({
   const privateDomains = (domains.data?.domains ?? []).filter(
     (summary) => summary.private,
   );
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [link, setLink] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Notice | null>(null);
   const makeButton = useRef<HTMLButtonElement>(null);
   const create = useMutation({
     // Never retried: a POST that committed and then lost its answer would
     // hold a pending place with a link nobody ever sees.
     retry: false,
     onMutate: () => {
-      setNotice(null);
+      setProblem(null);
     },
-    // The link goes to this form's state and is not returned, so it never
+    // The link goes to the page's state and is not returned, so it never
     // sits in the mutation cache.
     mutationFn: async () => {
       const made = await createInvite({
@@ -245,17 +283,19 @@ function CreateInvite({
         expires_in_days: Number(days),
         local_account: offerLocal && local,
       });
-      setLink(completeServerLink(made.link, made.relative));
-      return made.invite.id;
+      onMade({
+        id: made.invite.id,
+        name: inviteName(made.invite),
+        link: completeServerLink(made.link, made.relative),
+      });
     },
     onSuccess: () => {
-      setNotice({ kind: "done", text: "Made an invite link." });
       onCreated();
       setLabel("");
       setLocal(false);
     },
     onError: (error: Error) => {
-      setNotice(problemOf(error));
+      setProblem(problemOf(error));
     },
   });
   const disabled = disabledReason !== undefined || create.isPending;
@@ -392,7 +432,7 @@ function CreateInvite({
         <p className={HINT}>
           Only private domains can be invited into. A link lives 1 to 30 days.
         </p>
-        <Answer notice={notice} />
+        <Answer notice={problem} />
         <div className="flex flex-wrap items-center gap-2">
           <button
             ref={makeButton}
@@ -412,24 +452,27 @@ function CreateInvite({
           )}
         </div>
       </form>
-      {link !== null && (
-        <ShownOnce
-          key={link}
-          label="Invite link"
-          copyLabel="Copy the invite link"
-          value={link}
-          note={
-            <p className="text-sm">
-              Hand it over yourself. Crystalline sends no mail.
-            </p>
-          }
-          onDone={() => {
-            setLink(null);
-            setNotice(null);
-            makeButton.current?.focus();
-          }}
-        />
-      )}
+      {links.map((one) => (
+        <div key={one.link} className="flex flex-col gap-2">
+          <Answer notice={{ kind: "done", text: "Made an invite link." }} />
+          <ShownOnce
+            label={
+              links.length > 1 ? `Invite link (${one.name})` : "Invite link"
+            }
+            copyLabel="Copy the invite link"
+            value={one.link}
+            note={
+              <p className="text-sm">
+                Hand it over yourself. Crystalline sends no mail.
+              </p>
+            }
+            onDone={() => {
+              onDone(one);
+              makeButton.current?.focus();
+            }}
+          />
+        </div>
+      ))}
     </section>
   );
 }
@@ -451,7 +494,7 @@ function InviteList({
   /** The link a revoke is running for, so only its row shows it. */
   revokingId: number | null;
   /** The link whose revoke was refused, and what the server said. */
-  refused: { id: number; notice: Notice } | null;
+  refused: { invite: Invite; notice: Notice } | null;
   readOnlyReason: string | undefined;
   onRevoke: (invite: Invite) => void;
 }) {
@@ -550,7 +593,7 @@ function InviteList({
                       )}
                     </td>
                   </tr>
-                  {refused?.id === invite.id && (
+                  {refused?.invite.id === invite.id && (
                     <AnswerRow notice={refused.notice} columns={5} />
                   )}
                 </Fragment>

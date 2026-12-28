@@ -10,7 +10,8 @@
  * and an agent removed only after the second press.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -769,5 +770,274 @@ describe("the agents page", () => {
       said.compareDocumentPosition(within(list).getByRole("list")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+describe("a shown token stays with what it is about", () => {
+  /** An agent named ada and its first token, as the server makes them. */
+  function ada(): Agent {
+    return {
+      ...reflector(),
+      name: "ada",
+      display: "Ada",
+      tokens: [{ ...reflector().tokens[0]!, id: 9, label: "first" }],
+    };
+  }
+
+  /** A server that keeps its agents, with a list that can be broken. */
+  function live() {
+    const state = {
+      agents: [nightly()],
+      broken: false,
+      refuse: false,
+      next: 20,
+    };
+    const no = (sentence: string): never => {
+      throw new ApiProblem(409, "Conflict", sentence);
+    };
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domainsResponse,
+        "/agents": (_path, init) => {
+          if (init?.method === "POST") {
+            const body = JSON.parse(init.body as string) as { name: string };
+            if (body.name !== "ada" && body.name !== "eng") no("name taken");
+            const made = { ...ada(), name: body.name, display: body.name };
+            const id = body.name === "ada" ? 9 : 10;
+            made.tokens = [{ ...made.tokens[0]!, id }];
+            state.agents = [...state.agents, made];
+            return {
+              agent: made,
+              token: {
+                id,
+                label: "first",
+                expires_at: inDays(90),
+                token: `cag_${body.name}`,
+              },
+            };
+          }
+          if (state.broken) {
+            throw new ApiProblem(422, "broken", "the list is broken");
+          }
+          return {
+            agents: state.agents,
+            auth_mcp: true,
+            listens_on_network: true,
+            auth_mcp_source: "on (set)",
+          };
+        },
+        "/agents/ada": () => {
+          state.agents = state.agents.filter((agent) => agent.name !== "ada");
+        },
+        "/agents/ada/tokens/9": () => undefined,
+        "/agents/nightly/tokens": () => {
+          if (state.refuse) no("two tokens are live");
+          const id = state.next++;
+          return {
+            id,
+            label: `t${String(id)}`,
+            expires_at: inDays(90),
+            token: `cag_${String(id)}`,
+          };
+        },
+        "/agents/nightly/tokens/20": () => undefined,
+      }),
+    );
+    return state;
+  }
+
+  async function add(name: string) {
+    await userEvent.type(screen.getByLabelText("Name"), name);
+    await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
+  }
+
+  function readAgain() {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+  }
+
+  it("removing the agent just added takes its dead token away", async () => {
+    live();
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    const card = await cardFor("ada");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove ada" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove of ada" }),
+    );
+    await screen.findByText("Removed ada.");
+    expect(screen.queryByDisplayValue("cag_ada")).toBeNull();
+    expect(screen.queryByText("Added ada.")).toBeNull();
+  });
+
+  it("removing one new agent leaves the token of the other", async () => {
+    live();
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    await add("eng");
+    await screen.findByDisplayValue("cag_eng");
+    const card = await cardFor("ada");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove ada" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove of ada" }),
+    );
+    await screen.findByText("Removed ada.");
+    expect(screen.queryByDisplayValue("cag_ada")).toBeNull();
+    expect(screen.queryByText("Added ada.")).toBeNull();
+    // The other new agent is still there, and so is its token.
+    expect(screen.getByDisplayValue("cag_eng")).toBeVisible();
+    expect(screen.getByText("Added eng.")).toBeVisible();
+  });
+
+  it("two new agents keep a token each, with a Done each", async () => {
+    live();
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    await add("eng");
+    const second = await screen.findByRole("group", { name: "Token for eng" });
+    expect(screen.getByDisplayValue("cag_ada")).toBeVisible();
+    await userEvent.click(within(second).getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue("cag_eng")).toBeNull();
+    expect(screen.queryByText("Added eng.")).toBeNull();
+    expect(screen.getByDisplayValue("cag_ada")).toBeVisible();
+  });
+
+  it("two tokens of one agent stay apart, and a revoke takes only its own", async () => {
+    live();
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    const issue = within(card).getByRole("button", {
+      name: "Issue a token for nightly",
+    });
+    await userEvent.click(issue);
+    await within(card).findByDisplayValue("cag_20");
+    await userEvent.click(issue);
+    await within(card).findByDisplayValue("cag_21");
+    expect(
+      within(card).getByRole("group", { name: "Token for nightly (t20)" }),
+    ).toBeVisible();
+    expect(
+      within(card).getByRole("group", { name: "Token for nightly (t21)" }),
+    ).toBeVisible();
+  });
+
+  it("revoking a token that is shown takes it off the screen", async () => {
+    const state = live();
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    const other = await cardFor("ada");
+    await userEvent.click(
+      within(other).getByRole("button", { name: "Revoke first (token 9)" }),
+    );
+    await userEvent.click(
+      within(other).getByRole("button", { name: "Confirm revoke of token 9" }),
+    );
+    await screen.findByText("Revoked first of ada.");
+    expect(screen.queryByDisplayValue("cag_ada")).toBeNull();
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Issue a token for nightly" }),
+    );
+    await within(card).findByDisplayValue("cag_20");
+    const [first] = state.agents;
+    state.agents = [
+      {
+        ...first!,
+        tokens: [{ ...first!.tokens[0]!, id: 20, label: "t20" }],
+      },
+    ];
+    readAgain();
+    await userEvent.click(
+      await within(card).findByRole("button", {
+        name: "Revoke t20 (token 20)",
+      }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm revoke of token 20" }),
+    );
+    await screen.findByText("Revoked t20 of nightly.");
+    expect(screen.queryByDisplayValue("cag_20")).toBeNull();
+  });
+
+  it("Done takes only the token away, not a refusal that came after it", async () => {
+    const state = live();
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    const issue = within(card).getByRole("button", {
+      name: "Issue a token for nightly",
+    });
+    await userEvent.click(issue);
+    const shown = await within(card).findByRole("group", {
+      name: "Token for nightly",
+    });
+    state.refuse = true;
+    await userEvent.click(issue);
+    await within(card).findByRole("alert");
+    expect(shown).toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(within(card).getByRole("alert")).toHaveTextContent(
+      "two tokens are live",
+    );
+
+    const form = screen.getByRole("region", { name: "Add an agent" });
+    await add("ada");
+    const first = await within(form).findByRole("group", {
+      name: "Token for ada",
+    });
+    await add("nightly");
+    await within(form).findByRole("alert");
+    await userEvent.click(within(first).getByRole("button", { name: "Done" }));
+    expect(within(form).getByRole("alert")).toHaveTextContent("name taken");
+  });
+
+  it("tokens, answers and typed text survive a list that changes or fails", async () => {
+    const state = live();
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Issue a token for nightly" }),
+    );
+    await within(card).findByDisplayValue("cag_20");
+    state.refuse = true;
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Issue a token for nightly" }),
+    );
+    await within(card).findByRole("alert");
+    await userEvent.type(within(card).getByLabelText("Token label"), "typed");
+    const survives = () => {
+      expect(screen.getByDisplayValue("cag_ada")).toBeVisible();
+      expect(within(card).getByDisplayValue("cag_20")).toBeVisible();
+      expect(within(card).getByRole("alert")).toHaveTextContent(
+        "two tokens are live",
+      );
+      expect(within(card).getByLabelText("Token label")).toHaveValue("typed");
+    };
+    state.agents = [reflector(), ...state.agents];
+    readAgain();
+    await cardFor("curator");
+    survives();
+    state.broken = true;
+    readAgain();
+    await screen.findByText("the list is broken");
+    survives();
   });
 });

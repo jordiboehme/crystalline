@@ -77,6 +77,17 @@ const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disa
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`;
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
 
+/**
+ * A token shown once. It keeps what it belongs to, so it goes when that token
+ * is revoked or its agent is removed.
+ */
+interface ShownToken {
+  agent: string;
+  id: number;
+  label: string;
+  token: string;
+}
+
 export default function AdminAgents() {
   usePageTitle("Agents");
   const queryClient = useQueryClient();
@@ -84,6 +95,10 @@ export default function AdminAgents() {
   // The name of the agent removed last: its own card is gone, so the list
   // says it. Every other answer stands in the card that asked.
   const [removed, setRemoved] = useState<string | null>(null);
+  // The first tokens of new agents. They are shown with the form and not in
+  // the agent's card: that card comes with the next read of the list, and a
+  // token must not depend on it. Kept here, because the card can end one.
+  const [made, setMade] = useState<ShownToken[]>([]);
 
   const agents = useQuery({ queryKey: AGENTS_KEY, queryFn: fetchAgents });
   // Unknown until the list answers, and held back until then, so a fast
@@ -157,6 +172,13 @@ export default function AdminAgents() {
       <CreateAgent
         waiting={agents.data === undefined}
         disabledReason={createReason}
+        made={made}
+        onMade={(token) => {
+          setMade((old) => [token, ...old]);
+        }}
+        onDone={(token) => {
+          setMade((old) => old.filter((one) => one !== token));
+        }}
         onCreated={() => {
           // The new agent can have the name of the one removed last.
           setRemoved(null);
@@ -194,12 +216,23 @@ export default function AdminAgents() {
                 <AgentCard
                   agent={agent}
                   readOnly={capabilities.readOnly}
-                  onChanged={() => void refresh()}
+                  onIssued={() => void refresh()}
+                  onRevoked={(id) => {
+                    setMade((old) =>
+                      old.filter(
+                        (one) => one.agent !== agent.name || one.id !== id,
+                      ),
+                    );
+                    void refresh();
+                  }}
                   onRemoving={() => {
                     setRemoved(null);
                   }}
                   onRemoved={() => {
                     setRemoved(agent.name);
+                    setMade((old) =>
+                      old.filter((one) => one.agent !== agent.name),
+                    );
                     listHeading.current?.focus();
                     void refresh();
                   }}
@@ -217,11 +250,18 @@ export default function AdminAgents() {
 function CreateAgent({
   waiting,
   disabledReason,
+  made,
+  onMade,
+  onDone,
   onCreated,
 }: {
   /** The list has not answered yet, so whether agents work is unknown. */
   waiting: boolean;
   disabledReason: string | undefined;
+  /** The tokens still shown, the newest first. */
+  made: ShownToken[];
+  onMade: (token: ShownToken) => void;
+  onDone: (token: ShownToken) => void;
   onCreated: () => void;
 }) {
   const ids = useId();
@@ -232,20 +272,15 @@ function CreateAgent({
   const [days, setDays] = useState("90");
   const nameInput = useRef<HTMLInputElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  // Here and not in the new agent's card: that card comes with the next read
-  // of the list, and a token must not depend on it.
-  const [made, setMade] = useState<{ agent: string; token: string } | null>(
-    null,
-  );
+  const [problem, setProblem] = useState<Notice | null>(null);
   const create = useMutation({
     // Never retried: a POST that committed and then lost its answer would
     // make a second token nobody ever sees.
     retry: false,
     onMutate: () => {
-      setNotice(null);
+      setProblem(null);
     },
-    // The token goes to this form's state and is not returned, so it never
+    // The token goes to the page's state and is not returned, so it never
     // sits in the mutation cache.
     mutationFn: async () => {
       const created = await createAgent({
@@ -255,11 +290,9 @@ function CreateAgent({
         label: label.trim() === "" ? null : label.trim(),
         expires_days: Number(days),
       });
-      setMade({ agent: created.agent.name, token: created.token.token });
-      return created.agent.name;
+      onMade({ ...created.token, agent: created.agent.name });
     },
-    onSuccess: (agent) => {
-      setNotice({ kind: "done", text: `Added ${agent}.` });
+    onSuccess: () => {
       onCreated();
       setName("");
       setDisplay("");
@@ -268,7 +301,7 @@ function CreateAgent({
       setDays("90");
     },
     onError: (error: Error) => {
-      setNotice(problemOf(error));
+      setProblem(problemOf(error));
       // The name is taken, or still holds drafts.
       focusRefused(nameInput.current, error, 409);
     },
@@ -373,7 +406,7 @@ function CreateAgent({
           The name goes into commits and run records. A token lives 1 to 365
           days.
         </p>
-        <Answer notice={notice} />
+        <Answer notice={problem} />
         <div className="flex flex-wrap items-center gap-2">
           <button
             ref={addButton}
@@ -393,46 +426,52 @@ function CreateAgent({
           )}
         </div>
       </form>
-      {made && (
+      {made.map((one) => (
         <NewToken
-          key={made.token}
-          agent={made.agent}
-          token={made.token}
+          key={one.token}
+          said={`Added ${one.agent}.`}
+          label={`Token for ${one.agent}`}
+          token={one.token}
           onDone={() => {
-            setMade(null);
-            setNotice(null);
+            onDone(one);
             addButton.current?.focus();
           }}
         />
-      )}
+      ))}
     </section>
   );
 }
 
-/** A token shown once, with how the runner sends it. */
+/** A token shown once, with what was done and how the runner sends it. */
 function NewToken({
-  agent,
+  said,
+  label,
   token,
   onDone,
 }: {
-  agent: string;
+  said: string;
+  label: string;
   token: string;
   onDone: () => void;
 }) {
   return (
-    <ShownOnce
-      label={`Token for ${agent}`}
-      copyLabel="Copy the token"
-      value={token}
-      note={
-        <p className="text-sm">
-          The runner sends it as{" "}
-          <code className="font-mono">Authorization: Bearer</code>, for example
-          in <code className="font-mono">CRYSTALLINE_REMOTE_TOKEN</code>.
-        </p>
-      }
-      onDone={onDone}
-    />
+    <div className="flex flex-col gap-2">
+      <Answer notice={{ kind: "done", text: said }} />
+      <ShownOnce
+        label={label}
+        copyLabel="Copy the token"
+        value={token}
+        note={
+          <p className="text-sm">
+            The runner sends it as{" "}
+            <code className="font-mono">Authorization: Bearer</code>, for
+            example in{" "}
+            <code className="font-mono">CRYSTALLINE_REMOTE_TOKEN</code>.
+          </p>
+        }
+        onDone={onDone}
+      />
+    </div>
   );
 }
 
@@ -452,14 +491,16 @@ function loopsWords(loops: AgentLoops): string {
 function AgentCard({
   agent,
   readOnly,
-  onChanged,
+  onIssued,
+  onRevoked,
   onRemoving,
   onRemoved,
 }: {
   agent: Agent;
   readOnly: boolean;
-  /** A token was issued or revoked, so the list is out of date. */
-  onChanged: () => void;
+  onIssued: () => void;
+  /** Told the id of the token that ended. */
+  onRevoked: (id: number) => void;
   onRemoving: () => void;
   onRemoved: () => void;
 }) {
@@ -474,7 +515,7 @@ function AgentCard({
   } | null>(null);
   const answerAt = (at: "head" | "issue" | "remove") =>
     answer?.at === at ? answer.notice : null;
-  const [issued, setIssued] = useState<string | null>(null);
+  const [issued, setIssued] = useState<ShownToken[]>([]);
   const issueButton = useRef<HTMLButtonElement>(null);
   const issue = useMutation({
     retry: false,
@@ -486,15 +527,10 @@ function AgentCard({
         label: label.trim() === "" ? null : label.trim(),
         expires_days: Number(days),
       });
-      setIssued(made.token);
-      return made.id;
+      setIssued((old) => [{ ...made, agent: agent.name }, ...old]);
     },
     onSuccess: () => {
-      setAnswer({
-        at: "issue",
-        notice: { kind: "done", text: `Issued a token for ${agent.name}.` },
-      });
-      onChanged();
+      onIssued();
       setLabel("");
       setDays("90");
     },
@@ -506,18 +542,21 @@ function AgentCard({
   // to the agent's heading instead of falling to the page body.
   const heading = useRef<HTMLHeadingElement | null>(null);
   const revoke = useMutation({
-    mutationFn: (token: AgentToken) =>
-      revokeAgentToken(agent.name, token.id).then(() => token.label),
+    mutationFn: (token: AgentToken) => revokeAgentToken(agent.name, token.id),
     onMutate: () => {
       setAnswer(null);
     },
-    onSuccess: (revoked) => {
+    onSuccess: (_done, token) => {
       heading.current?.focus();
       setAnswer({
         at: "head",
-        notice: { kind: "done", text: `Revoked ${revoked} of ${agent.name}.` },
+        notice: {
+          kind: "done",
+          text: `Revoked ${token.label} of ${agent.name}.`,
+        },
       });
-      onChanged();
+      setIssued((old) => old.filter((one) => one.id !== token.id));
+      onRevoked(token.id);
     },
     onError: (error: Error, token) => {
       setAnswer({ at: token.id, notice: problemOf(error) });
@@ -704,18 +743,22 @@ function AgentCard({
           Issue token
         </button>
       </form>
-      {issued !== null && (
+      {issued.map((one) => (
         <NewToken
-          key={issued}
-          agent={agent.name}
-          token={issued}
+          key={one.token}
+          said={`Issued a token for ${agent.name}.`}
+          label={
+            issued.length > 1
+              ? `Token for ${agent.name} (${one.label})`
+              : `Token for ${agent.name}`
+          }
+          token={one.token}
           onDone={() => {
-            setIssued(null);
-            setAnswer((now) => (now?.at === "issue" ? null : now));
+            setIssued((old) => old.filter((other) => other !== one));
             issueButton.current?.focus();
           }}
         />
-      )}
+      ))}
       <p className={HINT}>
         Two tokens can be live at once, so a new one can start before the old
         one is revoked.

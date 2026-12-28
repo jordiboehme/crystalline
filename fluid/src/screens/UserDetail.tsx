@@ -57,6 +57,8 @@ import { ProblemNotice } from "../components/ProblemNotice";
 import { useIsHere } from "../useIsHere";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
+/** A button that keeps the focus while it is held back. */
+const HELD = `${SECONDARY} aria-disabled:cursor-default aria-disabled:opacity-50`;
 const DANGER = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
 const TERM = "text-xs text-slate-500 dark:text-slate-400";
 
@@ -88,6 +90,7 @@ export function UserDetail({
   focusOnOpen,
   added,
   onNotice,
+  onDeleted,
 }: {
   name: string;
   /** The row the table holds for this name, shown while the panel reads it. */
@@ -108,6 +111,8 @@ export function UserDetail({
    * account was deleted, or its panel was closed before the answer came.
    */
   onNotice: (notice: Notice) => void;
+  /** Called when the account is gone, right before its row leaves the list. */
+  onDeleted: () => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -271,6 +276,7 @@ export function UserDetail({
     },
     onSuccess: () => {
       onNotice({ kind: "done", text: `Deleted ${who}.` });
+      onDeleted();
       queryClient.removeQueries({ queryKey: userKey(name) });
       // Out of the lists at once, so the focus does not go back to a row
       // that is about to disappear.
@@ -354,7 +360,7 @@ export function UserDetail({
           answers={answers}
           onPatch={(body) => patch.mutateAsync(body)}
           onReset={(password) => reset.mutateAsync(password)}
-          onResetCancelled={() => {
+          onResetToggled={() => {
             ask("password");
           }}
           resettingNow={reset.isPending}
@@ -380,7 +386,7 @@ function AccountFields({
   answers,
   onPatch,
   onReset,
-  onResetCancelled,
+  onResetToggled,
   resettingNow,
   onUnlink,
   unlinking,
@@ -394,8 +400,8 @@ function AccountFields({
   answers: Answers;
   onPatch: (body: PatchUserBody) => Promise<unknown>;
   onReset: (password: string) => Promise<unknown>;
-  /** The password form was closed, and a refusal in it goes with it. */
-  onResetCancelled: () => void;
+  /** The password form was opened or cancelled: its last answer goes. */
+  onResetToggled: () => void;
   /** Whether a new password is on its way to the server. */
   resettingNow: boolean;
   onUnlink: () => void;
@@ -602,6 +608,7 @@ function AccountFields({
               required
               autoFocus
               aria-describedby={`password-help-${account.name}`}
+              readOnly={resettingNow}
               value={password}
               onChange={(event) => {
                 setPassword(event.target.value);
@@ -611,18 +618,23 @@ function AccountFields({
             <button
               type="submit"
               aria-label={`Set password for ${account.name}`}
-              className={SECONDARY}
+              aria-disabled={resettingNow}
+              className={HELD}
             >
               Set
             </button>
             <button
               type="button"
               aria-label={`Cancel the password reset for ${account.name}`}
+              aria-disabled={resettingNow}
               onClick={() => {
+                // The request cannot be taken back, and its answer belongs
+                // to this form.
+                if (resettingNow) return;
                 closeReset();
-                onResetCancelled();
+                onResetToggled();
               }}
-              className={SECONDARY}
+              className={HELD}
             >
               Cancel
             </button>
@@ -632,23 +644,27 @@ function AccountFields({
             >
               {PASSWORD_RULE}
             </p>
-            <Answer notice={answers.password} />
+            {resettingNow && (
+              <p role="status" className="basis-full text-sm">
+                Setting the password...
+              </p>
+            )}
           </form>
         ) : (
-          <>
-            <button
-              ref={resetButton}
-              type="button"
-              onClick={() => {
-                setResetting(true);
-              }}
-              className={`self-start ${SECONDARY}`}
-            >
-              Reset password
-            </button>
-            <Answer notice={answers.password} />
-          </>
+          <button
+            ref={resetButton}
+            type="button"
+            onClick={() => {
+              onResetToggled();
+              setResetting(true);
+            }}
+            className={`self-start ${SECONDARY}`}
+          >
+            Reset password
+          </button>
         )}
+        {/* One place for both, so closing the form does not say it twice. */}
+        <Answer notice={answers.password} />
       </div>
 
       <div data-part="github" className="flex flex-col gap-1">

@@ -11,7 +11,8 @@
  * sentence for a refused link is shown.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -414,6 +415,162 @@ describe("the answer stands where the person asked", () => {
       said.compareDocumentPosition(await listFor("Pending")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+describe("a shown link and an answer stay with what they are about", () => {
+  /** A server that keeps its links, with switches for what goes wrong. */
+  function live() {
+    const state = {
+      rows: invites(),
+      broken: false,
+      refuse: false,
+      next: 10,
+      revoke: (): unknown => undefined,
+    };
+    const drop = (id: number) => async () => {
+      await state.revoke();
+      state.rows = state.rows.filter((row) => row.id !== id);
+    };
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": (_path, init) => {
+          if (init?.method === "POST") {
+            if (state.refuse) {
+              throw new ApiProblem(409, "Conflict", "the limit is reached");
+            }
+            const id = state.next++;
+            const row = invite({ id });
+            state.rows = [row, ...state.rows];
+            return {
+              invite: row,
+              token: "x",
+              link: `https://kb.example.com/invite#cin_${String(id)}`,
+              relative: false,
+            };
+          }
+          if (state.broken) {
+            throw new ApiProblem(422, "broken", "the list is broken");
+          }
+          return { invites: state.rows, sign_in: "local" };
+        },
+        "/invites/4": drop(4),
+        "/invites/10": drop(10),
+      }),
+    );
+    return state;
+  }
+
+  function readAgain() {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+  }
+
+  async function revoke(name: string, id: number) {
+    await userEvent.click(await screen.findByRole("button", { name }));
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: `Confirm revoke of link ${String(id)}`,
+      }),
+    );
+  }
+
+  it("two links stay apart, and a revoke or Done takes only its own", async () => {
+    live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    await screen.findByDisplayValue(/cin_10/);
+    await userEvent.click(make);
+    await screen.findByDisplayValue(/cin_11/);
+    const second = screen.getByRole("group", { name: "Invite link (link 11)" });
+    expect(
+      screen.getByRole("group", { name: "Invite link (link 10)" }),
+    ).toBeVisible();
+    await revoke("Revoke link 10", 10);
+    await screen.findByText("Revoked link 10.");
+    expect(screen.queryByDisplayValue(/cin_10/)).toBeNull();
+    expect(screen.getByDisplayValue(/cin_11/)).toBeVisible();
+    await userEvent.click(within(second).getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue(/cin_11/)).toBeNull();
+  });
+
+  it("Done leaves a refusal that came after the link", async () => {
+    const state = live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    const shown = await screen.findByRole("group", { name: "Invite link" });
+    state.refuse = true;
+    await userEvent.click(make);
+    await screen.findByRole("alert");
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("the limit is reached");
+  });
+
+  it("a refused revoke is said above the lists when its row is not shown", async () => {
+    const state = live();
+    let fail: () => void = () => undefined;
+    state.revoke = () =>
+      new Promise((_resolve, reject) => {
+        fail = () => {
+          reject(new ApiProblem(409, "Conflict", "it is used"));
+        };
+      });
+    renderApp("/admin/invites");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "revoked");
+    act(() => {
+      fail();
+    });
+    const list = screen.getByRole("region", { name: "Invite links" });
+    expect(await within(list).findByRole("alert")).toHaveTextContent(
+      "for Pia: it is used",
+    );
+  });
+
+  it("links, answers and typed text survive a list that changes or fails", async () => {
+    const state = live();
+    state.revoke = () => {
+      throw new ApiProblem(409, "Conflict", "the revoke was refused");
+    };
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    await userEvent.click(screen.getByRole("button", { name: "Make link" }));
+    await screen.findByDisplayValue(/cin_10/);
+    await userEvent.type(screen.getByLabelText("Label"), "typed");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await screen.findByRole("alert");
+    const survives = () => {
+      expect(screen.getByDisplayValue(/cin_10/)).toBeVisible();
+      expect(screen.getByLabelText("Label")).toHaveValue("typed");
+      expect(screen.getByText(/the revoke was refused/)).toBeVisible();
+    };
+    state.rows = [invite({ id: 30, label: "new" }), ...state.rows];
+    readAgain();
+    await screen.findByText("new");
+    survives();
+    // Its row goes away: the answer moves above the lists.
+    state.rows = state.rows.filter((row) => row.id !== 4);
+    readAgain();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Revoke for Pia (link 4)" }),
+      ).toBeNull();
+    });
+    survives();
+    state.broken = true;
+    readAgain();
+    await screen.findByText("the list is broken");
+    survives();
   });
 });
 

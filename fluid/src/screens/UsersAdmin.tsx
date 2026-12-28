@@ -133,9 +133,9 @@ function UsersScreen() {
   const [searchParams, setSearchParams] = useSearchParams();
   const request = readUsersSearch(searchParams);
   const requestKey = JSON.stringify(request);
-  // What a panel says about an account that has no panel any more: it was
-  // deleted, or the person went on before the answer came. Every other answer
-  // stands in the form or the part that asked.
+  // What is said about an account that has no panel here: it was deleted, or
+  // the person went on before the answer came. Every other answer stands in
+  // the form or the part that asked.
   const [notice, setNotice] = useState<Notice | null>(null);
   // The account just added, said once in the panel that opens for it.
   const [added, setAdded] = useState<User | null>(null);
@@ -192,6 +192,14 @@ function UsersScreen() {
 
   const [bulkProblem, setBulkProblem] = useState<Notice | null>(null);
 
+  // A refusal is about the selection, so it goes with the list it was made in.
+  // One that comes later is still said.
+  const [bulkKey, setBulkKey] = useState(requestKey);
+  if (requestKey !== bulkKey) {
+    setBulkKey(requestKey);
+    setBulkProblem(null);
+  }
+
   function select(names: ReadonlySet<string>) {
     setSelection({ key: requestKey, names });
     setBulkProblem(null);
@@ -244,15 +252,24 @@ function UsersScreen() {
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const tableBox = useRef<HTMLDivElement>(null);
   const focused = useRef<FocusTarget | null>(null);
+  function rowLink(name: string): HTMLElement | undefined {
+    return [
+      ...(tableBox.current?.querySelectorAll<HTMLElement>("[data-account]") ??
+        []),
+    ].find((element) => element.dataset.account === name);
+  }
   useEffect(() => {
     if (focusTarget?.kind !== "row" || focused.current === focusTarget) return;
     focused.current = focusTarget;
-    const link = [
-      ...(tableBox.current?.querySelectorAll<HTMLElement>("[data-account]") ??
-        []),
-    ].find((element) => element.dataset.account === focusTarget.name);
-    (link ?? pageHeading.current)?.focus();
+    (rowLink(focusTarget.name) ?? pageHeading.current)?.focus();
   }, [focusTarget]);
+
+  // How often an account was opened or closed, so an answer can tell whether
+  // the person is still where they asked.
+  const moves = useRef(0);
+  useEffect(() => {
+    moves.current += 1;
+  }, [openName]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -404,9 +421,17 @@ function UsersScreen() {
           )}
 
           <CreateForm
-            onCreated={(created) => {
-              setAdded(created);
-              void navigate(usersAddress(searchParams, created.name));
+            moves={moves}
+            onCreated={(created, stayed) => {
+              if (stayed) {
+                setAdded(created);
+                void navigate(usersAddress(searchParams, created.name));
+              } else {
+                setNotice({
+                  kind: "done",
+                  text: `Added ${personLabelWithLogin(created.name, created.display)}.`,
+                });
+              }
             }}
           />
 
@@ -427,6 +452,13 @@ function UsersScreen() {
             listTo={listTo}
             added={added?.name === openName ? added : undefined}
             onNotice={setNotice}
+            onDeleted={() => {
+              // The row goes away now, and the focus would go with it.
+              const row = rowLink(openName)?.closest("tr");
+              if (row?.contains(document.activeElement)) {
+                pageHeading.current?.focus();
+              }
+            }}
           />
         )}
       </div>
@@ -1250,7 +1282,15 @@ function EndDraftsForm({
  * already in use is the commonest refusal here, and a form that wiped itself
  * on the way to hearing that would make the fix retyping everything.
  */
-function CreateForm({ onCreated }: { onCreated: (created: User) => void }) {
+function CreateForm({
+  moves,
+  onCreated,
+}: {
+  /** Counts up whenever an account is opened or closed. */
+  moves: RefObject<number>;
+  /** `stayed`: no account was opened or closed since the form was sent. */
+  onCreated: (created: User, stayed: boolean) => void;
+}) {
   const queryClient = useQueryClient();
   const nameField = useId();
   const displayField = useId();
@@ -1270,8 +1310,9 @@ function CreateForm({ onCreated }: { onCreated: (created: User) => void }) {
     mutationFn: createUser,
     onMutate: () => {
       setProblem(null);
+      return moves.current;
     },
-    onSuccess: (created) => {
+    onSuccess: (created, _body, sentAt) => {
       setName("");
       setDisplay("");
       setRole("viewer");
@@ -1279,7 +1320,7 @@ function CreateForm({ onCreated }: { onCreated: (created: User) => void }) {
       setPassword("");
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
       // Somebody who left the page meanwhile is not taken back to it.
-      if (here.current) onCreated(created);
+      if (here.current) onCreated(created, moves.current === sentAt);
     },
     onError: (error: Error) => {
       setProblem(problemOf(error));
