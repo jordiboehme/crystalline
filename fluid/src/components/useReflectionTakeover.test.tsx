@@ -9,10 +9,10 @@ import { api } from "../api/client";
 import { syncStatusKey } from "../api/admin";
 import { automationKey } from "../api/automation";
 import { manifestKey } from "../api/domain";
-import { EVOLVE_MOVES_KEY } from "../api/evolveHomeMove";
+import { EVOLVE_MOVES_KEY, evolveMoveKey } from "../api/evolveHomeMove";
 import type { HomeKind } from "../api/homeMoves";
 import { reflectionStatusKey } from "../api/reflectionDomains";
-import { TAKEOVERS_KEY } from "../api/reflectionTakeover";
+import { TAKEOVERS_KEY, takeoverKey } from "../api/reflectionTakeover";
 import { useReflectionTakeover } from "./useReflectionTakeover";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -35,6 +35,8 @@ async function staleAfterDone(kind: HomeKind | undefined) {
     reflection: reflectionStatusKey("eng"),
     takeovers: TAKEOVERS_KEY,
     moves: EVOLVE_MOVES_KEY,
+    // Of the other kind: each refuses while the other runs.
+    otherStatus: kind === "evolve" ? takeoverKey("eng") : evolveMoveKey("eng"),
   };
   for (const key of Object.values(keys)) {
     client.setQueryData(key, {});
@@ -63,12 +65,13 @@ async function staleAfterDone(kind: HomeKind | undefined) {
     .map(([name]) => name);
 }
 
-it("reads the MANIFEST, the sync state, the automation and the list after an evolve move", async () => {
+it("reads the MANIFEST, the sync state, the automation, the list and the takeover after an evolve move", async () => {
   expect(await staleAfterDone("evolve")).toEqual([
     "manifest",
     "sync",
     "automation",
     "moves",
+    "otherStatus",
   ]);
   expect(apiMock.mock.calls.map(([path]) => path)).toEqual([
     "/domains/eng/evolve-home/move",
@@ -76,11 +79,12 @@ it("reads the MANIFEST, the sync state, the automation and the list after an evo
   ]);
 });
 
-it("reads the Reflection after a takeover, which stays the default", async () => {
+it("reads the Reflection and the evolve move after a takeover, which stays the default", async () => {
   expect(await staleAfterDone(undefined)).toEqual([
     "manifest",
     "sync",
     "reflection",
     "takeovers",
+    "otherStatus",
   ]);
 });

@@ -5,9 +5,10 @@
  * under the base path. The server's own landing after a GitHub App install
  * sends the browser there too.
  *
- * Taking over the Reflections of several domains is at the end. The daemon of
- * the smoke reaches no GitHub, so only the empty page is real; the journey
- * runs in the real browser against answers this file gives.
+ * Taking over the Reflections of several domains and moving an evolve home
+ * alone are at the end. The daemon of the smoke reaches no GitHub, so only the
+ * empty page is real; both journeys run in the real browser against answers
+ * this file gives.
  *
  * Shares the admin account and daemon `run-smoke.sh` sets up; run it the same
  * way (`bash fluid/e2e/run-smoke.sh e2e/admin.spec.ts`), and once more with
@@ -290,7 +291,11 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   const sent = await serveTakeovers(page);
   await signIn(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("admin/homes");
+  // The address the page had when it took over Reflections only.
+  await page.goto("admin/reflections");
+  await expect(page).toHaveURL(
+    (url) => url.pathname === `${BASE_PATH}/admin/homes`,
+  );
   const list = page.getByRole("list", {
     name: "Domains with their home on another server",
   });
@@ -382,4 +387,116 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   expect(sent.filter((what) => what.startsWith("DELETE"))).toEqual([
     "DELETE jordi",
   ]);
+});
+
+test("an admin moves an evolve home with the keyboard, at phone width", async ({
+  page,
+}) => {
+  const none = {
+    step: "none",
+    home: OLD,
+    refusal: null,
+    number: null,
+    url: null,
+    old_home: null,
+    last_error: null,
+    next_try: null,
+    can_cancel: false,
+  };
+  const now: Record<string, Record<string, unknown>> = {
+    familie: none,
+    jordi: none,
+  };
+  const sent: string[] = [];
+  await page.route("**/api/v1/evolve-home/moves", (route) =>
+    route.fulfill({
+      json: {
+        domains: Object.entries(now).map(([domain, status]) => ({
+          domain,
+          ...status,
+        })),
+      },
+    }),
+  );
+  await page.route(
+    (url) => /\/domains\/[^/]+\/evolve-home\/move$/.test(url.pathname),
+    async (route) => {
+      const request = route.request();
+      const domain = new URL(request.url()).pathname.split("/").at(-3) ?? "";
+      if (request.method() !== "GET") {
+        sent.push(`${request.method()} ${domain}`);
+      }
+      if (request.method() === "POST") {
+        expect(request.postDataJSON()).toEqual({ home: OLD });
+        now[domain] = {
+          ...none,
+          step: "waiting_merge",
+          number: 7,
+          url: "https://github.com/acme/kb/pull/7",
+          old_home: OLD,
+          can_cancel: true,
+        };
+      }
+      if (request.method() === "DELETE") {
+        now[domain] = { ...none, step: "declined", old_home: OLD };
+      }
+      await route.fulfill({ json: now[domain] });
+    },
+  );
+  await signIn(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("admin/homes");
+  const fits = () =>
+    page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    );
+
+  await page.getByRole("radio", { name: /^Reflections\./ }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    page.getByRole("radio", { name: /^Only the evolve home\./ }),
+  ).toBeChecked();
+  const list = page.getByRole("list", {
+    name: "Domains with their evolve home on another server",
+  });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await page.getByRole("checkbox", { name: "jordi" }).focus();
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "Move selected" }).focus();
+  await page.keyboard.press("Enter");
+  const question = page.getByRole("region", {
+    name: "Move the evolve home of 1 domain to this server?",
+  });
+  await expect(question).toContainText("jordi, now on old.example.com");
+  await expect(question.getByRole("heading")).toBeFocused();
+  expect(await fits()).toBe(true);
+  expect(sent).toEqual([]);
+
+  await page.keyboard.press("Tab");
+  await expect(
+    question.getByRole("button", { name: "Move", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(question).toHaveCount(0);
+  await expect(page.getByTestId("takeover-progress")).toBeFocused();
+  const row = list.getByRole("listitem", { name: "jordi", exact: true });
+  await expect(row).toContainText("Waiting for the merge");
+  await expect(
+    row.getByRole("link", { name: "Pull request #7" }),
+  ).toHaveAttribute("href", "https://github.com/acme/kb/pull/7");
+  expect(await fits()).toBe(true);
+
+  await page.getByRole("button", { name: "Details of jordi" }).focus();
+  await page.keyboard.press("Enter");
+  await row.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(row).toContainText("Ended");
+  await expect(
+    page.getByRole("group", { name: "Move of the evolve home of jordi" }),
+  ).toBeFocused();
+  await expect(page.getByRole("checkbox", { name: "jordi" })).toBeVisible();
+  expect(sent).toEqual(["POST jordi", "DELETE jordi"]);
+  expect(await fits()).toBe(true);
 });

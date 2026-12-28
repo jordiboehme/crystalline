@@ -213,6 +213,10 @@ export function useReflectionTakeover(
     }
     // The list of all domains names the step too.
     void refreshAfterWrite(queryClient, { queryKey: listKey });
+    // While one kind runs the other refuses, and both stand in one danger
+    // zone. Only this server is asked.
+    const other = HOME_MOVES[kind === "evolve" ? "reflection" : "evolve"];
+    void refreshAfterWrite(queryClient, { queryKey: other.statusKey(domain) });
     if (kind === "evolve") {
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });

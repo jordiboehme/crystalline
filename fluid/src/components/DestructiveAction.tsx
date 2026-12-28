@@ -78,6 +78,7 @@ export function DestructiveAction({
   pending,
   disabledReason,
   describedBy,
+  confirmDescribedBy,
   details,
   confirmBlockedReason,
   requireValue = false,
@@ -108,6 +109,8 @@ export function DestructiveAction({
   disabledReason?: string | undefined;
   /** The id of what else describes the trigger, such as the last failure. */
   describedBy?: string | undefined;
+  /** The id of the question, for a confirm press that says only "Move". */
+  confirmDescribedBy?: string | undefined;
   /** What the confirmation shows above its field, in a block of its own. */
   details?: ReactNode;
   /**
@@ -316,7 +319,9 @@ export function DestructiveAction({
             autoFocus={children === undefined && requireMatch === undefined}
             aria-label={confirmName}
             aria-describedby={
-              confirmBlockedReason !== undefined ? blockedId : undefined
+              confirmBlockedReason !== undefined
+                ? blockedId
+                : confirmDescribedBy
             }
             aria-disabled={confirmDisabled}
             onClick={() => {
