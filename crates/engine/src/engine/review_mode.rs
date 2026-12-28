@@ -1619,6 +1619,10 @@ impl Engine {
             self.commit_config(&mut file_guard, file)?;
             removed
         };
+        // Noted once more when this drops, after the store guard below: a look
+        // that takes the name in again after `forget_domain` syncs it into the
+        // rows cleared here. A guard, so an early end notes it as well.
+        let freed = self.note_freed_name_on_drop(name);
         self.take_removal_hold(RemovalStep::Saved).await;
         // Record whether the entry was a file domain before removing it.
         let files_kept = !removed.is_virtual();
@@ -1643,6 +1647,7 @@ impl Engine {
         let store = self.store.lock().await;
         let domain_id = store.upsert_domain(name, path_str.as_deref(), kind).await?;
         store.clear_domain(domain_id).await?;
+        self.take_removal_hold(RemovalStep::Cleared).await;
         // Its rows are gone: what the Reflection gate remembered of them too.
         self.bump_reflection_generation(name);
         // Then the row itself, so the name is free for a rename or an
@@ -1676,9 +1681,8 @@ impl Engine {
             }
         }
         drop(store);
-        // Once more, now that the rows are gone: a look that took the name in
-        // again since `forget_domain` synced it into the rows cleared here.
-        self.note_freed_name(name);
+        // The rows are gone, so the next look can take the name in for good.
+        drop(freed);
 
         self.refresh_routing_cache().await;
 

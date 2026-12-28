@@ -1889,13 +1889,13 @@ fn attach_fix_outcome(report: &mut Value, fixed: Option<Result<u64, String>>) {
 /// nothing to be told.
 ///
 /// Be exact about what that buys, because the notify is not a substitute for
-/// the daemon doing the removal itself. `Engine::forget_domain` drops the
-/// discovered-domain entry and stops the watcher; a domain that was in the
-/// daemon's STARTUP config stays in that daemon's in-memory effective config
-/// until it restarts, because only the daemon's own `unregister_domain` writes
-/// that snapshot. So the ordinary path - no `--db`, no `--config` - is the
-/// daemon branch above, which has none of this residue, and this is the
-/// best-effort tail for the flag combination that bypasses it.
+/// the daemon doing the removal itself.
+/// `Engine::forget_domain_removed_elsewhere` takes the domain out of the
+/// daemon's memory, once the config file does not hold it any more, and stops
+/// the watcher; its rows in the daemon's own index stay, unserved, until the
+/// daemon's sweep collects them. So the ordinary path - no `--db`, no
+/// `--config` - is the daemon branch above, which has none of this residue,
+/// and this is the best-effort tail for the flag combination that bypasses it.
 pub async fn domain_remove(
     name: &str,
     purge: bool,

@@ -86,6 +86,8 @@ pub enum RemovalStep {
     Saved,
     /// The engine forgot the domain; its index rows are still there.
     Forgotten,
+    /// Its index rows are gone; the removal still holds the store.
+    Cleared,
 }
 
 /// What the file says to one look.
@@ -166,6 +168,7 @@ impl Engine {
         look.met.retain(|name| domains.contains_key(name));
         look.waiting.retain(|name, _| domains.contains_key(name));
         look.folders.retain(|name| domains.contains_key(name));
+        look.checks.forget_answers_except(&domains);
 
         let mut served = Vec::new();
         for (name, entry) in &domains {
@@ -200,6 +203,40 @@ impl Engine {
         if let Some(freed) = self.freed_names.lock().unwrap().as_mut() {
             freed.insert(name.to_string());
         }
+    }
+
+    /// [`Engine::note_freed_name`] when the answered guard drops: at the end
+    /// of a removal, and also when an error ends it early or its caller goes
+    /// away while it waits.
+    pub(super) fn note_freed_name_on_drop<'a>(&'a self, name: &'a str) -> FreedNameNote<'a> {
+        FreedNameNote { engine: self, name }
+    }
+
+    /// Forget a domain another process took out of the config file. As
+    /// [`Engine::forget_domain`], and the name leaves the startup snapshot
+    /// too, as [`Engine::domain_remove`] does it with
+    /// `Engine::commit_config`: else a domain from the start stays served,
+    /// and one added again is served from its old folder. Nothing else of the
+    /// file is taken over.
+    ///
+    /// The snapshot stays when the file still holds the name, or is missing or
+    /// cannot be read, and in document mode, where the file does not hold the
+    /// domains.
+    pub fn forget_domain_removed_elsewhere(&self, name: &str) {
+        if !self.config_in_document()
+            && let Some(path) = self.config_file_path()
+        {
+            // The locks of `commit_config`, in its order. The file is read
+            // under the first one, so no change of it here falls between.
+            let mut held = self.file_config.write().unwrap();
+            if let Ok(ConfigFile::Read(file)) = self.config_reader.read(&path)
+                && !self.overlay.apply(&file).domains.contains_key(name)
+            {
+                held.domains.shift_remove(name);
+                self.config.write().unwrap().domains.shift_remove(name);
+            }
+        }
+        self.forget_domain(name);
     }
 
     /// Hold the next removal of a domain after `step` until the answered hold
@@ -417,6 +454,18 @@ impl Engine {
     }
 }
 
+/// See [`Engine::note_freed_name_on_drop`].
+pub(super) struct FreedNameNote<'a> {
+    engine: &'a Engine,
+    name: &'a str,
+}
+
+impl Drop for FreedNameNote<'_> {
+    fn drop(&mut self) {
+        self.engine.note_freed_name(self.name);
+    }
+}
+
 /// Whether there is something to serve: a folder, or the database.
 fn is_servable(entry: &DomainEntry) -> bool {
     entry.is_virtual() || entry.file_path().is_some()
@@ -436,7 +485,8 @@ struct FolderChecks {
     /// How long a look waits for one folder.
     limit: std::time::Duration,
     /// The checks that did not answer in time. While one still hangs, its
-    /// folder is not asked again: each check holds a thread.
+    /// folder is not asked again: each check holds a thread. The answer of one
+    /// that came late is used once, by the next look that asks.
     late: HashMap<PathBuf, tokio::task::JoinHandle<Option<String>>>,
 }
 
@@ -449,6 +499,17 @@ impl FolderChecks {
         }
     }
 
+    /// Drop the late answers for folders none of `domains` has any more, so
+    /// they do not pile up.
+    fn forget_answers_except(&mut self, domains: &IndexMap<String, DomainEntry>) {
+        self.late.retain(|root, check| {
+            !check.is_finished()
+                || domains
+                    .values()
+                    .any(|entry| entry.file_path().as_ref() == Some(root))
+        });
+    }
+
     /// Why `root` cannot be served, `None` when it can. Outside every lock and
     /// for a limited time: a network folder can hang, and the other new
     /// domains must not wait for it.
@@ -458,8 +519,11 @@ impl FolderChecks {
             root.display(),
             self.limit
         );
-        self.late.retain(|_, check| !check.is_finished());
-        if self.late.contains_key(root) {
+        if let Some(check) = self.late.remove(root) {
+            if check.is_finished() {
+                return check.await.unwrap_or_else(|e| Some(e.to_string()));
+            }
+            self.late.insert(root.to_path_buf(), check);
             return Some(too_late);
         }
         let (check, asked) = (self.check.clone(), root.to_path_buf());

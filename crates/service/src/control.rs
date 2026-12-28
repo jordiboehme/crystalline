@@ -1348,10 +1348,10 @@ async fn handle_request(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         // Best-effort: `domain remove` calls this so a live daemon stops
         // watching the removed path right away instead of on its next
         // restart. Index rows are never touched here, only the watcher and
-        // the engine's discovered-domain cache.
+        // the engine's registrations in memory.
         "forget_domain" => {
             let domain = req.get("domain").and_then(Value::as_str).unwrap_or("");
-            shared.engine.forget_domain(domain);
+            shared.engine.forget_domain_removed_elsewhere(domain);
             (envelope_ok(json!({ "forgotten": domain })), false)
         }
         other => (
@@ -1989,6 +1989,95 @@ mod tests {
                 "{spelling}: {reply}"
             );
         }
+    }
+
+    /// `crystalline --db <other> domain remove` edits this daemon's config file
+    /// and then sends `forget_domain`. The name leaves the daemon although it
+    /// started with it, and comes back with the folder it is added with.
+    #[tokio::test]
+    async fn a_domain_another_process_removed_leaves_the_daemon_for_good() {
+        use crystalline_core::config::{DomainEntry, GlobalConfig, load_yaml, save_yaml};
+        use crystalline_engine::engine::WatchEvent;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("MANIFEST.md"),
+                crystalline_core::manifest_template("eng", "2026-01-01"),
+            )
+            .unwrap();
+            root
+        };
+        let (old, new) = (folder("old"), folder("new"));
+        let mut cfg = GlobalConfig::default();
+        cfg.domains
+            .insert("eng".to_string(), DomainEntry::file(&old));
+        let path = tmp.path().join("config.yaml");
+        save_yaml(&path, &cfg).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let (tx, mut watched) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Arc::new(
+            Engine::new(
+                Arc::new(crystalline_index::StoreLock::new(store)),
+                cfg,
+                None,
+                Some(path.clone()),
+            )
+            .with_state_dir(tmp.path().join("state"))
+            .with_watch_channel(tx),
+        );
+        engine.sync(None).await.unwrap();
+        let mut look = engine.start_config_look();
+        let shared = Arc::new(Shared::for_test(engine.clone()));
+        let forget = json!({ "v": 1, "cmd": "forget_domain", "domain": "eng" });
+        let served_from = || {
+            let domains = engine.local_domains();
+            assert!(domains.len() < 2);
+            domains
+                .first()
+                .map(|_| engine.config().domains.get("eng").cloned())
+        };
+
+        // The file still holds it, or cannot be read: it stays.
+        let good = std::fs::read(&path).unwrap();
+        for text in [good.as_slice(), b"domains: [unclosed\n"] {
+            std::fs::write(&path, text).unwrap();
+            let (reply, _) = handle(&forget, &shared).await;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(served_from().flatten().is_some());
+        }
+        std::fs::remove_file(&path).unwrap();
+        handle(&forget, &shared).await;
+        assert!(served_from().flatten().is_some(), "no file is no news");
+        std::fs::write(&path, &good).unwrap();
+
+        // What the other process writes.
+        let mut file: GlobalConfig = load_yaml(&path).unwrap();
+        file.domains.shift_remove("eng");
+        save_yaml(&path, &file).unwrap();
+        let (reply, _) = handle(&forget, &shared).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(served_from(), None, "it is not served any more");
+        assert!(
+            engine.look_at_config(&mut look).await.is_empty(),
+            "and no look brings it back"
+        );
+
+        while watched.try_recv().is_ok() {}
+        file.domains
+            .insert("eng".to_string(), DomainEntry::file(&new));
+        save_yaml(&path, &file).unwrap();
+        assert_eq!(engine.look_at_config(&mut look).await, ["eng"]);
+        let mut armed = Vec::new();
+        while let Ok(event) = watched.try_recv() {
+            if let WatchEvent::Add(name, root) = event {
+                armed.push((name, root));
+            }
+        }
+        assert_eq!(armed, [("eng".to_string(), new)]);
     }
 
     /// The ctl `sync` runs the name adoption once its sync has returned, and

@@ -606,6 +606,39 @@ async fn a_name_that_comes_back_inside_a_removal_is_served_after_it() {
     }
 }
 
+/// The caller of a removal goes away after the index rows are cleared. The
+/// name came back meanwhile and its new rows went with the old ones, so the
+/// next look has to serve it anew.
+#[tokio::test]
+async fn a_name_that_comes_back_inside_a_dropped_removal_is_served_after_it() {
+    let mut f = Fixture::new().await;
+    f.add_file_domain("notes", &folder(f.tmp.path(), "notes"));
+    assert_eq!(f.look().await, ["notes"]);
+
+    let forgotten = f.engine.hold_removal_after(RemovalStep::Forgotten);
+    let removing = {
+        let engine = f.engine.clone();
+        tokio::spawn(async move { engine.domain_remove("notes").await })
+    };
+    tokio::time::timeout(LIMIT, forgotten.reached())
+        .await
+        .expect("the removal forgets the domain");
+    let root = f.other_folder("notes");
+    f.add_file_domain("notes", &root);
+    assert_eq!(f.look().await, ["notes"]);
+    f.added_roots();
+    let cleared = f.engine.hold_removal_after(RemovalStep::Cleared);
+    forgotten.release();
+    tokio::time::timeout(LIMIT, cleared.reached())
+        .await
+        .expect("the removal clears the rows");
+    removing.abort();
+    assert!(removing.await.unwrap_err().is_cancelled());
+
+    assert_eq!(f.look().await, ["notes"]);
+    f.assert_served_anew("notes", &root).await;
+}
+
 /// The same while a long look still syncs the domain: its end must not hide
 /// the removal from the next look.
 #[tokio::test]
@@ -786,4 +819,39 @@ async fn a_folder_that_hangs_holds_up_no_other_domain() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// A folder that always answers, but never in time, is served by a later look
+/// with the answer that came late.
+#[tokio::test]
+async fn a_folder_that_always_answers_late_is_served() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut f = Fixture::new().await;
+    f.add_file_domain("far", &folder(f.tmp.path(), "far"));
+    let started = Arc::new(AtomicUsize::new(0));
+    let (answer, answers) = std::sync::mpsc::channel::<()>();
+    let (count, answers) = (started.clone(), std::sync::Mutex::new(answers));
+    f.look
+        .check_folders_with(Duration::from_millis(50), move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            // Ends with an error when the test drops its sender.
+            let _ = answers.lock().unwrap().recv();
+            None
+        });
+    assert_eq!(f.look().await, Vec::<String>::new());
+
+    // One answer, for the check that runs. A second check would be late again.
+    answer.send(()).unwrap();
+    let deadline = std::time::Instant::now() + LIMIT;
+    while f.look().await != ["far"] {
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "the late answer is used, not asked for again"
+        );
+        assert!(std::time::Instant::now() < deadline, "it is never served");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(f.registered().await, ["eng", "far"]);
 }
