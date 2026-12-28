@@ -1,6 +1,6 @@
 # The reflect and evolve loops on a schedule, for a team without a cluster.
 # Copy this file to .github/workflows/ in any repository. Each job runs the
-# runner image from examples/kubernetes/Dockerfile once, in remote mode
+# runner image from examples/runner/Dockerfile once, in remote mode
 # against the team server, and ends at once when nothing is due. See
 # docs/automation.md.
 #

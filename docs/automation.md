@@ -37,7 +37,7 @@ Exit codes, so a shell `if` reads naturally:
 | `status` | something is due, or `--no-counts` | nothing is due | an error |
 | `run` | the run is done or stopped at its item cap | nothing is due, or a run already holds the lease | the run failed, or an error |
 
-A scheduler reads every code that is not 0 as a failed job. The Kubernetes and GitHub examples use a small wrapper, [`examples/kubernetes/crystalline-loop.sh`](../examples/kubernetes/crystalline-loop.sh), that turns 1 into 0 and passes SIGTERM on to the run.
+A scheduler reads every code that is not 0 as a failed job. The Kubernetes and GitHub examples use a small wrapper, [`examples/runner/crystalline-loop.sh`](../examples/runner/crystalline-loop.sh), that turns 1 into 0 and passes SIGTERM on to the run.
 
 ### A frequent poll
 
@@ -341,9 +341,13 @@ An n8n node cannot renew the lease while the AI Agent node works, so the renewin
 
 ## At work: a runner job
 
-[`examples/kubernetes/`](../examples/kubernetes/) has a runner image and three manifests. They run in remote mode against the team server.
+[`examples/runner/`](../examples/runner/) has the runner image that every example uses: Claude Code 2.1.355 on a Node base image, plus the `crystalline` binary copied from the published image. The published image is distroless, so nothing can be installed on top of it. The runner image is an example, not a published image. Build it with `docker build -t crystalline-runner examples/runner`. It has two scripts:
 
-- `Dockerfile`: Claude Code 2.1.355 on a Node base image, plus the `crystalline` binary copied from the published image. The published image is distroless, so nothing can be installed on top of it. The runner image is an example, not a published image.
+- `crystalline-loop <reflect|evolve>` runs the loop once and turns the exit code 1 into 0. The Kubernetes CronJobs and the GitHub example use it.
+- `crystalline-runner <reflect|evolve>` checks the login and the way to Crystalline first and then starts `crystalline <loop> watch`. It takes the token from `claude setup-token` out of the file that `CLAUDE_CODE_OAUTH_TOKEN_FILE` names, or `CLAUDE_CODE_OAUTH_TOKEN`, or an Anthropic API key. Without a login it stops with exit code 2. It warns when an API key is set beside the subscription token, because Claude Code then uses the key and every call costs money.
+
+[`examples/kubernetes/`](../examples/kubernetes/) has three manifests. They run in remote mode against the team server.
+
 - `reflect-cronjob.yaml`: `crystalline reflect run --runner k8s` every 5 minutes, with `concurrencyPolicy: Forbid` and a grace period of 30 seconds. `CRYSTALLINE_REMOTE_TOKEN`, the `cag_` token of an agent of the loops, and the Anthropic credential come from a Secret by reference. Nothing due means the pod ends within seconds.
 - `evolve-cronjob.yaml`: the same shape, weekly, with its own agent.
 - `watch-deployment.yaml`: one replica of `crystalline reflect watch`, for answers within a minute instead of within 5 minutes.

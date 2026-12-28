@@ -3,7 +3,7 @@
 # it changed as a pull request. Judgment findings wait for a person. See
 # docs/automation.md.
 #
-# Build the image from examples/kubernetes/Dockerfile and push it where the
+# Build the image from examples/runner/Dockerfile and push it where the
 # cluster pulls from; replace the image below.
 #
 # The runner acts as an agent of the loops. The server needs auth.mcp on

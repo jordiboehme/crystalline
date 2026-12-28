@@ -3,7 +3,7 @@
 # 5 minutes. Use it instead of reflect-cronjob.yaml, not beside it. See
 # docs/automation.md.
 #
-# Build the image from examples/kubernetes/Dockerfile and push it where the
+# Build the image from examples/runner/Dockerfile and push it where the
 # cluster pulls from; replace the image below. The secret is the one
 # reflect-cronjob.yaml describes:
 #

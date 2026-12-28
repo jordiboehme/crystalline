@@ -1460,6 +1460,12 @@ jobs:
       - name: Only an outage at GitHub restarts a run
         run: bash scripts/ci/rerun-outages-test.sh
 
+      # The start script of examples/runner with a stand-in Claude Code and
+      # Crystalline: which logins start the runner, which stop it, and that
+      # it prints no token. No network, no token.
+      - name: The runner's start script checks its login
+        run: sh examples/runner/crystalline-runner-test.sh
+
   # Static checks of the workflows and the bundled action. actionlint catches
   # expression, type and shell errors; zizmor catches the security mistakes
   # (template injection, over-wide tokens, persisted credentials, unpinned
