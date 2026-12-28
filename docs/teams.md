@@ -227,6 +227,7 @@ The server then changes only `evolve_home` in the MANIFEST on GitHub. When the M
 | Waiting for the merge | The new evolve home is in a pull request. The page links it. The server looks for the merge about every five minutes. | Merge it. Or press "Cancel", which closes it. |
 | Done | This server is the evolve home. | Point your evolve runner at this server. |
 | Ended | The pull request was closed without a merge, you cancelled, or another server became the evolve home. | Start again if you still want to. |
+| Not known | The server cannot read how the last move ended. The domain cannot be selected on "Move homes here". | Start again with the button in the danger zone of the domain. |
 
 Scheduled runners do not move. Point the evolve runner at the new server, with a token from there. The old server refuses scheduled runs once it has pulled the change.
 
@@ -234,7 +235,7 @@ Without Fluid, remove the key at the new server (`configure` with the domain and
 
 When two clones claim at the same time, the claim the team merges first wins. The other clone's next pull takes the team's home for that line without a conflict and drops its own claim, and that clone then refuses and names the home. Its other unshared work stays and shares as before.
 
-When the team closes the claim's pull request without merging it, the next run at that instance withdraws the claim: the MANIFEST goes back to the team's copy, the run says so once, and `crystalline doctor` warns that the team declined the claim. The instance does not claim the home again on its own. To claim it again, unset `evolve_home` there with `configure` and run evolve. Moving the evolve home to that instance in Fluid works too: a finished move takes the warning away. A local domain and a virtual domain ignore the key. A plain clone that carries `team: github` is a team domain and is refused like any other clone.
+When the team closes the claim's pull request without merging it, the next run at that instance withdraws the claim: the MANIFEST goes back to the team's copy, the run says so once, and `crystalline doctor` warns that the team declined the claim. The instance does not claim the home again on its own. To claim it again, unset `evolve_home` there with `configure` and run evolve. When another server became the evolve home meanwhile, you can move it to that instance in Fluid. A finished move takes the warning away too. A local domain and a virtual domain ignore the key. A plain clone that carries `team: github` is a team domain and is refused like any other clone.
 
 The JSON API can move the evolve home to this server, without an evolve run and without the Reflection. The change of the MANIFEST goes to GitHub as a commit or as a pull request, as the domain shares. The move is done once this server pulled it. All routes are for instance admins.
 
