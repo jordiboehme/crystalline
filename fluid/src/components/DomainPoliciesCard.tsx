@@ -437,10 +437,10 @@ export function DomainPoliciesCard({
                         // back to it when the question is given up.
                         hideTrigger
                         confirming
-                        onConfirmingChange={(next) => {
+                        onConfirmingChange={(next, left) => {
                           if (!next) {
                             setArming(null);
-                            selects.current[row.key]?.focus();
+                            if (!left) selects.current[row.key]?.focus();
                           }
                         }}
                         onConfirm={() => {

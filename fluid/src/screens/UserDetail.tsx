@@ -21,8 +21,9 @@
  * out with.
  */
 
+import type { UseMutationOptions } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import type { DraftCount, PatchUserBody, Role, User } from "../api/model";
@@ -82,6 +83,15 @@ function partOfPatch(body: PatchUserBody): Part {
   if (body.role) return "role";
   if (body.reflection) return "reflection";
   return typeof body.disabled === "boolean" ? "state" : "display";
+}
+
+/** What an account has for a part, as the change that would set it. */
+function valueOfPart(account: User, part: Part): PatchUserBody {
+  if (part === "role") return { role: account.role };
+  if (part === "reflection") return { reflection: account.reflection };
+  return part === "state"
+    ? { disabled: account.disabled }
+    : { display: account.display };
 }
 
 export function UserDetail({
@@ -164,46 +174,61 @@ export function UserDetail({
     setAnswers((old) => ({ ...old, [part]: null }));
   }
 
-  // Counts the changes sent per part: "Saved" is said for the last one only,
-  // not while a newer one is on its way.
+  // Counts the changes sent per part: only the last one gives an answer and
+  // takes its value back, not one with a newer one on its way.
   const sent = useRef<Partial<Record<Part, number>>>({});
-  const patch = useMutation({
+  // What the server has for a part while changes to it are on their way.
+  const held = useRef<{ [part in Part]?: PatchUserBody | undefined }>({});
+  /** Show a change in the panel and in every cached page. */
+  function show(body: PatchUserBody) {
+    queryClient.setQueryData<AccountDetail | null>(
+      userKey(name),
+      (one) => one && { ...one, user: withPatch(one.user, body) },
+    );
+    queryClient.setQueriesData<UsersPage>(
+      { queryKey: [...USERS_QUERY_KEY, "page"] },
+      (page) =>
+        page && {
+          ...page,
+          users: page.users.map((row) =>
+            row.name === name ? withPatch(row, body) : row,
+          ),
+        },
+    );
+  }
+  const change: UseMutationOptions<
+    unknown,
+    Error,
+    PatchUserBody,
+    { turn: number; borrowed: boolean }
+  > = {
     mutationFn: (body: PatchUserBody) => patchUser(name, body),
-    // Optimistic for role, display, Reflection and state: apply to the panel
-    // and to every cached page, roll back on refusal, resettle from the server.
+    // Optimistic for role, display, Reflection and state: shown at once,
+    // taken back on refusal, resettled from the server.
     onMutate: async (body) => {
       const part = partOfPatch(body);
       ask(part);
       const turn = (sent.current[part] ?? 0) + 1;
       sent.current[part] = turn;
-      await queryClient.cancelQueries({ queryKey: USERS_QUERY_KEY });
       const one = queryClient.getQueryData<AccountDetail | null>(userKey(name));
-      const pages = queryClient.getQueriesData<UsersPage>({
-        queryKey: [...USERS_QUERY_KEY, "page"],
-      });
       const current = one ?? account.data;
-      if (current) {
-        queryClient.setQueryData<AccountDetail>(userKey(name), {
-          ...current,
-          user: withPatch(current.user, body),
-        });
-      }
-      queryClient.setQueriesData<UsersPage>(
-        { queryKey: [...USERS_QUERY_KEY, "page"] },
-        (page) =>
-          page && {
-            ...page,
-            users: page.users.map((row) =>
-              row.name === name ? withPatch(row, body) : row,
-            ),
-          },
-      );
-      return { one, pages, turn };
+      if (current) held.current[part] ??= valueOfPart(current.user, part);
+      await queryClient.cancelQueries({ queryKey: USERS_QUERY_KEY });
+      // A panel still on the table's row has no copy of its own yet.
+      if (!one && current) queryClient.setQueryData(userKey(name), current);
+      show(body);
+      return { turn, borrowed: !one };
     },
-    onSuccess: (_saved, body, context) => {
+    onSuccess: (_saved, body, { turn }) => {
       const part = partOfPatch(body);
+      if (sent.current[part] !== turn) {
+        // The server has this one now, should the newer one be refused.
+        if (held.current[part]) held.current[part] = body;
+        return;
+      }
+      held.current[part] = undefined;
       // Nothing to say to somebody who left the panel: the list shows it.
-      if (!here.current || sent.current[part] !== context.turn) return;
+      if (!here.current) return;
       answer(part, {
         kind: "done",
         text:
@@ -212,23 +237,26 @@ export function UserDetail({
             : "Saved",
       });
     },
-    onError: (error: Error, body, context) => {
+    onError: (error, body, context) => {
+      const part = partOfPatch(body);
       if (context) {
-        // A panel still on the table's row had no copy of its own: drop the
-        // optimistic one, and the rolled back row shows through again.
-        if (context.one === undefined) {
+        if (sent.current[part] !== context.turn) return;
+        const before = held.current[part];
+        held.current[part] = undefined;
+        if (before) show(before);
+        // Drop the borrowed copy, and the row shows through again.
+        if (context.borrowed) {
           queryClient.removeQueries({ queryKey: userKey(name), exact: true });
-        } else {
-          queryClient.setQueryData(userKey(name), context.one);
-        }
-        for (const [key, page] of context.pages) {
-          queryClient.setQueryData(key, page);
         }
       }
-      answer(partOfPatch(body), problemOf(error));
+      answer(part, problemOf(error));
     },
     onSettled: () => void invalidate(),
-  });
+  };
+  const patch = useMutation(change);
+  // A mutation of its own: `isPending` tells about the latest change only, and
+  // a new role must not free the state button while a deactivate runs.
+  const patchState = useMutation(change);
 
   // Beside the mutation and not its variable: the mutation cache keeps
   // variables after the answer.
@@ -385,10 +413,12 @@ export function UserDetail({
           heading={heading}
           isSelf={isSelf}
           answers={answers}
-          onPatch={(body) => patch.mutateAsync(body)}
-          changingState={
-            patch.isPending && typeof patch.variables.disabled === "boolean"
+          onPatch={(body) =>
+            (partOfPatch(body) === "state" ? patchState : patch).mutateAsync(
+              body,
+            )
           }
+          changingState={patchState.isPending}
           onReset={(password) => {
             newPassword.current = password;
             return reset.mutateAsync();
@@ -463,6 +493,15 @@ function AccountFields({
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const lastSeen = account.last_seen ?? null;
   const deactivating = question.asking !== null && !account.disabled;
+  // Deactivated from elsewhere while the question was open: it goes for good
+  // and does not come back with a reactivate.
+  const answeredElsewhere = question.asking !== null && account.disabled;
+  const closeQuestion = question.close;
+  useEffect(() => {
+    if (answeredElsewhere) {
+      closeQuestion(false, document.activeElement !== document.body);
+    }
+  });
 
   /** Send a change whose answer, good or bad, is said in its part. */
   function change(body: PatchUserBody) {
@@ -619,6 +658,7 @@ function AccountFields({
               onClick={(event) => {
                 if (changingState) return;
                 if (account.disabled) {
+                  question.close();
                   change({ disabled: false });
                 } else {
                   question.ask("deactivate", event.currentTarget);
@@ -640,7 +680,8 @@ function AccountFields({
             pending={changingState}
             details={
               <p id={deactivateText} className="text-sm wrap-anywhere">
-                Signs {account.name} out and ends the agent connections.
+                Signs {account.name} out and ends the agent connections. Its
+                tokens work again after a reactivate.
               </p>
             }
             confirming

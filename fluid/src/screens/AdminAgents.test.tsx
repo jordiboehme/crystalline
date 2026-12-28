@@ -10,6 +10,7 @@
  * and an agent removed only after the second press.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -29,6 +30,17 @@ import {
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
   return { ...actual, api: vi.fn(), setCsrfToken: vi.fn() };
+});
+
+/** The client the app built, for the test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
 });
 
 const apiMock = vi.mocked(api);
@@ -807,7 +819,9 @@ describe("a shown token stays with what it is about", () => {
             const body = JSON.parse(init.body as string) as { name: string };
             if (body.name !== "ada" && body.name !== "eng") no("name taken");
             const made = { ...ada(), name: body.name, display: body.name };
-            const id = body.name === "ada" ? 9 : 10;
+            // The server never gives an id a second time.
+            const again = state.secret !== null;
+            const id = body.name !== "ada" ? 10 : again ? 11 : 9;
             made.tokens = [{ ...made.tokens[0]!, id }];
             state.agents = [...state.agents, made];
             return {
@@ -831,9 +845,11 @@ describe("a shown token stays with what it is about", () => {
           };
         },
         "/agents/ada": () => {
+          const answer = state.remove();
           state.agents = state.agents.filter((agent) => agent.name !== "ada");
-          return state.remove();
+          return answer;
         },
+        "/agents/nightly": () => state.remove(),
         "/agents/ada/tokens/9": () => undefined,
         "/agents/nightly/tokens": () => {
           if (state.refuse) no("two tokens are live");
@@ -964,6 +980,40 @@ describe("a shown token stays with what it is about", () => {
     await within(card).findByText("Revoked issued 2026-12-28 of nightly.");
     expect(within(card).queryByDisplayValue("cag_20")).toBeNull();
     expect(within(card).getByDisplayValue("cag_21")).toBeVisible();
+  });
+
+  it("no token enters the mutation cache, also not with a remove that is refused", async () => {
+    const state = live();
+    state.remove = () => {
+      throw new ApiProblem(409, "Conflict", "it holds drafts");
+    };
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Issue a token for nightly" }),
+    );
+    await within(card).findByDisplayValue("cag_20");
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada");
+    for (const name of ["nightly", "ada"]) {
+      await userEvent.click(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: `Confirm remove of ${name}` }),
+      );
+      await waitFor(() => {
+        expect(screen.getAllByText("it holds drafts").length).toBe(
+          name === "ada" ? 2 : 1,
+        );
+      });
+    }
+    // Refused, so both are live and still shown.
+    expect(screen.getByDisplayValue("cag_20")).toBeVisible();
+    expect(screen.getByDisplayValue("cag_ada")).toBeVisible();
+    const kept = JSON.stringify(built.client?.getMutationCache().getAll());
+    expect(kept).toContain("it holds drafts");
+    expect(kept).not.toContain("cag_");
   });
 
   it("a remove that is answered late leaves the token of a new agent with the name", async () => {

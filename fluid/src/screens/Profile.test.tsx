@@ -594,6 +594,7 @@ function tokenServer() {
   const byId: Record<string, Answer> = {};
   for (const id of [3, 10, 11, 12]) {
     const drop = () => {
+      if (state.refusal) throw state.refusal;
       state.rows = state.rows.filter((one) => one.id !== id);
     };
     byId[`/me/mcp-tokens/${String(id)}`] = drop;
@@ -838,6 +839,58 @@ describe("the agent access card", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "laptop: no such MCP token",
     );
+  });
+
+  it.each(["rotate", "revoke"])(
+    "takes a shown token away when the %s says it is gone",
+    async (verb) => {
+      const state = tokenServer();
+      renderApp("/profile");
+      await userEvent.type(await screen.findByLabelText("Label"), "ci");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Issue token" }),
+      );
+      await screen.findByDisplayValue("cmt_10");
+      const name = verb === "rotate" ? "Rotate ci" : "Revoke ci";
+
+      // Another refusal leaves it: the token is live.
+      state.refusal = new ApiProblem(409, "conflict", "not now");
+      await press(name, `Confirm ${verb} ci`);
+      await screen.findByText("not now");
+      expect(screen.getByDisplayValue("cmt_10")).toBeVisible();
+
+      state.refusal = new ApiProblem(404, "not found", "no such MCP token");
+      await press(name, `Confirm ${verb} ci`);
+      await screen.findByText("no such MCP token");
+      expect(screen.queryByDisplayValue("cmt_10")).toBeNull();
+    },
+  );
+
+  it("a press below an open question is not lost and keeps the focus", async () => {
+    tokenServer();
+    renderApp("/profile");
+    const rotate = (
+      await screen.findAllByRole("button", { name: /^Rotate / })
+    )[0]!;
+    await userEvent.click(rotate);
+    const question = /The agent that uses this token/;
+    expect(screen.getByText(question)).toBeVisible();
+    const below = screen.getByLabelText("Label");
+    const user = userEvent.setup();
+    await user.pointer({ keys: "[MouseLeft>]", target: below });
+    // Still there, so nothing moves under the pointer.
+    expect(screen.getByText(question)).toBeVisible();
+    await user.pointer({ keys: "[/MouseLeft]", target: below });
+    await waitFor(() => {
+      expect(screen.queryByText(question)).toBeNull();
+    });
+    expect(below).toHaveFocus();
+
+    // The same button again asks again.
+    await userEvent.click(rotate);
+    await userEvent.click(rotate);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.getByText(question)).toBeVisible();
   });
 
   it("shows the token of a rotate whose row is gone when the answer comes", async () => {
@@ -1774,7 +1827,14 @@ describe("the SSO identity card", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Unlink https://old.example" }),
     );
-    expect(screen.getByText(/another identity in this list/)).toBeVisible();
+    const question = screen.getByText(
+      "This identity no longer signs you in to this account. The account has no password, so make sure that another identity in this list still works.",
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Confirm unlink of https://old.example",
+      }),
+    ).toHaveAttribute("aria-describedby", question.id);
     expect(screen.queryByText(/only way in/i)).toBeNull();
   });
 

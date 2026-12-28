@@ -145,8 +145,12 @@ export function DestructiveAction({
   harmless?: boolean;
   /** The confirmation's state, for a parent that arms it from elsewhere. */
   confirming?: boolean;
-  /** Told whenever the confirmation opens or closes, controlled or not. */
-  onConfirmingChange?: (confirming: boolean) => void;
+  /**
+   * Told whenever the confirmation opens or closes, controlled or not.
+   * `left` is true when it closes because the person went on to another
+   * control, which then keeps the focus.
+   */
+  onConfirmingChange?: (confirming: boolean, left?: boolean) => void;
   /** An extra control rendered between trigger and confirm, e.g. a text field. */
   children?: (value: string, setValue: (value: string) => void) => ReactNode;
   onConfirm: (value: string) => void;
@@ -164,13 +168,57 @@ export function DestructiveAction({
   // would offer a press the trigger itself refuses.
   const open = (confirming ?? ownConfirming) && disabledReason === undefined;
 
-  function setOpen(next: boolean) {
+  function setOpen(next: boolean, left = false) {
     // The parent hears about it either way; only an uncontrolled caller's
     // flag lives here, so a controlled one cannot end up with two answers.
     if (confirming === undefined) {
       setOwnConfirming(next);
     }
-    onConfirmingChange?.(next);
+    if (left) onConfirmingChange?.(next, true);
+    else onConfirmingChange?.(next);
+  }
+
+  // A press on a control further down closes this question at the mousedown,
+  // the page moves up, and the mouseup lands beside the control: the press is
+  // lost. So a question that a press closes waits until that press is over.
+  // `mousedown` and not `pointerdown`: a tap moves the focus only with the
+  // mouse events that follow it.
+  const pressing = useRef(false);
+  const cancelLeave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = () => {
+      pressing.current = true;
+    };
+    const up = () => {
+      pressing.current = false;
+    };
+    document.addEventListener("mousedown", down, true);
+    document.addEventListener("mouseup", up, true);
+    return () => {
+      document.removeEventListener("mousedown", down, true);
+      document.removeEventListener("mouseup", up, true);
+      pressing.current = false;
+      cancelLeave.current?.();
+    };
+  }, [open]);
+
+  function leaveAfterPress(box: HTMLElement) {
+    cancelLeave.current?.();
+    let timer: number | undefined;
+    const over = () => {
+      // After the click, which follows the mouseup at once.
+      timer = window.setTimeout(() => {
+        cancelLeave.current = null;
+        if (!box.contains(document.activeElement)) setOpen(false, true);
+      }, 0);
+    };
+    document.addEventListener("mouseup", over, { once: true, capture: true });
+    cancelLeave.current = () => {
+      document.removeEventListener("mouseup", over, true);
+      window.clearTimeout(timer);
+      cancelLeave.current = null;
+    };
   }
 
   // `aria-disabled`, not `disabled`, on both buttons below: `disabled` takes
@@ -258,7 +306,8 @@ export function DestructiveAction({
           next.tabIndex >= 0 &&
           focusLeft(event.currentTarget, next)
         ) {
-          setOpen(false);
+          if (pressing.current) leaveAfterPress(event.currentTarget);
+          else setOpen(false, true);
         }
       }}
     >

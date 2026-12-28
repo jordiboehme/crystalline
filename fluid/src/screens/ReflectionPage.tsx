@@ -833,9 +833,9 @@ function PageBody({
                 confirmLabel="Confirm delete"
                 hideTrigger
                 confirming={confirmingDelete}
-                onConfirmingChange={(open) => {
+                onConfirmingChange={(open, left) => {
                   setConfirmingDelete(open);
-                  if (!open) {
+                  if (!open && !left) {
                     moreRef.current?.focus();
                   }
                 }}

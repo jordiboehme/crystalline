@@ -20,11 +20,12 @@ export function useQuestion<Name extends string>() {
     setAsking(name);
   }
 
-  function close() {
+  /** `left`: the person went on to another control, which keeps the focus. */
+  function close(_open = false, left = false) {
+    // A press on the button that asked asks again, so the question stays.
+    if (left && document.activeElement === asked.current) return;
     setAsking(null);
-    // While the focus moves from the question to another control it is on
-    // the body: the person chose that control, so it stays with them.
-    if (document.activeElement !== document.body) asked.current?.focus();
+    if (!left) asked.current?.focus();
   }
 
   return { asking, ask, close };

@@ -227,11 +227,18 @@ export default function AdminAgents() {
                   }}
                   onRemoving={() => {
                     setRemoved(null);
-                    return made.filter((one) => one.agent === agent.name);
+                    return made
+                      .filter((one) => one.agent === agent.name)
+                      .map((one) => one.id);
                   }}
                   onRemoved={(ended) => {
                     setRemoved(agent.name);
-                    setMade((old) => old.filter((one) => !ended.includes(one)));
+                    setMade((old) =>
+                      old.filter(
+                        (one) =>
+                          one.agent !== agent.name || !ended.includes(one.id),
+                      ),
+                    );
                     listHeading.current?.focus();
                     void refresh();
                   }}
@@ -504,8 +511,8 @@ function AgentCard({
    * The remove is being sent. Answers the tokens the form shows that end with
    * the agent: one made under the same name before the answer is not of them.
    */
-  onRemoving: () => ShownToken[];
-  onRemoved: (ended: ShownToken[]) => void;
+  onRemoving: () => number[];
+  onRemoved: (ended: number[]) => void;
 }) {
   const ids = useId();
   const [label, setLabel] = useState("");
@@ -569,11 +576,12 @@ function AgentCard({
     mutationFn: () => removeAgent(agent.name),
     onMutate: () => {
       setAnswer(null);
-      return [...issued, ...onRemoving()];
+      // The ids only: the mutation cache keeps what this returns.
+      return [...issued.map((one) => one.id), ...onRemoving()];
     },
     onSuccess: (_done, _none, ended) => {
       // The card stays when an agent of the same name is there again.
-      setIssued((old) => old.filter((one) => !ended.includes(one)));
+      setIssued((old) => old.filter((one) => !ended.includes(one.id)));
       onRemoved(ended);
     },
     onError: (error: Error) => {

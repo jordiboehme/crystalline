@@ -837,7 +837,8 @@ describe("an account's detail panel", () => {
     });
     await userEvent.click(button);
     expect(sent).toEqual([]);
-    const text = "Signs nora out and ends the agent connections.";
+    const text =
+      "Signs nora out and ends the agent connections. Its tokens work again after a reactivate.";
     expect(within(panel).getByText(text)).toBeVisible();
     await userEvent.click(within(panel).getByRole("button", { name: "Keep" }));
     expect(button).toHaveFocus();
@@ -859,6 +860,121 @@ describe("an account's detail panel", () => {
       await within(panel).findByText("Reactivated Nora (nora)."),
     ).toBeVisible();
     expect(sent).toEqual([{ disabled: true }, { disabled: false }]);
+  });
+
+  it("a deactivate question does not come back after a deactivate from elsewhere", async () => {
+    let disabled = false;
+    serveAs(
+      "admin",
+      {
+        "/users/nora": () => {
+          disabled = false;
+          return { user: account("nora") };
+        },
+      },
+      {
+        nora: () => ({
+          ...detailOf("nora"),
+          user: { ...account("nora"), disabled },
+        }),
+      },
+    );
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(button);
+    disabled = true;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+    await waitFor(() => {
+      expect(button).toHaveAccessibleName("Reactivate nora");
+    });
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await within(panel).findByText("Reactivated Nora (nora).");
+    expect(button).toHaveAccessibleName("Deactivate nora");
+    expect(
+      within(panel).queryByRole("button", { name: /^Confirm deactivate/ }),
+    ).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  it("holds the state button while a deactivate runs, also when the role changes", async () => {
+    const state = held();
+    serveAs("admin", {
+      "/users/nora": (_path, init) =>
+        (init?.body as string).includes("disabled")
+          ? state.answer()
+          : { user: { ...account("nora"), role: "viewer" } },
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(button);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm deactivate of nora" }),
+    );
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Role for nora" }),
+      "viewer",
+    );
+    await within(panel).findByText("Saved");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    state.give({ user: { ...account("nora"), disabled: true } });
+    await waitFor(() => {
+      expect(button).toHaveAttribute("aria-disabled", "false");
+    });
+  });
+
+  it("says nothing of a refused role while a newer one is on its way", async () => {
+    const patch = held();
+    serveAs("admin", { "/users/eddy": () => patch.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.refuse();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(panel).queryByRole("alert")).toBeNull();
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    expect(await within(panel).findByText("Saved")).toBeVisible();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("goes back to the role the server has when two changes are refused", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        // Only the first read answers, so what shows is the rollback.
+        eddy: () =>
+          reads++ === 0 ? detailOf("eddy") : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await within(panel).findByText("No drafts.");
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.refuse();
+    patch.refuse();
+    await within(panel).findByRole("alert");
+    expect(select).toHaveValue("editor");
   });
 
   it("a changed role says Saved, a refused one goes back and says why", async () => {

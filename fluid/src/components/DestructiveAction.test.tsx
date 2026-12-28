@@ -9,7 +9,7 @@
  * control's own and a parent's.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -270,6 +270,35 @@ describe("the destructive action", () => {
     // Giving up is the caller's to hear about: it owns the control that
     // armed this, and the focus that goes back to it.
     expect(onConfirmingChange).toHaveBeenCalledWith(false);
+  });
+
+  it("closes for a press elsewhere only after it, so the page does not move under it", async () => {
+    render(
+      <>
+        <DestructiveAction
+          label="Remove"
+          confirmLabel="Confirm remove"
+          pending={false}
+          onConfirm={vi.fn()}
+        />
+        <button type="button">Below</button>
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const below = screen.getByRole("button", { name: "Below" });
+    const user = userEvent.setup();
+    await user.pointer({ keys: "[MouseLeft>]", target: below });
+    expect(below).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Confirm remove" }),
+    ).toBeInTheDocument();
+    await user.pointer({ keys: "[/MouseLeft]", target: below });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Confirm remove" }),
+      ).toBeNull();
+    });
+    expect(below).toHaveFocus();
   });
 
   it("stays armed when focus moves to an ancestor, as Safari does on a click", async () => {

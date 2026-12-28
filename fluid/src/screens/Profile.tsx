@@ -791,7 +791,7 @@ function SsoIdentityCard({ user }: { user: User }) {
         </p>
       ) : links.length > 0 ? (
         <ul className="flex flex-col gap-2">
-          {links.map((link: IdentityLink) => (
+          {links.map((link: IdentityLink, at) => (
             <li
               key={link.issuer}
               className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 dark:border-slate-800"
@@ -816,15 +816,15 @@ function SsoIdentityCard({ user }: { user: User }) {
                 ariaLabel={`Unlink ${link.issuer}`}
                 confirmLabel="Confirm unlink"
                 confirmAriaLabel={`Confirm unlink of ${link.issuer}`}
-                confirmDescribedBy={unlinkText}
+                confirmDescribedBy={`${unlinkText}-${String(at)}`}
                 pending={unlink.isPending}
                 details={
-                  <p id={unlinkText} className="text-sm">
+                  <p id={`${unlinkText}-${String(at)}`} className="text-sm">
                     {onlyWayIn
                       ? "This identity is your only way in. The server refuses to unlink it while the account has no password."
                       : hasPassword
                         ? "This identity no longer signs you in to this account. Sign in with your password then."
-                        : "This identity no longer signs you in to this account. Sign in with another identity in this list then."}
+                        : "This identity no longer signs you in to this account. The account has no password, so make sure that another identity in this list still works."}
                   </p>
                 }
                 onConfirm={() => {
@@ -1479,6 +1479,12 @@ export function AgentAccessCard() {
                       });
                     }}
                     onRefused={(error) => {
+                      // Gone on the server, so what is shown is dead.
+                      if (error instanceof ApiProblem && error.status === 404) {
+                        setReveal((old) =>
+                          old.filter((one) => one.id !== token.id),
+                        );
+                      }
                       setAnswer({ at: token, notice: problemOf(error) });
                     }}
                     onSettled={() => void invalidate()}
