@@ -353,7 +353,7 @@ pub enum EngineError {
     /// A referenced domain is not registered. The one variant for every
     /// unknown name: another one would tell a hidden domain from a name
     /// nobody registered. The engine builds it with
-    /// [`Engine::unknown_domain_error`] only.
+    /// `Engine::unknown_domain_error` only.
     #[error("{}", unknown_domain_text(.domain, .registered, .config.as_ref()))]
     UnknownDomain {
         /// The requested domain.

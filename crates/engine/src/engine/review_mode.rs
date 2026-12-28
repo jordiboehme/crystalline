@@ -1565,7 +1565,7 @@ impl Engine {
     /// the same per-name lock this verb would need to hold across its own
     /// tail, which is a cross-verb change out of scope here. On a daemon the
     /// next look at the config file repairs it: the name is noted as freed
-    /// ([`Engine::note_freed_name`]), so a domain the file holds under it is
+    /// (`Engine::note_freed_name`), so a domain the file holds under it is
     /// taken in and synced anew.
     ///
     /// [`Engine::domain_admin`] narrows the window without closing it, and it
