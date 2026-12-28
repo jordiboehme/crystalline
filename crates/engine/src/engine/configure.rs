@@ -1835,6 +1835,7 @@ mod unreadable_file_tests {
     use super::*;
     use crate::failure_watch::tests::capture;
     use crystalline_index::TursoStore;
+    use crystalline_remote::reflections_takeover::HomeKey;
 
     /// A caller who is not the owner is sent to the log, so the log has the
     /// path and the reason, without the value.
@@ -1876,9 +1877,9 @@ mod unreadable_file_tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }
 
-    /// Three places keep the text of an error, and other people read it there
-    /// later: the last pull, a restore and a takeover. None of them keeps
-    /// what only the owner was told.
+    /// Four places keep the text of an error, and other people read it there
+    /// later: the last pull, a restore, a takeover and a move of the evolve
+    /// home. None of them keeps what only the owner was told.
     #[tokio::test]
     async fn a_kept_error_does_not_say_what_only_the_owner_was_told() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1910,7 +1911,9 @@ mod unreadable_file_tests {
             engine.settle_restore_attempt("restored", &failed, now);
             let Err(error) = failed else { unreachable!() };
             let failed = Err(error);
-            engine.settle_takeover_step("taken", &failed, now);
+            for key in HomeKey::ALL {
+                engine.settle_takeover_step("taken", key, &failed, now);
+            }
             assert_eq!(
                 engine.origin_poller.last_result("pulled").unwrap().0,
                 crate::poller::DomainPollOutcome::Error(kept.to_string())
@@ -1919,6 +1922,8 @@ mod unreadable_file_tests {
                 let errors = engine.restore_errors.lock().unwrap();
                 assert_eq!(errors[domain], kept, "{domain}");
             }
+            let errors = engine.takeovers.move_errors.lock().unwrap();
+            assert_eq!(errors["taken"], kept);
         }
     }
 }

@@ -21,6 +21,9 @@
 //! The pass asks before every write whether it still may
 //! ([`Engine::takeover_may_work`]), and the status says why when it may not.
 //!
+//! A move of the evolve home alone takes the same steps up to the merge, with
+//! a record, a wait and an error of its own: [`HomeKey`] says which home moves.
+//!
 //! A swap of the folder and an index pass never overlap ([`Takeovers`]); the
 //! file work is in [`swap`].
 
@@ -104,8 +107,8 @@ struct Begun {
 }
 
 enum Left {
-    /// Send the change of the home to GitHub as this admin.
-    SendHome(ShareActor),
+    /// Send the change of this home to GitHub as this admin.
+    SendHome(HomeKey, ShareActor),
     /// Replace the Reflection folder with the backup.
     Restore,
 }
@@ -120,11 +123,15 @@ struct Ask {
 /// A lock of its own for each domain.
 type PerDomain<L> = std::sync::Mutex<HashMap<String, Arc<L>>>;
 
-/// What the takeovers keep in memory. All of it can be lost: the records on
-/// disk say where each one stands.
+/// What the takeovers and the moves of the evolve home keep in memory. All of
+/// it can be lost: the records on disk say where each one stands.
 #[derive(Default)]
 pub(super) struct Takeovers {
-    asks: std::sync::Mutex<HashMap<String, Ask>>,
+    asks: std::sync::Mutex<HashMap<(String, HomeKey), Ask>>,
+    /// The error of the last failed step of a move of the evolve home, by
+    /// domain. A takeover's is in `Engine::restore_errors`, which
+    /// `crystalline status` reads as a restore's.
+    pub(super) move_errors: std::sync::Mutex<HashMap<String, String>>,
     /// Held by whoever starts, continues, cancels or resolves, so two admins
     /// never open two pull requests.
     steps: PerDomain<tokio::sync::Mutex<()>>,
@@ -170,39 +177,49 @@ impl Takeovers {
         self.swap_gate(domain).try_read_owned().ok()
     }
 
-    fn waits(&self, domain: &str, now: Instant) -> bool {
+    fn waits(&self, domain: &str, key: HomeKey, now: Instant) -> bool {
         let asks = self.asks.lock().unwrap();
-        asks.get(domain).is_some_and(|ask| now < ask.at)
+        asks.get(&(domain.to_string(), key))
+            .is_some_and(|ask| now < ask.at)
     }
 
-    fn asked(&self, domain: &str, now: Instant) {
+    fn asked(&self, domain: &str, key: HomeKey, now: Instant) {
         let ask = Ask {
             at: now + ASK_EVERY,
             failures: 0,
         };
-        self.asks.lock().unwrap().insert(domain.to_string(), ask);
+        let mut asks = self.asks.lock().unwrap();
+        asks.insert((domain.to_string(), key), ask);
     }
 
-    fn failed(&self, domain: &str, now: Instant) {
+    fn failed(&self, domain: &str, key: HomeKey, now: Instant) {
         let mut asks = self.asks.lock().unwrap();
-        let failures = asks.get(domain).map_or(0, |ask| ask.failures);
+        let of = (domain.to_string(), key);
+        let failures = asks.get(&of).map_or(0, |ask| ask.failures);
         let wait = RETRY_AFTER.saturating_mul(1u32 << failures.min(16));
         let ask = Ask {
             at: now + wait.min(RETRY_MAX),
             failures: failures + 1,
         };
-        asks.insert(domain.to_string(), ask);
+        asks.insert(of, ask);
     }
 
-    fn forget(&self, domain: &str) {
-        self.asks.lock().unwrap().remove(domain);
+    fn forget(&self, domain: &str, key: HomeKey) {
+        let mut asks = self.asks.lock().unwrap();
+        asks.remove(&(domain.to_string(), key));
     }
 
     /// The domain `old` is now called `new`.
     pub(super) fn rename(&self, old: &str, new: &str) {
         let mut asks = self.asks.lock().unwrap();
-        if let Some(ask) = asks.remove(old) {
-            asks.insert(new.to_string(), ask);
+        for key in HomeKey::ALL {
+            if let Some(ask) = asks.remove(&(old.to_string(), key)) {
+                asks.insert((new.to_string(), key), ask);
+            }
+        }
+        let mut errors = self.move_errors.lock().unwrap();
+        if let Some(error) = errors.remove(old) {
+            errors.insert(new.to_string(), error);
         }
     }
 
@@ -246,6 +263,39 @@ fn waits_for_home(step: &Step) -> bool {
     )
 }
 
+/// The record of the move of the home `key` names, while it waits for this
+/// server to be that home.
+fn waiting_move(dir: &Path, key: HomeKey) -> Option<Takeover> {
+    takeover::read_move(dir, key)
+        .ok()
+        .flatten()
+        .filter(|r| waits_for_home(&r.step))
+}
+
+/// The home of `domain` that `key` names, as a sentence says it.
+fn home_of(key: HomeKey, domain: &str) -> String {
+    match key {
+        HomeKey::Reflection => format!("home of the Reflection of '{domain}'"),
+        HomeKey::Evolve => format!("evolve home of '{domain}'"),
+    }
+}
+
+/// What a sentence calls the change of the home `key` names.
+fn change_of(key: HomeKey) -> &'static str {
+    match key {
+        HomeKey::Reflection => "takeover",
+        HomeKey::Evolve => "move",
+    }
+}
+
+/// What the log lines about the change of the home `key` names start with.
+fn log_name(key: HomeKey) -> &'static str {
+    match key {
+        HomeKey::Reflection => "reflection takeover",
+        HomeKey::Evolve => "evolve home move",
+    }
+}
+
 /// The account a record names, for a step that runs without the admin.
 fn admin(by: &str) -> ShareActor {
     if by == OWNER_IDENTITY_NAME {
@@ -267,20 +317,22 @@ fn homes(text: &str) -> (Option<String>, Option<String>) {
     )
 }
 
-/// The MANIFEST `text` with `new_home` as the Reflection home. The evolve
-/// home goes along only when it was the same server.
-fn move_home(text: &str, new_home: &str) -> std::result::Result<String, RemoteError> {
+/// The MANIFEST `text` with `new_home` as the home `key` names. With the
+/// Reflection home the evolve home goes along, but only when it was the same
+/// server.
+fn move_home(text: &str, key: HomeKey, new_home: &str) -> std::result::Result<String, RemoteError> {
     let (old_home, evolve_home) = homes(text);
-    if old_home.as_deref() == Some(new_home) {
+    if key.home_of(text).as_deref() == Some(new_home) {
         return Ok(text.to_string());
     }
-    let mut out = set_frontmatter_field(text, crystalline_core::REFLECTION_HOME_KEY, new_home);
-    if evolve_home.is_some() && evolve_home == old_home {
+    let line = key.manifest_key();
+    let mut out = set_frontmatter_field(text, line, new_home);
+    if key == HomeKey::Reflection && evolve_home.is_some() && evolve_home == old_home {
         out = set_frontmatter_field(&out, crystalline_core::EVOLVE_HOME_KEY, new_home);
     }
-    if homes(&out).0.as_deref() != Some(new_home) {
+    if key.home_of(&out).as_deref() != Some(new_home) {
         return Err(RemoteError::Refused(format!(
-            "the frontmatter of the MANIFEST.md on GitHub cannot be changed here; set reflection_home to {new_home} there by hand"
+            "the frontmatter of the MANIFEST.md on GitHub cannot be changed here; set {line} to {new_home} there by hand"
         )));
     }
     Ok(out)
@@ -316,8 +368,9 @@ fn no_backup(domain: &str) -> EngineError {
     ))
 }
 
-/// Why a takeover ended that found another home on GitHub.
-fn superseded(domain: &str, home: Option<&str>, left_open: Option<u64>) -> String {
+/// Why a takeover, or a move of the evolve home, ended that found another home
+/// on GitHub.
+fn superseded(key: HomeKey, domain: &str, home: Option<&str>, left_open: Option<u64>) -> String {
     let names = match home {
         Some(home) => format!("names {home} as"),
         None => "names no server as".to_string(),
@@ -325,12 +378,18 @@ fn superseded(domain: &str, home: Option<&str>, left_open: Option<u64>) -> Strin
     let open = left_open
         .map(|number| {
             format!(
-                "; pull request #{number} of this takeover is still open, so close it on GitHub"
+                "; pull request #{number} of this {} is still open, so close it on GitHub",
+                change_of(key)
             )
         })
         .unwrap_or_default();
+    let ended = match key {
+        HomeKey::Reflection => "the takeover ended and nothing was replaced",
+        HomeKey::Evolve => "the move ended and nothing was changed here",
+    };
     format!(
-        "MANIFEST.md on GitHub {names} the home of the Reflection of '{domain}' now, so the takeover ended and nothing was replaced; start it again if this server should be the home{open}"
+        "MANIFEST.md on GitHub {names} the {} now, so {ended}; start it again if this server should be the home{open}",
+        home_of(key, domain)
     )
 }
 
@@ -352,10 +411,12 @@ fn not_what_was_confirmed(domain: &str, mode: &str, home: Option<&str>) -> Engin
 }
 
 /// The step changed under the caller: a pull or another admin was faster.
-fn went_on(domain: &str) -> EngineError {
-    EngineError::Conflict(format!(
-        "the takeover of '{domain}' went on meanwhile; look at it again"
-    ))
+fn went_on(key: HomeKey, domain: &str) -> EngineError {
+    let change = match key {
+        HomeKey::Reflection => format!("takeover of '{domain}'"),
+        HomeKey::Evolve => format!("move of the {}", home_of(key, domain)),
+    };
+    EngineError::Conflict(format!("the {change} went on meanwhile; look at it again"))
 }
 
 fn not_connected(domain: &str) -> EngineError {
@@ -377,7 +438,10 @@ impl Engine {
         let entry = self.domain_entry(domain)?;
         let mode = self.takeover_mode(domain, &entry);
         let refusal = match mode {
-            Some(_) => self.takeover_allowed(domain).await.err(),
+            Some(_) => self
+                .takeover_allowed(domain, HomeKey::Reflection)
+                .await
+                .err(),
             None => None,
         };
         let mut out = json!({
@@ -424,18 +488,7 @@ impl Engine {
             // It started already: what keeps it is in `last_error`.
             out["refusal"] = Value::Null;
         }
-        // After the change landed a cancel is refused, and so it is while
-        // nothing may be written. A merge nobody has seen here yet refuses it
-        // too, and only GitHub knows of that one.
-        out["can_cancel"] = json!(
-            waits_for_home(&record.step)
-                && record.step != Step::HomeLanded
-                && !self.read_only
-                && self
-                    .refuse_read_only_flag(domain, &crate::scope::Scope::Unrestricted)
-                    .await
-                    .is_ok()
-        );
+        out["can_cancel"] = json!(self.can_cancel_move(domain, &record).await);
         out["old_home"] = json!(record.old_home);
         out["files"] = json!(record.files);
         out["set_aside"] = json!(
@@ -452,16 +505,21 @@ impl Engine {
         let progress = self.reflection_restore_progress(domain);
         out["last_error"] = progress["last_error"].clone();
         out["next_try"] = if waits_for_home(&record.step) {
-            self.next_takeover_ask(domain)
+            self.next_takeover_ask(domain, HomeKey::Reflection)
         } else {
             progress["next_try"].clone()
         };
         if let Step::Superseded { home, left_open } = &record.step {
-            out["last_error"] = json!(superseded(domain, home.as_deref(), *left_open));
+            out["last_error"] = json!(superseded(
+                HomeKey::Reflection,
+                domain,
+                home.as_deref(),
+                *left_open
+            ));
         }
         // It goes on by itself once the reason is gone, so there is no time.
         if (is_running(&record.step) || restore::is_pending(&dir))
-            && let Err(e) = self.takeover_may_work(domain).await
+            && let Err(e) = self.takeover_may_work(domain, HomeKey::Reflection).await
         {
             out["last_error"] = json!(e.to_string());
             out["next_try"] = Value::Null;
@@ -469,11 +527,25 @@ impl Engine {
         Ok(out)
     }
 
-    fn next_takeover_ask(&self, domain: &str) -> Value {
+    /// Whether a cancel has something to cancel in `record`. After the change
+    /// landed it is refused, and so it is while nothing may be written. A
+    /// merge nobody has seen here yet refuses it too, and only GitHub knows of
+    /// that one.
+    async fn can_cancel_move(&self, domain: &str, record: &Takeover) -> bool {
+        waits_for_home(&record.step)
+            && record.step != Step::HomeLanded
+            && !self.read_only
+            && self
+                .refuse_read_only_flag(domain, &crate::scope::Scope::Unrestricted)
+                .await
+                .is_ok()
+    }
+
+    fn next_takeover_ask(&self, domain: &str, key: HomeKey) -> Value {
         let now = Instant::now();
         let asks = self.takeovers.asks.lock().unwrap();
         let wait = asks
-            .get(domain)
+            .get(&(domain.to_string(), key))
             .and_then(|ask| ask.at.checked_duration_since(now))
             .and_then(|wait| i64::try_from(wait.as_secs()).ok());
         json!(wait.map(|secs| (time::now() + time::saturating_seconds(secs)).rfc3339_secs_z()))
@@ -490,7 +562,7 @@ impl Engine {
     pub async fn reflection_takeover_preview(&self, domain: &str) -> Result<Value> {
         let entry = self.domain_entry(domain)?;
         let mode = self.offered_takeover(domain, &entry)?;
-        self.takeover_allowed(domain).await?;
+        self.takeover_allowed(domain, HomeKey::Reflection).await?;
         let new_home = self.takeover_address()?;
         let provider = self.resolve_origin_provider()?;
         let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
@@ -588,7 +660,7 @@ impl Engine {
 
     async fn go_on_with(&self, domain: &str, begun: Begun) {
         match &begun.left {
-            Left::SendHome(actor) => self.send_new_home(domain, actor).await,
+            Left::SendHome(key, actor) => self.send_new_home(domain, *key, actor).await,
             Left::Restore => {
                 let now = Instant::now();
                 let attempt = match self.resolve_origin_provider() {
@@ -600,12 +672,13 @@ impl Engine {
         }
     }
 
-    /// The step lock of `domain`, or `None` once the step in the record is
-    /// `enough` for the caller's answer: who holds the lock may restore for
-    /// minutes.
+    /// The step lock of `domain`, or `None` once the step in the record of
+    /// `key` is `enough` for the caller's answer: who holds the lock may
+    /// restore for minutes.
     async fn step_lock_unless(
         &self,
         domain: &str,
+        key: HomeKey,
         enough: impl Fn(Option<&Step>) -> bool,
     ) -> Result<Option<OwnedMutexGuard<()>>> {
         let dir = self.origin_state_dir(domain)?;
@@ -616,28 +689,32 @@ impl Engine {
                 guard = &mut lock => return Ok(Some(guard)),
                 () = tokio::time::sleep(LOOK_EVERY) => {}
             }
-            let record = takeover::read(&dir).ok().flatten();
+            let record = takeover::read_move(&dir, key).ok().flatten();
             if enough(record.as_ref().map(|r| &r.step)) {
                 return Ok(None);
             }
         }
     }
 
-    /// The step lock for a start, or `None` when somebody else's takeover runs
-    /// or ran while this start waited. A wait for the pass or for a start that
-    /// was refused is no reason not to try.
-    async fn step_lock_for_start(&self, domain: &str) -> Result<Option<OwnedMutexGuard<()>>> {
+    /// The step lock for a start, or `None` when somebody else's takeover or
+    /// move of the same home runs or ran while this start waited. A wait for
+    /// the pass or for a start that was refused is no reason not to try.
+    async fn step_lock_for_start(
+        &self,
+        domain: &str,
+        key: HomeKey,
+    ) -> Result<Option<OwnedMutexGuard<()>>> {
         if let Ok(guard) = self.takeovers.step_lock(domain).try_lock_owned() {
             return Ok(Some(guard));
         }
         let dir = self.origin_state_dir(domain)?;
-        let record = || takeover::read(&dir).ok().flatten();
+        let record = || takeover::read_move(&dir, key).ok().flatten();
         let before = record();
         if before.as_ref().is_some_and(|r| is_running(&r.step)) {
             return Ok(None);
         }
         let guard = self
-            .step_lock_unless(domain, |step| step.is_some_and(is_running))
+            .step_lock_unless(domain, key, |step| step.is_some_and(is_running))
             .await?;
         Ok(guard.filter(|_| record() == before))
     }
@@ -652,7 +729,10 @@ impl Engine {
         by: &str,
     ) -> Result<Option<Begun>> {
         self.domain_entry(domain)?;
-        let Some(step) = self.step_lock_for_start(domain).await? else {
+        let Some(step) = self
+            .step_lock_for_start(domain, HomeKey::Reflection)
+            .await?
+        else {
             return Ok(None);
         };
         let entry = self.domain_entry(domain)?;
@@ -661,26 +741,11 @@ impl Engine {
         // One that cannot be read is written over, which is the way out.
         let before = takeover::read(&dir).ok().flatten();
         if let Some(before) = before.filter(|r| is_running(&r.step)) {
-            // One that waits for its change goes on with this admin's
-            // credential, which may be the one that works.
-            if !matches!(before.step, Step::ChangingHome | Step::SendingHome) {
-                return Ok(None);
-            }
-            self.takeover_allowed(domain).await?;
-            self.resolve_share_provider(&actor, &spec.repo).await?;
-            let next = Takeover {
-                by: by.to_string(),
-                ..before.clone()
-            };
-            self.move_takeover_step(&dir, &before.step, &next)?;
-            self.forget_failures(domain);
-            return Ok(Some(Begun {
-                left: Left::SendHome(actor),
-                _step: step,
-                _origin: None,
-            }));
+            return self
+                .resume_move(domain, &spec, &dir, before, actor, by, step)
+                .await;
         }
-        self.takeover_allowed(domain).await?;
+        self.takeover_allowed(domain, HomeKey::Reflection).await?;
         let new_home = self.takeover_address()?;
         if mode == "take_over" {
             // Before the record, or a takeover nobody can finish would wait.
@@ -740,26 +805,82 @@ impl Engine {
             self.same_registration(domain, &entry)?;
             takeover::save(&dir, &record)?;
             self.expect_restore_decision(domain);
-            self.forget_failures(domain);
+            self.forget_failures(domain, HomeKey::Reflection);
         }
         Ok(Some(Begun {
-            left: Left::SendHome(actor),
+            left: Left::SendHome(HomeKey::Reflection, actor),
+            _step: step,
+            _origin: None,
+        }))
+    }
+
+    /// A start while `before` runs, under the step lock `step`. One that waits
+    /// for its change goes on with this admin's credential, which may be the
+    /// one that works; `None` for one that is past it.
+    #[allow(clippy::too_many_arguments)]
+    async fn resume_move(
+        &self,
+        domain: &str,
+        spec: &OriginSpec,
+        dir: &Path,
+        before: Takeover,
+        actor: ShareActor,
+        by: &str,
+        step: OwnedMutexGuard<()>,
+    ) -> Result<Option<Begun>> {
+        if !matches!(before.step, Step::ChangingHome | Step::SendingHome) {
+            return Ok(None);
+        }
+        let key = before.key;
+        self.takeover_allowed(domain, key).await?;
+        self.resolve_share_provider(&actor, &spec.repo).await?;
+        let next = Takeover {
+            by: by.to_string(),
+            ..before.clone()
+        };
+        self.move_takeover_step(dir, &before.step, &next)?;
+        self.forget_failures(domain, key);
+        Ok(Some(Begun {
+            left: Left::SendHome(key, actor),
             _step: step,
             _origin: None,
         }))
     }
 
     /// Forget the last error and the wait it booked, for a new try.
-    fn forget_failures(&self, domain: &str) {
-        self.takeovers.forget(domain);
-        self.restore_errors.lock().unwrap().remove(domain);
+    fn forget_failures(&self, domain: &str, key: HomeKey) {
+        self.takeovers.forget(domain, key);
+        self.note_move_error(domain, key, None);
+    }
+
+    /// Keep `error` as the last one of the change of the home `key` names, or
+    /// forget it. `crystalline status` names a takeover's as the restore's,
+    /// so one of the evolve home has a place of its own.
+    fn note_move_error(&self, domain: &str, key: HomeKey, error: Option<String>) {
+        let errors = match key {
+            HomeKey::Reflection => &self.restore_errors,
+            HomeKey::Evolve => &self.takeovers.move_errors,
+        };
+        let mut errors = errors.lock().unwrap();
+        match error {
+            Some(error) => errors.insert(domain.to_string(), error),
+            None => errors.remove(domain),
+        };
+    }
+
+    /// Where the failures of the change of the home `key` names are counted.
+    fn home_failures(&self, key: HomeKey) -> &FailureWatch {
+        match key {
+            HomeKey::Reflection => &self.restore_failures,
+            HomeKey::Evolve => &self.move_failures,
+        }
     }
 
     /// Try the change of the home now and book what came of it.
-    async fn send_new_home(&self, domain: &str, actor: &ShareActor) {
+    async fn send_new_home(&self, domain: &str, key: HomeKey, actor: &ShareActor) {
         let now = Instant::now();
-        let changed = self.change_reflection_home(domain, actor).await;
-        self.settle_takeover_step(domain, &changed, now);
+        let changed = self.change_home(domain, key, actor).await;
+        self.settle_takeover_step(domain, key, &changed, now);
     }
 
     /// Whether `domain` is still what `entry` says, asked under its origin
@@ -790,10 +911,11 @@ impl Engine {
             .ok_or_else(|| not_connected(domain))
     }
 
-    /// Whether the pass may write for a takeover of `domain` right now, on
-    /// GitHub or in the folder. What was true at the start can change while a
-    /// takeover waits, and a restart can be a read-only one.
-    pub(super) async fn takeover_may_work(&self, domain: &str) -> Result<()> {
+    /// Whether the pass may write for a takeover of `domain` right now, or for
+    /// a move of its evolve home, on GitHub or in the folder. What was true at
+    /// the start can change while one waits, and a restart can be a read-only
+    /// one.
+    pub(super) async fn takeover_may_work(&self, domain: &str, key: HomeKey) -> Result<()> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
@@ -807,7 +929,7 @@ impl Engine {
         if let ContentSource::File { root } = self.read_source(domain) {
             require_mounted(domain, &root)?;
         }
-        if self.reflection_switch(domain) == ReflectionSwitch::Off {
+        if key == HomeKey::Reflection && self.reflection_switch(domain) == ReflectionSwitch::Off {
             return Err(EngineError::Refused(format!(
                 "the Reflection of '{domain}' is switched off, so its takeover waits; it goes on once the Reflection is on again"
             )));
@@ -826,26 +948,45 @@ impl Engine {
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
+        self.cancel_home_change(domain, HomeKey::Reflection, actor, by)
+            .await?;
+        self.reflection_takeover_status(domain).await
+    }
+
+    /// End a change of the home `key` names that is not on the connected
+    /// branch, see [`Engine::cancel_reflection_takeover`].
+    async fn cancel_home_change(
+        &self,
+        domain: &str,
+        key: HomeKey,
+        actor: ShareActor,
+        by: &str,
+    ) -> Result<()> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
         self.refuse_read_only_flag(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         let entry = self.domain_entry(domain)?;
-        if entry.origin.is_none() {
-            return Err(not_connected(domain));
-        }
         let nothing_waits = || {
-            EngineError::Refused(format!(
-                "no takeover of the Reflection of '{domain}' waits, so there is nothing to cancel"
-            ))
+            let change = match key {
+                HomeKey::Reflection => format!("takeover of the Reflection of '{domain}'"),
+                HomeKey::Evolve => format!("move of the {}", home_of(key, domain)),
+            };
+            EngineError::Refused(format!("no {change} waits, so there is nothing to cancel"))
         };
+        if entry.origin.is_none() {
+            return Err(match key {
+                HomeKey::Reflection => not_connected(domain),
+                HomeKey::Evolve => nothing_waits(),
+            });
+        }
         let _guard = self
-            .step_lock_unless(domain, |step| !step.is_some_and(waits_for_home))
+            .step_lock_unless(domain, key, |step| !step.is_some_and(waits_for_home))
             .await?
             .ok_or_else(nothing_waits)?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
-        let mut record = takeover::read(&dir)
+        let mut record = takeover::read_move(&dir, key)
             .map_err(as_refusal)?
             .filter(|r| waits_for_home(&r.step))
             .ok_or_else(nothing_waits)?;
@@ -870,7 +1011,7 @@ impl Engine {
                                 ..record.clone()
                             };
                             if !self.move_takeover_step(&dir, &record.step, &next)? {
-                                return Err(went_on(domain));
+                                return Err(went_on(key, domain));
                             }
                             record = next;
                             Some(number)
@@ -895,11 +1036,11 @@ impl Engine {
             closed?;
         }
         self.end_takeover_unchanged(domain, &dir, &record, Step::Declined)?;
-        tracing::info!(domain = %domain, by = %by, "reflection takeover: cancelled for {domain}");
+        tracing::info!(domain = %domain, by = %by, "{}: cancelled for {domain}", log_name(key));
         if takeover::has_branches(&dir) {
-            self.tidy_takeover_branches(domain, &dir).await;
+            self.tidy_takeover_branches(domain, &dir, key).await;
         }
-        self.reflection_takeover_status(domain).await
+        Ok(())
     }
 
     /// Refuse a cancel once the connected branch names this server, and also
@@ -911,15 +1052,22 @@ impl Engine {
         spec: &OriginSpec,
         record: &Takeover,
     ) -> Result<()> {
+        let key = record.key;
+        let new_home = format!("the new {}", home_of(key, domain));
         let text = takeover::manifest_text(provider, spec).await.map_err(|e| {
             EngineError::Refused(format!(
-                "the new home of the Reflection of '{domain}' may be on GitHub already, and GitHub cannot say right now ({e}); try again later"
+                "{new_home} may be on GitHub already, and GitHub cannot say right now ({e}); try again later"
             ))
         })?;
-        if homes(&text).0.as_deref() == Some(record.new_home.as_str()) {
-            return Err(EngineError::Refused(format!(
-                "the new home of the Reflection of '{domain}' is on GitHub already, so it cannot be cancelled; the restore runs next, and this stops it: crystalline reflect restore --skip {domain}"
-            )));
+        if key.home_of(&text).as_deref() == Some(record.new_home.as_str()) {
+            return Err(EngineError::Refused(match key {
+                HomeKey::Reflection => format!(
+                    "{new_home} is on GitHub already, so it cannot be cancelled; the restore runs next, and this stops it: crystalline reflect restore --skip {domain}"
+                ),
+                HomeKey::Evolve => {
+                    format!("{new_home} is on GitHub already, so the move cannot be cancelled")
+                }
+            }));
         }
         Ok(())
     }
@@ -968,7 +1116,9 @@ impl Engine {
         {
             tracing::warn!(
                 domain = %domain,
-                "reflection takeover: pull request #{number} of the ended takeover of {domain} could not be closed: {e}"
+                "{}: pull request #{number} of the ended {} of {domain} could not be closed: {e}",
+                log_name(record.key),
+                change_of(record.key)
             );
             left_open = Some(number);
         }
@@ -1013,7 +1163,7 @@ impl Engine {
             ))
         };
         let step = self
-            .step_lock_unless(domain, |step| {
+            .step_lock_unless(domain, HomeKey::Reflection, |step| {
                 !matches!(step, Some(Step::BackupHeld { .. }))
             })
             .await?
@@ -1024,7 +1174,7 @@ impl Engine {
             .map_err(as_refusal)?
             .filter(|r| matches!(r.step, Step::BackupHeld { .. }))
             .ok_or_else(not_held)?;
-        self.takeover_allowed(domain).await?;
+        self.takeover_allowed(domain, HomeKey::Reflection).await?;
         let provider = self.resolve_origin_provider()?;
         match choice {
             BackupChoice::RestoreAgain => {
@@ -1086,23 +1236,36 @@ impl Engine {
     /// `refusal`, and `home` is the old home also while a takeover runs. Asks
     /// GitHub nothing.
     pub async fn reflection_takeovers(&self) -> Result<Value> {
+        self.home_moves(HomeKey::Reflection).await
+    }
+
+    /// The domains with another server as the home `key` names, see
+    /// [`Engine::reflection_takeovers`].
+    async fn home_moves(&self, key: HomeKey) -> Result<Value> {
         let mut domains: Vec<(String, DomainEntry)> =
             self.registered_domain_entries().into_iter().collect();
         domains.sort_by(|a, b| a.0.cmp(&b.0));
         let mut out = Vec::new();
         for (domain, entry) in domains {
-            let Some(home) = self.taken_from(&domain, &entry) else {
-                continue;
+            let (home, status) = match key {
+                HomeKey::Reflection => {
+                    let Some(home) = self.taken_from(&domain, &entry) else {
+                        continue;
+                    };
+                    (home, self.reflection_takeover_status(&domain).await)
+                }
+                // Nothing starts a move of the evolve home yet.
+                HomeKey::Evolve => continue,
             };
-            let status = match self.reflection_takeover_status(&domain).await {
+            let status = match status {
                 Ok(status) => status,
                 // Removed since the names were read.
                 Err(EngineError::UnknownDomain { .. }) => continue,
                 Err(e) => json!({ "refusal": e.to_string() }),
             };
             let mut row = json!({ "domain": domain, "home": home });
-            for key in ["step", "refusal", "number", "url", "last_error", "next_try"] {
-                row[key] = status[key].clone();
+            for field in ["step", "refusal", "number", "url", "last_error", "next_try"] {
+                row[field] = status[field].clone();
             }
             row["can_cancel"] = json!(status["can_cancel"] == true);
             out.push(row);
@@ -1157,11 +1320,11 @@ impl Engine {
             })
     }
 
-    /// Why no takeover or restore may start on `domain` now, or nothing. Asks
-    /// GitHub nothing.
-    async fn takeover_allowed(&self, domain: &str) -> Result<()> {
+    /// Why no takeover or restore may start on `domain` now, or no move of its
+    /// evolve home, or nothing. Asks GitHub nothing.
+    async fn takeover_allowed(&self, domain: &str, key: HomeKey) -> Result<()> {
         let refused = |text: String| Err(EngineError::Refused(text));
-        self.takeover_may_work(domain).await?;
+        self.takeover_may_work(domain, key).await?;
         if !self.config.read().unwrap().github_enabled() {
             return Err(RemoteError::NotEnabled.into());
         }
@@ -1173,18 +1336,27 @@ impl Engine {
                 "'{domain}' is served by {host} right now; do this there"
             ))
         };
-        match self.reflection_state_before_restore(domain, false).await? {
-            ReflectionState::HostedElsewhere { label } => return another(label),
-            ReflectionState::Pending { engrams } => {
-                return refused(format!(
-                    "the Reflection folder of '{domain}' still holds engrams; move them out first: {}",
-                    engrams.join(", ")
-                ));
+        match key {
+            HomeKey::Reflection => {
+                match self.reflection_state_before_restore(domain, false).await? {
+                    ReflectionState::HostedElsewhere { label } => return another(label),
+                    ReflectionState::Pending { engrams } => {
+                        return refused(format!(
+                            "the Reflection folder of '{domain}' still holds engrams; move them out first: {}",
+                            engrams.join(", ")
+                        ));
+                    }
+                    _ => {}
+                }
+                if let Some(label) = self.confirm_reflection_host(domain).await? {
+                    return another(Some(label));
+                }
             }
-            _ => {}
-        }
-        if let Some(label) = self.confirm_reflection_host(domain).await? {
-            return another(Some(label));
+            HomeKey::Evolve => {
+                if !self.writes_domain_here(domain, false).await {
+                    return another(None);
+                }
+            }
         }
         if self.host_move_unresolved(domain).await {
             return refused(format!(
@@ -1201,7 +1373,10 @@ impl Engine {
             ));
         }
         // With a record that cannot be read a new start is the way out.
-        if restore::is_pending(&dir) && self.names_this_instance_home(domain) {
+        if key == HomeKey::Reflection
+            && restore::is_pending(&dir)
+            && self.names_this_instance_home(domain)
+        {
             match takeover::read(&dir) {
                 Ok(Some(r)) if matches!(r.step, Step::BackupHeld { .. }) => {
                     return refused(format!(
@@ -1252,7 +1427,7 @@ impl Engine {
     /// did: the pass, an admin and a gate can see the same step at once.
     fn move_takeover_step(&self, dir: &Path, from: &Step, next: &Takeover) -> Result<bool> {
         let _record = self.takeovers.record.lock().unwrap();
-        let stands = takeover::read(dir)
+        let stands = takeover::read_move(dir, next.key)
             .map_err(as_refusal)?
             .is_some_and(|r| r.step == *from && r.started_at == next.started_at);
         if stands {
@@ -1302,16 +1477,17 @@ impl Engine {
         matches!(takeover::read(dir), Ok(Some(r)) if is_running(&r.step))
     }
 
-    /// Write this server into the MANIFEST on GitHub, and pull it when it is
-    /// on the connected branch at once. Repeated after a failure with the
-    /// same branch name, which finds what an earlier call did.
-    async fn change_reflection_home(&self, domain: &str, actor: &ShareActor) -> Result<()> {
+    /// Write this server into the MANIFEST on GitHub as the home `key` names,
+    /// and pull it when it is on the connected branch at once. Repeated after
+    /// a failure with the same branch name, which finds what an earlier call
+    /// did.
+    async fn change_home(&self, domain: &str, key: HomeKey, actor: &ShareActor) -> Result<()> {
         {
             let lock = self.origin_lock(domain);
             let _guard = lock.lock().await;
-            self.takeover_may_work(domain).await?;
+            self.takeover_may_work(domain, key).await?;
             let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
-            let Some(mut record) = takeover::read(&dir).map_err(as_refusal)? else {
+            let Some(mut record) = takeover::read_move(&dir, key).map_err(as_refusal)? else {
                 return Ok(());
             };
             if matches!(record.step, Step::ChangingHome | Step::SendingHome) {
@@ -1345,7 +1521,8 @@ impl Engine {
                 if let Err(e) = takeover::note_branch(provider, &spec, &dir, branch).await {
                     tracing::warn!(
                         domain = %domain,
-                        "reflection takeover: the branch {branch} may stay on GitHub, because GitHub did not say what it holds: {e}"
+                        "{}: the branch {branch} may stay on GitHub, because GitHub did not say what it holds: {e}",
+                        log_name(key)
                     );
                 }
             }
@@ -1353,7 +1530,7 @@ impl Engine {
                 return Ok(());
             }
         }
-        self.pull_new_home(domain).await
+        self.pull_new_home(domain, key).await
     }
 
     /// Send the change of the MANIFEST and answer the record of what became
@@ -1380,21 +1557,15 @@ impl Engine {
         // is named by now stays.
         let third = std::sync::Mutex::new(None);
         let edit = |text: &str| {
-            let home = homes(text).0;
+            let home = record.key.home_of(text);
             if home != record.old_home && home.as_ref() != Some(&record.new_home) {
                 *third.lock().unwrap() = Some(home);
                 return Err(RemoteError::Refused("another server is the home".into()));
             }
-            move_home(text, &record.new_home)
+            move_home(text, record.key, &record.new_home)
         };
         let change = answers_logged_quietly(takeover::change_home(
-            provider,
-            spec,
-            HomeKey::Reflection,
-            domain,
-            &branch,
-            direct,
-            &edit,
+            provider, spec, record.key, domain, &branch, direct, &edit,
         ))
         .await;
         let step = match (third.into_inner().unwrap(), change) {
@@ -1428,18 +1599,18 @@ impl Engine {
         })
     }
 
-    /// Pull the MANIFEST that names this server, which starts the restore. An
-    /// error says why the home is still not here. A home that moved on since
-    /// ends the takeover.
-    async fn pull_new_home(&self, domain: &str) -> Result<()> {
+    /// Pull the MANIFEST that names this server, which starts the restore of a
+    /// takeover. An error says why the home is still not here. A home that
+    /// moved on since ends the takeover or the move.
+    async fn pull_new_home(&self, domain: &str, key: HomeKey) -> Result<()> {
         let entry = self.domain_entry(domain)?;
-        let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
+        let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
         let provider = self.resolve_origin_provider()?;
         let text = answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
             .await
             .map_err(as_refusal)?;
-        let home = homes(&text).0;
-        let Some(record) = takeover::read(&dir)
+        let home = key.home_of(&text);
+        let Some(record) = takeover::read_move(&dir, key)
             .map_err(as_refusal)?
             .filter(|r| r.step == Step::HomeLanded)
         else {
@@ -1450,9 +1621,18 @@ impl Engine {
             return self.end_takeover_unchanged(domain, &dir, &record, end);
         }
         self.origin_update_one(domain, &entry).await?;
-        if self.names_this_instance_home(domain) {
+        let is_here = match key {
+            HomeKey::Reflection => self.names_this_instance_home(domain),
+            HomeKey::Evolve => {
+                crystalline_core::evolve_home_at(&root).as_ref() == Some(&record.new_home)
+            }
+        };
+        if is_here {
             // An earlier pull may have brought it.
-            if self.reflection_takeover_runs(&dir) && !restore::is_pending(&dir) {
+            if key == HomeKey::Reflection
+                && self.reflection_takeover_runs(&dir)
+                && !restore::is_pending(&dir)
+            {
                 self.reflection_restore_after_change(domain, false).await;
             }
             return Ok(());
@@ -1463,13 +1643,19 @@ impl Engine {
                 .iter()
                 .any(|c| c.path.eq_ignore_ascii_case(MANIFEST_PATH))
         });
+        let change = change_of(key);
         Err(EngineError::Refused(if conflict {
             format!(
-                "MANIFEST.md of '{domain}' has a sync conflict; resolve it with this server as the reflection_home, then the takeover goes on"
+                "MANIFEST.md of '{domain}' has a sync conflict; resolve it with this server as the {}, then the {change} goes on",
+                key.manifest_key()
             )
         } else {
+            let new_home = match key {
+                HomeKey::Reflection => "the new home",
+                HomeKey::Evolve => "the new evolve home",
+            };
             format!(
-                "the new home is on GitHub, but MANIFEST.md of '{domain}' here still names another one; take over the text from GitHub, then the takeover goes on"
+                "{new_home} is on GitHub, but MANIFEST.md of '{domain}' here still names another one; take over the text from GitHub, then the {change} goes on"
             )
         }))
     }
@@ -1481,6 +1667,7 @@ impl Engine {
         record: &Takeover,
         number: u64,
     ) -> Result<()> {
+        let key = record.key;
         let provider = self.resolve_origin_provider()?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let state = answers_logged_quietly(provider.proposal_state(&spec, number)).await?;
@@ -1494,7 +1681,7 @@ impl Engine {
                     answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
                         .await
                         .map_err(as_refusal)?;
-                homes(&text).0.as_deref() == Some(record.new_home.as_str())
+                key.home_of(&text).as_deref() == Some(record.new_home.as_str())
             }
         };
         if landed {
@@ -1503,20 +1690,26 @@ impl Engine {
                 ..record.clone()
             };
             if self.move_takeover_step(&dir, &record.step, &next)? {
-                self.pull_new_home(domain).await?;
+                self.pull_new_home(domain, key).await?;
             }
         } else {
             self.end_takeover_unchanged(domain, &dir, record, Step::Declined)?;
             tracing::info!(
                 domain = %domain,
-                "reflection takeover: pull request #{number} was closed without a merge, so the home of {domain} stays as it was"
+                "{}: pull request #{number} was closed without a merge, so the {} of {domain} stays as it was",
+                log_name(key),
+                match key {
+                    HomeKey::Reflection => "home",
+                    HomeKey::Evolve => "evolve home",
+                }
             );
         }
-        self.tidy_takeover_branches(domain, &dir).await;
+        self.tidy_takeover_branches(domain, &dir, key).await;
         Ok(())
     }
 
-    /// The takeover ends as `end`, before anything here was replaced.
+    /// The takeover, or the move of the evolve home, ends as `end`, before
+    /// anything here was replaced.
     fn end_takeover_unchanged(
         &self,
         domain: &str,
@@ -1524,16 +1717,16 @@ impl Engine {
         record: &Takeover,
         end: Step,
     ) -> Result<()> {
+        let key = record.key;
         let next = Takeover {
             step: end,
             ..record.clone()
         };
         if !self.move_takeover_step(dir, &record.step, &next)? {
-            return Err(went_on(domain));
+            return Err(went_on(key, domain));
         }
-        self.takeovers.forget(domain);
-        self.restore_errors.lock().unwrap().remove(domain);
-        self.restore_failures.succeeded(domain);
+        self.forget_failures(domain, key);
+        self.home_failures(key).succeeded(domain);
         Ok(())
     }
 
@@ -1542,33 +1735,33 @@ impl Engine {
     pub(super) fn settle_takeover_step(
         &self,
         domain: &str,
+        key: HomeKey,
         attempt: &Result<()>,
         now: Instant,
     ) -> bool {
         let Err(e) = attempt else {
-            self.takeovers.asked(domain, now);
+            self.takeovers.asked(domain, key, now);
             return false;
         };
-        self.takeovers.failed(domain, now);
+        self.takeovers.failed(domain, key, now);
         if let EngineError::Remote(RemoteError::RateLimited { reset, .. }) = e {
             let until = reset.unwrap_or_else(|| time::now() + time::hours(1));
             self.origin_poller.set_rate_limited_until(Some(until));
         }
-        self.restore_errors
-            .lock()
-            .unwrap()
-            .insert(domain.to_string(), e.text_to_keep());
-        self.restore_failures
+        self.note_move_error(domain, key, Some(e.text_to_keep()));
+        self.home_failures(key)
             .failed(domain, &crate::failure_watch::job_error(e), now);
         matches!(e, EngineError::Remote(RemoteError::RateLimited { .. }))
     }
 
-    /// The takeovers' part of the restore pass: try a home change again, ask
-    /// about a pull request, delete the branch of one that ended. Each domain
-    /// at most every [`ASK_EVERY`], and only one that waits for GitHub.
+    /// The takeovers' part of the restore pass, and that of the moves of the
+    /// evolve home: try a home change again, ask about a pull request, delete
+    /// the branch of one that ended. Each home of a domain at most every
+    /// [`ASK_EVERY`], and only one that waits for GitHub.
     pub(super) async fn reflection_takeover_tick(&self, now: Instant) {
-        for (domain, entry) in self.registered_domain_entries() {
-            if entry.origin.is_none() || self.takeovers.waits(&domain, now) {
+        'domains: for (domain, entry) in self.registered_domain_entries() {
+            let asked = |key: HomeKey| self.takeovers.waits(&domain, key, now);
+            if entry.origin.is_none() || HomeKey::ALL.into_iter().all(asked) {
                 continue;
             }
             let Ok(dir) = self.origin_state_dir(&domain) else {
@@ -1579,39 +1772,59 @@ impl Engine {
             let Ok(_guard) = lock.try_lock() else {
                 continue;
             };
-            let record = takeover::read(&dir).ok().flatten();
-            let waits = record.as_ref().is_some_and(|r| waits_for_home(&r.step));
-            // The status says why; the next pass asks again.
-            if (waits || takeover::has_branches(&dir))
-                && self.takeover_may_work(&domain).await.is_err()
+            for key in HomeKey::ALL {
+                if asked(key) {
+                    continue;
+                }
+                let Some(record) = waiting_move(&dir, key) else {
+                    continue;
+                };
+                // The status says why; the next pass asks again.
+                if self.takeover_may_work(&domain, key).await.is_err() {
+                    continue;
+                }
+                self.note_move_error(&domain, key, None);
+                let attempt = match &record.step {
+                    Step::WaitingMerge { number, .. } => {
+                        self.ask_takeover_proposal(&domain, &record, *number).await
+                    }
+                    _ => self.change_home(&domain, key, &admin(&record.by)).await,
+                };
+                if self.settle_takeover_step(&domain, key, &attempt, now) {
+                    break 'domains;
+                }
+            }
+            // The branches of both are in one file, so one look is for both.
+            if HomeKey::ALL
+                .into_iter()
+                .any(|key| asked(key) || waiting_move(&dir, key).is_some())
+                || !takeover::has_branches(&dir)
             {
                 continue;
             }
-            let attempt = match record.as_ref().map(|r| (r, &r.step)) {
-                Some((record, Step::ChangingHome | Step::SendingHome | Step::HomeLanded)) => {
-                    self.restore_errors.lock().unwrap().remove(&domain);
-                    self.change_reflection_home(&domain, &admin(&record.by))
-                        .await
-                }
-                Some((record, Step::WaitingMerge { number, .. })) => {
-                    self.restore_errors.lock().unwrap().remove(&domain);
-                    self.ask_takeover_proposal(&domain, record, *number).await
-                }
-                _ if takeover::has_branches(&dir) => {
-                    self.tidy_takeover_branches(&domain, &dir).await;
-                    Ok(())
-                }
-                _ => continue,
+            // Where the evolve home moved, a branch goes also while the
+            // Reflection is off.
+            let key = match takeover::read_move(&dir, HomeKey::Evolve) {
+                Ok(None) => HomeKey::Reflection,
+                _ => HomeKey::Evolve,
             };
-            if self.settle_takeover_step(&domain, &attempt, now) {
-                break;
+            if self.takeover_may_work(&domain, key).await.is_ok() {
+                self.tidy_takeover_branches(&domain, &dir, key).await;
+                self.takeovers.asked(&domain, key, now);
             }
         }
     }
 
-    /// Delete the branches of ended takeovers. A failure waits for the next
-    /// pass and is nobody's problem.
-    async fn tidy_takeover_branches(&self, domain: &str, dir: &Path) {
+    /// Delete the branches of ended takeovers and moves, after the change of
+    /// the home `key` names ended. While the other one waits they stay for a
+    /// later pass. A failure waits for the next pass and is nobody's problem.
+    async fn tidy_takeover_branches(&self, domain: &str, dir: &Path, key: HomeKey) {
+        if HomeKey::ALL
+            .into_iter()
+            .any(|other| other != key && waiting_move(dir, other).is_some())
+        {
+            return;
+        }
         let (Ok(provider), Ok((spec, _, _))) = (
             self.resolve_origin_provider(),
             self.origin_spec_for_domain(domain),
@@ -1621,7 +1834,7 @@ impl Engine {
         let retired =
             answers_logged_quietly(takeover::retire_branches(provider.as_ref(), &spec, dir)).await;
         if let Err(e) = retired {
-            tracing::debug!(domain = %domain, "reflection takeover: a branch stays for now: {e}");
+            tracing::debug!(domain = %domain, "{}: a branch stays for now: {e}", log_name(key));
         }
     }
 
@@ -1666,6 +1879,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crystalline_index::TursoStore;
 
     /// The text of a share's refusal would send the admin to the wrong place.
     #[test]
@@ -1674,5 +1888,187 @@ mod tests {
         let said = as_refusal(RemoteError::NotFastForward { branch }).to_string();
         assert!(said.contains("the new home could not be written"), "{said}");
         assert!(!said.contains("share"), "{said}");
+    }
+
+    const OLD: &str = "https://old.example.com";
+    const NEW: &str = "https://new.example.com";
+
+    fn manifest(reflection_home: &str, evolve_home: &str) -> String {
+        format!(
+            "---\ntype: manifest\ntitle: Eng\nstatus: current\nreflection: on\nreflection_home: {reflection_home}\nevolve_home: {evolve_home}\n---\n\n# Eng\n"
+        )
+    }
+
+    #[test]
+    fn an_evolve_move_leaves_the_reflection_home_alone() {
+        let text = manifest(OLD, OLD);
+        let moved = |key| move_home(&text, key, NEW).unwrap();
+        assert_eq!(moved(HomeKey::Evolve), manifest(OLD, NEW));
+        assert_eq!(moved(HomeKey::Reflection), manifest(NEW, NEW));
+        // An evolve home of its own is nobody's to take along.
+        let apart = manifest(OLD, "https://runner.example.com");
+        assert_eq!(
+            move_home(&apart, HomeKey::Reflection, NEW).unwrap(),
+            manifest(NEW, "https://runner.example.com")
+        );
+        // Each one asks only its own home whether it is there already.
+        assert_eq!(
+            move_home(&manifest(NEW, OLD), HomeKey::Evolve, NEW).unwrap(),
+            manifest(NEW, NEW)
+        );
+        let there = manifest(OLD, NEW);
+        assert_eq!(move_home(&there, HomeKey::Evolve, NEW).unwrap(), there);
+    }
+
+    #[test]
+    fn a_manifest_that_cannot_be_changed_names_the_line_to_set() {
+        for (key, line) in [
+            (HomeKey::Reflection, "set reflection_home to"),
+            (HomeKey::Evolve, "set evolve_home to"),
+        ] {
+            let said = move_home("no frontmatter", key, "no address")
+                .unwrap_err()
+                .to_string();
+            assert!(said.contains(line), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_two_moves_wait_for_github_on_their_own() {
+        let takeovers = Takeovers::default();
+        let now = Instant::now();
+        takeovers.asked("eng", HomeKey::Reflection, now);
+        assert!(takeovers.waits("eng", HomeKey::Reflection, now));
+        assert!(!takeovers.waits("eng", HomeKey::Evolve, now));
+
+        takeovers.rename("eng", "ops");
+        assert!(takeovers.waits("ops", HomeKey::Reflection, now));
+        assert!(!takeovers.waits("eng", HomeKey::Reflection, now));
+        assert!(!takeovers.waits("ops", HomeKey::Evolve, now));
+
+        takeovers.failed("ops", HomeKey::Evolve, now);
+        takeovers.forget("ops", HomeKey::Reflection);
+        assert!(!takeovers.waits("ops", HomeKey::Reflection, now));
+        assert!(takeovers.waits("ops", HomeKey::Evolve, now));
+    }
+
+    #[test]
+    fn a_superseded_move_names_the_home_it_was_about() {
+        assert_eq!(
+            superseded(HomeKey::Reflection, "eng", Some(OLD), Some(7)),
+            "MANIFEST.md on GitHub names https://old.example.com as the home of the Reflection of 'eng' now, so the takeover ended and nothing was replaced; start it again if this server should be the home; pull request #7 of this takeover is still open, so close it on GitHub"
+        );
+        assert_eq!(
+            superseded(HomeKey::Evolve, "eng", Some(OLD), Some(7)),
+            "MANIFEST.md on GitHub names https://old.example.com as the evolve home of 'eng' now, so the move ended and nothing was changed here; start it again if this server should be the home; pull request #7 of this move is still open, so close it on GitHub"
+        );
+    }
+
+    /// An engine with the domain `eng`, whose Reflection is off, and the
+    /// folder of its origin state.
+    async fn engine_with_eng(tmp: &Path) -> (Engine, PathBuf) {
+        let root = tmp.join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(MANIFEST_PATH),
+            "---\ntype: manifest\ntitle: Eng\nstatus: current\n---\n\n# Eng\n",
+        )
+        .unwrap();
+        let mut config = GlobalConfig::default();
+        config
+            .domains
+            .insert("eng".to_string(), DomainEntry::file(root));
+        let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+        let engine = Engine::new(store, config, None, None).with_state_dir(tmp.join("state"));
+        let dir = engine.origin_state_dir("eng").unwrap();
+        (engine, dir)
+    }
+
+    fn record(key: HomeKey, step: Step) -> Takeover {
+        Takeover {
+            v: takeover::TAKEOVER_VERSION,
+            step,
+            old_home: Some(OLD.to_string()),
+            new_home: NEW.to_string(),
+            by: "ada".to_string(),
+            started_at: "2026-12-28T10:00:00Z".to_string(),
+            branch: None,
+            set_aside: None,
+            commit: None,
+            files: 0,
+            key,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_takeover_waits_for_a_reflection_that_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (engine, _) = engine_with_eng(tmp.path()).await;
+        let refused = engine
+            .takeover_may_work("eng", HomeKey::Reflection)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("is switched off"), "{refused}");
+        engine
+            .takeover_may_work("eng", HomeKey::Evolve)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_step_is_saved_in_the_record_of_its_own_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (engine, dir) = engine_with_eng(tmp.path()).await;
+        for key in HomeKey::ALL {
+            takeover::save(&dir, &record(key, Step::ChangingHome)).unwrap();
+        }
+        let next = record(HomeKey::Evolve, Step::SendingHome);
+        assert!(
+            engine
+                .move_takeover_step(&dir, &Step::ChangingHome, &next)
+                .unwrap()
+        );
+        let step = |key| takeover::read_move(&dir, key).unwrap().unwrap().step;
+        assert_eq!(step(HomeKey::Evolve), Step::SendingHome);
+        assert_eq!(step(HomeKey::Reflection), Step::ChangingHome);
+
+        // The end of one leaves the other's error and wait alone.
+        let now = Instant::now();
+        for key in HomeKey::ALL {
+            engine.settle_takeover_step("eng", key, &Err(went_on(key, "eng")), now);
+        }
+        engine
+            .end_takeover_unchanged("eng", &dir, &next, Step::Declined)
+            .unwrap();
+        assert_eq!(step(HomeKey::Evolve), Step::Declined);
+        assert_eq!(step(HomeKey::Reflection), Step::ChangingHome);
+        assert!(engine.takeovers.move_errors.lock().unwrap().is_empty());
+        assert!(engine.restore_errors.lock().unwrap().contains_key("eng"));
+        assert!(!engine.takeovers.waits("eng", HomeKey::Evolve, now));
+        assert!(engine.takeovers.waits("eng", HomeKey::Reflection, now));
+    }
+
+    #[tokio::test]
+    async fn the_error_of_an_evolve_move_goes_with_a_rename_and_a_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (engine, dir) = engine_with_eng(tmp.path()).await;
+        let errors = || engine.takeovers.move_errors.lock().unwrap().clone();
+        let failed = Err(went_on(HomeKey::Evolve, "eng"));
+        engine.settle_takeover_step("eng", HomeKey::Evolve, &failed, Instant::now());
+        assert!(engine.restore_errors.lock().unwrap().is_empty());
+        engine.rename_restore_schedule("eng", "ops");
+        assert_eq!(errors().keys().collect::<Vec<_>>(), ["ops"]);
+        engine.rename_restore_schedule("ops", "eng");
+
+        for key in HomeKey::ALL {
+            takeover::save(&dir, &record(key, Step::ChangingHome)).unwrap();
+        }
+        engine.drop_reflection_takeover("eng", None).await;
+        assert!(errors().is_empty());
+        for key in HomeKey::ALL {
+            assert_eq!(takeover::read_move(&dir, key).unwrap(), None, "{key:?}");
+            assert!(!engine.takeovers.waits("eng", key, Instant::now()));
+        }
     }
 }

@@ -13,6 +13,7 @@
 
 use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 use crystalline_remote::reflections_restore::{self as restore, RestoreOutcome};
+use crystalline_remote::reflections_takeover::HomeKey;
 
 use super::*;
 use crate::reflection_backup::BackupCause;
@@ -335,6 +336,7 @@ impl Engine {
         self.restore_marks.rename(old, new);
         self.takeovers.rename(old, new);
         self.restore_failures.succeeded(old);
+        self.move_failures.succeeded(old);
         if let Some(until) = self.restore_idle.lock().unwrap().remove(old) {
             self.restore_idle
                 .lock()
@@ -391,7 +393,7 @@ impl Engine {
                 )));
             }
             if self.read_only {
-                self.takeover_may_work(domain).await?;
+                self.takeover_may_work(domain, HomeKey::Reflection).await?;
             }
         }
         if !self.stop_reflection_takeover(domain).await? {
@@ -770,7 +772,12 @@ impl Engine {
                 continue;
             }
             // A takeover waits for its reason to go away; the status says it.
-            if self.restore_is_a_takeover(&dir) && self.takeover_may_work(&domain).await.is_err() {
+            if self.restore_is_a_takeover(&dir)
+                && self
+                    .takeover_may_work(&domain, HomeKey::Reflection)
+                    .await
+                    .is_err()
+            {
                 continue;
             }
             let goes_on = matches!(self.takeover_goes_on(&domain).await, Ok(true));

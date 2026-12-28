@@ -1450,6 +1450,7 @@ pub struct Engine {
     origin_poll_failures: FailureWatch,
     backup_failures: FailureWatch,
     restore_failures: FailureWatch,
+    move_failures: FailureWatch,
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
@@ -3000,6 +3001,7 @@ impl Engine {
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),
+            move_failures: FailureWatch::new("evolve home move"),
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
             unreadable_engrams: Default::default(),
