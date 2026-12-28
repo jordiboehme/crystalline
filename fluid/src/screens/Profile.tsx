@@ -348,7 +348,7 @@ function GithubIdentityCard() {
       {link.isPending ? (
         <p className={MUTED}>Reading your GitHub identity</p>
       ) : app ? (
-        <GithubLinkPanel link={app} sharer={sharer} stale={link.isError} />
+        <GithubLinkPanel link={app} sharer={sharer} stale={link.error} />
       ) : link.error ? (
         // Whether there is an App is unknown, so nothing is offered.
         <ProblemNotice
@@ -467,8 +467,9 @@ function GithubLinkPanel({
 }: {
   link: GithubLink;
   sharer: boolean;
-  /** The last read failed: what shows is from before, and nothing is offered. */
-  stale: boolean;
+  /** Why the last read failed, or null. After a failure what shows is from
+   *  before, and nothing is offered. */
+  stale: Error | null;
 }) {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
@@ -568,11 +569,12 @@ function GithubLinkPanel({
         <NoticeLine notice={{ kind: "problem", text: failure }} />
       )}
 
-      {stale && (
+      {stale !== null && (
         <NoticeLine
           notice={{
             kind: "problem",
             text: "Your GitHub identity could not be read.",
+            error: stale,
           }}
         />
       )}
@@ -589,7 +591,7 @@ function GithubLinkPanel({
           )}
         </div>
       ) : (
-        !stale && <p className="text-sm">Not linked</p>
+        stale === null && <p className="text-sm">Not linked</p>
       )}
       {expired && (
         <p className="text-sm text-amber-800 dark:text-amber-200">
@@ -605,18 +607,20 @@ function GithubLinkPanel({
         <>
           {link.pending !== null && <DeviceFlow pending={link.pending} />}
           <div className="flex flex-wrap items-center gap-3">
-            {(!link.linked || expired) && link.pending === null && !stale && (
-              <button
-                type="button"
-                disabled={connect.isPending}
-                onClick={() => {
-                  connect.mutate();
-                }}
-                className={CONNECT_BUTTON}
-              >
-                Connect GitHub
-              </button>
-            )}
+            {(!link.linked || expired) &&
+              link.pending === null &&
+              stale === null && (
+                <button
+                  type="button"
+                  disabled={connect.isPending}
+                  onClick={() => {
+                    connect.mutate();
+                  }}
+                  className={CONNECT_BUTTON}
+                >
+                  Connect GitHub
+                </button>
+              )}
             {link.linked && (
               <button
                 type="button"
@@ -948,6 +952,8 @@ function IdentityPanel() {
     the code somebody is about to type would be the card contradicting itself.
   */
   const failure = pending === null ? (connection?.error ?? null) : null;
+  // Nothing to connect while the identity is unknown.
+  const offerConnect = identity.data !== undefined && !identity.error;
 
   return (
     <>
@@ -988,39 +994,41 @@ function IdentityPanel() {
           disconnected.
         </p>
       ) : (
-        // Nothing to connect while the identity is unknown.
-        identity.data !== undefined &&
-        !identity.error && (
-          <>
-            {pending === null ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={connect.isPending}
-                  onClick={() => {
-                    connect.mutate();
-                  }}
-                  className={CONNECT_BUTTON}
-                >
-                  Connect with GitHub
-                </button>
-                <span className={MUTED}>
-                  Signs in through a browser, with a short code.
-                </span>
-              </div>
-            ) : (
-              <DeviceFlow pending={pending} />
-            )}
-
-            {connection?.connected === true && (
-              <Disconnect
-                pending={forget.isPending}
-                onDisconnect={() => {
-                  forget.mutate();
+        <>
+          {/*
+              A failed poll keeps what was read: the code somebody is typing
+              stays, and so does Disconnect. Only the offers to connect need
+              an answer that stands.
+            */}
+          {pending !== null && <DeviceFlow pending={pending} />}
+          {pending === null && offerConnect && (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={connect.isPending}
+                onClick={() => {
+                  connect.mutate();
                 }}
-              />
-            )}
+                className={CONNECT_BUTTON}
+              >
+                Connect with GitHub
+              </button>
+              <span className={MUTED}>
+                Signs in through a browser, with a short code.
+              </span>
+            </div>
+          )}
 
+          {connection?.connected === true && (
+            <Disconnect
+              pending={forget.isPending}
+              onDisconnect={() => {
+                forget.mutate();
+              }}
+            />
+          )}
+
+          {offerConnect && (
             <form
               className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
               onSubmit={(event) => {
@@ -1061,8 +1069,8 @@ function IdentityPanel() {
                 stored by the server; this screen never shows it again.
               </span>
             </form>
-          </>
-        )
+          )}
+        </>
       )}
     </>
   );

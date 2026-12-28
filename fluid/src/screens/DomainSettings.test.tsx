@@ -7,6 +7,7 @@
  * configuration section, and the palette row the front page hands over.
  */
 
+import { focusManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import userEvent from "@testing-library/user-event";
@@ -1099,8 +1100,31 @@ describe("settings reads that failed", () => {
     serve({ "/domains": broken });
     renderApp("/d/eng/settings");
     const main = await screen.findByRole("main");
+    // The sidebar beside it announces the same failure.
     expect(
       await within(main).findByText("The domains could not be read.", {}, LATE),
-    ).toHaveAttribute("role", "alert");
+    ).not.toHaveAttribute("role");
   });
+});
+
+describe("kept texts that were none and then could not be read", () => {
+  it("says so, and claims none no longer", async () => {
+    let fail = false;
+    serve({
+      "/domains/eng/kept": () =>
+        fail ? broken() : { domain: "eng", kept: [] },
+    });
+    renderApp("/d/eng/settings");
+    await screen.findByText("No kept texts.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    expect(
+      await screen.findByText("The kept texts could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.queryByText("No kept texts.")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

@@ -392,11 +392,32 @@ describe("search filters that could not be read", () => {
   it("says which ones are missing", async () => {
     serve({ "/domains": broken, "/vocabulary": broken });
     mount();
+    // The sidebar is the alert for the domains; `mount` draws no sidebar.
     expect(
       await screen.findByText("The domains could not be read.", {}, LATE),
-    ).toHaveAttribute("role", "alert");
+    ).not.toHaveAttribute("role");
     expect(
       await screen.findByText("The tags could not be read.", {}, LATE),
     ).toHaveAttribute("role", "alert");
+  });
+});
+
+describe("the domain filter where the sidebar is a closed drawer", () => {
+  it("announces the failed domain list itself", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+    });
+    serve({ "/domains": broken });
+    mount();
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    Reflect.deleteProperty(window, "matchMedia");
   });
 });

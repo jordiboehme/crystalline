@@ -3148,3 +3148,46 @@ describe("the share dialog without the open proposals", () => {
     ).toHaveAttribute("role", "alert");
   });
 });
+
+describe("the share dialog of a direct domain without the proposals", () => {
+  it("says nothing about proposals", async () => {
+    serve({
+      "/domains/eng/sync": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+      "/domains/eng/sync/changes": () => ({
+        ...createPlan(),
+        sharing: "direct",
+      }),
+    });
+    const client = createQueryClient();
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Tooltips>
+            <AuthProvider>
+              <ShareDialogBody domain="eng" onClose={vi.fn()} />
+            </AuthProvider>
+          </Tooltips>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(
+      () => {
+        expect(
+          client
+            .getQueryCache()
+            .getAll()
+            .some((query) => query.state.status === "error"),
+        ).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+    expect(
+      await screen.findByRole("textbox", { name: /title/i }),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("The open proposals could not be read."),
+    ).toBeNull();
+  }, 15000);
+});

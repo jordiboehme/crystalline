@@ -12,6 +12,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -66,11 +67,14 @@ function mount(ui: ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>{ui}</MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 /** The scrolling box the virtualizer measures: the list's own parent. */
@@ -487,5 +491,79 @@ describe("the engram list", () => {
       short.mockRestore();
       box.mockRestore();
     }
+  });
+});
+
+describe("a later read of the engram list that failed", () => {
+  const failed = () => Promise.reject(new Error("the read failed"));
+
+  function list(loadPage: (page: number) => Promise<EngramPage>) {
+    return (
+      <EngramList
+        queryKey={["test", "failed"]}
+        loadPage={loadPage}
+        label="Engrams"
+        emptyMessage="Nothing here."
+      />
+    );
+  }
+
+  it("keeps the rows when a refresh fails", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) =>
+        fail ? failed() : Promise.resolve(numberedPage(page, 20)),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the read failed",
+    );
+    expect(screen.getByRole("link", { name: /Alpha 0/ })).toBeInTheDocument();
+  });
+
+  it("claims no empty list when a refresh fails", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) => (fail ? failed() : Promise.resolve(pageOf(page, [], 0)))),
+    );
+    await screen.findByText("Nothing here.");
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing here.")).toBeNull();
+  });
+
+  it("keeps the rows when the next page fails, and tries that page again", async () => {
+    let fail = true;
+    const loadPage = vi.fn((page: number) =>
+      page === 2 && fail ? failed() : Promise.resolve(numberedPage(page, 40)),
+    );
+    mount(list(loadPage));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the read failed",
+    );
+    expect(screen.getByRole("link", { name: /Alpha 19/ })).toBeInTheDocument();
+    // The failed page is asked for once, not over and over at the bottom.
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(loadPage).toHaveBeenCalledTimes(2);
+
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    expect(loadPage).toHaveBeenLastCalledWith(2);
+    expect(screen.getByText("40 of 40 shown")).toBeInTheDocument();
   });
 });

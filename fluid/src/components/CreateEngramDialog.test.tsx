@@ -583,3 +583,29 @@ describe("a folder picker that could not be read", () => {
     expect(within(dialog).getByRole("radio", { name: "(root)" })).toBeEnabled();
   });
 });
+
+describe("a folder picker whose root could not be read", () => {
+  it("says so and keeps the root selectable", async () => {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": domainsResponse,
+        "/domains/eng/manifest": () => ({ domain: "eng", markdown: "# eng" }),
+        "/domains/eng/tree": broken,
+        "/domains/eng/engrams": () => ({ total: 0, hits: [] }),
+        "/vocabulary": () => ({ tags: [] }),
+      }),
+    );
+    renderApp("/d/eng");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New engram" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /new engram/i });
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The folders could not be read.");
+    const root = within(dialog).getByRole("radio", { name: "(root)" });
+    expect(root).toBeEnabled();
+    expect(root).toBeChecked();
+  }, 15000);
+});

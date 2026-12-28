@@ -13,6 +13,7 @@ import {
 } from "../api/reflectionDomains";
 import { Loading } from "../components/Loading";
 import { CHROME_LINK } from "../components/primitives";
+import { ProblemNotice } from "../components/ProblemNotice";
 import { reflectionRoute } from "../paths";
 
 /**
@@ -45,6 +46,16 @@ export function MissingOrReflection({ domain }: { domain: string }) {
     )
   ) {
     return <Navigate to={reflectionRoute(domain)} replace />;
+  }
+  // Without the listing, "not registered" would be a guess: for a person who
+  // reads only the Reflection the domain exists.
+  if (listing.data === undefined && listing.error) {
+    return (
+      <ProblemNotice
+        error={listing.error}
+        message="The domain could not be read."
+      />
+    );
   }
   return <DomainNotFound domain={domain} />;
 }

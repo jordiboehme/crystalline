@@ -112,6 +112,9 @@ export default function DomainSwitcherMenu({
     }
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
+  // As the sidebar (`noReflections` in `Layout.tsx`): "none" waits for the
+  // Reflection listing too, and a failed one counts as none.
+  const noReflections = reflections.data?.length === 0 || reflections.isError;
   const needle = filter.trim().toLowerCase();
   const shown = rows.filter((row) => row.name.toLowerCase().includes(needle));
 
@@ -189,10 +192,11 @@ export default function DomainSwitcherMenu({
         />
       )}
       {shown.length === 0 &&
-        (listing.isPending ? (
+        (listing.isPending || (rows.length === 0 && reflections.isPending) ? (
           <Loading compact label="Loading domains" className="px-2.5 py-2" />
         ) : (
-          !listing.error && (
+          !listing.error &&
+          (rows.length > 0 || noReflections) && (
             <p className="px-2.5 py-2 text-muted">
               {rows.length === 0
                 ? "No domains are registered on this instance yet."

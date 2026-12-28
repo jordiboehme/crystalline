@@ -11,6 +11,7 @@
  * refusals first.
  */
 
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1484,11 +1485,21 @@ const LATE = { timeout: 4000 };
 
 describe("an account list that could not be read", () => {
   it("does not say there are no accounts", async () => {
-    serveAs("admin", { "/users": broken });
+    let fail = false;
+    serveAs("admin", {
+      "/users": () => (fail ? broken() : { users: [], total: 0 }),
+    });
     renderApp("/admin/users");
+    await screen.findByText(/no accounts yet/i);
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
     expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
     expect(
       screen.queryByText(/no accounts yet|no account matches/i),
     ).toBeNull();
-  });
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

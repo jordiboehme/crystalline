@@ -122,11 +122,13 @@ export default function Home() {
             className="text-sm text-red-800 dark:text-red-200"
           />
         )}
-        {listing.data?.domains.length === 0 && reflectionOnly.length === 0 && (
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            No domains are registered on this instance yet.
-          </p>
-        )}
+        {listing.data?.domains.length === 0 &&
+          !listing.error &&
+          reflectionOnly.length === 0 && (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              No domains are registered on this instance yet.
+            </p>
+          )}
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {listing.data?.domains.map((domain) => (
             <li key={domain.name}>

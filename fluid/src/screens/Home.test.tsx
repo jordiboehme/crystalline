@@ -8,6 +8,7 @@
  * recorded, or, when nothing was, the last sync.
  */
 
+import { focusManager } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -404,4 +405,33 @@ describe("the home screen", () => {
     ).toBeVisible();
     expect(screen.queryByRole("region", { name: "Reflection" })).toBeNull();
   });
+});
+
+describe("a domain list that was empty and then could not be read", () => {
+  it("claims no empty instance any longer", async () => {
+    let fail = false;
+    serve({
+      "/domains": () => {
+        if (fail) {
+          throw new ApiProblem(500, "internal", "the listing broke");
+        }
+        return { behavior: [], domains: [] };
+      },
+    });
+    renderApp("/");
+    const body = await main();
+    await body.findByText("No domains are registered on this instance yet.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await waitFor(
+      () => {
+        expect(body.queryByText(/No domains are registered/)).toBeNull();
+      },
+      { timeout: 4000 },
+    );
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

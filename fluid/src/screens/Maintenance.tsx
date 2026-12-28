@@ -106,6 +106,7 @@ import { plural, relativeTime } from "../format";
 import { engramRoute } from "../paths";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useWide } from "../useWide";
 
 /** Every domain, as the filter writes it. */
 const EVERY_DOMAIN = "";
@@ -125,6 +126,7 @@ interface FindingGroup {
 }
 
 export default function Maintenance() {
+  const wide = useWide();
   usePageTitle("Maintenance");
   const [domain, setDomain] = useState(EVERY_DOMAIN);
   // Empty is every family, which is what the engine reads an empty filter as.
@@ -296,6 +298,7 @@ export default function Maintenance() {
         <ProblemNotice
           error={listing.error}
           message="The domains could not be read."
+          alert={!wide}
         />
       )}
 

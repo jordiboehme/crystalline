@@ -912,14 +912,16 @@ export default function ShareDialogBody({
                   {receiptLine(receipt)}
                 </p>
               )}
+              {status.error &&
+                !status.data &&
+                plan.data?.sharing !== "direct" && (
+                  <ProblemNotice
+                    error={status.error}
+                    message="The open proposals could not be read."
+                  />
+                )}
               {/* No layer to choose on a direct domain: a proposal is never
                   the target. */}
-              {status.error && !status.data && (
-                <ProblemNotice
-                  error={status.error}
-                  message="The open proposals could not be read."
-                />
-              )}
               {openLayers.length > 0 && plan.data?.sharing !== "direct" && (
                 <Field id={proposalField} label="Proposal">
                   <select

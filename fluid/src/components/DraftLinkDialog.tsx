@@ -140,7 +140,7 @@ export function DraftLinkDialog({
                 className="mt-1 text-sm text-red-700 dark:text-red-300"
               />
             )}
-            {links.data?.length === 0 && (
+            {links.data?.length === 0 && !links.isError && (
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                 Nobody is holding a link to this draft.
               </p>

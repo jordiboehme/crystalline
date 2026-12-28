@@ -177,7 +177,13 @@ function OnHome({
         </div>
       )}
       {summary && <OpenThreads domain={domain} summary={summary} />}
-      {tree.data && <PagesList domain={domain} tree={tree.data} />}
+      {tree.data && (
+        <PagesList
+          domain={domain}
+          tree={tree.data}
+          failed={tree.error !== null}
+        />
+      )}
     </>
   );
 }
@@ -426,9 +432,12 @@ function pageRows(nodes: TreeNode[], folder = ""): PageRow[] {
 function PagesList({
   domain,
   tree,
+  failed,
 }: {
   domain: string;
   tree: ReflectionTree;
+  /** A later read failed, so no page listed does not mean none is written. */
+  failed: boolean;
 }): ReactElement {
   const rows = pageRows(tree.nodes);
   return (
@@ -440,7 +449,7 @@ function PagesList({
         <span className="text-[13px] text-muted">{rows.length}</span>
       </div>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted">No page is written yet.</p>
+        !failed && <p className="text-sm text-muted">No page is written yet.</p>
       ) : (
         <ul aria-label="All pages" className={ROWS}>
           {rows.map((row) => (

@@ -151,6 +151,7 @@ import {
 import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
+import { useWide } from "../useWide";
 
 export default function DomainHome() {
   const { domain = "" } = useParams();
@@ -285,6 +286,7 @@ function DomainPage({
   /** The MANIFEST's permalink, off the root tree, or null for none. */
   manifestPermalink: string | null;
 }) {
+  const wide = useWide();
   const { capabilities } = useAuth();
   const { canWrite, canShare, canSync, domainLocked } =
     useDomainWritable(domain);
@@ -746,6 +748,7 @@ function DomainPage({
           <ProblemNotice
             error={listing.error}
             message="The domains could not be read."
+            alert={!wide}
           />
         )}
 

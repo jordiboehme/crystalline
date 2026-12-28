@@ -36,9 +36,12 @@ import { ProblemNotice } from "./ProblemNotice";
 export function KeptTextsCard({
   domain,
   entries,
+  failed,
 }: {
   domain: string;
   entries: readonly KeptTextEntry[];
+  /** Why the last read failed, or null: the entries are then from before. */
+  failed: Error | null;
 }): ReactElement {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
@@ -76,8 +79,14 @@ export function KeptTextsCard({
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
+      {failed !== null && (
+        <ProblemNotice
+          error={failed}
+          message="The kept texts could not be read."
+        />
+      )}
       {rows.length === 0 ? (
-        <p className="text-sm text-ink-3">No kept texts.</p>
+        failed === null && <p className="text-sm text-ink-3">No kept texts.</p>
       ) : (
         <ul
           aria-label="Kept texts"

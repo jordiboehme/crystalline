@@ -225,6 +225,7 @@ function serve(
       "/domains/eng/tree": treeResponse,
       "/domains/eng/engrams": engramsResponse,
       "/vocabulary": vocabularyResponse,
+      "/reflection/domains": () => ({ domains: [] }),
       // `MembersCard` reads this unconditionally, the way the tree and the
       // engram listing are read unconditionally: a shared domain, which
       // `eng` is unless a test says otherwise, so the card draws its plain
@@ -3581,6 +3582,7 @@ describe("a domain's old address", () => {
   it("shows today's not-found state for a segment nobody answers to", async () => {
     apiMock.mockImplementation(
       answersFor({
+        "/reflection/domains": () => ({ domains: [] }),
         "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
         "/domains": () =>
           listingOf(
@@ -3687,6 +3689,7 @@ describe("a domain's old address", () => {
 
     apiMock.mockImplementation(
       answersFor({
+        "/reflection/domains": () => ({ domains: [] }),
         "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
         "/domains": () => {
           call += 1;
@@ -3769,6 +3772,24 @@ function broken(): never {
 const LATE = { timeout: 4000 };
 
 describe("domain page reads that failed", () => {
+  it("does not call a domain unregistered when the listing of Reflections fails", async () => {
+    serve({
+      "/domains/eng/tree": () => {
+        throw new ApiProblem(404, "not found", "no domain 'eng'");
+      },
+      "/reflection/domains": broken,
+    });
+    renderApp("/d/eng");
+    const body = await screenBody();
+    expect(
+      await within(body).findByText("The domain could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.queryByText(/is registered on this instance/)).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Domain not found" }),
+    ).toBeNull();
+  }, 15000);
+
   it("says the folders could not be read", async () => {
     serve({ "/domains/eng/tree": broken });
     renderApp("/d/eng/engrams");
@@ -3796,9 +3817,10 @@ describe("the domain page without the domain list", () => {
     serve({ "/domains": broken });
     renderApp("/d/eng/engrams");
     const body = await screenBody();
+    // The sidebar beside it announces the same failure.
     expect(
       await within(body).findByText("The domains could not be read.", {}, LATE),
-    ).toHaveAttribute("role", "alert");
+    ).not.toHaveAttribute("role");
   }, 15000);
 });
 

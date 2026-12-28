@@ -3,6 +3,7 @@
  * page, the redirect a person with knowledge none gets from every engram address, and the
  * notice that sends a reader to the instance where the Reflection lives.
  */
+import { focusManager } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1514,4 +1515,32 @@ describe("an account with no GitHub link", () => {
     await screen.findByRole("heading", { name: "eng", level: 1 });
     expect(screen.queryByText(UNLINKED_HINT)).toBeNull();
   });
+});
+
+describe("a Reflection home read that failed", () => {
+  function broken(): never {
+    throw new ApiProblem(500, "internal", "the read failed");
+  }
+
+  it("claims no empty page list once a refresh failed", async () => {
+    let fail = false;
+    asEditor({
+      "/domains/eng/reflection/tree": () =>
+        fail ? broken() : { ...TREE, nodes: [] },
+    });
+    renderApp("/d/eng/reflection");
+    await screen.findByText("No page is written yet.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await waitFor(
+      () => {
+        expect(screen.queryByText("No page is written yet.")).toBeNull();
+      },
+      { timeout: 4000 },
+    );
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

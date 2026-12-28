@@ -2802,3 +2802,32 @@ describe("a sidebar list that was empty and then could not be read", () => {
     ).toBeNull();
   }, 15000);
 });
+
+describe("the domain switcher on an instance with no local domain", () => {
+  it("does not say there is none before the Reflections are read", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const waiting = new Promise((resolve) => {
+      answer = resolve;
+    });
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": () => ({ behavior: [], domains: [] }),
+        "/reflection/domains": () => waiting,
+      }),
+    );
+    renderApp("/");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: /all domains/i }),
+    );
+    const menu = await screen.findByRole("menu");
+    // The listing has answered once the count shows.
+    await within(menu).findByText("0");
+    expect(within(menu).queryByText(/No domains are registered/)).toBeNull();
+    answer({ domains: [] });
+    expect(
+      await within(menu).findByText(/No domains are registered/),
+    ).toBeInTheDocument();
+  });
+});

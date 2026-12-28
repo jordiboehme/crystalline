@@ -1645,9 +1645,10 @@ describe("maintenance reads that failed", () => {
   it("says the domain list could not be read", async () => {
     await open({ "/domains": broken });
     const main = screen.getByRole("main");
+    // The sidebar beside it announces the same failure.
     expect(
       await within(main).findByText("The domains could not be read.", {}, LATE),
-    ).toHaveAttribute("role", "alert");
+    ).not.toHaveAttribute("role");
   });
 
   it("claims nothing about a clean sweep once the sweep failed", async () => {

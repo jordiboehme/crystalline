@@ -20,7 +20,11 @@
  * issue is never retried into a second, unseen token.
  */
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  focusManager,
+} from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -2197,4 +2201,71 @@ describe("a profile read that failed", () => {
     expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
     expect(screen.queryByText("No client connected yet.")).toBeNull();
   });
+});
+
+describe("a refresh of the identity that failed", () => {
+  it("keeps the code while a sign-in is pending", async () => {
+    let fail = false;
+    serveAs("editor", {
+      "/me/github-identity": () =>
+        fail ? broken() : identityPayload({ pending: PENDING }),
+    });
+    renderApp("/profile");
+    await screen.findByText("ABCD-1234");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Personal access token")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
+
+  it("keeps Disconnect for a connected account", async () => {
+    let fail = false;
+    serveAs("editor", {
+      "/me/github-identity": () => (fail ? broken() : CONNECTED),
+    });
+    renderApp("/profile");
+    await screen.findByRole("button", { name: /^disconnect/i });
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^disconnect/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /connect with github/i }),
+    ).toBeNull();
+    expect(screen.queryByLabelText("Personal access token")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
+
+  it("reports a failed refresh of the App link with its request", async () => {
+    let fail = false;
+    serveAs("editor", {
+      "/me/github-link": () => (fail ? broken() : linkView()),
+    });
+    renderApp("/profile");
+    await screen.findByRole("button", { name: "Connect GitHub" });
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    const said = await screen.findByText(
+      "Your GitHub identity could not be read.",
+      {},
+      LATE,
+    );
+    expect(said).toHaveAttribute("role", "alert");
+    expect(said.parentElement).toHaveTextContent("HTTP 500");
+    expect(screen.queryByRole("button", { name: "Connect GitHub" })).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

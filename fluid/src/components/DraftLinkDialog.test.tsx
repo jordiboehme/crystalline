@@ -10,7 +10,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -138,5 +138,28 @@ describe.each([
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "you are not holding a draft at that path in this domain",
     );
+  });
+});
+
+describe("the links of a draft that could not be read again", () => {
+  it("does not say nobody holds one", async () => {
+    apiMock.mockResolvedValue([]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <DraftLinkDialog domain="team" path="plan.md" onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Nobody is holding a link to this draft.");
+
+    apiMock.mockRejectedValue(new ApiProblem(500, "internal", "no links"));
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Nobody is holding a link to this draft."),
+    ).toBeNull();
   });
 });

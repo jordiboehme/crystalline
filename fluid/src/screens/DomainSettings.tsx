@@ -55,6 +55,7 @@ import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useWide } from "../useWide";
 
 export default function DomainSettings() {
   const { domain = "" } = useParams();
@@ -80,6 +81,7 @@ function Settings({
   domain: string;
   treeAnswered: boolean;
 }) {
+  const wide = useWide();
   const { user, capabilities } = useAuth();
   const { canWrite, canShare, domainLocked } = useDomainWritable(domain);
   const navigate = useNavigate();
@@ -281,6 +283,7 @@ function Settings({
               <ProblemNotice
                 error={listing.error}
                 message="The domains could not be read."
+                alert={!wide}
               />
             </div>
           )}
@@ -336,7 +339,11 @@ function Settings({
               className="scroll-mt-20 py-8 first:pt-0 last:pb-0"
             >
               {kept.data !== undefined ? (
-                <KeptTextsCard domain={domain} entries={kept.data} />
+                <KeptTextsCard
+                  domain={domain}
+                  entries={kept.data}
+                  failed={keptFailed ? kept.error : null}
+                />
               ) : (
                 <section
                   aria-labelledby="domain-kept"

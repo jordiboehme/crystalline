@@ -30,7 +30,7 @@ import { ENGRAM_PREFETCH } from "../prefetch";
 import { snippetParts, stripSnippetMarkup } from "../snippet";
 import EndOfLine from "./EndOfLine";
 import { Loading } from "./Loading";
-import { Chip, statusVariant } from "./primitives";
+import { BUTTON, Chip, statusVariant } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 /** How tall one row is, in pixels. The tests scroll by it, so it is exported. */
@@ -121,6 +121,9 @@ export function EngramList({
       envelopeHasNext(last) ? last.page + 1 : undefined,
   });
   const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  // A page that failed is asked for again by the button only, or the bottom
+  // of the list would ask over and over.
+  const nextFailed = query.isFetchNextPageError;
 
   const rows = useMemo(() => {
     const all = data?.pages.flatMap((page) => page.hits) ?? [];
@@ -173,16 +176,25 @@ export function EngramList({
     if (!last || rows.length === 0) {
       return;
     }
-    if (last.index >= rows.length - 1 && hasNextPage && !isFetchingNextPage) {
+    const more = hasNextPage && !isFetchingNextPage && !nextFailed;
+    if (last.index >= rows.length - 1 && more) {
       void fetchNextPage();
     }
-  }, [drawn, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [
+    drawn,
+    rows.length,
+    hasNextPage,
+    isFetchingNextPage,
+    nextFailed,
+    fetchNextPage,
+  ]);
 
   if (query.isPending) {
     return <Loading compact label="Loading engrams" className="py-6" />;
   }
 
-  if (query.error) {
+  // Only without any answer: a later failure keeps the rows read before.
+  if (query.error && data === undefined) {
     return <ListProblem error={query.error} />;
   }
 
@@ -192,11 +204,17 @@ export function EngramList({
     return (
       <div>
         {envelope && summary?.(envelope, 0)}
-        <p className="py-6 text-sm text-slate-500 dark:text-slate-400">
-          {emptyMessage}
-        </p>
-        {emptyActions && (
-          <div className="flex flex-wrap gap-2">{emptyActions}</div>
+        {query.error ? (
+          <ListProblem error={query.error} />
+        ) : (
+          <>
+            <p className="py-6 text-sm text-slate-500 dark:text-slate-400">
+              {emptyMessage}
+            </p>
+            {emptyActions && (
+              <div className="flex flex-wrap gap-2">{emptyActions}</div>
+            )}
+          </>
         )}
       </div>
     );
@@ -204,6 +222,11 @@ export function EngramList({
 
   return (
     <div>
+      {query.error && !nextFailed && (
+        <div className="pb-2">
+          <ListProblem error={query.error} />
+        </div>
+      )}
       {envelope && summary?.(envelope, rows.length)}
       {summary === undefined && (
         <p className="text-caption pb-2 text-slate-500 tabular-nums dark:text-slate-400">
@@ -218,6 +241,8 @@ export function EngramList({
       */}
       <div
         ref={scroller}
+        // Takes the focus from "Try again", which goes away on success.
+        tabIndex={-1}
         className={
           plain
             ? "max-h-[60vh] overflow-y-auto border-t border-hair"
@@ -252,6 +277,25 @@ export function EngramList({
       </div>
       {isFetchingNextPage && (
         <Loading compact label="Loading more" className="pt-2" />
+      )}
+      {nextFailed && query.error && (
+        // Under the rows, where the reader is when the next page is asked for.
+        <div className="flex flex-col items-start gap-2 pt-2">
+          <div className="w-full">
+            <ListProblem error={query.error} />
+          </div>
+          <button
+            type="button"
+            disabled={isFetchingNextPage}
+            className={BUTTON.secondary}
+            onClick={() => {
+              scroller.current?.focus();
+              void fetchNextPage();
+            }}
+          >
+            Try again
+          </button>
+        </div>
       )}
     </div>
   );
