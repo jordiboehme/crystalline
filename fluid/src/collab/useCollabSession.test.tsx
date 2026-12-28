@@ -20,9 +20,11 @@ import { fetchEngramDetail } from "../api/engram";
 import { readDraft } from "../editor/drafts";
 import type { CollabHello } from "./provider";
 import {
+  ANSWER_MS,
   BACKOFF_CAP_MS,
   CONNECT_TIMEOUT_MS,
   MESSAGE_AWARENESS,
+  OFFLINE_ANSWER_MS,
   TEXT_NAME,
   reflectionCollabUrl,
   reflectionRoomKey,
@@ -565,6 +567,50 @@ describe("useCollabSession", () => {
 });
 
 describe("useCollabSession reconnecting", () => {
+  it("says reconnecting when an edit gets no answer and no close comes", () => {
+    joinRoom();
+    act(() => {
+      session().ytext?.insert(0, "x");
+    });
+    act(() => {
+      vi.advanceTimersByTime(2 * ANSWER_MS);
+    });
+    expect(session().status).toBe("reconnecting");
+    expect(session().live).toBe(false);
+    // The text is still owed, and the editor keeps its room.
+    expect(session().saveState).toBe("pending");
+    expect(session().mode).toBe("collab");
+  });
+
+  it("goes from offline back to saved, with the text delivered once", () => {
+    const { server } = joinRoom();
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+      vi.advanceTimersByTime(OFFLINE_ANSWER_MS);
+    });
+    expect(session().status).toBe("reconnecting");
+    act(() => {
+      session().ytext?.insert(0, "offline ");
+      window.dispatchEvent(new Event("online"));
+    });
+    const retry = socketAt(1);
+    act(() => {
+      retry.open();
+      retry.receive(concat(helloFrame("e1"), serverStep1(server)));
+      applyClientFrames(retry, server);
+    });
+    expect(server.getText(TEXT_NAME).toJSON()).toBe(`offline ${SESSION_TEXT}`);
+    expect(session().live).toBe(true);
+    expect(session().saveState).toBe("pending");
+    act(() => {
+      retry.receive(
+        controlFrame({ kind: "saved", checksum: "c2", permalink: "alpha" }),
+      );
+    });
+    expect(session().status).toBe("connected");
+    expect(session().saveState).toBe("ok");
+  });
+
   it("resyncs on the same epoch, keeping the buffer and delivering what was typed offline", () => {
     const { socket, server } = joinRoom();
     const ytext = session().ytext;

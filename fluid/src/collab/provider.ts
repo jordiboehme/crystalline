@@ -18,6 +18,13 @@
  * drops mid-edit reconnects instead, because a solo buffer forked out of a
  * live room would be a second history of the same engram.
  *
+ * A connection can also die without a close event: a lost Wi-Fi, a laptop
+ * that slept. So an own edit that gets no frame back within ANSWER_MS, or the
+ * browser's `offline` event, asks the room for its state, which it answers at
+ * any time. No frame at all within the wait after that counts as a close with
+ * code 1006. Silence alone proves nothing (a quiet room sends nothing), nor
+ * does `offline` (the server may run on this machine).
+ *
  * The epoch discipline, and why no y-sync leaves before the server's hello is
  * accepted: a daemon restart replaces the session with a fresh doc seeded
  * from the file. Answering the fresh session's SyncStep1 with this doc's
@@ -55,6 +62,14 @@ export const MESSAGE_CONTROL = 4;
 export const CONNECT_TIMEOUT_MS = 8000;
 export const BACKOFF_BASE_MS = 500;
 export const BACKOFF_CAP_MS = 10_000;
+/** How long an own edit may go without any frame from the room before the
+ *  provider asks, and how long that question may then go unanswered. */
+export const ANSWER_MS = 4_000;
+/** The wait for an answer after the browser said it is offline. */
+export const OFFLINE_ANSWER_MS = 2_000;
+/** A timer this much too late ran in a tab that slept or was slowed down: the
+ *  answer had no fair chance to be read, so its silence proves nothing. */
+const LATE_MS = 1_000;
 /**
  * How long after a missed join deadline the provider asks once more, when no
  * upgrade was ever accepted. A move answers every join with 409 while it
@@ -200,6 +215,8 @@ export class CollabProvider {
   private synced = false;
   private retries = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The running check for an answer: before the question, then after it. */
+  private answerTimer: ReturnType<typeof setTimeout> | null = null;
   /** The join deadline: one per provider, armed at construction and cleared
    *  by the first accepted hello. Held so a teardown mid-CONNECTING takes it
    *  down too - a browser closes a connecting socket asynchronously, so the
@@ -255,6 +272,8 @@ export class CollabProvider {
         this.probeOnce();
       }
     }, CONNECT_TIMEOUT_MS);
+    window.addEventListener("offline", this.onOffline);
+    window.addEventListener("online", this.onOnline);
     this.connect();
   }
 
@@ -293,6 +312,9 @@ export class CollabProvider {
   private stop(): void {
     this.closed = true;
     this.live = false;
+    window.removeEventListener("offline", this.onOffline);
+    window.removeEventListener("online", this.onOnline);
+    this.stopCheck();
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -385,41 +407,113 @@ export class CollabProvider {
       this.receive(new Uint8Array(event.data as ArrayBuffer));
     };
     socket.onclose = (event) => {
-      this.socket = null;
-      this.live = false;
-      if (this.closed) {
-        return;
-      }
-      const close = { code: event.code, reason: event.reason ?? "" };
-      this.lastCloseValue = close;
-      this.handlers.onClose?.(close);
-      if (event.code >= 4400 && event.code <= 4499) {
-        // Permanent by convention: auth revoked, engram gone.
-        this.stop();
-        this.setStatus("failed");
-        return;
-      }
-      this.setStatus(this.everConnected ? "reconnecting" : "connecting");
-      const wait =
-        Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.retries) *
-        (0.5 + Math.random() * 0.5);
-      this.retries += 1;
-      this.timer = setTimeout(() => {
-        this.connect();
-      }, wait);
+      this.lost({ code: event.code, reason: event.reason ?? "" });
     };
     socket.onerror = () => {
       // onclose follows; nothing to do here.
     };
   }
 
-  /** Our side of the handshake, sent only once a hello is accepted: the
-   *  y-websocket choreography of our SyncStep1, then our own presence. */
-  private greet(): void {
+  /** The connection is gone, by its own close or by a check without an
+   *  answer: say so, and dial again unless the close was for good. */
+  private lost(close: CollabClose): void {
+    this.socket = null;
+    this.live = false;
+    this.stopCheck();
+    if (this.closed) {
+      return;
+    }
+    this.lastCloseValue = close;
+    this.handlers.onClose?.(close);
+    if (close.code >= 4400 && close.code <= 4499) {
+      // Permanent by convention: auth revoked, engram gone.
+      this.stop();
+      this.setStatus("failed");
+      return;
+    }
+    this.setStatus(this.everConnected ? "reconnecting" : "connecting");
+    const wait =
+      Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.retries) *
+      (0.5 + Math.random() * 0.5);
+    this.retries += 1;
+    this.timer = setTimeout(this.dial, wait);
+  }
+
+  private dial = (): void => {
+    this.timer = null;
+    this.connect();
+  };
+
+  private onOnline = (): void => {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.dial();
+    }
+  };
+
+  private onOffline = (): void => {
+    if (this.live) {
+      this.ask(OFFLINE_ANSWER_MS);
+    }
+  };
+
+  private stopCheck(): void {
+    if (this.answerTimer !== null) {
+      clearTimeout(this.answerTimer);
+      this.answerTimer = null;
+    }
+  }
+
+  /** Ask the room for its state, and expect any frame within `wait`. */
+  private ask(wait: number): void {
+    this.sendStep1();
+    this.awaitAnswer(wait);
+  }
+
+  private awaitAnswer(wait: number): void {
+    this.stopCheck();
+    const due = Date.now() + wait;
+    const unsent = this.socket?.bufferedAmount ?? 0;
+    this.answerTimer = setTimeout(() => {
+      const left = this.socket?.bufferedAmount ?? 0;
+      if (Date.now() - due > LATE_MS) {
+        this.ask(ANSWER_MS);
+      } else if (left > 0 && left < unsent) {
+        // A big paste on a slow line: the question still waits behind it,
+        // and the line moves. An empty buffer says nothing: a browser empties
+        // it just after the send, network or not.
+        this.awaitAnswer(wait);
+      } else {
+        this.giveUp();
+      }
+    }, wait);
+  }
+
+  /** Drop a socket that does not answer. The browser may report its close
+   *  much later, so its handlers go first: this connection ends once. */
+  private giveUp(): void {
+    const socket = this.socket;
+    if (socket !== null) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      socket.close();
+    }
+    this.lost({ code: 1006, reason: "" });
+  }
+
+  private sendStep1(): void {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(encoder, this.doc);
     this.send(encoding.toUint8Array(encoder));
+  }
+
+  /** Our side of the handshake, sent only once a hello is accepted: the
+   *  y-websocket choreography of our SyncStep1, then our own presence. */
+  private greet(): void {
+    this.sendStep1();
     const local = this.awareness.getLocalState();
     if (local !== null) {
       const presence = encoding.createEncoder();
@@ -439,6 +533,7 @@ export class CollabProvider {
       // that has moved on, and make it rebuild a second time.
       return;
     }
+    this.stopCheck(); // any frame shows that the connection is alive
     const decoder = decoding.createDecoder(frame);
     // Several protocol messages may share one WS frame.
     while (decoding.hasContent(decoder)) {
@@ -550,6 +645,12 @@ export class CollabProvider {
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
     syncProtocol.writeUpdate(encoder, update);
     this.send(encoding.toUint8Array(encoder));
+    // A running check is not put off by the next key.
+    if (this.live && this.answerTimer === null) {
+      this.answerTimer = setTimeout(() => {
+        this.ask(ANSWER_MS);
+      }, ANSWER_MS);
+    }
   };
 
   private onAwarenessUpdate = (
