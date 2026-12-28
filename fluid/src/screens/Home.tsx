@@ -388,7 +388,7 @@ function ActivityFeed({
           <Link
             to={domainRoute(firstDomain)}
             {...PREFETCH.domain}
-            className={`mt-1 text-sm text-accent-700 underline underline-offset-2 hover:no-underline dark:text-accent-400 ${FOCUS_RING}`}
+            className={`mt-1 text-sm wrap-anywhere text-accent-700 underline underline-offset-2 hover:no-underline dark:text-accent-400 ${FOCUS_RING}`}
           >
             {`Start in ${firstDomain}`}
           </Link>
@@ -412,9 +412,9 @@ function ActivityFeed({
             <Link
               to={engramRoute(item.domain, item.permalink)}
               {...ENGRAM_PREFETCH}
-              className="flex flex-wrap items-baseline gap-x-3 rounded hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
+              className="flex flex-wrap items-baseline gap-x-3 rounded wrap-anywhere hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
             >
-              <span className="font-medium wrap-anywhere">{item.title}</span>
+              <span className="font-medium">{item.title}</span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {item.domain}
               </span>

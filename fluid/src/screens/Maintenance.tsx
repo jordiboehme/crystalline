@@ -319,7 +319,7 @@ export default function Maintenance() {
       <MissedPagesList />
 
       {guidance !== null && (
-        <p className="text-caption text-slate-500 dark:text-slate-400">
+        <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
           {/*
             The engine's own sentence, said once above the queue rather than
             per row: the class chip on a finding is shorthand for it, and a
@@ -386,7 +386,7 @@ export default function Maintenance() {
       )}
 
       {queue && queue.truncations.length > 0 && (
-        <p className="text-caption text-slate-500 dark:text-slate-400">
+        <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
           {/*
             Quiet, and never left out: a cap that fired is the difference
             between a short queue and a finished one.
@@ -453,7 +453,7 @@ function LastRuns({
   return (
     <ul
       aria-label="Last maintenance runs"
-      className="text-caption flex flex-col gap-1 text-slate-500 dark:text-slate-400"
+      className="text-caption flex flex-col gap-1 wrap-anywhere text-slate-500 dark:text-slate-400"
     >
       {rows.map((row) => (
         <li key={row.name}>
@@ -571,7 +571,7 @@ function Nothing({
     .filter((part): part is string => part !== null)
     .join(", ");
   return (
-    <p className="rounded border border-dashed border-slate-300 px-3 py-6 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-300">
+    <p className="rounded border border-dashed border-slate-300 px-3 py-6 text-sm wrap-anywhere text-slate-600 dark:border-slate-700 dark:text-slate-300">
       {narrowed === ""
         ? `Nothing is waiting. The sweep read ${plural(scanned, "engram", "engrams")} and found nothing that needs attention.`
         : `Nothing is waiting in ${narrowed}. The rest of the sweep may still have something; widen the filter to see it.`}
@@ -740,7 +740,8 @@ function FindingRow({
 
   return (
     <li
-      className={`rounded border border-slate-200 px-3 py-2 dark:border-slate-800 ${
+      // Every word of the row is somebody's or the sweep's, so all of it breaks.
+      className={`rounded border border-slate-200 px-3 py-2 wrap-anywhere dark:border-slate-800 ${
         // Quieter, never hidden: a silenced finding is still a finding, and it
         // is only on the page at all because somebody asked to see it. The
         // ground says so beside the chip, and the text stays readable. The grey
@@ -786,27 +787,22 @@ function FindingRow({
         {anchored ? (
           <Link
             to={engramRoute(finding.domain, finding.permalink)}
-            className={`text-sm wrap-anywhere ${CHROME_LINK}`}
+            className={`text-sm ${CHROME_LINK}`}
           >
             {finding.title}
           </Link>
         ) : (
-          <span className="text-sm font-medium wrap-anywhere">
-            {finding.title}
-          </span>
+          <span className="text-sm font-medium">{finding.title}</span>
         )}
         <span className="text-caption text-slate-600 dark:text-slate-400">
           {finding.domain}
           {finding.line !== null && ` line ${String(finding.line)}`}
         </span>
       </div>
-      <p className="mt-1 text-sm wrap-anywhere">{finding.finding}</p>
+      <p className="mt-1 text-sm">{finding.finding}</p>
       {finding.counterpart !== null && (
         <div className="mt-1">
-          <ul
-            aria-label="The two lines"
-            className="space-y-0.5 text-sm break-words"
-          >
+          <ul aria-label="The two lines" className="space-y-0.5 text-sm">
             {/*
               The row's own engram is plain text here: the row header above
               already links it, and a second link of the same name in one row
@@ -847,7 +843,7 @@ function FindingRow({
           </p>
         </div>
       )}
-      <p className="text-caption mt-0.5 font-mono break-words text-slate-600 dark:text-slate-400">
+      <p className="text-caption mt-0.5 font-mono text-slate-600 dark:text-slate-400">
         {finding.evidence}
       </p>
       {finding.acknowledged && (

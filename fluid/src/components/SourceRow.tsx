@@ -66,14 +66,14 @@ export function SourceRow({
           />
         </a>
       ) : source.state === "unavailable" ? (
-        <span>{name}</span>
+        <span className="wrap-anywhere">{name}</span>
       ) : (
         <Link to={engramRoute(domain, source.permalink)} className={LINK}>
           {name}
         </Link>
       )}
       {foreign && (
-        <span aria-hidden className="text-[12.5px] text-muted">
+        <span aria-hidden className="text-[12.5px] wrap-anywhere text-muted">
           {domain}
         </span>
       )}
@@ -81,7 +81,7 @@ export function SourceRow({
       {source.state === "unavailable" &&
         source.note !== undefined &&
         source.note !== null && (
-          <span className="text-[12.5px] text-muted">{`${source.note}.`}</span>
+          <span className="text-[12.5px] wrap-anywhere text-muted">{`${source.note}.`}</span>
         )}
     </li>
   );

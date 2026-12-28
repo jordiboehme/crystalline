@@ -43,7 +43,7 @@ export function ReflectionStateNotice({
       return (
         <div className="flex flex-col gap-1 text-sm">
           <p>The Reflection waits until these engrams leave reflections/:</p>
-          <ul className="list-disc pl-5 font-mono">
+          <ul className="list-disc pl-5 font-mono wrap-anywhere">
             {status.pendingEngrams.map((path) => (
               <li key={path}>{path}</li>
             ))}
@@ -65,7 +65,7 @@ export function ReflectionStateNotice({
       // sentence around the server's label. The label is null only while a
       // rename pauses a domain whose lock nobody holds.
       return (
-        <p className="text-sm">
+        <p className="text-sm wrap-anywhere">
           {status.hostLabel !== null
             ? `This domain's Reflection is served by another instance: ${status.hostLabel}.`
             : "This domain is being renamed. Its Reflection opens again when the rename is done."}

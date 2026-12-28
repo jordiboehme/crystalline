@@ -204,7 +204,7 @@ function ConfigBlock({
   } else if (section.key === "tag aliases" && sections?.tagAliases != null) {
     body = (
       <>
-        <ul className="flex flex-col gap-1 font-mono text-[13px]">
+        <ul className="flex flex-col gap-1 font-mono text-[13px] wrap-anywhere">
           {sections.tagAliases.decls.map((decl) => (
             <li key={decl.alias}>
               {decl.alias}

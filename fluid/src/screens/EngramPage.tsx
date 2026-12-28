@@ -830,7 +830,7 @@ export default function EngramPage() {
           description !== null) && (
           <p
             aria-label="About this engram"
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm wrap-anywhere text-ink-3"
           >
             {engram.frontmatter.status !== null && (
               <Chip variant={statusVariant(engram.frontmatter.status)}>

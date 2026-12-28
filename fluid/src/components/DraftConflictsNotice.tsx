@@ -36,13 +36,13 @@ const SHOWN = 8;
  * amber-100 is 6.41:1 and amber-300 on amber-950 is 10.37:1.
  */
 const NOTICE_CLASSES =
-  "flex flex-col gap-1 rounded-lg bg-amber-100 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300";
+  "flex flex-col gap-1 rounded-lg bg-amber-100 px-4 py-3 text-sm wrap-anywhere text-amber-800 dark:bg-amber-950 dark:text-amber-300";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
   "rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
-const PATH_CLASSES = `font-mono underline ${FOCUS_RING}`;
+const PATH_CLASSES = `text-left font-mono underline ${FOCUS_RING}`;
 
 export function DraftConflictsNotice({
   domain,

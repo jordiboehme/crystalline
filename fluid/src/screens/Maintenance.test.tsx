@@ -693,6 +693,28 @@ describe("the maintenance screen", () => {
     expect(domainFilter().parentElement).toHaveClass("min-w-0", "max-w-full");
   });
 
+  it("breaks a long domain name and every other word of a finding", async () => {
+    const name = "harbormasterlogbook".repeat(4).slice(0, 64);
+    const [first] = evolvePayload().queue;
+    await open({
+      "/evolve": () =>
+        evolvePayload({
+          guidance: name,
+          truncations: [name],
+          queue: [{ ...first, domain: name, evidence: `about ${name}` }],
+        }),
+    });
+    const temporal = await section(/^Temporal/);
+    const caption = within(temporal).getByText(name);
+    expect(caption.closest("li")).toHaveClass("wrap-anywhere");
+    expect(screen.getByText(name, { selector: "p" })).toHaveClass(
+      "wrap-anywhere",
+    );
+    expect(screen.getByText(/^Some domains were capped/)).toHaveClass(
+      "wrap-anywhere",
+    );
+  });
+
   it("re-sweeps the server when a family is chosen", async () => {
     await open();
     await section(/^Temporal/);

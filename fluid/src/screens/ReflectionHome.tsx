@@ -100,7 +100,7 @@ export default function ReflectionHome(): ReactElement {
     // words, never dressed up as a missing domain.
     return (
       <div className="flex flex-col items-start gap-3">
-        <h1 className="text-display">
+        <h1 className="text-display wrap-anywhere">
           {isMissing(status.error) ? "Domain not found" : domain}
         </h1>
         {isMissing(status.error) ? (
@@ -189,7 +189,8 @@ function OnHome({
 }
 
 const CARD = "rounded-xl border border-hair bg-raised px-[18px] py-4";
-const CARD_TITLE = "flex items-center gap-2 text-[15px] font-semibold text-ink";
+const CARD_TITLE =
+  "flex items-center gap-2 text-[15px] font-semibold wrap-anywhere text-ink";
 const CARD_TEXT = "mt-1 text-[13.5px] leading-normal text-muted";
 
 function PactCard({
@@ -470,7 +471,9 @@ function PagesList({
                   .filter((part) => part !== "")
                   .join(" · ")}
               </span>
-              <span className="text-[13px] text-muted">{row.folder}</span>
+              <span className="text-[13px] wrap-anywhere text-muted">
+                {row.folder}
+              </span>
             </li>
           ))}
         </ul>
@@ -662,7 +665,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                 </span>
               )}
               <p
-                className={`text-caption ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
+                className={`text-caption wrap-anywhere ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
               >
                 {stripHtmlComments(stripIdLines(hit.snippet))}
               </p>

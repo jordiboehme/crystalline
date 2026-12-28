@@ -544,7 +544,7 @@ function DomainPage({
     >
       {/* The lead sits close under the heading, as in the mockup. */}
       <div className="flex min-w-0 flex-col gap-3">
-        <header>
+        <header className="wrap-anywhere">
           {/*
             On a phone the actions stand above the name, which then has the
             full width. The document keeps the name first at every width.
@@ -557,7 +557,7 @@ function DomainPage({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="min-w-0 text-display wrap-anywhere">{domain}</h1>
+                <h1 className="min-w-0 text-display">{domain}</h1>
                 {/*
                   Siblings of the heading rather than inside it: the
                   heading's accessible name stays exactly the domain's name.
@@ -701,7 +701,7 @@ function DomainPage({
         {summary !== undefined && summary.shadowed && (
           <div
             role="status"
-            className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+            className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm wrap-anywhere text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
           >
             <p>
               {`This domain calls itself '${summary.canonicalName ?? domain}', but '${summary.canonicalName ?? domain}' is another domain here, so links that name '${summary.canonicalName ?? domain}' reach that one. Rename one of them to line them up.`}
@@ -1094,7 +1094,7 @@ function PendingRenameBanner({
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+      className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm wrap-anywhere text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
     >
       <p>{`This domain was renamed from ${from} to ${to} in its MANIFEST.`}</p>
       <button
@@ -1135,7 +1135,7 @@ function RenameSummary({ report }: { report: RenameReport }) {
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm wrap-anywhere text-slate-700 dark:bg-slate-900 dark:text-slate-300"
     >
       <p>{`Renamed from ${report.previous}.`}</p>
       {report.manifestDraft && <p>The MANIFEST change waits for review.</p>}
@@ -1184,7 +1184,7 @@ function ManifestRenameSummary({ result }: { result: ManifestRenameResult }) {
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm wrap-anywhere text-slate-700 dark:bg-slate-900 dark:text-slate-300"
     >
       <p>{`Links now use ${result.to} instead of ${result.from}.`}</p>
       {nothing && <p>No links needed a change.</p>}
@@ -1373,7 +1373,7 @@ function ProseSection({
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2
           id={id}
-          className="scroll-mt-20 text-[21px] leading-7 font-[620] text-ink"
+          className="scroll-mt-20 text-[21px] leading-7 font-[620] wrap-anywhere text-ink"
         >
           <InlineMarkdown source={heading} />
         </h2>
@@ -1715,7 +1715,7 @@ function EngramsSection({
         answers. The order sits in the heading row, beside Filter.
       */}
       {(filtering || path !== "") && (
-        <p className="py-3 text-sm text-slate-500 dark:text-slate-400">
+        <p className="py-3 text-sm wrap-anywhere text-slate-500 dark:text-slate-400">
           {filtering
             ? "Filtered across the whole domain, every folder included."
             : `Browsing ${path}, subfolders included.`}
@@ -1839,7 +1839,7 @@ function FolderNav({
   if (folders.length === 0) {
     return null;
   }
-  const chip = `rounded-full border px-3 py-1 text-sm ${FOCUS_RING}`;
+  const chip = `rounded-full border px-3 py-1 text-left text-sm wrap-anywhere ${FOCUS_RING}`;
   return (
     <nav aria-label="Folders" className="mb-1">
       <ul className="flex flex-wrap gap-2">

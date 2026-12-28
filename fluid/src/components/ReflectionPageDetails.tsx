@@ -275,7 +275,7 @@ function Row({
   return (
     <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-3 py-1.5">
       <dt className="text-muted">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere">{children}</dd>
     </div>
   );
 }
@@ -516,7 +516,7 @@ function Findings({ page }: { page: PageView }): ReactElement | null {
     return null;
   }
   return (
-    <ul className="flex flex-col gap-1 text-caption text-amber-800 dark:text-amber-300">
+    <ul className="flex flex-col gap-1 text-caption wrap-anywhere text-amber-800 dark:text-amber-300">
       {page.findings.map((f) => (
         <li key={`${f.page}\u0000${f.key}`}>
           {`${f.key}: ${f.value}. ${f.reason}`}

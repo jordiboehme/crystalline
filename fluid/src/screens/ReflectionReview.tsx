@@ -187,7 +187,7 @@ export default function ReflectionReview(): ReactElement {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-display">Review</h1>
-          <p className="text-caption text-slate-500 dark:text-slate-400">
+          <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
             {`${domain}, Reflection`}
           </p>
         </div>
@@ -785,7 +785,7 @@ function QueueRow({
       </div>
       {item.changedBy.length > 0 && (
         <p
-          className="text-caption mt-1 text-muted"
+          className="text-caption mt-1 wrap-anywhere text-muted"
           title={item.changedBy.join(", ")}
         >
           {`changed by ${item.changedBy
@@ -796,7 +796,7 @@ function QueueRow({
         </p>
       )}
       {item.structure.length > 0 && (
-        <p className="text-caption mt-1 text-muted">
+        <p className="text-caption mt-1 wrap-anywhere text-muted">
           {`This page is not in a folder the pact names (${structureFolders(item.structure).join(", ")}).`}
         </p>
       )}
@@ -820,7 +820,7 @@ function QueueRow({
           />
         )}
       {item.count !== null && item.what === "unreflected" && (
-        <p className="mt-1">{`${plural(item.count, "engram", "engrams")}${item.folder !== null && item.folder !== "" ? ` under ${item.folder}` : ""} ${item.count === 1 ? "has" : "have"} no page yet.`}</p>
+        <p className="mt-1 wrap-anywhere">{`${plural(item.count, "engram", "engrams")}${item.folder !== null && item.folder !== "" ? ` under ${item.folder}` : ""} ${item.count === 1 ? "has" : "have"} no page yet.`}</p>
       )}
       <QueueDetail
         domain={domain}
@@ -841,7 +841,7 @@ function QueueRow({
         item.what === "source_unavailable" &&
         item.sourceDomain !== null &&
         item.count !== null && (
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {unavailableSourcesText(item.count, item.sourceDomain, item.reason)}
           </p>
         )}
@@ -926,12 +926,12 @@ function QueueDetail({
       )}
       {moved !== null && (
         <>
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {counts.length === 0
               ? "This instance took over the domain."
               : `This instance took over the domain. Only on ${moved.previousHost ?? "the previous instance"}: ${joinWords(counts)}.`}
           </p>
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {`Copy the domain folder over and sync. If the files are gone for good, run crystalline sync --domain ${domain} --accept-disk.`}
           </p>
         </>

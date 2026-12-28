@@ -2,8 +2,9 @@
  * A long word, address or name breaks inside the page: at 390 px no page
  * scrolls sideways. A table keeps its words whole and scrolls in its own box.
  *
- * The consent page and the domain on Maintenance get canned answers, because
- * the fixtures hold no client and no domain with a name that long.
+ * The consent page, the feed on Home, the finding on Maintenance and the
+ * MANIFEST get canned answers, because the fixtures hold no client, no domain
+ * and no heading with a word that long.
  *
  * Shares the admin account and daemon `run-smoke.sh` sets up; run it the same
  * way (`bash fluid/e2e/run-smoke.sh e2e/long-words.spec.ts`).
@@ -220,29 +221,106 @@ test("a long client name breaks on the consent page", async ({ page }) => {
   await expectNoSidewaysScroll(page, "the consent page");
 });
 
-test("a long domain name fits Home and the domain select of Maintenance", async ({
-  page,
-}) => {
-  // 64 characters is the server's limit for a domain's name.
-  const name = WORD.slice(0, 64);
+/** 64 characters is the server's limit for a domain's name. */
+const NAME = WORD.slice(0, 64);
+
+test("a long domain name fits Home and Maintenance", async ({ page }) => {
   await page.route("**/api/v1/domains", async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as {
       domains: Record<string, unknown>[];
     };
     const row = body.domains.find((domain) => domain["name"] === DOMAIN);
-    body.domains.push({ ...row, name });
+    body.domains.push({ ...row, name: NAME });
     await route.fulfill({ response, json: body });
   });
+  await page.route("**/api/v1/activity*", (route) =>
+    route.fulfill({
+      json: {
+        timeframe: "7d",
+        count: 1,
+        engrams: [
+          {
+            domain: NAME,
+            engram_type: "engram",
+            permalink: "crane-check",
+            title: "Crane check",
+            status: "stable",
+            tags: [],
+            recorded_at: "2026-12-01",
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/evolve?*", (route) =>
+    route.fulfill({
+      json: {
+        engrams_scanned: 1,
+        total: 1,
+        families: [{ family: "temporal", findings: 1 }],
+        queue: [
+          {
+            n: 1,
+            priority: 90,
+            rule: "V005",
+            class: "mechanical",
+            domain: NAME,
+            permalink: "crane-check",
+            title: "Crane check",
+            line: 4,
+            finding: "supersedes target still current",
+            evidence: `supersedes ${NAME}/crane-check`,
+            fix: "retire the old engram",
+          },
+        ],
+        actions: [],
+        acknowledged: { total: 0, by_family: {} },
+        guidance: null,
+        truncations: [],
+      },
+    }),
+  );
   await page.goto("./");
+  const main = page.getByRole("main");
   await expect(
-    page.getByRole("main").getByRole("link", { name, exact: true }),
+    main.getByRole("link", { name: NAME, exact: true }),
+  ).toBeVisible();
+  await expect(
+    main.getByRole("link", { name: /^Crane check/ }).getByText(NAME),
   ).toBeVisible();
   await expectNoSidewaysScroll(page, "Home");
 
   await page.goto("maintenance");
   const select = page.getByRole("combobox", { name: "Domain", exact: true });
-  await expect(select.getByRole("option", { name })).toBeAttached();
+  await expect(select.getByRole("option", { name: NAME })).toBeAttached();
   await expect(select).toBeVisible();
+  await expect(
+    main.getByRole("listitem").getByText(`${NAME} line 4`),
+  ).toBeVisible();
   await expectNoSidewaysScroll(page, "Maintenance");
+});
+
+test("a long word in a MANIFEST heading fits the domain page", async ({
+  page,
+}) => {
+  await page.route(`**/api/v1/domains/${DOMAIN}/manifest`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { markdown: string };
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        markdown: `${body.markdown.replace(/^# .*$/m, `# ${WORD}`)}\n\n## About ${WORD}\n\nText.\n`,
+      },
+    });
+  });
+  await page.goto(`d/${DOMAIN}`);
+  const main = page.getByRole("main");
+  await expect(
+    main.getByRole("heading", { name: `About ${WORD}`, level: 2 }),
+  ).toBeVisible();
+  // The document's own title, over the domain's name.
+  await expect(main.getByText(WORD, { exact: true })).toBeVisible();
+  await expectNoSidewaysScroll(page, "the domain page");
 });

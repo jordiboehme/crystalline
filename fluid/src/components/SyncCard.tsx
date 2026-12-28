@@ -150,7 +150,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
     <section
       aria-labelledby="page-domain-sync"
       // A compact banner above the MANIFEST's lead (spec 5.3).
-      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm"
+      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm wrap-anywhere"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <h2 id="page-domain-sync" className="text-sm font-semibold">
@@ -290,7 +290,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                     onClick={() => {
                       setOpenConflict(conflict.id);
                     }}
-                    className={`font-mono underline ${FOCUS_RING}`}
+                    className={`text-left font-mono underline ${FOCUS_RING}`}
                   >
                     {conflict.path}
                   </button>
@@ -336,7 +336,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                         display={holder.display}
                       />
                     </th>
-                    <td className="tabular-nums">
+                    <td className="whitespace-nowrap tabular-nums">
                       {plural(holder.entries, "draft", "drafts")}
                     </td>
                   </tr>

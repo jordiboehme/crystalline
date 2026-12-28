@@ -489,7 +489,7 @@ function PlainRow({
               </span>
             )}
           </span>
-          <span className="hidden min-w-0 items-baseline gap-1.5 text-sm text-slate-600 sm:flex dark:text-muted">
+          <span className="hidden min-w-0 items-baseline gap-1.5 overflow-hidden text-sm text-slate-600 sm:flex dark:text-muted">
             {row.snippet !== null && (
               <span className="min-w-0 truncate">
                 {stripSnippetMarkup(row.snippet)}

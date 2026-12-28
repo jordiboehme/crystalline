@@ -176,6 +176,29 @@ describe("the home screen", () => {
     ).toHaveAttribute("href", "/d/eng");
   });
 
+  it("breaks a long domain name and status in the feed", async () => {
+    const name = "harbormasterlogbook".repeat(4).slice(0, 64);
+    serve({
+      "/activity": () => ({
+        timeframe: "7d",
+        count: 1,
+        engrams: [
+          {
+            domain: name,
+            permalink: "crane",
+            title: "Crane check",
+            status: "waitingforthetide".repeat(4),
+            recorded_at: "2026-08-04",
+          },
+        ],
+      }),
+    });
+    renderApp("/");
+    const row = await (await main()).findByRole("link", { name: /Crane/ });
+    expect(row).toHaveClass("wrap-anywhere");
+    expect(within(row).getByText(name)).toBeVisible();
+  });
+
   it("offers no door into a domain when there are none", async () => {
     serve({
       "/domains": () => ({ behavior: [], domains: [] }),

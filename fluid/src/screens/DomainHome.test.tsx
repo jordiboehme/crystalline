@@ -1157,11 +1157,31 @@ describe("the domain screen", () => {
     ).toBeVisible();
   });
 
+  it("breaks a long word in the names and headings over the prose", async () => {
+    const word = "harbormasterlogbook".repeat(6);
+    const base = sectionsResponse();
+    serve({
+      "/domains/eng/manifest": () => ({
+        domain: "eng",
+        markdown: `---\ntitle: ${word}\n---\n\n# ${word}\n\n## When to Use\n\n- Route here.\n\n## About ${word}\n\nText.\n`,
+        sections: base,
+      }),
+    });
+    renderApp("/d/eng");
+    const heading = await screen.findByRole("heading", {
+      level: 2,
+      name: `About ${word}`,
+    });
+    expect(heading).toHaveClass("wrap-anywhere");
+    const eyebrow = within(await screenBody()).getByText(word);
+    expect(eyebrow.closest(".wrap-anywhere")).not.toBeNull();
+  });
+
   it("puts the actions above a name that has the full width on a phone", async () => {
     serve();
     renderApp("/d/eng");
     const name = await screen.findByRole("heading", { level: 1, name: "eng" });
-    expect(name).toHaveClass("wrap-anywhere");
+    expect(name.closest(".wrap-anywhere")).not.toBeNull();
     const actions = within(await screenBody()).getByRole("button", {
       name: "More actions",
     });

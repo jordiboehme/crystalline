@@ -177,7 +177,7 @@ export function LinkedFrom({
                 >
                   {hit.title}
                 </Link>
-                <span className="shrink-0 font-mono text-caption text-muted not-italic">
+                <span className="max-w-1/2 shrink-0 font-mono text-caption wrap-anywhere text-muted not-italic">
                   {hit.rel}
                 </span>
               </li>

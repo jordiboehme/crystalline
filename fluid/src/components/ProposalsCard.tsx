@@ -111,7 +111,7 @@ export function ProposalsCard({
     <section
       aria-labelledby="page-domain-proposals"
       // A compact banner above the MANIFEST's lead (spec 5.3).
-      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm"
+      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm wrap-anywhere"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-2">

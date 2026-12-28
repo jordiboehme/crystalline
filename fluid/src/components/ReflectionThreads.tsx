@@ -610,7 +610,7 @@ function Entry({
         agent={entry.author.agent}
         display={entry.author.display}
       />
-      <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
+      <p className="flex flex-wrap items-baseline gap-x-2 text-[13px] wrap-anywhere">
         <span className="text-ink">
           <PersonName
             className="font-semibold"
@@ -672,11 +672,11 @@ export function ThreadCard({
   const waiting =
     thread.status === "open" ? (
       <span
-        className={`ml-auto inline-flex items-center gap-1.5 text-xs ${
+        className={`ml-auto inline-flex items-center gap-1.5 text-xs wrap-anywhere ${
           cue.answered ? "text-ink-3" : "text-muted"
         }`}
       >
-        <Icon aria-hidden size={14} />
+        <Icon aria-hidden size={14} className="shrink-0" />
         {cue.words}
       </span>
     ) : null;
