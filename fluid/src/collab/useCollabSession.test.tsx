@@ -21,9 +21,10 @@ import { readDraft } from "../editor/drafts";
 import type { CollabHello } from "./provider";
 import {
   ANSWER_MS,
-  BACKOFF_CAP_MS,
+  BACKOFF_BASE_MS,
   CONNECT_TIMEOUT_MS,
   MESSAGE_AWARENESS,
+  MESSAGE_CONTROL,
   OFFLINE_ANSWER_MS,
   TEXT_NAME,
   reflectionCollabUrl,
@@ -611,6 +612,65 @@ describe("useCollabSession reconnecting", () => {
     expect(session().saveState).toBe("ok");
   });
 
+  /** A second connection to the same room, greeted and answered. */
+  function reconnect(socket: FakeSocket, server: Y.Doc): FakeSocket {
+    act(() => {
+      socket.dropWith(1006);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
+    });
+    const retry = socketAt(FakeSocket.instances.length - 1);
+    act(() => {
+      retry.open();
+      retry.receive(concat(helloFrame("e1"), serverStep1(server)));
+      applyClientFrames(retry, server);
+      answerStep1(retry, server);
+    });
+    return retry;
+  }
+
+  it("asks for the receipt that was lost with the connection, once", () => {
+    const { socket, server } = joinRoom();
+    act(() => {
+      session().ytext?.insert(0, "x");
+    });
+    expect(sentControls(socket)).toEqual([]);
+    const retry = reconnect(socket, server);
+    expect(sentControls(retry)).toEqual([{ kind: "flush" }]);
+    // The text went ahead of the question.
+    const last = retry.sent.at(-1);
+    expect(last?.[0]).toBe(MESSAGE_CONTROL);
+    expect(session().saveState).toBe("pending");
+    act(() => {
+      retry.receive(
+        controlFrame({ kind: "saved", checksum: "c2", permalink: "alpha" }),
+      );
+    });
+    expect(session().saveState).toBe("ok");
+  });
+
+  it("does not ask again when a server from before the receipt says nothing", () => {
+    const { socket, server } = joinRoom();
+    act(() => {
+      session().ytext?.insert(0, "x");
+    });
+    const retry = reconnect(socket, server);
+    act(() => {
+      vi.advanceTimersByTime(ANSWER_MS);
+      answerStep1(retry, server);
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(sentControls(retry)).toEqual([{ kind: "flush" }]);
+    expect(session().saveState).toBe("pending");
+    expect(session().status).toBe("connected");
+  });
+
+  it("asks for no receipt when nothing waits for one", () => {
+    const { socket, server } = joinRoom();
+    expect(sentControls(socket)).toEqual([]);
+    const retry = reconnect(socket, server);
+    expect(sentControls(retry)).toEqual([]);
+  });
+
   it("resyncs on the same epoch, keeping the buffer and delivering what was typed offline", () => {
     const { socket, server } = joinRoom();
     const ytext = session().ytext;
@@ -627,7 +687,7 @@ describe("useCollabSession reconnecting", () => {
     expect(session().mode).toBe("collab");
 
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
     const retry = socketAt(1);
     act(() => {
@@ -678,7 +738,7 @@ describe("useCollabSession reconnecting", () => {
       socket.dropWith(1006);
     });
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
 
     // The daemon restarted: a fresh session, seeded from the file.
@@ -736,7 +796,7 @@ describe("useCollabSession reconnecting", () => {
       socket.dropWith(1006);
     });
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
     const fresh = new Y.Doc();
     fresh.getText(TEXT_NAME).insert(0, SESSION_TEXT);
@@ -782,7 +842,7 @@ describe("useCollabSession reconnecting", () => {
       socket.dropWith(1006);
     });
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
     const retry = socketAt(1);
     act(() => {
@@ -830,7 +890,7 @@ describe("useCollabSession reconnecting", () => {
       socket.dropWith(1006);
     });
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
     const retry = socketAt(1);
     act(() => {
@@ -963,7 +1023,7 @@ describe("a room over a reflection", () => {
       socket.dropWith(1006);
     });
     act(() => {
-      vi.advanceTimersByTime(BACKOFF_CAP_MS);
+      vi.advanceTimersByTime(BACKOFF_BASE_MS);
     });
     const fresh = new Y.Doc();
     fresh.getText(TEXT_NAME).insert(0, "saved with ids\n");

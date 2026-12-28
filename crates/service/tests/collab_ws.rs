@@ -2781,6 +2781,30 @@ async fn usage_counts_one_write_for_a_connection_that_changes_the_text() {
     assert_eq!(counted.actions().await, ["write web", "write web"]);
 }
 
+/// A flush that finds everything saved is answered, and is no write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_nothing_for_a_flush_with_nothing_to_save() {
+    let fx = serve(Options_::default()).await;
+    let reader = login(fx.addr, "eddy", "eddypw").await;
+    let counted = support::CountedUse::start(&fx.engine, &fx.auth);
+    let mut socket = connect(
+        fx.addr,
+        "/api/v1/collab/eng/alpha",
+        Some(&reader.0),
+        same_host(fx.addr),
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        socket
+            .send(binary(control_frame(&Control::Flush)))
+            .await
+            .unwrap();
+        wait_for_control(&mut socket, "saved").await;
+    }
+    assert_eq!(counted.actions().await, [] as [String; 0]);
+}
+
 /// Somebody who goes on changing the text is still there: a change after a
 /// long break is a new visit, though it is no new write.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

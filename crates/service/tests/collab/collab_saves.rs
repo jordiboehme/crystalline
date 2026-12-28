@@ -511,6 +511,101 @@ async fn a_flush_request_saves_now_not_after_the_debounce() {
     assert!(on_disk.ends_with("save this now\n"));
 }
 
+/// Send a flush on `joined` and answer the controls that came back to that
+/// connection alone.
+async fn flush_answers(joined: &Joined) -> Vec<Control> {
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await
+        .iter()
+        .flat_map(|reply| messages_of(reply))
+        .filter_map(|message| match message {
+            Message::Custom(control::CONTROL_TAG, payload) => control::decode(&payload),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_flush_with_nothing_to_save_is_answered_to_the_asker_and_writes_nothing() {
+    // A tab whose connection died before the receipt of its last save asks
+    // after the reconnect. The room holds nothing unsaved, so it says so.
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let path = tmp.path().join("eng/alpha.md");
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let mut other = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    append_line(&joined, &doc, "saved while away").await;
+    joined
+        .session
+        .tick_save(Instant::now() + Duration::from_millis(SAVE_DEBOUNCE_MS + 100))
+        .await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert_eq!(next_control(&mut other.rx).await, saved);
+    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    // The same receipt as the save's own, and again when asked again.
+    assert_eq!(flush_answers(&joined).await, std::slice::from_ref(&saved));
+    assert_eq!(flush_answers(&joined).await, [saved]);
+    joined.session.tick_save(Instant::now()).await;
+
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        written,
+        "the file is not touched"
+    );
+    // Nobody else asked, so nobody else is told.
+    assert!(other.rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_flush_gets_no_receipt_for_text_that_is_not_saved() {
+    let (_tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+
+    // Unsaved: the receipt is the save's own, on the next tick.
+    append_line(&joined, &doc, "not saved yet").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+
+    // Refused: the room is in the failed state until a save heals it.
+    let good = {
+        let text = doc.get_or_insert_text("content");
+        let txn = doc.transact();
+        text.get_string(&txn)
+    };
+    replace_all(&joined, &doc, "no frontmatter at all").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::SaveFailed { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
+    // The text is the file's again, but the room still says failed: the next
+    // tick heals it and tells the whole room.
+    replace_all(&joined, &doc, &good).await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+
+    // Over: nothing is promised any more.
+    joined.session.poison().await;
+    assert_eq!(flush_answers(&joined).await, []);
+}
+
 #[tokio::test]
 async fn a_tick_inside_the_debounce_window_holds_the_save_back() {
     // Typing is not a save: the pass that runs while the window is still open

@@ -460,6 +460,13 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
       },
       onLive: () => {
         setLive(true);
+        if (saveStateRef.current === "pending") {
+          // The room has this tab's text now, but a receipt sent while the
+          // connection was away is not repeated. Asked once per connection:
+          // a server that has saved everything answers with the receipt, one
+          // from before that rule says nothing and "Saving" stays.
+          provider.flush();
+        }
       },
       onEpochGap: () => {
         setLive(false);

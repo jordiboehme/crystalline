@@ -280,6 +280,12 @@ async fn colliding_edits_suspend_saving_until_the_room_resolves_mine() {
         .tick_save(Instant::now() + Duration::from_secs(60))
         .await;
     assert!(std::fs::read_to_string(&path).unwrap().contains("THEIRS"));
+    // And a flush gets no receipt, though it asks for one.
+    let replies = joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    assert!(replies.is_empty());
 
     // The room picks mine: the session text lands over theirs.
     joined

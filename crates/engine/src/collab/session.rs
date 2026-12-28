@@ -1922,9 +1922,12 @@ impl CollabSession {
                     }
                 }
                 Message::Custom(control::CONTROL_TAG, payload) => match control::decode(&payload) {
-                    Some(Control::Flush) => {
-                        state.flush_requested = true;
-                    }
+                    Some(Control::Flush) => match self.receipt_of(&state) {
+                        // Nothing to save: the asker missed the receipt of
+                        // the save that landed, so it gets that one again.
+                        Some(receipt) => replies.push(control::encode(&receipt)),
+                        None => state.flush_requested = true,
+                    },
                     Some(Control::Resolve { choice }) => {
                         // Kept rather than overwritten: a frame carrying two
                         // resolves must not drop the move the first one made.
@@ -1942,6 +1945,21 @@ impl CollabSession {
         drop(state);
         self.adopt_rename(renamed).await;
         replies
+    }
+
+    /// The receipt of the last save, when the room holds exactly what it last
+    /// loaded or saved. None while anything is unsaved, refused, in conflict or
+    /// over. A running save holds the state lock, so it is never half done
+    /// here.
+    fn receipt_of(&self, state: &SessionState) -> Option<Control> {
+        let saved = !self.is_disposed()
+            && !state.closed
+            && state.save_state == SaveStateTag::Ok
+            && Self::file_text_locked(state) == state.last_saved_text;
+        saved.then(|| Control::Saved {
+            checksum: state.checksum.clone(),
+            permalink: state.permalink.clone(),
+        })
     }
 
     /// Record that `conn` is in this room on a join rather than on its own

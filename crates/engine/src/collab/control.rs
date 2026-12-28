@@ -41,7 +41,8 @@ pub enum Control {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// A save landed; the checksum is the new CAS token.
+    /// A save landed; the checksum is the new CAS token. Sent to the whole
+    /// room by the save, and to one asker by a `flush` with nothing to save.
     Saved {
         /// The checksum of the freshly saved text.
         checksum: String,
@@ -92,7 +93,9 @@ pub enum Control {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permalink: Option<String>,
     },
-    /// Client request: save now rather than on the debounce.
+    /// Client request: save now rather than on the debounce. With nothing to
+    /// save, the asker alone gets the last `saved` again: its connection may
+    /// have been away when that one went out. That writes nothing.
     Flush,
     /// Client request: resolve a standing conflict with this choice.
     Resolve {
