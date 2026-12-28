@@ -374,7 +374,10 @@ function useShareAction(): ShareAction {
   const statusError = useReadFailure(status, routeDomain);
   const noOrigin =
     statusError instanceof ApiProblem && statusError.status === 404;
-  const unread = !noOrigin && statusError !== null && status.data === undefined;
+  // An earlier answer of nothing says nothing about now, so a failed refresh
+  // over it is as unread as a read that never answered. Earlier changes stay.
+  const unread =
+    !noOrigin && statusError !== null && (status.data?.localChanges ?? 0) === 0;
   const instanceWide = routeDomain === "" || noOrigin || unread;
   // A sharer of this one domain only has no instance-wide question to ask.
   const domainSharerOnly = !capabilities.canShare;
@@ -396,8 +399,8 @@ function useShareAction(): ShareAction {
   });
 
   const summaryFailure = useReadFailure(summary, "");
-  const summaryError =
-    instanceWide && summary.data === undefined ? summaryFailure : null;
+  // Said only where nothing is waiting, by the same rule.
+  const summaryError = instanceWide ? summaryFailure : null;
 
   // A sharer of this one domain has nowhere to widen to, so a failed read is
   // said on the button rather than taking it away.

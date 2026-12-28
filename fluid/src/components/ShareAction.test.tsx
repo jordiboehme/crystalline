@@ -10,10 +10,12 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SYNC_SUMMARY_KEY, syncStatusKey } from "../api/admin";
 import { ApiProblem, api } from "../api/client";
 import type { Role } from "../api/model";
 import { createQueryClient } from "../query/client";
@@ -807,6 +809,90 @@ describe("the top bar's share action", () => {
       await waitFor(() => {
         expect(reads("/sync")).toBeGreaterThan(before);
       });
+    }, 15000);
+  });
+
+  describe("a refresh that failed over an earlier answer of nothing", () => {
+    /** The answer `ok` gives, until `broken` is set. */
+    function refreshable(ok: () => unknown) {
+      const state = { broken: false };
+      const answer: Answer = () => {
+        if (state.broken) {
+          throw new ApiProblem(500, "internal", "the read failed");
+        }
+        return ok();
+      };
+      return { state, answer };
+    }
+
+    const tooltip = (text: string) =>
+      waitFor(
+        () => {
+          expect(screen.getByRole("tooltip")).toHaveTextContent(text);
+        },
+        { timeout: 4000 },
+      );
+
+    async function refresh(
+      client: QueryClient,
+      queryKey: readonly unknown[],
+    ): Promise<void> {
+      await act(() => client.invalidateQueries({ queryKey }));
+    }
+
+    it("says so for a domain's own changes, until a read answers again", async () => {
+      const mounted = vi.spyOn(QueryClient.prototype, "mount");
+      const eng = refreshable(() => syncResponse({ local_changes: 0 }));
+      serve({
+        "/settings/github": () => githubStatus(),
+        "/domains/eng/sync": eng.answer,
+        "/sync": () => summaryResponse([summaryEntry("ops", 0)]),
+        ...domainScreenRoutes("eng"),
+      });
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("Nothing to share in eng");
+
+      eng.state.broken = true;
+      const client = mounted.mock.contexts[0] as QueryClient;
+      await refresh(client, syncStatusKey("eng"));
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      eng.state.broken = false;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("Nothing to share in eng");
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      mounted.mockRestore();
+    }, 15000);
+
+    it("says so for the instance, until a read answers again", async () => {
+      const mounted = vi.spyOn(QueryClient.prototype, "mount");
+      const all = refreshable(() => summaryResponse([summaryEntry("ops", 0)]));
+      serve({ "/settings/github": () => githubStatus(), "/sync": all.answer });
+      renderApp("/");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("Nothing to share");
+
+      all.state.broken = true;
+      const client = mounted.mock.contexts[0] as QueryClient;
+      await refresh(client, SYNC_SUMMARY_KEY);
+      await tooltip("the read failed. Press to try again.");
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      all.state.broken = false;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("Nothing to share");
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      mounted.mockRestore();
     }, 15000);
   });
 
