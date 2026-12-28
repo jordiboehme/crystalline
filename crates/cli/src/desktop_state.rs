@@ -62,9 +62,9 @@ pub fn unserved_line(state: &DesktopState) -> Option<String> {
     ))
 }
 
-/// Say on stderr, inside an app package, that this command reads the
-/// package's private copy and which of its domains the daemon does not
-/// serve ([`crystalline_service::desktop_state::private_copy_note`]). For
+/// Say on stderr, inside Claude Desktop's package, that this command reads
+/// the private copy and which of its domains the daemon does not serve
+/// ([`crystalline_service::desktop_state::private_copy_note`]). For
 /// the commands a person tries when a domain is missing. Outside a package
 /// it returns before the daemon is asked. A daemon that does not answer, or
 /// one too old for the question, says nothing here: the command itself says
@@ -72,7 +72,13 @@ pub fn unserved_line(state: &DesktopState) -> Option<String> {
 ///
 /// The names come from `routing_config`, which knows a domain registered
 /// after the daemon started; the `registered` list of `status` does not.
-pub async fn print_private_copy_note(config: Option<&Path>, db: Option<&Path>) {
+/// `added` is the name `domain add` just registered: the daemon may have
+/// taken it in under the name its MANIFEST declares, and it is not missing.
+pub async fn print_private_copy_note(
+    config: Option<&Path>,
+    db: Option<&Path>,
+    added: Option<&str>,
+) {
     if !crystalline_service::runs_in::PackageContext::here().is_packaged()
         || !crystalline_service::use_daemon(db, config)
     {
@@ -87,7 +93,11 @@ pub async fn print_private_copy_note(config: Option<&Path>, db: Option<&Path>) {
     let Some(domains) = data["config"]["domains"].as_object() else {
         return;
     };
-    let registered: Vec<String> = domains.keys().cloned().collect();
+    let registered: Vec<String> = domains
+        .keys()
+        .cloned()
+        .chain(added.map(str::to_string))
+        .collect();
     if let Some(note) = crystalline_service::desktop_state::private_copy_note(&registered) {
         eprintln!("note: {note}");
     }

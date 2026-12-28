@@ -619,6 +619,106 @@ fn a_packaged_doctor_says_it_reads_the_private_copy() {
     );
 }
 
+/// Whose private copy a command reads depends on the package it runs in. A
+/// `Claude_*` folder of another package says nothing about it, and a
+/// terminal from the Microsoft Store is not Claude Desktop.
+#[test]
+fn the_note_speaks_of_the_own_package_only() {
+    const TERMINAL: &str = "Microsoft.WindowsTerminal_1.24.0.0_x64__8wekyb3d8bbwe";
+    let home = short_home();
+    let _stops = StopsDaemon(home.path());
+    let own = plant_private_state(home.path(), &[]);
+    std::fs::write(own.join("config.yaml"), "domains: {}\n").unwrap();
+    let other = home
+        .path()
+        .join("local")
+        .join("Packages")
+        .join("Claude_aaa")
+        .join("LocalCache")
+        .join("Roaming")
+        .join("crystalline");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("config.yaml"),
+        "domains:\n  notes:\n    path: /nonexistent/notes\n",
+    )
+    .unwrap();
+    let run = |package: &str, args: &[&str]| {
+        bounded(
+            crystalline(home.path(), true, "serve")
+                .env("CRYSTALLINE_TEST_PACKAGE", package)
+                .args(args),
+            home.path(),
+        )
+    };
+    let quiet = [
+        run(PACKAGE, &["domain", "list"]),
+        run(TERMINAL, &["domain", "list"]),
+        run(TERMINAL, &["sync"]),
+    ];
+    let claims = [run(TERMINAL, &["status"]), run(TERMINAL, &["doctor"])];
+    stop_daemon(home.path());
+    for out in &quiet {
+        assert!(!text(out).contains("private copy"), "{}", text(out));
+    }
+    for out in &claims {
+        let said = text(out);
+        assert!(
+            said.contains(&format!("runs inside an app package ({TERMINAL})")),
+            "{said}"
+        );
+        assert!(!said.contains("runs inside Claude Desktop"), "{said}");
+        assert!(!said.contains("inside Claude Desktop:"), "{said}");
+    }
+}
+
+/// A domain the private copy registers and the daemon does not serve:
+/// doctor inside Claude Desktop names the copy and the merge.
+#[test]
+fn a_packaged_doctor_sends_an_unserved_domain_to_the_merge() {
+    let home = short_home();
+    // Declared before the guard, so the daemon stops before the folder
+    // it serves is removed.
+    let work = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(home.path());
+    plant_private_state(home.path(), &["notes"]);
+    let folder = domain_folder(work.path(), "notes");
+    // What the command reads in place of the redirected file.
+    let config = config_path(home.path());
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  notes:\n    path: {}\n",
+            folder.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    // The daemon the seam starts reads a file without the domain.
+    let daemons = work.path().join("daemon.yaml");
+    std::fs::write(&daemons, "domains: {}\n").unwrap();
+    let started = bounded(
+        crystalline(home.path(), true, "serve")
+            .env("CRYSTALLINE_CONFIG", &daemons)
+            .args(["status"]),
+        home.path(),
+    );
+    let doctor = bounded(
+        crystalline(home.path(), true, "serve").args(["doctor"]),
+        home.path(),
+    );
+    stop_daemon(home.path());
+    assert!(started.status.success(), "{}", text(&started));
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    let line = said
+        .lines()
+        .find(|line| line.contains("does not serve this domain"))
+        .unwrap_or_else(|| panic!("{}", text(&doctor)));
+    assert!(line.contains("Claude Desktop's private copy"), "{line}");
+    assert!(line.contains("--merge-desktop-state"), "{line}");
+    assert!(!line.contains("crystalline status"), "{line}");
+}
+
 /// The reported case: the domain stands in Claude Desktop's private copy of
 /// the config file only, so the daemon does not know it. The commands a
 /// person tries next say so on stderr, with the way out. Outside the package
@@ -630,9 +730,9 @@ fn packaged_commands_name_the_domains_only_the_private_copy_holds() {
     // it serves is removed.
     let work = tempfile::tempdir().unwrap();
     let _stops = StopsDaemon(home.path());
-    let private = plant_private_state(home.path(), &["notes"]);
-    let folder = domain_folder(work.path(), "notes");
-    let folder = folder.to_str().unwrap();
+    let private = plant_private_state(home.path(), &["notes", "work"]);
+    let notes = domain_folder(work.path(), "notes");
+    let other = domain_folder(work.path(), "work");
     let run = |packaged: bool, args: &[&str]| {
         bounded(
             crystalline(home.path(), packaged, "serve").args(args),
@@ -644,25 +744,38 @@ fn packaged_commands_name_the_domains_only_the_private_copy_holds() {
     let sync = run(true, &["sync", "--domain", "notes"]);
     let outside = run(false, &["domain", "list"]);
     let outside_sync = run(false, &["sync"]);
-    let add = run(true, &["domain", "add", "notes", "--path", folder]);
+    let add = run(
+        true,
+        &["domain", "add", "notes", "--path", notes.to_str().unwrap()],
+    );
     let after = [
+        run(
+            true,
+            &["domain", "add", "work", "--path", other.to_str().unwrap()],
+        ),
         run(true, &["domain", "list"]),
         run(true, &["sync", "--domain", "notes"]),
     ];
     stop_daemon(home.path());
 
-    for (what, out) in [
-        ("domain list", &list),
-        ("domain list --json", &list_json),
-        ("sync", &sync),
-        ("domain add", &add),
+    let both = "2 domains the daemon does not serve: notes, work.";
+    for (what, out, unserved) in [
+        ("domain list", &list, both),
+        ("domain list --json", &list_json, both),
+        ("sync", &sync, both),
+        // The name this command just added is not missing any more.
+        (
+            "domain add",
+            &add,
+            "1 domain the daemon does not serve: work.",
+        ),
     ] {
         let stderr = String::from_utf8_lossy(&out.stderr);
         for part in [
             "runs inside Claude Desktop's app package",
             "private copy",
             private.to_str().unwrap(),
-            "1 domain the daemon does not serve: notes.",
+            unserved,
             "Nothing is lost",
             "quit Claude Desktop",
             "in a terminal outside Claude Desktop",
@@ -791,7 +904,7 @@ fn a_packaged_doctor_without_a_daemon_still_reports() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("Error:"), "{}", text(&out));
-    assert!(stdout.contains("inside Claude Desktop:"), "{}", text(&out));
+    assert!(stdout.contains("inside an app package:"), "{}", text(&out));
     assert_eq!(before, snapshot_state(home.path()));
 }
 

@@ -113,9 +113,10 @@ pub fn shaping_set_here() -> Vec<String> {
     shaping_set_in(std::env::vars_os())
 }
 
-/// `path` as both sides of the comparison spell it.
+/// `path` as both sides of the comparison spell it: absolute first, because
+/// a relative path to a file that does not exist yet would stay relative.
 pub fn canonical_config_path(path: &Path) -> String {
-    crystalline_engine::canonical_path_text(path)
+    crystalline_engine::canonical_path_text(&crate::instance::absolute_for_daemon(path))
 }
 
 /// What this client would have started: its config file (through the same
@@ -225,27 +226,29 @@ fn same_path(a: &str, b: &str, fold_case: bool) -> bool {
 /// here explains a difference. A false alarm is worse than silence, so the
 /// case of a letter counts on no system, and a client inside an app package
 /// may spell the real Roaming folder as the package's own `LocalCache` one.
-/// The daemon's side is taken as it is: a daemon that names a file in there
+/// Where the real one is that client cannot tell (a company can put it on a
+/// share), so the same file name below any folder is silent. The daemon's
+/// side is taken as it is: a daemon that names a file in a `LocalCache`
 /// reads a private copy.
 fn same_file_unexplained(daemon: &str, here: &str) -> bool {
     same_path(daemon, here, true)
-        || outside_the_package(here).is_some_and(|here| same_path(daemon, &here, true))
+        || below_the_package(here).is_some_and(|name| {
+            !crystalline_core::config::names_package_local_cache(Path::new(daemon))
+                && daemon.to_lowercase().ends_with(&name)
+        })
 }
 
-/// `path` with `\AppData\Local\Packages\<package>\LocalCache\Roaming\` as
-/// `\AppData\Roaming\`, `None` for a path that is not in there.
-fn outside_the_package(path: &str) -> Option<String> {
+/// What stands in `path` after `\Packages\<package>\LocalCache\Roaming`, in
+/// lower case and with its leading separator; `None` for a path that is not
+/// in there.
+fn below_the_package(path: &str) -> Option<String> {
+    let path = path.to_lowercase();
     let parts: Vec<&str> = path.split('\\').collect();
-    let at = parts.windows(6).position(|folder| {
-        ["AppData", "Local", "Packages"]
-            .iter()
-            .zip(folder)
-            .chain(["LocalCache", "Roaming"].iter().zip(&folder[4..]))
-            .all(|(name, part)| part.eq_ignore_ascii_case(name))
-    })?;
-    let mut outside = parts[..=at].to_vec();
-    outside.extend(&parts[at + 5..]);
-    Some(outside.join("\\"))
+    let at = parts
+        .windows(4)
+        .position(|w| w[0] == "packages" && w[2] == "localcache" && w[3] == "roaming")?;
+    let below = &parts[at + 4..];
+    (!below.is_empty()).then(|| format!("\\{}", below.join("\\")))
 }
 
 fn describe_http(binding: &HttpBinding) -> String {
@@ -566,6 +569,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Roaming does not have to stand beside `AppData\Local`: a company can
+    /// put it on a share. A client that names the package's folder cannot
+    /// know where, so the same file name below any Roaming is silent.
+    #[test]
+    fn a_roaming_folder_on_a_share_is_no_other_config_file() {
+        for daemon in [
+            r"\\?\UNC\files\home\ada\Roaming\crystalline\config.yaml",
+            r"H:\Roaming\Crystalline\config.yaml",
+        ] {
+            let found = mismatches_with(
+                &facts(Some(daemon), None),
+                &here(PRIVATE, HttpBinding::Off, &[]),
+                true,
+            );
+            assert!(found.is_empty(), "{found:?}");
+        }
+        let another_package = PRIVATE.replace("Claude_pzs8sxrjxfjjc", "Claude_other");
+        let found = mismatches_with(
+            &facts(Some(&another_package), None),
+            &here(PRIVATE, HttpBinding::Off, &[]),
+            true,
+        );
+        assert_eq!(found.len(), 1, "a private copy of another package");
+    }
+
+    /// `serve --config team.yaml` before the file exists: a relative path
+    /// says nothing to a person in another folder, and compares with nothing.
+    #[test]
+    fn a_relative_config_path_is_shown_absolute() {
+        let shown = canonical_config_path(Path::new("no-such-team.yaml"));
+        let folder = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(
+            shown,
+            folder.join("no-such-team.yaml").display().to_string()
+        );
     }
 
     /// The package's folder is taken for the real one only where Windows

@@ -3805,7 +3805,7 @@ async fn sync_dispatch(
     if accept_disk && domain.is_none() {
         anyhow::bail!(crystalline_index::ACCEPT_DISK_NEEDS_DOMAIN);
     }
-    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
+    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref(), None).await;
     let mut cfg = cmd::load(config.as_deref())?.effective;
     let route = cmd::reach_index(
         Some(json!({
@@ -5595,12 +5595,20 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 branch,
                 readers.map(Into::into),
                 config.clone(),
-                db,
+                db.clone(),
                 no_sync,
                 json,
                 closing.as_deref(),
             )
             .await?;
+            // After the registration, so the name just added is not called
+            // missing. An add that failed says why itself.
+            desktop_state::print_private_copy_note(
+                config.as_deref(),
+                db.as_deref(),
+                Some(&chosen_name),
+            )
+            .await;
             // A domain whose access follows GitHub was made private by the
             // connect itself; its owner record is never read, so there is
             // nothing left to close.
@@ -5630,7 +5638,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             Ok(())
         }),
         DomainCommand::List { config } => on_runtime_current_thread(move || async move {
-            desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
+            desktop_state::print_private_copy_note(config.as_deref(), db.as_deref(), None).await;
             cmd::domain_list(config.as_deref(), db.as_deref(), json).await
         }),
         DomainCommand::Import {
@@ -6100,9 +6108,6 @@ async fn domain_add_dispatch(
     json: bool,
     private_owner: Option<&str>,
 ) -> anyhow::Result<(String, bool, bool)> {
-    // Before the registration: after it the daemon serves the new name, and
-    // nobody learns why the domain was missing.
-    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref()).await;
     if let Some(origin_spec) = origin {
         return domain_add_origin_dispatch(
             name,

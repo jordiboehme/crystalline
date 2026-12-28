@@ -3033,7 +3033,7 @@ fn daemon_args(options: &SpawnOptions, extension: bool) -> Vec<std::ffi::OsStrin
 /// working directory: the daemon works in the state directory, where a
 /// relative path would name another file. Only an empty path makes
 /// `std::path::absolute` fail, and that one is passed on as given.
-fn absolute_for_daemon(path: &Path) -> PathBuf {
+pub(crate) fn absolute_for_daemon(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

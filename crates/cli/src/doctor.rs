@@ -157,6 +157,10 @@ pub struct DomainDoctor {
     /// that names the domain. Its files are then not "not indexed yet", and
     /// a sync through that daemon cannot help.
     pub unknown_to_daemon: bool,
+    /// Whether this command runs inside Claude Desktop's app package and the
+    /// private copy there registers this domain the daemon does not serve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_private_copy: bool,
     /// Whether the path exists on disk.
     pub path_exists: bool,
     /// Whether `MANIFEST.md` is present at the root.
@@ -2023,7 +2027,7 @@ pub struct DoctorReport {
     pub desktop_states: Vec<crate::desktop_state::DesktopState>,
     /// What `--merge-desktop-state` did. `None` without that flag.
     pub merge: Option<crate::desktop_state::MergeReport>,
-    /// Said when doctor runs inside Claude Desktop's app package: what it
+    /// Said when doctor runs inside an app package: what it
     /// reads from the state folder comes from the package's private copy
     /// first. Absent outside a package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2732,6 +2736,7 @@ pub async fn run(
         }
     }
 
+    let private_copy = crystalline_service::desktop_state::own_private_state();
     let mut domains = Vec::with_capacity(targets.len());
     for (name, entry) in &targets {
         // Taken out of the daemon's answer rather than borrowed, so each
@@ -2745,18 +2750,21 @@ pub async fn run(
                 .remove(name)
                 .map_or(DaemonStamps::NotServed, DaemonStamps::Served),
         };
-        domains.push(
-            check_domain(
-                name,
-                entry,
-                store_ref,
-                stamps,
-                rebuild_markers.get(name).cloned(),
-                fix,
-                cfg.read_only(),
-            )
-            .await?,
-        );
+        let mut d = check_domain(
+            name,
+            entry,
+            store_ref,
+            stamps,
+            rebuild_markers.get(name).cloned(),
+            fix,
+            cfg.read_only(),
+        )
+        .await?;
+        d.in_private_copy = d.unknown_to_daemon
+            && private_copy
+                .as_ref()
+                .is_some_and(|state| state.domain_names.contains(name));
+        domains.push(d);
     }
 
     let environment = check_environment(&loaded.overlay);
@@ -6391,10 +6399,10 @@ pub fn render_human(report: &DoctorReport) -> String {
         return out;
     }
 
-    // Inside Claude Desktop's app package first: every line below may read
+    // Inside an app package first: every line below may read
     // the package's private copy of the state folder.
     if let Some(line) = &report.inside_package {
-        let _ = writeln!(out, "inside Claude Desktop:");
+        let _ = writeln!(out, "inside an app package:");
         let _ = writeln!(out, "  [warning] {line}");
     }
 
@@ -6431,7 +6439,13 @@ pub fn render_human(report: &DoctorReport) -> String {
 
     for d in &report.domains {
         let _ = writeln!(out, "{} ({})", d.name, d.path);
-        if d.unknown_to_daemon {
+        if d.in_private_copy {
+            let _ = writeln!(
+                out,
+                "  [problem] the running daemon does not serve this domain: only Claude Desktop's private copy of the config file registers it. {}",
+                crystalline_service::desktop_state::way_out(1)
+            );
+        } else if d.unknown_to_daemon {
             let _ = writeln!(
                 out,
                 "  [problem] the running daemon does not serve this domain: it does not know the name. `crystalline status` shows the config file the daemon reads"
@@ -8814,6 +8828,21 @@ mod tests {
             serde_json::to_value(&report).unwrap()["domains"][0]["unknown_to_daemon"],
             serde_json::json!(true)
         );
+    }
+
+    /// Inside Claude Desktop both sides can show the same config path, so the
+    /// line names the private copy and the merge, not `crystalline status`.
+    #[test]
+    fn an_unserved_domain_of_the_private_copy_points_to_the_merge() {
+        let mut report = report_with_orphans(IndexAccess::Daemon, &[]);
+        report.domains[0].unknown_to_daemon = true;
+        report.domains[0].in_private_copy = true;
+        let out = render_human(&report);
+        assert!(
+            out.contains("  [problem] the running daemon does not serve this domain: only Claude Desktop's private copy of the config file registers it. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.\n"),
+            "{out}"
+        );
+        assert!(!out.contains("`crystalline status` shows"), "{out}");
     }
 
     /// The daemon's stamps cover file domains only, so a virtual domain is
