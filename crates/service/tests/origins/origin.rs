@@ -8820,3 +8820,113 @@ async fn a_discard_that_needs_no_fetch_resolves_no_credential() {
         "the personal-token refusal, not another failure: {refused}"
     );
 }
+
+/// Ages the domain's files past the moment a report will remember them.
+fn settle(root: &Path, files: &[&str]) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for rel in files {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+}
+
+async fn connected_and_settled(tmp: &Path) -> (Engine, std::path::PathBuf) {
+    let mock = Arc::new(MockProvider::new());
+    let commit = mock.add_commit(commit_files(&[
+        ("MANIFEST.md", manifest()),
+        ("notes/a.md", engram("A", "a", "the team's copy")),
+        ("notes/b.md", engram("B", "b", "the team's copy")),
+    ]));
+    mock.set_branch("main", &commit);
+    let root = tmp.join("brand-knowledge");
+    let eng = engine_with(
+        &tmp.join("config.yaml"),
+        &tmp.join("origins"),
+        mock,
+        true,
+        false,
+    )
+    .await;
+    eng.origin_add(
+        "acme/brand-knowledge",
+        Some("brand"),
+        None,
+        None,
+        Some(root.to_str().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+    settle(&root, &["MANIFEST.md", "notes/a.md", "notes/b.md"]);
+    (eng, root)
+}
+
+/// What makes a large domain's status fast: after the first, only the files
+/// that moved are read again, and the answer is still right.
+#[tokio::test]
+async fn a_later_status_reads_only_the_files_that_changed() {
+    use crystalline_remote::changes::walk_log;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, root) = connected_and_settled(tmp.path()).await;
+    let status = async || {
+        walk_log::take_reads(&root);
+        let status = eng
+            .origin_status(Some("brand"), true, false, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        let changes = status["domains"][0]["local_changes"].as_u64().unwrap();
+        (changes, walk_log::take_reads(&root))
+    };
+
+    assert_eq!(
+        status().await.1.len(),
+        3,
+        "the first status reads everything"
+    );
+    assert_eq!(status().await, (0, vec![]));
+
+    std::fs::write(root.join("notes/a.md"), engram("A", "a", "edited here")).unwrap();
+    assert_eq!(status().await, (1, vec!["notes/a.md".to_string()]));
+}
+
+/// Turning review on promises that nothing unreviewed is in the folder, so it
+/// decides from the files themselves and not from what a report remembered.
+#[tokio::test]
+async fn review_mode_refuses_an_edit_a_report_could_not_see() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, root) = connected_and_settled(tmp.path()).await;
+    eng.origin_status(Some("brand"), false, false, &Scope::Unrestricted)
+        .await
+        .unwrap();
+
+    let path = root.join("notes/a.md");
+    let meta = std::fs::metadata(&path).unwrap();
+    let edited = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("the team's copy", "the team's COPY");
+    std::fs::write(&path, edited).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), meta.len());
+
+    let refused = eng
+        .set_review_mode(
+            "brand",
+            Some(crystalline_core::config::ReviewMode::Overlay),
+            crystalline_service::ReviewModeConfirm::Confirmed { folds: Vec::new() },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("notes/a.md"), "{refused}");
+}

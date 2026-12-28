@@ -14114,3 +14114,98 @@ async fn status_with_changes_lists_what_the_status_counted() {
     assert_eq!(paths, ["notes/a.md", "notes/b.md"]);
     assert_eq!(report.local_changes, paths.len());
 }
+
+/// Ages every file of the domain past the moment a report will remember it.
+fn settle(root: &Path, files: &[&str]) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for rel in files {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+}
+
+/// A rewrite that keeps the size and puts the modification time back, which a
+/// platform without a change time cannot see from the outside.
+fn rewrite_unseen(path: &Path, bytes: &[u8]) {
+    let meta = std::fs::metadata(path).unwrap();
+    assert_eq!(meta.len(), bytes.len() as u64, "the size must not change");
+    std::fs::write(path, bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
+}
+
+/// A domain whose report has remembered every file, with an edit made since
+/// that the times do not show.
+async fn domain_with_an_unseen_edit(mock: &MockProvider) -> Subscribed {
+    let c1 = mock.add_commit(
+        commit_files(&[("MANIFEST.md", b"# Manifest"), ("notes/a.md", b"alpha\n")]),
+        None,
+    );
+    let (sub, _) = subscribe_at(mock, &c1).await;
+    settle(&sub.domain_root, &["MANIFEST.md", "notes/a.md"]);
+    status(
+        &spec(),
+        &sub.domain_root,
+        &sub.state_dir,
+        None,
+        false,
+        crystalline_core::ReflectionMode::Off,
+    )
+    .await
+    .unwrap();
+    rewrite_unseen(&sub.domain_root.join("notes/a.md"), b"ALPHA\n");
+    sub
+}
+
+/// The shortcut is for reports only: what a share sends is read from disk, so
+/// an edit no report could see still goes out.
+#[tokio::test]
+async fn a_share_sends_an_edit_the_report_could_not_see() {
+    let mock = MockProvider::new();
+    let sub = domain_with_an_unseen_edit(&mock).await;
+
+    let outcome = propose(
+        &mock,
+        &spec(),
+        &sub.domain_root,
+        "eng",
+        &sub.state_dir,
+        ShareOptions::default(),
+    )
+    .await
+    .unwrap();
+    let ProposeOutcome::Proposed(report) = outcome else {
+        panic!("expected Proposed, got {outcome:?}");
+    };
+    assert_eq!(report.updated, ["notes/a.md"]);
+}
+
+/// And a pull of an upstream change to the same file must not overwrite it.
+#[tokio::test]
+async fn a_pull_keeps_an_edit_the_report_could_not_see() {
+    let mock = MockProvider::new();
+    let sub = domain_with_an_unseen_edit(&mock).await;
+    let c2 = mock.add_commit(
+        commit_files(&[
+            ("MANIFEST.md", b"# Manifest"),
+            ("notes/a.md", b"from upstream\n"),
+        ]),
+        Some(&load_state(&sub.state_dir).base_commit),
+    );
+    mock.set_branch("main", &c2);
+
+    let report = pull(&mock, &spec(), &sub.domain_root, &sub.state_dir)
+        .await
+        .unwrap();
+
+    assert_eq!(read(&sub.domain_root.join("notes/a.md")), b"ALPHA\n");
+    assert_eq!(report.conflicts.len(), 1, "{report:?}");
+}

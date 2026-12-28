@@ -310,6 +310,54 @@ fn status_of_a_connected_domain_counts_and_names_the_same_changes() {
     }
 }
 
+/// A file of this name anywhere under `dir`.
+fn holds_file(dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                holds_file(&path, name)
+            } else {
+                entry.file_name() == name
+            }
+        })
+}
+
+/// Each status is its own process, so what the first one saw reaches the next
+/// only through the file it left. The answers must stay right across them.
+#[test]
+fn later_status_runs_stay_right_on_what_earlier_ones_remembered() {
+    let kb = ConnectedKb::new(KB_FILES);
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for (path, _) in KB_FILES {
+        std::fs::File::options()
+            .write(true)
+            .open(kb.root().join(path))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+    assert_changes(&kb.status(), &[], &[], &[]);
+    assert!(
+        holds_file(kb.home.path(), "walk-cache.json"),
+        "the first status left what it saw"
+    );
+    assert_changes(&kb.status(), &[], &[], &[]);
+
+    kb.write("a.md", "ALPHA\n");
+    assert_changes(&kb.status(), &[], &["a.md"], &[]);
+    kb.write("c.md", "charlie\n");
+    std::fs::remove_file(kb.root().join("b.md")).unwrap();
+    assert_changes(&kb.status(), &["c.md"], &["a.md"], &["b.md"]);
+    kb.write("a.md", "alpha\n");
+    kb.write("b.md", "bravo\n");
+    std::fs::remove_file(kb.root().join("c.md")).unwrap();
+    assert_changes(&kb.status(), &[], &[], &[]);
+}
+
 // --- origin share, withdraw, resolve: flag validation and gating ------------
 
 #[test]
