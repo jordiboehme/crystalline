@@ -183,6 +183,15 @@ The server knows it for an agent of the loops, a session started with `crystalli
 
 Pact files and a page's settings are a curator's in every session. Only a curator writes, moves or deletes `PACT.md` or a page pact, changes a page's `freshness`, `follows` or a `status` that retires it, retires or restores a page, and moves or deletes a page that has a page pact. The co-editing editor never shows these keys, and a write below curate that changes them is refused (see [Who may do what](reflection.md#who-may-do-what)).
 
+## A runner at home
+
+[`examples/docker-claude/`](../examples/docker-claude/) runs the loops at home with Claude Code on a person's own subscription (see [At home: Claude Code on your subscription](automation.md#at-home-claude-code-on-your-subscription)).
+
+- **Who holds the token.** The subscription token is in one file on the machine of the runner and in the memory of the runner containers. Claude Code uses it. The Crystalline server never gets it, and Crystalline itself only looks whether it is set.
+- **What the containers reach.** The runners are in a network without a way out. The proxy beside them opens tunnels on port 443 to `api.anthropic.com` and to your Crystalline host. It refuses every other host, every IP address and every other port. A runner has no DNS for the internet and no address of the Docker host.
+- **What a runner may do on the machine.** It runs as user 65532 with no capabilities, a read-only file system and limits on memory and processes. It writes to memory only, so its files are gone when the container stops.
+- **What the proxy does not stop.** It sees host names, not content, because the traffic stays encrypted. Whatever the agent reads in Crystalline goes to Anthropic. Text in a page can still try to mislead the agent, and the agent can write into Crystalline what its run allows (see [What a scheduled run may change](#what-a-scheduled-run-may-change)).
+
 ## Verify a release
 
 Every release has a `SHA256SUMS` file that lists every other asset except its own signatures, `SHA256SUMS.minisig` and, since 0.38.0, `SHA256SUMS.minisig2`.

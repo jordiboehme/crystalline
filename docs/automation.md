@@ -317,6 +317,50 @@ PATH=/usr/local/bin:/usr/bin:/bin:/home/you/.local/bin
 
 A local run acts as the machine owner (see [Sharing as a pull request](#sharing-as-a-pull-request)), so use it on a machine only you use. On a team server, use remote mode with an agent of the loops, as [A scheduled run](reflection.md#a-scheduled-run) shows for systemd. Its run shares as the machine's own run does, so it needs no GitHub link. A runner that still uses an account needs that account's own link with a GitHub App (see [An account as runner](#an-account-as-runner)).
 
+## At home: Claude Code on your subscription
+
+[`examples/docker-claude/`](../examples/docker-claude/) runs both loops in Docker with Claude Code, on your own Claude subscription. Each loop has a container of its own, and a small proxy stands beside them. The runners' network has no way out. The proxy opens encrypted tunnels to two hosts and refuses everything else:
+
+```
+                              +---->  api.anthropic.com
+ runner  ---->  proxy  -------+
+                              +---->  https address of Crystalline
+ [ network without internet ]   [ normal network ]
+```
+
+The token of a subscription is yours and for your own use (see [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) of Claude Code). A team server uses Amazon Bedrock (see [Reverie](#on-bedrock-reverie)) or an API key.
+
+You need Docker 28 or newer and a Crystalline server that answers with https on port 443 and has `auth.mcp` on. Another port does not work, because the proxy opens port 443 only.
+
+1. On the server, make an agent of the loops: `crystalline agents add home-runner --loops reflect,evolve`. It prints its `cag_` token once. This token ends after 90 days, or after the days you give with `--expires`, up to 365.
+2. On a machine with a browser, run `claude setup-token`. It prints a token for your subscription.
+3. In `examples/docker-claude/`, make a folder for the two tokens with `mkdir -m 700 secrets`. Save them as `secrets/crystalline-token` and `secrets/claude-token` and run `chmod 644` on both files. The user in the containers must be able to read the files, and the folder keeps the other users of the machine out.
+4. Copy `.env.example` to `.env` and set `CRYSTALLINE_HOST` to the host name of your server. When Crystalline lives under a path, set `CRYSTALLINE_PATH` too.
+5. Start it with `docker compose up -d --build`.
+
+`docker compose logs reflect` then shows the version of Claude Code and `Crystalline answers.`
+
+**The token.** The token from `claude setup-token` is valid for one year. Then make a new one, write it into `secrets/claude-token` and run `docker compose restart reflect evolve`. Anthropic documents no command to take a token back (checked on 2026-12-28, see [Generate a long-lived token](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)). So keep the file as safe as a password.
+
+**Your plan.** The runs count against the limits of your plan, together with your own use of Claude. Both loops can run at the same time. To spare the plan, stop one with `docker compose stop evolve`. When the limit is reached, the run ends as failed, and the server waits longer after each failure before it offers the work again (see [The lease and the run record](#the-lease-and-the-run-record)). The last run in Fluid shows the tokens and what they would have cost at API prices.
+
+**When it runs.** `watch` starts a run when something is due, not at a time of day. If you want a time of day for evolve, stop its container and let a scheduler such as cron start one run:
+
+```bash
+docker compose run --rm evolve sh -c \
+  'CLAUDE_CODE_OAUTH_TOKEN="$(cat /run/secrets/claude-token)" crystalline-loop evolve --runner docker'
+```
+
+**An API key.** The example passes no API key. If you add `ANTHROPIC_API_KEY` to the runners, Claude Code uses the key instead of your subscription, and every call costs money. The runner prints a warning then.
+
+**A certificate from your own CA.** Mount the root certificate into both runners and name it in `SSL_CERT_FILE` (for Crystalline) and `NODE_EXTRA_CA_CERTS` (for Claude Code). `compose.yaml` has both lines as comments.
+
+**What was refused.** `docker compose logs proxy | grep TCP_DENIED` shows each connection the proxy refused, with the host and the port. An allowed one has `TCP_TUNNEL`.
+
+**Updates.** Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
+
+For a Docker Swarm use `stack.yaml` in the same folder. Its first lines have the steps. What the containers can reach, and what the proxy does not stop, is in [A runner at home](security.md#a-runner-at-home).
+
 ## At home: n8n
 
 [`examples/n8n/`](../examples/n8n/) has four workflows to import into n8n:

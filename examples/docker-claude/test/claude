@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for Claude Code. It knows its version and nothing else, so the
+# test never sends a model request.
+if [ "$*" = --version ]; then
+  echo '0.0.0 (stand-in)'
+  exit 0
+fi
+echo 'the stand-in for Claude Code runs no agent' >&2
+exit 1

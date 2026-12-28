@@ -1,0 +1,11 @@
+# The https address of the test's Crystalline, with a certificate from Caddy's
+# own authority.
+{
+	admin off
+	skip_install_trust
+}
+
+crystalline.test {
+	tls internal
+	reverse_proxy crystalline:7411
+}

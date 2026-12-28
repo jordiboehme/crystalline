@@ -890,6 +890,7 @@ A runner is one of these:
 - `crystalline reflect run` or `crystalline evolve run` from cron, a systemd timer or a CI schedule. It needs Claude Code on the same machine.
 - `crystalline reflect watch` as a long-running process: a systemd unit, a login item or one replica in a cluster. It checks the status every minute and runs when something is due.
 - A Kubernetes CronJob or a GitHub Actions job in remote mode: `CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN` point it at the team server, with the `cag_` token of an agent of the loops. [`examples/runner/`](../examples/runner/) has the runner image, [`examples/kubernetes/`](../examples/kubernetes/) the manifests and [`examples/github/`](../examples/github/) the workflow.
+- Two Docker containers at home, one per loop, with Claude Code on your own subscription ([`examples/docker-claude/`](../examples/docker-claude/)). They reach only Crystalline and `api.anthropic.com`, through a proxy. See [At home: Claude Code on your subscription](automation.md#at-home-claude-code-on-your-subscription).
 - An n8n workflow that calls the same steps through the ctl route and runs its own AI Agent with the MCP Client Tool, with the token of an agent that runs that one loop ([`examples/n8n/`](../examples/n8n/)).
 - Reverie, one pod that runs both loops with Claude on Amazon Bedrock and without Claude Code, from a Helm chart ([`reverie/`](../reverie/README.md)). It is new: it ran against a real Crystalline server with a stand-in for the model, not against Bedrock itself or on a cluster yet. Every release since 0.40.3 publishes its image as `ghcr.io/jordiboehme/crystalline-reverie` for amd64 and arm64. See [On Bedrock: Reverie](automation.md#on-bedrock-reverie).
 
@@ -906,6 +907,25 @@ flowchart LR
     R -->|starts| A[Headless agent]
     A -->|MCP over HTTP with the agent token, during the run| D
     D -->|the run's changes as a pull request| G[(GitHub)]
+```
+
+The Docker containers at home have no way out but the proxy:
+
+```mermaid
+flowchart LR
+    subgraph inside[Network without a way out]
+        R1[Runner: reflect]
+        R2[Runner: evolve]
+    end
+    P[Proxy, in both networks]
+    subgraph outside[Normal network]
+        A[api.anthropic.com]
+        C[Crystalline over https]
+    end
+    R1 -->|port 3128| P
+    R2 -->|port 3128| P
+    P -->|tunnel, port 443| A
+    P -->|tunnel, port 443| C
 ```
 
 ### Agents of the loops

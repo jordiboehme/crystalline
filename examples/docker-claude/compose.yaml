@@ -1,0 +1,120 @@
+# The reflect loop and the evolve loop with Claude Code, on your own Claude
+# subscription. For one person at home: the token is yours and for your own
+# use. A team server uses Amazon Bedrock or an API key.
+# The guide is "At home: Claude Code on your subscription" in
+# docs/automation.md.
+#
+# The runners have no way out of their network but the proxy, and the proxy
+# opens tunnels to two hosts only: api.anthropic.com and your Crystalline.
+#
+# You need Docker 28 or newer, and a Crystalline that answers with https on
+# port 443 and has `auth.mcp` on.
+#
+# Setup:
+#
+# 1. On the server, make an agent for the loops. It prints its token once:
+#      crystalline agents add home-runner --loops reflect,evolve
+# 2. On a machine with a browser, make a token for Claude Code. It is valid
+#    for one year:
+#      claude setup-token
+# 3. In this folder, make the folder for the two tokens:
+#      mkdir -m 700 secrets
+#    Save the first token as secrets/crystalline-token and the second as
+#    secrets/claude-token. Then:
+#      chmod 644 secrets/crystalline-token secrets/claude-token
+#    User 65532 in the containers must be able to read the files. The folder
+#    keeps the other users of this machine out.
+# 4. Copy .env.example to .env and set CRYSTALLINE_HOST.
+# 5. Start it:
+#      docker compose up -d --build
+#
+# Both loops count against the limits of your plan. To spare them, stop one:
+#   docker compose stop evolve
+#
+# Swarm: stack.yaml.
+
+x-runner: &runner
+  build: ../runner
+  # A container stops before the ones it depends on. So a run that is going
+  # can still record its end through the proxy.
+  depends_on: [proxy]
+  networks: [inside]
+  environment:
+    CRYSTALLINE_REMOTE_URL: https://${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST in .env}${CRYSTALLINE_PATH:-}
+    CRYSTALLINE_REMOTE_TOKEN_FILE: /run/secrets/crystalline-token
+    CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/claude-token
+    # No NO_PROXY: Crystalline is reached through the proxy too, because there
+    # is no other way out.
+    HTTPS_PROXY: http://proxy:3128
+    # This network answers no DNS question about the internet.
+    CLAUDE_CODE_PROXY_RESOLVES_HOSTS: "1"
+    # These turn off what would need more hosts: telemetry and error reports,
+    # updates, artifacts and the connectors of claude.ai.
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    DISABLE_UPDATES: "1"
+    CLAUDE_CODE_DISABLE_ARTIFACT: "1"
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false"
+    # When a CA of your own signed Crystalline's certificate, also mount its
+    # root certificate into both runners. The first variable is for
+    # Crystalline, the second for Claude Code:
+    # SSL_CERT_FILE: /etc/ssl/home-ca.crt
+    # NODE_EXTRA_CA_CERTS: /etc/ssl/home-ca.crt
+  secrets: [crystalline-token, claude-token]
+  init: true
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 2g
+  pids_limit: 256
+  tmpfs:
+    - /data:mode=700,uid=65532,gid=65532
+    - /home/nonroot:mode=700,uid=65532,gid=65532
+    - /tmp
+  restart: unless-stopped
+  # A stopped run needs about 25 seconds to record its end.
+  stop_grace_period: 30s
+
+services:
+  # More flags for both: --domain <name> works on one domain only, --model
+  # <name> picks the model.
+  reflect:
+    <<: *runner
+    command: [crystalline-runner, reflect, --runner, docker, --max-items, "20"]
+
+  evolve:
+    <<: *runner
+    command: [crystalline-runner, evolve, --runner, docker, --max-items, "20"]
+
+  proxy:
+    image: ubuntu/squid:7.2-26.04_stable@sha256:70dc38bde1704c88ec1d8c1e05a915f88ea0530236468b53b19942aafa264698
+    entrypoint: ["/bin/sh", "/proxy-start.sh"]
+    environment:
+      CRYSTALLINE_HOST: ${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST in .env}
+    volumes:
+      - ./proxy-start.sh:/proxy-start.sh:ro
+      - ./squid.conf:/etc/squid/squid.conf:ro
+    networks: [inside, outside]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    # The list with your host goes here. Squid stores nothing else.
+    tmpfs: [/tmp]
+    restart: unless-stopped
+
+networks:
+  outside:
+  # No way out, and no address of the Docker host in it either (`isolated`,
+  # which needs Docker 28).
+  inside:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+secrets:
+  crystalline-token:
+    file: ./secrets/crystalline-token
+  claude-token:
+    file: ./secrets/claude-token
