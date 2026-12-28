@@ -31,6 +31,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type {
   BulkAction,
   BulkResult,
+  CreateUserBody,
   KindFilter,
   ReflectionLevel,
   Role,
@@ -1306,8 +1307,12 @@ function CreateForm({
   const nameInput = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState<Notice | null>(null);
   const here = useIsHere();
+  // Beside the mutation and not in its variables: the mutation cache keeps
+  // those after the answer.
+  const sentPassword = useRef("");
   const add = useMutation({
-    mutationFn: createUser,
+    mutationFn: (body: Omit<CreateUserBody, "password">) =>
+      createUser({ ...body, password: sentPassword.current }),
     onMutate: () => {
       setProblem(null);
       return moves.current;
@@ -1327,6 +1332,9 @@ function CreateForm({
       // The name is taken, or still holds drafts.
       focusRefused(nameInput.current, error, 409);
     },
+    onSettled: () => {
+      sentPassword.current = "";
+    },
   });
 
   return (
@@ -1345,9 +1353,10 @@ function CreateForm({
         className="mt-4 flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (add.isPending) return;
+          sentPassword.current = password;
           add.mutate({
             name,
-            password,
             role,
             ...(reflection === "default" ? {} : { reflection }),
             ...(display === "" ? {} : { display }),

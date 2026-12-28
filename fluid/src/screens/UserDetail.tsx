@@ -210,8 +210,11 @@ export function UserDetail({
     onSettled: () => void invalidate(),
   });
 
+  // Beside the mutation and not its variable: the mutation cache keeps
+  // variables after the answer.
+  const newPassword = useRef("");
   const reset = useMutation({
-    mutationFn: (password: string) => resetPassword(name, password),
+    mutationFn: () => resetPassword(name, newPassword.current),
     onMutate: () => {
       ask("password");
     },
@@ -224,6 +227,9 @@ export function UserDetail({
     },
     onError: (error: Error) => {
       answer("password", problemOf(error));
+    },
+    onSettled: () => {
+      newPassword.current = "";
     },
   });
 
@@ -359,7 +365,10 @@ export function UserDetail({
           isSelf={isSelf}
           answers={answers}
           onPatch={(body) => patch.mutateAsync(body)}
-          onReset={(password) => reset.mutateAsync(password)}
+          onReset={(password) => {
+            newPassword.current = password;
+            return reset.mutateAsync();
+          }}
           onResetToggled={() => {
             ask("password");
           }}

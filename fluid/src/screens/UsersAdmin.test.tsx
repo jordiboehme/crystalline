@@ -11,6 +11,7 @@
  * refusals first.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,6 +37,17 @@ import {
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
   return { ...actual, api: vi.fn(), setCsrfToken: vi.fn() };
+});
+
+/** The client the app built, for the one test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
 });
 
 const apiMock = vi.mocked(api);
@@ -2220,6 +2232,60 @@ function broken(): never {
 
 /** Long enough for the one retry a 500 gets. */
 const LATE = { timeout: 4000 };
+
+describe("a typed password", () => {
+  /** What the app keeps about every change it has sent. */
+  function kept(): string {
+    const mutations = built.client?.getMutationCache().getAll() ?? [];
+    expect(mutations.length).toBeGreaterThan(0);
+    return JSON.stringify(mutations);
+  }
+
+  it("of a new account never enters the mutation cache", async () => {
+    const post = held();
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST" ? post.answer() : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    expect(sentBody("/users", "POST")).toMatchObject({
+      name: "ada",
+      password: "hunter2",
+    });
+    expect(kept()).not.toContain("hunter2");
+    post.give({ user: { ...account("nora"), name: "ada", display: "Ada" } });
+    await screen.findByText("Added Ada (ada).");
+    expect(kept()).not.toContain("hunter2");
+  });
+
+  it("of a reset never enters the mutation cache", async () => {
+    const post = held();
+    serveAs("admin", { "/users/eddy/password": () => post.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Reset password" }),
+    );
+    await userEvent.type(
+      within(panel).getByLabelText("New password for eddy"),
+      "hunter2{Enter}",
+    );
+    expect(sentBody("/users/eddy/password", "POST")).toEqual({
+      password: "hunter2",
+    });
+    expect(kept()).not.toContain("hunter2");
+    post.give({ user: account("eddy") });
+    await within(panel).findByText(/Replaced the password/);
+    expect(kept()).not.toContain("hunter2");
+  });
+});
 
 describe("an account list that could not be read", () => {
   it("does not say there are no accounts", async () => {
