@@ -17,6 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 mark='do-not-print'
 token="tok-$mark"
 key="key-$mark"
+agent="cag_$mark"
 url='https://crystalline.example.com'
 
 mkdir "$tmp/bin" "$tmp/state" "$tmp/folder"
@@ -33,6 +34,7 @@ cat >"$tmp/bin/crystalline" <<'STUB'
 if [ "${2-}" = status ]; then
   echo "$*" >>"$STATE/status"
   echo 'the status table'
+  [ ! -e "$STATE/hangs" ] || exec /bin/sleep 60
   [ "$(wc -l <"$STATE/status")" -gt "$(cat "$STATE/failures")" ] && exit 0
   echo 'error: connection refused' >&2
   exit 2
@@ -82,7 +84,7 @@ begin() {
 }
 
 # run <exit code> <VAR=value...> -- <arguments...>: runs the script with
-# these variables only. The stand-in for `watch` ends with 7, so 7 means the
+# these variables only, after a server and its token. The stand-in for `watch` ends with 7, so 7 means the
 # runner started.
 run() {
   want="$1"
@@ -110,7 +112,7 @@ run() {
     i=$((i + 1))
   done
   env -i PATH="$tmp/bin:/usr/bin:/bin" STATE="$tmp/state" \
-    CRYSTALLINE_REMOTE_URL="$url" "$@" >"$tmp/out" 2>&1 &
+    CRYSTALLINE_REMOTE_URL="$url" CRYSTALLINE_REMOTE_TOKEN="$agent" "$@" >"$tmp/out" 2>&1 &
   pid=$!
   code=0
   wait "$pid" || code=$?
@@ -181,9 +183,11 @@ for file in missing folder token-empty token-locked; do
   run 2 CLAUDE_CODE_OAUTH_TOKEN_FILE="$tmp/$file" -- reflect
   says_part "$tmp/$file"
 done
-begin 'the token itself in the file variable'
-run 2 CLAUDE_CODE_OAUTH_TOKEN_FILE="sk-ant-oat01-$mark" -- reflect
-says_part 'CLAUDE_CODE_OAUTH_TOKEN_FILE'
+for value in "sk-ant-oat01-$mark" "\"sk-ant-oat01-$mark\"" " sk-ant-oat01-$mark" "sk-$mark"; do
+  begin 'the token itself in the file variable'
+  run 2 CLAUDE_CODE_OAUTH_TOKEN_FILE="$value" -- reflect
+  says 'CLAUDE_CODE_OAUTH_TOKEN_FILE holds a token. Set it to the path of a file with the token.'
+done
 
 # The other logins.
 no_login='No login: set CLAUDE_CODE_OAUTH_TOKEN_FILE, see docs/automation.md'
@@ -251,6 +255,36 @@ run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" -- reflect
 says 'Claude Code is missing in this image.'
 mv "$tmp/claude-away" "$tmp/bin/claude"
 
+# The token for Crystalline. Without one the command line would ask this
+# machine instead of the server.
+no_token='CRYSTALLINE_REMOTE_URL is set, but the token for Crystalline is missing. Set CRYSTALLINE_REMOTE_TOKEN_FILE to a readable file with the token.'
+printf '%s\n' "$agent" >"$tmp/agent"
+begin 'no token for Crystalline'
+run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_TOKEN= -- reflect
+says "$no_token"
+begin 'a blank token for Crystalline'
+run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_TOKEN=' ' -- reflect
+says "$no_token"
+for file in missing folder token-empty token-locked "$agent"; do
+  [ "$file" != token-locked ] || [ ! -r "$tmp/$file" ] || continue
+  begin "token file for Crystalline: $file"
+  run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_TOKEN= \
+    CRYSTALLINE_REMOTE_TOKEN_FILE="$tmp/$file" -- reflect
+  says "$no_token"
+done
+begin 'token file for Crystalline'
+run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_TOKEN= \
+  CRYSTALLINE_REMOTE_TOKEN_FILE="$tmp/agent" -- reflect
+got "CRYSTALLINE_REMOTE_TOKEN_FILE=$tmp/agent"
+begin 'token and token file for Crystalline'
+run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_TOKEN_FILE="$tmp/agent" -- reflect
+says 'CRYSTALLINE_REMOTE_TOKEN and CRYSTALLINE_REMOTE_TOKEN_FILE are both set; keep one'
+for address in '' ' '; do
+  begin "no server address: '$address'"
+  run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_REMOTE_URL="$address" \
+    CRYSTALLINE_REMOTE_TOKEN= -- reflect
+done
+
 # Crystalline.
 begin 'status fails twice'
 echo 2 >"$tmp/state/failures"
@@ -266,10 +300,24 @@ silent_on 'Crystalline answers.'
 check 'not 6 tries' lines "$tmp/state/status" 6
 check 'not 5 waits' lines "$tmp/state/sleeps" 5
 check 'not 5 seconds' [ "$(sort -u "$tmp/state/sleeps")" = 5 ]
+begin 'a status call that hangs'
+: >"$tmp/state/hangs"
+run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_RUNNER_TIMEOUT=1 -- reflect
+says "Crystalline does not answer yet at $url. The runner goes on and asks again."
+check 'not 6 tries' lines "$tmp/state/status" 6
+begin 'no timeout program'
+run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" PATH="$tmp/bin" -- reflect
+says 'The program timeout is missing in this image.'
 begin 'another wait'
 echo 1 >"$tmp/state/failures"
 run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_RUNNER_WAIT=1 -- reflect
 check 'not 1 second' is "$tmp/state/sleeps" 1
+for wait in 5x '' -1 1.5; do
+  begin "a wait of '$wait'"
+  echo 1 >"$tmp/state/failures"
+  run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_RUNNER_WAIT="$wait" -- reflect
+  check 'not 5 seconds' is "$tmp/state/sleeps" 5
+done
 begin 'stopped while it waits'
 echo 99 >"$tmp/state/failures"
 : >"$tmp/state/stop"

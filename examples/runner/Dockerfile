@@ -38,8 +38,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Raise it only together with ours: `--bare` may become the default for `-p`,
-# and `--bare` ignores the subscription token.
+# Raise it only when a newer Crystalline names a newer Claude Code version
+# here: `--bare` may become the default for `-p` one day, and `--bare` ignores
+# the subscription token.
 ARG CLAUDE_CODE_VERSION=2.1.355
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force

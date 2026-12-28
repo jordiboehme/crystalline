@@ -2,8 +2,8 @@
 # crystalline-runner <reflect|evolve> [watch flags...]
 #
 # Checks the login and the way to Crystalline, says what it found, and then
-# becomes `crystalline <loop> watch`. A missing login or a missing Claude Code
-# ends it with exit code 2. A Crystalline that does not answer does not:
+# becomes `crystalline <loop> watch`. A missing login, a missing Claude Code or
+# a missing token for Crystalline ends it with exit code 2. A Crystalline that does not answer does not:
 # `watch` goes on asking.
 #
 # CLAUDE_CODE_OAUTH_TOKEN_FILE names a file with the token from
@@ -12,7 +12,8 @@
 # never prints a token or a key.
 #
 # CRYSTALLINE_RUNNER_WAIT is the seconds between two tries to reach
-# Crystalline (default 5).
+# Crystalline (default 5), CRYSTALLINE_RUNNER_TIMEOUT the seconds one try may
+# take (default 10).
 set -u
 
 # The shell is the container's first process, which gets no default action
@@ -44,7 +45,7 @@ if [ -n "$file" ]; then
     die 'CLAUDE_CODE_OAUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN_FILE are both set; keep one'
   # The messages below print the path, so it must not be the token.
   case "$file" in
-    sk-*) die 'CLAUDE_CODE_OAUTH_TOKEN_FILE holds a token. Set it to the path of a file with the token.' ;;
+    sk-* | *sk-ant-*) die 'CLAUDE_CODE_OAUTH_TOKEN_FILE holds a token. Set it to the path of a file with the token.' ;;
   esac
   [ -e "$file" ] || die "The token file $file does not exist."
   # Docker makes a folder when the file of a bind mount is missing.
@@ -95,18 +96,43 @@ version="$(claude --version)" || die 'Claude Code does not start in this image.'
 # It prints "2.1.355 (Claude Code)".
 echo "Claude Code: ${version%% *}"
 
+# With an address and no token, `crystalline` asks the daemon on this machine
+# instead of the server. An empty or unreadable token file is no token.
+case "${CRYSTALLINE_REMOTE_URL:-}" in
+  *[![:space:]]*)
+    token="${CRYSTALLINE_REMOTE_TOKEN:-}"
+    file="${CRYSTALLINE_REMOTE_TOKEN_FILE:-}"
+    if [ -n "$token" ] && [ -n "$file" ]; then
+      die 'CRYSTALLINE_REMOTE_TOKEN and CRYSTALLINE_REMOTE_TOKEN_FILE are both set; keep one'
+    fi
+    [ -z "$file" ] || token="$(tr -d '[:space:]' 2>/dev/null <"$file")"
+    case "$token" in
+      *[![:space:]]*) ;;
+      *) die 'CRYSTALLINE_REMOTE_URL is set, but the token for Crystalline is missing. Set CRYSTALLINE_REMOTE_TOKEN_FILE to a readable file with the token.' ;;
+    esac
+    ;;
+esac
+
+command -v timeout >/dev/null || die 'The program timeout is missing in this image.'
+# Only whole numbers. For `timeout`, 0 would mean no limit.
+wait="${CRYSTALLINE_RUNNER_WAIT:-}"
+case "$wait" in '' | *[!0-9]*) wait=5 ;; esac
+limit="${CRYSTALLINE_RUNNER_TIMEOUT:-}"
+case "$limit" in '' | 0* | *[!0-9]*) limit=10 ;; esac
+
 # One call that needs the address, the proxy, the certificate and the token
-# to be right. Its error goes to the log.
+# to be right. Its error goes to the log. The limit is there because the shell
+# notices a stop signal only after the call.
 answers=yes
 tries=1
-until crystalline "$loop" status --no-counts >/dev/null; do
+until timeout -k 5 "$limit" crystalline "$loop" status --no-counts >/dev/null; do
   if [ "$tries" -eq 6 ]; then
     echo "Crystalline does not answer yet at ${CRYSTALLINE_REMOTE_URL:-this machine}. The runner goes on and asks again." >&2
     answers=no
     break
   fi
   tries=$((tries + 1))
-  sleep "${CRYSTALLINE_RUNNER_WAIT:-5}"
+  sleep "$wait"
 done
 [ "$answers" = no ] || echo 'Crystalline answers.'
 
