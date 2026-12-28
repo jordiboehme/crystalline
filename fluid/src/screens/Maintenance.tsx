@@ -15,7 +15,7 @@
  * a toggle - only on a press.
  *
  * What an acknowledgment silences is never hidden. The count of it rides every
- * sweep, it is said under the queue whether or not anybody asks, and the toggle
+ * sweep, it is said above the queue whether or not anybody asks, and the toggle
  * beside it fetches the silenced rows and draws them muted with the note that
  * silenced each one. An acknowledgment given for evidence that has since moved
  * is not silence at all: that finding comes back saying so.
@@ -30,7 +30,9 @@
  * The queue arrives ranked across the whole result and is drawn under the
  * catalog's four families, in the catalog's own order, because the shape of a
  * backlog is what somebody opening this page came to see - a flat hundred rows
- * would answer a different question. The family of a row is read off its rule
+ * would answer a different question. Inside a family the rows stand under the
+ * rule that fired, five of each until somebody asks for the rest: most of a
+ * long queue is one rule said many times. The family of a row is read off its rule
  * id (`api/evolve.ts` says why), and a rule from a catalog newer than this
  * client is drawn under its own heading rather than guessed into one of the
  * four.
@@ -43,7 +45,13 @@
  * What that class means is the engine's own sentence, and it rides the sweep
  * rather than the rows: it is the legend above the queue, said once, because
  * the chip on a finding is shorthand for it and a shorthand needs its key on
- * the page exactly once.
+ * the page exactly once. It is folded behind a button, so the first finding is
+ * in view on a phone.
+ *
+ * Somebody who settles findings works down a group with the keyboard, so a
+ * settled row goes at once and the focus moves on to the next one
+ * (`settle` below). The sweep that follows is slow, and it ranks the rest
+ * anew, so a row is known by what it is about and never by its rank.
  *
  * The two filters are inputs to the sweep, not lenses over what it returned.
  * That is the whole of what makes them honest: the engine ranks the entire
@@ -61,7 +69,9 @@
 
 import { usePageTitle } from "../usePageTitle";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode, RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router";
 
 import { MissedPagesList } from "../components/MissedReflectionPages";
@@ -100,9 +110,11 @@ import {
   CHROME_LINK,
   Chip,
   FIELD,
+  FOCUS_RING,
   TOGGLE,
 } from "../components/primitives";
 import type { ChipVariant } from "../components/primitives";
+import { focusPageHeading } from "../focusHeading";
 import { plural, relativeTime } from "../format";
 import { engramRoute } from "../paths";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
@@ -123,8 +135,38 @@ interface FindingGroup {
   key: string;
   title: string;
   blurb: string;
-  findings: EvolveFinding[];
+  rules: RuleFindings[];
 }
+
+/** The findings of one rule, in the order the queue ranks them. */
+interface RuleFindings {
+  rule: string;
+  rows: Row[];
+}
+
+/** One finding with a name that stays the same when the queue is read again. */
+interface Row {
+  key: string;
+  finding: EvolveFinding;
+}
+
+/** How many findings of a rule are drawn before somebody asks for the rest. */
+const SHOWN_PER_RULE = 5;
+
+/** What was done about a finding. */
+type Settled = "acknowledged" | "taken back" | "deleted";
+
+/**
+ * Where the focus goes once a finding is settled: the first of `to` that is
+ * on the page. `read` is the read of the queue it was settled in.
+ */
+interface Trail {
+  to: string[];
+  read: number;
+}
+
+/** A button that waits for its answer. It keeps the focus, so not `disabled`. */
+const WAITING = "aria-disabled:cursor-default aria-disabled:opacity-50";
 
 export default function Maintenance() {
   const sidebarAnnounces = useSidebarAnnounces();
@@ -206,7 +248,78 @@ export default function Maintenance() {
   // so there is nothing left here to filter and nothing a filter here could
   // reach.
   const findings = queue?.queue ?? [];
-  const groups = groupByFamily(findings);
+  // A settled finding is off the page at once, and not only when the sweep
+  // after it lands. That holds for the read it was settled in: the next one
+  // says itself what is still waiting.
+  const [settled, setSettled] = useState<ReadonlyMap<string, number>>(
+    new Map(),
+  );
+  const read = sweep.dataUpdatedAt;
+  const groups = groupByFamily(
+    rowsOf(findings).filter((row) => settled.get(row.key) !== read),
+  );
+  // The rules somebody opened, by id: kept here, so they stay open when the
+  // list is read again.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const openRule = (rule: string, open: boolean) => {
+    setOpened((was) => {
+      const next = new Set(was);
+      if (open) next.add(rule);
+      else next.delete(rule);
+      return next;
+    });
+  };
+
+  const list = useRef<HTMLDivElement>(null);
+  const [trail, setTrail] = useState<Trail | null>(null);
+  useTrail(trail, read, list);
+  // What is on the page when a write lands, which can be a later read than
+  // the one its button was pressed in.
+  const latest = useRef({ groups, read, showAcknowledged });
+  useEffect(() => {
+    latest.current = { groups, read, showAcknowledged };
+  });
+
+  /** A write about a finding landed: take it off the list, and move on. */
+  const settle = (key: string, what: Settled) => {
+    const now = latest.current;
+    const leaves =
+      what === "deleted" || (what === "acknowledged" && !now.showAcknowledged);
+    if (leaves) {
+      setSettled((was) => new Map(was).set(key, now.read));
+    }
+    // An earlier read can land between the write and its answer, and take the
+    // row away first. Then its place is the one it had when it was pressed.
+    const found = placeOf(now.groups, key) ?? placeOf(groups, key);
+    if (found === null) {
+      return;
+    }
+    const { family, group } = found;
+    const place = group.rows.findIndex((row) => row.key === key);
+    const after = group.rows
+      .slice(place + 1)
+      .filter((row) => !row.finding.acknowledged);
+    // While acknowledged findings are shown the row keeps its place, so the
+    // next one can be folded away.
+    const next = after[0];
+    if (
+      what === "acknowledged" &&
+      !leaves &&
+      next !== undefined &&
+      group.rows.indexOf(next) >= SHOWN_PER_RULE
+    ) {
+      openRule(group.rule, true);
+    }
+    setTrail({
+      to: [
+        // A finding that was taken back is waiting again, on its own row.
+        ...(what === "taken back" ? [key] : after.map((row) => row.key)),
+        ruleHeadingId(group.rule),
+        familyHeadingId(family.key),
+      ],
+      read: now.read,
+    });
+  };
   // Every registered domain, in the order the listing gives them, which is
   // alphabetical.
   const domains = (listing.data?.domains ?? []).map((entry) => entry.name);
@@ -321,16 +434,30 @@ export default function Maintenance() {
       */}
       <MissedPagesList />
 
-      {guidance !== null && (
-        <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
-          {/*
+      {queue && (guidance !== null || queue.acknowledged.total > 0) && (
+        <div className="flex flex-col gap-2">
+          {guidance !== null && (
+            <Disclosure label="How to work this: the whole queue">
+              {/*
             The engine's own sentence, said once above the queue rather than
             per row: the class chip on a finding is shorthand for it, and a
             legend printed on every row would be the loudest thing on a page
             of a hundred.
           */}
-          {guidance}
-        </p>
+              <p className="max-w-prose wrap-anywhere">{guidance}</p>
+            </Disclosure>
+          )}
+
+          {queue.acknowledged.total > 0 && (
+            <Acknowledged
+              total={queue.acknowledged.total}
+              showing={showAcknowledged}
+              onToggle={() => {
+                setShowAcknowledged((was) => !was);
+              }}
+            />
+          )}
+        </div>
       )}
 
       {sweep.isPending && (
@@ -365,6 +492,7 @@ export default function Maintenance() {
         empty page.
       */}
       <div
+        ref={list}
         aria-busy={stale}
         className={`flex flex-col gap-6 ${stale ? "opacity-50" : ""}`}
       >
@@ -381,20 +509,19 @@ export default function Maintenance() {
             key={group.key}
             group={group}
             actions={actions}
+            opened={opened}
+            onOpen={openRule}
             canWriteIn={canWriteIn}
+            onSettled={settle}
             onChanged={resweep}
           />
         ))}
       </div>
 
-      {queue && queue.acknowledged.total > 0 && (
-        <Acknowledged
-          total={queue.acknowledged.total}
-          showing={showAcknowledged}
-          onToggle={() => {
-            setShowAcknowledged((was) => !was);
-          }}
-        />
+      {queue && findings.length < queue.total && (
+        <p className="text-caption text-slate-500 dark:text-slate-400">
+          {`The first ${plural(findings.length, "finding is", "findings are")} shown. Choose a domain or a family to see what comes after them.`}
+        </p>
       )}
 
       {queue && queue.truncations.length > 0 && (
@@ -407,6 +534,80 @@ export default function Maintenance() {
           {queue.truncations.join("; ")}.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Moves the focus on once a finding is settled.
+ *
+ * The row, or its form, goes with what was pressed in it, and the focus would
+ * fall to the page. It happens once when the write lands and once more when
+ * the queue is read again, because that read can take the next finding away
+ * as well. Somebody who went on to another control keeps the focus.
+ */
+function useTrail(
+  trail: Trail | null,
+  read: number,
+  list: RefObject<HTMLElement | null>,
+) {
+  const finished = useRef<Trail | null>(null);
+  useEffect(() => {
+    if (trail === null || finished.current === trail) {
+      return;
+    }
+    if (read !== trail.read) {
+      finished.current = trail;
+    }
+    // The body, or a region around the list: Safari puts the focus there.
+    const active = document.activeElement;
+    if (active !== null && !active.contains(list.current)) {
+      return;
+    }
+    const places = [
+      ...(list.current?.querySelectorAll<HTMLElement>("[data-place]") ?? []),
+    ];
+    for (const name of trail.to) {
+      const place = places.find((each) => each.dataset.place === name);
+      if (place) {
+        place.focus();
+        return;
+      }
+    }
+    focusPageHeading();
+  }, [trail, read, list]);
+}
+
+/** A button and the panel it folds away. */
+function Disclosure({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        className={`${BUTTON.secondary} text-left`}
+        onClick={() => {
+          setOpen((was) => !was);
+        }}
+      >
+        {label}
+      </button>
+      <div
+        id={id}
+        hidden={!open}
+        className="rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      >
+        {children}
+      </div>
     </div>
   );
 }
@@ -594,11 +795,10 @@ function Nothing({
 /**
  * What acknowledgments are holding out of the queue, and the way to look at it.
  *
- * Under the rows rather than over them, beside the note about any cap that
- * fired: both answer the same question - is this the whole of what is waiting -
- * and neither is what somebody opening the page came to read first. It is drawn
- * only above zero, because "0 acknowledged findings are staying quiet" is a
- * sentence about nothing.
+ * Over the rows, beside the filters: it changes what stands under it, and a
+ * switch below a long queue would change rows nobody can see from there. It is
+ * drawn only above zero, because "0 acknowledged findings are staying quiet" is
+ * a sentence about nothing.
  */
 function Acknowledged({
   total,
@@ -618,7 +818,7 @@ function Acknowledged({
     <p className="text-caption flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
       <span>
         {showing
-          ? `${counted} shown above, muted.`
+          ? `${counted} in the list, muted.`
           : `${counted} staying quiet.`}
       </span>
       <button
@@ -633,48 +833,203 @@ function Acknowledged({
   );
 }
 
-/** One family, its findings under it. */
+/** The names the headings carry, for the focus and for `aria-labelledby`. */
+function familyHeadingId(family: string): string {
+  return `maintenance-${family}`;
+}
+
+function ruleHeadingId(rule: string): string {
+  return `maintenance-rule-${rule}`;
+}
+
+/** What a group and a family share, passed on as it came. */
+interface QueueProps {
+  actions: Map<string, EvolveAction>;
+  onOpen: (rule: string, open: boolean) => void;
+  canWriteIn: (domain: string) => boolean;
+  onSettled: (key: string, what: Settled) => void;
+  onChanged: () => Promise<void>;
+}
+
+/** One family, its findings under it by rule. */
 function FamilySection({
   group,
-  actions,
-  canWriteIn,
-  onChanged,
-}: {
-  group: FindingGroup;
-  actions: Map<string, EvolveAction>;
-  canWriteIn: (domain: string) => boolean;
-  onChanged: () => Promise<void>;
-}) {
-  const headingId = `maintenance-${group.key}`;
+  opened,
+  ...queue
+}: QueueProps & { group: FindingGroup; opened: ReadonlySet<string> }) {
+  const headingId = familyHeadingId(group.key);
+  const count = group.rules.reduce((sum, { rows }) => sum + rows.length, 0);
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-2">
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
-        <h2 id={headingId} className="text-section">
+        <h2
+          id={headingId}
+          data-place={headingId}
+          tabIndex={-1}
+          className="scroll-mt-20 text-section focus:outline-none"
+        >
           {group.title}{" "}
           <span className="text-caption font-normal text-slate-500 tabular-nums dark:text-slate-400">
-            {plural(group.findings.length, "finding", "findings")}
+            {plural(count, "finding", "findings")}
           </span>
         </h2>
         <p className="text-caption text-slate-500 dark:text-slate-400">
           {group.blurb}
         </p>
       </div>
-      <ul className="flex flex-col gap-2">
-        {group.findings.map((finding) => {
-          const action = actions.get(finding.rule) ?? null;
-          return (
-            <FindingRow
-              key={`${finding.domain}/${finding.permalink}/${finding.rule}/${String(finding.n)}`}
-              finding={finding}
-              instruction={action?.instruction ?? null}
-              summary={action?.summary ?? null}
-              canWrite={canWriteIn(finding.domain)}
-              onChanged={onChanged}
-            />
-          );
-        })}
-      </ul>
+      {group.rules.map(({ rule, rows }) => (
+        <RuleGroup
+          key={rule}
+          rule={rule}
+          rows={rows}
+          open={opened.has(rule)}
+          {...queue}
+        />
+      ))}
     </section>
+  );
+}
+
+/**
+ * The findings of one rule: the first ones, and the rest on request.
+ *
+ * Opening it puts the focus on the first finding that was folded. It stands
+ * where the button stood, while the button moves to the end of the list.
+ */
+function RuleGroup({
+  rule,
+  rows,
+  open,
+  actions,
+  onOpen,
+  canWriteIn,
+  onSettled,
+  onChanged,
+}: QueueProps & { rule: string; rows: Row[]; open: boolean }) {
+  const list = useRef<HTMLUListElement>(null);
+  const listId = useId();
+  const headingId = ruleHeadingId(rule);
+  const action = actions.get(rule) ?? null;
+  const summary = action?.summary ?? null;
+  const name = summary === null ? rule : `${rule} ${summary}`;
+  const acknowledged = rows.filter((row) => row.finding.acknowledged).length;
+  const face = open
+    ? `Show the first ${String(SHOWN_PER_RULE)}`
+    : `Show all ${String(rows.length)}`;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <h3
+        id={headingId}
+        data-place={headingId}
+        tabIndex={-1}
+        className="scroll-mt-20 text-sm font-medium wrap-anywhere focus:outline-none"
+      >
+        <span className="font-mono">{rule}</span>{" "}
+        {summary !== null && <>{summary} </>}
+        <span className="text-caption font-normal text-slate-500 tabular-nums dark:text-slate-400">
+          {plural(rows.length, "finding", "findings")}
+          {acknowledged > 0 && `, ${String(acknowledged)} acknowledged`}
+        </span>
+      </h3>
+      <ul
+        ref={list}
+        id={listId}
+        aria-labelledby={headingId}
+        className="flex w-full flex-col gap-2"
+      >
+        {(open ? rows : rows.slice(0, SHOWN_PER_RULE)).map((row) => (
+          <FindingRow
+            key={row.key}
+            place={row.key}
+            finding={row.finding}
+            instruction={action?.instruction ?? null}
+            summary={summary}
+            canWrite={canWriteIn(row.finding.domain)}
+            onSettled={(what) => {
+              onSettled(row.key, what);
+            }}
+            onChanged={onChanged}
+          />
+        ))}
+      </ul>
+      {rows.length > SHOWN_PER_RULE && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-label={`${face}: ${name}`}
+          className={BUTTON.secondary}
+          onClick={(event) => {
+            const button = event.currentTarget;
+            flushSync(() => {
+              onOpen(rule, !open);
+            });
+            if (open) {
+              button.scrollIntoView({ block: "nearest" });
+              return;
+            }
+            const first = list.current?.children[SHOWN_PER_RULE];
+            if (first instanceof HTMLElement) first.focus();
+          }}
+        >
+          {face}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What the detector read, in three lines until somebody asks for all of it: a
+ * near-duplicate can name dozens of files. Whether the rest is cut depends on
+ * the width, so the paragraph is measured and not its words counted.
+ */
+function Evidence({ text, about }: { text: string; about: string }) {
+  const paragraph = useRef<HTMLParagraphElement>(null);
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    const element = paragraph.current;
+    // Open, nothing is cut, and the button that closes it has to stay.
+    if (element === null || open) {
+      return;
+    }
+    const measure = () => {
+      setLong(element.scrollHeight > element.clientHeight + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open, text]);
+  const face = open ? "Show less" : "Show all";
+  return (
+    <>
+      <p
+        ref={paragraph}
+        id={id}
+        className={`text-caption mt-0.5 font-mono text-slate-600 dark:text-slate-400 ${open ? "" : "line-clamp-3"}`}
+      >
+        {text}
+      </p>
+      {long && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          aria-label={`${face} evidence: ${about}`}
+          className={`${BUTTON.ghost} -ml-2`}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {face}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -703,17 +1058,23 @@ type Asking = "ack" | "delete";
  * finding says. It asks first, by name: the bytes do not come back.
  */
 function FindingRow({
+  place,
   finding,
   instruction,
   summary,
   canWrite,
+  onSettled,
   onChanged,
 }: {
+  /** The name the focus finds this row by. */
+  place: string;
   finding: EvolveFinding;
   instruction: string | null;
   /** The catalog's four-word name for the rule, heading the instruction. */
   summary: string | null;
   canWrite: boolean;
+  /** Told as soon as a write landed, before the queue is read again. */
+  onSettled: (what: Settled) => void;
   onChanged: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -723,6 +1084,8 @@ function FindingRow({
   const [failure, setFailure] = useState<Error | string | null>(null);
   const noteId = useId();
   const panelId = useId();
+  const ackButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
 
   const anchored = finding.permalink !== "";
   // The path the sweep named, not the words the row is drawn with: what gets
@@ -733,14 +1096,41 @@ function FindingRow({
   // the entry it replaces is the one that stopped matching.
   const ackLabel = finding.ackStale ? "Re-acknowledge" : "Acknowledge";
 
+  // A queue is many rows drawn from this one component, and a list of
+  // controls all called the same is a list nobody can choose from: the rule
+  // and its subject tell them apart.
+  const about = `${finding.rule} on ${finding.title}`;
+
+  /** Give the question up: the focus goes back to the button that asked it. */
+  const giveUp = () => {
+    if (busy) {
+      return;
+    }
+    const asked = asking === "ack" ? ackButton : deleteButton;
+    flushSync(() => {
+      setAsking(null);
+    });
+    asked.current?.focus();
+  };
+  const onEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      giveUp();
+    }
+  };
+
   /** Run one write, then ask the queue what it looks like now. */
-  const run = (work: () => Promise<void>) => {
+  const run = (what: Settled, work: () => Promise<void>) => {
+    if (busy) {
+      return;
+    }
     void (async () => {
       setBusy(true);
       setFailure(null);
       try {
         await work();
         setAsking(null);
+        onSettled(what);
         await onChanged();
       } catch (cause) {
         setFailure(cause instanceof Error ? cause : String(cause));
@@ -752,8 +1142,10 @@ function FindingRow({
 
   return (
     <li
+      data-place={place}
+      tabIndex={-1}
       // Every word of the row is somebody's or the sweep's, so all of it breaks.
-      className={`rounded border border-slate-200 px-3 py-2 wrap-anywhere dark:border-slate-800 ${
+      className={`scroll-my-20 ${FOCUS_RING} rounded border border-slate-200 px-3 py-2 wrap-anywhere dark:border-slate-800 ${
         // Quieter, never hidden: a silenced finding is still a finding, and it
         // is only on the page at all because somebody asked to see it. The
         // ground says so beside the chip, and the text stays readable. The grey
@@ -855,9 +1247,7 @@ function FindingRow({
           </p>
         </div>
       )}
-      <p className="text-caption mt-0.5 font-mono text-slate-600 dark:text-slate-400">
-        {finding.evidence}
-      </p>
+      <Evidence text={finding.evidence} about={about} />
       {finding.acknowledged && (
         <p className="text-caption mt-1 text-slate-600 dark:text-slate-400">
           {finding.ackNote === null
@@ -877,12 +1267,7 @@ function FindingRow({
             type="button"
             aria-expanded={open}
             aria-controls={panelId}
-            // Named by the finding it belongs to rather than by its own words.
-            // A queue is a hundred rows drawn from this one component, and a
-            // list of controls all called "How to work this" is a list nobody
-            // can choose from - the rule and its subject are what tell them
-            // apart, and they are already on the row.
-            aria-label={`How to work this: ${finding.rule} on ${finding.title}`}
+            aria-label={`How to work this: ${about}`}
             className={`${BUTTON.ghost} -ml-2`}
             onClick={() => {
               setOpen((was) => !was);
@@ -893,7 +1278,9 @@ function FindingRow({
         )}
         {canWrite && anchored && asking === null && !finding.acknowledged && (
           <button
+            ref={ackButton}
             type="button"
+            aria-label={`${ackLabel}: ${about}`}
             className={BUTTON.ghost}
             onClick={() => {
               setFailure(null);
@@ -909,10 +1296,11 @@ function FindingRow({
         {canWrite && anchored && finding.acknowledged && (
           <button
             type="button"
-            className={BUTTON.ghost}
-            disabled={busy}
+            aria-label={`Unacknowledge: ${about}`}
+            className={`${BUTTON.ghost} ${WAITING}`}
+            aria-disabled={busy}
             onClick={() => {
-              run(() =>
+              run("taken back", () =>
                 unacknowledgeFinding(
                   finding.domain,
                   finding.permalink,
@@ -930,6 +1318,7 @@ function FindingRow({
         )}
         {canWrite && attachmentPath !== null && asking === null && (
           <button
+            ref={deleteButton}
             type="button"
             className={BUTTON.ghost}
             onClick={() => {
@@ -966,7 +1355,25 @@ function FindingRow({
         </div>
       )}
       {asking === "ack" && (
-        <div className="mt-2 flex flex-wrap items-end gap-2">
+        <form
+          className="mt-2 flex flex-wrap items-end gap-2"
+          onKeyDown={onEscape}
+          onSubmit={(event) => {
+            event.preventDefault();
+            run("acknowledged", () =>
+              acknowledgeFinding(
+                finding.domain,
+                finding.permalink,
+                finding.rule,
+                note,
+                // The evidence this row fires on, so an engram raising two
+                // twin findings silences the one that was read rather than
+                // whichever the server would have picked.
+                finding.scope,
+              ),
+            );
+          }}
+        >
           <span className="flex min-w-0 flex-col gap-1">
             <label
               htmlFor={noteId}
@@ -977,6 +1384,7 @@ function FindingRow({
             <input
               id={noteId}
               type="text"
+              autoFocus
               className={FIELD}
               value={note}
               onChange={(event) => {
@@ -985,61 +1393,47 @@ function FindingRow({
             />
           </span>
           <button
-            type="button"
-            className={BUTTON.secondary}
-            disabled={busy}
-            onClick={() => {
-              run(() =>
-                acknowledgeFinding(
-                  finding.domain,
-                  finding.permalink,
-                  finding.rule,
-                  note,
-                  // The evidence this row fires on, so an engram raising two
-                  // twin findings silences the one that was read rather than
-                  // whichever the server would have picked.
-                  finding.scope,
-                ),
-              );
-            }}
+            type="submit"
+            aria-label={`${ackLabel}: ${about}`}
+            className={`${BUTTON.secondary} ${WAITING}`}
+            aria-disabled={busy}
           >
             {ackLabel}
           </button>
           <button
             type="button"
-            className={BUTTON.ghost}
-            disabled={busy}
-            onClick={() => {
-              setAsking(null);
-            }}
+            className={`${BUTTON.ghost} ${WAITING}`}
+            aria-disabled={busy}
+            onClick={giveUp}
           >
             Cancel
           </button>
-        </div>
+        </form>
       )}
       {asking === "delete" && attachmentPath !== null && (
-        <div className="mt-2 flex flex-col gap-2">
+        <div className="mt-2 flex flex-col gap-2" onKeyDown={onEscape}>
           <span className="text-caption text-slate-600 dark:text-slate-300">
             {`Delete ${attachmentPath}? Nothing references it, and the bytes do not come back.`}
           </span>
           <span className="flex flex-wrap gap-2">
             <button
               type="button"
-              className={BUTTON.destructive}
-              disabled={busy}
+              autoFocus
+              className={`${BUTTON.destructive} ${WAITING}`}
+              aria-disabled={busy}
               onClick={() => {
-                run(() => deleteAttachment(finding.domain, attachmentPath));
+                run("deleted", () =>
+                  deleteAttachment(finding.domain, attachmentPath),
+                );
               }}
             >
               Delete
             </button>
             <button
               type="button"
-              className={BUTTON.ghost}
-              disabled={busy}
-              onClick={() => {
-                setAsking(null);
-              }}
+              className={`${BUTTON.ghost} ${WAITING}`}
+              aria-disabled={busy}
+              onClick={giveUp}
             >
               Cancel
             </button>
@@ -1057,26 +1451,71 @@ function FindingRow({
 }
 
 /**
+ * The queue with a name for each row. The rank moves with every read, and so
+ * does the line once an acknowledgment is written above it, so neither is in
+ * the name: a row that kept its place keeps its open form and the focus.
+ */
+function rowsOf(findings: EvolveFinding[]): Row[] {
+  const seen = new Map<string, number>();
+  return findings.map((finding) => {
+    const name = JSON.stringify([
+      finding.rule,
+      finding.domain,
+      finding.permalink,
+      finding.title,
+      finding.scope,
+    ]);
+    const before = seen.get(name) ?? 0;
+    seen.set(name, before + 1);
+    return { key: `${name} ${String(before)}`, finding };
+  });
+}
+
+/**
  * The findings under their headings, families first in the catalog's own order
  * and anything from a newer catalog last. A family with nothing in it is left
- * out rather than drawn empty.
+ * out rather than drawn empty. The rules of a family stand in the order their
+ * first findings are ranked.
  */
-function groupByFamily(findings: EvolveFinding[]): FindingGroup[] {
+function groupByFamily(rows: Row[]): FindingGroup[] {
+  const rulesOf = (family: EvolveFamily | null): RuleFindings[] => {
+    const rules = new Map<string, Row[]>();
+    for (const row of rows) {
+      const { rule } = row.finding;
+      if (evolveFamily(rule) === family) {
+        rules.set(rule, [...(rules.get(rule) ?? []), row]);
+      }
+    }
+    return [...rules].map(([rule, of]) => ({ rule, rows: of }));
+  };
   const groups: FindingGroup[] = EVOLVE_FAMILIES.map((family) => ({
     key: family,
     title: EVOLVE_FAMILY_TITLES[family],
     blurb: EVOLVE_FAMILY_BLURBS[family],
-    findings: findings.filter(
-      (finding) => evolveFamily(finding.rule) === family,
-    ),
+    rules: rulesOf(family),
   }));
   groups.push({
     key: "other",
     title: "Other",
     blurb: "Rules this app does not have a family for yet.",
-    findings: findings.filter((finding) => evolveFamily(finding.rule) === null),
+    rules: rulesOf(null),
   });
-  return groups.filter((group) => group.findings.length > 0);
+  return groups.filter((group) => group.rules.length > 0);
+}
+
+/** The family and the rule a row stands under, or null when it is gone. */
+function placeOf(
+  families: FindingGroup[],
+  key: string,
+): { family: FindingGroup; group: RuleFindings } | null {
+  for (const family of families) {
+    for (const group of family.rules) {
+      if (group.rows.some((row) => row.key === key)) {
+        return { family, group };
+      }
+    }
+  }
+  return null;
 }
 
 /** A family's heading, for a name that may come from a newer catalog. */

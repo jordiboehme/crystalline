@@ -367,6 +367,28 @@ describe("the users table", () => {
     }
   });
 
+  it("keeps to login, role and state on a phone", async () => {
+    serveAs("admin");
+    renderApp("/admin/users");
+    const table = await screen.findByRole("table");
+    const hidden = within(table)
+      .getAllByRole("columnheader")
+      .filter((head) => head.classList.contains("max-sm:hidden"))
+      .map((head) => head.textContent);
+    expect(hidden).toEqual(["Display name", "Sign-in", "Last seen"]);
+    // The cells go with their headers.
+    const row = await rowFor("eddy");
+    const cells = within(row).getAllByRole("cell");
+    expect(
+      cells
+        .filter((cell) => cell.classList.contains("max-sm:hidden"))
+        .map((cell) => cell.textContent),
+    ).toEqual(["Eddy", "SSO", "Never"]);
+    expect(within(row).getByRole("link", { name: "eddy" })).toHaveClass(
+      "wrap-anywhere",
+    );
+  });
+
   it("searches after a pause, and from the first page", async () => {
     const user = userEvent.setup();
     serveAs("admin");

@@ -91,14 +91,21 @@ type FocusTarget = { kind: "panel" } | { kind: "row"; name: string };
 export const SEARCH_DELAY_MS = 300;
 
 /** The table's columns, in order, with the sort each one asks for. */
-const COLUMNS: readonly { sort: SortColumn; label: string }[] = [
+/**
+ * `wide` columns are left out on a phone, where the account's own page has
+ * them: login, role and state then fit without scrolling sideways.
+ */
+const COLUMNS: readonly { sort: SortColumn; label: string; wide?: true }[] = [
   { sort: "name", label: "Name" },
-  { sort: "display", label: "Display name" },
+  { sort: "display", label: "Display name", wide: true },
   { sort: "role", label: "Role" },
   { sort: "state", label: "State" },
-  { sort: "kind", label: "Sign-in" },
-  { sort: "last_seen", label: "Last seen" },
+  { sort: "kind", label: "Sign-in", wide: true },
+  { sort: "last_seen", label: "Last seen", wide: true },
 ];
+
+/** A column that is not drawn on a phone. */
+const WIDE = "max-sm:hidden";
 
 const KIND_OPTIONS: readonly { value: KindFilter; label: string }[] = [
   { value: "password", label: "Password" },
@@ -758,7 +765,7 @@ function AccountsTable({
                         : "descending"
                       : undefined
                   }
-                  className="px-2 py-2"
+                  className={`px-2 py-2 ${column.wide ? WIDE : ""}`}
                 >
                   {/*
                     Headers may wrap ("Display name", "Last seen"): beside
@@ -820,7 +827,7 @@ function AccountsTable({
                     to={linkTo(account.name)}
                     data-account={account.name}
                     aria-current={here ? "page" : undefined}
-                    className={`rounded font-mono break-all text-link underline-offset-2 hover:underline ${FOCUS_RING}`}
+                    className={`rounded font-mono wrap-anywhere text-link underline-offset-2 hover:underline ${FOCUS_RING}`}
                   >
                     {account.name}
                   </Link>
@@ -830,13 +837,19 @@ function AccountsTable({
                   a table cell's minimum width, so a long display name with
                   no space wraps instead of widening the table.
                 */}
-                <td className="px-2 py-2 wrap-anywhere">{account.display}</td>
+                <td className={`px-2 py-2 wrap-anywhere ${WIDE}`}>
+                  {account.display}
+                </td>
                 <td className="px-2 py-2">{account.role}</td>
                 <td className="px-2 py-2">
                   {account.disabled ? "Disabled" : "Active"}
                 </td>
-                <td className="px-2 py-2">{signInWords(account.sign_in)}</td>
-                <td className="px-2 py-2 whitespace-nowrap tabular-nums">
+                <td className={`px-2 py-2 ${WIDE}`}>
+                  {signInWords(account.sign_in)}
+                </td>
+                <td
+                  className={`px-2 py-2 whitespace-nowrap tabular-nums ${WIDE}`}
+                >
                   {lastSeen === null ? (
                     <span className="text-slate-500 dark:text-slate-400">
                       Never

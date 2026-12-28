@@ -9,6 +9,7 @@ import { useEffect, useId, useRef } from "react";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
 import { copyText, useSaid } from "../components/useSaid";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { formatInstant } from "../format";
 import type { Notice } from "./accounts";
 
 /** A page heading with the one line under it that says what the page is for. */
@@ -104,6 +105,22 @@ export function ShownOnce({
         </span>
       </div>
     </div>
+  );
+}
+
+/**
+ * An instant in a table, on one line. In a narrow table, as on a phone, it is
+ * the day alone: with the time beside it there is no room left for the name in
+ * the same row. The box around the table is the `@container` it is measured
+ * by, because the sidebar takes its part of the window.
+ */
+export function TableInstant({ value }: { value: string }) {
+  const [day, time] = formatInstant(value).split(" ");
+  return (
+    <span className="whitespace-nowrap">
+      {day}
+      {time !== undefined && <span className="@max-lg:hidden"> {time}</span>}
+    </span>
   );
 }
 

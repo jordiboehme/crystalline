@@ -158,6 +158,20 @@ describe("the invites page", () => {
     expect(await listFor("Expired")).toHaveTextContent("old");
   });
 
+  it("leaves out who made a link on a phone and keeps its date on one line", async () => {
+    serve();
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    expect(
+      within(pending).getByRole("columnheader", { name: "Made by" }),
+    ).toHaveClass("max-sm:hidden");
+    const [, , madeBy, expires] = within(pending).getAllByRole("cell");
+    expect(madeBy).toHaveClass("max-sm:hidden", "wrap-anywhere");
+    expect(expires?.firstElementChild).toHaveClass("whitespace-nowrap");
+    const used = await listFor("Used");
+    expect(within(used).getByText(/^by/)).toHaveClass("wrap-anywhere");
+  });
+
   it("makes a link for a private domain and shows it once", async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>(() =>
       Promise.resolve(),

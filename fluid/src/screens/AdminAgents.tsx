@@ -36,7 +36,7 @@ import {
   READ_ONLY_REASON,
 } from "../components/DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
-import { formatInstant } from "../format";
+import { plural } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
@@ -48,6 +48,7 @@ import {
   NoticeLine,
   PageHeader,
   ShownOnce,
+  TableInstant,
 } from "./AdminParts";
 
 /** What the create button says while `auth.mcp` is off. */
@@ -592,6 +593,59 @@ function AgentCard({
   // for hours marks a token a little late at worst.
   const [now] = useState(() => Date.now());
   const issueDisabled = readOnly || issue.isPending;
+  // An ended token has nothing left to do, so it waits behind a count.
+  const live = agent.tokens.filter((token) => token.state === "live");
+  const ended = agent.tokens.filter((token) => token.state !== "live");
+  const [endedOpen, setEndedOpen] = useState(false);
+  const tokenRow = (token: AgentToken) => {
+    const left = timeLeft(token.expires_at, now);
+    // The exact time decides, so 13.2 days left is marked; the
+    // sentence rounds up to whole days.
+    const soon =
+      token.state === "live" && left !== null && left < WARN_DAYS * DAY_MS;
+    const days = left === null ? 0 : Math.ceil(left / DAY_MS);
+    return (
+      <Fragment key={token.id}>
+        <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+          <td className="min-w-22 py-2 pr-3 wrap-anywhere">{token.label}</td>
+          <td className="py-2 pr-3">{stateWords(token.state)}</td>
+          <td className="py-2 pr-3">
+            <TableInstant value={token.expires_at} />
+            {soon && (
+              <span className="mt-0.5 block text-xs text-amber-800 dark:text-amber-200">
+                {days <= 1 ? "Ends within a day." : `Ends in ${days} days.`}
+              </span>
+            )}
+          </td>
+          <td className="py-2 pr-3 whitespace-nowrap max-sm:hidden">
+            {token.last_used ? (
+              <TableInstant value={token.last_used} />
+            ) : (
+              "Never"
+            )}
+          </td>
+          <td className="py-2">
+            {token.state === "live" && (
+              <DestructiveAction
+                label="Revoke"
+                ariaLabel={`Revoke ${token.label} (token ${token.id})`}
+                confirmLabel="Confirm revoke"
+                confirmAriaLabel={`Confirm revoke of token ${token.id}`}
+                pending={revoke.isPending && revoke.variables.id === token.id}
+                disabledReason={readOnly ? READ_ONLY_REASON : undefined}
+                onConfirm={() => {
+                  revoke.mutate(token);
+                }}
+              />
+            )}
+          </td>
+        </tr>
+        {answer?.at === token.id && (
+          <AnswerRow notice={answer.notice} columns={5} />
+        )}
+      </Fragment>
+    );
+  };
   return (
     <section
       aria-labelledby={`${ids}-name`}
@@ -602,11 +656,11 @@ function AgentCard({
           id={`${ids}-name`}
           ref={heading}
           tabIndex={-1}
-          className="scroll-mt-20 text-base font-semibold break-words focus:outline-none"
+          className="scroll-mt-20 text-base font-semibold wrap-anywhere focus:outline-none"
         >
           {agent.display}
         </h3>
-        <code className="font-mono text-sm break-all text-ink-3">
+        <code className="font-mono text-sm wrap-anywhere text-ink-3">
           {agent.name}
         </code>
         <span className="text-sm text-ink-3">
@@ -624,7 +678,7 @@ function AgentCard({
       {agent.tokens.length === 0 ? (
         <p className="text-sm text-muted">No tokens.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="@container overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Tokens of {agent.name}</caption>
             <thead className={HINT}>
@@ -638,7 +692,7 @@ function AgentCard({
                 <th scope="col" className="py-1 pr-3 font-normal">
                   Expires
                 </th>
-                <th scope="col" className="py-1 pr-3 font-normal">
+                <th scope="col" className="py-1 pr-3 font-normal max-sm:hidden">
                   Last used
                 </th>
                 <th scope="col" className="py-1 font-normal">
@@ -647,63 +701,37 @@ function AgentCard({
               </tr>
             </thead>
             <tbody>
-              {agent.tokens.map((token) => {
-                const left = timeLeft(token.expires_at, now);
-                // The exact time decides, so 13.2 days left is marked; the
-                // sentence rounds up to whole days.
-                const soon =
-                  token.state === "live" &&
-                  left !== null &&
-                  left < WARN_DAYS * DAY_MS;
-                const days = left === null ? 0 : Math.ceil(left / DAY_MS);
-                return (
-                  <Fragment key={token.id}>
-                    <tr className="border-t border-slate-200 align-top dark:border-slate-800">
-                      <td className="py-2 pr-3 break-words">{token.label}</td>
-                      <td className="py-2 pr-3">{stateWords(token.state)}</td>
-                      <td className="py-2 pr-3">
-                        {formatInstant(token.expires_at)}
-                        {soon && (
-                          <span className="mt-0.5 block text-xs text-amber-800 dark:text-amber-200">
-                            {days <= 1
-                              ? "Ends within a day."
-                              : `Ends in ${days} days.`}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 pr-3">
-                        {token.last_used
-                          ? formatInstant(token.last_used)
-                          : "Never"}
-                      </td>
-                      <td className="py-2">
-                        {token.state === "live" && (
-                          <DestructiveAction
-                            label="Revoke"
-                            ariaLabel={`Revoke ${token.label} (token ${token.id})`}
-                            confirmLabel="Confirm revoke"
-                            confirmAriaLabel={`Confirm revoke of token ${token.id}`}
-                            pending={
-                              revoke.isPending &&
-                              revoke.variables.id === token.id
-                            }
-                            disabledReason={
-                              readOnly ? READ_ONLY_REASON : undefined
-                            }
-                            onConfirm={() => {
-                              revoke.mutate(token);
-                            }}
-                          />
-                        )}
-                      </td>
-                    </tr>
-                    {answer?.at === token.id && (
-                      <AnswerRow notice={answer.notice} columns={5} />
-                    )}
-                  </Fragment>
-                );
-              })}
+              {live.map(tokenRow)}
+              {live.length === 0 && (
+                <tr className="border-t border-slate-200 dark:border-slate-800">
+                  <td colSpan={5} className="py-2 text-muted">
+                    No live token.
+                  </td>
+                </tr>
+              )}
+              {ended.length > 0 && (
+                <tr className="border-t border-slate-200 dark:border-slate-800">
+                  <td colSpan={5} className="py-2">
+                    <button
+                      type="button"
+                      aria-expanded={endedOpen}
+                      aria-controls={`${ids}-ended`}
+                      onClick={() => {
+                        setEndedOpen(!endedOpen);
+                      }}
+                      className={BUTTON.secondary}
+                    >
+                      {plural(ended.length, "ended token", "ended tokens")}
+                    </button>
+                  </td>
+                </tr>
+              )}
             </tbody>
+            {ended.length > 0 && (
+              <tbody id={`${ids}-ended`} hidden={!endedOpen}>
+                {ended.map(tokenRow)}
+              </tbody>
+            )}
           </table>
         </div>
       )}

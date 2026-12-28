@@ -456,3 +456,80 @@ describe("the domain filter where the sidebar is a closed drawer", () => {
     Reflect.deleteProperty(window, "matchMedia");
   });
 });
+
+describe("the filters on a phone", () => {
+  /** What the button folds. The class decides below `md`; jsdom has no width. */
+  function panel(button: HTMLElement): HTMLElement {
+    const element = document.getElementById(
+      button.getAttribute("aria-controls") ?? "",
+    );
+    if (element === null) throw new Error("the button controls nothing");
+    return element;
+  }
+
+  it("opens them behind one button", async () => {
+    serve();
+    mount("/search?q=rule");
+    const button = await screen.findByRole("button", { name: "Filter" });
+    expect(button).toHaveClass("md:hidden");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(panel(button)).toHaveClass("max-md:hidden");
+    expect(panel(button)).toContainElement(screen.getByLabelText("Type"));
+
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(panel(button)).not.toHaveClass("max-md:hidden");
+  });
+
+  it("says how many are active", async () => {
+    serve();
+    mount("/search?q=rule&status=stable&tags=eng");
+    expect(
+      await screen.findByRole("button", { name: "Filter, 2 active" }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("many domains", () => {
+  const names = Array.from(
+    { length: 12 },
+    (_, index) => `team-${String(index + 1).padStart(2, "0")}`,
+  );
+  const listing = (count: number) => () => ({
+    behavior: [],
+    domains: names
+      .slice(0, count)
+      .map((name) => ({ name, kind: "file", engrams: 1, when_to_use: [] })),
+  });
+  const chips = () =>
+    within(screen.getByRole("list", { name: "Domains" }))
+      .getAllByRole("button")
+      .map((chip) => chip.textContent);
+
+  it("are all there while they are few", async () => {
+    serve({ "/domains": listing(8) });
+    mount();
+    await screen.findByRole("list", { name: "Domains" });
+    expect(chips()).toEqual(names.slice(0, 8));
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("show the chosen ones, the first ones and how many more", async () => {
+    serve({ "/domains": listing(12) });
+    mount("/search?domains=team-11");
+    await screen.findByRole("list", { name: "Domains" });
+    // The chosen one keeps its place in the order and is always there.
+    expect(chips()).toEqual([...names.slice(0, 7), "team-11"]);
+    expect(
+      screen.getByRole("button", { name: "team-11", pressed: true }),
+    ).toBeVisible();
+
+    const more = screen.getByRole("button", { name: "+4 more domains" });
+    expect(more).toHaveTextContent(/^\+4 more$/);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(more);
+    expect(chips()).toEqual(names);
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+  });
+});

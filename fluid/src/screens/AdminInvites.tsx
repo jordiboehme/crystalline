@@ -38,7 +38,6 @@ import {
 } from "../components/DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
 import { useSidebarAnnounces } from "../components/sidebarState";
-import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
@@ -50,6 +49,7 @@ import {
   NoticeLine,
   PageHeader,
   ShownOnce,
+  TableInstant,
 } from "./AdminParts";
 import { PersonName } from "../components/PersonName";
 import { ProblemNotice } from "../components/ProblemNotice";
@@ -512,7 +512,7 @@ function InviteList({
       {invites.length === 0 ? (
         empty !== null && <p className="text-sm text-muted">{empty}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="@container overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">{title} invite links</caption>
             <thead className={HINT}>
@@ -523,7 +523,7 @@ function InviteList({
                 <th scope="col" className="py-1 pr-3 font-normal">
                   Gives
                 </th>
-                <th scope="col" className="py-1 pr-3 font-normal">
+                <th scope="col" className="py-1 pr-3 font-normal max-sm:hidden">
                   Made by
                 </th>
                 <th scope="col" className="py-1 pr-3 font-normal">
@@ -538,10 +538,10 @@ function InviteList({
               {invites.map((invite) => (
                 <Fragment key={invite.id}>
                   <tr className="border-t border-slate-200 align-top dark:border-slate-800">
-                    <td className="py-2 pr-3 break-words">
+                    <td className="min-w-24 py-2 pr-3 wrap-anywhere">
                       {inviteName(invite)}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td className="py-2 pr-3 wrap-anywhere">
                       Role {invite.role}
                       {invite.domain && (
                         <span className="block">
@@ -552,7 +552,7 @@ function InviteList({
                         <span className={`block ${HINT}`}>Local account</span>
                       )}
                     </td>
-                    <td className="py-2 pr-3 break-all">
+                    <td className="py-2 pr-3 wrap-anywhere max-sm:hidden">
                       <PersonName
                         login={invite.created_by}
                         display={invite.created_by_display}
@@ -562,9 +562,11 @@ function InviteList({
                     <td className="py-2 pr-3">
                       {invite.state === "used" ? (
                         <>
-                          {invite.used_at ? formatInstant(invite.used_at) : ""}
+                          {invite.used_at && (
+                            <TableInstant value={invite.used_at} />
+                          )}
                           {invite.used_by && (
-                            <span className="block break-all">
+                            <span className="block wrap-anywhere">
                               by{" "}
                               <PersonName
                                 login={invite.used_by}
@@ -575,7 +577,7 @@ function InviteList({
                           )}
                         </>
                       ) : (
-                        formatInstant(invite.expires_at)
+                        <TableInstant value={invite.expires_at} />
                       )}
                     </td>
                     <td className="py-2">

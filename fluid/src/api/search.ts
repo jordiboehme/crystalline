@@ -78,15 +78,20 @@ export const NO_SEARCH: SearchRequest = {
   mode: DEFAULT_SEARCH_MODE,
 };
 
+/** How many filters narrow this search, the mode aside. */
+export function activeFilters(request: SearchRequest): number {
+  return (
+    request.domains.length +
+    request.tags.length +
+    [request.type, request.status, request.after].filter(
+      (value) => value !== null,
+    ).length
+  );
+}
+
 /** Whether any filter narrows this search, the mode aside. */
 export function hasSearchFilters(request: SearchRequest): boolean {
-  return (
-    request.domains.length > 0 ||
-    request.type !== null ||
-    request.status !== null ||
-    request.tags.length > 0 ||
-    request.after !== null
-  );
+  return activeFilters(request) > 0;
 }
 
 /**

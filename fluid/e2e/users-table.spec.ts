@@ -2,13 +2,14 @@
  * The users table against a real daemon: the search and the sort live in the
  * address, a row opens the account at its own address and the back button
  * closes it, a selection is deactivated and reactivated in bulk, and the
- * table fits the Administration column at a laptop's width.
+ * table fits the Administration column at a laptop's width. On a phone the
+ * tables of accounts, invites and agent tokens keep what matters in view.
  *
  * Shares the admin account and daemon `run-smoke.sh` sets up; run it the same
  * way (`bash fluid/e2e/run-smoke.sh e2e/users-table.spec.ts`).
  */
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 
 const USER = process.env.FLUID_E2E_USER ?? "smoke";
@@ -242,5 +243,144 @@ test("an account opens beside the table when wide, and alone when narrow", async
     page.getByRole("combobox", { name: `Role for ${USER}` }),
   ).toBeVisible();
   await expect(page.getByRole("table")).toBeHidden();
+  expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+});
+
+test("on a phone the admin tables read without scrolling sideways", async ({
+  page,
+}) => {
+  const day = 24 * 60 * 60 * 1000;
+  const at = (days: number) => new Date(Date.now() + days * day).toISOString();
+  const account = (name: string, role: string, disabled = false) => ({
+    name,
+    display: "Ada of the long display name",
+    email: null,
+    role,
+    reflection: "default",
+    disabled,
+    last_seen: at(-1),
+    sign_in: "password",
+    github_linked: false,
+  });
+  const long = "a".repeat(64);
+  const users = [
+    account("contributor", "viewer"),
+    account("crew-member-1", "editor", true),
+    account(long, "admin"),
+  ];
+  await page.route(/\/api\/v1\/users\?/, (route) =>
+    route.fulfill({ json: { users, total: users.length } }),
+  );
+  const token = (id: number, label: string, state: string) => ({
+    id,
+    label,
+    created_at: at(-10),
+    expires_at: at(30),
+    last_used: at(-1),
+    revoked_at: null,
+    state,
+  });
+  await page.route(/\/api\/v1\/agents$/, (route) =>
+    route.fulfill({
+      json: {
+        agents: [
+          {
+            name: "nightly",
+            display: "Nightly",
+            loops: "both",
+            disabled: false,
+            created_at: at(-10),
+            created_by: "ada",
+            tokens: [
+              token(1, "scheduled", "live"),
+              token(2, "first", "revoked"),
+              token(3, "second", "expired"),
+            ],
+          },
+        ],
+        auth_mcp: true,
+        listens_on_network: true,
+        auth_mcp_source: "on (set)",
+      },
+    }),
+  );
+  await page.route(/\/api\/v1\/invites$/, (route) =>
+    route.fulfill({
+      json: {
+        invites: [
+          {
+            id: 1,
+            role: "viewer",
+            domain: null,
+            level: null,
+            label: "contributor",
+            local_account: false,
+            created_by: "ada",
+            created_at: at(-1),
+            expires_at: at(6),
+            used_at: null,
+            used_by: null,
+            revoked_at: null,
+            state: "pending",
+          },
+        ],
+        sign_in: "local",
+      },
+    }),
+  );
+  await signIn(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  /** How many lines the text of an element takes. */
+  const lines = (part: Locator) =>
+    part.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const tops = [...range.getClientRects()].map((r) => Math.round(r.top));
+      return new Set(tops).size;
+    });
+  const overflow = (table: Locator) =>
+    table.evaluate((element) => {
+      const box = element.parentElement;
+      return box ? box.scrollWidth - box.clientWidth : 0;
+    });
+
+  await page.goto("admin/users");
+  const accounts = page.getByRole("table");
+  for (const name of ["contributor", "crew-member-1"]) {
+    expect(await lines(accounts.getByRole("link", { name, exact: true }))).toBe(
+      1,
+    );
+  }
+  // Only the name that fits nowhere breaks inside a word.
+  expect(
+    await lines(accounts.getByRole("link", { name: long })),
+  ).toBeGreaterThan(1);
+  await expect(accounts.getByRole("cell", { name: "Disabled" })).toBeInViewport(
+    { ratio: 1 },
+  );
+  await expect(
+    accounts.getByRole("columnheader", { name: "Last seen" }),
+  ).toBeHidden();
+  expect(await overflow(accounts)).toBeLessThanOrEqual(0);
+  expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+
+  await page.goto("admin/agents");
+  const tokens = page.getByRole("table", { name: "Tokens of nightly" });
+  await expect(tokens.getByText("scheduled")).toBeVisible();
+  expect(await lines(tokens.getByText("scheduled"))).toBe(1);
+  expect(await lines(tokens.getByText(/^\d{4}-\d{2}-\d{2}/).first())).toBe(1);
+  await expect(tokens.getByText("first", { exact: true })).toBeHidden();
+  await page.getByRole("button", { name: "2 ended tokens" }).click();
+  await expect(tokens.getByText("first", { exact: true })).toBeVisible();
+  expect(await overflow(tokens)).toBeLessThanOrEqual(0);
+  expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+
+  await page.goto("admin/invites");
+  const pending = page.getByRole("table", { name: "Pending invite links" });
+  await expect(pending.getByText("contributor")).toBeVisible();
+  expect(await lines(pending.getByText("contributor"))).toBe(1);
+  expect(await lines(pending.getByText(/^\d{4}-\d{2}-\d{2}/))).toBe(1);
+  expect(await overflow(pending)).toBeLessThanOrEqual(0);
   expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
 });

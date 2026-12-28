@@ -188,7 +188,8 @@ describe("the agents page", () => {
     expect(rows[1]).toHaveTextContent("soon");
     expect(rows[1]).toHaveTextContent("Live");
     expect(rows[1]).toHaveTextContent("Never");
-    expect(rows[2]).toHaveTextContent("Revoked");
+    // The ended one waits behind its count.
+    expect(within(table).queryByRole("row", { name: /Revoked/ })).toBeNull();
     const other = await cardFor("curator");
     expect(within(other).getByText("Loops: Reflect")).toBeInTheDocument();
     // No run is shown: run records live per domain.
@@ -201,13 +202,74 @@ describe("the agents page", () => {
     renderApp("/admin/agents");
 
     const card = await cardFor("Nightly runner");
-    const rows = within(
-      within(card).getByRole("table", { name: "Tokens of nightly" }),
-    ).getAllByRole("row");
-    expect(rows[1]).toHaveTextContent("Ends in 3 days.");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "1 ended token" }),
+    );
+    const live = within(card).getByRole("row", { name: /^soon/ });
+    expect(live).toHaveTextContent("Ends in 3 days.");
     // Revoked, so it ends nothing, even if its date is near.
-    expect(rows[2]).not.toHaveTextContent(/Ends/);
+    const ended = within(card).getByRole("row", { name: /^old/ });
+    expect(ended).toHaveTextContent("Revoked");
+    expect(ended).not.toHaveTextContent(/Ends/);
     expect(await cardFor("curator")).not.toHaveTextContent(/Ends/);
+  });
+
+  it("keeps ended tokens behind their count and live ones in view", async () => {
+    const agent = nightly();
+    const [live, old] = agent.tokens;
+    if (!live || !old) throw new Error("the fixture has two tokens");
+    agent.tokens = [
+      ...Array.from({ length: 7 }, (_, index) => ({
+        ...old,
+        id: 10 + index,
+        label: `old ${String(index + 1)}`,
+        state: index === 0 ? ("expired" as const) : ("revoked" as const),
+      })),
+      live,
+    ];
+    serve({ agents: [agent] });
+    renderApp("/admin/agents");
+
+    const card = await cardFor("Nightly runner");
+    expect(within(card).getByRole("row", { name: /^soon/ })).toBeVisible();
+    const toggle = within(card).getByRole("button", { name: "7 ended tokens" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(toggle.getAttribute("aria-controls") ?? ""),
+    ).toContainElement(within(card).getByText("old 1"));
+    expect(within(card).getByText("old 1")).not.toBeVisible();
+
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveFocus();
+    expect(within(card).getAllByRole("row", { name: /^old/ })).toHaveLength(7);
+    expect(within(card).getByText("old 1")).toBeVisible();
+  });
+
+  it("says that no token is live when all have ended", async () => {
+    const agent = nightly();
+    agent.tokens = agent.tokens.slice(1);
+    serve({ agents: [agent] });
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    expect(within(card).getByText("No live token.")).toBeVisible();
+    expect(
+      within(card).getByRole("button", { name: "1 ended token" }),
+    ).toBeVisible();
+  });
+
+  it("leaves out the last use on a phone and keeps a date on one line", async () => {
+    serve();
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    const row = within(card).getByRole("row", { name: /^soon/ });
+    const [label, , expires, used] = within(row).getAllByRole("cell");
+    expect(label).toHaveClass("wrap-anywhere");
+    expect(expires?.firstElementChild).toHaveClass("whitespace-nowrap");
+    expect(used).toHaveClass("max-sm:hidden", "whitespace-nowrap");
+    expect(
+      within(card).getByRole("columnheader", { name: "Last used" }),
+    ).toHaveClass("max-sm:hidden");
   });
 
   it("says when auth.mcp is off and holds the create button back", async () => {
