@@ -15,7 +15,11 @@ import { BookOpen, ChevronDown, Inbox, Search } from "lucide-react";
 import { useId, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { lastRunSentence, useAutomation } from "../api/automation";
+import {
+  lastRunSentence,
+  runUsageSentence,
+  useAutomation,
+} from "../api/automation";
 import { ApiProblem, problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { removeMember } from "../api/members";
@@ -267,6 +271,7 @@ function ReviewCard({
   reflect: LoopState | null | undefined;
 }): ReactElement {
   const run = reflect?.last_run ?? null;
+  const used = run === null ? null : runUsageSentence(run);
   return (
     <section className={CARD} aria-label="Review">
       <h2 className={CARD_TITLE}>
@@ -310,6 +315,7 @@ function ReviewCard({
           )}
         </p>
       )}
+      {used !== null && <p className={CARD_TEXT}>{used}</p>}
     </section>
   );
 }

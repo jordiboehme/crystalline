@@ -1589,6 +1589,43 @@ describe("the last maintenance runs", () => {
     );
   });
 
+  it("says what a run used on a line of its own", async () => {
+    const used = ran(0);
+    await open({
+      "/domains/eng/automation": () => ran(0),
+      "/domains/ops/automation": () => ({
+        ...used,
+        evolve: {
+          ...used.evolve,
+          last_run: {
+            ...used.evolve.last_run,
+            usage: [
+              {
+                model: "claude-sonnet-5-6",
+                input: 100_000,
+                output: 20_000,
+                cost_microusd: 420_000,
+                billing: "api",
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const list = await screen.findByRole("list", {
+      name: "Last maintenance runs",
+    });
+    const items = within(list).getAllByRole("listitem");
+    const line = within(items[1]!).getByText("120,000 tokens, about $0.42");
+    expect(line).toHaveClass("block");
+    expect(line.previousSibling).toHaveTextContent(
+      /Last maintained 5 hours ago by n8n: done\./,
+    );
+    expect(line.nextSibling).toBeNull();
+    // A run without usage gets the domain name and no second line.
+    expect(items[0]!.querySelectorAll("span")).toHaveLength(1);
+  });
+
   it("shows nothing when no domain was ever maintained", async () => {
     await open();
     await section(/^Temporal/);

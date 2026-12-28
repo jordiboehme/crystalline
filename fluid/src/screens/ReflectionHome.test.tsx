@@ -1404,6 +1404,65 @@ describe("the last reflect run", () => {
     expect(within(card).queryByText(/waiting for a person/)).toBeNull();
   });
 
+  const ranWith = (usage: unknown) => ({
+    "/domains/eng/automation": () => ({
+      reflect: {
+        ...LOOP,
+        left_for_person: null,
+        last_run: {
+          started_at: ago(2),
+          ended_at: ago(2),
+          runner: "n8n",
+          outcome: "done",
+          done: 4,
+          left: 3,
+          usage,
+        },
+      },
+      evolve: null,
+    }),
+  });
+
+  it("says what the run used on a line of its own", async () => {
+    asEditor(
+      ranWith([
+        {
+          model: "claude-sonnet-5-6",
+          input: 100_000,
+          output: 20_000,
+          cost_microusd: 420_000,
+          billing: "plan",
+        },
+      ]),
+    );
+    renderApp("/d/eng/reflection");
+    const card = await within(await screen.findByRole("main")).findByRole(
+      "region",
+      { name: "Review" },
+    );
+    const ran = await within(card).findByText(
+      "Last reflected 2 hours ago by n8n: done.",
+    );
+    const used = within(card).getByText(
+      "120,000 tokens, on a Claude plan (about $0.42 at API prices)",
+    );
+    expect(used.tagName).toBe("P");
+    expect(ran.nextElementSibling).toBe(used);
+  });
+
+  it("draws no line for a run that reported no usage", async () => {
+    asEditor(ranWith([]));
+    renderApp("/d/eng/reflection");
+    const card = await within(await screen.findByRole("main")).findByRole(
+      "region",
+      { name: "Review" },
+    );
+    const ran = await within(card).findByText(
+      "Last reflected 2 hours ago by n8n: done.",
+    );
+    expect(ran.nextElementSibling).toBeNull();
+  });
+
   it("says nothing when the loop never ran", async () => {
     asEditor({
       "/domains/eng/automation": () => ({ reflect: LOOP, evolve: LOOP }),

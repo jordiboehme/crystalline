@@ -66,7 +66,11 @@ import { Link } from "react-router";
 
 import { MissedPagesList } from "../components/MissedReflectionPages";
 
-import { automationQuery, lastRunSentence } from "../api/automation";
+import {
+  automationQuery,
+  lastRunSentence,
+  runUsageSentence,
+} from "../api/automation";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type {
   EvolveAction,
@@ -428,7 +432,9 @@ function LastRuns({
         : partial
           ? ` At least ${plural(judgment, "finding waits", "findings wait")} for a person.`
           : ` ${plural(judgment, "finding waits", "findings wait")} for a person.`;
-    return [{ name, text: `${sentence}${waiting}` }];
+    return [
+      { name, text: `${sentence}${waiting}`, used: runUsageSentence(run) },
+    ];
   });
   if (rows.length === 0) {
     return null;
@@ -442,6 +448,7 @@ function LastRuns({
         <li key={row.name}>
           <span className="font-mono">{row.name}</span>
           {`: ${row.text}`}
+          {row.used !== null && <span className="block">{row.used}</span>}
         </li>
       ))}
     </ul>

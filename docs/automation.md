@@ -454,4 +454,12 @@ n8n allows `require('crypto')` only with `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, a
 
 The Reflection home shows "Last reflected" with the time, the runner and the outcome. It also shows how many items wait for a person. The Maintenance screen shows "Last maintained" per domain and the judgment findings waiting. Nothing is shown when a loop never ran. When a reflect run started after a page fell due and ended without it, an admin sees a banner, and the Maintenance screen lists such pages under "Reflection pages a reflect run missed"; `crystalline doctor` warns about them too (see [Overdue and missed pages](reflection.md#overdue-and-missed-pages)).
 
-What you see depends on your rights. A reader sees the last run without its summary and its pull request. Someone who may run the loop also sees the summary, the pull request and the counts. A Reflection contributor without the right to the knowledge sees no "Last reflected" line. The webhook state shows only for a domain manager or an admin.
+Both screens show what the last run used on a line of its own, when the run reported it:
+
+- `120,000 tokens, about $0.42` for a run paid per call, and for a run that did not say how it is paid
+- `120,000 tokens, on a Claude plan (about $0.42 at API prices)` for a run on a Claude plan
+- `120,000 tokens` or `120,000 tokens, on a Claude plan` when no cost is known
+
+The tokens are all input, output and cache tokens of all models added up. The cost is an estimate. It is shown only when every model of the run has one, and below one cent it reads "less than $0.01".
+
+What you see depends on your rights. A reader sees the last run without its summary, its pull request and what it used. Someone who may run the loop also sees the summary, the pull request, what the run used and the counts. A Reflection contributor without the right to the knowledge sees no "Last reflected" line. The webhook state shows only for a domain manager or an admin.
