@@ -1007,6 +1007,70 @@ describe("section anchors", () => {
     }
   });
 
+  it("does not go back to the heading when the text changes after the reader moved", async () => {
+    const scrolled: string[] = [];
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+    try {
+      const tree = (text: string) => (
+        <MemoryRouter initialEntries={["/x#auth-tokens"]}>
+          <ThemeProvider>
+            <Markdown source={text} anchors={{ pageUrl: PAGE }} />
+          </ThemeProvider>
+        </MemoryRouter>
+      );
+      const { container, rerender } = render(tree(SOURCE));
+      await waitFor(() => {
+        expect(scrolled).toEqual(["auth-tokens"]);
+      });
+      window.dispatchEvent(new Event("wheel"));
+      rerender(tree(`# First of all\n\nNew.\n\n${SOURCE}`));
+      await screen.findByText("New.");
+      expect(container.querySelector("#auth-tokens")).not.toBeNull();
+      expect(scrolled).toEqual(["auth-tokens"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("lands on a heading that a later text brings, and names nothing outside the text", async () => {
+    const scrolled = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const elsewhere = document.createElement("div");
+    elsewhere.id = "later";
+    document.body.append(elsewhere);
+    try {
+      const tree = (text: string) => (
+        <MemoryRouter initialEntries={["/x#later"]}>
+          <ThemeProvider>
+            <Markdown source={text} anchors={{ pageUrl: PAGE }} />
+          </ThemeProvider>
+        </MemoryRouter>
+      );
+      const { container, rerender } = render(tree(SOURCE));
+      await waitFor(() => {
+        expect(container.querySelector("#auth-tokens")).not.toBeNull();
+      });
+      expect(scrolled).not.toHaveBeenCalled();
+      elsewhere.remove();
+      rerender(tree(`${SOURCE}\n## Later\n\nNew.\n`));
+      await waitFor(() => {
+        expect(container.querySelector("h2#later")).toHaveClass(
+          "section-flash",
+        );
+      });
+      expect(scrolled.mock.instances[0]).toBe(
+        container.querySelector("h2#later"),
+      );
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
+
   it("names the heading by its own text, with the control still reachable", async () => {
     await renderMarkdown(SOURCE, undefined, undefined, undefined, {
       pageUrl: PAGE,

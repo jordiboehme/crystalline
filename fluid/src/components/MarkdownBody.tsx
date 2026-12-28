@@ -71,7 +71,7 @@ import { printUrl } from "../printUrl";
 import { SOURCE_ATTR, spanPieces } from "../reflectionQuotes";
 import { WIKILINK, referenceState, wikilinkWords } from "../wikilinks";
 import type { WikilinkResolution, WikilinkResolver } from "../wikilinks";
-import { hashId } from "../useHashTarget";
+import { hashId, useHashTarget } from "../useHashTarget";
 import Callout from "./Callout";
 import CopyCode from "./CopyCode";
 import DiagramOverlay from "./DiagramOverlay";
@@ -1722,6 +1722,22 @@ function revealFragment(root: HTMLElement | null, fragment: string): boolean {
   return true;
 }
 
+/**
+ * Wash a heading for a moment. What it returns takes the wash off: under
+ * reduced motion the class is a static background rather than a fade, so a
+ * heading left within that time would otherwise stay highlighted for as long
+ * as the page is open.
+ */
+function flashSection(target: HTMLElement): () => void {
+  target.classList.add(SECTION_FLASH_CLASS);
+  const clear = () => {
+    clearTimeout(timer);
+    target.classList.remove(SECTION_FLASH_CLASS);
+  };
+  const timer = setTimeout(clear, SECTION_FLASH_MS);
+  return clear;
+}
+
 /** A diagram's source, which is what shows while the renderer is on its way. */
 function DiagramSource({ source }: { source: string }) {
   return (
@@ -1938,46 +1954,20 @@ export default function MarkdownBody({
       root?.removeEventListener(REVEAL_EVENT, onReveal);
     };
   }, []);
-  // Arriving at a section: scroll it into view and point it out for a moment.
-  // It runs on the hash rather than on a navigation, which is what makes a
-  // click on a link symbol behave exactly like opening the URL it copied, and
-  // on the source too, because a document that just changed underneath a
-  // reader has different headings.
-  useEffect(() => {
-    if (!anchored || hash.length < 2) {
-      return;
-    }
-    const id = hashId(hash);
-    // `getElementById` rather than a selector: a slug keeps the letters the
-    // heading was written with, and a selector would need those escaped
-    // through a `CSS.escape` this app cannot assume.
-    const target = document.getElementById(id);
-    if (!target || !rootRef.current?.contains(target)) {
-      // A fragment naming nothing in this document does nothing at all: no
-      // scroll, no message, the page opens where it always did.
-      return;
-    }
-    target.scrollIntoView({ block: "start" });
-    target.classList.remove(SECTION_FLASH_CLASS);
-    // Reading a layout value between the two is what restarts the animation
-    // when this effect points the same heading out twice, which happens when
-    // the same fragment arrives again from outside. A second click on the
-    // same link symbol leaves the hash where it already was, so it copies and
-    // announces again without re-flashing what the reader is already at.
-    void target.offsetWidth;
-    target.classList.add(SECTION_FLASH_CLASS);
-    const timer = setTimeout(() => {
-      target.classList.remove(SECTION_FLASH_CLASS);
-    }, SECTION_FLASH_MS);
-    return () => {
-      clearTimeout(timer);
-      // And take the wash off the heading being left. Under reduced motion the
-      // class IS a static background rather than a fade, so a second fragment
-      // arriving inside the window would otherwise leave the first heading
-      // highlighted for as long as the page stays open.
-      target.classList.remove(SECTION_FLASH_CLASS);
-    };
-  }, [anchored, hash, source]);
+  // Arriving at a section: go to it and point it out for a moment. A press
+  // on a link symbol changes the location, so it behaves exactly like opening
+  // the URL it copied. A text that changes underneath the reader has other
+  // headings, so the section is looked up again, but only until the reader
+  // moves. A fragment naming nothing in this document does nothing at all: no
+  // scroll, no message, the page opens where it always did.
+  useHashTarget({
+    hash: anchored ? hash : "",
+    page: shownPage,
+    ready: true,
+    article: rootRef,
+    inside: true,
+    landed: flashSection,
+  });
   const rendered = (
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
