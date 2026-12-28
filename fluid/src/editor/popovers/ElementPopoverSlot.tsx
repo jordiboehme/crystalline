@@ -3,17 +3,16 @@
  * and its popovers are a chunk of their own (`ElementPopover.tsx`), asked for
  * only once a first request exists, so a page nobody clicks a link on never
  * loads it. After that it stays mounted and the request it is handed (null
- * included) decides whether it draws.
+ * included) decides whether it draws. A host that cannot load is missing: the
+ * request is closed, and the next one asks for it again (`lazyAid`).
  */
 
 import type { EditorView } from "@codemirror/view";
-import type { ReactElement } from "react";
-import { Suspense, lazy, useState } from "react";
 
 import type { ElementRequest } from "../elementEdit";
+import { closeElementEdit } from "../elementEdit";
+import { lazyAid } from "../lazyAid";
 import type { TitleOption } from "../wikilinkChips";
-
-const ElementPopover = lazy(() => import("./ElementPopover"));
 
 export interface ElementPopoverProps {
   /** The main view; the request names the view it came from. */
@@ -28,18 +27,12 @@ export interface ElementPopoverProps {
   titles?: (term: string) => Promise<TitleOption[]>;
 }
 
-export function ElementPopoverSlot(
-  props: ElementPopoverProps,
-): ReactElement | null {
-  const [seen, setSeen] = useState(false);
-  if (!seen && props.request !== null) {
-    // Set during render, React's pattern for state derived from a prop.
-    setSeen(true);
-  }
-  if (!seen && props.request === null) return null;
-  return (
-    <Suspense fallback={null}>
-      <ElementPopover {...props} />
-    </Suspense>
-  );
-}
+export const ElementPopoverSlot = lazyAid<ElementPopoverProps>(
+  () => import("./ElementPopover"),
+  (props) => props.request,
+  ({ main }) => {
+    if (main !== null) {
+      closeElementEdit(main);
+    }
+  },
+);
