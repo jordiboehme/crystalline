@@ -1059,6 +1059,7 @@ mod tests {
         let unknown_domain = EngineError::UnknownDomain {
             domain: "nope".into(),
             registered: vec!["eng".into()],
+            config: None,
         };
         assert_eq!(ApiError::from(unknown_domain).status, StatusCode::NOT_FOUND);
         assert_eq!(

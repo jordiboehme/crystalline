@@ -1269,7 +1269,7 @@ impl Engine {
                 &name,
                 match &pulled {
                     Ok(v) => poller::DomainPollOutcome::of_pull(v),
-                    Err(e) => poller::DomainPollOutcome::Error(e.to_string()),
+                    Err(e) => poller::DomainPollOutcome::Error(e.text_to_keep()),
                 },
                 time::now(),
             );

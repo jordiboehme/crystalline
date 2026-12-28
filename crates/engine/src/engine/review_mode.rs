@@ -1494,10 +1494,7 @@ impl Engine {
         let mut file = self.fresh_file_config(&file_guard)?;
         self.shadow_base_entry(&mut file, domain);
         let Some(entry) = file.domains.get_mut(domain) else {
-            return Err(EngineError::UnknownDomain {
-                domain: domain.to_string(),
-                registered: self.known_domain_names(),
-            });
+            return Err(self.unknown_domain_error(domain, self.known_domain_names()));
         };
         entry.review = review;
         self.commit_config(&mut file_guard, file)?;
@@ -1613,10 +1610,7 @@ impl Engine {
                             env.var
                         )));
                     }
-                    return Err(EngineError::UnknownDomain {
-                        domain: name.to_string(),
-                        registered: self.known_domain_names(),
-                    });
+                    return Err(self.unknown_domain_error(name, self.known_domain_names()));
                 }
             };
             self.commit_config(&mut file_guard, file)?;

@@ -67,9 +67,10 @@ async fn remote_ctl(server: &RemoteServer, token: &str, tool: &str, args: Value)
     server.ctl(Some(token), request).await.1.to_string()
 }
 
-/// One JSON API request as the signed in admin, answered as its body.
+/// One JSON API request as the signed in `account`, answered as its body.
 async fn rest(
     server: &RemoteServer,
+    account: &str,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
@@ -77,11 +78,11 @@ async fn rest(
     let login = server
         .http
         .post(format!("{}/api/v1/auth/login", server.base()))
-        .json(&json!({ "name": "boss", "password": PASSWORD }))
+        .json(&json!({ "name": account, "password": PASSWORD }))
         .send()
         .await
         .unwrap();
-    assert_eq!(login.status(), 200, "the admin signs in");
+    assert_eq!(login.status(), 200, "{account} signs in");
     let cookies = login
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
@@ -199,12 +200,26 @@ async fn a_refused_settings_change_names_the_config_file_to_the_owner_only() {
         (
             "REST create",
             &server,
-            rest(&server, reqwest::Method::POST, "/domains", Some(create)).await,
+            rest(
+                &server,
+                "boss",
+                reqwest::Method::POST,
+                "/domains",
+                Some(create),
+            )
+            .await,
         ),
         (
             "REST delete",
             &server,
-            rest(&server, reqwest::Method::DELETE, "/domains/open", None).await,
+            rest(
+                &server,
+                "boss",
+                reqwest::Method::DELETE,
+                "/domains/open",
+                None,
+            )
+            .await,
         ),
     ] {
         assert_silent(server, door, &answer);
@@ -215,4 +230,155 @@ async fn a_refused_settings_change_names_the_config_file_to_the_owner_only() {
     // is told nothing of the file either way.
     let run = stdio(&server, true, "configure", set).await;
     assert_silent(&server, "unattended stdio", &run);
+}
+
+/// The JSON-RPC message in a raw HTTP answer, without the headers.
+fn message(raw: &str) -> String {
+    raw.lines()
+        .map(|line| line.strip_prefix("data: ").unwrap_or(line).trim())
+        .find(|line| line.starts_with('{'))
+        .unwrap_or_else(|| panic!("no message in:\n{raw}"))
+        .to_string()
+}
+
+fn browse(domain: &str) -> Value {
+    json!({ "domain": domain })
+}
+
+/// An unknown domain, asked for at every door: the owner reads which file the
+/// name was looked up in, or why that file cannot be read. Every other door,
+/// an admin's too, answers what it always did.
+#[tokio::test]
+async fn an_unknown_domain_names_the_config_file_to_the_owner_only() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let open = RemoteServer::start(Options::OPEN).await;
+    let boss = server.token_for("boss").await;
+    let good = std::fs::read_to_string(server.tmp.path().join("config.yaml")).unwrap();
+
+    for broken in [true, false] {
+        for one in [&server, &open] {
+            write_config(one, if broken { BROKEN } else { &good });
+        }
+        let path = path_of(&server);
+        let (start, end) = if broken {
+            (
+                format!(
+                    "domain 'nope' cannot be looked up: the config file {path} cannot be read: \
+                     {REASON}"
+                ),
+                "; known domains: [open, lab, team, platform]".to_string(),
+            )
+        } else {
+            (
+                "domain 'nope' not registered; registered: [open, lab, team, platform]".into(),
+                format!("; config file: {path}"),
+            )
+        };
+        for (door, answer) in [
+            (
+                "ctl tool",
+                socket(
+                    &server,
+                    json!({ "cmd": "tool", "tool": "browse_domain", "args": browse("nope") }),
+                )
+                .await,
+            ),
+            (
+                "ctl sync",
+                socket(&server, json!({ "cmd": "sync", "domain": "nope" })).await,
+            ),
+            (
+                "stdio",
+                stdio(&server, false, "browse_domain", browse("nope")).await,
+            ),
+        ] {
+            assert!(answer.contains(&start), "{door}, broken {broken}: {answer}");
+            assert!(answer.contains(&end), "{door}, broken {broken}: {answer}");
+            assert!(!answer.contains("hunter2"), "{door}: {answer}");
+        }
+
+        for (door, server, answer) in [
+            (
+                "unattended stdio",
+                &server,
+                stdio(&server, true, "browse_domain", browse("nope")).await,
+            ),
+            (
+                "ctl, a loop's runner",
+                &server,
+                socket(
+                    &server,
+                    json!({
+                        "cmd": "automation_lease_take", "loop": "reflect",
+                        "domain": "nope", "runner": "claude",
+                    }),
+                )
+                .await,
+            ),
+            (
+                "HTTP MCP, open tier",
+                &open,
+                http(&open, None, "browse_domain", browse("nope")).await,
+            ),
+            (
+                "HTTP MCP, admin",
+                &server,
+                http(&server, Some(&boss), "browse_domain", browse("nope")).await,
+            ),
+            (
+                "remote ctl, admin",
+                &server,
+                remote_ctl(&server, &boss, "browse_domain", browse("nope")).await,
+            ),
+            (
+                "REST, admin",
+                &server,
+                rest(
+                    &server,
+                    "boss",
+                    reqwest::Method::GET,
+                    "/domains/nope/tree",
+                    None,
+                )
+                .await,
+            ),
+        ] {
+            assert_silent(server, door, &answer);
+            assert!(
+                answer.contains("domain 'nope' not registered; registered: ["),
+                "{door}, broken {broken}: {answer}"
+            );
+        }
+    }
+}
+
+/// Over HTTP a domain the caller may not see and a name nobody registered
+/// answer the same bytes apart from the name, with a broken file too.
+#[tokio::test]
+async fn a_hidden_domain_and_an_unknown_one_stay_alike_over_a_broken_config_file() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let out = server.token_for("out").await;
+    let good = std::fs::read_to_string(server.tmp.path().join("config.yaml")).unwrap();
+    for text in [BROKEN, &good] {
+        write_config(&server, text);
+        let mut answers = Vec::new();
+        for name in ["lab", "zzz"] {
+            let mcp = message(&http(&server, Some(&out), "browse_domain", browse(name)).await);
+            let ctl = remote_ctl(&server, &out, "browse_domain", browse(name)).await;
+            let api = rest(
+                &server,
+                "out",
+                reqwest::Method::GET,
+                &format!("/domains/{name}/tree"),
+                None,
+            )
+            .await;
+            for (door, answer) in [("HTTP MCP", &mcp), ("remote ctl", &ctl), ("REST", &api)] {
+                assert_silent(&server, door, answer);
+                assert!(answer.contains(&format!("'{name}'")), "{door}: {answer}");
+            }
+            answers.push([mcp, ctl, api].map(|answer| answer.replace(name, "<name>")));
+        }
+        assert_eq!(answers[0], answers[1]);
+    }
 }

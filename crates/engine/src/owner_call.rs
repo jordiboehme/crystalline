@@ -19,14 +19,18 @@ tokio::task_local! {
 }
 
 /// Run `work` as a call of the machine owner.
-pub async fn within<F: Future>(work: F) -> F::Output {
-    within_if(true, work).await
+pub fn within<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    within_if(true, work)
 }
 
 /// [`within`] when `owner` says so, else `work` as a call of somebody else:
 /// for a door that serves both.
-pub async fn within_if<F: Future>(owner: bool, work: F) -> F::Output {
-    OWNER.scope(owner, work).await
+///
+/// The work of a door is a very large future. It goes to the heap here, and
+/// this is no `async fn`, so the mark does not put more copies of it on the
+/// stack.
+pub fn within_if<F: Future>(owner: bool, work: F) -> impl Future<Output = F::Output> {
+    OWNER.scope(owner, Box::pin(work))
 }
 
 /// Whether the current work is a call of the machine owner.

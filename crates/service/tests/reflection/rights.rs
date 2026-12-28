@@ -672,8 +672,10 @@ async fn over_mcp_the_open_tier_is_refused_alike_and_sees_only_a_count() {
     .await;
 
     let lone = crate::docs::reflecting().await;
+    let (lone_http, _lone_http) = serve_mcp(McpServer::new_http(lone.engine.clone())).await;
+    let unknown = answer_of(lone_http.peer(), "write_reflection", args.clone()).await;
     let (lone_client, _lone_server) = connect(lone.engine.clone()).await;
-    let unknown = answer_of(lone_client.peer(), "write_reflection", args.clone()).await;
+    let owner_unknown = answer_of(lone_client.peer(), "write_reflection", args.clone()).await;
 
     let mounted = crate::docs::reflecting().await;
     let remote = mounted.tmp.path().join("remote");
@@ -711,7 +713,16 @@ async fn over_mcp_the_open_tier_is_refused_alike_and_sees_only_a_count() {
         "{hidden}"
     );
     assert_eq!(hidden, unknown);
-    assert_eq!(unknown, served);
+    // Over stdio the caller is the owner, whose answer ends with the config
+    // file of this machine. Each fixture has its own.
+    let own_file = |answer: &str, fx: &crate::fixture::Fx| {
+        let path = serde_json::json!(fx.tmp.path().join("config.yaml")).to_string();
+        let noted = format!("; config file: {}", path.trim_matches('"'));
+        assert!(answer.contains(&noted), "{answer}");
+        answer.replace(&noted, "")
+    };
+    assert_eq!(own_file(&owner_unknown, &lone), unknown);
+    assert_eq!(own_file(&served, &mounted), unknown);
 
     let text = read.to_string();
     assert!(!text.contains("harbor"), "{read}");

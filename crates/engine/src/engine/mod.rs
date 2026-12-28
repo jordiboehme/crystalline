@@ -350,13 +350,18 @@ fn env_secs_from(raw: Option<&str>, default: i64) -> i64 {
 /// An error from an engine operation, mapped to actionable tool errors.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// A referenced domain is not registered.
-    #[error("domain '{domain}' not registered; registered: [{}]", .registered.join(", "))]
+    /// A referenced domain is not registered. The one variant for every
+    /// unknown name: another one would tell a hidden domain from a name
+    /// nobody registered. The engine builds it with
+    /// [`Engine::unknown_domain_error`] only.
+    #[error("{}", unknown_domain_text(.domain, .registered, .config.as_ref()))]
     UnknownDomain {
         /// The requested domain.
         domain: String,
         /// The registered domain names.
         registered: Vec<String>,
+        /// What the config file says to it, for the machine owner only.
+        config: Option<ConfigNote>,
     },
     /// The engram or section was not found.
     #[error("{0}")]
@@ -457,6 +462,52 @@ pub enum EngineError {
     /// `SettingsError`'s conversions in this file.
     #[error("{0}")]
     Remote(crystalline_remote::RemoteError),
+}
+
+/// What an [`EngineError::UnknownDomain`] tells the machine owner about the
+/// config file the engine looked the name up in. It names a path of this
+/// machine, so nobody else gets one ([`crate::owner_call`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigNote {
+    /// The file was read and does not hold the name.
+    Read(PathBuf),
+    /// There is no file at this path.
+    Missing(PathBuf),
+    /// The file cannot be read, so whether it holds the name is not known.
+    Unreadable(ConfigReadError),
+}
+
+/// The text of an [`EngineError::UnknownDomain`].
+fn unknown_domain_text(domain: &str, registered: &[String], config: Option<&ConfigNote>) -> String {
+    let names = registered.join(", ");
+    let unknown = format!("domain '{domain}' not registered; registered: [{names}]");
+    match config {
+        None => unknown,
+        Some(ConfigNote::Read(path)) => format!("{unknown}; config file: {}", path.display()),
+        Some(ConfigNote::Missing(path)) => {
+            format!(
+                "{unknown}; config file: {} (does not exist)",
+                path.display()
+            )
+        }
+        Some(ConfigNote::Unreadable(error)) => {
+            format!("domain '{domain}' cannot be looked up: {error}; known domains: [{names}]")
+        }
+    }
+}
+
+impl EngineError {
+    /// The text of this error for a place where it is kept and somebody else
+    /// reads it later (the last result of a pull, of a restore): without what
+    /// only the machine owner is told.
+    pub(crate) fn text_to_keep(&self) -> String {
+        match self {
+            EngineError::UnknownDomain {
+                domain, registered, ..
+            } => unknown_domain_text(domain, registered, None),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl From<crystalline_remote::RemoteError> for EngineError {
@@ -9230,19 +9281,19 @@ impl Engine {
     /// discovered overlay, then a fresh re-read of the config from disk (a
     /// `domain add` only ever edits the file, never this in-memory snapshot).
     fn domain_entry(&self, name: &str) -> Result<DomainEntry> {
+        self.find_domain_entry(name)
+            .ok_or_else(|| self.unknown_domain_error(name, self.known_domain_names()))
+    }
+
+    /// [`Engine::domain_entry`] without the error for an unknown name.
+    fn find_domain_entry(&self, name: &str) -> Option<DomainEntry> {
         if let Some(entry) = self.config.read().unwrap().domains.get(name) {
-            return Ok(entry.clone());
+            return Some(entry.clone());
         }
         if let Some(entry) = self.discovered_domains.read().unwrap().get(name) {
-            return Ok(entry.clone());
+            return Some(entry.clone());
         }
-        if let Some(entry) = self.refresh_domain(name) {
-            return Ok(entry);
-        }
-        Err(EngineError::UnknownDomain {
-            domain: name.to_string(),
-            registered: self.known_domain_names(),
-        })
+        self.refresh_domain(name)
     }
 
     /// [`Engine::domain_entry`] for a scoped read: a domain the caller may not
@@ -9256,12 +9307,8 @@ impl Engine {
         if hidden.contains(name) {
             return Err(self.unknown_domain(name, hidden));
         }
-        match self.domain_entry(name) {
-            Err(EngineError::UnknownDomain { domain, .. }) => {
-                Err(self.unknown_domain(&domain, hidden))
-            }
-            other => other,
-        }
+        self.find_domain_entry(name)
+            .ok_or_else(|| self.unknown_domain(name, hidden))
     }
 
     /// The [`EngineError::UnknownDomain`] a scoped caller gets: the registered
@@ -9269,14 +9316,39 @@ impl Engine {
     /// name nobody ever registered produce the same bytes, which is the point -
     /// existence is the secret being kept.
     fn unknown_domain(&self, name: &str, hidden: &HashSet<String>) -> EngineError {
+        let registered = self
+            .known_domain_names()
+            .into_iter()
+            .filter(|known| !hidden.contains(known))
+            .collect();
+        self.unknown_domain_error(name, registered)
+    }
+
+    /// The one place this engine builds an [`EngineError::UnknownDomain`].
+    /// The machine owner is told which config file the name was looked up in,
+    /// and why it cannot be read when it cannot; the file is read once more
+    /// for that. Everybody else, and an unattended run, gets the error without
+    /// it and without that read, so neither the text nor the time tells them
+    /// anything ([`crate::owner_call`]). In document mode the file does not
+    /// decide, so it is not named.
+    fn unknown_domain_error(&self, name: &str, registered: Vec<String>) -> EngineError {
         EngineError::UnknownDomain {
             domain: name.to_string(),
-            registered: self
-                .known_domain_names()
-                .into_iter()
-                .filter(|known| !hidden.contains(known))
-                .collect(),
+            registered,
+            config: self.config_note(),
         }
+    }
+
+    fn config_note(&self) -> Option<ConfigNote> {
+        if !crate::owner_call::may_name_files() || self.config_in_document() {
+            return None;
+        }
+        let path = self.config_file_path()?;
+        Some(match self.config_reader.read(&path) {
+            Ok(ConfigFile::Read(_)) => ConfigNote::Read(path),
+            Ok(ConfigFile::Missing) => ConfigNote::Missing(path),
+            Err(error) => ConfigNote::Unreadable(error),
+        })
     }
 
     /// Re-read the global config from disk looking for a domain registered
@@ -9284,7 +9356,8 @@ impl Engine {
     /// for a file domain on the daemon, reported over `watch_tx` so the watcher
     /// starts watching its root without a restart. A virtual domain has no root,
     /// so it is cached but never watched. `None` when the file could not be
-    /// read, too: the name is not found, and the log has the reason.
+    /// read, too: the name is not found, the log has the reason, and
+    /// [`Engine::unknown_domain_error`] tells the machine owner.
     fn refresh_domain(&self, name: &str) -> Option<DomainEntry> {
         let fresh = self.reread_config().ok()?;
         let entry = fresh.domains.get(name)?.clone();
@@ -9538,10 +9611,7 @@ impl Engine {
             let registered = self.known_domain_names().iter().any(|n| n == name)
                 || fresh.is_some_and(|c| c.domains.contains_key(name));
             if !registered {
-                return Err(EngineError::UnknownDomain {
-                    domain: name.to_string(),
-                    registered: self.known_domain_names(),
-                });
+                return Err(self.unknown_domain_error(name, self.known_domain_names()));
             }
             targets.retain(|(n, _)| n == name);
         }
@@ -10207,6 +10277,104 @@ mod domain_lookup_tests {
             domain_miss("eng/Guide", "eng", Some("eng/guide")),
             "no engram 'eng/Guide' in domain 'eng'. An identifier without crystalline:// is domain-relative - retry with 'Guide'"
         );
+    }
+
+    fn unknown(config: Option<ConfigNote>) -> EngineError {
+        EngineError::UnknownDomain {
+            domain: "x".into(),
+            registered: vec!["eng".into(), "ideas".into()],
+            config,
+        }
+    }
+
+    #[test]
+    fn an_unknown_domain_says_what_the_config_file_says_to_it() {
+        let path = PathBuf::from("/srv/config.yaml");
+        let plain = "domain 'x' not registered; registered: [eng, ideas]";
+        let unreadable = ConfigNote::Unreadable(ConfigReadError {
+            path: path.clone(),
+            reason: "it is not a file".into(),
+        });
+        for (config, text) in [
+            (None, plain.to_string()),
+            (
+                Some(ConfigNote::Read(path.clone())),
+                format!("{plain}; config file: /srv/config.yaml"),
+            ),
+            (
+                Some(ConfigNote::Missing(path)),
+                format!("{plain}; config file: /srv/config.yaml (does not exist)"),
+            ),
+            (
+                Some(unreadable),
+                "domain 'x' cannot be looked up: the config file /srv/config.yaml cannot be \
+                 read: it is not a file; known domains: [eng, ideas]"
+                    .to_string(),
+            ),
+        ] {
+            let error = unknown(config);
+            assert_eq!(error.to_string(), text);
+            assert_eq!(error.text_to_keep(), plain, "nothing of it is kept");
+        }
+    }
+
+    /// Every lookup of the engine names the file to the owner, and to nobody
+    /// else. Without a file it says that there is none.
+    #[tokio::test]
+    async fn a_lookup_names_the_config_file_to_the_owner_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            Some(path.clone()),
+        )
+        .with_state_dir(tmp.path().join("state"));
+        let nobody = HashSet::new();
+        let lookups = || {
+            [
+                engine.domain_entry("x").map(drop),
+                engine.domain_entry_scoped("x", &nobody).map(drop),
+                engine.diagnostic_file_domains(Some("x")).map(drop),
+            ]
+            .map(|answer| answer.unwrap_err().to_string())
+        };
+        let plain = "domain 'x' not registered; registered: []";
+
+        assert_eq!(lookups(), [plain; 3]);
+        let missing = format!("{plain}; config file: {} (does not exist)", path.display());
+        let said = crate::owner_call::within(async { lookups() }).await;
+        assert_eq!(said, [missing.as_str(); 3]);
+
+        std::fs::write(&path, "domains: {}\n").unwrap();
+        assert_eq!(lookups(), [plain; 3]);
+        let read = format!("{plain}; config file: {}", path.display());
+        let said = crate::owner_call::within(async { lookups() }).await;
+        assert_eq!(said, [read.as_str(); 3]);
+    }
+
+    /// The error of a failed restore is kept and read by an admin over HTTP
+    /// later, whoever's call it failed in.
+    #[tokio::test]
+    async fn a_kept_restore_error_does_not_name_the_config_file() {
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            None,
+        );
+        let failed = unknown(Some(ConfigNote::Read(PathBuf::from("/srv/config.yaml"))));
+        engine.settle_restore_attempt("x", &Err(failed), std::time::Instant::now());
+        let kept = engine.reflection_restore_progress("x").to_string();
+        assert!(kept.contains("not registered"), "{kept}");
+        assert!(!kept.contains("/srv/config.yaml"), "{kept}");
     }
 }
 
@@ -11069,6 +11237,7 @@ pub fn set_domain_provision(
         return Err(EngineError::UnknownDomain {
             domain: name.to_string(),
             registered: file.domains.keys().cloned().collect(),
+            config: None,
         });
     };
     if entry.is_virtual() {

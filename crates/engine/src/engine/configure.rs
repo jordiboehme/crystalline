@@ -1536,6 +1536,19 @@ mod document_tests {
         assert!(!names.contains("added-by-hand"), "{names:?}");
     }
 
+    /// The document decides, not the file, so the file is not named to the
+    /// owner either.
+    #[tokio::test]
+    async fn an_unknown_domain_in_document_mode_names_no_file() {
+        let (engine, _, _tmp) = engine_on(Arc::new(MemoryDocument::default())).await;
+        let error = crate::owner_call::within(async { engine.domain_entry("nope") })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("domain 'nope' not registered"), "{error}");
+        assert!(!error.contains("config"), "{error}");
+    }
+
     #[tokio::test]
     async fn a_failed_document_save_changes_nothing() {
         let doc = Arc::new(MemoryDocument::default());

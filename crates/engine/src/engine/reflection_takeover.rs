@@ -1543,7 +1543,7 @@ impl Engine {
         self.restore_errors
             .lock()
             .unwrap()
-            .insert(domain.to_string(), e.to_string());
+            .insert(domain.to_string(), e.text_to_keep());
         self.restore_failures
             .failed(domain, &crate::failure_watch::job_error(e), now);
         matches!(e, EngineError::Remote(RemoteError::RateLimited { .. }))

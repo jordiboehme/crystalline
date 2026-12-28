@@ -29,10 +29,7 @@ impl Engine {
     /// [`Engine::registered_domain_names`], the same set collection keys on.
     pub async fn restore_overlays(&self, domain: &str) -> Result<u64> {
         if !self.registered_domain_names().contains(domain) {
-            return Err(EngineError::UnknownDomain {
-                domain: domain.to_string(),
-                registered: self.known_domain_names(),
-            });
+            return Err(self.unknown_domain_error(domain, self.known_domain_names()));
         }
         let state_dir = self.journal_state_dir()?;
         // **A domain that reviews nothing takes nothing back.** The mirror can
