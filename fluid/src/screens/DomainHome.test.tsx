@@ -992,8 +992,18 @@ describe("the domain screen", () => {
     };
   }
 
+  /** The listing row of a domain with two engrams and a MANIFEST. */
+  function countedListing() {
+    return {
+      ...domainsResponse(),
+      domains: [
+        { ...domainsResponse().domains[0], engrams: 3, has_manifest: true },
+      ],
+    };
+  }
+
   it("does not list the MANIFEST under itself, and no count includes it", async () => {
-    serve(withManifestRow());
+    serve({ ...withManifestRow(), "/domains": countedListing });
 
     renderApp("/d/eng");
 
@@ -1002,11 +1012,49 @@ describe("the domain screen", () => {
     expect(
       within(engrams).queryByRole("link", { name: /MANIFEST/ }),
     ).toBeNull();
-    // The heading and About agree: 2 of the listing's 3 and 3 of the
-    // summary's 4, the MANIFEST left out of both.
+    // The heading and About agree: the MANIFEST is left out of both.
     expect(await within(engrams).findByText("2")).toBeVisible();
     const about = await screen.findByRole("region", { name: "About" });
-    expect(await within(about).findByText("3 engrams")).toBeVisible();
+    expect(await within(about).findByText("2 engrams")).toBeVisible();
+  });
+
+  it("names the same number of engrams in every place", async () => {
+    serve({ ...withManifestRow(), "/domains": countedListing });
+    const user = userEvent.setup();
+
+    const home = renderApp("/");
+    const card = (
+      await within(await screen.findByRole("main")).findByRole("link", {
+        name: "eng",
+      })
+    ).closest("article");
+    expect(card).toHaveTextContent("2 engrams");
+    const sidebar = await screen.findByRole("navigation", { name: "Domains" });
+    expect(
+      await within(sidebar).findByRole("link", { name: "eng 2" }),
+    ).toBeVisible();
+    await user.keyboard("{Meta>}k{/Meta}");
+    const palette = await screen.findByRole("dialog", {
+      name: /command palette/i,
+    });
+    expect(
+      await within(palette).findByRole("option", { name: /^eng\s*2$/ }),
+    ).toBeVisible();
+    home.unmount();
+
+    renderApp("/d/eng");
+    const engrams = await screen.findByRole("region", { name: "Engrams" });
+    expect(await within(engrams).findByText("2")).toBeVisible();
+    const about = await screen.findByRole("region", { name: "About" });
+    expect(await within(about).findByText("2 engrams")).toBeVisible();
+    await user.click(
+      await screen.findByRole("button", { name: "eng, switch domain" }),
+    );
+    expect(
+      await within(await screen.findByRole("menu")).findByRole("menuitem", {
+        name: /^eng/,
+      }),
+    ).toHaveTextContent(/2$/);
   });
 
   it("still finds the MANIFEST through an explicit type filter", async () => {

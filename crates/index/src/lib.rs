@@ -59,6 +59,9 @@ pub use hosting::{
     ACCEPT_DISK_NEEDS_DOMAIN, Claimed, HostLease, MAX_ENV_SECS, claim_host_marking_moves,
     claim_window, give_back, held_claim, instance_label, stale_secs,
 };
+/// Reachable for the hot-statement registry, as the statement builders below are.
+#[doc(hidden)]
+pub use store::DOMAINS_WITH_MANIFEST_SQL;
 pub use store::{
     AssetTable, AttachmentRow, AutomationLease, AutomationRun, BrowseLevel, ChunkJob,
     ChunkModelCount, ChunkTable, CitedEngram, ContentMention, ContradictionRow, CoverageGroup,

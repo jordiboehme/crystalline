@@ -3657,6 +3657,17 @@ impl ReadStore for PostgresStore {
         Ok(rows.iter().filter_map(|r| cell_text(r, 0)).collect())
     }
 
+    async fn domains_with_manifest(&self) -> Result<Vec<String>> {
+        let mut conn = self.acquire().await?;
+        let rows = sqlx::query(crate::store::DOMAINS_WITH_MANIFEST_SQL)
+            .fetch_all(conn.as_mut())
+            .await
+            .map_err(IndexError::from)?;
+        let mut names: Vec<String> = rows.iter().filter_map(|r| cell_text(r, 0)).collect();
+        names.sort();
+        Ok(names)
+    }
+
     async fn vocabulary(&self, domain: Option<&str>, actor: Option<&str>) -> Result<Vocabulary> {
         // Six grouped scans mirroring the Turso backend exactly: engram tags,
         // observation tags, observation categories, relation types and the

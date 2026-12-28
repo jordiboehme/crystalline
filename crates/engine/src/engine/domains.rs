@@ -313,6 +313,15 @@ impl Engine {
         Ok(json!({ "domains": out }))
     }
 
+    /// The names of the domains the index holds a shared `MANIFEST.md` for, or
+    /// `None` when the index did not answer, so a caller leaves the fact out
+    /// instead of saying "no". For the JSON API's listing only:
+    /// [`Engine::list_domains`] keeps the columns agents know.
+    pub async fn domains_with_manifest(&self) -> Option<HashSet<String>> {
+        let names = self.reader().domains_with_manifest().await.ok()?;
+        Some(names.into_iter().collect())
+    }
+
     /// The domains this machine offers from connected servers, for a screen
     /// that lists them and links to each server's own Fluid (decision D23).
     /// Read from disk only, never from a server, so the sidebar never waits

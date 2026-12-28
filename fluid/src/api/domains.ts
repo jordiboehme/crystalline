@@ -18,7 +18,12 @@ export interface DomainSummary {
   name: string;
   /** `file` for a folder of markdown, `virtual` for a database-backed domain. */
   kind: string | null;
-  /** How many engrams it holds, or null when the listing did not say. */
+  /**
+   * How many engrams it holds, or null when the listing did not say. The
+   * MANIFEST is the domain's page and not one of them, so it is taken off here,
+   * once for every place that shows the number. A listing that does not say
+   * whether there is a MANIFEST (an older server) keeps its own number.
+   */
   engrams: number | null;
   /**
    * When this domain was last synced into the index, or null when the listing
@@ -225,7 +230,10 @@ function readDomain(value: unknown): DomainSummary | null {
   return {
     name,
     kind: typeof record?.kind === "string" ? record.kind : null,
-    engrams: typeof record?.engrams === "number" ? record.engrams : null,
+    engrams:
+      typeof record?.engrams === "number"
+        ? Math.max(0, record.engrams - (record.has_manifest === true ? 1 : 0))
+        : null,
     lastSync: typeof record?.last_sync === "string" ? record.last_sync : null,
     whenToUse: asStrings(record?.when_to_use),
     private: record?.private === true,

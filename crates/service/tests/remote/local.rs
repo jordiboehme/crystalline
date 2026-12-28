@@ -1143,6 +1143,13 @@ async fn the_rest_listing_lists_mounted_domains_for_an_admin_and_keeps_local_one
             sees,
             "{account}: {listing}"
         );
+        // This machine does not count what a connected server holds, so a
+        // mounted domain says nothing about it rather than a wrong "no".
+        for mounted in listing["mounted"].as_array().into_iter().flatten() {
+            for left_out in ["engrams", "has_manifest"] {
+                assert!(mounted.get(left_out).is_none(), "{account}: {mounted}");
+            }
+        }
     }
 }
 

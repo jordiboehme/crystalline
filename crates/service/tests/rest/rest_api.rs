@@ -1952,6 +1952,12 @@ async fn domains_lists_every_domain_with_its_routing_bullets() {
         domains[0]["engrams"], 4,
         "the MANIFEST and the three seeded engrams: {body}"
     );
+    assert_eq!(domains[0]["has_manifest"], true, "{body}");
+    assert_eq!(domains[1]["name"], "void");
+    assert!(
+        domains[1].get("has_manifest").is_none(),
+        "the index holds nothing of it yet, so nothing is said: {body}"
+    );
     assert!(
         domains[0]["when_to_use"]
             .as_array()
@@ -5674,6 +5680,47 @@ async fn the_write_routes_refuse_a_read_only_domain_with_403_and_the_sentence() 
         alpha,
         "no refused write reached the folder"
     );
+}
+
+/// A domain the index holds without a MANIFEST says so, beside a count that
+/// has none in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_with_engrams_and_no_manifest_says_so() {
+    let (tmp, engine) = build_engine_with(AuthOptions::default(), &[]).await;
+    let auth = Arc::new(
+        AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
+        .await
+        .unwrap();
+    let addr = serve_test_router(engine, auth);
+    let (token, csrf) = login(addr, "root", "rootpw-rootpw").await;
+    let session =
+        |method: reqwest::Method, path: &str| as_session(addr, method, path, &token, &csrf);
+
+    let created = session(reqwest::Method::POST, "/api/v1/domains/void/engrams")
+        .json(&serde_json::json!({ "title": "First", "content": "The first body." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let listed: serde_json::Value = session(reqwest::Method::GET, "/api/v1/domains")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let void = listed["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "void")
+        .unwrap();
+    assert_eq!(void["engrams"], 1, "{void}");
+    assert_eq!(void["has_manifest"], false, "{void}");
 }
 
 /// A write whose client goes away before it is served still finishes, and the

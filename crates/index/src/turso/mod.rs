@@ -3302,6 +3302,13 @@ impl ReadStore for TursoStore {
         Ok(rows.iter().filter_map(|r| cell_text(r, 0)).collect())
     }
 
+    async fn domains_with_manifest(&self) -> Result<Vec<String>> {
+        let rows = query_all(&self.conn, crate::store::DOMAINS_WITH_MANIFEST_SQL, vec![]).await?;
+        let mut names: Vec<String> = rows.iter().filter_map(|r| cell_text(r, 0)).collect();
+        names.sort();
+        Ok(names)
+    }
+
     async fn vocabulary(&self, domain: Option<&str>, actor: Option<&str>) -> Result<Vocabulary> {
         // Six grouped scans: engram tags, observation tags, observation
         // categories, relation types and the engram `type` and `status` columns.

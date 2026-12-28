@@ -532,11 +532,10 @@ function DomainPage({
   // The MANIFEST is the page itself, so it is not listed again below it.
   // The root tree says whether there is one, so every count on the page
   // leaves it out the same way from the first render.
-  const hasManifest = manifestPermalink !== null;
   const listedTotal =
     engramTotal === null
       ? null
-      : Math.max(0, engramTotal - (hasManifest ? 1 : 0));
+      : Math.max(0, engramTotal - (manifestPermalink === null ? 0 : 1));
 
   return (
     <div
@@ -816,7 +815,6 @@ function DomainPage({
           members={members.data}
           showReviewMode={capabilities.canShare}
           showBackup={capabilities.canAdminister}
-          hasManifest={hasManifest}
         />
       </div>
 

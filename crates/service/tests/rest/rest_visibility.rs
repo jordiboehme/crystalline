@@ -509,8 +509,14 @@ async fn a_private_domain_is_absent_for_strangers_and_served_to_members() {
     // The member and the admin both see it.
     for name in ["mem", "boss", "keeper"] {
         let client = ctx.as_user(name).await;
-        let listed = client.get_json("/api/v1/domains").await.to_string();
-        assert!(listed.contains("lab"), "{name} must see lab: {listed}");
+        let listed = client.get_json("/api/v1/domains").await;
+        let lab = listed["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "lab")
+            .unwrap_or_else(|| panic!("{name} must see lab: {listed}"));
+        assert_eq!(lab["has_manifest"], true, "{name}: {lab}");
         let read = client
             .get_json("/api/v1/domains/lab/engrams/secret")
             .await

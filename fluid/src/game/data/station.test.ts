@@ -96,12 +96,14 @@ function domainRow(
     private?: boolean;
     canonicalName?: string | null;
     engrams?: number | null;
+    hasManifest?: boolean;
   } = {},
 ) {
   return {
     name,
     kind: "file",
     engrams: overrides.engrams ?? null,
+    has_manifest: overrides.hasManifest,
     private: overrides.private ?? false,
     canonical_name: overrides.canonicalName ?? null,
     aliases: [],
@@ -188,7 +190,9 @@ describe("loadStation: a bridge (M3 C20, C22, C23, C29)", () => {
             treeRow("intro"),
           ],
         ),
-      "/domains": () => listingResponse([domainRow("eng", { engrams: 5 })]),
+      // The server counts the MANIFEST as a row; the bridge does not.
+      "/domains": () =>
+        listingResponse([domainRow("eng", { engrams: 6, hasManifest: true })]),
       "/domains/eng/engrams/MANIFEST": () =>
         detailResponse("eng", "MANIFEST", "Manifest", "MANIFEST.md"),
     });

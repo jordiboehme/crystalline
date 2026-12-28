@@ -3,6 +3,21 @@ import { describe, expect, it } from "vitest";
 import { readListing } from "./domains";
 
 describe("readListing", () => {
+  it("counts the engrams of a domain without its MANIFEST", () => {
+    const listing = readListing({
+      domains: [
+        { name: "eng", engrams: 4, has_manifest: true },
+        { name: "bare", engrams: 4, has_manifest: false },
+        // An older server does not say it, so nothing is taken off.
+        { name: "old", engrams: 4 },
+        // The two numbers are read one after the other.
+        { name: "racing", engrams: 0, has_manifest: true },
+        { name: "unknown", engrams: null, has_manifest: true },
+      ],
+    });
+    expect(listing.domains.map((d) => d.engrams)).toEqual([3, 4, 4, 0, null]);
+  });
+
   it("reads a row's read_only as this caller's write block, absent as writable", () => {
     const listing = readListing({
       domains: [

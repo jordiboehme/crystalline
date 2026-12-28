@@ -223,6 +223,14 @@ pub(crate) enum ReferenceCandidates<'a> {
     DraftsOnly { screen: &'a str },
 }
 
+/// The domains with a base row at `MANIFEST.md`, behind
+/// [`ReadStore::domains_with_manifest`]. It binds nothing, so both backends run
+/// the same text; the methods sort the names, whatever the collation. A probe
+/// per domain and not a join: turso walks every engram for the join.
+#[doc(hidden)]
+pub const DOMAINS_WITH_MANIFEST_SQL: &str = "SELECT d.name FROM domain d WHERE EXISTS \
+     (SELECT 1 FROM engram e WHERE e.domain_id=d.id AND e.path='MANIFEST.md' AND e.actor = '')";
+
 /// The resolve pass over one reference table: bind every row whose `to_id` is
 /// still NULL to the engram its bracket text names.
 ///
@@ -3633,6 +3641,11 @@ pub trait ReadStore: Send + Sync {
     /// scans per domain - which matters because the serving screen asks this on
     /// every read, and a domain name is all it wants.
     async fn domain_names(&self) -> Result<Vec<String>>;
+
+    /// The names of the domains whose shared rows hold a `MANIFEST.md`, sorted.
+    /// A MANIFEST that stands only in somebody's draft does not count, as
+    /// [`ReadStore::domain_stats`] does not count that draft either.
+    async fn domains_with_manifest(&self) -> Result<Vec<String>>;
 
     /// The vocabulary in use: tag, observation-category, relation-type, engram
     /// `type` and engram `status` usage counts, for one domain or (when

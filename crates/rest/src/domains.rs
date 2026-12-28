@@ -85,7 +85,12 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                            whether the history routes answer this session \
                            for an engram of the domain: true for a signed-in \
                            person where the domain is connected to GitHub \
-                           and GitHub is switched on here.\n\n\
+                           and GitHub is switched on here. `engrams` \
+                           counts every row of the domain, the MANIFEST \
+                           too, and `has_manifest` says whether there is \
+                           one, so a client can count the engrams without \
+                           it; it is left out when the index did not \
+                           say.\n\n\
                            For an instance admin, `mounted` lists the \
                            domains this machine offers from connected \
                            servers (`crystalline connect`): each one's \
@@ -121,6 +126,7 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                     "may_share": false,
                     "may_sync": false,
                     "history": false,
+                    "has_manifest": true,
                     "when_to_use": ["Route here for eng questions."]
                 }]
             }),
@@ -154,6 +160,7 @@ pub async fn list(
         .await?;
     if let Some(rows) = value.get_mut("domains").and_then(Value::as_array_mut) {
         let reader = super::reflections::caller(&identity);
+        let with_manifest = state.engine.domains_with_manifest().await;
         for row in rows {
             if reads_only(&identity) {
                 row["read_only"] = json!(true);
@@ -191,6 +198,14 @@ pub async fn list(
                 .and_then(Value::as_str)
                 .is_some_and(|name| state.engine.offers_history(name, &reader));
             row["history"] = json!(history);
+            // Whether `engrams` counts a MANIFEST. Left out where the index
+            // gave no count or no answer: unknown is not "no".
+            if let Some(names) = &with_manifest
+                && row["engrams"].is_number()
+            {
+                let named = row["name"].as_str().is_some_and(|n| names.contains(n));
+                row["has_manifest"] = json!(named);
+            }
         }
     }
     // The servers this machine is connected to are its owner's business: an

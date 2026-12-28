@@ -171,6 +171,7 @@ macro_rules! read_store_methods {
             fn store_info(&self) -> Result<StoreInfo>;
             fn domain_stats(&self) -> Result<Vec<DomainStats>>;
             fn domain_names(&self) -> Result<Vec<String>>;
+            fn domains_with_manifest(&self) -> Result<Vec<String>>;
             fn vocabulary(&self, domain: Option<&str>, actor: Option<&str>) -> Result<Vocabulary>;
             fn get_asset(&self, table: AssetTable, domain: DomainId, path: &str) -> Result<Option<AttachmentRow>>;
             fn list_assets(&self, table: AssetTable, domain: DomainId) -> Result<Vec<AttachmentRow>>;

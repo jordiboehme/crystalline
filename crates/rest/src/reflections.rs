@@ -1587,7 +1587,8 @@ pub struct SearchQuery {
             description = "`{ domain, query, mode, total, page, limit, count, \
                            hits: [{ path, title, section, heading, snippet, \
                            retired }] }`, best first. `retired` marks a hit \
-                           on a retired page, shown faded. `mode` is the search that ran (hybrid, \
+                           on a retired page, shown in italics and a lighter ink. \
+                           `mode` is the search that ran (hybrid, \
                            text or semantic), not a score; no hit carries one. \
                            `total` counts every hit, `count` this page's. \
                            `section` is the section id, `_top` for the text \

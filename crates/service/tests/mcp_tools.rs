@@ -1315,6 +1315,8 @@ async fn list_domains_carries_name_fields_as_uniform_toon_columns() {
             "the tabular header names every column, {column} included: {header}"
         );
     }
+    // Only the JSON API says whether a domain has a MANIFEST.
+    assert!(!text.contains("has_manifest"), "{text}");
 }
 
 /// The `configure` tool's `set` and `unset` inputs must advertise the plain

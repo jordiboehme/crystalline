@@ -6539,6 +6539,34 @@ parity!(
     names_and_stats_describe_the_same_domains
 );
 
+/// A domain has a MANIFEST when its shared rows hold one: a domain without it
+/// and a domain that has it only as a draft are not named.
+async fn a_manifest_counts_only_as_a_shared_row(store: &dyn Store) {
+    assert!(store.domains_with_manifest().await.unwrap().is_empty());
+    let manifest = engram("Manifest", "manifest", "manifest", "", "## Scope\n\n- s\n");
+    for (name, path) in [
+        ("ops", "MANIFEST.md"),
+        ("Eng", "MANIFEST.md"),
+        ("bare", "notes/MANIFEST.md"),
+        ("drafted", "a.md"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), path, &manifest);
+        sync_domain(store, name, dir.path()).await.unwrap();
+    }
+    let drafted = store.domain_id("drafted").await.unwrap().unwrap();
+    draft(store, drafted, "ada", "MANIFEST.md", &manifest).await;
+    assert_eq!(
+        store.domains_with_manifest().await.unwrap(),
+        vec!["Eng".to_string(), "ops".to_string()],
+        "in byte order, on both backends"
+    );
+}
+parity!(
+    domains_with_manifest_reads_the_shared_rows,
+    a_manifest_counts_only_as_a_shared_row
+);
+
 /// The excerpt of a row that no search word is marked in starts with the text:
 /// not with the title the row shows already, and not with the frontmatter a
 /// draft row holds, because it holds the whole file.
@@ -12947,7 +12975,7 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
         census.failures.join("\n")
     );
     assert_eq!(
-        census.sites, 193,
+        census.sites, 194,
         "the engram statement census moved; every new one needs a predicate or a waiver. \
          79 per backend in mod.rs (`HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, is the newest, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
          `ENGRAM_ROWS_UNDER_REFLECTIONS_SQL` and `HAS_ENGRAM_ROWS_SQL`, are the newest, \
@@ -12962,8 +12990,8 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
          pair write, waived by id; before them the emptiness probe of \
          `drop_empty_domain_row`, waived because a draft keeps the row too; before it the URL half \
          of `engrams_referencing_domains`, the move's `readdress_engram` and \
-         `engrams_mentioning`, all three on the base rows), 9 per backend in search.rs, 17 in the shared \
-         statement builders in store.rs: the `NOT EXISTS` of the unbind a base write runs for a \
+         `engrams_mentioning`, all three on the base rows), 9 per backend in search.rs, 18 in the shared \
+         statements in store.rs: `DOMAINS_WITH_MANIFEST_SQL`, the newest, on the base rows; the `NOT EXISTS` of the unbind a base write runs for a \
          title holding a `#` (`unbind_shadowed_by_title_sql`, waived), the reference-resolution expression's six \
          arms (the whole-title arm for a link whose title holds a `#` is the newest, \
          before it the path arm for a relative note link), the three engram hops of each of the two graph frontiers, the two \
