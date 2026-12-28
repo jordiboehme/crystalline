@@ -9607,10 +9607,11 @@ impl Engine {
     /// that anything is absent from it - and a file that is not there at all
     /// is indistinguishable from one in which every domain was just removed.
     /// So a missing file is `None` here as surely as an unparseable one, even
-    /// though [`overlay::load_file`] reads a missing file as an empty
-    /// configuration (which is the right answer for every other caller: an
-    /// installation configured entirely by environment variables has no file
-    /// and is not misconfigured).
+    /// though every other reader ([`overlay::load_file`] at the start,
+    /// [`ConfigReader`] after it) takes a missing file for an empty
+    /// configuration (which is right for them: an installation configured
+    /// entirely by environment variables has no file and is not
+    /// misconfigured).
     ///
     /// Still the union of all three tiers, never the file alone: the file is
     /// not a superset of the startup snapshot, and a domain registered in the

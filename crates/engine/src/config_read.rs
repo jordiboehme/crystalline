@@ -115,29 +115,35 @@ fn read_file(path: &Path) -> Result<ConfigFile, String> {
 /// wrong type into its message, and the file can hold a database password, a
 /// client secret or a webhook secret. The setting, what was expected and the
 /// line and column stay.
+///
+/// Whichever marker stands first in the message says which kind of message it
+/// is: everything after it can be text of the file, other markers included.
 fn without_values(message: &str) -> String {
+    // The checks of our own settings: `<rule>, got '<value>' at line 2 column 3`
+    let own = message.find(", got ");
     // `invalid type: string "<value>", expected a map at line 2 column 3`
     let quoting = ["invalid type: ", "invalid value: ", "unknown variant "]
         .iter()
         .filter_map(|form| message.find(form).map(|at| at + form.len()))
         .min();
-    if let Some(start) = quoting {
-        let (before, rest) = message.split_at(start);
-        // The last one: the value itself can hold the same words.
-        let (found, after) = match rest.rfind(", expected ") {
-            Some(at) => rest.split_at(at),
-            None => (rest, position(rest)),
-        };
-        // The kind of the value stands before its quote.
-        let kind = found.split(['"', '`']).next().unwrap_or_default().trim();
-        let kept = format!("{before}{kind}");
-        return format!("{}{after}", kept.trim_end());
+    match (own, quoting) {
+        (Some(at), quoting) if quoting.is_none_or(|start| at < start) => {
+            format!("{}{}", &message[..at], position(&message[at..]))
+        }
+        (_, Some(start)) => {
+            let (before, rest) = message.split_at(start);
+            // The last one: the value itself can hold the same words.
+            let (found, after) = match rest.rfind(", expected ") {
+                Some(at) => rest.split_at(at),
+                None => (rest, position(rest)),
+            };
+            // The kind of the value stands before its quote.
+            let kind = found.split(['"', '`']).next().unwrap_or_default().trim();
+            let kept = format!("{before}{kind}");
+            format!("{}{after}", kept.trim_end())
+        }
+        _ => message.to_string(),
     }
-    // The checks of our own settings: `<rule>, got '<value>' at line 2 column 3`
-    if let Some(at) = message.find(", got ") {
-        return format!("{}{}", &message[..at], position(&message[at..]));
-    }
-    message.to_string()
 }
 
 /// The ` at line 2 column 3` a YAML error ends with, else nothing.
@@ -276,6 +282,19 @@ mod tests {
             (
                 "domains: {}\nskills:\n  serve: \"x' at line hunter2\"\n",
                 "skills.serve must be auto, true or false at line ",
+            ),
+            // A value that itself holds a phrase of the other kind of message.
+            (
+                "domains: {}\nskills:\n  serve: 'unknown variant hunter2'\n",
+                "skills.serve must be auto, true or false at line ",
+            ),
+            (
+                "domains: {}\nskills:\n  serve: 'invalid type: hunter2, expected hunter2'\n",
+                "skills.serve must be auto, true or false at line ",
+            ),
+            (
+                "domains: {}\ndatabase: 'a, got hunter2'\n",
+                "database: invalid type: string, expected struct",
             ),
         ] {
             let reason = error_of(text).reason;

@@ -1457,9 +1457,11 @@ pub fn resolve_config_path(
         .map_err(|e| anyhow::anyhow!("could not resolve the default config path: {e}"))
 }
 
-/// Read a config file, treating a missing file as the default config. Shared
-/// with the engine's post-startup re-read so both paths agree on what an
-/// absent file means.
+/// Read a config file, treating a missing file as the default config. For the
+/// start and for the callers that write or delete on the answer. A running
+/// engine's look at the file for new domains goes through
+/// [`crate::config_read::ConfigReader`] instead, which also tells a path it
+/// cannot look at from no file.
 pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
     if path.is_file() {
         config::load_yaml(path)
