@@ -325,26 +325,27 @@ fn save_own_branches(state_dir: &Path, branches: &[OwnBranch]) -> Result<(), Rem
 }
 
 /// Remember `branch`, which [`change_home`] made, with the commit it holds,
-/// so [`retire_branches`] deletes it later. A branch that is not there is not
-/// remembered.
+/// so [`retire_branches`] deletes it later. Answers whether it is remembered:
+/// a branch that is not there is not.
 pub async fn note_branch(
     provider: &dyn Provider,
     spec: &OriginSpec,
     state_dir: &Path,
     branch: &str,
-) -> Result<(), RemoteError> {
+) -> Result<bool, RemoteError> {
     let mut branches = own_branches(state_dir);
     if branches.iter().any(|own| own.branch == branch) {
-        return Ok(());
+        return Ok(true);
     }
-    if let Some(commit) = provider.branch_ref(spec, branch).await? {
-        branches.push(OwnBranch {
-            branch: branch.to_string(),
-            commit,
-        });
-        save_own_branches(state_dir, &branches)?;
-    }
-    Ok(())
+    let Some(commit) = provider.branch_ref(spec, branch).await? else {
+        return Ok(false);
+    };
+    branches.push(OwnBranch {
+        branch: branch.to_string(),
+        commit,
+    });
+    save_own_branches(state_dir, &branches)?;
+    Ok(true)
 }
 
 /// Whether [`retire_branches`] has something left to do. Asks no network.

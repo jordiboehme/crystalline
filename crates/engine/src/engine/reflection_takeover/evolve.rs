@@ -99,7 +99,10 @@ impl Engine {
         };
         out["step"] = json!(step);
         out["old_home"] = json!(record.old_home);
-        out["can_cancel"] = json!(self.can_cancel_move(domain, &record).await);
+        out["can_cancel"] = json!(
+            !matches!(takeover::read(&dir), Ok(Some(r)) if r.step == Step::Restoring)
+                && self.can_cancel_move(domain, &record).await
+        );
         if running {
             out["last_error"] = json!(self.takeovers.move_errors.lock().unwrap().get(domain));
             out["next_try"] = self.next_takeover_ask(domain, HomeKey::Evolve);
@@ -293,12 +296,15 @@ impl Engine {
     /// copy of GitHub's text beside it must say so: a line nobody shared is no
     /// home. The caller holds the step lock.
     ///
-    /// A pull request that is still open is closed after that, because
-    /// somebody made its change by hand.
+    /// A pull request of ours that is still open is closed before the end is
+    /// saved, because somebody made its change by hand: a server that stops in
+    /// between looks for it again. GitHub gets [`CLOSE_WAIT`] for that, and
+    /// whatever it answers, the move ends.
     pub(super) async fn finish_evolve_home_move(
         &self,
         domain: &str,
         record: &Takeover,
+        spare: SparePullRequest,
     ) -> Result<bool> {
         let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
         let named_in = |folder: &Path| {
@@ -309,6 +315,8 @@ impl Engine {
         }
         // Before the step is saved, so a crash in between repeats both.
         self.forget_declined_evolve_claim(domain);
+        self.close_spare_proposal(domain, &spec, &dir, record, spare)
+            .await;
         let done = Takeover {
             step: Step::Done,
             ..record.clone()
@@ -323,31 +331,69 @@ impl Engine {
             "{}: this server is the evolve home of {domain} now",
             log_name(HomeKey::Evolve)
         );
-        if let Step::WaitingMerge { number, .. } = record.step
-            && let Err(e) = self.close_spare_proposal(&spec, record, number).await
-        {
-            tracing::warn!(
-                domain = %domain,
-                "{}: pull request #{number} for {domain} may still be open although its change is made; close it on GitHub: {e}",
-                log_name(HomeKey::Evolve)
-            );
-        }
         Ok(true)
     }
 
+    /// Close the pull request of `record` when it is still open, and remember
+    /// its branch, so a later pass deletes it. A failure is only logged.
     async fn close_spare_proposal(
         &self,
+        domain: &str,
         spec: &OriginSpec,
+        dir: &Path,
         record: &Takeover,
-        number: u64,
-    ) -> Result<()> {
-        let provider = self.resolve_origin_provider()?;
-        let provider = provider.as_ref();
-        let state = answers_logged_quietly(provider.proposal_state(spec, number)).await?;
-        if state == ProposalState::Open {
+        spare: SparePullRequest,
+    ) {
+        let mut number = match record.step {
+            Step::WaitingMerge { number, .. } => Some(number),
+            Step::SendingHome | Step::HomeLanded if spare == SparePullRequest::MayBeOpen => None,
+            // Nothing was sent, or nothing is left.
+            _ => return,
+        };
+        let branch = record.branch.as_deref().unwrap_or_default();
+        let closing = async {
+            let provider = self.resolve_origin_provider()?;
+            let provider = provider.as_ref();
+            // Asks nothing when the branch is remembered already.
+            if !note_own_branch(domain, HomeKey::Evolve, provider, spec, dir, branch).await {
+                return Ok(());
+            }
+            if let Some(number) = number {
+                let state = answers_logged_quietly(provider.proposal_state(spec, number)).await?;
+                if state != ProposalState::Open {
+                    return Ok(());
+                }
+            } else {
+                let open =
+                    answers_logged_quietly(takeover::open_proposal(provider, spec, branch)).await?;
+                if let Some(HomeChange::Proposed { number: found, .. }) = open {
+                    number = Some(found);
+                }
+            }
+            let Some(number) = number else {
+                return Ok(());
+            };
             self.close_takeover_proposal(provider, &admin(&record.by), spec, number)
-                .await?;
+                .await
+        };
+        let closed: Result<()> = tokio::time::timeout(CLOSE_WAIT, closing)
+            .await
+            .unwrap_or_else(|_| {
+                Err(EngineError::Refused(format!(
+                    "GitHub did not answer within {} seconds",
+                    CLOSE_WAIT.as_secs()
+                )))
+            });
+        if let Err(e) = closed {
+            let which = match number {
+                Some(number) => format!("pull request #{number}"),
+                None => format!("a pull request from the branch {branch}"),
+            };
+            tracing::warn!(
+                domain = %domain,
+                "{}: {which} for {domain} may still be open although its change is made; close it on GitHub: {e}",
+                log_name(HomeKey::Evolve)
+            );
         }
-        Ok(())
     }
 }

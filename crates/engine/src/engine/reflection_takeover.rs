@@ -57,9 +57,45 @@ const ASK_EVERY: Duration = Duration::from_secs(300);
 /// How long a swap waits for an index pass that runs.
 const SWAP_WAIT: Duration = Duration::from_secs(30);
 
+/// How long the end of a move of the evolve home waits for GitHub to close a
+/// pull request nobody needs any more.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
+
 /// How often a caller who waits for another step looks whether the record
 /// answers it already.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// Whether a pull request of ours, whose number the record does not hold, may
+/// be open while the new home is on GitHub already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SparePullRequest {
+    /// Its answer may be lost, so GitHub is asked.
+    MayBeOpen,
+    /// There is none, so there is nothing to ask.
+    None,
+}
+
+/// Remember `branch`, so a later pass deletes it, and log a failure. Answers
+/// `false` only when GitHub says that there is no such branch.
+async fn note_own_branch(
+    domain: &str,
+    key: HomeKey,
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+    dir: &Path,
+    branch: &str,
+) -> bool {
+    takeover::note_branch(provider, spec, dir, branch)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(
+                domain = %domain,
+                "{}: the branch {branch} may stay on GitHub, because GitHub did not say what it holds: {e}",
+                log_name(key)
+            );
+            true
+        })
+}
 
 /// What an admin decides for a backup that is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1546,6 +1582,7 @@ impl Engine {
     /// a failure with the same branch name, which finds what an earlier call
     /// did.
     async fn change_home(&self, domain: &str, key: HomeKey, actor: &ShareActor) -> Result<()> {
+        let mut spare = SparePullRequest::MayBeOpen;
         {
             let lock = self.origin_lock(domain);
             let _guard = lock.lock().await;
@@ -1586,19 +1623,16 @@ impl Engine {
                 // After the step is saved: without it a retry would send the
                 // change again.
                 let branch = record.branch.as_deref().unwrap_or_default();
-                if let Err(e) = takeover::note_branch(provider, &spec, &dir, branch).await {
-                    tracing::warn!(
-                        domain = %domain,
-                        "{}: the branch {branch} may stay on GitHub, because GitHub did not say what it holds: {e}",
-                        log_name(key)
-                    );
+                if !note_own_branch(domain, key, provider, &spec, &dir, branch).await {
+                    // As after a direct commit.
+                    spare = SparePullRequest::None;
                 }
             }
             if record.step != Step::HomeLanded {
                 return Ok(());
             }
         }
-        self.pull_new_home(domain, key).await
+        self.pull_new_home(domain, key, spare).await
     }
 
     /// Send the change of the MANIFEST and answer the record of what became
@@ -1671,7 +1705,12 @@ impl Engine {
     /// takeover and ends a move of the evolve home. An error says why the home
     /// is still not here. A home that moved on since ends the takeover or the
     /// move.
-    async fn pull_new_home(&self, domain: &str, key: HomeKey) -> Result<()> {
+    async fn pull_new_home(
+        &self,
+        domain: &str,
+        key: HomeKey,
+        spare: SparePullRequest,
+    ) -> Result<()> {
         let entry = self.domain_entry(domain)?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let provider = self.resolve_origin_provider()?;
@@ -1692,7 +1731,7 @@ impl Engine {
         self.origin_update_one(domain, &entry).await?;
         let is_here = match key {
             HomeKey::Reflection => self.names_this_instance_home(domain),
-            HomeKey::Evolve => self.finish_evolve_home_move(domain, &record).await?,
+            HomeKey::Evolve => self.finish_evolve_home_move(domain, &record, spare).await?,
         };
         if is_here {
             // An earlier pull may have brought it.
@@ -1757,7 +1796,9 @@ impl Engine {
                 ..record.clone()
             };
             if self.move_takeover_step(&dir, &record.step, &next)? {
-                self.pull_new_home(domain, key).await?;
+                // Merged or closed, so none is left.
+                self.pull_new_home(domain, key, SparePullRequest::None)
+                    .await?;
             }
         } else {
             self.end_takeover_unchanged(domain, &dir, record, Step::Declined)?;
@@ -1858,7 +1899,10 @@ impl Engine {
                 }
                 let finished = match key {
                     HomeKey::Reflection => Ok(false),
-                    HomeKey::Evolve => self.finish_evolve_home_move(&domain, &record).await,
+                    HomeKey::Evolve => {
+                        let spare = SparePullRequest::MayBeOpen;
+                        self.finish_evolve_home_move(&domain, &record, spare).await
+                    }
                 };
                 if matches!(finished, Ok(true)) || asked(key) {
                     continue;

@@ -143,6 +143,14 @@ async fn a_direct_move_changes_one_line_and_is_done() {
     assert_eq!(b.local_manifest(), after);
     assert_eq!(mock.proposal_body(1), None);
     assert!(!record_file(&b).exists(), "no record of a takeover");
+    // No branch was made. That is asked before the commit and noted after it,
+    // and the end of the move asks nothing.
+    let calls = mock.calls();
+    let ours = calls
+        .iter()
+        .filter(|c| c.starts_with("branch_ref:crystalline/evolve-home"));
+    assert_eq!(ours.count(), 2, "{calls:?}");
+    assert!(!calls.contains(&"list_open_proposals".to_string()));
 }
 
 /// The start of the API answers at the first step and goes on by itself.
@@ -266,6 +274,147 @@ async fn a_change_made_by_hand_is_done_and_closes_ours() {
             logs.lines()
         );
     }
+}
+
+/// The branches this server remembers to delete later.
+fn noted_branches(b: &Instance) -> PathBuf {
+    b.state_dir().join("reflections-takeover-branches.json")
+}
+
+/// A move whose pull request was opened and whose answer was lost. Answers the
+/// branch.
+async fn lost_answer(b: &Instance, step: &str) -> String {
+    assert_eq!(b.move_home().await["number"], 1);
+    std::fs::remove_file(noted_branches(b)).unwrap();
+    patch_step(b, json!({"name": step}));
+    move_branch(b)
+}
+
+/// An ordinary pull brings the change somebody made by hand, before this
+/// server knows of its pull request.
+#[tokio::test]
+async fn a_pull_request_whose_answer_was_lost_is_closed_too() {
+    for (step, close_fails) in [
+        ("sending_home", false),
+        ("sending_home", true),
+        ("home_landed", false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_off("");
+        let b = connected(tmp.path(), &mock).await;
+        let branch = lost_answer(&b, step).await;
+        put_manifest(&mock, off(OTHER, ""));
+        b.pull().await;
+        if close_fails {
+            mock.fail_close_proposal(1);
+        }
+        let (logs, _capture) = crate::support::capture_logs();
+        assert_moved(&b, &b.move_pass_at(Instant::now()).await);
+        assert!(
+            mock.calls().contains(&"close_proposal:1".to_string()),
+            "{step}"
+        );
+        assert_eq!(
+            logs.any_contains("pull request #1 for eng may still be open"),
+            close_fails,
+            "{step}: {:?}",
+            logs.lines()
+        );
+        if close_fails {
+            // A person closes it, and the branch still goes.
+            mock.set_proposal_state(1, ProposalState::Declined);
+        }
+        b.move_pass_at(later() + Duration::from_secs(3600)).await;
+        assert_eq!(mock.branch_commit(&branch), None, "{step}");
+    }
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_whose_answer_was_lost_leaves_no_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_off("");
+    let b = connected(tmp.path(), &mock).await;
+    let branch = lost_answer(&b, "sending_home").await;
+    merge(&mock, 1, &branch);
+    b.pull().await;
+    assert_moved(&b, &b.move_pass_at(Instant::now()).await);
+    b.move_pass_at(later() + Duration::from_secs(3600)).await;
+    assert_eq!(mock.branch_commit(&branch), None);
+    let calls = mock.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("close_proposal")),
+        "{calls:?}"
+    );
+}
+
+/// GitHub cannot say whether there is one: the log names the branch.
+#[tokio::test]
+async fn a_failed_look_for_the_pull_request_does_not_keep_the_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_off("");
+    let b = connected(tmp.path(), &mock).await;
+    let branch = lost_answer(&b, "sending_home").await;
+    put_manifest(&mock, off(OTHER, ""));
+    b.pull().await;
+    mock.fail_open_proposals();
+    let (logs, _capture) = crate::support::capture_logs();
+    assert_moved(&b, &b.move_pass_at(Instant::now()).await);
+    let says = format!("a pull request from the branch {branch} for eng may still be open");
+    assert!(logs.any_contains(&says), "{:?}", logs.lines());
+}
+
+/// The pull request waits while somebody made its change by hand and an
+/// ordinary pull brought it.
+async fn changed_by_hand(tmp: &Path, mock: &Arc<MockProvider>) -> Instance {
+    let b = connected(tmp, mock).await;
+    b.move_home().await;
+    put_manifest(mock, off(OTHER, ""));
+    b.pull().await;
+    b
+}
+
+/// The server stops right before the pull request is closed, or right after.
+#[tokio::test]
+async fn a_crash_around_the_close_leaves_no_pull_request_open() {
+    for call in ["proposal_state", "close_proposal"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_off("");
+        let b = changed_by_hand(tmp.path(), &mock).await;
+        let hold = mock.hold_next(call);
+        let eng = b.eng.clone();
+        let pass = tokio::spawn(async move { eng.reflection_restore_tick(Instant::now()).await });
+        hold.reached.notified().await;
+        pass.abort();
+        let _ = pass.await;
+        assert_eq!(move_record(&b)["step"]["name"], "waiting_merge", "{call}");
+        let b = restarted(b, &mock).await;
+        assert_moved(&b, &b.move_pass().await);
+        let closes = mock.calls();
+        let closes = closes.iter().filter(|c| *c == "close_proposal:1").count();
+        assert_eq!(closes, 1, "{call}");
+    }
+}
+
+/// GitHub takes the question and never answers it.
+#[tokio::test]
+async fn a_github_that_hangs_does_not_keep_the_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_off("");
+    let b = changed_by_hand(tmp.path(), &mock).await;
+    let _hold = mock.hold_next("proposal_state");
+    let (logs, _capture) = crate::support::capture_logs();
+    tokio::time::pause();
+    let pass = b.eng.reflection_restore_tick(Instant::now());
+    tokio::time::timeout(Duration::from_secs(60), pass)
+        .await
+        .expect("the pass hangs behind GitHub");
+    tokio::time::resume();
+    assert_moved(&b, &b.move_status().await);
+    assert!(
+        logs.any_contains("pull request #1 for eng may still be open"),
+        "{:?}",
+        logs.lines()
+    );
 }
 
 #[tokio::test]
@@ -638,6 +787,9 @@ async fn neither_a_start_nor_a_cancel_hangs_behind_a_restore() {
             .unwrap()
     });
     hold.reached().await;
+    let status = b.move_status().await;
+    assert_eq!(status["can_cancel"], false, "{status}");
+    assert_eq!(b.move_rows().await[0]["can_cancel"], false);
     let at_once = Duration::from_secs(10);
     let refused = tokio::time::timeout(at_once, b.cancel_move("ada")).await;
     assert_eq!(
@@ -653,6 +805,7 @@ async fn neither_a_start_nor_a_cancel_hangs_behind_a_restore() {
     hold.release();
     restore.await.unwrap();
     assert_taken_over(&b).await;
+    assert_eq!(b.move_status().await["can_cancel"], true);
     let status = b.cancel_move("ada").await.unwrap();
     assert_eq!(status["step"], "declined", "{status}");
 }
@@ -944,6 +1097,8 @@ async fn every_reason_against_a_move_is_a_sentence() {
     let status = b.move_status().await;
     let refusal = status["refusal"].as_str().unwrap_or_default();
     assert!(refusal.contains("being renamed"), "{status}");
+    assert_eq!(b.try_move(HOME).await.unwrap_err(), refusal);
+    assert!(!move_file(&b).exists());
     hold.release();
     rename.await.unwrap().unwrap();
     b.eng

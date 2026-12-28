@@ -747,6 +747,17 @@ pub struct MockProvider {
     inner: Mutex<Inner>,
     /// Set through `MockProvider::before_next`.
     before: Mutex<Option<(&'static str, Hook)>>,
+    /// Set through `MockProvider::hold_next`.
+    held: Mutex<Option<(&'static str, Arc<CallHold>)>>,
+}
+
+/// A call of a `MockProvider` that waits in the middle.
+#[derive(Default)]
+pub struct CallHold {
+    /// The call waits.
+    pub reached: tokio::sync::Notify,
+    /// Let it go on.
+    pub release: tokio::sync::Notify,
 }
 
 type Hook = Box<dyn FnOnce(&MockProvider) + Send>;
@@ -767,6 +778,7 @@ impl MockProvider {
                 ..Inner::default()
             }),
             before: Mutex::new(None),
+            held: Mutex::new(None),
         }
     }
 
@@ -1189,6 +1201,27 @@ impl MockProvider {
         hook: impl FnOnce(&MockProvider) + Send + 'static,
     ) {
         *self.before.lock().unwrap() = Some((call, Box::new(hook)));
+    }
+
+    /// Holds the next `call`: `proposal_state` before it is answered,
+    /// `close_proposal` after the pull request is closed. A test drops its
+    /// caller there, as a crash would, or lets GitHub never answer.
+    pub fn hold_next(&self, call: &'static str) -> Arc<CallHold> {
+        let hold = Arc::new(CallHold::default());
+        *self.held.lock().unwrap() = Some((call, hold.clone()));
+        hold
+    }
+
+    async fn holding(&self, call: &str) {
+        let held = self
+            .held
+            .lock()
+            .unwrap()
+            .take_if(|(wanted, _)| *wanted == call);
+        if let Some((_, hold)) = held {
+            hold.reached.notify_one();
+            hold.release.notified().await;
+        }
     }
 
     fn answering(&self, call: &str) {
@@ -1712,22 +1745,25 @@ impl Provider for MockProvider {
 
     async fn close_proposal(&self, _origin: &OriginSpec, number: u64) -> Result<(), RemoteError> {
         self.answering("close_proposal");
-        let mut inner = self.inner.lock().unwrap();
-        // Logged before the failure check, like every other call here, so an
-        // injected failure still leaves a trace of the attempt.
-        inner.calls.push(format!("close_proposal:{number}"));
-        if inner.close_failures.contains(&number) {
-            return Err(RemoteError::api(
-                500,
-                format!("injected close failure for {number}"),
-            ));
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // Logged before the failure check, like every other call here, so
+            // an injected failure still leaves a trace of the attempt.
+            inner.calls.push(format!("close_proposal:{number}"));
+            if inner.close_failures.contains(&number) {
+                return Err(RemoteError::api(
+                    500,
+                    format!("injected close failure for {number}"),
+                ));
+            }
+            // A merged one stays merged.
+            if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
+                inner
+                    .proposal_states
+                    .insert(number, ProposalState::Declined);
+            }
         }
-        // A merged one stays merged.
-        if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
-            inner
-                .proposal_states
-                .insert(number, ProposalState::Declined);
-        }
+        self.holding("close_proposal").await;
         Ok(())
     }
 
@@ -1812,6 +1848,7 @@ impl Provider for MockProvider {
         number: u64,
     ) -> Result<ProposalState, RemoteError> {
         self.answering("proposal_state");
+        self.holding("proposal_state").await;
         let inner = self.inner.lock().unwrap();
         inner
             .proposal_states
