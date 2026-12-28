@@ -1198,7 +1198,7 @@ function useSources(
             key={sourceKey(domain, source)}
             pageDomain={domain}
             source={source}
-            className="flex items-center gap-2 px-1 py-0.5"
+            className="px-1 py-0.5"
           />
         ))}
         {hidden > 0 && (

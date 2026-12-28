@@ -16,7 +16,7 @@ function row(source: SourceView) {
   render(
     <MemoryRouter>
       <ul>
-        <SourceRow pageDomain="eng" source={source} className="" />
+        <SourceRow pageDomain="eng" source={source} />
       </ul>
     </MemoryRouter>,
   );
@@ -80,5 +80,14 @@ describe("a source row", () => {
     const link = screen.getByRole("link", { name: "Deploy runbook" });
     expect(link).toHaveAttribute("href", "/d/eng/e/runbooks/deploy");
     expect(link).not.toHaveAttribute("target");
+  });
+
+  it("gives a long title its own line instead of squeezing the words beside it", () => {
+    const note = "corp comes from team, which did not answer";
+    row({ ...CONNECTED, state: "unavailable", webUrl: null, note });
+    expect(screen.getByRole("listitem")).toHaveClass("flex", "flex-wrap");
+    // A name or a note without a place to break still breaks.
+    expect(screen.getByText("corp")).toHaveClass("wrap-anywhere");
+    expect(screen.getByText(`${note}.`)).toHaveClass("wrap-anywhere");
   });
 });

@@ -852,7 +852,6 @@ function QueueRow({
               key={sourceKey(domain, source)}
               pageDomain={domain}
               source={source}
-              className="flex items-center gap-2"
             />
           ))}
         </ul>

@@ -186,7 +186,8 @@ export function CopyAddress({ address }: { address: string }) {
   const [said, say] = useSaid();
 
   return (
-    <span className="inline-flex items-center gap-1">
+    // It keeps its width beside a long address, so the answer stays one line.
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
       <IconButton
         label="Copy crystalline:// address"
         icon={Copy}

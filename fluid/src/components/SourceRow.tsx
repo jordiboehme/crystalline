@@ -24,12 +24,12 @@ const LINK =
 export function SourceRow({
   pageDomain,
   source,
-  className,
+  className = "",
 }: {
   /** The domain of the page the source belongs to. */
   pageDomain: string;
   source: SourceView;
-  className: string;
+  className?: string;
 }): ReactElement {
   // The server names another domain by the local name it is reached by.
   const domain = source.domain ?? pageDomain;
@@ -48,7 +48,8 @@ export function SourceRow({
     </>
   );
   return (
-    <li className={className}>
+    // The row wraps, so a long title does not break the words beside it.
+    <li className={`flex flex-wrap items-center gap-x-2 ${className}`}>
       {source.webUrl !== null ? (
         <a
           href={source.webUrl}
