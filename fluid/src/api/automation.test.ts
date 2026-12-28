@@ -97,6 +97,21 @@ describe("runUsageSentence", () => {
       [model({ cost_microusd: 4_000, billing: "plan" })],
       "120,000 tokens, on a Claude plan (less than $0.01 at API prices)",
     ],
+    [
+      "exactly one cent",
+      [model({ cost_microusd: 10_000 })],
+      "120,000 tokens, about $0.01",
+    ],
+    [
+      "just below one cent",
+      [model({ cost_microusd: 9_999 })],
+      "120,000 tokens, less than $0.01",
+    ],
+    [
+      "a large run",
+      [small(12_345_678, 1_234_500_000)],
+      "12,345,678 tokens, about $1,234.50",
+    ],
     ["one token", [small(1, null)], "1 token"],
   ])("words %s", (_, usage, sentence) => {
     expect(runUsageSentence(run(usage))).toBe(sentence);

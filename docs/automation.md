@@ -285,7 +285,7 @@ The last row is a machine where a person signed in with `/login`. The runner can
 
 After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also while the loop is held after two runs that wrote without finishing.
 
-When Claude Code says why a session failed, the recorded summary ends with `Claude Code said:` and that message, on one line and cut to 300 bytes. At a plan limit Claude Code ends with an error such as `You've hit your session limit · resets 3:45pm`. The run is recorded as failed with that sentence, and the loop waits 5 minutes up to 6 hours as after any failed run. Account numbers, AWS resource names and keys in the message are hidden, and everyone who may run the loop can read it. `crystalline <loop> run` also prints it on stderr. The text of the pull request does not carry the message.
+When Claude Code says why a session failed, the recorded summary ends with `Claude Code said:` and that message, on one line and cut to 300 bytes. At a plan limit Claude Code ends with an error such as `You've hit your session limit · resets 3:45pm`. The run is recorded as failed with that sentence, and the loop waits 5 minutes up to 6 hours as after any failed run. The runner hides three things in the message: a word with an API key that starts with `sk-`, a word with an AWS resource name (`arn:`) and a word with 12 or more digits in a row. Everything else in the message is stored as Claude Code wrote it, and everyone who may run the loop can read it. `crystalline <loop> run` also prints it on stderr. The text of the pull request does not carry the message.
 
 A stop signal (SIGTERM or Ctrl-C) stops the agent, records the run as failed and releases the lease. All of it ends within about 25 seconds, so a Kubernetes pod with the default grace period of 30 seconds records its run. A run that cannot record leaves a lease that goes stale by itself within 5 minutes.
 
@@ -457,9 +457,9 @@ The Reflection home shows "Last reflected" with the time, the runner and the out
 Both screens show what the last run used on a line of its own, when the run reported it:
 
 - `120,000 tokens, about $0.42` for a run paid per call, and for a run that did not say how it is paid
-- `120,000 tokens, on a Claude plan (about $0.42 at API prices)` for a run on a Claude plan
+- `120,000 tokens, on a Claude plan (about $0.42 at API prices)` for a run on a Claude plan. Every model of the run must be on a plan for this form
 - `120,000 tokens` or `120,000 tokens, on a Claude plan` when no cost is known
 
-The tokens are all input, output and cache tokens of all models added up. The cost is an estimate. It is shown only when every model of the run has one, and below one cent it reads "less than $0.01".
+The tokens are all input, output and cache tokens of all models added up. When a model did not name one kind of tokens, that kind is not in the sum. The cost is an estimate. It is shown only when every model of the run has one, and below one cent it reads "less than $0.01".
 
 What you see depends on your rights. A reader sees the last run without its summary, its pull request and what it used. Someone who may run the loop also sees the summary, the pull request, what the run used and the counts. A Reflection contributor without the right to the knowledge sees no "Last reflected" line. The webhook state shows only for a domain manager or an admin.
