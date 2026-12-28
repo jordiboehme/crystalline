@@ -983,14 +983,11 @@ impl Engine {
             .filter(|(_, entry)| entry.is_virtual())
             .map(|(name, _)| (name.clone(), json!(table.canonical(name).unwrap_or(name))))
             .collect();
-        let registered: Vec<String> = self
-            .config
-            .read()
-            .unwrap()
-            .domains
-            .keys()
-            .cloned()
-            .collect();
+        // What this engine serves, a domain it took in after its start
+        // included: `status`, `doctor` and the bridge compare with it. Only
+        // the machine owner reads this report (ctl `status`), so no name is
+        // held back here.
+        let registered = self.known_domain_names();
         let mut activity = self.activity.lock().unwrap().snapshot_json();
         if let Value::Object(map) = &mut activity {
             // Both backlogs: what the embed worker still has to do (R55).

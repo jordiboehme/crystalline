@@ -1755,6 +1755,9 @@ pub struct Engine {
     // And a hold on the next adoption between its plan and its renames.
     #[cfg(any(test, feature = "testing"))]
     adoption_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next take-in of a look at the config file.
+    #[cfg(any(test, feature = "testing"))]
+    take_in_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
     #[cfg(any(test, feature = "testing"))]
     rename_hold:
         std::sync::Mutex<Option<(crate::rename::RenameStep, Arc<crate::rename::RenameHold>)>>,
@@ -3062,6 +3065,8 @@ impl Engine {
             join_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             adoption_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            take_in_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             rename_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -9358,29 +9363,14 @@ impl Engine {
     }
 
     /// Re-read the global config from disk looking for a domain registered
-    /// after this engine started. A hit is cached in `discovered_domains` and,
-    /// for a file domain on the daemon, reported over `watch_tx` so the watcher
-    /// starts watching its root without a restart. A virtual domain has no root,
-    /// so it is cached but never watched. `None` when the file could not be
-    /// read, too: the name is not found, the log has the reason, and
-    /// [`Engine::unknown_domain_error`] tells the machine owner.
+    /// after this engine started. A hit is served from now on and, for a file
+    /// domain on the daemon, watched ([`Engine::take_in`]). `None` when the
+    /// file could not be read, too: the name is not found, the log has the
+    /// reason, and [`Engine::unknown_domain_error`] tells the machine owner.
     fn refresh_domain(&self, name: &str) -> Option<DomainEntry> {
         let fresh = self.reread_config().ok()?;
         let entry = fresh.domains.get(name)?.clone();
-        // Before the domain is served: kept texts left under its name
-        // belong to an earlier domain of that name.
-        self.set_aside_kept_for_discovered(name);
-        self.discovered_domains
-            .write()
-            .unwrap()
-            .insert(name.to_string(), entry.clone());
-        self.mark_names_stale();
-        if let Some(tx) = &self.watch_tx
-            && let Some(root) = entry.file_path()
-            && !entry.is_virtual()
-        {
-            let _ = tx.send(WatchEvent::Add(name.to_string(), root));
-        }
+        self.take_in(name, &entry, true);
         Some(entry)
     }
 
@@ -9660,9 +9650,9 @@ impl Engine {
     /// nothing found here is cached or watched.
     ///
     /// **This is what a listing iterates.** The CLI's `domain add` registers a
-    /// domain by editing the config file from another process and, with a
-    /// daemon running, only asks it to sync the new name; the daemon's
-    /// snapshot never learns of it. A listing drawn from the snapshot alone
+    /// domain by editing the config file from another process, and a daemon
+    /// that runs takes it in at its next look ([`Engine::look_at_config`]),
+    /// never into its snapshot. A listing drawn from the snapshot alone
     /// therefore omitted a domain every named verb resolved and every search
     /// hit, until the daemon restarted - which is what Fluid's home screen and
     /// the `list_domains` tool showed a user who had just added one.
@@ -9724,28 +9714,24 @@ impl Engine {
         self.known_domain_names_where(|_| true)
     }
 
-    /// The names of [`Engine::known_domain_names`] that `keep` accepts: the
-    /// one place that reads its two tiers, so [`Engine::knows_domain`] can
-    /// never disagree with it.
+    /// The names of [`Engine::known_domain_names`] that `keep` accepts, each
+    /// once: a settings change can bring a discovered domain into the snapshot
+    /// as well. The one place that reads the two tiers, so
+    /// [`Engine::knows_domain`] can never disagree with it.
     fn known_domain_names_where(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .config
-            .read()
-            .unwrap()
+        let config = self.config.read().unwrap();
+        let discovered = self.discovered_domains.read().unwrap();
+        config
             .domains
             .keys()
+            .chain(
+                discovered
+                    .keys()
+                    .filter(|name| !config.domains.contains_key(*name)),
+            )
             .filter(|name| keep(name))
             .cloned()
-            .collect();
-        names.extend(
-            self.discovered_domains
-                .read()
-                .unwrap()
-                .keys()
-                .filter(|name| keep(name))
-                .cloned(),
-        );
-        names
+            .collect()
     }
 
     /// Forget a domain removed by `domain remove` while this engine is live:
@@ -10399,6 +10385,8 @@ mod backup_editors;
 pub use backup_editors::DisplayNames;
 mod close_folders;
 pub use close_folders::FolderProbe;
+mod config_look;
+pub use config_look::ConfigLook;
 mod configure;
 mod content_frontmatter;
 mod context;

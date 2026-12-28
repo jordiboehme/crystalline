@@ -2,13 +2,14 @@
 //!
 //! A background job (the origin poll, the Reflection backup, the host lock
 //! heartbeat, a co-editing save, a sealed secret read, a read of the config
-//! file) that fails for one key writes WARN `<job> failing` the first time,
-//! with `job`, `key` and `error`. While it keeps failing it writes WARN
-//! `<job> still failing` at most once an hour, with `since` and `failures`,
-//! and DEBUG `<job> failing again` in between. The first success after a
-//! failure writes INFO `<job> recovered` with `failures` and `since`. The
-//! decisions are [`crystalline_core::log_limit::FailureTrack`]'s; this type
-//! words the lines.
+//! file, the folder of a new domain) that fails for one key writes WARN
+//! `<job> failing` the first time, with `job`, `key` and `error`. While it
+//! keeps failing it writes WARN `<job> still failing` at most once an hour,
+//! with `since` and `failures`, and DEBUG `<job> failing again` in between.
+//! The first success after a failure writes INFO `<job> recovered` with
+//! `failures` and `since`. The decisions are
+//! [`crystalline_core::log_limit::FailureTrack`]'s; this type words the
+//! lines.
 
 use std::time::Instant;
 

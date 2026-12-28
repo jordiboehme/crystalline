@@ -897,7 +897,9 @@ pub(crate) fn print_domain_add_no_sync(
         if let Some(shadowed) = shadowed {
             println!("{}", crystalline_core::names::shadowed_note(shadowed, name));
         }
-        println!("Not synced (--no-sync); run: crystalline sync --domain {name}");
+        println!(
+            "Not synced (--no-sync). A running daemon indexes it soon; without one run: crystalline sync --domain {name}"
+        );
     }
 }
 

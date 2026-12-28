@@ -239,6 +239,11 @@ pub const NLI_LOAD_HOLD_ENV: &str = "CRYSTALLINE_TEST_NLI_LOAD_HOLD_SECS";
 /// `test_parent_gone` in the service crate's daemon.
 pub const TEST_PARENT_PID_ENV: &str = "CRYSTALLINE_TEST_PARENT_PID";
 
+/// The test-only variable that sets how often a daemon looks at its config
+/// file, in milliseconds; `0` turns the look off. See `config_look_every` in
+/// the service crate's daemon.
+pub const TEST_CONFIG_LOOK_ENV: &str = "CRYSTALLINE_TEST_CONFIG_LOOK_MS";
+
 /// Variables that live outside the settings registry and are read elsewhere.
 /// They are skipped silently rather than warned about, so a legitimate
 /// deployment does not get a spurious warning for a variable Crystalline
@@ -334,6 +339,9 @@ pub const RESERVED_VARS: &[&str] = &[
     // service crate's daemon): every test child carries it, so it is
     // reserved like the two above. Only a debug build reads it.
     TEST_PARENT_PID_ENV,
+    // The pace of the daemon's look at its config file (`config_look_every`
+    // in the service crate's daemon). Only a debug build reads it.
+    TEST_CONFIG_LOOK_ENV,
     // The install-channel marker (see [`CHANNEL_ENV`]): the mcpb
     // manifest sets it so the degraded status server can tell the Desktop
     // extension apart from a plain install. It is read straight from the
@@ -1881,6 +1889,7 @@ mod tests {
             ),
             ("CRYSTALLINE_TEST_DAEMON_TASK", "missing"),
             (TEST_PARENT_PID_ENV, "1"),
+            (TEST_CONFIG_LOOK_ENV, "0"),
         ])
         .unwrap();
         assert!(

@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::control::serve_ctl;
-use crate::engine::{Engine, WatchEvent};
+use crate::engine::{ConfigLook, Engine, WatchEvent};
 use crate::instance::{acquire_ownership_after_standalone, read_mode_line};
 use crate::mcp::McpServer;
 use crate::overlay;
@@ -86,7 +86,7 @@ const COPYRIGHT_LINE: &str = concat!(
 /// does, so the two spellings cannot drift apart unnoticed.
 pub const COPYRIGHT_HOLDER: &str = "Copyright (C) 2026 Jordi Böhme";
 
-pub use crate::overlay::{PARK_BLOCKING_ENV, TEST_PARENT_PID_ENV};
+pub use crate::overlay::{PARK_BLOCKING_ENV, TEST_CONFIG_LOOK_ENV, TEST_PARENT_PID_ENV};
 
 /// How long a daemon parks one `spawn_blocking` task at startup, from
 /// [`PARK_BLOCKING_ENV`], or `None`.
@@ -153,6 +153,23 @@ async fn test_parent_gone() -> &'static str {
 #[cfg(not(debug_assertions))]
 async fn test_parent_gone() -> &'static str {
     futures::future::pending().await
+}
+
+/// How often the daemon looks at its config file for a domain it gained.
+const CONFIG_LOOK: Duration = Duration::from_secs(5);
+
+/// [`CONFIG_LOOK`], or what [`TEST_CONFIG_LOOK_ENV`] says: another pace, or
+/// no look at all (`None`) for a test that needs a domain in the file which
+/// the daemon does not serve. Only a debug build has the read.
+fn config_look_every() -> Option<Duration> {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var(TEST_CONFIG_LOOK_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+    {
+        return (ms > 0).then(|| Duration::from_millis(ms));
+    }
+    Some(CONFIG_LOOK)
 }
 
 /// How long a stop waits for the last metrics. A receiver that needs longer
@@ -1248,6 +1265,18 @@ pub async fn run_serve(
         let rx = shared.watch();
         tokio::spawn(async move {
             run_source_poller(e, SOURCE_POLL, SOURCE_LOOK, rx).await;
+        });
+    }
+
+    // The look at the config file: a domain it gained is served, watched and
+    // synced with nobody naming it. The names this start covers are taken
+    // here, beside the watcher's.
+    if let Some(every) = config_look_every() {
+        let e = engine.clone();
+        let look = ConfigLook::new(engine.config().domains.into_keys());
+        let rx = shared.watch();
+        tokio::spawn(async move {
+            run_config_look(e, look, every, rx).await;
         });
     }
 
@@ -2392,7 +2421,9 @@ fn drain_overflow(
 /// `new_roots` carries domains discovered after startup (see
 /// `Engine::domain_root`'s fresh-config fallback): a `domain add` while this
 /// daemon is running adds a watch here without a restart, and a `domain
-/// remove` drops one the same way.
+/// remove` drops one the same way. The watcher's own list holds only domains
+/// whose watch is armed, so an `Add` for a folder that could not be watched
+/// before tries again.
 ///
 /// Ordering invariant: a watch is always armed before the matching sync scans
 /// the same root, never after. On Linux inotify reports only events registered
@@ -2429,13 +2460,13 @@ async fn run_watcher(
     for (name, root) in startup {
         match engine.claim_host(&name, take_over).await {
             Ok(HostClaim::Acquired { .. }) => {
-                if let Err(err) = watcher.watch(&root, RecursiveMode::Recursive) {
-                    tracing::warn!(
+                match watcher.watch(&root, RecursiveMode::Recursive) {
+                    Ok(()) => domains.push((name, root)),
+                    Err(err) => tracing::warn!(
                         "could not watch domain '{name}' at {}: {err}",
                         root.display()
-                    );
+                    ),
                 }
-                domains.push((name, root));
             }
             Ok(HostClaim::HeldByOther(host)) => {
                 tracing::info!(
@@ -2460,7 +2491,9 @@ async fn run_watcher(
             _ = wait_true(&mut shutdown) => break,
             event = new_roots.recv() => {
                 match event {
-                    Some(WatchEvent::Add(name, _)) if domains.iter().any(|(n, _)| *n == name) => {
+                    Some(WatchEvent::Add(name, root))
+                        if domains.iter().any(|(n, r)| *n == name && *r == root) =>
+                    {
                         // A domain this daemon watches already and took back
                         // from another instance: its watch never stopped, but
                         // what changed on disk while another host held it was
@@ -2470,49 +2503,49 @@ async fn run_watcher(
                         }
                     }
                     Some(WatchEvent::Add(name, root)) => {
-                        if !domains.iter().any(|(n, _)| *n == name) {
-                            // Claim the host lock before arming, as at startup: a
-                            // domain another live instance hosts is not watched
-                            // here and is served read-from-database only.
-                            match engine.claim_host(&name, false).await {
-                                Ok(HostClaim::Acquired { .. }) => {
-                                    let armed = match watcher.watch(&root, RecursiveMode::Recursive) {
-                                        Ok(()) => true,
-                                        Err(err) => {
-                                            tracing::warn!("could not watch new domain '{name}' at {}: {err}", root.display());
-                                            false
-                                        }
-                                    };
-                                    domains.push((name.clone(), root));
-                                    // Catch-up sync now that the watch is armed:
-                                    // it closes the window between the ctl sync
-                                    // that discovered this domain and the watch
-                                    // going live, during which an external write
-                                    // would be invisible to inotify. Reuses the
-                                    // engine sync path the debounced arm below
-                                    // uses, so lock discipline and idempotency are
-                                    // unchanged.
-                                    if armed {
-                                        if let Err(err) = engine.sync(Some(name.as_str())).await {
-                                            tracing::warn!("catch-up sync of new domain '{name}' failed: {err}");
-                                        }
-                                        if !engine.request_embed()
-                                            && let Err(err) = engine.embed_pending().await
-                                        {
-                                            tracing::warn!("catch-up embed of new domain '{name}' failed: {err}");
-                                        }
-                                    }
+                        // The name came back with another folder: the watch
+                        // of the old one goes.
+                        if let Some(pos) = domains.iter().position(|(n, _)| *n == name) {
+                            let (_, old) = domains.remove(pos);
+                            let _ = watcher.unwatch(&old);
+                        }
+                        // Claim the host lock before arming, as at startup: a
+                        // domain another live instance hosts is not watched
+                        // here and is served read-from-database only.
+                        match engine.claim_host(&name, false).await {
+                            Ok(HostClaim::Acquired { .. }) => {
+                                match watcher.watch(&root, RecursiveMode::Recursive) {
+                                    Ok(()) => domains.push((name.clone(), root)),
+                                    Err(err) => tracing::warn!(
+                                        "could not watch new domain '{name}' at {}: {err}",
+                                        root.display()
+                                    ),
                                 }
-                                Ok(HostClaim::HeldByOther(host)) => {
-                                    tracing::info!(
-                                        "new domain '{name}' is hosted by {} (instance {}); not watching, serving read-from-database only",
-                                        host.label,
-                                        host.instance_id
-                                    );
+                                // Catch-up sync now that the watch is armed: it
+                                // closes the window between the sync that
+                                // discovered this domain and the watch going
+                                // live, during which an external write would be
+                                // invisible to inotify. It runs without a watch
+                                // too: a domain taken back from another
+                                // instance is walked in any case.
+                                if let Err(err) = engine.sync(Some(name.as_str())).await {
+                                    tracing::warn!("catch-up sync of new domain '{name}' failed: {err}");
                                 }
-                                Err(err) => {
-                                    tracing::warn!("could not claim host for new domain '{name}': {err}; not watching");
+                                if !engine.request_embed()
+                                    && let Err(err) = engine.embed_pending().await
+                                {
+                                    tracing::warn!("catch-up embed of new domain '{name}' failed: {err}");
                                 }
+                            }
+                            Ok(HostClaim::HeldByOther(host)) => {
+                                tracing::info!(
+                                    "new domain '{name}' is hosted by {} (instance {}); not watching, serving read-from-database only",
+                                    host.label,
+                                    host.instance_id
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!("could not claim host for new domain '{name}': {err}; not watching");
                             }
                         }
                     }
@@ -4162,6 +4195,26 @@ pub async fn run_source_poller(
     }
 }
 
+/// Look at the config file every `every` until shutdown
+/// ([`Engine::look_at_config`]). A shutdown ends the wait between two looks
+/// and never drops a look halfway: one that still syncs goes on until it is
+/// done or the process exits, as the watcher's sync does. The next look
+/// starts `every` after the last one ended, so two never overlap.
+async fn run_config_look(
+    engine: Arc<Engine>,
+    mut look: ConfigLook,
+    every: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = wait_true(&mut shutdown) => break,
+            _ = tokio::time::sleep(every) => {}
+        }
+        engine.look_at_config(&mut look).await;
+    }
+}
+
 async fn run_origin_poller(engine: Arc<Engine>, mut shutdown: watch::Receiver<bool>) {
     let mut ticker = tokio::time::interval(POLLER_HEARTBEAT);
     loop {
@@ -5252,6 +5305,105 @@ mod tests {
         let _ = stop.send(true);
         let _ = watcher.await;
         assert!(walked, "the domain taken back is walked once");
+    }
+
+    /// A domain whose folder could not be watched is armed by the next `Add`:
+    /// a file written there afterwards is indexed with no one asking.
+    #[tokio::test]
+    async fn a_folder_that_could_not_be_watched_is_armed_by_the_next_add() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Log {
+            fn text(&self) -> String {
+                String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+            }
+        }
+        let log = Log::default();
+        let sink = log.clone();
+        // This thread runs the watcher too, so its lines land here.
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.clone())
+                .finish(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        // Events name the real path, as a registered folder does.
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("eng");
+        let mut cfg = crystalline_core::config::GlobalConfig::default();
+        cfg.domains.insert(
+            "eng".to_string(),
+            crystalline_core::config::DomainEntry::file(root.clone()),
+        );
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let (watch_tx, watch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Arc::new(Engine::new(
+            Arc::new(crystalline_index::StoreLock::new(store)),
+            cfg,
+            None,
+            Some(tmp.path().join("config.yaml")),
+        ));
+        let (stop, stopped) = watch::channel(false);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let watcher = tokio::spawn(run_watcher(
+            engine.clone(),
+            Vec::new(),
+            false,
+            stopped,
+            watch_rx,
+            ready_tx,
+        ));
+        ready_rx.await.unwrap();
+        let indexed = async |file: &str| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline {
+                {
+                    let store = engine.store();
+                    let store = store.lock().await;
+                    if let Some(id) = store.domain_id("eng").await.unwrap()
+                        && store.file_stamps(id).await.unwrap().contains_key(file)
+                    {
+                        return true;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        let engram = |title: &str| {
+            format!("---\ntype: engram\ntitle: {title}\nstatus: stable\n---\n\n# {title}\n")
+        };
+        let add = || {
+            watch_tx
+                .send(WatchEvent::Add("eng".to_string(), root.clone()))
+                .unwrap()
+        };
+        add();
+        // The folder may only appear after the first `Add` was handled.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !log.text().contains("could not watch new domain 'eng'") {
+            assert!(Instant::now() < deadline, "the first add fails to watch");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), engram("A")).unwrap();
+        add();
+        assert!(indexed("a.md").await, "the second add walks the folder");
+        std::fs::write(root.join("b.md"), engram("B")).unwrap();
+        assert!(indexed("b.md").await, "and its watch is live");
+        let _ = stop.send(true);
+        let _ = watcher.await;
     }
 
     /// The default filter quiets the model download library's crates, which

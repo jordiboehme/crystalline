@@ -1128,9 +1128,9 @@ struct DomainAddArgs {
     /// the repository's default branch, asked from GitHub and recorded.
     #[arg(long)]
     branch: Option<String>,
-    /// Register only; skip indexing (run `crystalline sync` later). Applies
-    /// to file domains only; incompatible with --origin, which always
-    /// indexes what it downloads.
+    /// Register only; this command does not index. A running daemon indexes
+    /// the domain soon after. Applies to file domains only; incompatible
+    /// with --origin, which always indexes what it downloads.
     #[arg(long)]
     no_sync: bool,
     /// Register the domain private: only its owner, the accounts invited
@@ -6079,7 +6079,8 @@ async fn mcp_dispatch(
 /// `domain add`: register locally (always, regardless of a running daemon),
 /// then index immediately - routed to the daemon's ctl sync when one is
 /// running, else synced directly, the same dispatch `sync` itself uses.
-/// `--no-sync` registers only. `--virtual` registers a database-backed domain
+/// `--no-sync` registers only, and a running daemon takes the domain in at its
+/// next look at the config file. `--virtual` registers a database-backed domain
 /// and scaffolds its MANIFEST into the index instead of syncing files.
 ///
 /// `name` is optional for a file domain: absent, the name is worked out from
