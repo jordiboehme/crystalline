@@ -196,6 +196,120 @@ fn origin_update_and_status_succeed_with_no_team_domains_once_enabled() {
     assert!(human.contains("No team domains"), "{human}");
 }
 
+// --- origin status on a connected domain, end to end --------------------------
+
+/// A machine with the team domain `kb` connected to the stand-in forge by the
+/// real program, so each later command is its own process, as a person runs
+/// them.
+struct ConnectedKb {
+    home: tempfile::TempDir,
+    work: tempfile::TempDir,
+    _forge: StandInForge,
+}
+
+impl ConnectedKb {
+    fn new(files: &[(&str, &str)]) -> ConnectedKb {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let forge = StandInForge::start(github_tarball(files), None);
+        use crystalline_core::config::{GitHubConfig, GlobalConfig};
+        let cfg = GlobalConfig {
+            github: Some(GitHubConfig {
+                enabled: Some(true),
+                api_url: Some(forge.url.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let kb = ConnectedKb {
+            home,
+            work,
+            _forge: forge,
+        };
+        crystalline_core::config::save_yaml(&kb.config(), &cfg).unwrap();
+        kb.run(&["connect", "github", "--token", "gho_probe"]);
+        let root = kb.root();
+        kb.run(&[
+            "domain",
+            "add",
+            "kb",
+            root.to_str().unwrap(),
+            "--origin",
+            "acme/kb",
+        ]);
+        kb
+    }
+
+    fn config(&self) -> std::path::PathBuf {
+        self.work.path().join("config.yaml")
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.work.path().join("kb")
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let mut cmd = bin();
+        isolate(&mut cmd, self.home.path());
+        let out = cmd
+            .args(args)
+            .arg("--config")
+            .arg(self.config())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// The domain's entry of `origin status --files`, as JSON.
+    fn status(&self) -> serde_json::Value {
+        let out = self.run(&["--json", "origin", "status", "--files"]);
+        let data: serde_json::Value = serde_json::from_str(&out).unwrap();
+        data["domains"][0].clone()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.root().join(path), text).unwrap();
+    }
+}
+
+/// Asserts that a status counts and names exactly these changes: the two come
+/// from one reading of the tree, so they can never disagree.
+#[track_caller]
+fn assert_changes(status: &serde_json::Value, added: &[&str], modified: &[&str], deleted: &[&str]) {
+    let detail = &status["detail"];
+    assert_eq!(detail["added"], serde_json::json!(added), "{status}");
+    assert_eq!(detail["modified"], serde_json::json!(modified), "{status}");
+    assert_eq!(detail["deleted"], serde_json::json!(deleted), "{status}");
+    assert_eq!(
+        status["local_changes"],
+        added.len() + modified.len() + deleted.len(),
+        "{status}"
+    );
+}
+
+const KB_FILES: &[(&str, &str)] = &[
+    ("MANIFEST.md", "# kb\n"),
+    ("a.md", "alpha\n"),
+    ("b.md", "bravo\n"),
+];
+
+#[test]
+fn status_of_a_connected_domain_counts_and_names_the_same_changes() {
+    let kb = ConnectedKb::new(KB_FILES);
+    assert_changes(&kb.status(), &[], &[], &[]);
+
+    kb.write("a.md", "alpha, edited\n");
+    kb.write("c.md", "charlie\n");
+    std::fs::remove_file(kb.root().join("b.md")).unwrap();
+    assert_changes(&kb.status(), &["c.md"], &["a.md"], &["b.md"]);
+
+    let shown = kb.run(&["origin", "status", "--files"]);
+    for name in ["a.md", "b.md", "c.md"] {
+        assert!(shown.contains(name), "{shown}");
+    }
+}
+
 // --- origin share, withdraw, resolve: flag validation and gating ------------
 
 #[test]

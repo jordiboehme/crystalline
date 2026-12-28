@@ -11430,3 +11430,87 @@ async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
         .expect("the status answers once read");
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
 }
+
+/// One status, one reading of the tree. A reviewing domain asked for detail
+/// needs the count, the change list and the out-of-band list; all three come
+/// from that one reading, online and offline, and agree.
+#[tokio::test]
+async fn a_status_reads_the_tree_once_for_everything_it_reports() {
+    use crystalline_remote::changes::walk_log;
+
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    std::fs::write(
+        root.join("smuggled.md"),
+        PLAN.replace("permalink: plan", "permalink: smuggled"),
+    )
+    .unwrap();
+    std::fs::remove_file(root.join("plan.md")).unwrap();
+
+    for offline in [false, true] {
+        if offline {
+            f.mock().fail_branch_head_offline("main");
+        }
+        walk_log::take(&root);
+        let status = f
+            .engine
+            .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        let entry = &status["domains"][0];
+        assert_eq!(walk_log::take(&root).len(), 1, "offline {offline}: {entry}");
+        assert_eq!(entry["local_changes"], 2, "{entry}");
+        assert_eq!(entry["detail"]["added"], serde_json::json!(["smuggled.md"]));
+        assert_eq!(entry["detail"]["deleted"], serde_json::json!(["plan.md"]));
+        assert_eq!(
+            entry["out_of_band"],
+            serde_json::json!(["plan.md", "smuggled.md"])
+        );
+    }
+}
+
+/// While a Reflection switch is pending the two lists read `reflections/`
+/// differently: the count as ordinary files, the out-of-band list as the
+/// declared Reflection. Sharing one reading must not blur that.
+#[tokio::test]
+async fn a_pending_reflection_switch_keeps_the_two_readings_apart() {
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    // Indexed as an ordinary engram first: that record is what holds the
+    // switch pending once the MANIFEST turns it on.
+    std::fs::create_dir_all(root.join("reflections")).unwrap();
+    std::fs::write(
+        root.join("reflections/note.md"),
+        PLAN.replace("permalink: plan", "permalink: reflections/note"),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    let manifest = std::fs::read_to_string(root.join("MANIFEST.md")).unwrap();
+    std::fs::write(
+        root.join("MANIFEST.md"),
+        manifest.replacen("---\n", "---\nreflection: on\n", 1),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    assert!(
+        !f.engine.reflection_effective("team").await.unwrap(),
+        "the switch is pending"
+    );
+
+    let status = f
+        .engine
+        .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let entry = &status["domains"][0];
+    assert_eq!(
+        entry["detail"]["added"],
+        serde_json::json!(["reflections/note.md"]),
+        "{entry}"
+    );
+    assert_eq!(
+        entry["out_of_band"],
+        serde_json::json!(["MANIFEST.md"]),
+        "{entry}"
+    );
+}
