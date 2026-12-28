@@ -156,6 +156,28 @@ describe("lazyPart", () => {
     opener.remove();
   });
 
+  it("gives the focus back to the opener a dialog names", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    const Part = lazyPart<{
+      onClose: () => void;
+      opener: { current: HTMLElement | null };
+    }>(() => Promise.reject(new TypeError("offline")));
+    render(
+      <Part
+        overlay
+        fallback={null}
+        onClose={() => {}}
+        opener={{ current: opener }}
+      />,
+    );
+    await screen.findByRole("dialog", { name: "Not loaded" });
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
   it("gives the focus back to what had it when the part mounted", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const opener = document.createElement("button");

@@ -3,7 +3,7 @@
  * near when that is gone, and nowhere when an action took the person away.
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Dialog } from "radix-ui";
 import type { ReactNode, RefObject } from "react";
@@ -70,7 +70,7 @@ function Page({
   const field = useRef<HTMLTextAreaElement | null>(null);
   return (
     <>
-      <main>
+      <main tabIndex={-1}>
         <h1>The page</h1>
         <button type="button" ref={menu}>
           Menu
@@ -152,6 +152,24 @@ describe("useReturnFocus", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Text")).toHaveFocus();
     });
+  });
+
+  it("does not take the page itself for what opened the dialog", async () => {
+    // Safari gives a clicked button no focus: the page around it has it.
+    for (const text of [true, false]) {
+      const { unmount } = render(<Page text={text} />);
+      screen.getByRole("main").focus();
+      fireEvent.click(button("Open"));
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(
+          text
+            ? screen.getByLabelText("Text")
+            : screen.getByRole("heading", { name: "The page" }),
+        ).toHaveFocus();
+      });
+      unmount();
+    }
   });
 
   it("does not go behind a dialog that is still open", async () => {

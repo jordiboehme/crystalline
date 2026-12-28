@@ -445,6 +445,8 @@ describe("the rename dialog", () => {
       screen.getByRole("heading", { level: 1, name: "engineering" }),
     ).toBeVisible();
     expect(screen.getByText("Renamed from eng.")).toBeVisible();
+    // The renamed page has the focus, not its More actions.
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("keeps the rename summary through StrictMode's double-invoked effects", async () => {

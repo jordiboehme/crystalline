@@ -881,6 +881,7 @@ function Surface({
   const closing = useCloseFlow(
     exit,
     {
+      text: session.viewRef,
       dirty: session.dirty,
       hardErrors: session.hardErrors,
       requestSave: session.requestSave,

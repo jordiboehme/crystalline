@@ -47,6 +47,26 @@ function focused(): HTMLElement | null {
 }
 
 /**
+ * Whether an element only holds the focus and is no place of its own, as
+ * `<main>`, a heading and the phone's drawer. Safari gives a clicked button no
+ * focus, so the nearest of these around it has it.
+ */
+function onlyHolds(element: HTMLElement | null): boolean {
+  return element?.getAttribute("tabindex") === "-1";
+}
+
+/**
+ * Gives the focus to the text a person stays with after all, if it still
+ * waits on the page's heading or nowhere. Somebody who went on keeps theirs.
+ */
+export function focusStayedText(text: FocusTarget | null): void {
+  const now = focused();
+  if (now === null || now.matches("main h1")) {
+    takesFocus(text);
+  }
+}
+
+/**
  * For the `onCloseAutoFocus` of a dialog's content.
  *
  * `opener` is what the focus goes to. Name it for a dialog opened from a menu,
@@ -59,6 +79,8 @@ function focused(): HTMLElement | null {
  * `openerLeaves` is for an action after which the opener goes away with the
  * next read, such as the row of a settled conflict: the focus goes to
  * `otherwise`, or to the page's heading, and not to an element about to go.
+ * It is also for a page that is about to go, where a second Enter must not
+ * reach what opened the dialog.
  */
 export function useReturnFocus(
   opener?: RefObject<FocusTarget | null>,
@@ -89,9 +111,17 @@ export function useReturnFocus(
       const back =
         !leaving.current &&
         (takesFocus(opener?.current) ||
-          takesFocus(before) ||
-          takesFocus(handedBack.current));
-      if (!back && !takesFocus(otherwise?.current)) {
+          (!onlyHolds(before) && takesFocus(before)) ||
+          (!onlyHolds(handedBack.current) && takesFocus(handedBack.current)));
+      if (back || takesFocus(otherwise?.current)) {
+        return;
+      }
+      if (leaving.current) {
+        // Safari writes at the selection, also when the focus is elsewhere.
+        window.getSelection()?.removeAllRanges();
+      }
+      // The heading is out of reach behind a dialog that is still open.
+      if (!takesFocus(before?.closest<HTMLElement>('[role="dialog"]'))) {
         focusPageHeading();
       }
     },

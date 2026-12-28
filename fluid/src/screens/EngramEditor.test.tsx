@@ -1786,6 +1786,61 @@ describe("the engram editor", () => {
     });
   });
 
+  it("a second Enter on Save and leave does not reach the text", async () => {
+    let refuse: (cause: Error) => void = () => undefined;
+    let land: () => void = () => undefined;
+    let puts = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": (_path, init) => {
+        if (init?.method !== "PUT") {
+          return detailResponse();
+        }
+        puts += 1;
+        return new Promise((resolve, reject) => {
+          refuse = reject;
+          land = () => {
+            resolve({
+              ...detailResponse(),
+              ...stored(init, { checksum: "next111" }),
+            });
+          };
+        });
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await openBuffer();
+    typeAtEnd(editor, "More.");
+    for (const answer of ["refuse", "land"]) {
+      const before = editor.textContent;
+      await userEvent.click(screen.getByRole("button", { name: "Done" }));
+      (await screen.findByRole("button", { name: "Save and leave" })).focus();
+      await userEvent.keyboard("{Enter}");
+      await settled();
+      await userEvent.keyboard("{Enter}");
+      expect(editor).not.toHaveFocus();
+      expect(editor.textContent).toBe(before);
+      // Safari would write at a selection that is left in the text.
+      expect(editor.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        false,
+      );
+      await waitFor(() => {
+        expect(puts).toBe(answer === "refuse" ? 1 : 2);
+      });
+      if (answer === "refuse") {
+        // The person stays after all, so the text has the focus again.
+        refuse(new ApiProblem(500, "internal", "the save failed"));
+        await waitFor(() => {
+          expect(editor).toHaveFocus();
+        });
+      } else {
+        land();
+        expect(
+          await screen.findByRole("heading", { name: "Alpha", level: 1 }),
+        ).toBeVisible();
+      }
+    }
+  });
+
   it("Save and leave keeps the author here when the findings refuse the save", async () => {
     serveEditor(refusedByFindings());
     renderApp("/d/eng/edit/alpha");
@@ -1817,6 +1872,10 @@ describe("the engram editor", () => {
     expect(
       screen.queryByRole("heading", { name: "Alpha", level: 1 }),
     ).toBeNull();
+    // Nothing was sent, so the person stays with the text.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("Keep editing puts the question away and leaves the buffer standing", async () => {

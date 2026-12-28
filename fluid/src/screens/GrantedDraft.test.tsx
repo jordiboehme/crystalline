@@ -215,11 +215,13 @@ function page() {
     <QueryClientProvider client={client}>
       <Link to="/elsewhere">Elsewhere</Link>
       <Link to="/third">Third</Link>
-      <Routes>
-        <Route path="/draft/:token" element={<GrantedDraft />} />
-        <Route path="/third" element={<p>The third page</p>} />
-        <Route path="*" element={<p>Another page</p>} />
-      </Routes>
+      <main>
+        <Routes>
+          <Route path="/draft/:token" element={<GrantedDraft />} />
+          <Route path="/third" element={<p>The third page</p>} />
+          <Route path="*" element={<p>Another page</p>} />
+        </Routes>
+      </main>
     </QueryClientProvider>
   );
 }
@@ -408,6 +410,43 @@ describe("what the page says about saving", () => {
     await user.click(screen.getByRole("link", { name: "Elsewhere" }));
     expect(dialog()).not.toBeNull();
     expect(unload()).toBe(true);
+  });
+
+  it("a second Enter on Save and leave does not reach the text", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    screen.getByRole("button", { name: "Save and leave" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: DRAFT.path, level: 1 }),
+      ).toHaveFocus();
+    });
+    await user.keyboard("{Enter}");
+    expect(buffer).toHaveValue(`${DRAFT.content}!`);
+    // Refused, the person stays after all, with the text.
+    request.refuse();
+    await waitFor(() => {
+      expect(buffer).toHaveFocus();
+    });
+  });
+
+  it("leaves the focus where the person went while the save ran", async () => {
+    const request = held();
+    const { user, buffer } = await joinedPage();
+    await user.type(buffer, "!");
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    const link = screen.getByRole("link", { name: "Elsewhere" });
+    await waitFor(() => {
+      expect(document.body).not.toHaveFocus();
+    });
+    link.focus();
+    request.refuse();
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(link).toHaveFocus();
   });
 
   it("stays when the save it was leaving on is refused", async () => {
@@ -658,6 +697,9 @@ describe("what the page says about saving", () => {
           "The save was refused, so your text is not saved. Leaving now loses it.",
         );
       });
+      // Every sentence of the question holds its place, so the tallest one
+      // decides the height at every width.
+      expect(dialog()?.querySelectorAll("[data-words]")).toHaveLength(3);
       // Nothing moves under a click or an Enter that is on its way.
       expect(buttons()).toEqual(before);
       expect(buttons().map((one) => one.textContent)).toEqual(names);

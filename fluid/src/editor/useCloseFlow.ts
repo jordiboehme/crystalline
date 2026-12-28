@@ -52,13 +52,20 @@
  * made first, passed to the save, and handed to the flow afterwards.
  */
 
+import type { RefObject } from "react";
 import { useRef, useState } from "react";
+
+import type { FocusTarget } from "../useReturnFocus";
+import { focusStayedText } from "../useReturnFocus";
 
 /** The standing "leave when this save lands" flag, and its whole vocabulary. */
 export interface ExitRequest {
-  /** A save is about to go out and the author asked to leave on it. */
-  arm: () => void;
-  /** Whatever was riding is withdrawn. */
+  /**
+   * A save is about to go out and the author asked to leave on it. `text` is
+   * what they were writing, and takes the focus when they stay after all.
+   */
+  arm: (text: FocusTarget | null) => void;
+  /** Whatever was riding is withdrawn, and the author stays. */
   disarm: () => void;
   /**
    * In a save's success handler: was this the save the exit was waiting on,
@@ -71,24 +78,34 @@ export function useExitRequest(): ExitRequest {
   // A ref rather than state because nothing renders differently for it: it is
   // read once, inside the save that answers the request, where the server's
   // response is what says the write landed.
-  const armed = useRef(false);
+  const armed = useRef<{ text: FocusTarget | null } | null>(null);
+  const stay = () => {
+    const riding = armed.current;
+    armed.current = null;
+    if (riding !== null) {
+      focusStayedText(riding.text);
+    }
+  };
   return {
-    arm: () => {
-      armed.current = true;
+    arm: (text) => {
+      armed.current = { text };
     },
-    disarm: () => {
-      armed.current = false;
-    },
+    disarm: stay,
     consume: (carriesWhatIsOnScreen) => {
-      const finished = armed.current && carriesWhatIsOnScreen;
-      armed.current = false;
-      return finished;
+      if (armed.current !== null && carriesWhatIsOnScreen) {
+        armed.current = null;
+        return true;
+      }
+      stay();
+      return false;
     },
   };
 }
 
 /** What closing needs to know about the buffer it is closing. */
 export interface CloseFlowSession {
+  /** The text itself. */
+  text: RefObject<FocusTarget | null>;
   /** Whether the buffer holds anything the file does not. */
   dirty: boolean;
   /** How many findings hold the save back as of this render. */
@@ -154,7 +171,7 @@ export function useCloseFlow(
         exit.disarm();
         return;
       }
-      exit.arm();
+      exit.arm(session.text.current);
       session.requestSave();
     },
     discard: () => {

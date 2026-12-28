@@ -22,6 +22,7 @@ import { usePageTitle } from "../usePageTitle";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
@@ -313,7 +314,13 @@ function EditorSurface({
    */
   const savedName = useRef(domainNameOf(manifest.markdown) ?? domain);
   /** The open question about a changed name: both names, nothing written yet. */
-  const [asked, setAsked] = useState<{ from: string; to: string } | null>(null);
+  const [asked, setAsked] = useState<{
+    from: string;
+    to: string;
+    opener: RefObject<HTMLElement | null>;
+  } | null>(null);
+  // Save while its press is handled; a save by Mod-S has no button.
+  const pressed = useRef<HTMLElement | null>(null);
   /**
    * The answer the save that follows it carries. It stays until that save
    * lands or fails for good, so a 412 whose overwrite retries the PUT carries
@@ -353,7 +360,11 @@ function EditorSurface({
         return false;
       }
       setRenameProblem(null);
-      setAsked({ from: savedName.current, to });
+      setAsked({
+        from: savedName.current,
+        to,
+        opener: { current: pressed.current },
+      });
       return true;
     },
     save: async (content, token) => {
@@ -473,6 +484,7 @@ function EditorSurface({
   const closing = useCloseFlow(
     exit,
     {
+      text: session.viewRef,
       dirty: session.dirty,
       hardErrors: session.hardErrors,
       requestSave: session.requestSave,
@@ -550,7 +562,11 @@ function EditorSurface({
           <Tooltip label="Save and keep editing">
             <button
               type="button"
-              onClick={session.requestSave}
+              onClick={(event) => {
+                pressed.current = event.currentTarget;
+                session.requestSave();
+                pressed.current = null;
+              }}
               disabled={session.saving || session.hardErrors > 0}
               className={BUTTON.secondary}
             >
@@ -672,6 +688,7 @@ function EditorSurface({
         <ManifestRenameDialog
           from={asked.from}
           to={asked.to}
+          opener={asked.opener}
           text={session.viewRef}
           onUndo={undoNameChange}
           onKeep={() => {

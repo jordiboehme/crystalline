@@ -19,7 +19,7 @@ interface BoundaryProps {
   overlay: boolean;
   onClose: (() => void) | null;
   /** Where the focus goes when the card is closed. */
-  returnTo: HTMLElement | null;
+  returnTo: () => HTMLElement | null;
   /** How many imports of this part have failed in a row. */
   failures: () => number;
   onRetry: () => void;
@@ -51,9 +51,10 @@ export class PartBoundary extends Component<BoundaryProps, { error: unknown }> {
           onClose === null
             ? null
             : () => {
+                const target = returnTo();
                 onClose();
-                if (returnTo?.isConnected === true) {
-                  returnTo.focus();
+                if (target?.isConnected === true) {
+                  target.focus();
                 }
               }
         }

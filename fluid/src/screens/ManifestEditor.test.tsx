@@ -12,7 +12,13 @@
  */
 
 import { EditorView } from "@codemirror/view";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -834,6 +840,33 @@ describe("the MANIFEST editor and a changed domain name", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+  });
+
+  it("gives the focus back to a Save that was clicked in Safari", async () => {
+    serveNamed();
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    // Safari gives a clicked button no focus, the page around it has it.
+    screen.getByRole("main").focus();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+    // From the keyboard it is the text again, also after a click on Save.
+    editor.focus();
+    await userEvent.keyboard("{Control>}s{/Control}");
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
     });
   });
 

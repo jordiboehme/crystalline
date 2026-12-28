@@ -51,6 +51,7 @@ import { ApiProblem } from "../api/client";
 import { BUTTON } from "../components/primitives";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
 import { SaveState } from "../editor/SaveState";
+import { focusStayedText } from "../useReturnFocus";
 import { useLeaveGuard } from "./useLeaveGuard";
 
 /**
@@ -206,7 +207,10 @@ export default function GrantedDraft(): ReactElement {
       // stays on the page. A link that only waited is left standing, and the
       // question is asked about it.
       if (guard.leaving && overdue) setOverdue("refused");
-      else if (guard.leaving && guard.leaving === chosen) stay();
+      else if (guard.leaving && guard.leaving === chosen) {
+        stay();
+        focusStayedText(textRef.current);
+      }
       setProblem(error);
     },
   });

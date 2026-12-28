@@ -183,6 +183,12 @@ describe("registering a domain", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "notes" }),
     ).toBeVisible();
+    // The new page has the focus, not the button in the sidebar.
+    // Radix asks for the focus in a timer after the dialog has gone.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
     // And the listing every screen reads is read again, so the sidebar holds
     // what was just registered.
     await waitFor(() => {

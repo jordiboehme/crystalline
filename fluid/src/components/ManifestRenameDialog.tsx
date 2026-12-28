@@ -23,6 +23,8 @@ export interface ManifestRenameDialogProps {
   from: string;
   /** The name the text says now. */
   to: string;
+  /** Save when it was pressed, and nothing for Mod-S in the text. */
+  opener: RefObject<HTMLElement | null>;
   /** The text, for when Save cannot take the focus back while it saves. */
   text: RefObject<FocusTarget | null>;
   onUndo: () => void;
@@ -35,13 +37,14 @@ export interface ManifestRenameDialogProps {
 export function ManifestRenameDialog({
   from,
   to,
+  opener,
   text,
   onUndo,
   onKeep,
   onRename,
   onDismiss,
 }: ManifestRenameDialogProps): ReactElement {
-  const { onCloseAutoFocus } = useReturnFocus(undefined, text);
+  const { onCloseAutoFocus } = useReturnFocus(opener, text);
   return (
     <Dialog.Root
       open

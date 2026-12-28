@@ -19,7 +19,9 @@
  * than a control that cannot say why it is dead.
  *
  * Whoever stays goes on writing, so the focus goes to the text and not to the
- * button or the link that asked. Its caret is where it was.
+ * button or the link that asked. Its caret is where it was. While Save and
+ * leave waits for its answer the focus is on the page's heading, and a refusal
+ * gives it to the text (`focusStayedText`).
  *
  * The same Radix dialog `ConflictDialog` next door uses, drawn the same way: a
  * second dialog idiom on one screen would be two answers to the same question,
@@ -94,7 +96,7 @@ export function ConfirmLeaveDialog({
   onDiscard,
   onKeepEditing,
 }: ConfirmLeaveDialogProps): ReactElement {
-  const { onCloseAutoFocus } = useReturnFocus(text);
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(text);
   return (
     <Dialog.Root
       open
@@ -123,19 +125,30 @@ export function ConfirmLeaveDialog({
           </Dialog.Title>
           <Dialog.Description
             aria-live="polite"
-            // One height for all the words of this question, so that a refusal
-            // under it moves no button up or down.
-            className={`mt-1 text-sm text-slate-600 dark:text-slate-300 ${
-              unanswered ? "min-h-15 sm:min-h-10" : ""
-            }`}
+            className="mt-1 text-sm text-slate-600 dark:text-slate-300"
           >
-            {hardErrors > 0
-              ? `${String(hardErrors)} hard ${
-                  hardErrors === 1 ? "error blocks" : "errors block"
-                } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
-              : unanswered
-                ? UNANSWERED_WORDS[unanswered]
-                : unsavedWords(saving, onSaveAndClose !== undefined)}
+            {hardErrors > 0 ? (
+              `${String(hardErrors)} hard ${
+                hardErrors === 1 ? "error blocks" : "errors block"
+              } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
+            ) : unanswered ? (
+              // Every sentence of this question lies in the same cell, so that
+              // a refusal under it moves no button up or down. The other ones
+              // are drawn by the style sheet and are no text of the page.
+              <span className="grid *:[grid-area:1/1]">
+                <span>{UNANSWERED_WORDS[unanswered]}</span>
+                {Object.values(UNANSWERED_WORDS).map((words) => (
+                  <span
+                    key={words}
+                    aria-hidden="true"
+                    data-words={words}
+                    className="invisible before:content-[attr(data-words)]"
+                  />
+                ))}
+              </span>
+            ) : (
+              unsavedWords(saving, onSaveAndClose !== undefined)
+            )}
           </Dialog.Description>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button
@@ -156,7 +169,14 @@ export function ConfirmLeaveDialog({
               <button
                 type="button"
                 autoFocus
-                onClick={onSaveAndClose}
+                onClick={() => {
+                  // The page goes with the save, and a second Enter would
+                  // write into the text and hold it back.
+                  if (hardErrors === 0) {
+                    openerLeaves();
+                  }
+                  onSaveAndClose();
+                }}
                 className={BUTTON.primary}
               >
                 Save and leave
