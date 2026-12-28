@@ -21,6 +21,7 @@ use walkdir::WalkDir;
 
 use crate::error::RemoteError;
 use crate::state::{BaseStamp, sha256_hex};
+use crate::walk_cache::WalkCache;
 
 /// Files larger than this are never hashed or shared: they are reported in
 /// [`LocalChanges::skipped_large`] instead of being treated as a change.
@@ -231,6 +232,35 @@ pub fn detect_local_changes_against(
     state_dir: &Path,
     reflection: ReflectionMode,
 ) -> Result<LocalChanges, RemoteError> {
+    detect_against(domain_root, base, state_dir, reflection, None)
+}
+
+/// [`detect_local_changes_against`] for a report: a file whose size and times
+/// are those of the last such walk keeps the digest read then, so only what
+/// moved is hashed.
+///
+/// A rewrite that keeps both the size and the modification time goes unseen on
+/// a platform without a change time. That can leave a count stale. It is why
+/// nothing that writes, share, pull or discard, may call this.
+pub fn detect_local_changes_for_report(
+    domain_root: &Path,
+    base: &BTreeMap<String, BaseStamp>,
+    state_dir: &Path,
+    reflection: ReflectionMode,
+) -> Result<LocalChanges, RemoteError> {
+    let mut cache = WalkCache::load(state_dir, domain_root);
+    let found = detect_against(domain_root, base, state_dir, reflection, Some(&mut cache))?;
+    cache.save(state_dir);
+    Ok(found)
+}
+
+fn detect_against(
+    domain_root: &Path,
+    base: &BTreeMap<String, BaseStamp>,
+    state_dir: &Path,
+    reflection: ReflectionMode,
+    cache: Option<&mut WalkCache>,
+) -> Result<LocalChanges, RemoteError> {
     // The LF digests recorded beside the stamps, read once for the whole walk.
     // A digest describes the stamp recorded next to it, so it is trusted only
     // for a path whose stamp in `base` is that very stamp: a caller passing a
@@ -248,14 +278,40 @@ pub fn detect_local_changes_against(
                 })
                 .collect()
         });
-    detect_local_changes_with(
+    walk_tree(
         domain_root,
         base,
         crystalline_core::generated_indexes_at(domain_root),
         reflection,
         Some(state_dir),
         digests.as_ref(),
+        cache,
     )
+}
+
+fn read_walked(path: &Path, rel: &str) -> Result<Vec<u8>, RemoteError> {
+    #[cfg(any(test, feature = "testing"))]
+    walk_log::read(path);
+    std::fs::read(path).map_err(|e| RemoteError::working_tree(rel.to_string(), e))
+}
+
+/// The digest of a walked file, from `cache` when the file has not moved, and
+/// the bytes when it had to be read.
+fn digest_of(
+    path: &Path,
+    rel: &str,
+    meta: &std::fs::Metadata,
+    mut cache: Option<&mut WalkCache>,
+) -> Result<(String, Option<Vec<u8>>), RemoteError> {
+    if let Some(sha256) = cache.as_deref_mut().and_then(|c| c.digest(rel, meta)) {
+        return Ok((sha256, None));
+    }
+    let bytes = read_walked(path, rel)?;
+    let sha256 = sha256_hex(&bytes);
+    if let Some(cache) = cache {
+        cache.remember(rel, meta, &sha256);
+    }
+    Ok((sha256, Some(bytes)))
 }
 
 fn same_text_as_base(state_dir: Option<&Path>, rel: &str, stamp: &BaseStamp, disk: &[u8]) -> bool {
@@ -311,6 +367,7 @@ pub mod walk_log {
 
     static WALKS: Mutex<Vec<Walk>> = Mutex::new(Vec::new());
     static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static READS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static RELEASED: Condvar = Condvar::new();
 
     /// The longest a held walk waits, so a test that fails never hangs.
@@ -349,6 +406,29 @@ pub mod walk_log {
         drop(RELEASED.wait_timeout_while(held, HOLD_LIMIT, |held| held.iter().any(|h| h == root)));
     }
 
+    pub(super) fn read(path: &Path) {
+        READS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+    }
+
+    /// The files under `root` that walks have read the bytes of so far,
+    /// relative and sorted, removed from the log.
+    pub fn take_reads(root: &Path) -> Vec<String> {
+        let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, kept): (Vec<_>, Vec<_>) =
+            reads.drain(..).partition(|path| path.starts_with(root));
+        *reads = kept;
+        let mut taken: Vec<String> = taken
+            .iter()
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect();
+        taken.sort();
+        taken
+    }
+
     /// How many walks of `root` are in the log.
     pub fn peek(root: &Path) -> usize {
         WALKS
@@ -381,6 +461,28 @@ pub(crate) fn detect_local_changes_with(
     reflection: ReflectionMode,
     base_copies: Option<&Path>,
     lf_digests: Option<&BTreeMap<String, String>>,
+) -> Result<LocalChanges, RemoteError> {
+    walk_tree(
+        domain_root,
+        base,
+        indexes,
+        reflection,
+        base_copies,
+        lf_digests,
+        None,
+    )
+}
+
+/// The walk behind [`detect_local_changes_with`], with the cache a report
+/// reads through.
+fn walk_tree(
+    domain_root: &Path,
+    base: &BTreeMap<String, BaseStamp>,
+    indexes: GeneratedIndexes,
+    reflection: ReflectionMode,
+    base_copies: Option<&Path>,
+    lf_digests: Option<&BTreeMap<String, String>>,
+    mut cache: Option<&mut WalkCache>,
 ) -> Result<LocalChanges, RemoteError> {
     #[cfg(any(test, feature = "testing"))]
     walk_log::record(domain_root);
@@ -469,23 +571,25 @@ pub(crate) fn detect_local_changes_with(
 
         match base.get(rel.as_str()) {
             Some(stamp) => {
-                let bytes = std::fs::read(entry.path())
-                    .map_err(|e| RemoteError::working_tree(rel.clone(), e))?;
-                let sha256 = sha256_hex(&bytes);
+                let (sha256, bytes) = digest_of(entry.path(), &rel, &meta, cache.as_deref_mut())?;
                 let lf = lf_digests.and_then(|m| m.get(&rel)).map(String::as_str);
                 // A path the map covers is decided by its digest; only one it
                 // does not cover (a state from 0.22.0) reads the base copy.
                 let covered = lf.is_some();
-                if !same_as_base(stamp, lf, size, &sha256)
-                    && (covered || !same_text_as_base(base_copies, &rel, stamp, &bytes))
-                {
+                let mut same = same_as_base(stamp, lf, size, &sha256);
+                if !same && !covered {
+                    let bytes = match bytes {
+                        Some(bytes) => bytes,
+                        None => read_walked(entry.path(), &rel)?,
+                    };
+                    same = same_text_as_base(base_copies, &rel, stamp, &bytes);
+                }
+                if !same {
                     changes.push(LocalChange::Modified { path: rel, sha256 });
                 }
             }
             None => {
-                let bytes = std::fs::read(entry.path())
-                    .map_err(|e| RemoteError::working_tree(rel.clone(), e))?;
-                let sha256 = sha256_hex(&bytes);
+                let (sha256, _) = digest_of(entry.path(), &rel, &meta, cache.as_deref_mut())?;
                 unmatched.push((rel, size, Some(sha256)));
             }
         }
@@ -2142,5 +2246,178 @@ mod tests {
         )
         .expect_err("a large alias must be refused");
         assert!(err.to_string().contains("notes/Big.md"), "{err}");
+    }
+
+    /// A base and a tree of two files that have not been touched for a minute.
+    fn settled_tree() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        BTreeMap<String, BaseStamp>,
+    ) {
+        let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut base = BTreeMap::new();
+        for (rel, bytes) in [("a.md", b"alpha\n"), ("b.md", b"bravo\n")] {
+            std::fs::write(root.path().join(rel), bytes).unwrap();
+            age(&root.path().join(rel), 60);
+            base.insert(
+                rel.to_string(),
+                BaseStamp {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                },
+            );
+        }
+        (root, state, base)
+    }
+
+    fn age(path: &Path, seconds: u64) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+
+    /// The changed paths and how many files the walk read to find them.
+    fn report(
+        root: &Path,
+        state: &Path,
+        base: &BTreeMap<String, BaseStamp>,
+    ) -> (Vec<String>, usize) {
+        walk_log::take_reads(root);
+        let found =
+            detect_local_changes_for_report(root, base, state, ReflectionMode::Off).unwrap();
+        let paths = found.changes.iter().map(|c| c.path().to_string()).collect();
+        (paths, walk_log::take_reads(root).len())
+    }
+
+    #[test]
+    fn a_second_report_reads_only_what_moved() {
+        let (root, state, base) = settled_tree();
+        assert_eq!(report(root.path(), state.path(), &base), (vec![], 2));
+        assert_eq!(report(root.path(), state.path(), &base), (vec![], 0));
+
+        std::fs::write(root.path().join("a.md"), b"ALPHA\n").unwrap();
+        let changed = vec!["a.md".to_string()];
+        assert_eq!(
+            report(root.path(), state.path(), &base),
+            (changed.clone(), 1)
+        );
+        // Just written, so not remembered yet.
+        assert_eq!(report(root.path(), state.path(), &base), (changed, 1));
+    }
+
+    #[test]
+    fn an_unreadable_cache_is_an_empty_one() {
+        let (root, state, base) = settled_tree();
+        std::fs::write(state.path().join("walk-cache.json"), b"not json").unwrap();
+        assert_eq!(report(root.path(), state.path(), &base), (vec![], 2));
+        assert_eq!(report(root.path(), state.path(), &base), (vec![], 0));
+    }
+
+    #[test]
+    fn the_walk_that_writes_go_by_reads_every_file() {
+        let (root, state, base) = settled_tree();
+        report(root.path(), state.path(), &base);
+
+        walk_log::take_reads(root.path());
+        detect_local_changes_against(root.path(), &base, state.path(), ReflectionMode::Off)
+            .unwrap();
+        assert_eq!(walk_log::take_reads(root.path()), ["a.md", "b.md"]);
+    }
+
+    /// The promise behind the cache: whatever happened to the tree, a report
+    /// says what reading every file would say.
+    #[test]
+    fn a_report_says_what_a_full_walk_says_through_a_series_of_edits() {
+        let (root, state, base) = settled_tree();
+        let at = |rel: &str| root.path().join(rel);
+        // Each write is aged, so the next report may remember it.
+        let write = |rel: &str, bytes: &str, age_of: u64| {
+            std::fs::write(at(rel), bytes).unwrap();
+            age(&at(rel), age_of);
+        };
+        let steps: [(&str, &dyn Fn()); 8] = [
+            ("nothing", &|| {}),
+            ("same size edit", &|| write("a.md", "ALPHA\n", 50)),
+            ("longer", &|| write("a.md", "alpha and more\n", 40)),
+            ("added", &|| write("c.md", "charlie\n", 30)),
+            ("deleted", &|| std::fs::remove_file(at("b.md")).unwrap()),
+            ("put back", &|| write("a.md", "alpha\n", 20)),
+            ("back again", &|| write("b.md", "bravo\n", 10)),
+            ("emptied", &|| {
+                std::fs::remove_file(at("a.md")).unwrap();
+                std::fs::remove_file(at("c.md")).unwrap();
+            }),
+        ];
+        for (step, edit) in steps {
+            edit();
+            // Twice: once finding the edit, once answering from the cache.
+            for pass in 1..=2 {
+                let cached = detect_local_changes_for_report(
+                    root.path(),
+                    &base,
+                    state.path(),
+                    ReflectionMode::Off,
+                )
+                .unwrap();
+                let full = detect_local_changes_against(
+                    root.path(),
+                    &base,
+                    state.path(),
+                    ReflectionMode::Off,
+                )
+                .unwrap();
+                assert_eq!(cached, full, "{step}, pass {pass}");
+            }
+        }
+    }
+
+    /// An origin file held as CRLF and written here as LF is no change, also
+    /// when its digest comes from the cache and the bytes must be read for the
+    /// comparison after all.
+    #[test]
+    fn a_line_ending_difference_stays_no_change_from_the_cache() {
+        let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(state.path().join("base")).unwrap();
+        std::fs::write(state.path().join("base/a.md"), b"one\r\ntwo\r\n").unwrap();
+        std::fs::write(root.path().join("a.md"), b"one\ntwo\n").unwrap();
+        age(&root.path().join("a.md"), 60);
+        let base = BTreeMap::from([("a.md".to_string(), stamp_for(b"one\r\ntwo\r\n"))]);
+        for _ in 0..3 {
+            assert_eq!(
+                report(root.path(), state.path(), &base).0,
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    /// A cache describes one folder. Moving the domain must not let it answer
+    /// for another tree that happens to have the same names, sizes and times.
+    #[test]
+    fn a_cache_written_for_another_folder_is_not_trusted() {
+        let (root, state, base) = settled_tree();
+        report(root.path(), state.path(), &base);
+
+        let other = tempfile::tempdir().unwrap();
+        for (rel, bytes) in [("a.md", "ALPHA\n"), ("b.md", "bravo\n")] {
+            std::fs::write(other.path().join(rel), bytes).unwrap();
+            let then = std::fs::metadata(root.path().join(rel))
+                .unwrap()
+                .modified()
+                .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(other.path().join(rel))
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
+        assert_eq!(
+            report(other.path(), state.path(), &base),
+            (vec!["a.md".to_string()], 2)
+        );
     }
 }

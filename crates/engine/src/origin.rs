@@ -842,8 +842,39 @@ impl UnsharedWork {
 /// list from the walk behind its count, and walks again only while a
 /// Reflection switch is pending and the two readings would differ.
 pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
+    unshared_work_from(
+        domain_root,
+        state_dir,
+        crystalline_remote::changes::detect_local_changes_for_report,
+    )
+}
+
+/// [`unshared_work`] with every file hashed, for a caller that decides what
+/// may happen next rather than one that reports.
+pub(crate) fn unshared_work_exact(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
+    unshared_work_from(
+        domain_root,
+        state_dir,
+        crystalline_remote::changes::detect_local_changes_against,
+    )
+}
+
+/// Either walk of `crystalline_remote::changes`: the one that hashes every file
+/// or the one a report uses.
+type Detect = fn(
+    &Path,
+    &std::collections::BTreeMap<String, crystalline_remote::state::BaseStamp>,
+    &Path,
+    crystalline_core::ReflectionMode,
+) -> std::result::Result<LocalChanges, RemoteError>;
+
+fn unshared_work_from(
+    domain_root: &Path,
+    state_dir: &Path,
+    detect: Detect,
+) -> Option<UnsharedWork> {
     let state = OriginState::load(state_dir).ok().flatten()?;
-    let detected = crystalline_remote::changes::detect_local_changes_against(
+    let detected = detect(
         domain_root,
         &crystalline_remote::ops::unshared_base(&state),
         state_dir,

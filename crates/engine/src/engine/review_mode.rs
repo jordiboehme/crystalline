@@ -748,7 +748,7 @@ impl Engine {
             )));
         };
         let state_dir = self.origin_state_dir(domain)?;
-        if let Some(unshared) = crate::origin::unshared_work(&root, &state_dir)
+        if let Some(unshared) = crate::origin::unshared_work_exact(&root, &state_dir)
             && !unshared.paths.is_empty()
         {
             return Err(EngineError::Conflict(format!(

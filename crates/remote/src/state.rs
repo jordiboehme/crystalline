@@ -8,6 +8,8 @@
 //!
 //! ```text
 //! <dir>/state.json        the OriginState, saved atomically
+//! <dir>/walk-cache.json   what the last report saw of the working tree, see
+//!                         `walk_cache`; safe to delete
 //! <dir>/base/             a snapshot of the domain subtree as of base_commit
 //! <dir>/artifacts/<kind>/ the team-domain mirror of the out-of-subtree
 //!                         artifact folders (skills, mcps) a MANIFEST declares

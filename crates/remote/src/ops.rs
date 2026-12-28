@@ -49,7 +49,7 @@ use crystalline_core::time::{self, Stamp};
 use crate::archive::{extract_repo_subtree, extract_tarball};
 use crate::changes::{
     LocalChange, LocalChanges, MAX_SHARED_FILE_BYTES, detect_local_changes,
-    detect_local_changes_against,
+    detect_local_changes_against, detect_local_changes_for_report,
 };
 use crate::error::RemoteError;
 use crate::merge::{FileMerge, merge_file};
@@ -1687,7 +1687,7 @@ pub async fn status_with_changes(
         let base = unshared_base(&state);
         let dir = state_dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            detect_local_changes_against(&root, &base, &dir, reflection)
+            detect_local_changes_for_report(&root, &base, &dir, reflection)
         })
         .await
         .map_err(|e| RemoteError::working_tree(".", std::io::Error::other(e)))??
