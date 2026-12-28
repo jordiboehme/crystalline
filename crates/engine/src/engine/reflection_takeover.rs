@@ -22,7 +22,8 @@
 //! ([`Engine::takeover_may_work`]), and the status says why when it may not.
 //!
 //! A move of the evolve home alone takes the same steps up to the merge, with
-//! a record, a wait and an error of its own: [`HomeKey`] says which home moves.
+//! a record, a wait and an error of its own: [`HomeKey`] says which home moves,
+//! and [`evolve`] has the start, the status and the end of such a move.
 //!
 //! A swap of the folder and an index pass never overlap ([`Takeovers`]); the
 //! file work is in [`swap`].
@@ -45,6 +46,7 @@ use super::reflection_restore::RestoreDecision;
 use super::*;
 use crate::reflection_backup::{BackupCause, RETRY_AFTER, RETRY_MAX};
 
+mod evolve;
 mod swap;
 
 const MANIFEST_PATH: &str = "MANIFEST.md";
@@ -438,10 +440,7 @@ impl Engine {
         let entry = self.domain_entry(domain)?;
         let mode = self.takeover_mode(domain, &entry);
         let refusal = match mode {
-            Some(_) => self
-                .takeover_allowed(domain, HomeKey::Reflection)
-                .await
-                .err(),
+            Some(mode) => self.takeover_start_allowed(domain, mode).await.err(),
             None => None,
         };
         let mut out = json!({
@@ -562,7 +561,7 @@ impl Engine {
     pub async fn reflection_takeover_preview(&self, domain: &str) -> Result<Value> {
         let entry = self.domain_entry(domain)?;
         let mode = self.offered_takeover(domain, &entry)?;
-        self.takeover_allowed(domain, HomeKey::Reflection).await?;
+        self.takeover_start_allowed(domain, mode).await?;
         let new_home = self.takeover_address()?;
         let provider = self.resolve_origin_provider()?;
         let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
@@ -640,14 +639,20 @@ impl Engine {
         self.answer_and_go_on(domain, begun).await
     }
 
-    /// The status as it is now, with what is left of `begun` on a task of its
-    /// own.
+    /// The status of the takeover as it is now, with what is left of `begun`
+    /// on a task of its own.
     async fn answer_and_go_on(
         self: &Arc<Self>,
         domain: &str,
         begun: Option<Begun>,
     ) -> Result<Value> {
         let status = self.reflection_takeover_status(domain).await;
+        self.go_on_alone(domain, begun);
+        status
+    }
+
+    /// Do what is left of `begun` on a task of its own.
+    fn go_on_alone(self: &Arc<Self>, domain: &str, begun: Option<Begun>) {
         if let Some(begun) = begun {
             let (engine, domain) = (self.clone(), domain.to_string());
             let work = async move { engine.go_on_with(&domain, begun).await };
@@ -655,7 +660,6 @@ impl Engine {
                 crate::request_id::within(crate::request_id::current(), work).in_current_span(),
             );
         }
-        status
     }
 
     async fn go_on_with(&self, domain: &str, begun: Begun) {
@@ -694,6 +698,28 @@ impl Engine {
                 return Ok(None);
             }
         }
+    }
+
+    /// What `wait` for the step lock answers, or `None` as soon as the
+    /// takeover or restore of the Reflection is at a step that is `busy`: it
+    /// may hold the lock for minutes, and a change of the evolve home does not
+    /// hang behind it.
+    async fn unless_reflection_at<T>(
+        &self,
+        dir: &Path,
+        busy: impl Fn(&Step) -> bool,
+        wait: impl Future<Output = T>,
+    ) -> Option<T> {
+        let is_busy = || matches!(takeover::read(dir), Ok(Some(r)) if busy(&r.step));
+        let mut wait = std::pin::pin!(wait);
+        while !is_busy() {
+            tokio::select! {
+                biased;
+                answer = &mut wait => return Some(answer),
+                () = tokio::time::sleep(LOOK_EVERY) => {}
+            }
+        }
+        None
     }
 
     /// The step lock for a start, or `None` when somebody else's takeover or
@@ -745,7 +771,7 @@ impl Engine {
                 .resume_move(domain, &spec, &dir, before, actor, by, step)
                 .await;
         }
-        self.takeover_allowed(domain, HomeKey::Reflection).await?;
+        self.takeover_start_allowed(domain, mode).await?;
         let new_home = self.takeover_address()?;
         if mode == "take_over" {
             // Before the record, or a takeover nobody can finish would wait.
@@ -948,20 +974,22 @@ impl Engine {
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
-        self.cancel_home_change(domain, HomeKey::Reflection, actor, by)
+        let _step = self
+            .cancel_home_change(domain, HomeKey::Reflection, actor, by)
             .await?;
         self.reflection_takeover_status(domain).await
     }
 
     /// End a change of the home `key` names that is not on the connected
-    /// branch, see [`Engine::cancel_reflection_takeover`].
+    /// branch, see [`Engine::cancel_reflection_takeover`]. Answers the step
+    /// lock, for a caller that reads what the cancel left.
     async fn cancel_home_change(
         &self,
         domain: &str,
         key: HomeKey,
         actor: ShareActor,
         by: &str,
-    ) -> Result<()> {
+    ) -> Result<OwnedMutexGuard<()>> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
@@ -981,10 +1009,23 @@ impl Engine {
                 HomeKey::Evolve => nothing_waits(),
             });
         }
-        let _guard = self
-            .step_lock_unless(domain, key, |step| !step.is_some_and(waits_for_home))
-            .await?
-            .ok_or_else(nothing_waits)?;
+        let dir = self.origin_state_dir(domain)?;
+        let lock = self.step_lock_unless(domain, key, |step| !step.is_some_and(waits_for_home));
+        let guard = match key {
+            HomeKey::Reflection => lock.await?,
+            HomeKey::Evolve => self
+                .unless_reflection_at(&dir, |step| *step == Step::Restoring, lock)
+                .await
+                .ok_or_else(|| {
+                    if waiting_move(&dir, key).is_none() {
+                        return nothing_waits();
+                    }
+                    EngineError::Refused(format!(
+                        "a restore of the Reflection of '{domain}' runs; wait until it is done, then cancel the move"
+                    ))
+                })??,
+        }
+        .ok_or_else(nothing_waits)?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let mut record = takeover::read_move(&dir, key)
             .map_err(as_refusal)?
@@ -1040,7 +1081,7 @@ impl Engine {
         if takeover::has_branches(&dir) {
             self.tidy_takeover_branches(domain, &dir, key).await;
         }
-        Ok(())
+        Ok(guard)
     }
 
     /// Refuse a cancel once the connected branch names this server, and also
@@ -1086,7 +1127,7 @@ impl Engine {
         };
         if let Err(e) = closed {
             tracing::debug!(
-                "reflection takeover: pull request #{number} is closed with the instance's credential: {e}"
+                "home change: pull request #{number} is closed with the instance's credential: {e}"
             );
             instance.close_proposal(spec, number).await?;
         }
@@ -1254,8 +1295,12 @@ impl Engine {
                     };
                     (home, self.reflection_takeover_status(&domain).await)
                 }
-                // Nothing starts a move of the evolve home yet.
-                HomeKey::Evolve => continue,
+                HomeKey::Evolve => {
+                    let Some(home) = self.evolve_home_from(&domain, &entry) else {
+                        continue;
+                    };
+                    (home, self.evolve_home_move_status(&domain).await)
+                }
             };
             let status = match status {
                 Ok(status) => status,
@@ -1318,6 +1363,20 @@ impl Engine {
                     "this server has no public address other servers know it by; set service.public_url, then try again".to_string(),
                 )
             })
+    }
+
+    /// Why no takeover or restore, whichever `mode` names, may start on
+    /// `domain` now, or nothing. A restore changes no MANIFEST, so a move of
+    /// the evolve home does not refuse it.
+    async fn takeover_start_allowed(&self, domain: &str, mode: &str) -> Result<()> {
+        if mode == "take_over"
+            && waiting_move(&self.origin_state_dir(domain)?, HomeKey::Evolve).is_some()
+        {
+            return Err(EngineError::Refused(format!(
+                "the evolve home of '{domain}' is moving to this server, which changes the same file; wait until it is done, or cancel it, then take the Reflection over"
+            )));
+        }
+        self.takeover_allowed(domain, HomeKey::Reflection).await
     }
 
     /// Why no takeover or restore may start on `domain` now, or no move of its
@@ -1515,6 +1574,10 @@ impl Engine {
                     return Ok(());
                 }
                 record = next;
+                if !waits_for_home(&record.step) {
+                    self.forget_failures(domain, key);
+                    self.home_failures(key).succeeded(domain);
+                }
                 // After the step is saved: without it a retry would send the
                 // change again.
                 let branch = record.branch.as_deref().unwrap_or_default();
@@ -1600,11 +1663,12 @@ impl Engine {
     }
 
     /// Pull the MANIFEST that names this server, which starts the restore of a
-    /// takeover. An error says why the home is still not here. A home that
-    /// moved on since ends the takeover or the move.
+    /// takeover and ends a move of the evolve home. An error says why the home
+    /// is still not here. A home that moved on since ends the takeover or the
+    /// move.
     async fn pull_new_home(&self, domain: &str, key: HomeKey) -> Result<()> {
         let entry = self.domain_entry(domain)?;
-        let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
+        let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let provider = self.resolve_origin_provider()?;
         let text = answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
             .await
@@ -1623,9 +1687,7 @@ impl Engine {
         self.origin_update_one(domain, &entry).await?;
         let is_here = match key {
             HomeKey::Reflection => self.names_this_instance_home(domain),
-            HomeKey::Evolve => {
-                crystalline_core::evolve_home_at(&root).as_ref() == Some(&record.new_home)
-            }
+            HomeKey::Evolve => self.finish_evolve_home_move(domain, &record).await?,
         };
         if is_here {
             // An earlier pull may have brought it.
@@ -1757,23 +1819,29 @@ impl Engine {
     /// The takeovers' part of the restore pass, and that of the moves of the
     /// evolve home: try a home change again, ask about a pull request, delete
     /// the branch of one that ended. Each home of a domain at most every
-    /// [`ASK_EVERY`], and only one that waits for GitHub.
+    /// [`ASK_EVERY`], and only one that waits for GitHub. A move whose change
+    /// an ordinary pull brought ends without that wait.
     pub(super) async fn reflection_takeover_tick(&self, now: Instant) {
         'domains: for (domain, entry) in self.registered_domain_entries() {
             let asked = |key: HomeKey| self.takeovers.waits(&domain, key, now);
-            if entry.origin.is_none() || HomeKey::ALL.into_iter().all(asked) {
+            if entry.origin.is_none() {
                 continue;
             }
             let Ok(dir) = self.origin_state_dir(&domain) else {
                 continue;
             };
+            if HomeKey::ALL.into_iter().all(asked) && waiting_move(&dir, HomeKey::Evolve).is_none()
+            {
+                continue;
+            }
             let lock = self.takeovers.step_lock(&domain);
             // Somebody works on it right now.
             let Ok(_guard) = lock.try_lock() else {
                 continue;
             };
             for key in HomeKey::ALL {
-                if asked(key) {
+                // An evolve move is looked at on every pass, see below.
+                if key == HomeKey::Reflection && asked(key) {
                     continue;
                 }
                 let Some(record) = waiting_move(&dir, key) else {
@@ -1783,8 +1851,16 @@ impl Engine {
                 if self.takeover_may_work(&domain, key).await.is_err() {
                     continue;
                 }
+                let finished = match key {
+                    HomeKey::Reflection => Ok(false),
+                    HomeKey::Evolve => self.finish_evolve_home_move(&domain, &record).await,
+                };
+                if matches!(finished, Ok(true)) || asked(key) {
+                    continue;
+                }
                 self.note_move_error(&domain, key, None);
                 let attempt = match &record.step {
+                    _ if finished.is_err() => finished.map(|_| ()),
                     Step::WaitingMerge { number, .. } => {
                         self.ask_takeover_proposal(&domain, &record, *number).await
                     }

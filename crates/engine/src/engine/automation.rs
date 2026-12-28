@@ -1528,7 +1528,7 @@ impl Engine {
     /// could carry a run's changes to the team with a git push. A local or a
     /// virtual domain ignores the key, and so does a MANIFEST whose value is
     /// not an address (verify's `M013`).
-    fn evolve_home_elsewhere(&self, domain: &str) -> Option<String> {
+    pub(super) fn evolve_home_elsewhere(&self, domain: &str) -> Option<String> {
         let ContentSource::File { root } = self.read_source(domain) else {
             return None;
         };

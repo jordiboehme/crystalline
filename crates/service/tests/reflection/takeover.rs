@@ -26,6 +26,7 @@ use crate::restore::{
 };
 use crate::support::MockProvider;
 
+mod evolve_home;
 mod rest;
 
 /// This server's own older copy of a page the backup has too.
