@@ -578,6 +578,7 @@ function Surface({
   // Whether the share dialog is open. Mounted only while it is, so an editor
   // nobody shares from never pays for the dialog primitive behind it.
   const [sharing, setSharing] = useState(false);
+  const shareRef = useRef<HTMLButtonElement | null>(null);
   /**
    * Whether the caret is in a table, which is what the format bar's context
    * segment is drawn from. The listener inside the buffer reports crossings
@@ -1228,6 +1229,7 @@ function Surface({
               {engram.draft && !engram.draftOwner && engram.path && (
                 <Tooltip label="Share this draft with one person">
                   <button
+                    ref={shareRef}
                     type="button"
                     onClick={() => {
                       setSharing(true);
@@ -1679,6 +1681,7 @@ function Surface({
       )}
       {sharing && engram.path && (
         <DraftLinkDialog
+          opener={shareRef}
           domain={engram.domain}
           path={engram.path}
           onClose={() => {

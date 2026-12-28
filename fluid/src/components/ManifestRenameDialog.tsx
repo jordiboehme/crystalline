@@ -12,8 +12,10 @@
  */
 
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 import { BUTTON } from "./primitives";
 
 export interface ManifestRenameDialogProps {
@@ -21,6 +23,8 @@ export interface ManifestRenameDialogProps {
   from: string;
   /** The name the text says now. */
   to: string;
+  /** The text, for when Save cannot take the focus back while it saves. */
+  text: RefObject<FocusTarget | null>;
   onUndo: () => void;
   onKeep: () => void;
   onRename: () => void;
@@ -31,11 +35,13 @@ export interface ManifestRenameDialogProps {
 export function ManifestRenameDialog({
   from,
   to,
+  text,
   onUndo,
   onKeep,
   onRename,
   onDismiss,
 }: ManifestRenameDialogProps): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(undefined, text);
   return (
     <Dialog.Root
       open
@@ -47,7 +53,10 @@ export function ManifestRenameDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             You changed the domain name
           </Dialog.Title>

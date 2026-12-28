@@ -48,8 +48,8 @@ import {
   Upload,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { Fragment, useEffect, useId, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   Link,
   useLocation,
@@ -331,6 +331,9 @@ function DomainPage({
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [renamingOpen, setRenamingOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  // The menu, or the button in the banner about a shadowed name.
+  const renameOpener = useRef<HTMLElement | null>(null);
   const renameReasonId = useId();
   const bannerRenameReasonId = useId();
   const writeReasonId = useId();
@@ -590,6 +593,7 @@ function DomainPage({
                 />
               )}
               <DomainActions
+                triggerRef={moreRef}
                 domain={domain}
                 mayRename={manage}
                 renameDisabledReasonId={
@@ -603,6 +607,7 @@ function DomainPage({
                   writeDisabledReason !== undefined ? writeReasonId : undefined
                 }
                 onRename={() => {
+                  renameOpener.current = moreRef.current;
                   setRenamingOpen(true);
                 }}
                 onImport={() => {
@@ -721,10 +726,11 @@ function DomainPage({
                       : undefined
                   }
                   aria-disabled={renameDisabledReason !== undefined}
-                  onClick={() => {
+                  onClick={(event) => {
                     if (renameDisabledReason !== undefined) {
                       return;
                     }
+                    renameOpener.current = event.currentTarget;
                     setRenamingOpen(true);
                   }}
                   className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
@@ -825,6 +831,7 @@ function DomainPage({
 
       {renamingOpen && (
         <RenameDomainDialog
+          opener={renameOpener}
           domain={domain}
           onClose={() => {
             setRenamingOpen(false);
@@ -961,6 +968,7 @@ function countPages(nodes: TreeNode[]): number {
  * vanishing, the trade every control on this page makes.
  */
 function DomainActions({
+  triggerRef,
   domain,
   mayRename,
   renameDisabledReasonId,
@@ -970,6 +978,7 @@ function DomainActions({
   onRename,
   onImport,
 }: {
+  triggerRef: RefObject<HTMLButtonElement | null>;
   domain: string;
   /** Owner, manager or admin: who may rename. */
   mayRename: boolean;
@@ -981,7 +990,7 @@ function DomainActions({
   onImport: () => void;
 }) {
   return (
-    <MoreActions>
+    <MoreActions triggerRef={triggerRef}>
       {mayRename && (
         <ShutItem
           label="Rename domain"

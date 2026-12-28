@@ -671,6 +671,7 @@ function EditorSurface({
         <ManifestRenameDialog
           from={asked.from}
           to={asked.to}
+          text={session.viewRef}
           onUndo={undoNameChange}
           onKeep={() => {
             answerAsk("keep");

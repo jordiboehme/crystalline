@@ -45,16 +45,9 @@ import { engramsRoute } from "../paths";
 import { RETIREMENT_STATUSES } from "../retirement";
 import type { RetireDialogProps } from "./RetireDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useReturnFocus } from "../useReturnFocus";
+import { BUTTON, FIELD } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
-
-const FIELD_CLASSES =
-  "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
-
-const LABEL_CLASSES =
-  "text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400";
-
-const BUTTON_CLASSES =
-  "rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
 
 /** A successor as the picker holds it: enough to submit and enough to show. */
 interface Successor {
@@ -66,8 +59,10 @@ export default function RetireDialogBody({
   engram,
   backlinks,
   canDelete = true,
+  opener,
   onClose,
 }: RetireDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string>(RETIREMENT_STATUSES[0]);
@@ -179,6 +174,7 @@ export default function RetireDialogBody({
     mutationFn: () =>
       deleteEngram(engram.domain, engram.permalink, engram.checksum ?? ""),
     onSuccess: () => {
+      skip();
       onClose();
       queryClient.removeQueries({
         queryKey: engramDetailKey(engram.domain, engram.permalink),
@@ -217,7 +213,10 @@ export default function RetireDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Retire {engram.title}
           </Dialog.Title>
@@ -256,7 +255,7 @@ export default function RetireDialogBody({
               }}
             >
               <fieldset className="flex flex-col gap-1 text-sm">
-                <legend className={LABEL_CLASSES}>Status</legend>
+                <legend className="mb-1">Status</legend>
                 {RETIREMENT_STATUSES.map((value) => (
                   <label key={value} className="flex items-center gap-2">
                     <input
@@ -284,9 +283,9 @@ export default function RetireDialogBody({
                     />
                   )}
                   <label className="flex flex-col gap-1">
-                    <span className={LABEL_CLASSES}>Successor</span>
+                    <span>Successor</span>
                     <input
-                      className={FIELD_CLASSES}
+                      className={`w-full ${FIELD}`}
                       value={successorQuery}
                       onChange={(event) => {
                         setSuccessorQuery(event.target.value);
@@ -327,10 +326,10 @@ export default function RetireDialogBody({
               )}
               <div className="flex items-end gap-2">
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className={LABEL_CLASSES}>Valid to</span>
+                  <span>Valid to</span>
                   <input
                     type="date"
-                    className={FIELD_CLASSES}
+                    className={`w-full ${FIELD}`}
                     value={validTo}
                     onChange={(event) => {
                       // Temporal semantics: an empty date IS the unbounded
@@ -379,14 +378,14 @@ export default function RetireDialogBody({
                   <button
                     type="button"
                     onClick={onClose}
-                    className={BUTTON_CLASSES}
+                    className={BUTTON.secondary}
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={blocked || retire.isPending}
-                    className={BUTTON_CLASSES}
+                    className={BUTTON.primary}
                   >
                     Retire engram
                   </button>
@@ -455,14 +454,14 @@ function DeleteWarning({
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onKeepIt} className={BUTTON_CLASSES}>
+        <button type="button" onClick={onKeepIt} className={BUTTON.secondary}>
           Keep it
         </button>
         <button
           type="button"
           disabled={pending}
           onClick={onDelete}
-          className="rounded border border-red-400 bg-red-50 px-3 py-1 text-sm text-red-900 hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+          className={BUTTON.destructive}
         >
           Delete permanently
         </button>

@@ -16,7 +16,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { useState } from "react";
 
 import { absoluteUrl } from "../base";
@@ -28,6 +28,8 @@ import {
 } from "../api/draftLinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { useReturnFocus } from "../useReturnFocus";
+import { BUTTON } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 export interface DraftLinkDialogProps {
@@ -35,17 +37,18 @@ export interface DraftLinkDialogProps {
   domain: string;
   /** The domain-relative path of the caller's own draft. */
   path: string;
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
-
-const BUTTON_CLASSES =
-  "rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
 
 export function DraftLinkDialog({
   domain,
   path,
+  opener,
   onClose,
 }: DraftLinkDialogProps): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(opener);
   const queryClient = useQueryClient();
   const [minted, setMinted] = useState<string | null>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
@@ -93,7 +96,10 @@ export function DraftLinkDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-base font-semibold">
             Share this draft
           </Dialog.Title>
@@ -126,9 +132,7 @@ export function DraftLinkDialog({
           )}
 
           <div className="mt-4">
-            <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
-              Links on this draft
-            </h3>
+            <h3 className="text-sm">Links on this draft</h3>
             {links.isPending && (
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                 Reading the links
@@ -162,7 +166,7 @@ export function DraftLinkDialog({
                     onClick={() => {
                       revoke.mutate(link.id);
                     }}
-                    className={BUTTON_CLASSES}
+                    className={BUTTON.secondary}
                   >
                     Revoke
                   </button>
@@ -172,7 +176,11 @@ export function DraftLinkDialog({
           </div>
 
           <div className="mt-4 flex justify-end gap-2">
-            <button type="button" onClick={onClose} className={BUTTON_CLASSES}>
+            <button
+              type="button"
+              onClick={onClose}
+              className={BUTTON.secondary}
+            >
               Close
             </button>
             <button
@@ -181,7 +189,7 @@ export function DraftLinkDialog({
               onClick={() => {
                 mint.mutate();
               }}
-              className={BUTTON_CLASSES}
+              className={BUTTON.primary}
             >
               Create link
             </button>

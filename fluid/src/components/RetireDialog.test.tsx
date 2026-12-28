@@ -209,6 +209,53 @@ describe("the retire dialog", () => {
     expect(within(banner).getByText(/superseded/i)).toBeInTheDocument();
   });
 
+  async function openWithKeys() {
+    const more = await screen.findByRole("button", { name: "More actions" });
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Retire" })).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /retire/i });
+    await waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+    return { more, dialog };
+  }
+
+  it("Escape gives the focus back to the menu that opened it", async () => {
+    serve();
+    renderApp("/d/eng/e/alpha");
+    const { more } = await openWithKeys();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+  });
+
+  it("a delete leaves the focus to the page it lands on", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": (_path, init) =>
+        init?.method === "DELETE" ? null : detailResponse(),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { dialog } = await openWithKeys();
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Delete permanently" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
   it("a dialog that may not delete draws no permanent delete", async () => {
     serve();
     render(

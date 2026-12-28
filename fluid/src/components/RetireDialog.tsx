@@ -8,7 +8,7 @@
  * once "Retire" has been clicked and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { EngramDetail } from "../api/engram";
 import type { Backlink } from "../api/graph";
@@ -25,6 +25,8 @@ const RetireDialogBody = lazyPart(() => import("./RetireDialogBody"));
 export { RETIREMENT_STATUSES } from "../retirement";
 
 export interface RetireDialogProps {
+  /** What the focus goes back to: the menu's button. */
+  opener?: RefObject<HTMLElement | null>;
   /** The engram being retired, checksum included for the delete path. */
   engram: EngramDetail;
   /**

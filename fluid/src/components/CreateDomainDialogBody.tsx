@@ -66,6 +66,7 @@ import { domainRoute, githubSettingsRoute } from "../paths";
 import type { CreateDomainDialogProps } from "./CreateDomainDialog";
 import { BUTTON, FIELD, FOCUS_RING, Field } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useReturnFocus } from "../useReturnFocus";
 import { ProblemNotice } from "./ProblemNotice";
 
 /** How long a repository, branch or folder edit waits before it is peeked. */
@@ -116,8 +117,10 @@ const MODES: { mode: DomainMode; label: string; helper: string }[] = [
 ];
 
 export default function CreateDomainDialogBody({
+  opener,
   onClose,
 }: CreateDomainDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { capabilities } = useAuth();
@@ -237,6 +240,7 @@ export default function CreateDomainDialogBody({
       // while `domainRoute("")` is a route with an empty segment, which is
       // certainly wrong. Staying put beats navigating to it.
       if (created.domain !== "") {
+        skip();
         void navigate(domainRoute(created.domain));
       }
     },
@@ -300,7 +304,10 @@ export default function CreateDomainDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             New domain
           </Dialog.Title>

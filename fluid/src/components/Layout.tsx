@@ -715,7 +715,12 @@ export function Layout() {
   );
   // Registering a domain is the frame's own act rather than any screen's: it
   // is what the sidebar lists, and the sidebar is on every screen.
-  const [creatingDomain, setCreatingDomain] = useState(false);
+  // Set while its dialog is open, with what the focus goes back to.
+  const [creatingDomain, setCreatingDomain] =
+    useState<RefObject<HTMLElement | null> | null>(null);
+  const createDomain = useCallback((opener: HTMLElement | null) => {
+    setCreatingDomain({ current: opener });
+  }, []);
   // Sharing is the frame's for the same reason, and it is two states rather
   // than one: the domain a share is aimed at, and the question of which domain
   // that is. Both dialogs are mounted here, because both ways in - the top
@@ -885,7 +890,7 @@ export function Layout() {
         id: "create-domain",
         title: "Create domain",
         run: () => {
-          setCreatingDomain(true);
+          createDomain(null);
         },
       });
       frame.push({
@@ -926,6 +931,7 @@ export function Layout() {
     return frame;
   }, [
     capabilities.canAdminister,
+    createDomain,
     navigate,
     openShare,
     share.domain,
@@ -1004,11 +1010,7 @@ export function Layout() {
                       setHelpOpen(true);
                     }}
                     onCreateDomain={
-                      capabilities.canAdminister
-                        ? () => {
-                            setCreatingDomain(true);
-                          }
-                        : null
+                      capabilities.canAdminister ? createDomain : null
                     }
                   />
                   <PhoneModeRow />
@@ -1040,9 +1042,7 @@ export function Layout() {
                         setNavOpen(false);
                       }}
                       drawerToggle={navToggleRef}
-                      onCreateDomain={() => {
-                        setCreatingDomain(true);
-                      }}
+                      onCreateDomain={createDomain}
                     />
                     {/*
             One attribute for the whole app's measure: the stylesheet lifts the
@@ -1114,8 +1114,9 @@ export function Layout() {
                   )}
                   {creatingDomain && (
                     <CreateDomainDialog
+                      opener={creatingDomain}
                       onClose={() => {
-                        setCreatingDomain(false);
+                        setCreatingDomain(null);
                       }}
                     />
                   )}
@@ -1208,7 +1209,7 @@ function TopBar({
   /** Open the keyboard shortcut map, the same one `?` opens. */
   onHelp: (opener: HTMLElement | null) => void;
   /** Register a domain, or null for a session that may not. */
-  onCreateDomain: (() => void) | null;
+  onCreateDomain: ((opener: HTMLElement | null) => void) | null;
 }) {
   const { capabilities } = useAuth();
   const { fullWidth } = useFullWidth();
@@ -1521,7 +1522,7 @@ function DomainSidebar({
   /** The bar's drawer toggle, where the keyboard goes when the drawer shuts. */
   drawerToggle: RefObject<HTMLButtonElement | null>;
   /** Open the frame's own register-a-domain dialog. */
-  onCreateDomain: () => void;
+  onCreateDomain: (opener: HTMLElement | null) => void;
 }) {
   const navigate = useNavigate();
   const { capabilities } = useAuth();
@@ -1810,7 +1811,7 @@ function DomainList({
   pending: boolean;
   error: Error | null;
   /** Register a domain, or null for a session that may not. */
-  onCreateDomain: (() => void) | null;
+  onCreateDomain: ((opener: HTMLElement | null) => void) | null;
 }) {
   // Which screen this listing is drawn beside, for the launcher below: the
   // home screen is the one that carries its own.
@@ -1883,7 +1884,9 @@ function DomainList({
       {onCreateDomain !== null && home === false && (
         <button
           type="button"
-          onClick={onCreateDomain}
+          onClick={(event) => {
+            onCreateDomain(event.currentTarget);
+          }}
           className={`${SIDE.row} ${SIDE.add} mt-1.5 w-full`}
         >
           <Plus

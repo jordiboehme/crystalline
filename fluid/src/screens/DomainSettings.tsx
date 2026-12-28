@@ -107,6 +107,7 @@ function Settings({
   }, [location.hash, location.pathname, navigate]);
   const [importing, setImporting] = useState(false);
   const [renamingOpen, setRenamingOpen] = useState(false);
+  const renameOpener = useRef<HTMLElement | null>(null);
   const manifest = useQuery({
     queryKey: manifestKey(domain),
     queryFn: () => fetchManifest(domain),
@@ -314,7 +315,8 @@ function Settings({
                 domain={domain}
                 policies={sections.policies}
                 branch={syncStatus.data?.branch ?? null}
-                onRename={() => {
+                onRename={(opener) => {
+                  renameOpener.current = opener;
                   setRenamingOpen(true);
                 }}
                 renaming={isRenaming}
@@ -404,6 +406,7 @@ function Settings({
       )}
       {renamingOpen && (
         <RenameDomainDialog
+          opener={renameOpener}
           domain={domain}
           onClose={() => {
             setRenamingOpen(false);

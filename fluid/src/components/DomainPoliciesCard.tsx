@@ -160,7 +160,7 @@ export function DomainPoliciesCard({
    * post-rename summary that rides with it - so this card never mounts a
    * second `RenameDomainDialog` of its own.
    */
-  onRename: () => void;
+  onRename: (opener: HTMLElement) => void;
   /**
    * Whether a rename has this domain paused right now, which disables
    * "Change name" with `RENAMING_REASON` the same way the page's own
@@ -358,11 +358,11 @@ export function DomainPoliciesCard({
                                 ? changeNameReasonId
                                 : undefined
                             }
-                            onClick={() => {
+                            onClick={(event) => {
                               if (changeNameDisabledReason !== undefined) {
                                 return;
                               }
-                              onRename();
+                              onRename(event.currentTarget);
                             }}
                             className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
                           >

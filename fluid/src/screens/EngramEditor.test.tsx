@@ -2771,6 +2771,22 @@ describe("the engram editor", () => {
     ).toBeVisible();
   });
 
+  it("closing the share dialog gives the focus back to Share draft", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => detailResponse({ draft: true }),
+      "/draft-links": () => [],
+    });
+    renderApp("/d/eng/edit/alpha");
+    const share = await screen.findByRole("button", { name: "Share draft" });
+    share.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Share this draft" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(share).toHaveFocus();
+    });
+  });
+
   it("names whose draft a granted one is, and offers no Share on it", async () => {
     serveEditor({
       "/domains/eng/engrams/alpha": () =>

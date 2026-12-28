@@ -63,25 +63,30 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { RenameReport } from "../api/admin";
 import { renameDomain } from "../api/admin";
+import { useReturnFocus } from "../useReturnFocus";
 import { followRename, landOnRenamed } from "./followRename";
 import { BUTTON, FIELD } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 export interface RenameDomainDialogProps {
   domain: string;
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
 export function RenameDomainDialog({
   domain,
+  opener,
   onClose,
 }: RenameDomainDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const nameField = useId();
@@ -94,6 +99,9 @@ export function RenameDomainDialog({
     mutationFn: () => renameDomain(domain, name.trim(), localOnly),
     onSuccess: (report: RenameReport) => {
       followRename(queryClient, domain, report);
+      if (report.domain !== domain) {
+        skip();
+      }
       onClose();
       landOnRenamed(queryClient, navigate, report);
     },
@@ -121,7 +129,10 @@ export function RenameDomainDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Rename domain
           </Dialog.Title>

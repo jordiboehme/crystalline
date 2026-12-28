@@ -181,6 +181,7 @@ export default function EngramPage() {
   const followedFrom = arrival?.followedFrom ?? null;
   const [retiring, setRetiring] = useState(false);
   const [moving, setMoving] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   // What the chip beside the title opened: the diff, the share dialog about
   // this one file, and the strip asking before anything is put back.
   const [viewingChange, setViewingChange] = useState(false);
@@ -711,7 +712,7 @@ export default function EngramPage() {
               domain's MANIFEST can be neither moved nor retired, so it gets
               the utilities only.
             */}
-            <MoreActions>
+            <MoreActions triggerRef={moreRef}>
               <ActionItem
                 label="Share link"
                 icon={Link2}
@@ -1085,6 +1086,7 @@ export default function EngramPage() {
       </div>
       {retiring && (
         <RetireDialog
+          opener={moreRef}
           engram={engram}
           backlinks={graph.data ? backlinks : graph.error}
           canDelete={!keepsManifest}
@@ -1095,6 +1097,7 @@ export default function EngramPage() {
       )}
       {moving && (
         <MoveDialog
+          opener={moreRef}
           engram={engram}
           domainsError={domains.data ? null : domains.error}
           domains={(domains.data?.domains ?? [])

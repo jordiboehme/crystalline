@@ -654,6 +654,11 @@ describe("the review screen", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(posted).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(
+        within(queue).getByRole("button", { name: "Share on purpose" }),
+      ).toHaveFocus();
+    });
     await user.click(
       within(queue).getByRole("button", { name: "Share on purpose" }),
     );
@@ -665,6 +670,12 @@ describe("the review screen", () => {
       expect(posted).toEqual([
         { path: "guides/deploying.md", section: "7f3a9c2e", basis: "b1" },
       ]);
+    });
+    // The question goes away with the next read, and its button with it.
+    await waitFor(() => {
+      expect(
+        within(queue).getByRole("heading", { name: "Reflect queue" }),
+      ).toHaveFocus();
     });
   });
 

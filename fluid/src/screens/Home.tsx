@@ -13,7 +13,7 @@
 
 import { usePageTitle } from "../usePageTitle";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { ACTIVITY_QUERY_KEY, fetchActivity } from "../api/activity";
@@ -45,6 +45,7 @@ export default function Home() {
   // so a second mount is one boolean, while threading the frame's state down
   // into a screen would be a prop on every screen for the sake of this one.
   const [creating, setCreating] = useState(false);
+  const newDomain = useRef<HTMLButtonElement | null>(null);
   const listing = useQuery({
     queryKey: DOMAINS_QUERY_KEY,
     queryFn: fetchDomains,
@@ -93,6 +94,7 @@ export default function Home() {
           */}
           {capabilities.canAdminister && (
             <button
+              ref={newDomain}
               type="button"
               onClick={() => {
                 setCreating(true);
@@ -105,6 +107,7 @@ export default function Home() {
         </div>
         {creating && (
           <CreateDomainDialog
+            opener={newDomain}
             onClose={() => {
               setCreating(false);
             }}

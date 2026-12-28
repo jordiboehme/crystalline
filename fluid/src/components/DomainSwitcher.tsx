@@ -15,7 +15,7 @@
 
 import { ChevronsUpDown } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 
 import type DomainSwitcherMenuType from "./DomainSwitcherMenu";
@@ -52,7 +52,7 @@ export function DomainSwitcher({
   /** The domain the route is inside, or "" outside every domain. */
   domain: string;
   /** Register a domain, or null for a session that may not. */
-  onCreateDomain: (() => void) | null;
+  onCreateDomain: ((opener: HTMLElement | null) => void) | null;
 }): ReactElement {
   // Fetched once the page has settled as well, so even the first open draws
   // the list at once rather than a loading line that then grows.
@@ -63,9 +63,12 @@ export function DomainSwitcher({
     };
   }, []);
   const name = domain === "" ? "All domains" : domain;
+  // The menu's row is gone when the dialog closes; the button is not.
+  const trigger = useRef<HTMLButtonElement | null>(null);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
+        ref={trigger}
         aria-label={`${name}, switch domain`}
         onPointerEnter={preload}
         onFocus={preload}
@@ -85,7 +88,15 @@ export function DomainSwitcher({
           sideOffset={6}
           className="switcher-menu"
         >
-          <Body domain={domain} onCreateDomain={onCreateDomain} />
+          <Body
+            domain={domain}
+            onCreateDomain={
+              onCreateDomain &&
+              (() => {
+                onCreateDomain(trigger.current);
+              })
+            }
+          />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

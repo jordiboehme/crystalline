@@ -496,6 +496,85 @@ describe("the move dialog", () => {
   });
 });
 
+describe("the focus after the move dialog", () => {
+  async function openWithKeys() {
+    const more = await screen.findByRole("button", { name: "More actions" });
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Move" })).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /move/i });
+    const field = within(dialog).getByLabelText("Destination path");
+    await waitFor(() => {
+      expect(field).toHaveFocus();
+    });
+    return { more, field };
+  }
+
+  it("Escape gives the focus back to the menu that opened it", async () => {
+    serve();
+    renderApp("/d/eng/e/alpha");
+    const { more } = await openWithKeys();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+  });
+
+  it("a finished move leaves the focus to the new page", async () => {
+    serve({
+      "/domains/eng/move": () => ({
+        from: { domain: "eng", permalink: "alpha", path: "alpha.md" },
+        to: { domain: "eng", path: "guides/alpha.md" },
+        cross_domain: false,
+        links_rewritten: 0,
+      }),
+      "/domains/eng/engrams/guides/alpha": () =>
+        detailResponse({ permalink: "guides/alpha" }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { field } = await openWithKeys();
+    await userEvent.clear(field);
+    await userEvent.type(field, "guides/alpha{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
+    // Also once the timer has passed in which a dialog gives the focus back.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("a move that keeps the address gives the focus back to the menu", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({
+          permalink: "alpha",
+          path: "guides/first.md",
+        }),
+      "/domains/eng/move": () => ({
+        from: { domain: "eng", permalink: "alpha", path: "guides/first.md" },
+        to: { domain: "eng", permalink: "alpha", path: "guides/second.md" },
+        cross_domain: false,
+        links_rewritten: 0,
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { field } = await openWithKeys();
+    await userEvent.clear(field);
+    await userEvent.type(field, "guides/second{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "More actions" }),
+      ).toHaveFocus();
+    });
+  });
+});
+
 /** How many times one route was asked for. */
 function reads(route: string): number {
   return apiMock.mock.calls.filter(([path]) => path === route).length;

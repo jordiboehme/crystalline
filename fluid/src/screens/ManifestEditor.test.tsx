@@ -811,6 +811,37 @@ describe("the MANIFEST editor and a changed domain name", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("Escape gives the focus back to Save, which opened it", async () => {
+    serveNamed();
+    await openDialog();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+  });
+
+  it("gives the focus to the text while Save cannot take it", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const waits = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serveNamed({
+      "/domains/eng/manifest": (_path, init) =>
+        init?.method === "PUT" ? waits : manifestResponse({ markdown: NAMED }),
+    });
+    const { dialog } = await openDialog();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save without renaming" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("MANIFEST source")).toHaveFocus();
+    });
+    answer(manifestResponse({ markdown: NAMED, checksum: "m2" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+  });
+
   it("saves as typed with rename keep on Save without renaming", async () => {
     const put = serveNamed();
     const { dialog } = await openDialog();

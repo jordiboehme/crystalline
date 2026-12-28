@@ -757,9 +757,11 @@ function ShareOnPurpose({
   basis: string;
 }): ReactElement {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="mt-1">
       <button
+        ref={opener}
         type="button"
         onClick={() => {
           setOpen(true);
@@ -775,6 +777,7 @@ function ShareOnPurpose({
           section={section}
           question={question}
           basis={basis}
+          opener={opener}
           onClose={() => {
             setOpen(false);
           }}
