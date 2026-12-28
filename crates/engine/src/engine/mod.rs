@@ -696,6 +696,41 @@ impl From<crystalline_index::IndexError> for EngineError {
     }
 }
 
+#[cfg(all(test, unix))]
+mod temp_write_tests {
+    use super::*;
+
+    /// A write that cannot make its temporary file names the file the caller
+    /// asked for, in the same words at every try.
+    #[test]
+    fn a_failed_write_names_the_file_and_not_its_temporary_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("eng");
+        std::fs::create_dir(&dir).unwrap();
+        let page = dir.join("alpha.md");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let modified = std::time::SystemTime::now();
+        let errors = [
+            write_file(&page, "a").unwrap_err().to_string(),
+            write_file(&page, "a").unwrap_err().to_string(),
+            write_file_keeping_modified(&page, "a", modified)
+                .unwrap_err()
+                .to_string(),
+        ];
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for error in errors {
+            assert_eq!(
+                error,
+                format!(
+                    "io error at {}: Permission denied (os error 13)",
+                    page.display()
+                )
+            );
+        }
+    }
+}
+
 // The whole module is macos-gated, not just the test: on other platforms a
 // gated-out lone test would leave `use super::*` dangling and fail clippy.
 #[cfg(all(test, target_os = "macos"))]
@@ -12476,6 +12511,23 @@ pub(crate) fn text_read_error(abs: &Path, source: std::io::Error) -> EngineError
     }
 }
 
+/// The error of a write to `tmp`, the temporary file beside `abs`. It names
+/// `abs`, the file the caller asked for: the temporary name is new at every
+/// try, so it would tell the reader nothing and make each repeat of one
+/// failure look like another one. The log keeps the temporary name.
+fn temp_io_error(abs: &Path, tmp: &Path, source: std::io::Error) -> EngineError {
+    tracing::debug!(
+        path = %abs.display(),
+        temp = %tmp.display(),
+        error = %source,
+        "writing the temporary file failed"
+    );
+    EngineError::Io {
+        path: abs.display().to_string(),
+        source,
+    }
+}
+
 /// Write an engram, a MANIFEST or any other domain text file: always as UTF-8
 /// with LF line endings, the whole file, whatever the text it was given held.
 /// Attachments, whose bytes are never text to convert, go through
@@ -12493,20 +12545,14 @@ fn write_file_keeping_modified(
     modified: std::time::SystemTime,
 ) -> Result<()> {
     let tmp = crystalline_core::path::hidden_temp_path(abs, "tmp");
-    let file = std::fs::File::create(&tmp).map_err(|source| EngineError::Io {
-        path: tmp.display().to_string(),
-        source,
-    })?;
+    let file = std::fs::File::create(&tmp).map_err(|source| temp_io_error(abs, &tmp, source))?;
     let written =
         std::io::Write::write_all(&mut &file, crystalline_core::to_lf(contents).as_bytes())
             .and_then(|()| file.set_modified(modified));
     drop(file);
     if let Err(source) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(EngineError::Io {
-            path: tmp.display().to_string(),
-            source,
-        });
+        return Err(temp_io_error(abs, &tmp, source));
     }
     std::fs::rename(&tmp, abs).map_err(|source| EngineError::Io {
         path: abs.display().to_string(),
@@ -12528,10 +12574,7 @@ fn write_bytes(abs: &Path, contents: &[u8]) -> Result<()> {
     // writes to one file inside one process apart: the pid alone would give
     // both the same temp path and they would interleave their bytes there.
     let tmp = crystalline_core::path::hidden_temp_path(abs, "tmp");
-    std::fs::write(&tmp, contents).map_err(|source| EngineError::Io {
-        path: tmp.display().to_string(),
-        source,
-    })?;
+    std::fs::write(&tmp, contents).map_err(|source| temp_io_error(abs, &tmp, source))?;
     std::fs::rename(&tmp, abs).map_err(|source| EngineError::Io {
         path: abs.display().to_string(),
         source,

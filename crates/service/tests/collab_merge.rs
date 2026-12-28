@@ -123,6 +123,17 @@ async fn replace_all(joined: &Joined, doc: &Doc, content: &str) {
         .await;
 }
 
+/// The control in this frame, if it carries one.
+fn control_of(frame: &Frame) -> Option<Control> {
+    let mut decoder = DecoderV1::from(frame.bytes.as_ref());
+    MessageReader::new(&mut decoder)
+        .flatten()
+        .find_map(|message| match message {
+            Message::Custom(control::CONTROL_TAG, payload) => control::decode(&payload),
+            _ => None,
+        })
+}
+
 /// The next control on this receiver, skipping sync and awareness frames;
 /// panics after ten seconds so a missing broadcast fails loudly.
 async fn next_control(rx: &mut tokio::sync::broadcast::Receiver<Frame>) -> Control {
@@ -303,6 +314,72 @@ async fn colliding_edits_suspend_saving_until_the_room_resolves_mine() {
         Control::Saved { .. }
     ));
     assert!(std::fs::read_to_string(&path).unwrap().contains("MINE"));
+}
+
+/// "Mine" with nothing left to write: somebody typed the room's text into
+/// their version while the conflict stood, before the choice or right after
+/// it. No save writes, so the receipt is the only word that the conflict is
+/// over.
+#[tokio::test]
+async fn resolving_mine_with_nothing_to_write_still_says_the_conflict_is_over() {
+    for typed_first in [true, false] {
+        let (tmp, engine, _scratch) = engine_fixture().await;
+        let sessions = CollabSessions::new(engine);
+        let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+        let doc = sync_client(&joined).await;
+        let path = tmp.path().join("eng/alpha.md");
+        let theirs = ALPHA.replace("A rule about alpha.", "THEIRS");
+        replace_all(&joined, &doc, &ALPHA.replace("A rule about alpha.", "MINE")).await;
+        std::fs::write(&path, &theirs).unwrap();
+        joined
+            .session
+            .handle_frame(joined.conn, &control::encode(&Control::Flush))
+            .await;
+        joined.session.tick_save(Instant::now()).await;
+        assert!(matches!(
+            next_control(&mut joined.rx).await,
+            Control::Conflict { .. }
+        ));
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        if typed_first {
+            replace_all(&joined, &doc, &theirs).await;
+        }
+        joined
+            .session
+            .handle_frame(
+                joined.conn,
+                &control::encode(&Control::Resolve {
+                    choice: "mine".into(),
+                }),
+            )
+            .await;
+        if !typed_first {
+            replace_all(&joined, &doc, &theirs).await;
+        }
+        joined.session.tick_save(Instant::now()).await;
+        assert!(
+            matches!(next_control(&mut joined.rx).await, Control::Saved { .. }),
+            "the room is told that the conflict is over"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before,
+            "nothing was written"
+        );
+        // Said once: a later tick with nothing new stays quiet.
+        replace_all(&joined, &doc, &theirs).await;
+        joined
+            .session
+            .tick_save(Instant::now() + Duration::from_secs(60))
+            .await;
+        while let Ok(frame) = joined.rx.try_recv() {
+            assert!(
+                !matches!(control_of(&frame), Some(Control::Saved { .. })),
+                "no second receipt"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -648,9 +725,30 @@ async fn a_failing_room_save_warns_once_and_recovers_at_info() {
     assert_eq!(warns.len(), 1, "{:?}", logs.lines());
     assert!(warns[0].contains("co-editing save failing"), "{warns:?}");
     assert!(warns[0].contains("key=\"eng\""), "{warns:?}");
-    let Control::SaveFailed { .. } = next_control(&mut joined.rx).await else {
+    // The person reads the page's own file and the reason, not the temporary
+    // file of one try, whose name is new each time.
+    let page = dir.join("alpha.md").display().to_string();
+    assert!(warns[0].contains(&page), "{warns:?}");
+    let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
         panic!("the room hears the failure");
     };
+    assert!(
+        detail.starts_with(&format!("io error at {page}: ")),
+        "{detail}"
+    );
+    assert!(!detail.contains(".tmp."), "{detail}");
+    // And hears it once: the second try failed for the same reason.
+    while let Ok(frame) = joined.rx.try_recv() {
+        assert!(control_of(&frame).is_none(), "the refusal is not repeated");
+    }
+    // The log still names the temporary file.
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("DEBUG") && l.contains(".alpha.md.tmp.")),
+        "{:?}",
+        logs.lines()
+    );
 
     joined
         .session

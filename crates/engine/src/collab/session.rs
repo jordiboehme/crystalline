@@ -1618,6 +1618,9 @@ struct SessionState {
     /// included, and the socket loop disconnects everyone.
     closed: bool,
     save_state: SaveStateTag,
+    /// The room chose "mine" and has not heard yet that the conflict is over.
+    /// The save that follows says it, also when it finds nothing to write.
+    receipt_owed: bool,
 }
 
 /// The external change a room is being asked to resolve.
@@ -1767,6 +1770,7 @@ impl CollabSession {
                 pending: None,
                 closed: false,
                 save_state: SaveStateTag::Ok,
+                receipt_owed: false,
             }),
         }))
     }
@@ -2705,9 +2709,11 @@ impl CollabSession {
             state.editors.clear();
             state.edited_by.clear();
             state.oldest_unsaved = None;
-            if !matches!(state.save_state, SaveStateTag::Ok) {
+            if !matches!(state.save_state, SaveStateTag::Ok) || state.receipt_owed {
                 // The document matches the file again, so the standing save
-                // failure is over; the room is told so its alert clears.
+                // failure, or the conflict the room resolved as "mine", is
+                // over; the room is told so its alert clears.
+                state.receipt_owed = false;
                 state.save_state = SaveStateTag::Ok;
                 state.failure_detail = None;
                 let _ = self.tx.send(Frame {
@@ -2780,6 +2786,7 @@ impl CollabSession {
                 }
                 state.dirty = false;
                 state.oldest_unsaved = None;
+                state.receipt_owed = false;
                 state.save_state = SaveStateTag::Ok;
                 state.failure_detail = None;
                 self.save_fault_over(state);
@@ -3080,6 +3087,7 @@ impl CollabSession {
                 state.save_state = SaveStateTag::Ok;
                 state.failure_detail = None;
                 state.flush_requested = true;
+                state.receipt_owed = true;
                 None
             }
             ("mine", PendingConflict::Deleted) => self.restore_mine(state).await,
