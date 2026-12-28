@@ -29,6 +29,7 @@ const PAGES = [
   ["the domain settings", "/d/eng/settings"],
   ["Search", "/search"],
   ["Maintenance", "/maintenance"],
+  ["the invites", "/admin/invites"],
 ] as const;
 
 beforeEach(() => {

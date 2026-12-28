@@ -37,6 +37,7 @@ import {
   READ_ONLY_REASON,
 } from "../components/DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
+import { useSidebarAnnounces } from "../components/sidebarState";
 import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
@@ -234,6 +235,8 @@ function CreateInvite({
     queryKey: DOMAINS_QUERY_KEY,
     queryFn: fetchDomains,
   });
+  // An open sidebar has the alert for the same failure.
+  const sidebarAnnounces = useSidebarAnnounces();
   const privateDomains = (domains.data?.domains ?? []).filter(
     (summary) => summary.private,
   );
@@ -274,6 +277,7 @@ function CreateInvite({
         <ProblemNotice
           error={domains.error}
           message="The domains could not be read."
+          alert={!sidebarAnnounces}
         />
       )}
       <form

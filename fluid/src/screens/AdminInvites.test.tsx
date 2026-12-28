@@ -370,8 +370,9 @@ describe("a failed read on the invites page", () => {
     serveBroken({ "/domains": broken });
     renderApp("/admin/invites");
 
+    // In words only: the open sidebar has the alert (`sidebarState.test.tsx`).
     expect(
       await screen.findByText("The domains could not be read.", {}, LATE),
-    ).toHaveAttribute("role", "alert");
+    ).not.toHaveAttribute("role");
   });
 });
