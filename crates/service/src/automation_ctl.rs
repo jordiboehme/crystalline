@@ -56,7 +56,10 @@ impl From<EngineError> for Failure {
     /// on <name>", a lost lease) travels as its bare sentence.
     fn from(error: EngineError) -> Failure {
         Failure {
-            invalid: matches!(error, EngineError::Invalid(_)),
+            invalid: matches!(
+                error,
+                EngineError::Invalid(_) | EngineError::ConfigUnreadable(_)
+            ),
             message: error.to_string(),
         }
     }

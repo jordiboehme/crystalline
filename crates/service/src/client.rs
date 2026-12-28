@@ -1960,11 +1960,24 @@ pub async fn domain_remove(
     }
     // `--local` picked this machine's own domain, also one a mount hides.
     let picked = local.then(|| name.to_string());
-    let work = domain_remove_here(&engine, name, purge, end_drafts, config_path);
+    let work = as_owner(domain_remove_here(
+        &engine,
+        name,
+        purge,
+        end_drafts,
+        config_path,
+    ));
     match picked {
         Some(picked) => crystalline_engine::hidden_pick::reaching(&picked, work).await,
         None => work.await,
     }
+}
+
+/// `work` of a command that opened the index itself. Whoever types it is the
+/// machine owner, as over the control socket, so its refusals name the config
+/// file ([`crystalline_engine::owner_call`]).
+fn as_owner<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    crystalline_engine::owner_call::within(work)
 }
 
 /// The standalone half of [`domain_remove`] for a domain of this machine.
@@ -2069,9 +2082,8 @@ pub async fn domain_rename(
     // holder.
     let ownership = acquire_standalone_ownership("crystalline domain rename").ok();
     engine.set_holds_state_dir(ownership.is_some());
-    let report = engine
-        .rename_domain(domain, new, local_only, &Scope::Unrestricted)
-        .await;
+    let report =
+        as_owner(engine.rename_domain(domain, new, local_only, &Scope::Unrestricted)).await;
     engine.set_holds_state_dir(false);
     drop(ownership);
     Ok(report?)
@@ -2969,7 +2981,7 @@ async fn configure_document(
     let (engine, _) =
         open_standalone_noting(loaded, &db_path, false, None, config_path, false).await?;
     // A settings change, so a read-only instance takes it from the operator.
-    Ok(engine.configure_as_operator(&action).await?)
+    Ok(as_owner(engine.configure_as_operator(&action)).await?)
 }
 
 /// The configuration document of `loaded`'s database, read on a lock-free

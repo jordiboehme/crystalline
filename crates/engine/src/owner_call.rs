@@ -6,7 +6,8 @@
 //! of the HTTP endpoint has the same scope as the owner. So the two doors only
 //! the owner reaches, the control socket and MCP over stdio, mark their work
 //! ([`within`]), and an error that names a file asks for the mark
-//! ([`may_name_files`]).
+//! ([`may_name_files`]). A command that opens the index without a daemon marks
+//! the work that can name the file, too: its reader is the same person.
 //!
 //! The mark is a task-local value, and the default is silence: a door that
 //! sets none, and work a marked call hands to a task of its own, build the

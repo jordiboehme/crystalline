@@ -10060,7 +10060,8 @@ fn to_error(e: EngineError) -> ErrorData {
         | EngineError::NotFound(_)
         | EngineError::Ambiguous(_)
         | EngineError::Conflict(_)
-        | EngineError::Invalid(_) => ErrorData::invalid_params(
+        | EngineError::Invalid(_)
+        | EngineError::ConfigUnreadable(_) => ErrorData::invalid_params(
             e.to_string(),
             Some(json!({ "kind": crystalline_remote::INVALID_KIND })),
         ),

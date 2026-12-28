@@ -210,8 +210,8 @@ impl Engine {
             return view;
         }
         let sentence = format!(
-            "the value comes from config.yaml at {}, which this command does not change",
-            base.display()
+            "the value comes from {}, which this command does not change",
+            crate::persisted::base_file_words(base)
         );
         if let Value::Object(map) = &mut view {
             let note = match map.get("note").and_then(Value::as_str) {
@@ -307,11 +307,7 @@ impl Engine {
     /// that the file is the problem and that the log has the details: the
     /// [`ConfigReader`] that made `error` wrote them there.
     fn config_left_as_it_is(&self, error: &ConfigReadError) -> EngineError {
-        EngineError::Invalid(if crate::owner_call::may_name_files() {
-            format!("{error}; the configuration file is left as it is until it parses again")
-        } else {
-            CONFIG_UNREADABLE.to_string()
-        })
+        EngineError::ConfigUnreadable(crate::owner_call::may_name_files().then(|| error.clone()))
     }
 
     /// Refuse up front when the configuration file is there and does not
@@ -1030,6 +1026,16 @@ impl Engine {
 const CONFIG_UNREADABLE: &str = "the server's config file cannot be read, so it is left as it is; \
      the server's log has the details";
 
+/// The text of an [`EngineError::ConfigUnreadable`].
+pub(super) fn config_unreadable_text(error: Option<&ConfigReadError>) -> String {
+    match error {
+        Some(error) => {
+            format!("{error}; the configuration file is left as it is until it parses again")
+        }
+        None => CONFIG_UNREADABLE.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod document_tests {
     use super::*;
@@ -1453,23 +1459,31 @@ mod document_tests {
     }
 
     /// An unset in document mode clears the document only; when config.yaml
-    /// still holds the key, the answer says the value comes from there.
+    /// still holds the key, the answer says the value comes from there, with
+    /// the path for the owner only.
     #[tokio::test]
     async fn an_unset_of_a_base_key_names_config_yaml() {
         let doc = Arc::new(MemoryDocument::default());
         let (engine, _, tmp) = engine_on(doc.clone()).await;
-        let view = engine
-            .configure(&ConfigureAction::Unset {
-                key: "search.retired_weight".into(),
-            })
+        let unset = ConfigureAction::Unset {
+            key: "search.retired_weight".into(),
+        };
+        let view = crate::owner_call::within(engine.configure(&unset))
             .await
             .unwrap();
         let note = view["note"].as_str().unwrap_or_default();
         assert!(
             note.contains(&format!(
-                "the value comes from config.yaml at {}",
+                "the value comes from config.yaml at {}, which this command does not change",
                 tmp.path().join("config.yaml").display()
             )),
+            "{view}"
+        );
+        let view = engine.configure(&unset).await.unwrap();
+        assert!(
+            view["note"].as_str().unwrap_or_default().contains(
+                "the value comes from the server's config.yaml, which this command does not change"
+            ),
             "{view}"
         );
         // A key config.yaml does not hold gets no such sentence.
@@ -1659,7 +1673,9 @@ mod document_tests {
     async fn removing_a_base_only_domain_is_refused() {
         let doc = Arc::new(MemoryDocument::default());
         let (engine, _, tmp) = engine_on(doc.clone()).await;
-        let err = engine.domain_remove("base-only").await.unwrap_err();
+        let err = crate::owner_call::within(engine.domain_remove("base-only"))
+            .await
+            .unwrap_err();
         assert!(matches!(err, EngineError::Refused(_)), "{err}");
         assert_eq!(
             err.to_string(),
@@ -1667,6 +1683,13 @@ mod document_tests {
                 "domain 'base-only' comes from config.yaml at {}; edit that file",
                 tmp.path().join("config.yaml").display()
             )
+        );
+        // Anybody but the owner reads it without the path.
+        let err = engine.domain_remove("base-only").await.unwrap_err();
+        assert!(matches!(err, EngineError::Refused(_)), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "domain 'base-only' comes from the server's config.yaml; edit that file"
         );
         // A rename of it refuses before its first step.
         let err = engine
@@ -1755,7 +1778,11 @@ mod document_tests {
 
         let err = engine.domain_remove("team").await.unwrap_err();
         assert!(matches!(err, EngineError::Refused(_)), "{err}");
-        assert!(err.to_string().contains("comes from config.yaml"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("comes from the server's config.yaml"),
+            "{err}"
+        );
         let err = engine
             .unregister_domain("team", &scope, true, &[])
             .await
@@ -1847,5 +1874,51 @@ mod unreadable_file_tests {
         assert!(refused.contains("database: invalid type"), "{refused}");
         assert!(!refused.contains("hunter2"), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+
+    /// Three places keep the text of an error, and other people read it there
+    /// later: the last pull, a restore and a takeover. None of them keeps
+    /// what only the owner was told.
+    #[tokio::test]
+    async fn a_kept_error_does_not_say_what_only_the_owner_was_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        std::fs::write(&path, "database: hunter2\n").unwrap();
+        let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+        let engine = Engine::new(store, GlobalConfig::default(), None, Some(path))
+            .with_state_dir(tmp.path().join("state"));
+        let unset = ConfigureAction::Unset {
+            key: "service.response_format".into(),
+        };
+        let (refused, unknown) = crate::owner_call::within(async {
+            (
+                engine.configure(&unset).await.unwrap_err(),
+                engine.domain_entry("x").unwrap_err(),
+            )
+        })
+        .await;
+        for (error, kept) in [
+            (refused, CONFIG_UNREADABLE),
+            (unknown, "domain 'x' not registered; registered: []"),
+        ] {
+            assert!(error.to_string().contains("config.yaml"), "{error}");
+            let now = std::time::Instant::now();
+            let failed = Err(error);
+            engine.record_pull("pulled", &failed);
+            let Err(error) = failed else { unreachable!() };
+            let failed = Err(error);
+            engine.settle_restore_attempt("restored", &failed, now);
+            let Err(error) = failed else { unreachable!() };
+            let failed = Err(error);
+            engine.settle_takeover_step("taken", &failed, now);
+            assert_eq!(
+                engine.origin_poller.last_result("pulled").unwrap().0,
+                crate::poller::DomainPollOutcome::Error(kept.to_string())
+            );
+            for domain in ["restored", "taken"] {
+                let errors = engine.restore_errors.lock().unwrap();
+                assert_eq!(errors[domain], kept, "{domain}");
+            }
+        }
     }
 }

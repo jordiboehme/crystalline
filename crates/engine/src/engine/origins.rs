@@ -1265,14 +1265,7 @@ impl Engine {
             // A pull started by hand is the domain's last result too, so the
             // sync card shows how the last pull went, whoever started it. The
             // poller's schedule stays as it is.
-            self.origin_poller.record_result(
-                &name,
-                match &pulled {
-                    Ok(v) => poller::DomainPollOutcome::of_pull(v),
-                    Err(e) => poller::DomainPollOutcome::Error(e.text_to_keep()),
-                },
-                time::now(),
-            );
+            self.record_pull(&name, &pulled);
             match pulled {
                 Ok(mut v) => {
                     // The caller's own drafts, read after the pull let go of
@@ -1410,6 +1403,16 @@ impl Engine {
         let lock = self.origin_lock(name);
         let _guard = lock.lock().await;
         self.origin_update_held(name, entry).await
+    }
+
+    /// Keep what a pull started by hand ended with as the last result of the
+    /// domain, which its sync card shows to other people.
+    pub(super) fn record_pull(&self, name: &str, pulled: &Result<Value>) {
+        let outcome = match pulled {
+            Ok(v) => poller::DomainPollOutcome::of_pull(v),
+            Err(e) => poller::DomainPollOutcome::Error(e.text_to_keep()),
+        };
+        self.origin_poller.record_result(name, outcome, time::now());
     }
 
     /// [`Engine::origin_update_one`] for a caller that already holds the
@@ -2394,7 +2397,7 @@ impl Engine {
                     );
                     self.origin_poller.record_result(
                         &name,
-                        poller::DomainPollOutcome::Error(e.to_string()),
+                        poller::DomainPollOutcome::Error(e.text_to_keep()),
                         wall_now,
                     );
                 }

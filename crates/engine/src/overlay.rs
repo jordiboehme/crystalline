@@ -1461,10 +1461,11 @@ pub fn resolve_config_path(
 /// start and for the callers that write or delete on the answer. A running
 /// engine's look at the file for new domains goes through
 /// [`crate::config_read::ConfigReader`] instead, which also tells a path it
-/// cannot look at from no file.
+/// cannot look at from no file. Neither error quotes a value of the file.
 pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
     if path.is_file() {
         config::load_yaml(path)
+            .map_err(crate::config_read::without_file_values)
             .map_err(|e| anyhow::anyhow!("failed to load config {}: {e}", path.display()))
     } else {
         Ok(GlobalConfig::default())
@@ -1475,6 +1476,37 @@ pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
 mod tests {
     use super::*;
     use crystalline_core::config::{DatabaseBackend, ShareIdentityMode};
+
+    /// The start, the CLI and a registration read the file with this. The
+    /// path and the reason are said, a value of the file is not.
+    #[test]
+    fn a_file_that_does_not_load_is_refused_without_its_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        assert_eq!(load_file(&path).unwrap(), GlobalConfig::default());
+        std::fs::write(&path, "domains: {}\ndatabase: postgres://u:hunter2@h/db\n").unwrap();
+        for error in [
+            load_file(&path).unwrap_err(),
+            load_with_overlay(Some(&path), EnvOverlay::default())
+                .err()
+                .unwrap(),
+        ] {
+            let said = format!("{error:#} {error:?}");
+            assert!(!said.contains("hunter2"), "{said}");
+            let start = format!(
+                "failed to load config {}: config yaml error: ",
+                path.display()
+            );
+            assert!(said.starts_with(&start), "{said}");
+            assert!(
+                said.contains("database: invalid type: string, expected struct"),
+                "{said}"
+            );
+            assert!(said.contains(" at line 2 column "), "{said}");
+        }
+        std::fs::write(&path, "domains: {}\n").unwrap();
+        assert_eq!(load_file(&path).unwrap(), GlobalConfig::default());
+    }
 
     /// A Postgres configuration decides document mode and nothing connects:
     /// the URL points at an address that never answers, and the load still

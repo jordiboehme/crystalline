@@ -2539,6 +2539,36 @@ fn configure_set_without_daemon_writes_document_when_free() {
     assert_eq!(pg.document_value("{database}"), "");
 }
 
+/// Without a daemon the command is the machine owner's too: what config.yaml
+/// holds under the document is said with the path of the file.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_command_without_daemon_names_the_base_config_file() {
+    let Some(pg) = PgScratch::new("cdbase") else {
+        return;
+    };
+    let env = Env::new("cdbase").on_postgres(&pg);
+    std::fs::create_dir_all(env.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        env.config_path(),
+        "domains:\n  kept:\n    kind: virtual\nsearch:\n  retired_weight: 0.1\n",
+    )
+    .unwrap();
+    let path = env.config_path().display().to_string();
+    for args in [
+        &["domain", "remove", "kept", "--yes"][..],
+        &["domain", "rename", "kept", "other"],
+        &["config", "unset", "search.retired_weight"],
+    ] {
+        let (_, out, err) = env.run_full(args);
+        let said = format!("comes from config.yaml at {path}");
+        assert!(
+            format!("{out}{err}").contains(&said),
+            "{args:?}: {out}{err}"
+        );
+    }
+}
+
 /// `update auto` writes where `config set update.check` writes: on
 /// Postgres the configuration document, with config.yaml untouched.
 #[cfg(feature = "postgres")]

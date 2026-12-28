@@ -375,6 +375,11 @@ pub enum EngineError {
     /// The request was malformed.
     #[error("{0}")]
     Invalid(String),
+    /// A configuration write was refused because the file cannot be read. It
+    /// is classed as an [`EngineError::Invalid`] everywhere. The path and the
+    /// reason are there for the machine owner only.
+    #[error("{}", configure::config_unreadable_text(.0.as_ref()))]
+    ConfigUnreadable(Option<ConfigReadError>),
     /// A content mutation was attempted against a read-only instance.
     #[error("this instance is read-only; content mutations are disabled")]
     ReadOnly,
@@ -505,6 +510,7 @@ impl EngineError {
             EngineError::UnknownDomain {
                 domain, registered, ..
             } => unknown_domain_text(domain, registered, None),
+            EngineError::ConfigUnreadable(_) => configure::config_unreadable_text(None),
             other => other.to_string(),
         }
     }

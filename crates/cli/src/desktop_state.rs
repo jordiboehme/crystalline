@@ -471,11 +471,7 @@ pub async fn merge_into(
         );
     }
     let private_config = state.folder.join("config.yaml");
-    let private: GlobalConfig = if private_config.is_file() {
-        crystalline_core::config::load_yaml(&private_config)?
-    } else {
-        GlobalConfig::default()
-    };
+    let private = crystalline_service::overlay::load_file(&private_config)?;
     let loaded = crate::cmd::load(real_config)?;
     // Claude Desktop's private state belongs to one machine's config.yaml.
     // With the configuration kept in a Postgres database, config.yaml is a

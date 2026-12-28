@@ -858,6 +858,7 @@ impl From<EngineError> for ApiError {
             EngineError::Ambiguous(_)
             | EngineError::Conflict(_)
             | EngineError::Invalid(_)
+            | EngineError::ConfigUnreadable(_)
             | EngineError::Refused(_)
             | EngineError::EnvTokenConnect => unprocessable_error(detail),
             EngineError::Remote(remote) => remote_to_api_error(remote, detail),

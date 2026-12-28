@@ -1530,7 +1530,12 @@ impl Engine {
 
     /// Book what one attempt at a waiting step did, and say whether GitHub's
     /// rate limit ends the pass.
-    fn settle_takeover_step(&self, domain: &str, attempt: &Result<()>, now: Instant) -> bool {
+    pub(super) fn settle_takeover_step(
+        &self,
+        domain: &str,
+        attempt: &Result<()>,
+        now: Instant,
+    ) -> bool {
         let Err(e) = attempt else {
             self.takeovers.asked(domain, now);
             return false;

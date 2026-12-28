@@ -132,6 +132,26 @@ fn a_private_folder_that_is_a_view_of_the_real_one_is_neither_reported_nor_merge
     );
 }
 
+/// The private copy of config.yaml can hold a password too.
+#[test]
+fn a_private_config_that_does_not_load_keeps_its_values() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = plant_private_state(home.path(), &["notes"]);
+    std::fs::write(
+        folder.join("config.yaml"),
+        "domains: {}\ndatabase: postgres://u:hunter2@h/db\n",
+    )
+    .unwrap();
+    let out = run(home.path(), &["doctor", "--fix", "--merge-desktop-state"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("database: invalid type: string"), "{said}");
+    assert!(!said.contains("hunter2"), "{said}");
+}
+
 #[test]
 fn without_a_split_state_nothing_is_said() {
     let home = tempfile::tempdir().unwrap();

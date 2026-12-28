@@ -40,6 +40,11 @@ async fn socket(server: &RemoteServer, request: Value) -> String {
 
 async fn stdio(server: &RemoteServer, unattended: bool, tool: &str, args: Value) -> String {
     let served = McpServer::new(server.engine.clone()).with_unattended(unattended);
+    over(served, tool, args).await
+}
+
+/// One tool call to `served`, answered as the message on its wire.
+async fn over(served: McpServer, tool: &str, args: Value) -> String {
     let params = json!({
         "name": tool,
         "arguments": args,
@@ -167,6 +172,19 @@ async fn a_refused_settings_change_names_the_config_file_to_the_owner_only() {
         assert!(answer.contains(&said), "{door}: {answer}");
         assert!(answer.contains("left as it is"), "{door}: {answer}");
         assert!(!answer.contains("hunter2"), "{door}: {answer}");
+    }
+
+    // It loads the file the way a start does, so the sentence is that one.
+    let said = format!("failed to load config {}: ", path_of(&server));
+    let folder = server.tmp.path().join("open");
+    for register in [
+        json!({ "cmd": "domain_register", "kind": "virtual", "name": "ideas" }),
+        json!({ "cmd": "domain_register", "kind": "file", "name": "ideas", "path": folder }),
+    ] {
+        let answer = socket(&server, register).await;
+        assert!(answer.contains(&said), "{answer}");
+        assert!(answer.contains(REASON), "{answer}");
+        assert!(!answer.contains("hunter2"), "{answer}");
     }
 
     let create = json!({ "mode": "virtual", "name": "ideas" });
@@ -381,4 +399,100 @@ async fn a_hidden_domain_and_an_unknown_one_stay_alike_over_a_broken_config_file
         }
         assert_eq!(answers[0], answers[1]);
     }
+}
+
+/// With the configuration in the database, config.yaml is the base under it.
+/// Two answers say that something comes from there: the owner reads where the
+/// file is, a caller over HTTP only that it is the server's.
+#[tokio::test]
+async fn the_base_config_file_is_named_to_the_owner_only() {
+    use crystalline_core::config::{AuthConfig, DomainEntry, GlobalConfig, SearchConfig};
+    use crystalline_engine::persisted::{MemoryDocument, PersistedConfig};
+    use crystalline_service::rest::{AuthStore, Role};
+
+    let _scratch = crate::support::ScratchStateDir::acquire();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.yaml");
+    let mut base = GlobalConfig {
+        search: Some(SearchConfig {
+            salience_weight: None,
+            retired_weight: Some(0.1),
+        }),
+        auth: Some(AuthConfig {
+            mcp: Some(true),
+            ..AuthConfig::default()
+        }),
+        ..GlobalConfig::default()
+    };
+    base.domains
+        .insert("base-only".into(), DomainEntry::virtual_domain());
+    crystalline_core::config::save_yaml(&path, &base).unwrap();
+    let store = crystalline_index::TursoStore::open_in_memory()
+        .await
+        .unwrap();
+    let engine = crystalline_service::engine::Engine::new(
+        std::sync::Arc::new(crystalline_index::StoreLock::new(store)),
+        GlobalConfig::default(),
+        None,
+        Some(path.clone()),
+    )
+    .with_state_dir(tmp.path().join("state"))
+    .with_persisted(
+        PersistedConfig::Document {
+            doc: std::sync::Arc::new(MemoryDocument::default()),
+            base: Some(path.clone()),
+        },
+        Some(base),
+    )
+    .unwrap();
+    let engine = std::sync::Arc::new(engine);
+    let quoted = json!(path).to_string();
+    let path = quoted.trim_matches('"');
+    let auth = AuthStore::open(&tmp.path().join("web-auth.db"))
+        .await
+        .unwrap();
+    auth.add_user("boss", "boss", None, Role::Admin, PASSWORD)
+        .await
+        .unwrap();
+    let token = auth.issue_mcp_token("boss", "test").await.unwrap().token;
+    let router = crystalline_service::daemon::http_router(
+        engine.clone(),
+        Default::default(),
+        &[],
+        std::sync::Arc::new(auth),
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let note =
+        format!("the value comes from config.yaml at {path}, which this command does not change");
+    let unset = json!({ "cmd": "configure", "action": "unset", "key": "search.retired_weight" });
+    let answer = answer_for_test(engine.clone(), &unset).await.to_string();
+    assert!(answer.contains(&note), "ctl configure: {answer}");
+    // Over HTTP `configure` answers the settings, without this note.
+    let unset = json!({ "unset": ["search.retired_weight"] });
+    let http = McpTestSession::open(&addr, Some(&token)).await;
+    let answer = http.call_tool("configure", unset).await.to_string();
+    assert!(answer.contains("search.retired_weight"), "{answer}");
+    assert!(!answer.contains(path), "HTTP configure: {answer}");
+
+    let refused = format!("domain 'base-only' comes from config.yaml at {path}; edit that file");
+    let remove = json!({ "domain": "base-only" });
+    let request = json!({ "cmd": "domain_remove", "domain": "base-only" });
+    let answer = answer_for_test(engine.clone(), &request).await.to_string();
+    assert!(answer.contains(&refused), "ctl remove: {answer}");
+    let owner = McpServer::new(engine.clone());
+    let answer = over(owner, "remove_domain", remove.clone()).await;
+    assert!(answer.contains(&refused), "stdio remove: {answer}");
+    let answer = http.call_tool("remove_domain", remove).await.to_string();
+    assert!(
+        answer.contains("domain 'base-only' comes from the server's config.yaml; edit that file"),
+        "HTTP remove: {answer}"
+    );
+    assert!(!answer.contains(path), "HTTP remove: {answer}");
+    serving.abort();
 }

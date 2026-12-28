@@ -3,15 +3,18 @@
 //! An engine looks at `config.yaml` again after its start, because another
 //! process can add a domain to it. Every such read that goes on without the
 //! file when it fails runs through [`ConfigReader`], so the failure is in the
-//! log (once, then at most hourly, see [`FailureWatch`]) and the caller has
-//! the reason. No file at all is a normal state and no failure: an
+//! log (once for each reason, then at most hourly, see [`FailureWatch`]) and
+//! the caller has the reason. No file at all is a normal state and no failure: an
 //! installation configured by environment variables has none.
 //!
 //! Startup ([`crate::overlay::load_file`]) and the callers that delete or
-//! write on the answer read the file on their own and stay strict.
+//! write on the answer read the file on their own and stay strict. No error
+//! of either kind quotes a value of the file.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use crystalline_core::config::{self, ConfigError, GlobalConfig};
@@ -55,6 +58,8 @@ impl ConfigFile {
 /// again.
 pub struct ConfigReader {
     failures: FailureWatch,
+    /// The reason of the last failed read, by path.
+    reasons: Mutex<HashMap<String, String>>,
 }
 
 impl Default for ConfigReader {
@@ -68,6 +73,7 @@ impl ConfigReader {
     pub fn new() -> ConfigReader {
         ConfigReader {
             failures: FailureWatch::new("config file"),
+            reasons: Mutex::default(),
         }
     }
 
@@ -78,17 +84,35 @@ impl ConfigReader {
         let key = path.display().to_string();
         match read_file(path) {
             Ok(file) => {
-                self.failures.succeeded(&key);
+                self.log_success(&key);
                 Ok(file)
             }
             Err(reason) => {
-                self.failures.failed(&key, &reason, Instant::now());
+                self.log_failure(key, &reason);
                 Err(ConfigReadError {
                     path: path.to_path_buf(),
                     reason,
                 })
             }
         }
+    }
+
+    /// Another reason than the last one for the same path is a new failure,
+    /// so the log says at once what is wrong now: a caller who may not read
+    /// the reason is sent there.
+    fn log_failure(&self, key: String, reason: &str) {
+        let mut reasons = self.reasons.lock().unwrap_or_else(|e| e.into_inner());
+        if reasons.get(&key).is_some_and(|last| last != reason) {
+            self.failures.forget(&key);
+        }
+        self.failures.failed(&key, reason, Instant::now());
+        reasons.insert(key, reason.to_string());
+    }
+
+    fn log_success(&self, key: &str) {
+        let mut reasons = self.reasons.lock().unwrap_or_else(|e| e.into_inner());
+        reasons.remove(key);
+        self.failures.succeeded(key);
     }
 }
 
@@ -108,6 +132,15 @@ fn read_file(path: &Path) -> Result<ConfigFile, String> {
         Err(ConfigError::Io { source, .. }) => Err(source.to_string()),
         Err(ConfigError::Yaml(message)) => Err(without_values(&message)),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `error` without a value of the file in its text, for a strict caller that
+/// says it on its own ([`crate::overlay::load_file`]).
+pub(crate) fn without_file_values(error: ConfigError) -> ConfigError {
+    match error {
+        ConfigError::Yaml(message) => ConfigError::Yaml(without_values(&message)),
+        other => other,
     }
 }
 
@@ -336,6 +369,36 @@ mod tests {
             good[0].contains("INFO") && good[0].contains("config file recovered"),
             "{good:?}"
         );
+    }
+
+    /// A caller who is not the owner is sent to the log, so the log has the
+    /// reason that holds now: another one is a warning at once.
+    #[test]
+    fn another_reason_warns_at_once_and_the_same_one_stays_quiet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        let reader = ConfigReader::new();
+        let (lines, _guard) = capture();
+        for (text, reason) in [
+            (BROKEN, " at line "),
+            ("database: hunter2\n", "database: invalid type"),
+            ("domains: 7\n", "domains: invalid type"),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            for _ in 0..3 {
+                reader.read(&path).unwrap_err();
+            }
+            let said = lines.take();
+            let warned: Vec<&String> = said.iter().filter(|l| l.contains("WARN")).collect();
+            assert_eq!(warned.len(), 1, "{text}: {said:?}");
+            assert!(warned[0].contains("config file failing"), "{warned:?}");
+            assert!(warned[0].contains(reason), "{warned:?}");
+        }
+        std::fs::write(&path, "domains: {}\n").unwrap();
+        reader.read(&path).unwrap();
+        let good = lines.take();
+        assert_eq!(good.len(), 1, "{good:?}");
+        assert!(good[0].contains("config file recovered"), "{good:?}");
     }
 
     /// Every tolerant caller of the engine shares one reader, so a broken
