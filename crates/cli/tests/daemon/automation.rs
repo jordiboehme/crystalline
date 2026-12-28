@@ -461,6 +461,30 @@ fn an_agent_that_fails_makes_the_run_exit_2() {
     assert_eq!(s["domains"][0]["running"], Value::Null, "{s}");
 }
 
+/// At a plan limit Claude Code ends with an error result and exits 1: the
+/// recorded run says what Claude Code said.
+#[test]
+fn a_run_at_the_plan_limit_says_so() {
+    let env = env_with_domains("pl");
+    env.fake_claude(
+        r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"You'\''ve hit your session limit · resets 3:45pm"}'
+exit 1"#,
+        SUMMARY,
+        0,
+    );
+    let out = env.output(&["evolve", "run", "--domain", "busy"]);
+    assert_eq!(code(&out), Some(2), "{}", explain(&out));
+    let s = status_json(&env, "busy");
+    let last = &s["domains"][0]["last_run"];
+    assert_eq!(last["outcome"], "failed", "{s}");
+    assert_eq!(last["failure_kind"], "transient", "{s}");
+    let summary = last["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("Claude Code said: You've hit your session limit · resets 3:45pm"),
+        "{s}"
+    );
+}
+
 #[test]
 fn run_renews_the_lease_while_the_agent_runs() {
     let env = env_with_domains("rn");

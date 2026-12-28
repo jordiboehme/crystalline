@@ -284,6 +284,8 @@ The last row is a machine where a person signed in with `/login`. The runner can
 
 After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also while the loop is held after two runs that wrote without finishing.
 
+When Claude Code says why a session failed, the recorded summary ends with `Claude Code said:` and that message, on one line and cut to 300 bytes. At a plan limit Claude Code ends with an error such as `You've hit your session limit · resets 3:45pm`. The run is recorded as failed with that sentence, and the loop waits 5 minutes up to 6 hours as after any failed run. The text of the pull request does not carry the message.
+
 A stop signal (SIGTERM or Ctrl-C) stops the agent, records the run as failed and releases the lease. All of it ends within about 25 seconds, so a Kubernetes pod with the default grace period of 30 seconds records its run. A run that cannot record leaves a lease that goes stale by itself within 5 minutes.
 
 If the local daemon dies during a run, the agent's `crystalline mcp` bridge may start a new daemon. That daemon has the agent's filtered environment, so it has no `CRYSTALLINE_GITHUB_TOKEN` and no admin password until it is restarted.

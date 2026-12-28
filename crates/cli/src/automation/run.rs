@@ -6,7 +6,7 @@
 //! the record answers.
 
 use super::*;
-use crystalline_core::automation::ModelUsage;
+use crystalline_core::automation::{ModelUsage, SUMMARY_MAX_BYTES, cap_summary};
 use crystalline_core::time;
 
 /// How long one renew may take. Well under the five minutes after which a
@@ -288,6 +288,8 @@ pub(super) async fn run_one(
             Some(_) => format!("{RUN_NOT_SHARED}\n\n{text}"),
             None => text.clone(),
         };
+        let recorded_summary =
+            with_reason(recorded_summary, outcome, &ended, seen.error.as_deref());
         let mut report = json!({
             "started_at": started.rfc3339(),
             "outcome": outcome,
@@ -663,6 +665,31 @@ pub(super) fn judge(
     }
 }
 
+/// The most of Claude Code's reason that goes into a run record.
+const REASON_MAX_BYTES: usize = 300;
+
+/// `text` with the reason Claude Code gave after it, on one line, when the run
+/// failed and no stop or lost lease of ours ended it. `text` is cut where the
+/// server's cap on the summary would otherwise cut the reason off.
+fn with_reason(text: String, outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> String {
+    if outcome != RunOutcome::Failed || matches!(ended, Ended::Stopped | Ended::LeaseLost(_)) {
+        return text;
+    }
+    let line = error
+        .unwrap_or_default()
+        .replace("\r\n", " ")
+        .replace(['\r', '\n'], " ");
+    let reason = cap_summary(line.trim(), REASON_MAX_BYTES);
+    if reason.is_empty() {
+        return text;
+    }
+    let said = format!("\n\nClaude Code said: {reason}");
+    format!(
+        "{}{said}",
+        cap_summary(&text, SUMMARY_MAX_BYTES - said.len())
+    )
+}
+
 /// The lease a run holds.
 pub(super) struct Lease<'a> {
     client: &'a AutomationClient,
@@ -860,6 +887,9 @@ pub(super) struct Scan {
     called: std::collections::BTreeSet<String>,
     /// What the last `result` event that names any usage says the run used.
     usage: Vec<ModelUsage>,
+    /// Why the last `result` event says the session failed
+    /// ([`error_of_result`]).
+    error: Option<String>,
 }
 
 /// What a run's stream shows about the agent's session, for [`judge`].
@@ -884,6 +914,8 @@ struct Seen {
     /// What the run used, per model, still without `billing`. Empty when the
     /// stream named none.
     usage: Vec<ModelUsage>,
+    /// The reason Claude Code gave for a session that failed.
+    error: Option<String>,
 }
 
 /// The Crystalline tool that hands the `lp` loop its queue.
@@ -913,6 +945,19 @@ fn writes(name: &str) -> bool {
     }
 }
 
+/// Why a `result` event says the session failed, in Claude Code's words. An
+/// API error, a plan limit among them, has `subtype: "success"`, `is_error`
+/// and its message in `result`; every other error has a list in `errors`.
+/// `None` for a success and for the turn limit, which [`judge`] names itself.
+fn error_of_result(event: &Value) -> Option<String> {
+    let message = match event["subtype"].as_str() {
+        Some("success") if event["is_error"] == true => &event["result"],
+        Some("success" | "error_max_turns") => return None,
+        _ => &event["errors"][0],
+    };
+    message.as_str().map(str::to_string)
+}
+
 impl Scan {
     pub(super) fn read(&mut self, line: &str) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
@@ -922,6 +967,7 @@ impl Scan {
             Some("result") => {
                 self.succeeded = event["subtype"] == "success" && event["is_error"] == false;
                 self.max_turns = event["subtype"] == "error_max_turns";
+                self.error = error_of_result(&event);
                 // Each result holds the running total of the session, and the
                 // last one after a crash may hold zeros.
                 let used = usage::of_result(&event);
@@ -1064,6 +1110,7 @@ where
     let seen = Seen {
         session: scan.session(lp),
         usage: std::mem::take(&mut scan.usage),
+        error: scan.error.take(),
         last: scan.last(),
     };
     (ended, seen)
@@ -1596,6 +1643,89 @@ mod tests {
         scan.read(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"}]}}"#);
         scan.read(r#"{"type":"result","result":"the end","is_error":false}"#);
         assert_eq!(scan.last().as_deref(), Some("the end"));
+    }
+
+    #[test]
+    fn an_error_result_gives_its_reason() {
+        let limit = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}"#;
+        let success = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        let reason = |line: &str| {
+            let mut scan = Scan::default();
+            scan.read(line);
+            scan.error
+        };
+        assert_eq!(
+            reason(limit).as_deref(),
+            Some("You've hit your session limit · resets 3:45pm")
+        );
+        assert_eq!(
+            reason(
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["a","b"]}"#
+            )
+            .as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            reason(
+                r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["a"]}"#
+            ),
+            None,
+            "the turn limit has its own text"
+        );
+        assert_eq!(reason(success), None);
+        let mut scan = Scan::default();
+        scan.read(limit);
+        scan.read(success);
+        assert_eq!(scan.error, None, "a later success clears it");
+    }
+
+    #[test]
+    fn the_reason_stands_after_the_failure() {
+        let exited = Ended::Exited(Some(1));
+        let said = |outcome, ended: &Ended, error| {
+            with_reason(
+                "The agent exited with code 1.".into(),
+                outcome,
+                ended,
+                error,
+            )
+        };
+        let plain = "The agent exited with code 1.";
+        let limit = Some("You've hit your session limit");
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, limit),
+            "The agent exited with code 1.\n\nClaude Code said: You've hit your session limit"
+        );
+        assert_eq!(said(RunOutcome::Done, &exited, limit), plain);
+        assert_eq!(said(RunOutcome::Failed, &Ended::Stopped, limit), plain);
+        let lost = Ended::LeaseLost("gone".into());
+        assert_eq!(said(RunOutcome::Failed, &lost, limit), plain);
+        assert_eq!(said(RunOutcome::Failed, &exited, None), plain);
+        assert_eq!(said(RunOutcome::Failed, &exited, Some(" \n")), plain);
+
+        // One line, at most 300 bytes, cut between two characters.
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, Some("a\r\nb\nc\rd")),
+            format!("{plain}\n\nClaude Code said: a b c d")
+        );
+        let long = format!("a{}", "·".repeat(500));
+        assert_eq!(long.len(), 1001);
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, Some(&long)),
+            format!("{plain}\n\nClaude Code said: a{}", "·".repeat(149))
+        );
+    }
+
+    #[test]
+    fn a_long_text_does_not_push_the_reason_past_the_cap() {
+        let text = with_reason(
+            "x".repeat(SUMMARY_MAX_BYTES),
+            RunOutcome::Failed,
+            &Ended::Exited(Some(1)),
+            Some("You've hit your session limit"),
+        );
+        assert_eq!(text.len(), SUMMARY_MAX_BYTES);
+        assert!(text.ends_with("x\n\nClaude Code said: You've hit your session limit"));
     }
 
     #[test]
