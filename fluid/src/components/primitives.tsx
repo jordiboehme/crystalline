@@ -29,6 +29,9 @@ export const CHROME_LINK =
 export const FOCUS_RING =
   "focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400";
 
+/** A secondary action (spec 3.1): 32px tall, a hairline border, an icon. */
+export const SECONDARY_ACTION = `inline-flex h-8 items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-white aria-expanded:bg-sunken dark:border-slate-700 dark:bg-transparent dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`;
+
 /**
  * The sidebar's rows (spec 4.4): 14px UI body in quiet ink, a sunken wash
  * under the pointer, and the current row in the accent tint. Shared by the

@@ -10,7 +10,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
@@ -493,6 +493,127 @@ describe("the engram list", () => {
       short.mockRestore();
       box.mockRestore();
     }
+  });
+});
+
+describe("the lower edge of the engram list", () => {
+  function list(loadPage: (page: number) => Promise<EngramPage>) {
+    return (
+      <EngramList
+        queryKey={["test", "edge"]}
+        loadPage={loadPage}
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />
+    );
+  }
+
+  /** The fade over the box's lower edge, or null when there is none. */
+  function fade(): Element | null {
+    return (
+      scrollerOf("Engrams").parentElement?.querySelector("[data-fade]") ?? null
+    );
+  }
+
+  it("a list that goes on shows it", async () => {
+    mount(list((page) => Promise.resolve(numberedPage(page, PAGE_SIZE))));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    expect(fade()).toBeInTheDocument();
+
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    await waitFor(() => {
+      expect(fade()).toBeNull();
+    });
+  });
+
+  it("shows no fade under a list that fits its box", async () => {
+    mount(list(() => Promise.resolve(pageOf(1, [row(0), row(1)], 2))));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    expect(fade()).toBeNull();
+  });
+
+  it("keeps the fade at the end of a page while the next one is on its way", async () => {
+    mount(
+      list((page) =>
+        page === 1
+          ? Promise.resolve(numberedPage(1, 40))
+          : new Promise(() => undefined),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    expect(await screen.findByText("Loading more")).toBeInTheDocument();
+    expect(fade()).toBeInTheDocument();
+  });
+
+  it("takes the fade off the last row when the next page fails", async () => {
+    mount(
+      list((page) =>
+        page === 1
+          ? Promise.resolve(numberedPage(1, 40))
+          : Promise.reject(new Error("the read failed")),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    expect(fade()).toBeNull();
+  });
+});
+
+describe("a front page row on a phone", () => {
+  it("gives the title the first line and keeps all of it at hand", async () => {
+    const title =
+      "Cranes procedure 1 for the northern basin when two tugs are needed";
+    mount(
+      <EngramList
+        queryKey={["test", "phone"]}
+        loadPage={() =>
+          Promise.resolve(
+            pageOf(
+              1,
+              [
+                row(0, {
+                  title,
+                  permalink: "cranes/procedure-1",
+                  snippet: "About the basin.",
+                  recordedAt: "2026-11-01",
+                }),
+              ],
+              1,
+            ),
+          )
+        }
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />,
+    );
+    const link = await screen.findByRole("link", {
+      name: `${title}, cranes/procedure-1`,
+    });
+    // One link is the whole row, and it stacks its two lines below `sm`.
+    expect(link).toHaveClass("h-full", "flex-col", "sm:flex-row");
+    expect(link.parentElement?.style.height).toBe(
+      `${String(ENGRAM_ROW_HEIGHT)}px`,
+    );
+    expect(within(link).getByText(title)).toHaveClass("truncate");
+    expect(within(link).getByText(title)).toHaveAttribute("title", title);
+    // The folder and the description wait for a wider screen.
+    expect(within(link).getByText("cranes")).toHaveClass("hidden", "sm:inline");
+    expect(
+      within(link).getByText("About the basin.").parentElement,
+    ).toHaveClass("hidden", "sm:flex");
+    // The date leads the second line; type and status follow it.
+    expect(within(link).getByTitle("2026-11-01")).toHaveClass(
+      "order-first",
+      "sm:order-none",
+    );
+    expect(within(link).getByText("stable")).toBeVisible();
+    expect(within(link).getByText("engram")).toBeVisible();
   });
 });
 

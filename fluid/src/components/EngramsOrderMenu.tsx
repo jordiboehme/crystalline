@@ -9,6 +9,7 @@
  * same way.
  */
 
+import { Check, ChevronDown } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 
 import {
@@ -18,7 +19,7 @@ import {
   useEngramsOrder,
 } from "../engramsOrder";
 import { ITEM_CLASSES, MENU_CLASSES } from "./menu";
-import { BUTTON } from "./primitives";
+import { SECONDARY_ACTION } from "./primitives";
 
 export function EngramsOrderMenu() {
   const { order, setOrder } = useEngramsOrder();
@@ -26,15 +27,10 @@ export function EngramsOrderMenu() {
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         aria-label={`Order: ${orderLabel(order)}`}
-        className={`inline-flex items-center gap-1 ${BUTTON.secondary}`}
+        className={SECONDARY_ACTION}
       >
-        <span>{orderLabel(order)}</span>
-        <span
-          aria-hidden="true"
-          className="text-xs text-slate-500 dark:text-slate-400"
-        >
-          ▾
-        </span>
+        {orderLabel(order)}
+        <ChevronDown aria-hidden="true" size={14} strokeWidth={1.75} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
@@ -56,10 +52,10 @@ export function EngramsOrderMenu() {
                 value={choice}
                 className={ITEM_CLASSES}
               >
-                <DropdownMenu.ItemIndicator>
-                  <span aria-hidden="true">*</span>
-                </DropdownMenu.ItemIndicator>
                 {orderLabel(choice)}
+                <DropdownMenu.ItemIndicator className="ml-auto">
+                  <Check aria-hidden="true" size={14} />
+                </DropdownMenu.ItemIndicator>
               </DropdownMenu.RadioItem>
             ))}
           </DropdownMenu.RadioGroup>

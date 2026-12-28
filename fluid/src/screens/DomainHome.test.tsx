@@ -415,10 +415,9 @@ describe("the domain screen", () => {
     renderApp("/d/eng");
     await expectManifestWrites(false);
     // The policies, where a person switches the lock off, are one link away.
-    expect(screen.getByRole("link", { name: /^Policies/ })).toHaveAttribute(
-      "href",
-      "/d/eng/settings#policies",
-    );
+    expect(
+      screen.getByRole("link", { name: /^Domain policies/ }),
+    ).toHaveAttribute("href", "/d/eng/settings#policies");
   });
 
   it("offers an admin off the write list no MANIFEST edit and no import", async () => {
@@ -851,13 +850,13 @@ describe("the domain screen", () => {
       await within(settings).findByRole("link", { name: /^Members everyone/ }),
     ).toHaveAttribute("href", "/d/eng/settings#members");
     expect(
-      within(settings).getByRole("link", { name: /^Policies 0 set/ }),
+      within(settings).getByRole("link", { name: /^Domain policies 0 set/ }),
     ).toHaveAttribute("href", "/d/eng/settings#policies");
     expect(
       within(settings).getByRole("link", { name: /^Review mode off/ }),
     ).toHaveAttribute("href", "/d/eng/settings#review-mode");
     expect(
-      within(settings).getByRole("link", { name: "Backup and import" }),
+      within(settings).getByRole("link", { name: "Backup" }),
     ).toHaveAttribute("href", "/d/eng/settings#backup");
 
     // What was recorded lately is the list below, newest first: the rail
@@ -1021,6 +1020,147 @@ describe("the domain screen", () => {
     ).toHaveAttribute("href", "/d/eng/e/about-eng");
   });
 
+  it("a filtered list says how many match", async () => {
+    const many = (path: string, total: number) => ({
+      ...(engramsResponse(path) as object),
+      total,
+    });
+    serve({
+      "/domains/eng/engrams": (path) =>
+        many(
+          path,
+          path.includes("status=draft") ? 1 : path.includes("tags=") ? 12 : 72,
+        ),
+    });
+
+    const { unmount } = renderApp("/d/eng?tags=eng");
+    const engrams = await screen.findByRole("region", { name: "Engrams" });
+    const count = await within(engrams).findByText("12 of 72 engrams");
+    expect(count).toHaveAttribute("role", "status");
+    // One number beside the heading, not two.
+    expect(within(engrams).queryByText("72")).toBeNull();
+    unmount();
+
+    const one = renderApp("/d/eng?status=draft");
+    expect(await screen.findByText("1 of 72 engrams")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    one.unmount();
+
+    // A folder's page filters the whole domain, so it says the same.
+    const folder = renderApp("/d/eng?path=notes&tags=eng");
+    expect(await screen.findByText("12 of 72 engrams")).toBeVisible();
+    folder.unmount();
+
+    renderApp("/d/eng");
+    const plain = await screen.findByRole("region", { name: "Engrams" });
+    expect(await within(plain).findByText("72")).toBeVisible();
+    expect(within(plain).queryByText(/of 72 engrams/)).toBeNull();
+  });
+
+  it("counts no MANIFEST among the matches, and says when it is listed", async () => {
+    serve(withManifestRow());
+
+    // The MANIFEST has no tag, so the filter leaves it out: 2 of the 2.
+    const tagged = renderApp("/d/eng?tags=eng");
+    expect(await screen.findByText(/^\d+ of 2 engrams$/)).toBeVisible();
+    tagged.unmount();
+
+    const current = renderApp("/d/eng?status=current");
+    expect(
+      await screen.findByText("2 of 2 engrams, and the MANIFEST"),
+    ).toBeVisible();
+    current.unmount();
+
+    renderApp("/d/eng?type=manifest");
+    expect(
+      await screen.findByText("0 of 2 engrams, and the MANIFEST"),
+    ).toBeVisible();
+  });
+
+  it("asks for the MANIFEST when a long filtered list may still hold it", async () => {
+    const routes = withManifestRow();
+    const listing = routes["/domains/eng/engrams"] as (
+      path: string,
+    ) => Record<string, unknown>;
+    serve({
+      ...routes,
+      "/domains/eng/engrams": (path) => {
+        const page = listing(path);
+        // 61 match with the MANIFEST, which is on a later page.
+        return path.includes("status=current") && !path.includes("type=")
+          ? {
+              ...page,
+              total: 61,
+              hits: (page.hits as { permalink: string }[]).filter(
+                (hit) => hit.permalink !== "about-eng",
+              ),
+            }
+          : path.includes("status=")
+            ? page
+            : { ...page, total: 61 };
+      },
+    });
+
+    renderApp("/d/eng?status=current");
+    expect(
+      await screen.findByText("60 of 60 engrams, and the MANIFEST"),
+    ).toBeVisible();
+  });
+
+  it("puts the actions above a name that has the full width on a phone", async () => {
+    serve();
+    renderApp("/d/eng");
+    const name = await screen.findByRole("heading", { level: 1, name: "eng" });
+    expect(name).toHaveClass("wrap-anywhere");
+    const actions = within(await screenBody()).getByRole("button", {
+      name: "More actions",
+    });
+    // The row that holds both turns them round below `sm`.
+    let row = name.parentElement;
+    while (row !== null && !row.contains(actions)) {
+      row = row.parentElement;
+    }
+    expect(row).toHaveClass("flex-col-reverse", "sm:flex-row");
+  });
+
+  it("the order button marks the choice with a check and names it", async () => {
+    serve();
+    renderApp("/d/eng");
+    const body = await screenBody();
+    const order = await within(body).findByRole("button", {
+      name: "Order: Newest first",
+    });
+    // The same face as its neighbours.
+    expect(order).toHaveClass("h-8", "font-medium");
+    expect(order).toHaveTextContent(/^Newest first$/);
+    await userEvent.click(order);
+    const chosen = await screen.findByRole("menuitemradio", {
+      name: "Newest first",
+    });
+    expect(chosen).toHaveAttribute("aria-checked", "true");
+    expect(chosen).toHaveTextContent(/^Newest first$/);
+    expect(chosen.querySelector("svg")).not.toBeNull();
+    const other = screen.getByRole("menuitemradio", { name: "Oldest first" });
+    expect(other).toHaveAttribute("aria-checked", "false");
+    expect(other.querySelector("svg")).toBeNull();
+  });
+
+  it("the rail names the sections as the settings page does", async () => {
+    serve({}, "admin");
+    renderApp("/d/eng");
+    const settings = within(
+      await screen.findByRole("complementary", { name: "About this domain" }),
+    ).getByRole("region", { name: "Settings" });
+    expect(
+      await within(settings).findByRole("link", { name: /^Domain policies/ }),
+    ).toBeVisible();
+    expect(
+      within(settings).getByRole("link", { name: "Backup" }),
+    ).toBeVisible();
+  });
+
   it("reads prose, then the engrams, then the rail, in document order", async () => {
     serve();
 
@@ -1050,9 +1190,7 @@ describe("the domain screen", () => {
     });
     const settings = within(rail).getByRole("region", { name: "Settings" });
     await within(settings).findByRole("link", { name: /^Members/ });
-    expect(
-      within(settings).queryByRole("link", { name: "Backup and import" }),
-    ).toBeNull();
+    expect(within(settings).queryByRole("link", { name: "Backup" })).toBeNull();
   });
 
   it("offers each action in the More actions menu by right", async () => {
@@ -1230,7 +1368,7 @@ describe("the domain screen", () => {
     expect(
       await within(manifest).findByText("k8s -> kubernetes"),
     ).toBeVisible();
-    expect(screen.queryByRole("link", { name: /^Policies/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Domain policies/ })).toBeNull();
   });
 
   it("shows the explanation but no action to a reader who cannot edit", async () => {

@@ -96,7 +96,7 @@ export function DomainRail({
             <SettingRow
               to={domainSettingsRoute(domain, "policies")}
               icon={SlidersHorizontal}
-              label="Policies"
+              label="Domain policies"
               value={declared === null ? null : `${String(declared)} set`}
             />
           )}
@@ -112,7 +112,7 @@ export function DomainRail({
             <SettingRow
               to={domainSettingsRoute(domain, "backup")}
               icon={DatabaseBackup}
-              label="Backup and import"
+              label="Backup"
               value={null}
             />
           )}

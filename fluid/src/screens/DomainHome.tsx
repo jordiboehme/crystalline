@@ -30,6 +30,7 @@
 
 import { usePageTitle } from "../usePageTitle";
 import {
+  infiniteQueryOptions,
   useInfiniteQuery,
   useMutation,
   useMutationState,
@@ -122,7 +123,12 @@ import { RenameDomainDialog } from "../components/RenameDomainDialog";
 import { Loading } from "../components/Loading";
 import { SyncCard } from "../components/SyncCard";
 import { ITEM_CLASSES } from "../components/menu";
-import { BUTTON, Chip, FOCUS_RING } from "../components/primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  SECONDARY_ACTION,
+} from "../components/primitives";
 import { slugAssigner } from "../anchors";
 import { MissingOrReflection } from "./DomainMissing";
 import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
@@ -264,6 +270,22 @@ function useListingState() {
   return { path, filters, browse, filtering, listingOrder, apply };
 }
 
+/** One listing of a domain, page by page, under the key `EngramList` reads. */
+function listingQuery(
+  domain: string,
+  filters: EngramFilters,
+  order: ListingOrder,
+) {
+  return infiniteQueryOptions({
+    queryKey: domainEngramsKey(domain, filters, order),
+    queryFn: ({ pageParam }) =>
+      fetchDomainEngrams(domain, filters, pageParam, order),
+    initialPageParam: 1,
+    getNextPageParam: (last: EngramPage) =>
+      hasNextPage(last) ? last.page + 1 : undefined,
+  });
+}
+
 /**
  * The domain's front page (spec 5.3): its MANIFEST, read as a page. The
  * MANIFEST's H1 is the eyebrow over the domain's name, its first paragraph
@@ -377,14 +399,9 @@ function DomainPage({
   });
   // The count beside the Engrams heading is the list's own total: the same
   // key the list below pages under, so one request serves both.
-  const rootListing = useInfiniteQuery({
-    queryKey: domainEngramsKey(domain, browse, listingOrder),
-    queryFn: ({ pageParam }) =>
-      fetchDomainEngrams(domain, browse, pageParam, listingOrder),
-    initialPageParam: 1,
-    getNextPageParam: (last: EngramPage) =>
-      hasNextPage(last) ? last.page + 1 : undefined,
-  });
+  const rootListing = useInfiniteQuery(
+    listingQuery(domain, browse, listingOrder),
+  );
   const engramTotal = rootListing.data?.pages[0]?.total ?? null;
   // The Reflection's page count for the rail, read only where this caller
   // reads the Reflection here: the tree the Reflection's own screens read,
@@ -529,7 +546,11 @@ function DomainPage({
       {/* The lead sits close under the heading, as in the mockup. */}
       <div className="flex min-w-0 flex-col gap-3">
         <header>
-          <div className="flex items-start justify-between gap-3">
+          {/*
+            On a phone the actions stand above the name, which then has the
+            full width. The document keeps the name first at every width.
+          */}
+          <div className="flex flex-col-reverse gap-x-3 gap-y-2 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               {eyebrow !== null && (
                 <p className="mb-1 text-sm font-semibold text-accent-700 dark:text-accent-300">
@@ -537,7 +558,7 @@ function DomainPage({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-display">{domain}</h1>
+                <h1 className="min-w-0 text-display wrap-anywhere">{domain}</h1>
                 {/*
                   Siblings of the heading rather than inside it: the
                   heading's accessible name stays exactly the domain's name.
@@ -550,7 +571,7 @@ function DomainPage({
                 {domainLocked && <DomainLockChip />}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
               {mayEditManifest && (
                 <EditLink
                   to={manifestEditRoute(domain)}
@@ -1395,14 +1416,9 @@ function FolderPage({
   // filter the list below spans the domain and this is the one read of the
   // folder itself, because the count under the heading is a fact about the
   // folder whatever the list beneath it shows.
-  const folderListing = useInfiniteQuery({
-    queryKey: domainEngramsKey(domain, browse, listingOrder),
-    queryFn: ({ pageParam }) =>
-      fetchDomainEngrams(domain, browse, pageParam, listingOrder),
-    initialPageParam: 1,
-    getNextPageParam: (last: EngramPage) =>
-      hasNextPage(last) ? last.page + 1 : undefined,
-  });
+  const folderListing = useInfiniteQuery(
+    listingQuery(domain, browse, listingOrder),
+  );
   const total = folderListing.data?.pages[0]?.total ?? null;
 
   const commands = useMemo<readonly PaletteCommand[]>(
@@ -1466,7 +1482,7 @@ function FolderHeading({ domain, path }: { domain: string; path: string }) {
   const segments = path.split("/");
   const link = `rounded underline underline-offset-4 hover:no-underline ${FOCUS_RING}`;
   return (
-    <h1 className="text-display">
+    <h1 className="text-display wrap-anywhere">
       <Link to={engramsRoute(domain)} className={link}>
         {domain}
       </Link>
@@ -1599,8 +1615,16 @@ function EngramsSection({
           >
             Engrams
           </h2>
-          {total !== null && (
-            <span className="text-sm text-muted tabular-nums">{total}</span>
+          {filtering ? (
+            <FilterCount
+              domain={domain}
+              filters={filters}
+              listingOrder={listingOrder}
+            />
+          ) : (
+            total !== null && (
+              <span className="text-sm text-muted tabular-nums">{total}</span>
+            )
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1735,8 +1759,71 @@ function EngramsSection({
   );
 }
 
-/** A secondary action (spec 3.1): 32px tall, a hairline border, an icon. */
-const SECONDARY_ACTION = `inline-flex h-8 items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-white aria-expanded:bg-sunken dark:border-slate-700 dark:bg-transparent dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`;
+/**
+ * How many of the domain's engrams match the filter: "12 of 72 engrams".
+ *
+ * The MANIFEST is the domain's page and not one of its engrams, so neither
+ * number counts it. A filter still finds it, and the line says so then. In a
+ * list with more pages than are loaded it may be on a later one, so then it is
+ * asked for by itself. No number stands here until all of that is known.
+ */
+function FilterCount({
+  domain,
+  filters,
+  listingOrder,
+}: {
+  domain: string;
+  filters: EngramFilters;
+  listingOrder: ListingOrder;
+}) {
+  const root = useQuery(treeQuery(domain, "")).data;
+  const manifest = root?.manifestPermalink ?? null;
+  const all = useInfiniteQuery(listingQuery(domain, NO_FILTERS, listingOrder))
+    .data?.pages[0]?.total;
+  const matching = useInfiniteQuery(
+    listingQuery(domain, filters, listingOrder),
+  );
+  const pages = matching.data?.pages ?? [];
+  const matched = pages[0]?.total;
+  const isManifest = (row: EngramRow) => row.permalink === manifest;
+  const loaded = pages.some((page) => page.hits.some(isManifest));
+  const ask =
+    manifest !== null &&
+    filters.type === null &&
+    matching.hasNextPage &&
+    !loaded;
+  const asked = useQuery({
+    queryKey: [
+      ...domainEngramsKey(domain, filters, listingOrder),
+      "the MANIFEST",
+    ],
+    queryFn: () =>
+      fetchDomainEngrams(
+        domain,
+        { ...filters, type: "manifest" },
+        1,
+        listingOrder,
+      ),
+    enabled: ask,
+  });
+  const listed = loaded || (ask && asked.data?.hits.some(isManifest) === true);
+  const known =
+    root !== undefined &&
+    all !== undefined &&
+    matched !== undefined &&
+    (!ask || asked.data !== undefined);
+  return (
+    // Here before its words are, so a screen reader hears them arrive.
+    <p role="status" className="text-sm text-muted tabular-nums">
+      {known &&
+        `${String(matched - (listed ? 1 : 0))} of ${plural(
+          all - (manifest === null ? 0 : 1),
+          "engram",
+          "engrams",
+        )}${listed ? ", and the MANIFEST" : ""}`}
+    </p>
+  );
+}
 
 /**
  * The subfolders of the folder being browsed, each a step further in, as

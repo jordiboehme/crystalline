@@ -99,6 +99,11 @@ export interface EngramListProps {
   skip?: ((row: EngramRow) => boolean) | undefined;
 }
 
+/** Whether some of `count` rows are left below the lower edge of `box`. */
+function rowsBelow(box: HTMLElement, count: number): boolean {
+  return count * ENGRAM_ROW_HEIGHT - box.scrollTop - box.clientHeight > 1;
+}
+
 export function EngramList({
   queryKey,
   loadPage,
@@ -149,6 +154,8 @@ export function EngramList({
   // where it ends. Measured after the rows land and again when the box
   // resizes, because both change the answer.
   const [scrolled, setScrolled] = useState(false);
+  // Whether rows are left below the box's lower edge.
+  const [below, setBelow] = useState(false);
   useEffect(() => {
     const box = scroller.current;
     if (box === null) {
@@ -156,6 +163,7 @@ export function EngramList({
     }
     const measure = () => {
       setScrolled(box.scrollHeight - box.clientHeight > 1);
+      setBelow(rowsBelow(box, rows.length));
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -239,41 +247,58 @@ export function EngramList({
         tall empty frame. The inner list carries its own measured height, so
         capping rather than fixing is all the virtualizer needs.
       */}
-      <div
-        ref={scroller}
-        // Takes the focus from "Try again", which goes away on success.
-        tabIndex={-1}
-        className={
-          plain
-            ? "max-h-[60vh] overflow-y-auto border-t border-hair"
-            : "max-h-[60vh] overflow-y-auto rounded border border-slate-200 dark:border-slate-800"
-        }
-      >
-        <ul
-          aria-label={label}
-          className="relative w-full"
-          style={{ height: `${String(virtualizer.getTotalSize())}px` }}
+      <div className="relative">
+        <div
+          ref={scroller}
+          // Takes the focus from "Try again", which goes away on success.
+          tabIndex={-1}
+          onScroll={(event) => {
+            setBelow(rowsBelow(event.currentTarget, rows.length));
+          }}
+          // The scroll padding keeps a row the keyboard reaches off the fade.
+          className={`max-h-[60vh] scroll-pb-8 overflow-y-auto ${
+            plain
+              ? "border-t border-hair"
+              : "rounded border border-slate-200 dark:border-slate-800"
+          }`}
         >
-          {drawn.map((item) => {
-            const row = rows[item.index];
-            // The virtualizer only ever hands back indices within `rows`;
-            // this guards the type honestly rather than trusting that.
-            if (!row) {
-              return null;
-            }
-            return (
-              <Row
-                key={`${row.domain}/${row.permalink}`}
-                row={row}
-                offset={item.start}
-                highlight={highlight}
-                showDomain={showDomain}
-                plain={plain}
-              />
-            );
-          })}
-        </ul>
-        {!hasNextPage && rows.length > 0 && scrolled && <EndOfLine />}
+          <ul
+            aria-label={label}
+            className="relative w-full"
+            style={{ height: `${String(virtualizer.getTotalSize())}px` }}
+          >
+            {drawn.map((item) => {
+              const row = rows[item.index];
+              // The virtualizer only ever hands back indices within `rows`;
+              // this guards the type honestly rather than trusting that.
+              if (!row) {
+                return null;
+              }
+              return (
+                <Row
+                  key={`${row.domain}/${row.permalink}`}
+                  row={row}
+                  offset={item.start}
+                  highlight={highlight}
+                  showDomain={showDomain}
+                  plain={plain}
+                />
+              );
+            })}
+          </ul>
+          {!hasNextPage && rows.length > 0 && scrolled && <EndOfLine />}
+        </div>
+        {(below || (hasNextPage && !nextFailed)) && (
+          // The list goes on: its lower edge fades while rows follow.
+          <div
+            data-fade=""
+            aria-hidden="true"
+            className={`pointer-events-none absolute h-8 bg-linear-to-t from-canvas to-transparent print:hidden ${
+              // Inside the border of the boxed list; the plain one has none.
+              plain ? "inset-x-0 bottom-0" : "inset-x-px bottom-px"
+            }`}
+          />
+        )}
       </div>
       {isFetchingNextPage && (
         <Loading compact label="Loading more" className="pt-2" />
@@ -415,6 +440,9 @@ function Row({
  * One row in the front page's look: title and folder, then the description
  * and the tags, with the type and a status worth naming on the right. The
  * link's name is the boxed row's, so a reader hears the same thing in both.
+ *
+ * On a phone the title has the first line to itself, and the date and the
+ * chips stand on the second. The height is the same at every width.
  */
 function PlainRow({
   row,
@@ -445,32 +473,32 @@ function PlainRow({
         to={engramRoute(row.domain, row.permalink)}
         {...ENGRAM_PREFETCH}
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full items-center gap-3 rounded px-1.5 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
+        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 sm:flex-row sm:items-center sm:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
       >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex min-w-0 flex-col gap-0.5 sm:flex-1">
           <span className="flex min-w-0 items-baseline gap-2">
             <span
+              title={row.title}
               className={`truncate font-semibold ${retired ? "" : "text-ink"}`}
             >
               {row.title}
             </span>
             {folder !== null && (
-              <span className="truncate font-mono text-xs text-slate-600 dark:text-muted">
+              <span className="hidden truncate font-mono text-xs text-slate-600 sm:inline dark:text-muted">
                 {folder}
               </span>
             )}
           </span>
-          <span className="flex min-w-0 items-baseline gap-1.5 text-sm text-slate-600 dark:text-muted">
+          <span className="hidden min-w-0 items-baseline gap-1.5 text-sm text-slate-600 sm:flex dark:text-muted">
             {row.snippet !== null && (
               <span className="min-w-0 truncate">
                 {stripSnippetMarkup(row.snippet)}
               </span>
             )}
             {tags.map((tag) => (
-              // Hidden on a phone, where the description needs the width.
               <span
                 key={tag}
-                className="hidden shrink-0 text-xs text-slate-600 sm:inline dark:text-muted"
+                className="shrink-0 text-xs text-slate-600 dark:text-muted"
               >
                 #{tag}
               </span>
@@ -478,14 +506,14 @@ function PlainRow({
             {overflow > 0 && (
               <span
                 title={row.tags.join(" ")}
-                className="hidden shrink-0 text-xs text-slate-600 sm:inline dark:text-muted"
+                className="shrink-0 text-xs text-slate-600 dark:text-muted"
               >
                 +{overflow}
               </span>
             )}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 text-xs">
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap sm:shrink-0">
           {row.type !== null && <Chip>{row.type}</Chip>}
           {row.status !== null && (
             <span {...(retired ? { title: "A retired status" } : {})}>
@@ -494,7 +522,7 @@ function PlainRow({
           )}
           {row.recordedAt !== null && (
             <span
-              className="ml-1 text-slate-600 tabular-nums dark:text-muted"
+              className="order-first mr-1 text-slate-600 tabular-nums sm:order-none sm:mr-0 sm:ml-1 dark:text-muted"
               title={row.recordedAt}
             >
               {formatDayLong(row.recordedAt)}
