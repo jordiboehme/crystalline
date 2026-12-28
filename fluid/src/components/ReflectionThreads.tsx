@@ -244,7 +244,7 @@ export function openingHead(thread: ThreadView): ConventionalHead | null {
  */
 function EntryWords({ entry }: { entry: ThreadView["entries"][number] }) {
   const words =
-    "col-start-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap text-ink-2";
+    "col-start-2 text-[13.5px] leading-[1.55] wrap-anywhere whitespace-pre-wrap text-ink-2";
   const labelled =
     entry.kind === "comment" ? parseConventional(entry.text) : null;
   if (labelled === null) {
@@ -701,7 +701,7 @@ export function ThreadCard({
               <LabelIcon head={opening} size={13} alone />
             </span>
           )}
-          <span className="min-w-0">
+          <span className="min-w-0 wrap-anywhere">
             {shownQuote(quote, thread.anchor.occurrence, source)}
           </span>
         </blockquote>
@@ -1779,7 +1779,7 @@ function CommentForm({
       {onPage ? (
         <p className="text-caption">On the page</p>
       ) : quote !== null ? (
-        <blockquote className="border-l-2 border-(--mark-rule) py-px pl-2.5 text-[13px] text-ink-3">
+        <blockquote className="border-l-2 border-(--mark-rule) py-px pl-2.5 text-[13px] wrap-anywhere text-ink-3">
           {shownQuote(quote, anchor.occurrence ?? 1, source)}
         </blockquote>
       ) : (

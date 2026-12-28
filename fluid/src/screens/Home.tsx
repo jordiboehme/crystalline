@@ -165,7 +165,7 @@ export default function Home() {
               >
                 {row.state === "elsewhere" ? (
                   <>
-                    <p className="font-medium">{row.domain}</p>
+                    <p className="font-medium wrap-anywhere">{row.domain}</p>
                     <HomeElsewhere url={row.homeUrl} />
                   </>
                 ) : (
@@ -173,7 +173,7 @@ export default function Home() {
                     <Link
                       to={reflectionRoute(row.domain)}
                       {...PREFETCH.reflection}
-                      className="font-medium text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+                      className="font-medium wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
                     >
                       {row.domain}
                     </Link>
@@ -203,7 +203,7 @@ export default function Home() {
           </p>
           <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {listing.data.mounted.map((mounted) => (
-              <li key={mounted.name} className="text-sm">
+              <li key={mounted.name} className="text-sm wrap-anywhere">
                 {mounted.webUrl ? (
                   <a
                     href={mounted.webUrl}
@@ -276,7 +276,7 @@ function DomainCard({
         <Link
           to={domainRoute(domain.name)}
           {...PREFETCH.domain}
-          className="hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
+          className="wrap-anywhere hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
         >
           {domain.name}
         </Link>
@@ -300,7 +300,9 @@ function DomainCard({
         {domain.kind !== null && <Chip>{domain.kind}</Chip>}
       </p>
       {domain.whenToUse.length > 0 ? (
-        <p className="line-clamp-3 text-sm">{domain.whenToUse[0]}</p>
+        <p className="line-clamp-3 text-sm wrap-anywhere">
+          {domain.whenToUse[0]}
+        </p>
       ) : (
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Its MANIFEST carries no routing line yet.
@@ -412,7 +414,7 @@ function ActivityFeed({
               {...ENGRAM_PREFETCH}
               className="flex flex-wrap items-baseline gap-x-3 rounded hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
             >
-              <span className="font-medium">{item.title}</span>
+              <span className="font-medium wrap-anywhere">{item.title}</span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {item.domain}
               </span>

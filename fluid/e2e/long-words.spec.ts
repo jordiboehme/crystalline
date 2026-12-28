@@ -1,0 +1,248 @@
+/**
+ * A long word, address or name breaks inside the page: at 390 px no page
+ * scrolls sideways. A table keeps its words whole and scrolls in its own box.
+ *
+ * The consent page and the domain on Maintenance get canned answers, because
+ * the fixtures hold no client and no domain with a name that long.
+ *
+ * Shares the admin account and daemon `run-smoke.sh` sets up; run it the same
+ * way (`bash fluid/e2e/run-smoke.sh e2e/long-words.spec.ts`).
+ */
+
+import type { Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+const USER = process.env.FLUID_E2E_USER ?? "smoke";
+const PASSWORD = process.env.FLUID_E2E_PASSWORD ?? "smoke-password";
+const DOMAIN = process.env.FLUID_E2E_DOMAIN ?? "fluid-smoke";
+const PAGES = process.env.FLUID_E2E_REFLECTION_DOMAIN ?? "smoke-pages";
+const API = `${process.env.FLUID_E2E_BASE_PATH ?? ""}/api/v1`;
+
+/** 120 characters without a place to break. */
+const WORD = "harbormasterlogbook".repeat(7).slice(0, 120);
+const ADDRESS = `https://harbor.example/reports/${"nightshift".repeat(9)}?with=a-query`;
+const FILE = `/srv/harbor/${"northernbasin/".repeat(6)}inspection.md`;
+
+const BODY = `A line with ${WORD}, the address ${ADDRESS} and the file \`${FILE}\`.
+
+## A heading with ${WORD}
+
+- A point with ${WORD}
+
+> A quote with ${WORD}
+
+| Step | Who does it on the night shift | When it has to be done | Remark |
+| --- | --- | --- | --- |
+| Check the lights | Harbor master | Before the tide | Red lamp first |
+| Read the plan | Night shift | Before the pilot | \`${FILE}\` |
+`;
+
+async function signIn(page: Page): Promise<void> {
+  await page.goto("./");
+  await page.getByLabel("Name", { exact: true }).fill(USER);
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Home", level: 1 }),
+  ).toBeVisible();
+}
+
+async function csrf(page: Page): Promise<string> {
+  const me = await page.request.get(`${API}/auth/me`);
+  return ((await me.json()) as { csrf: string }).csrf;
+}
+
+/** The page is no wider than the window. */
+async function expectNoSidewaysScroll(page: Page, what: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      { message: `${what} is wider than the window` },
+    )
+    .toBeLessThanOrEqual(0);
+}
+
+/** The table's words are whole, and what does not fit scrolls in its box. */
+async function expectTableScrollsAlone(page: Page): Promise<void> {
+  const table = page.locator("main article table").first();
+  await expect(table).toBeVisible();
+  const size = await table.evaluate((element) => {
+    const box = element.parentElement;
+    const cell = element.querySelector("td");
+    if (box === null || cell === null) {
+      throw new Error("the table has no box or no cell");
+    }
+    // The widest word of the first cell, measured in the cell's own font.
+    const probe = document.createElement("span");
+    probe.style.whiteSpace = "nowrap";
+    probe.textContent = "Check";
+    cell.append(probe);
+    const word = probe.getBoundingClientRect().width;
+    probe.remove();
+    return {
+      hidden: box.scrollWidth - box.clientWidth,
+      right: box.getBoundingClientRect().right,
+      cell: cell.clientWidth,
+      word,
+    };
+  });
+  expect(size.hidden).toBeGreaterThan(0);
+  expect(size.right).toBeLessThanOrEqual(390);
+  expect(size.cell).toBeGreaterThanOrEqual(size.word);
+}
+
+/** What a test made, taken away after it. */
+const undo: ((page: Page, token: string) => Promise<void>)[] = [];
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+});
+
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  const token = await csrf(page);
+  for (const step of undo.splice(0)) {
+    await step(page, token);
+  }
+});
+
+test("an engram with long words fits a phone, and its table scrolls alone", async ({
+  page,
+}) => {
+  const created = await page.request.post(`${API}/domains/${DOMAIN}/engrams`, {
+    headers: { "X-CSRF-Token": await csrf(page) },
+    data: {
+      title: `Long words ${String(Date.now())} ${WORD}`,
+      content: BODY,
+      tags: ["harbor"],
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { permalink } = (await created.json()) as { permalink: string };
+  undo.push(async (page, token) => {
+    const at = `${API}/domains/${DOMAIN}/engrams/${permalink}`;
+    const etag = (await page.request.get(at)).headers()["etag"] ?? "";
+    const removed = await page.request.delete(at, {
+      headers: { "X-CSRF-Token": token, "If-Match": etag },
+    });
+    expect(removed.ok(), await removed.text()).toBeTruthy();
+  });
+
+  await page.goto(`d/${DOMAIN}/e/${permalink}`);
+  await expect(
+    page.getByRole("heading", { name: `A heading with ${WORD}` }),
+  ).toBeVisible();
+  await expectTableScrollsAlone(page);
+  await expectNoSidewaysScroll(page, "the engram");
+});
+
+test("a Reflection page with long words fits a phone, and so does Review", async ({
+  page,
+}) => {
+  const path = `e2e-long-words-${String(Date.now())}.md`;
+  const at = `${API}/domains/${PAGES}/reflections/${path}`;
+  const token = await csrf(page);
+  const put = await page.request.put(at, {
+    headers: { "X-CSRF-Token": token },
+    data: { markdown: `# Long words ${WORD}\n\n${BODY}`, create: true },
+  });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  undo.push(async (page, token) => {
+    const removed = await page.request.delete(at, {
+      headers: { "X-CSRF-Token": token },
+    });
+    expect(removed.ok(), await removed.text()).toBeTruthy();
+  });
+  const { markdown } = (await (await page.request.get(at)).json()) as {
+    markdown: string;
+  };
+  const section = /<!-- r:([^ ]+) -->/.exec(markdown)?.[1];
+  const thread = await page.request.post(
+    `${API}/domains/${PAGES}/reflection/threads`,
+    {
+      headers: { "X-CSRF-Token": token },
+      data: {
+        path,
+        section,
+        quote: `A point with ${WORD}`,
+        occurrence: 1,
+        text: `Is ${WORD} still right?`,
+      },
+    },
+  );
+  expect(thread.ok(), await thread.text()).toBeTruthy();
+
+  await page.goto(`d/${PAGES}/reflection/${path}`);
+  await expect(
+    page.getByRole("heading", { name: `A heading with ${WORD}` }),
+  ).toBeVisible();
+  await expectTableScrollsAlone(page);
+  await expectNoSidewaysScroll(page, "the Reflection page");
+
+  await page.goto(`d/${PAGES}/reflection/review`);
+  // The quote of the thread, and the page and section of the queue's rows.
+  await expect(
+    page.locator("blockquote").filter({ hasText: `A point with ${WORD}` }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: `A heading with ${WORD}` }).first(),
+  ).toBeVisible();
+  await expectNoSidewaysScroll(page, "Review");
+
+  await page.goto(`d/${PAGES}/reflection`);
+  await expect(
+    page.getByRole("link", { name: `Long words ${WORD}` }).first(),
+  ).toBeVisible();
+  await expectNoSidewaysScroll(page, "the Reflection home");
+});
+
+test("a long client name breaks on the consent page", async ({ page }) => {
+  // 100 characters is the server's limit for the name a client picks.
+  const name = WORD.slice(0, 100);
+  await page.route("**/api/v1/oauth/authorizations/*", (route) =>
+    route.fulfill({
+      json: {
+        client_name: name,
+        client_uri: null,
+        redirect_host: `${"h".repeat(60)}.example`,
+        loopback: false,
+        account: USER,
+        expires_in: 500,
+      },
+    }),
+  );
+  await page.goto("authorize?request=req-1");
+  await expect(page.getByText(name)).toBeVisible();
+  await expectNoSidewaysScroll(page, "the consent page");
+});
+
+test("a long domain name fits Home and the domain select of Maintenance", async ({
+  page,
+}) => {
+  // 64 characters is the server's limit for a domain's name.
+  const name = WORD.slice(0, 64);
+  await page.route("**/api/v1/domains", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      domains: Record<string, unknown>[];
+    };
+    const row = body.domains.find((domain) => domain["name"] === DOMAIN);
+    body.domains.push({ ...row, name });
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("./");
+  await expect(
+    page.getByRole("main").getByRole("link", { name, exact: true }),
+  ).toBeVisible();
+  await expectNoSidewaysScroll(page, "Home");
+
+  await page.goto("maintenance");
+  const select = page.getByRole("combobox", { name: "Domain", exact: true });
+  await expect(select.getByRole("option", { name })).toBeAttached();
+  await expect(select).toBeVisible();
+  await expectNoSidewaysScroll(page, "Maintenance");
+});

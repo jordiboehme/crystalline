@@ -19,7 +19,7 @@ import { engramRoute } from "../paths";
 import { sourceChip } from "./ReflectionThreads";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 
 export function SourceRow({
   pageDomain,

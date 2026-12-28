@@ -39,7 +39,7 @@ export const FIELD_CLASSES =
 
 /** The classes every chip shares, on or off. */
 const CHIP_CLASSES =
-  "flex items-baseline gap-1 rounded-full border px-2 py-0.5 text-xs focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none";
+  "flex items-baseline gap-1 rounded-full border px-2 py-0.5 text-xs wrap-anywhere focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none";
 const CHIP_ON =
   "border-accent-600 bg-accent-50 text-accent-800 dark:bg-accent-950 dark:text-accent-200";
 const CHIP_OFF =

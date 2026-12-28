@@ -890,8 +890,9 @@ const components: Components = {
   hr: () => <hr className="my-6 border-slate-200 dark:border-slate-800" />,
   table: ({ children, node }) => (
     // Wide tables scroll inside themselves rather than widening the page, and
-    // keep the full column rather than the reading measure.
-    <div className="breakout my-4 overflow-x-auto">
+    // keep the full column rather than the reading measure. Whole words here:
+    // with the prose's `wrap-anywhere` a column shrinks to single letters.
+    <div className="breakout my-4 overflow-x-auto wrap-break-word">
       <table
         // Short enough to keep on one page in print (`keepWithNext`).
         data-short={
@@ -995,7 +996,8 @@ function preFor(
       return (
         <figure
           aria-label="Diagram"
-          className="breakout my-4 rounded border border-slate-200 p-3 dark:border-slate-800"
+          // A label's box has the width its words were measured at.
+          className="breakout my-4 rounded border border-slate-200 p-3 wrap-normal dark:border-slate-800"
         >
           <MermaidDiagram
             fallback={<DiagramSource source={source} />}
@@ -2004,7 +2006,9 @@ export default function MarkdownBody({
     // this renderer would see a single child - this div - and cap the tables
     // and diagrams inside it along with the prose. Hardcoded rather than a
     // prop, because every markdown surface is a reading surface.
-    <div ref={rootRef} className="measured text-body">
+    // `wrap-anywhere`: a long address or word breaks instead of widening the
+    // page.
+    <div ref={rootRef} className="measured text-body wrap-anywhere">
       <TitleNoteContext.Provider value={titleNote}>
         <HeadingAsideContext.Provider value={headingAside}>
           <TaskTickContext.Provider value={taskTick}>

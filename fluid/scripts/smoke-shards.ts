@@ -68,6 +68,8 @@ const COSTS: Readonly<Record<string, Cost>> = {
   "invite-redeem.spec.ts": { root: 6, path: 6 },
   "invites.spec.ts": { root: 2, path: 2 },
   "kept.spec.ts": { root: 4, path: 4 },
+  // Estimated from its four short journeys; replace with a CI number.
+  "long-words.spec.ts": { root: 8, path: 8 },
   "mcp-tokens.spec.ts": { root: 2, path: 2 },
   "members.spec.ts": { root: 7, path: 8 },
   "mermaid-labels.spec.ts": { root: 16, path: 16 },

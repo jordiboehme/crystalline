@@ -203,7 +203,7 @@ function Settings({
       <p className="mb-1 text-sm font-semibold text-accent-700 dark:text-accent-300">
         Settings
       </p>
-      <h1 className="text-display">{domain}</h1>
+      <h1 className="text-display wrap-anywhere">{domain}</h1>
       {/*
         The engram view rather than the domain's address: settings are
         opened from the engram view's rail, so "back" returns there even when

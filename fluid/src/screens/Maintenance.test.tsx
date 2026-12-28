@@ -685,6 +685,14 @@ describe("the maintenance screen", () => {
     expect(options).toEqual(["Every domain", "archive", "eng", "ops"]);
   });
 
+  it("lets the domain select shrink below its longest option", async () => {
+    await open();
+    await section(/^Temporal/);
+
+    expect(domainFilter()).toHaveClass("min-w-0", "flex-1");
+    expect(domainFilter().parentElement).toHaveClass("min-w-0", "max-w-full");
+  });
+
   it("re-sweeps the server when a family is chosen", async () => {
     await open();
     await section(/^Temporal/);

@@ -763,7 +763,7 @@ export default function EngramPage() {
           it back - hangs off the same fact, and that fact is the chip.
         */}
         <div className="flex flex-wrap items-center gap-3">
-          <h1 id="engram-title" className="text-display">
+          <h1 id="engram-title" className="text-display wrap-anywhere">
             {engram.title}
           </h1>
           {domainLocked && <DomainLockChip />}
@@ -944,7 +944,7 @@ export default function EngramPage() {
       */}
       <div
         data-print-column=""
-        className={`grid gap-8 ${
+        className={`grid grid-cols-[minmax(0,1fr)] gap-8 ${
           fullWidth ? "" : "lg:grid-cols-[minmax(0,1fr)_18.75rem] lg:gap-14"
         }`}
       >

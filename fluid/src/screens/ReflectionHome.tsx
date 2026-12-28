@@ -78,7 +78,7 @@ const ALERT =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 
 export default function ReflectionHome(): ReactElement {
   const { domain = "" } = useParams();
@@ -115,7 +115,7 @@ export default function ReflectionHome(): ReactElement {
   return (
     <div className="flex max-w-3xl flex-col gap-2">
       <p className={RAIL_LABEL}>Reflection</p>
-      <h1 className="text-display">{domain}</h1>
+      <h1 className="text-display wrap-anywhere">{domain}</h1>
       <p className="text-[17px] leading-relaxed text-ink-3">
         Pages that explain this domain to people. Agents keep them in step with
         the engrams; you read, comment and edit.

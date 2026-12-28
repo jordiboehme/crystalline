@@ -257,7 +257,8 @@ export default function Maintenance() {
 
       {queue && (
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <span className="flex items-center gap-2">
+          {/* The select is as wide as its longest option unless it may shrink. */}
+          <span className="flex max-w-full min-w-0 items-center gap-2">
             <label
               htmlFor="maintenance-domain"
               className="text-xs text-slate-500 dark:text-slate-400"
@@ -270,7 +271,7 @@ export default function Maintenance() {
               onChange={(event) => {
                 setDomain(event.target.value);
               }}
-              className={FIELD}
+              className={`min-w-0 flex-1 ${FIELD}`}
             >
               <option value={EVERY_DOMAIN}>Every domain</option>
               {domains.map((name) => (
@@ -785,12 +786,12 @@ function FindingRow({
         {anchored ? (
           <Link
             to={engramRoute(finding.domain, finding.permalink)}
-            className={`text-sm ${CHROME_LINK}`}
+            className={`text-sm wrap-anywhere ${CHROME_LINK}`}
           >
             {finding.title}
           </Link>
         ) : (
-          <span className="text-sm font-medium break-words">
+          <span className="text-sm font-medium wrap-anywhere">
             {finding.title}
           </span>
         )}
@@ -799,7 +800,7 @@ function FindingRow({
           {finding.line !== null && ` line ${String(finding.line)}`}
         </span>
       </div>
-      <p className="mt-1 text-sm">{finding.finding}</p>
+      <p className="mt-1 text-sm wrap-anywhere">{finding.finding}</p>
       {finding.counterpart !== null && (
         <div className="mt-1">
           <ul

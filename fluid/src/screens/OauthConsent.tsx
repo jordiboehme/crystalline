@@ -106,10 +106,10 @@ export default function OauthConsent() {
 
       <div className="flex flex-col gap-1 text-sm">
         <p>
-          <span className="font-medium">{view.client_name}</span> wants to sign
-          in as{" "}
+          <span className="font-medium wrap-anywhere">{view.client_name}</span>{" "}
+          wants to sign in as{" "}
           <PersonName
-            className="font-medium"
+            className="font-medium wrap-anywhere"
             login={view.account}
             display={user?.name === view.account ? user.display : null}
             withLogin
@@ -118,7 +118,7 @@ export default function OauthConsent() {
         </p>
         <p className={MUTED}>
           It will be sent to{" "}
-          <span className="font-mono">{view.redirect_host}</span>.
+          <span className="font-mono wrap-anywhere">{view.redirect_host}</span>.
         </p>
       </div>
 

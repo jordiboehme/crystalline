@@ -173,7 +173,7 @@ export function LinkedFrom({
                 <Link
                   to={engramRoute(hit.domain, hit.permalink)}
                   title={`${hit.domain} / ${hit.path || hit.permalink}`}
-                  className={`min-w-0 rounded text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${FOCUS_RING}`}
+                  className={`min-w-0 rounded wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${FOCUS_RING}`}
                 >
                   {hit.title}
                 </Link>

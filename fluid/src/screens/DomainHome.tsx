@@ -524,7 +524,7 @@ function DomainPage({
   return (
     <div
       data-print-column=""
-      className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
+      className="grid grid-cols-[minmax(0,1fr)] gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
     >
       {/* The lead sits close under the heading, as in the mockup. */}
       <div className="flex min-w-0 flex-col gap-3">

@@ -870,7 +870,9 @@ function PageBody({
               Marked as not fresh. The next reflect run checks it again.
             </p>
           )}
-          {!ownTitle && <h1 className="text-display">{page.title}</h1>}
+          {!ownTitle && (
+            <h1 className="text-display wrap-anywhere">{page.title}</h1>
+          )}
           {!ownTitle && metaLine !== "" && (
             <p className="text-sm text-ink-3">{metaLine}</p>
           )}

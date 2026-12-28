@@ -73,7 +73,7 @@ import { LABELS, isBlocking } from "../markdown/conventionalComment";
 import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 /** One plain label per queue `what`; an unknown value is put into words. */
 const WHAT_LABEL: Record<string, string> = {
   new: "New section",

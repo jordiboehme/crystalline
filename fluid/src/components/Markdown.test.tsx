@@ -396,6 +396,34 @@ describe("the markdown renderer", () => {
     expect(screen.getByRole("columnheader", { name: "a" })).toBeVisible();
   });
 
+  it("breaks a long word in the text, and keeps the words of a table whole", async () => {
+    const { container } = await renderMarkdown(
+      [
+        "A line of text.",
+        "",
+        "| a | b |",
+        "| - | - |",
+        "| 1 | 2 |",
+        "",
+        "```mermaid",
+        "graph TD;",
+        "  A-->B;",
+        "```",
+        "",
+      ].join("\n"),
+    );
+
+    expect(container.querySelector(".measured")).toHaveClass("wrap-anywhere");
+    // The rule is inherited. In a table it would let every column shrink to
+    // single letters, so the table's own box goes back to whole words and
+    // scrolls. A diagram's labels have the width they were measured with.
+    expect(container.querySelector("table")?.parentElement).toHaveClass(
+      "wrap-break-word",
+      "overflow-x-auto",
+    );
+    expect(screen.getByLabelText("Diagram")).toHaveClass("wrap-normal");
+  });
+
   it("aligns a table column the way its delimiter row asks", async () => {
     // The colons in the delimiter row are the only place a markdown table can
     // say how a column reads, and they arrive here as a `style` prop carrying
