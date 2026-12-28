@@ -221,7 +221,8 @@ impl Engine {
     ///
     /// The snapshot stays when the file still holds the name, or is missing or
     /// cannot be read, and in document mode, where the file does not hold the
-    /// domains.
+    /// domains. The connected servers hear of it as well, as after a removal
+    /// here: the name hides nothing of theirs and nothing of theirs hides it.
     pub fn forget_domain_removed_elsewhere(&self, name: &str) {
         if !self.config_in_document()
             && let Some(path) = self.config_file_path()
@@ -237,6 +238,7 @@ impl Engine {
             }
         }
         self.forget_domain(name);
+        self.sync_sources_local();
     }
 
     /// Hold the next removal of a domain after `step` until the answered hold

@@ -336,7 +336,7 @@ impl Engine {
         self.restore_marks.rename(old, new);
         self.takeovers.rename(old, new);
         self.restore_failures.succeeded(old);
-        self.move_failures.succeeded(old);
+        self.move_failures.forget(old);
         if let Some(until) = self.restore_idle.lock().unwrap().remove(old) {
             self.restore_idle
                 .lock()

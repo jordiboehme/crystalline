@@ -363,6 +363,24 @@ async fn the_hidden_local_copy_is_unregistered_while_connected_and_back_after_di
     );
 }
 
+/// Another process took the hidden copy out of config.yaml and told the
+/// daemon: nothing is hidden behind the mount any more.
+#[tokio::test]
+async fn a_hidden_copy_another_process_removed_hides_nothing_any_more() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(true).await;
+    machine.connect(&server, "acme", "keeper").await;
+    let set = machine.mount();
+    assert!(set.shadowed().contains("platform"), "{:?}", set.shadowed());
+    let config_path = machine.tmp.path().join("config.yaml");
+    let mut cfg: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
+    cfg.domains.shift_remove("platform").unwrap();
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    machine.engine.forget_domain_removed_elsewhere("platform");
+    assert!(set.shadowed().is_empty(), "{:?}", set.shadowed());
+    assert_eq!(set.table().mount("platform").unwrap().source, "acme");
+}
+
 /// Review focus 2: a local domain added after a mount took its name is the
 /// latecomer, and every add path gives it the local suffix.
 #[tokio::test]

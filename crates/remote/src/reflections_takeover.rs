@@ -48,13 +48,15 @@ impl HomeKey {
     /// The home the MANIFEST text `manifest` names, `None` without a valid
     /// one.
     pub fn home_of(self, manifest: &str) -> Option<String> {
-        let engram = crystalline_core::parse_engram(manifest).ok()?;
-        let manifest = crystalline_core::Manifest::from_engram(&engram, manifest);
         match self {
-            HomeKey::Reflection => manifest.reflection_home(),
-            HomeKey::Evolve => manifest.evolve_home(),
+            HomeKey::Reflection => {
+                let engram = crystalline_core::parse_engram(manifest).ok()?;
+                crystalline_core::Manifest::from_engram(&engram, manifest)
+                    .reflection_home()
+                    .map(str::to_string)
+            }
+            HomeKey::Evolve => crystalline_core::evolve_home_of_source(manifest),
         }
-        .map(str::to_string)
     }
 
     fn is_reflection(&self) -> bool {
@@ -208,11 +210,12 @@ pub fn read(state_dir: &Path) -> Result<Option<Takeover>, RemoteError> {
 }
 
 /// The record of the last move of the home `key` names, for the domain whose
-/// origin state lives in `state_dir`, or `None` when there is none. A file that cannot be read is an error and not
-/// a missing record: a takeover may have stopped half way. It stays as it is
-/// until the next takeover writes over it. A newer build's record loads as
-/// long as its step is one this build knows. The record's own key is always
-/// `key`, whatever the file says, so [`save`] writes the file it came from.
+/// origin state lives in `state_dir`, or `None` when there is none. A file
+/// that cannot be read is an error and not a missing record: a takeover may
+/// have stopped half way. It stays as it is until the next takeover writes
+/// over it. A newer build's record loads as long as its step is one this build
+/// knows. The record's own key is always `key`, whatever the file says, so
+/// [`save`] writes the file it came from.
 pub fn read_move(state_dir: &Path, key: HomeKey) -> Result<Option<Takeover>, RemoteError> {
     let path = state_dir.join(key.state_file());
     let read: Result<Takeover, String> = match std::fs::read(&path) {

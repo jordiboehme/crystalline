@@ -119,6 +119,10 @@ async fn a_domain_that_shares_by_pull_request_gets_one_of_its_own() {
     assert_eq!(changed(&mock, &head, &commit), ["MANIFEST.md"]);
     let request = mock.proposal_request(1).unwrap();
     assert_eq!(request.title, "Move the Reflection of eng to this server");
+    assert_eq!(
+        request.body,
+        "This changes only the MANIFEST of the domain eng: the server https://new.example.com becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `crystalline/reflections`."
+    );
     assert_eq!(request.branch, BRANCH);
     assert_eq!(request.base_branch, "main");
 }

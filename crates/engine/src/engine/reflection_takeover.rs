@@ -2057,7 +2057,11 @@ mod tests {
         let failed = Err(went_on(HomeKey::Evolve, "eng"));
         engine.settle_takeover_step("eng", HomeKey::Evolve, &failed, Instant::now());
         assert!(engine.restore_errors.lock().unwrap().is_empty());
+        let (lines, capture) = crate::failure_watch::tests::capture();
         engine.rename_restore_schedule("eng", "ops");
+        drop(capture);
+        let lines = lines.take();
+        assert!(lines.is_empty(), "nothing recovered: {lines:?}");
         assert_eq!(errors().keys().collect::<Vec<_>>(), ["ops"]);
         engine.rename_restore_schedule("ops", "eng");
 
