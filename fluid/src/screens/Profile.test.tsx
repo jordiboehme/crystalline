@@ -886,11 +886,18 @@ describe("the agent access card", () => {
     });
     expect(below).toHaveFocus();
 
-    // The same button again asks again.
+    // The button that asked closes its question again, and keeps the focus.
     await userEvent.click(rotate);
     await userEvent.click(rotate);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    await waitFor(() => {
+      expect(screen.queryByText(question)).toBeNull();
+    });
+    expect(rotate).toHaveFocus();
+    await userEvent.click(rotate);
     expect(screen.getByText(question)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^Confirm rotate/ }),
+    ).toHaveFocus();
   });
 
   it("shows the token of a rotate whose row is gone when the answer comes", async () => {
@@ -2116,50 +2123,60 @@ describe("the GitHub App link card", () => {
     );
   });
 
-  it("offers to forget an older sign-in when an App is configured and no link exists", async () => {
-    let identity = CONNECTED;
-    const forgotten = vi.fn();
-    serveAs("editor", {
-      "/me/github-link": () => linkView(),
-      "/me/github-identity": (_path, init) => {
-        if (init?.method === "DELETE") {
-          forgotten();
-          identity = identityPayload();
+  it.each([
+    [
+      "personal",
+      "Your shares go out with this sign-in. Without it you cannot share until you connect GitHub.",
+    ],
+    [
+      "instance",
+      "Shares from this instance do not use this sign-in, so nothing changes for them.",
+    ],
+  ])(
+    "offers to forget an older sign-in where sharing is %s",
+    async (mode, question) => {
+      let identity = CONNECTED;
+      const forgotten = vi.fn();
+      serveAs("editor", {
+        "/me/github-link": () => linkView({ share_identity: mode }),
+        "/me/github-identity": (_path, init) => {
+          if (init?.method === "DELETE") {
+            forgotten();
+            identity = identityPayload();
+            return identity;
+          }
           return identity;
-        }
-        return identity;
-      },
-    });
-    renderApp("/profile");
+        },
+      });
+      renderApp("/profile");
 
-    expect(
-      await screen.findByText(
-        "You still have an older GitHub sign-in as @octo.",
-      ),
-    ).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Forget it" }));
-    // One press only asks, and says what stops.
-    expect(forgotten).not.toHaveBeenCalled();
-    const confirm = screen.getByRole("button", {
-      name: "Confirm forget of the older GitHub sign-in",
-    });
-    expect(confirm).toHaveAccessibleDescription(
-      "Shares stop using this sign-in. Until you connect GitHub, your shared work cannot carry your GitHub name.",
-    );
-    await userEvent.click(confirm);
-    await waitFor(() => {
-      expect(forgotten).toHaveBeenCalledTimes(1);
-    });
-    const said = await screen.findByText("The older sign-in is forgotten.");
-    expect(said).toHaveAttribute("role", "status");
-    await waitFor(() => {
       expect(
-        screen.queryByText(/older GitHub sign-in/),
-      ).not.toBeInTheDocument();
-    });
-    // The button went away with the sign-in, so the answer has the focus.
-    expect(said.parentElement).toHaveFocus();
-  });
+        await screen.findByText(
+          "You still have an older GitHub sign-in as @octo.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Forget it" }));
+      // One press only asks, and says what stops.
+      expect(forgotten).not.toHaveBeenCalled();
+      const confirm = screen.getByRole("button", {
+        name: "Confirm forget of the older GitHub sign-in",
+      });
+      expect(confirm).toHaveAccessibleDescription(question);
+      await userEvent.click(confirm);
+      await waitFor(() => {
+        expect(forgotten).toHaveBeenCalledTimes(1);
+      });
+      const said = await screen.findByText("The older sign-in is forgotten.");
+      expect(said).toHaveAttribute("role", "status");
+      await waitFor(() => {
+        expect(
+          screen.queryByText(/older GitHub sign-in/),
+        ).not.toBeInTheDocument();
+      });
+      // The button went away with the sign-in, so the answer has the focus.
+      expect(said.parentElement).toHaveFocus();
+    },
+  );
 
   it("names no account for an older sign-in GitHub gave no login for", async () => {
     serveAs("editor", {

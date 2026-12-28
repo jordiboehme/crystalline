@@ -951,6 +951,67 @@ describe("an account's detail panel", () => {
     expect(within(panel).queryByRole("alert")).toBeNull();
   });
 
+  it("takes the Reflection level back too when a role of none is refused", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        eddy: () =>
+          reads++ === 0
+            ? detailOf("eddy", {
+                user: {
+                  ...account("eddy"),
+                  role: "viewer",
+                  reflection: "default",
+                },
+              })
+            : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await within(panel).findByText("No drafts.");
+    const role = within(panel).getByRole("combobox", { name: "Role for eddy" });
+    const level = within(panel).getByRole("combobox", {
+      name: "Reflection for eddy",
+    });
+    await userEvent.selectOptions(role, "none");
+    expect(level).toHaveValue("reader");
+    patch.refuse();
+    await within(panel).findByRole("alert");
+    expect(role).toHaveValue("viewer");
+    expect(level).toHaveValue("default");
+  });
+
+  it("shows the saved role beside Saved, also after a read in between", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        // The read before the change and one while it runs give the old role.
+        eddy: () =>
+          reads++ < 2 ? detailOf("eddy") : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await within(panel).findByText("No drafts.");
+    const role = within(panel).getByRole("combobox", { name: "Role for eddy" });
+    await userEvent.selectOptions(role, "viewer");
+    expect(role).toHaveValue("viewer");
+    readAgain();
+    await waitFor(() => {
+      expect(role).toHaveValue("editor");
+    });
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    await within(panel).findByText("Saved");
+    expect(role).toHaveValue("viewer");
+  });
+
   it("goes back to the role the server has when two changes are refused", async () => {
     const patch = held();
     let reads = 0;

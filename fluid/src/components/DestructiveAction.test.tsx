@@ -301,6 +301,36 @@ describe("the destructive action", () => {
     expect(below).toHaveFocus();
   });
 
+  it.each(["dragend", "contextmenu", "keydown", "change"])(
+    "closes when a press elsewhere ends with %s and no mouseup",
+    async (type) => {
+      render(
+        <>
+          <DestructiveAction
+            label="Remove"
+            confirmLabel="Confirm remove"
+            pending={false}
+            onConfirm={vi.fn()}
+          />
+          <button type="button">Below</button>
+        </>,
+      );
+      const remove = screen.getByRole("button", { name: "Remove" });
+      const below = screen.getByRole("button", { name: "Below" });
+      const gone = () =>
+        waitFor(() => {
+          expect(
+            screen.queryByRole("button", { name: "Confirm remove" }),
+          ).toBeNull();
+        });
+      await userEvent.click(remove);
+      await userEvent.pointer({ keys: "[MouseLeft>]", target: below });
+      fireEvent(below, new Event(type, { bubbles: true }));
+      await gone();
+      expect(below).toHaveFocus();
+    },
+  );
+
   it("stays armed when focus moves to an ancestor, as Safari does on a click", async () => {
     const onConfirm = vi.fn();
     render(

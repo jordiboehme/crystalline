@@ -651,8 +651,9 @@ function GithubLinkPanel({
                 pending={forget.isPending}
                 details={
                   <p id={forgetText} className="text-sm">
-                    Shares stop using this sign-in. Until you connect GitHub,
-                    your shared work cannot carry your GitHub name.
+                    {link.shareIdentity === "instance"
+                      ? "Shares from this instance do not use this sign-in, so nothing changes for them."
+                      : "Your shares go out with this sign-in. Without it you cannot share until you connect GitHub."}
                   </p>
                 }
                 onConfirm={() => {

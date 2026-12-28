@@ -6,7 +6,8 @@
  * caller; this gives it back to the button that asked.
  *
  * One question at a time: asking another one closes the first, also in
- * Safari, where a press on a button moves no focus that would close it.
+ * Safari, where a press on a button moves no focus that would close it. A
+ * second press on the button that asked closes its question.
  */
 
 import { useRef, useState } from "react";
@@ -17,13 +18,12 @@ export function useQuestion<Name extends string>() {
 
   function ask(name: Name, button: HTMLButtonElement) {
     asked.current = button;
-    setAsking(name);
+    if (asking === name) close();
+    else setAsking(name);
   }
 
   /** `left`: the person went on to another control, which keeps the focus. */
   function close(_open = false, left = false) {
-    // A press on the button that asked asks again, so the question stays.
-    if (left && document.activeElement === asked.current) return;
     setAsking(null);
     if (!left) asked.current?.focus();
   }

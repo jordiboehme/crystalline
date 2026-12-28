@@ -85,13 +85,20 @@ function partOfPatch(body: PatchUserBody): Part {
   return typeof body.disabled === "boolean" ? "state" : "display";
 }
 
-/** What an account has for a part, as the change that would set it. */
-function valueOfPart(account: User, part: Part): PatchUserBody {
-  if (part === "role") return { role: account.role };
-  if (part === "reflection") return { reflection: account.reflection };
-  return part === "state"
-    ? { disabled: account.disabled }
-    : { display: account.display };
+/** The fields a change can carry. */
+const FIELDS = ["role", "reflection", "disabled", "display"] as const;
+type Field = (typeof FIELDS)[number];
+
+/** The change with only the fields `keep` says yes to. */
+function pick(
+  body: PatchUserBody,
+  keep: (field: Field) => boolean,
+): PatchUserBody {
+  return Object.fromEntries(
+    FIELDS.filter((field) => body[field] != null && keep(field)).map(
+      (field) => [field, body[field]],
+    ),
+  );
 }
 
 export function UserDetail({
@@ -174,11 +181,18 @@ export function UserDetail({
     setAnswers((old) => ({ ...old, [part]: null }));
   }
 
-  // Counts the changes sent per part: only the last one gives an answer and
-  // takes its value back, not one with a newer one on its way.
+  // The number of the last change sent per part, and per field: one role can
+  // carry a Reflection level along. Only the last one gives an answer, and
+  // only the last one of a field takes its value back.
+  const turns = useRef(0);
   const sent = useRef<Partial<Record<Part, number>>>({});
-  // What the server has for a part while changes to it are on their way.
-  const held = useRef<{ [part in Part]?: PatchUserBody | undefined }>({});
+  const sentField = useRef<Partial<Record<Field, number>>>({});
+  // What the server has for a field while changes to it are on their way.
+  const held = useRef<PatchUserBody>({});
+  /** Forget what is held for these fields. */
+  function release(fields: PatchUserBody) {
+    held.current = pick(held.current, (field) => fields[field] == null);
+  }
   /** Show a change in the panel and in every cached page. */
   function show(body: PatchUserBody) {
     queryClient.setQueryData<AccountDetail | null>(
@@ -208,11 +222,19 @@ export function UserDetail({
     onMutate: async (body) => {
       const part = partOfPatch(body);
       ask(part);
-      const turn = (sent.current[part] ?? 0) + 1;
+      const turn = ++turns.current;
       sent.current[part] = turn;
+      for (const field of FIELDS) {
+        if (body[field] != null) sentField.current[field] = turn;
+      }
       const one = queryClient.getQueryData<AccountDetail | null>(userKey(name));
       const current = one ?? account.data;
-      if (current) held.current[part] ??= valueOfPart(current.user, part);
+      if (current) {
+        held.current = {
+          ...pick(current.user, (field) => body[field] != null),
+          ...held.current,
+        };
+      }
       await queryClient.cancelQueries({ queryKey: USERS_QUERY_KEY });
       // A panel still on the table's row has no copy of its own yet.
       if (!one && current) queryClient.setQueryData(userKey(name), current);
@@ -221,12 +243,19 @@ export function UserDetail({
     },
     onSuccess: (_saved, body, { turn }) => {
       const part = partOfPatch(body);
-      if (sent.current[part] !== turn) {
-        // The server has this one now, should the newer one be refused.
-        if (held.current[part]) held.current[part] = body;
-        return;
-      }
-      held.current[part] = undefined;
+      const last = pick(body, (field) => sentField.current[field] === turn);
+      release(last);
+      // The server has the others now, should the newer change be refused.
+      held.current = {
+        ...held.current,
+        ...pick(
+          body,
+          (field) => last[field] == null && held.current[field] != null,
+        ),
+      };
+      // Again, for a read in between that still gave the old value.
+      show(last);
+      if (sent.current[part] !== turn) return;
       // Nothing to say to somebody who left the panel: the list shows it.
       if (!here.current) return;
       answer(part, {
@@ -240,10 +269,14 @@ export function UserDetail({
     onError: (error, body, context) => {
       const part = partOfPatch(body);
       if (context) {
+        const before = pick(
+          held.current,
+          (field) =>
+            body[field] != null && sentField.current[field] === context.turn,
+        );
+        release(before);
+        show(before);
         if (sent.current[part] !== context.turn) return;
-        const before = held.current[part];
-        held.current[part] = undefined;
-        if (before) show(before);
         // Drop the borrowed copy, and the row shows through again.
         if (context.borrowed) {
           queryClient.removeQueries({ queryKey: userKey(name), exact: true });

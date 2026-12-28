@@ -46,6 +46,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BUTTON, FIELD } from "./primitives";
 
 /**
+ * What ends a press with the mouse. A dragged link, a menu from a right click
+ * and the list of a native select send no `mouseup`.
+ */
+const PRESS_ENDS = ["mouseup", "dragend", "contextmenu", "keydown", "change"];
+
+/**
  * `readOnly` is a certainty this side already holds, straight off the
  * capability probe - unlike a per-domain right, nothing is gained by
  * offering a control the client can prove is refused. A control carrying
@@ -194,10 +200,12 @@ export function DestructiveAction({
       pressing.current = false;
     };
     document.addEventListener("mousedown", down, true);
-    document.addEventListener("mouseup", up, true);
+    for (const type of PRESS_ENDS) document.addEventListener(type, up, true);
     return () => {
       document.removeEventListener("mousedown", down, true);
-      document.removeEventListener("mouseup", up, true);
+      for (const type of PRESS_ENDS) {
+        document.removeEventListener(type, up, true);
+      }
       pressing.current = false;
       cancelLeave.current?.();
     };
@@ -206,16 +214,22 @@ export function DestructiveAction({
   function leaveAfterPress(box: HTMLElement) {
     cancelLeave.current?.();
     let timer: number | undefined;
+    const unhook = () => {
+      for (const type of PRESS_ENDS) {
+        document.removeEventListener(type, over, true);
+      }
+    };
     const over = () => {
+      unhook();
       // After the click, which follows the mouseup at once.
       timer = window.setTimeout(() => {
         cancelLeave.current = null;
         if (!box.contains(document.activeElement)) setOpen(false, true);
       }, 0);
     };
-    document.addEventListener("mouseup", over, { once: true, capture: true });
+    for (const type of PRESS_ENDS) document.addEventListener(type, over, true);
     cancelLeave.current = () => {
-      document.removeEventListener("mouseup", over, true);
+      unhook();
       window.clearTimeout(timer);
       cancelLeave.current = null;
     };
