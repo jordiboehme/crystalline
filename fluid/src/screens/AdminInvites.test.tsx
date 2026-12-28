@@ -443,7 +443,10 @@ describe("a shown link and an answer stay with what they are about", () => {
               throw new ApiProblem(409, "Conflict", "the limit is reached");
             }
             const id = state.next++;
-            const row = invite({ id });
+            const { label } = JSON.parse(init.body as string) as {
+              label: string | null;
+            };
+            const row = invite({ id, label });
             state.rows = [row, ...state.rows];
             return {
               invite: row,
@@ -535,6 +538,40 @@ describe("a shown link and an answer stay with what they are about", () => {
     expect(await within(list).findByRole("alert")).toHaveTextContent(
       "for Pia: it is used",
     );
+  });
+
+  it("two links with one label are told apart by their numbers", async () => {
+    live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    for (const id of [10, 11]) {
+      await userEvent.type(screen.getByLabelText("Label"), "for Pia");
+      await userEvent.click(make);
+      await screen.findByDisplayValue(new RegExp(`cin_${String(id)}`));
+    }
+    for (const id of [10, 11]) {
+      const box = screen.getByRole("group", {
+        name: `Invite link (for Pia, link ${String(id)})`,
+      });
+      expect(
+        within(box).getByDisplayValue(new RegExp(`cin_${String(id)}`)),
+      ).toBeVisible();
+    }
+  });
+
+  it("a refused revoke goes when other links are shown", async () => {
+    const state = live();
+    state.revoke = () => {
+      throw new ApiProblem(409, "Conflict", "the revoke was refused");
+    };
+    renderApp("/admin/invites");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await screen.findByRole("alert");
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "revoked");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "current");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("links, answers and typed text survive a list that changes or fails", async () => {

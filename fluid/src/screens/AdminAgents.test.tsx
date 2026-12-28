@@ -791,6 +791,8 @@ describe("a shown token stays with what it is about", () => {
       broken: false,
       refuse: false,
       next: 20,
+      secret: null as string | null,
+      remove: (): unknown => undefined,
     };
     const no = (sentence: string): never => {
       throw new ApiProblem(409, "Conflict", sentence);
@@ -814,7 +816,7 @@ describe("a shown token stays with what it is about", () => {
                 id,
                 label: "first",
                 expires_at: inDays(90),
-                token: `cag_${body.name}`,
+                token: state.secret ?? `cag_${body.name}`,
               },
             };
           }
@@ -830,14 +832,28 @@ describe("a shown token stays with what it is about", () => {
         },
         "/agents/ada": () => {
           state.agents = state.agents.filter((agent) => agent.name !== "ada");
+          return state.remove();
         },
         "/agents/ada/tokens/9": () => undefined,
         "/agents/nightly/tokens": () => {
           if (state.refuse) no("two tokens are live");
           const id = state.next++;
+          // No label was typed, so the server names both after the day.
+          const label = "issued 2026-12-28";
+          const [first, ...others] = state.agents;
+          state.agents = [
+            {
+              ...first!,
+              tokens: [
+                ...first!.tokens,
+                { ...reflector().tokens[0]!, id, label },
+              ],
+            },
+            ...others,
+          ];
           return {
             id,
-            label: `t${String(id)}`,
+            label,
             expires_at: inDays(90),
             token: `cag_${String(id)}`,
           };
@@ -928,16 +944,60 @@ describe("a shown token stays with what it is about", () => {
     await within(card).findByDisplayValue("cag_20");
     await userEvent.click(issue);
     await within(card).findByDisplayValue("cag_21");
-    expect(
-      within(card).getByRole("group", { name: "Token for nightly (t20)" }),
-    ).toBeVisible();
-    expect(
-      within(card).getByRole("group", { name: "Token for nightly (t21)" }),
-    ).toBeVisible();
+    const first = within(card).getByRole("group", {
+      name: "Token for nightly (issued 2026-12-28, token 20)",
+    });
+    const second = within(card).getByRole("group", {
+      name: "Token for nightly (issued 2026-12-28, token 21)",
+    });
+    expect(within(first).getByDisplayValue("cag_20")).toBeVisible();
+    expect(within(second).getByDisplayValue("cag_21")).toBeVisible();
+
+    await userEvent.click(
+      await within(card).findByRole("button", {
+        name: "Revoke issued 2026-12-28 (token 20)",
+      }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm revoke of token 20" }),
+    );
+    await within(card).findByText("Revoked issued 2026-12-28 of nightly.");
+    expect(within(card).queryByDisplayValue("cag_20")).toBeNull();
+    expect(within(card).getByDisplayValue("cag_21")).toBeVisible();
+  });
+
+  it("a remove that is answered late leaves the token of a new agent with the name", async () => {
+    const state = live();
+    let answer: () => void = () => undefined;
+    state.remove = () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    await add("ada");
+    const old = await screen.findByDisplayValue("cag_ada");
+    const card = await cardFor("ada");
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove ada" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove of ada" }),
+    );
+    state.secret = "cag_ada_again";
+    await add("ada");
+    await screen.findByDisplayValue("cag_ada_again");
+    act(() => {
+      answer();
+    });
+    await waitFor(() => {
+      expect(old).not.toBeInTheDocument();
+    });
+    expect(screen.getByDisplayValue("cag_ada_again")).toBeVisible();
   });
 
   it("revoking a token that is shown takes it off the screen", async () => {
-    const state = live();
+    live();
     renderApp("/admin/agents");
     const card = await cardFor("Nightly runner");
     await add("ada");
@@ -956,23 +1016,15 @@ describe("a shown token stays with what it is about", () => {
       within(card).getByRole("button", { name: "Issue a token for nightly" }),
     );
     await within(card).findByDisplayValue("cag_20");
-    const [first] = state.agents;
-    state.agents = [
-      {
-        ...first!,
-        tokens: [{ ...first!.tokens[0]!, id: 20, label: "t20" }],
-      },
-    ];
-    readAgain();
     await userEvent.click(
       await within(card).findByRole("button", {
-        name: "Revoke t20 (token 20)",
+        name: "Revoke issued 2026-12-28 (token 20)",
       }),
     );
     await userEvent.click(
       within(card).getByRole("button", { name: "Confirm revoke of token 20" }),
     );
-    await screen.findByText("Revoked t20 of nightly.");
+    await screen.findByText("Revoked issued 2026-12-28 of nightly.");
     expect(screen.queryByDisplayValue("cag_20")).toBeNull();
   });
 

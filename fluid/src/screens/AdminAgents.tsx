@@ -227,12 +227,11 @@ export default function AdminAgents() {
                   }}
                   onRemoving={() => {
                     setRemoved(null);
+                    return made.filter((one) => one.agent === agent.name);
                   }}
-                  onRemoved={() => {
+                  onRemoved={(ended) => {
                     setRemoved(agent.name);
-                    setMade((old) =>
-                      old.filter((one) => one.agent !== agent.name),
-                    );
+                    setMade((old) => old.filter((one) => !ended.includes(one)));
                     listHeading.current?.focus();
                     void refresh();
                   }}
@@ -501,8 +500,12 @@ function AgentCard({
   onIssued: () => void;
   /** Told the id of the token that ended. */
   onRevoked: (id: number) => void;
-  onRemoving: () => void;
-  onRemoved: () => void;
+  /**
+   * The remove is being sent. Answers the tokens the form shows that end with
+   * the agent: one made under the same name before the answer is not of them.
+   */
+  onRemoving: () => ShownToken[];
+  onRemoved: (ended: ShownToken[]) => void;
 }) {
   const ids = useId();
   const [label, setLabel] = useState("");
@@ -566,9 +569,13 @@ function AgentCard({
     mutationFn: () => removeAgent(agent.name),
     onMutate: () => {
       setAnswer(null);
-      onRemoving();
+      return [...issued, ...onRemoving()];
     },
-    onSuccess: onRemoved,
+    onSuccess: (_done, _none, ended) => {
+      // The card stays when an agent of the same name is there again.
+      setIssued((old) => old.filter((one) => !ended.includes(one)));
+      onRemoved(ended);
+    },
     onError: (error: Error) => {
       setAnswer({ at: "remove", notice: problemOf(error) });
     },
@@ -749,7 +756,7 @@ function AgentCard({
           said={`Issued a token for ${agent.name}.`}
           label={
             issued.length > 1
-              ? `Token for ${agent.name} (${one.label})`
+              ? `Token for ${agent.name} (${one.label}, token ${String(one.id)})`
               : `Token for ${agent.name}`
           }
           token={one.token}

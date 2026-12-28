@@ -77,6 +77,7 @@ const HINT = "text-xs text-slate-500 dark:text-slate-400";
 /** A link shown once, and the invite it belongs to. */
 interface ShownLink {
   id: number;
+  /** Says which link it is beside another one: two can have one label. */
   name: string;
   link: string;
 }
@@ -182,6 +183,8 @@ export default function AdminInvites() {
                 value={show}
                 onChange={(event) => {
                   setShow(event.target.value as Show);
+                  // It was about the lists shown before.
+                  setRefused(null);
                 }}
                 className={FIELD}
               >
@@ -285,7 +288,9 @@ function CreateInvite({
       });
       onMade({
         id: made.invite.id,
-        name: inviteName(made.invite),
+        name: made.invite.label
+          ? `${made.invite.label}, link ${made.invite.id}`
+          : inviteName(made.invite),
         link: completeServerLink(made.link, made.relative),
       });
     },
