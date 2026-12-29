@@ -116,6 +116,73 @@ where
         .unwrap()
 }
 
+/// The status counts through the read connections: it answers while the
+/// writer is held, without the rows of the open transaction, and the status
+/// after a write holds what was written.
+async fn the_status_waits_for_no_writer(engine: Arc<Engine>) {
+    let counted = |status: &Value| {
+        let open = status["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "open")
+            .unwrap_or_else(|| panic!("{status}"));
+        (
+            open["engrams"].as_i64().unwrap(),
+            open["relations"].as_i64().unwrap(),
+            status["embeddings"]["total_chunks"].as_i64().unwrap(),
+            status["embeddings"]["backlog"].as_i64().unwrap(),
+        )
+    };
+    for n in 1..=3 {
+        engine
+            .write_engram(&write(
+                &format!("Note {n}"),
+                "One paragraph.\n\n- relates_to [[nowhere]]",
+            ))
+            .await
+            .unwrap();
+        let before = engine.status_report().await.unwrap();
+        assert_eq!(counted(&before), (n, n, n, n), "{before}");
+        let during = {
+            let engine = engine.clone();
+            beside_held_writer(&engine.clone(), async move {
+                engine.status_report().await.unwrap()
+            })
+            .await
+        };
+        assert_eq!(during["domains"], before["domains"]);
+        assert_eq!(during["embeddings"], before["embeddings"]);
+    }
+}
+
+#[tokio::test]
+async fn the_status_answers_beside_a_held_writer_on_turso() {
+    let (_tmp, engine) = engine(2).await;
+    the_status_waits_for_no_writer(engine).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn the_status_answers_beside_a_held_writer_on_postgres() {
+    let Some(scratch) = crate::support::scratch_schema("cs") else {
+        return;
+    };
+    let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("open".to_string(), DomainEntry::virtual_domain());
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        None,
+    ));
+    the_status_waits_for_no_writer(engine).await;
+}
+
 #[tokio::test]
 async fn the_reader_of_a_store_without_read_connections_reads_through_the_writer() {
     let (_tmp, engine) = engine(0).await;

@@ -1065,13 +1065,18 @@ impl Engine {
 
     /// Diagnostics for ctl `status`: per-domain stats, embedding coverage and the
     /// active full-text mode.
+    ///
+    /// Read through the read connections: it neither waits for a write nor
+    /// holds one up. A write is committed before its caller gets an answer,
+    /// so a status after it counts it.
     pub async fn status_report(&self) -> Result<Value> {
-        let store = self.store.lock().await;
-        let info = store.store_info().await?;
-        let stats = store.domain_stats().await?;
-        let coverage = store.embedding_coverage().await?;
-        let reflection = store.embedding_coverage_of(ChunkTable::Reflection).await?;
-        drop(store);
+        let info = self.reader().store_info().await?;
+        let stats = self.reader().domain_stats().await?;
+        let coverage = self.reader().embedding_coverage().await?;
+        let reflection = self
+            .reader()
+            .embedding_coverage_of(ChunkTable::Reflection)
+            .await?;
         let contradictions = self.contradictions_status().await?;
         let active_embedded = coverage.embedded_for(&self.model_id);
         // Annotate each domain with its ownership relative to this instance so an
