@@ -355,7 +355,9 @@ describe("the search screen", () => {
 
     mount("/search?q=ghost");
 
-    expect(await screen.findByText("Ranked by hybrid.")).toBeVisible();
+    expect(
+      await screen.findByText("Ranked by words and meaning."),
+    ).toBeVisible();
     expect(screen.queryByText(/^ranked by/)).toBeNull();
     expect(screen.queryByText(/0 result/)).toBeNull();
   });

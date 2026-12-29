@@ -979,8 +979,21 @@ describe("the layout", () => {
 
     // Both hang at the avatar: the second one goes to the foot of the window.
     const note = (await screen.findByRole("alert")).parentElement;
-    expect(note).not.toHaveClass("top-16");
+    expect(note).toHaveClass("top-(--low)");
     expect(update).toBeVisible();
+
+    // A press in the note leaves the update note open: closing it would move
+    // the note away from under the pointer.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Try again" }));
+    expect(update).toBeVisible();
+    expect(note).toHaveClass("top-(--low)");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /available/ })).toBeNull();
+    });
+    expect(note).toBeVisible();
+    expect(note).toHaveClass("top-16");
   });
 
   it("ends the session and asks who you are again", async () => {

@@ -44,8 +44,6 @@ export default function CreateEngramDialogBody({
   onClose,
   returnFocusTo,
 }: CreateEngramDialogProps): ReactElement {
-  // A create moves on to the editor, which takes the keyboard itself; only a
-  // dismissal hands it back to the launcher.
   const opener = useRef(returnFocusTo ?? null);
   const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
@@ -108,6 +106,8 @@ export default function CreateEngramDialogBody({
       void refreshAfterWrite(queryClient, {
         queryKey: domainTreeKey(created.domain),
       });
+      // The editor this leads to takes the keyboard itself; only a dismissal
+      // hands it back to the launcher.
       skip();
       onClose();
       void navigate(editRoute(created.domain, created.permalink));

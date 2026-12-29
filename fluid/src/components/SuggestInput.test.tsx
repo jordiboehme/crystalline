@@ -291,31 +291,99 @@ describe("which side the list opens on", () => {
 
   it("stays below when the list fits under the field", () => {
     // 900 - 300 = 600 below, room to spare.
-    expect(flipsAbove({ top: 276, bottom: 300 }, listHeight, 900)).toBe(false);
+    expect(
+      flipsAbove({ top: 276, bottom: 300 }, listHeight, {
+        top: 0,
+        bottom: 900,
+      }),
+    ).toBe(false);
   });
 
   it("goes above when the list does not fit below and does above", () => {
     // 900 - 800 = 100 below, 776 above: the short-screen case where the list
     // would otherwise cover the dialog's own buttons.
-    expect(flipsAbove({ top: 776, bottom: 800 }, listHeight, 900)).toBe(true);
+    expect(
+      flipsAbove({ top: 776, bottom: 800 }, listHeight, {
+        top: 0,
+        bottom: 900,
+      }),
+    ).toBe(true);
   });
 
   it("stays below when neither side has the room", () => {
     // 100 below, 76 above: nothing is gained by moving, and below is where a
     // combobox is expected to open.
-    expect(flipsAbove({ top: 76, bottom: 100 }, listHeight, 200)).toBe(false);
+    expect(
+      flipsAbove({ top: 76, bottom: 100 }, listHeight, { top: 0, bottom: 200 }),
+    ).toBe(false);
   });
 
   it("stays below on an exact fit, and on the tie above it", () => {
     // Exactly the room it needs is enough room.
-    expect(flipsAbove({ top: 676, bottom: 700 }, listHeight, 900)).toBe(false);
+    expect(
+      flipsAbove({ top: 676, bottom: 700 }, listHeight, {
+        top: 0,
+        bottom: 900,
+      }),
+    ).toBe(false);
     // Equal room on both sides is not a reason to move.
-    expect(flipsAbove({ top: 100, bottom: 124 }, listHeight, 224)).toBe(false);
+    expect(
+      flipsAbove({ top: 100, bottom: 124 }, listHeight, {
+        top: 0,
+        bottom: 224,
+      }),
+    ).toBe(false);
   });
 
   it("stays below when nothing has been laid out yet", () => {
     // What jsdom answers, and what a field measured before its first paint
     // would answer: all zeros, and no reason to move.
-    expect(flipsAbove({ top: 0, bottom: 0 }, 0, 0)).toBe(false);
+    expect(flipsAbove({ top: 0, bottom: 0 }, 0, { top: 0, bottom: 0 })).toBe(
+      false,
+    );
+  });
+
+  it("counts only the room inside the box that would cut the list", () => {
+    // Plenty of window below, but the dialog around the field ends at 340.
+    const dialog = { top: 40, bottom: 340 };
+    expect(flipsAbove({ top: 276, bottom: 300 }, listHeight, dialog)).toBe(
+      true,
+    );
+    // And above the field the room starts at the dialog's edge, not at 0.
+    expect(flipsAbove({ top: 100, bottom: 124 }, listHeight, dialog)).toBe(
+      false,
+    );
+  });
+});
+
+describe("a field inside a box that scrolls", () => {
+  it("keeps the list inside that box", async () => {
+    const rect = (top: number, bottom: number) =>
+      ({ top, bottom, height: bottom - top }) as DOMRect;
+    render(
+      <div data-testid="box" style={{ overflowY: "auto" }}>
+        <SuggestInput
+          id="status"
+          label="Status"
+          value=""
+          suggestions={SUGGESTIONS}
+        />
+      </div>,
+    );
+    const field = screen.getByRole("combobox");
+    screen.getByTestId("box").getBoundingClientRect = () => rect(100, 400);
+    field.getBoundingClientRect = () => rect(340, 370);
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(256);
+    try {
+      await userEvent.click(field);
+      const list = screen.getByRole("listbox");
+      // Below there are 30 px; above 240, less than the list would take.
+      expect(list).toHaveClass("bottom-full");
+      expect(list.style.maxHeight).toBe("236px");
+    } finally {
+      height.mockRestore();
+    }
   });
 });

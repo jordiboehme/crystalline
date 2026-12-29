@@ -14,6 +14,16 @@ export function searchedAs(asked: string, ran: string | null): string | null {
     : null;
 }
 
+/** What put the results in their order, by the mode that ran. */
+export function rankedBy(ran: string): string {
+  const words: Record<string, string> = {
+    hybrid: "words and meaning",
+    text: "words",
+    semantic: "meaning",
+  };
+  return `ranked by ${words[ran] ?? ran}`;
+}
+
 /** A search mode's name in a select: the value itself, with a capital. */
 export function modeName(mode: string): string {
   return mode.charAt(0).toUpperCase() + mode.slice(1);

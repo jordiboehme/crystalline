@@ -423,14 +423,20 @@ function Row({
         // the row run together, which is what a screen reader would read out
         // for each of a hundred rows.
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
+        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset [--ring-offset:-2px] focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
       >
         <span className="flex items-baseline gap-2">
-          {/* The title takes what it needs, the address what is left. */}
-          <span className="max-w-7/10 shrink-0 truncate font-medium">
+          {/*
+            The address gives way first, down to a share of the line that
+            still names the domain; a shorter one keeps all of itself.
+          */}
+          <span className="min-w-0 truncate font-medium">
             <Marked text={row.title} highlight={highlight} />
           </span>
-          <span className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+          <span
+            className="shrink-[999] truncate font-mono text-xs text-slate-500 dark:text-slate-400"
+            style={{ minWidth: `min(30%, ${String(path.length)}ch)` }}
+          >
             {path}
           </span>
         </span>
@@ -523,7 +529,7 @@ function PlainRow({
         to={engramRoute(row.domain, row.permalink)}
         {...ENGRAM_PREFETCH}
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 @md:flex-row @md:items-center @md:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
+        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 @md:flex-row @md:items-center @md:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-inset [--ring-offset:-2px] focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
       >
         <span className="flex min-w-0 flex-col gap-0.5 @md:flex-1">
           <span className="flex h-6 min-w-0 flex-wrap content-start items-baseline gap-x-2 overflow-hidden">

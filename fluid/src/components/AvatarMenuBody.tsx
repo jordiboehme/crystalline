@@ -35,7 +35,14 @@ import {
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useId, useRef } from "react";
-import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
+import type {
+  CSSProperties,
+  KeyboardEvent,
+  ReactElement,
+  ReactNode,
+  RefObject,
+  SyntheticEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link, useMatch } from "react-router";
 
@@ -421,15 +428,31 @@ export function NotOutNote({
   const box = useRef<HTMLDivElement>(null);
   // Where the keyboard came from, to go back there.
   const from = useRef<HTMLElement | null>(null);
+  // Above the notices at the foot of the window (`App.tsx`), if there are any.
+  const notices = document.querySelector("[data-notices]")?.clientHeight ?? 0;
+  // The update note closes on a press or a focus outside it. One in this note
+  // must not count, or the note would move away from under the pointer.
+  const keepLow = (event: SyntheticEvent) => {
+    if (low) {
+      event.stopPropagation();
+    }
+  };
   return (
     <div
       ref={box}
-      className={`menu-face fixed right-3 w-72 ${low ? "top-[calc(100dvh-8rem)]" : "top-16"}`}
+      onPointerDown={keepLow}
+      className={`menu-face fixed right-3 w-72 ${low ? "top-(--low)" : "top-16"}`}
+      style={
+        {
+          "--low": `calc(100dvh - 8.5rem - ${String(notices)}px)`,
+        } as CSSProperties
+      }
       onMouseDown={(event) => {
         // A press here leaves the caret where it is.
         event.preventDefault();
       }}
       onFocus={(event) => {
+        keepLow(event);
         const last = event.relatedTarget;
         if (last instanceof HTMLElement && !box.current?.contains(last)) {
           from.current = last;

@@ -44,7 +44,7 @@ import type { FacetChange } from "../components/Facets";
 import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
 import { isOpening, useSearchLimit } from "../opened";
-import { searchedAs } from "../searchWords";
+import { rankedBy, searchedAs } from "../searchWords";
 import { searchTerms } from "../snippet";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { useSidebarAnnounces } from "../components/sidebarState";
@@ -279,7 +279,7 @@ export default function Search() {
  * both facts about the page, and a reader scanning for "did this find
  * anything" should not have to read two sentences to learn it. The mode is
  * always on it rather than only on a fallback, because "this was ranked by
- * text" is what explains the order of the results, and a reader who only ever
+ * words" is what explains the order of the results, and a reader who only ever
  * sees the note when something went wrong learns to read it as an error.
  *
  * An empty page counts nothing - the empty message below it already says there
@@ -339,9 +339,8 @@ function statusText(
   if (explained !== null) {
     return counted === null ? explained : `${counted}. ${explained}`;
   }
-  return counted === null
-    ? `Ranked by ${ran}.`
-    : `${counted}, ranked by ${ran}.`;
+  const ranked = rankedBy(ran);
+  return counted === null ? `R${ranked.slice(1)}.` : `${counted}, ${ranked}.`;
 }
 
 /** A comma list from the URL, without the empties. */
