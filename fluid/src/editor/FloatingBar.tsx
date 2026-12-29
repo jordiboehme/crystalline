@@ -104,6 +104,7 @@ import { formatRefusal, toggleFormat } from "./marks/formatting";
 import { headingQuestion } from "./marks/deleting";
 import { focusBack } from "./focusBack";
 import { PictureControls, pictureLabels } from "./PictureControls";
+import type { RowPlace } from "./ScrollRow";
 import { ScrollRow } from "./ScrollRow";
 import { TextStyleMenu } from "./TextStyleMenu";
 import { insertWikilink } from "./toolbar";
@@ -435,12 +436,12 @@ export default function FloatingBar({
   // other way round). For a cell the rect is the table: with no room on
   // either side of it, the bar goes by the caret instead. With no room there
   // either (a selection longer than the window) it stands at the foot of the
-  // visible window, and stays there while the page scrolls. A selection
-  // longer than the window is placed again on every scroll: at its end the
-  // bar leaves the foot, and on the way back it returns there.
+  // visible window, and stays there while the page scrolls. Such a selection
+  // has the bar placed again on every scroll: at its end the bar leaves the
+  // foot, and on the way back it returns there.
   const pinned = useRef(false);
   /** How far the row of buttons is scrolled: kept while the bar is hidden. */
-  const rowPlace = useRef(0);
+  const rowPlace = useRef<RowPlace>({ of: "", left: 0 });
   const place = useCallback(() => {
     const el = bar.current;
     const parent = el?.offsetParent;
@@ -473,9 +474,12 @@ export default function FloatingBar({
       rect = view(anchor.caret);
       top = beside(rect);
     }
+    // So long that at some place on the page neither side has room for the
+    // bar and its gaps.
     const longer =
       anchor.caret === null &&
-      anchor.bottom - anchor.top > seen.bottom - ceiling;
+      anchor.bottom - anchor.top >
+        seen.bottom - ceiling - 2 * height - GAP - gapBelow;
     pinned.current = top === null || longer;
     top ??= Math.max(ceiling, seen.bottom - height - GAP);
     const left = Math.max(
@@ -609,6 +613,7 @@ export default function FloatingBar({
         fade="from-white dark:from-slate-900"
         className="overflow-x-auto overscroll-x-contain p-0.5"
         placeRef={rowPlace}
+        name={context?.kind ?? ""}
       >
         {picture !== null && (
           <PictureControls main={main} context={picture} roving={roving} />

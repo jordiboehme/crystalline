@@ -56,6 +56,7 @@ import {
   disposeChrome,
   mapChromeMenus,
   mountChrome,
+  onTableScrollbar,
   tableChangedUnderChrome,
 } from "./gridChrome";
 import { cellKeymap, gridNavKeys } from "./gridKeys";
@@ -660,10 +661,9 @@ export class GridWidget extends WidgetType {
     root.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       const target = event.target as Element;
-      if (target === scroller && scroller.scrollWidth > scroller.clientWidth) {
-        // The table fills its box, so this is the box's scrollbar. The
-        // browser would give the focus to the text around the table, and the
-        // open cell would lose it. The bar scrolls all the same.
+      if (onTableScrollbar(target)) {
+        // The browser would give the focus to the text around the table, and
+        // the open cell would lose it. The bar scrolls all the same.
         event.preventDefault();
         return;
       }
@@ -1083,6 +1083,11 @@ const gridTheme = EditorView.baseTheme({
     ".cm-grid-scroll": { overflow: "visible" },
     ".cm-grid th, .cm-grid td, .cm-grid .cm-grid-hosting .cm-content": {
       overflowWrap: "anywhere",
+    },
+    ".cm-grid .cm-grid-hosting .cm-content": {
+      whiteSpace: "break-spaces",
+      flexShrink: "1",
+      minWidth: "0",
     },
   },
   ".cm-grid th:focus-visible, .cm-grid td:focus-visible, .cm-grid .cm-grid-hosting:focus-within":

@@ -772,6 +772,26 @@ test("after a sideways scroll the row and column buttons stand at their row and 
   }).toPass();
 });
 
+test("a printed table with a long cell open stands in its column", async ({
+  page,
+}) => {
+  const long = "Checks the mooring lines before each tide and ".repeat(4);
+  const permalink = await createEngram(
+    page,
+    titled("Grid Print Long"),
+    `| Name | Work | Tide |\n| --- | --- | --- |\n| Ada | ${long}notes it | High |\n`,
+  );
+  await edit(page, permalink);
+  await cell(page, 2, 2).click();
+  await expect(openCell(page)).toBeFocused();
+  // On the screen the open cell is one line, and its table scrolls.
+  const past = () =>
+    sideways(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await past()).toBeGreaterThan(0);
+  await page.emulateMedia({ media: "print" });
+  expect(await past()).toBe(0);
+});
+
 test("typing above a scrolled table and a new column keep its sideways place", async ({
   page,
 }) => {
@@ -788,9 +808,9 @@ test("typing above a scrolled table and a new column keep its sideways place", a
   await expect(openCell(page)).toBeFocused();
   await page
     .getByRole("toolbar", { name: "Quick format" })
-    .getByRole("button", { name: "Insert row below" })
+    .getByRole("button", { name: "Insert column right" })
     .click();
-  await expect(cell(page, 4, 1)).toBeAttached();
+  await expect(cell(page, 1, 5)).toBeAttached();
   await expect
     .poll(() => sideways(page).evaluate((el) => el.scrollLeft))
     .toBeGreaterThan(60);
@@ -829,6 +849,22 @@ test("dragging a wide table's scrollbar leaves the open cell open", async ({
     await expect(openCell(page)).toBeFocused();
     await page.keyboard.type("Q");
     await expect(openCell(page)).toContainText("Q");
+
+    // With the cell menu open the press closes it, and the cell takes over.
+    await page.getByRole("button", { name: "Cell actions" }).click();
+    const menu = page.getByRole("menu", { name: "Cell actions" });
+    await expect(menu).toBeVisible();
+    const from = await sideways(page).evaluate((el) => el.scrollLeft);
+    await page.mouse.move(box.right - 6, box.bottom - 6);
+    await page.mouse.down();
+    await expect(menu).toBeHidden();
+    await expect(openCell(page)).toBeFocused();
+    await page.mouse.up();
+    expect(
+      await sideways(page).evaluate((el) => el.scrollLeft),
+    ).toBeGreaterThanOrEqual(from);
+    await page.keyboard.type("Z");
+    await expect(openCell(page)).toContainText("Z");
   } finally {
     await browser.close();
   }

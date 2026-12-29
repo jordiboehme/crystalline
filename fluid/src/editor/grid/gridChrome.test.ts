@@ -1160,5 +1160,14 @@ describe("a wide table's sideways place", () => {
     // Else the browser gives the focus to the text around the table.
     expect(press()).toBe(true);
     expect(where(main)).toEqual([1, 0]);
+    // With the menu open the press closes it and gives the focus back, which
+    // no default does here.
+    const editor = activeCell(main)?.view.contentDOM;
+    editor?.focus();
+    if (editor) key(editor, "ContextMenu");
+    expect(menu()?.contains(document.activeElement)).toBe(true);
+    expect(press()).toBe(true);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(editor);
   });
 });

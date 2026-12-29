@@ -209,6 +209,19 @@ export function mapChromeMenus(main: EditorView, desc: ChangeDesc): void {
   }
 }
 
+/**
+ * Whether a press on `target` is on the sideways scrollbar of a table wider
+ * than its box. The table fills the box then, so nothing else of the box
+ * itself is left to press.
+ */
+export function onTableScrollbar(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.classList.contains("cm-grid-scroll") &&
+    target.scrollWidth > target.clientWidth
+  );
+}
+
 /** Tears down a grid root's chrome (the widget's `destroy` calls it). */
 export function disposeChrome(root: HTMLElement): void {
   chromes.get(root)?.();
@@ -470,7 +483,7 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     { passive: true },
   );
 
-  const closeMenu = (refocus: boolean): void => {
+  const closeMenu = (refocus: boolean, options?: FocusOptions): void => {
     document.removeEventListener("mousedown", outside, true);
     document.removeEventListener("scroll", follow, true);
     stopWatching?.();
@@ -487,11 +500,11 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     const back = returnTo;
     returnTo = null;
     if (!refocus) return;
-    if (back?.isConnected) back.focus();
+    if (back?.isConnected) back.focus(options);
     else if (menuCell) {
       const table = tableOf(main, root);
       const cell = table ? cellElement(root, ...menuCell) : null;
-      cell?.focus();
+      cell?.focus(options);
     }
   };
 
@@ -534,7 +547,11 @@ export function mountChrome(root: HTMLElement, main: EditorView): void {
     if (menu && event.target instanceof Node && menu.contains(event.target))
       return;
     if (event.target === cellButton) return; // its click toggles
-    closeMenu(false);
+    // A press on a scrollbar moves no focus (the grid sees to that), so the
+    // cell gets it back here, and the table stays under the pointer.
+    if (onTableScrollbar(event.target))
+      closeMenu(true, { preventScroll: true });
+    else closeMenu(false);
   }
 
   const perform = (

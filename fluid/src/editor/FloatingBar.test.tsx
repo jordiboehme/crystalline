@@ -890,6 +890,38 @@ describe("placement by an open cell (finding 3)", () => {
     rerender(ui(text));
     expect(row()).not.toBe(first);
     expect(row().scrollLeft).toBe(54);
+
+    // Another bar has other buttons: it opens at its start, and so does the
+    // first one after it.
+    const cell: FloatingContext = {
+      kind: "cell",
+      rect: box(300, 400),
+      caret: box(350, 366, 80),
+      selection: false,
+    };
+    rerender(ui(cell));
+    expect(row().scrollLeft).toBe(0);
+    rerender(ui(null));
+    rerender(ui(text));
+    expect(row().scrollLeft).toBe(0);
+  });
+
+  test("a selection a little shorter than the window comes back to the foot too", () => {
+    const tops: string[] = [];
+    const scrollY = vi.spyOn(window, "scrollY", "get").mockReturnValue(0);
+    try {
+      // 730 of 768 px: no room for the bar on either side.
+      placed({ kind: "text", rect: box(20, 750) }, (el) => {
+        for (const y of [0, 400, 0]) {
+          scrollY.mockReturnValue(y);
+          window.dispatchEvent(new Event("scroll"));
+          tops.push(el.style.top);
+        }
+      });
+    } finally {
+      scrollY.mockRestore();
+    }
+    expect(tops).toEqual(["732px", "356px", "732px"]);
   });
 
   test("the on-screen keyboard's edge is the foot of the window", () => {

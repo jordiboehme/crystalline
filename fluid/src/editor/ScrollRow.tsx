@@ -8,6 +8,12 @@
 import type { ReactElement, ReactNode, RefObject } from "react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+/** A row's sideways place, and which row it is the place of. */
+export interface RowPlace {
+  of: string;
+  left: number;
+}
+
 /** Decoration over the row's end: it takes no press and is not read out. */
 const FADE =
   "pointer-events-none absolute inset-y-0 w-6 rounded-[inherit] to-transparent print:hidden";
@@ -16,6 +22,7 @@ export function ScrollRow({
   className,
   fade,
   placeRef,
+  name = "",
   children,
 }: {
   /** How the row wraps and its padding. */
@@ -26,7 +33,9 @@ export function ScrollRow({
    * How far the row is scrolled, held by a bar that comes and goes: a menu's
    * focus hides the floating bar for a moment, and it stays where it was.
    */
-  placeRef?: RefObject<number>;
+  placeRef?: RefObject<RowPlace>;
+  /** Which row this is: one with another name opens at its start. */
+  name?: string;
   children: ReactNode;
 }): ReactElement {
   const row = useRef<HTMLDivElement>(null);
@@ -42,8 +51,10 @@ export function ScrollRow({
   }, []);
 
   useLayoutEffect(() => {
-    if (row.current && placeRef) row.current.scrollLeft = placeRef.current;
-  }, [placeRef]);
+    if (!row.current || !placeRef) return;
+    if (placeRef.current.of !== name) placeRef.current = { of: name, left: 0 };
+    row.current.scrollLeft = placeRef.current.left;
+  }, [placeRef, name]);
   // After every render: the controls in the row may have changed.
   useLayoutEffect(read);
   useLayoutEffect(() => {
@@ -61,7 +72,10 @@ export function ScrollRow({
       <div
         ref={row}
         onScroll={(event) => {
-          if (placeRef) placeRef.current = event.currentTarget.scrollLeft;
+          if (placeRef) {
+            const { scrollLeft } = event.currentTarget;
+            placeRef.current = { of: name, left: scrollLeft };
+          }
           read();
         }}
         className={`flex scroll-px-7 items-center gap-0.5 ${className}`}
