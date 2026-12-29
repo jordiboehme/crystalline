@@ -655,6 +655,7 @@ async fn accepting_an_external_delete_closes_the_session() {
 }
 
 /// What a room reads when the disk refuses the server's write.
+#[cfg(unix)]
 const NO_PERMISSION: &str =
     "The server could not write this file: it has no permission. Your text is not saved yet.";
 /// What a room reads when its page is not there to save any more.
