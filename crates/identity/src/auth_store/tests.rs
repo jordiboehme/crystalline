@@ -9833,6 +9833,29 @@ async fn days_after_tomorrow_are_pruned() {
     assert_eq!(days(&store).await, [1]);
 }
 
+/// A use after tomorrow would count its account as active until that time
+/// came, and no visit could start there. A use of tomorrow stays.
+#[tokio::test]
+async fn uses_after_tomorrow_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    let midnight = TODAY * DAY;
+    let after_tomorrow = midnight + 2 * DAY;
+    note(&store, "ada", "cli", midnight).await;
+    note(&store, "ada", "web", after_tomorrow - 1).await;
+    note(&store, "ada", "ahead", after_tomorrow).await;
+    note(&store, "ada", "far-ahead", midnight + 400 * DAY).await;
+    for (now, gone) in [(midnight + DAY - 1, 2), (midnight, 0)] {
+        assert_eq!(store.prune_account_uses(0, now).await.unwrap(), gone);
+        let left: Vec<String> = uses(&store).await.into_iter().map(|u| u.program).collect();
+        assert_eq!(left, ["cli", "web"], "{now}");
+    }
+    assert!(
+        note(&store, "ada", "far-ahead", midnight).await,
+        "a visit starts there again"
+    );
+}
+
 /// A file an older build wrote gains the tables on open.
 #[tokio::test]
 async fn an_old_database_gains_the_use_table_on_open() {

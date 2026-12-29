@@ -140,17 +140,20 @@ impl AuthStore {
     /// Postgres a use noted while its account is being removed can stay
     /// behind. Gives back how many rows went.
     ///
-    /// The days after tomorrow go too, seen from `now`: a server whose clock
-    /// was far ahead left them. Tomorrow stays, because another server can be
-    /// past midnight already.
+    /// What lies after tomorrow goes too, seen from `now`: a server whose
+    /// clock was far ahead left it. Tomorrow stays, because another server
+    /// can be past midnight already.
     pub async fn prune_account_uses(&self, before: i64, now: i64) -> Result<u64> {
         let _guard = self.lock().await;
         let uses = self
             .db
             .execute(
-                "DELETE FROM account_use WHERE last_active_at < ?1
+                "DELETE FROM account_use WHERE last_active_at < ?1 OR last_active_at >= ?2
                  OR NOT EXISTS (SELECT 1 FROM users u WHERE u.name = account_use.account)",
-                vec![Value::Integer(before)],
+                vec![
+                    Value::Integer(before),
+                    Value::Integer((now.div_euclid(DAY) + 2) * DAY),
+                ],
             )
             .await
             .context("pruning the uses of the accounts")?;
