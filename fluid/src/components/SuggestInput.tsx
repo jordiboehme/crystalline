@@ -259,14 +259,15 @@ export function SuggestInput({
       return;
     }
     const at = box.getBoundingClientRect();
-    const height = list.offsetHeight;
     const room = visibleRoom(box);
-    const up = flipsAbove(at, height, room);
+    const up = flipsAbove(at, list.offsetHeight, room);
     setAbove(up);
     // Neither side may have enough: the list then scrolls in what there is.
+    // Also set for a short one, which grows when the field is cleared; 16rem
+    // is its own `max-h-64`.
     const free = (up ? at.top - room.top : room.bottom - at.bottom) - GAP;
-    if (free > 0 && free < height) {
-      list.style.maxHeight = `${String(Math.floor(free))}px`;
+    if (free > 0) {
+      list.style.maxHeight = `min(16rem, ${String(Math.floor(free))}px)`;
     }
   }, [expanded]);
   const listId = `${id}-suggestions`;

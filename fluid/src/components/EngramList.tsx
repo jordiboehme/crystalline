@@ -427,15 +427,17 @@ function Row({
       >
         <span className="flex items-baseline gap-2">
           {/*
-            The address gives way first, down to a share of the line that
-            still names the domain; a shorter one keeps all of itself.
+            The address starts at a share of the line that still names the
+            domain, a shorter one at all of itself, and takes what the title
+            leaves. It must not shrink beside the title: the title would lose
+            a part of a pixel too, and with it whole letters.
           */}
           <span className="min-w-0 truncate font-medium">
             <Marked text={row.title} highlight={highlight} />
           </span>
           <span
-            className="shrink-[999] truncate font-mono text-xs text-slate-500 dark:text-slate-400"
-            style={{ minWidth: `min(30%, ${String(path.length)}ch)` }}
+            className="grow basis-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400"
+            style={{ minWidth: `min(30%, ${String(path.length)}ch + 1px)` }}
           >
             {path}
           </span>

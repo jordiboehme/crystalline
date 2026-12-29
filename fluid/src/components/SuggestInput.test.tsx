@@ -357,6 +357,41 @@ describe("which side the list opens on", () => {
 });
 
 describe("a field inside a box that scrolls", () => {
+  it("limits a list that opens short, because it can still grow", async () => {
+    const user = userEvent.setup();
+    const rect = (top: number, bottom: number) =>
+      ({ top, bottom, height: bottom - top }) as DOMRect;
+    render(
+      <div data-testid="box" style={{ overflowY: "auto" }}>
+        <SuggestInput
+          id="status"
+          label="Status"
+          value=""
+          suggestions={SUGGESTIONS}
+        />
+      </div>,
+    );
+    const field = screen.getByRole("combobox");
+    screen.getByTestId("box").getBoundingClientRect = () => rect(100, 400);
+    field.getBoundingClientRect = () => rect(270, 300);
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(40);
+    try {
+      // Opened by typing, so on one row; the cleared field shows them all.
+      await user.click(field);
+      await user.keyboard("{Escape}dra");
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+      await user.clear(field);
+      expect(screen.getAllByRole("option")).toHaveLength(3);
+      const list = screen.getByRole("listbox");
+      expect(list).toHaveClass("top-full");
+      expect(list.style.maxHeight).toBe("min(16rem, 96px)");
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it("keeps the list inside that box", async () => {
     const rect = (top: number, bottom: number) =>
       ({ top, bottom, height: bottom - top }) as DOMRect;
@@ -381,7 +416,7 @@ describe("a field inside a box that scrolls", () => {
       const list = screen.getByRole("listbox");
       // Below there are 30 px; above 240, less than the list would take.
       expect(list).toHaveClass("bottom-full");
-      expect(list.style.maxHeight).toBe("236px");
+      expect(list.style.maxHeight).toBe("min(16rem, 236px)");
     } finally {
       height.mockRestore();
     }
