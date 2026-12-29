@@ -1813,6 +1813,41 @@ impl Engine {
         diff: bool,
         scope: &crate::scope::Scope,
     ) -> Result<Value> {
+        self.origin_status_counting(domain, detail, diff, None, scope)
+            .await
+    }
+
+    /// [`Engine::origin_status`] for a sync page: each domain entry also says
+    /// under `owned_changes` how many of its unshared substantive changes
+    /// `account` last wrote, by the changed file's own `generated.by` line.
+    ///
+    /// `null` with no account to ask about. Last-writer provenance, never
+    /// authorship: it says which actor wrote the revision on disk, not who the
+    /// knowledge belongs to.
+    ///
+    /// Counted over the walk the entry's `local_changes` comes from, under the
+    /// same lock, so the count can never exceed the one beside it and the
+    /// tree is walked once.
+    pub async fn origin_status_with_owned(
+        &self,
+        domain: Option<&str>,
+        account: Option<&str>,
+        scope: &crate::scope::Scope,
+    ) -> Result<Value> {
+        self.origin_status_counting(domain, false, false, Some(account), scope)
+            .await
+    }
+
+    /// The body of both. `owned` is `None` where nobody asked whose the
+    /// changes are, which leaves the key out.
+    async fn origin_status_counting(
+        &self,
+        domain: Option<&str>,
+        detail: bool,
+        diff: bool,
+        owned: Option<Option<&str>>,
+        scope: &crate::scope::Scope,
+    ) -> Result<Value> {
         if !self.config.read().unwrap().github_enabled() {
             return Err(RemoteError::NotEnabled.into());
         }
@@ -1936,6 +1971,7 @@ impl Engine {
                     converged.as_ref(),
                     own.as_ref(),
                     viewer.as_ref().map(Option::as_deref),
+                    owned,
                 )
                 .await
             {
@@ -2053,6 +2089,7 @@ impl Engine {
         converged: Option<&Value>,
         own: Option<&OwnDrafts>,
         viewer: Option<Option<&str>>,
+        owned: Option<Option<&str>>,
     ) -> Result<Value> {
         let lock = self.origin_lock(name);
         // A running share holds the lock for as long as it waits on GitHub,
@@ -2138,59 +2175,78 @@ impl Engine {
                     .unwrap_or_default(),
             )
         };
+        // Each changed file is opened for its last writer, so not here either.
+        let owned_changes = async |changes: LocalChanges| {
+            let account = owned?;
+            let Some(account) = account else {
+                return Some(Value::Null);
+            };
+            let (root, actor) = (root.clone(), format!("human:{account}"));
+            let counted = walks
+                .clone()
+                .off_runtime(move || {
+                    origin::UnsharedWork::of(&root, changes).owned_by(&root, &actor)
+                })
+                .await;
+            Some(counted.map_or(Value::Null, Value::from))
+        };
         let sharing = crystalline_core::sharing_at(&root);
         let app = self.origin_status_app(&spec.repo).await;
-        let with_out_of_band = |mut value: Value, out_of_band: Option<Vec<String>>| {
-            if let Some(object) = value.as_object_mut() {
-                // Read off the folder like the change detail is, so every
-                // status surface says which kind of domain it is looking at.
-                object.insert("sharing".to_string(), json!(sharing.as_str()));
-                // Only while a share runs: this status is from local state.
-                if share_running {
-                    object.insert("share_running".to_string(), json!(true));
+        let completed =
+            |mut value: Value, out_of_band: Option<Vec<String>>, owned_changes: Option<Value>| {
+                if let Some(object) = value.as_object_mut() {
+                    if let Some(owned_changes) = owned_changes {
+                        object.insert("owned_changes".to_string(), owned_changes);
+                    }
+                    // Read off the folder like the change detail is, so every
+                    // status surface says which kind of domain it is looking at.
+                    object.insert("sharing".to_string(), json!(sharing.as_str()));
+                    // Only while a share runs: this status is from local state.
+                    if share_running {
+                        object.insert("share_running".to_string(), json!(true));
+                    }
+                    // Only with an App configured, so a status without one reads
+                    // exactly as it always has.
+                    if let Some(app) = &app {
+                        object.insert("app".to_string(), app.clone());
+                    }
                 }
-                // Only with an App configured, so a status without one reads
-                // exactly as it always has.
-                if let Some(app) = &app {
-                    object.insert("app".to_string(), app.clone());
+                if let Some(paths) = &out_of_band
+                    && let Some(object) = value.as_object_mut()
+                {
+                    object.insert("out_of_band".to_string(), json!(paths));
+                    // Under the same condition and for the same reason the block
+                    // above gives: on a reviewing domain every caller is told what
+                    // they are holding, and whoever owns the domain is told who
+                    // else is holding anything. On a domain that takes changes
+                    // directly neither key appears at all - `my_drafts: 0` there
+                    // would say "you are holding nothing here", which reads as
+                    // "you could be", and nobody can draft in a domain that is not
+                    // reviewing.
+                    object.insert("my_drafts".to_string(), drafts.mine());
+                    if let Some(everyone) = drafts.everyone() {
+                        object.insert("drafts".to_string(), everyone);
+                    }
                 }
-            }
-            if let Some(paths) = &out_of_band
-                && let Some(object) = value.as_object_mut()
-            {
-                object.insert("out_of_band".to_string(), json!(paths));
-                // Under the same condition and for the same reason the block
-                // above gives: on a reviewing domain every caller is told what
-                // they are holding, and whoever owns the domain is told who
-                // else is holding anything. On a domain that takes changes
-                // directly neither key appears at all - `my_drafts: 0` there
-                // would say "you are holding nothing here", which reads as
-                // "you could be", and nobody can draft in a domain that is not
-                // reviewing.
-                object.insert("my_drafts".to_string(), drafts.mine());
-                if let Some(everyone) = drafts.everyone() {
-                    object.insert("drafts".to_string(), everyone);
+                // What the last pull's convergence did here, absent until a
+                // pull has converged something or flagged a conflict for this
+                // domain - read off the durable record beside the journal, so
+                // a restart does not turn "nothing has looked yet" into
+                // "nothing converged". Absent rather than zeroed, for the
+                // reason `behind` is null when nothing probed it: the two are
+                // different answers. Read for a reviewing domain and for one
+                // whose fold stopped part way, whose drafts still settle.
+                if let Some(converged) = converged
+                    && let Some(object) = value.as_object_mut()
+                {
+                    object.insert("converged".to_string(), converged.clone());
                 }
-            }
-            // What the last pull's convergence did here, absent until a
-            // pull has converged something or flagged a conflict for this
-            // domain - read off the durable record beside the journal, so
-            // a restart does not turn "nothing has looked yet" into
-            // "nothing converged". Absent rather than zeroed, for the
-            // reason `behind` is null when nothing probed it: the two are
-            // different answers. Read for a reviewing domain and for one
-            // whose fold stopped part way, whose drafts still settle.
-            if let Some(converged) = converged
-                && let Some(object) = value.as_object_mut()
-            {
-                object.insert("converged".to_string(), converged.clone());
-            }
-            // The folder's conflicts first, then the caller's own drafts'.
-            if let Some(own) = own {
-                own.add_to(&mut value);
-            }
-            value
-        };
+                // The folder's conflicts first, then the caller's own drafts'.
+                if let Some(own) = own {
+                    own.add_to(&mut value);
+                }
+                value
+            };
         let probed = ops::status_with_changes(
             &spec,
             &root,
@@ -2200,7 +2256,7 @@ impl Engine {
             reflection,
         );
         match walks.clone().scope(probed).await {
-            Ok((report, changes)) => Ok(with_out_of_band(
+            Ok((report, changes)) => Ok(completed(
                 origin::status_report_json(
                     name,
                     &report,
@@ -2209,6 +2265,7 @@ impl Engine {
                     origin::viewer_refusal(&report, viewer, sharing),
                 ),
                 out_of_band(&changes).await,
+                owned_changes(changes).await,
             )),
             // A repository the App is not installed on degrades the same way:
             // the report still comes back from local state, with the refusal
@@ -2233,7 +2290,7 @@ impl Engine {
                     reflection,
                 );
                 let (report, changes) = walks.clone().scope(offline).await?;
-                Ok(with_out_of_band(
+                Ok(completed(
                     origin::status_report_json(
                         name,
                         &report,
@@ -2242,6 +2299,7 @@ impl Engine {
                         origin::viewer_refusal(&report, viewer, sharing),
                     ),
                     out_of_band(&changes).await,
+                    owned_changes(changes).await,
                 ))
             }
             Err(e) => Err(e.into()),
@@ -6660,28 +6718,6 @@ impl Engine {
             "user": token.as_ref().and_then(|t| t.user_display()),
             "token_store": store.kind(),
         }))
-    }
-
-    /// How many of one team domain's unshared substantive changes `account`
-    /// last wrote, by the changed file's own `generated.by` line.
-    ///
-    /// `None` for a domain with no origin state to compare against, which is
-    /// the same answer a domain with no origin gets: nothing is known to be
-    /// unshared, so nothing is known to be anybody's. Never an error - this
-    /// enriches a report, and a report survives an unreadable working tree.
-    ///
-    /// Last-writer provenance, never authorship: it says which actor wrote the
-    /// revision on disk, not who the knowledge belongs to.
-    ///
-    /// Under the domain's `Engine::origin_lock`, for the reason
-    /// `Engine::share_facts` gives: a status read that races a share would
-    /// otherwise compare a half-written pair and attribute a delta nobody made.
-    pub async fn owned_local_changes(&self, domain: &str, account: &str) -> Option<u64> {
-        let lock = self.origin_lock(domain);
-        let _guard = lock.lock().await;
-        let (_spec, root, state_dir) = self.origin_spec_for_domain(domain).ok()?;
-        let work = origin::unshared_work(&root, &state_dir)?;
-        Some(work.owned_by(&root, &format!("human:{account}")))
     }
 
     /// [`Engine::origin_connection_json`] plus the two facts a caller needs to

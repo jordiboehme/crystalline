@@ -785,6 +785,36 @@ pub struct UnsharedWork {
 }
 
 impl UnsharedWork {
+    /// The substantive half of what one walk of the tree at `domain_root`
+    /// found.
+    pub(crate) fn of(domain_root: &Path, detected: LocalChanges) -> UnsharedWork {
+        let paths: Vec<String> = detected
+            .changes
+            .iter()
+            .filter(|change| !change.is_generated_index())
+            .map(|change| change.path().to_string())
+            .collect();
+        // Stat'ed at the spelling on disk, not the one the change is reported at:
+        // the two differ for a case-only rename, and on a case-sensitive
+        // filesystem the reported one stats nothing, which would silently drop
+        // that file's mtime out of the oldest-change answer.
+        let oldest_change = paths
+            .iter()
+            .filter_map(|path| {
+                std::fs::metadata(domain_root.join(detected.disk_path(path)))
+                    .ok()?
+                    .modified()
+                    .ok()
+            })
+            .min()
+            .and_then(Stamp::from_system_time);
+        UnsharedWork {
+            paths,
+            oldest_change,
+            disk_paths: detected.disk_paths,
+        }
+    }
+
     /// How many substantive changes are waiting.
     pub fn count(&self) -> usize {
         self.paths.len()
@@ -850,31 +880,7 @@ pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWor
         crystalline_core::ReflectionMode::declared(crystalline_core::reflection_at(domain_root)),
     )
     .ok()?;
-    let paths: Vec<String> = detected
-        .changes
-        .iter()
-        .filter(|change| !change.is_generated_index())
-        .map(|change| change.path().to_string())
-        .collect();
-    // Stat'ed at the spelling on disk, not the one the change is reported at:
-    // the two differ for a case-only rename, and on a case-sensitive
-    // filesystem the reported one stats nothing, which would silently drop
-    // that file's mtime out of the oldest-change answer.
-    let oldest_change = paths
-        .iter()
-        .filter_map(|path| {
-            std::fs::metadata(domain_root.join(detected.disk_path(path)))
-                .ok()?
-                .modified()
-                .ok()
-        })
-        .min()
-        .and_then(Stamp::from_system_time);
-    Some(UnsharedWork {
-        paths,
-        oldest_change,
-        disk_paths: detected.disk_paths,
-    })
+    Some(UnsharedWork::of(domain_root, detected))
 }
 
 /// Shapes [`ops::propose_preview`]'s plan for `origin_share_preview` and the

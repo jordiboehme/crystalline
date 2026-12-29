@@ -163,25 +163,6 @@ fn session_account(caller: &Caller) -> Option<&str> {
     }
 }
 
-/// How many of one team domain's unshared substantive changes this session's
-/// account last wrote, as a JSON number, or `null` when nobody can be asked
-/// about: no session account, or a domain whose origin state cannot be read.
-///
-/// Costs one walk of the domain root, the same walk the status read beside it
-/// already performed. Deliberate: the alternative is threading a change list
-/// out through an aggregate report that carries counts on purpose.
-async fn owned_changes(state: &RestState, domain: &str, caller: &Caller) -> Value {
-    let Some(account) = session_account(caller) else {
-        return Value::Null;
-    };
-    state
-        .engine
-        .owned_local_changes(domain, account)
-        .await
-        .map(Value::from)
-        .unwrap_or(Value::Null)
-}
-
 /// What `POST /domains` takes: a mode and whatever that mode needs.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[schema(description = "A domain to register. `mode` picks which of the three \
@@ -1207,7 +1188,7 @@ pub async fn sync_status(
     require_team_domain(&state, &domain, Refusal::Missing)?;
     let aggregate = state
         .engine
-        .origin_status(Some(&domain), false, false, &identity.scope())
+        .origin_status_with_owned(Some(&domain), session_account(&caller), &identity.scope())
         .await?;
     // Lifted before `single_domain` takes the per-domain entry, which is all
     // that survives of the aggregate.
@@ -1217,13 +1198,10 @@ pub async fn sync_status(
     // this surface's own, since a client that sees a sync card has to know
     // which kind of origin it is looking at.
     report.insert("mode".to_string(), Value::from("github"));
-    // How much of the waiting work is this session's own, so a share surface
-    // can say "2 of 5 unshared changes are yours" rather than only how much is
-    // waiting. Always present, `null` when nobody can be asked about.
-    report.insert(
-        "owned_changes".to_string(),
-        owned_changes(&state, &domain, &caller).await,
-    );
+    // `owned_changes` is in the report already: how much of the waiting work is
+    // this session's own, so a share surface can say "2 of 5 unshared changes
+    // are yours" rather than only how much is waiting. Always present, `null`
+    // when nobody can be asked about.
     // The connection rides along so a card can say WHY a degraded report is
     // degraded: `connected: false` is "connect GitHub", while a set
     // `probe_error` on a connected instance is "could not reach it".
@@ -1427,7 +1405,7 @@ pub async fn sync_summary(
     }
     let aggregate = state
         .engine
-        .origin_status(None, false, false, &identity.scope())
+        .origin_status_with_owned(None, session_account(&caller), &identity.scope())
         .await?;
     // This one route enumerates domains rather than addressing one, and a team
     // domain the caller may not see must be absent from the rows AND from the
@@ -1462,14 +1440,7 @@ pub async fn sync_summary(
         .iter()
         .filter(|entry| visible(entry))
     {
-        // Per row rather than per request: the picker offers one domain at a
-        // time, so the count that decides which row a reader recognizes as
-        // their own has to be that domain's.
-        let owned = match entry.get("domain").and_then(Value::as_str) {
-            Some(domain) => owned_changes(&state, domain, &caller).await,
-            None => Value::Null,
-        };
-        domains.push(summarize_origin_domain(entry, owned));
+        domains.push(summarize_origin_domain(entry));
     }
     Ok(Json(serde_json::json!({
         "connection": connection_for(
@@ -1513,7 +1484,7 @@ pub async fn sync_summary(
 /// call that probes, degrades offline and collects per-domain failures, and
 /// re-implementing it here to keep a struct would be a second copy of exactly
 /// the part worth having only once.
-fn summarize_origin_domain(entry: &Value, owned: Value) -> Value {
+fn summarize_origin_domain(entry: &Value) -> Value {
     let field = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
     let count = |key: &str| {
         entry
@@ -1546,10 +1517,10 @@ fn summarize_origin_domain(entry: &Value, owned: Value) -> Value {
             })
             .unwrap_or(0),
         "local_changes": field("local_changes"),
-        // Not the engine's, but the route's own, computed for the session that
-        // asked: how much of this domain's waiting work that account last
-        // wrote. Null when there is nobody to ask about.
-        "owned_changes": owned,
+        // Counted for the session that asked: how much of this domain's
+        // waiting work that account last wrote. Null when there is nobody to
+        // ask about.
+        "owned_changes": field("owned_changes"),
         // Whole lists rather than counts, exactly as the engine reports them:
         // a wedged layer is named by number because that number is what the
         // caller withdraws or reopens.
@@ -4644,24 +4615,26 @@ mod tests {
         assert!(err.detail.contains("repo"), "{}", err.detail);
     }
 
-    /// A summary row carries the owned count exactly as the route computed it,
+    /// A summary row carries the owned count exactly as the engine counted it,
     /// null included: "nobody to ask about" is a different sentence from "none
     /// of this is yours", and a row that folded the two would let a picker say
     /// the second when it means the first.
     #[test]
     fn a_summary_row_carries_the_owned_count_or_says_it_does_not_know() {
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "domain": "eng",
             "repo": "acme/kb",
             "local_changes": 5,
+            "owned_changes": 2,
             "open_proposals": [{ "number": 1 }],
         });
-        let row = summarize_origin_domain(&entry, Value::from(2u64));
+        let row = summarize_origin_domain(&entry);
         assert_eq!(row["local_changes"], 5);
         assert_eq!(row["owned_changes"], 2);
         assert_eq!(row["open_proposals"], 1, "records become counts");
 
-        let unknown = summarize_origin_domain(&entry, Value::Null);
+        entry["owned_changes"] = Value::Null;
+        let unknown = summarize_origin_domain(&entry);
         assert!(
             unknown["owned_changes"].is_null(),
             "the key is present and null: {unknown}"
@@ -4683,7 +4656,7 @@ mod tests {
                 { "id": "d0000002", "path": "c.md", "draft": true },
             ],
         });
-        let row = summarize_origin_domain(&entry, Value::Null);
+        let row = summarize_origin_domain(&entry);
         assert_eq!(row["conflicts"], 1, "{row}");
     }
 

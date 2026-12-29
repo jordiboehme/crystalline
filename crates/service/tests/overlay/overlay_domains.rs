@@ -11337,8 +11337,9 @@ async fn a_status_walks_the_working_tree_only_off_the_serving_thread() {
 fn blocking_get(addr: std::net::SocketAddr, path: &str, cookie: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(addr).ok()?;
+    // Longer than a held walk waits, so a slow machine fails no request.
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .ok()?;
     write!(
         stream,
@@ -11350,13 +11351,9 @@ fn blocking_get(addr: std::net::SocketAddr, path: &str, cookie: &str) -> Option<
     Some(answer)
 }
 
-/// The point of the whole change, end to end: while a status is still reading a
-/// team domain's tree, the served instance goes on answering everyone else.
-/// One worker thread, so a walk on it would leave nobody to answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
-    use crystalline_remote::changes::walk_log;
-
+/// The reviewed team domain behind the production HTTP router, and the cookie
+/// of an admin signed in there.
+async fn served_team() -> (Fixture, std::net::SocketAddr, String) {
     let f = build_fixture(MANIFEST, true, true, None, true, true).await;
     let auth = Arc::new(AuthStore::open(&f.root.join("web-auth.db")).await.unwrap());
     auth.add_user("alice", "alice", None, Role::Admin, "pw1234567890")
@@ -11397,38 +11394,100 @@ async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
         .next()
         .unwrap()
         .to_string();
+    (f, addr, cookie)
+}
 
+/// The two routes behind the share card and the domain picker.
+const SYNC_ROUTES: [&str; 2] = ["/api/v1/domains/team/sync", "/api/v1/sync"];
+
+/// The point of the whole change, end to end: while a sync page is still
+/// reading a team domain's tree, the served instance goes on answering
+/// everyone else. One worker thread, so a walk on it would leave nobody to
+/// answer. The walk held here is the only one of the request, so there is no
+/// later one that could stop the instance after all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
+    use crystalline_remote::changes::walk_log;
+
+    let (f, addr, cookie) = served_team().await;
     let root = f.domain_root("team");
-    walk_log::take(&root);
-    let hold = walk_log::hold(&root);
-    let status = {
-        let cookie = cookie.clone();
-        std::thread::spawn(move || blocking_get(addr, "/api/v1/domains/team/sync", &cookie))
-    };
-    let waiting = std::time::Instant::now();
-    while walk_log::peek(&root) == 0 {
-        assert!(
-            waiting.elapsed() < std::time::Duration::from_secs(10),
-            "the status never reached the tree"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    for route in SYNC_ROUTES {
+        walk_log::take(&root);
+        let hold = walk_log::hold(&root);
+        let status = {
+            let cookie = cookie.clone();
+            std::thread::spawn(move || blocking_get(addr, route, &cookie))
+        };
+        let waiting = std::time::Instant::now();
+        while walk_log::peek(&root) == 0 {
+            assert!(
+                waiting.elapsed() < std::time::Duration::from_secs(10),
+                "{route} never reached the tree"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let health = blocking_get(addr, "/health", "");
+        let finished_early = status.is_finished();
+        drop(hold);
+
+        let health = health.expect("/health went unanswered while a status read the tree");
+        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+        assert!(!finished_early, "{route} answered before its walk was done");
+        let status = status
+            .join()
+            .unwrap()
+            .expect("the status answers once read");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert_eq!(walk_log::take(&root).len(), 1, "{route} walks once");
     }
+}
 
-    let health = blocking_get(addr, "/health", "");
-    let finished_early = status.is_finished();
-    drop(hold);
+/// Both sync routes answer whose work is waiting from the walk their status
+/// made: one walk per domain, and not on the thread that serves requests,
+/// which on this runtime is the test's own.
+#[tokio::test]
+async fn a_sync_page_walks_the_tree_once_and_off_the_serving_thread() {
+    use crystalline_remote::changes::walk_log;
 
-    let health = health.expect("/health went unanswered while a status read the tree");
-    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
-    assert!(
-        !finished_early,
-        "the status answered before its walk was done"
-    );
-    let status = status
-        .join()
-        .unwrap()
-        .expect("the status answers once read");
-    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    let (f, addr, cookie) = served_team().await;
+    let root = f.domain_root("team");
+    let generated = "generated: { by: human:alice, at: 2026-08-29T09:00:00+00:00 }\n---\n";
+    std::fs::write(
+        root.join("hers.md"),
+        PLAN.replace("permalink: plan", "permalink: hers").replacen(
+            "\n---\n",
+            &format!("\n{generated}"),
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("other.md"),
+        PLAN.replace("permalink: plan", "permalink: other"),
+    )
+    .unwrap();
+    let serving = std::thread::current().id();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    for route in SYNC_ROUTES {
+        walk_log::take(&root);
+        let answer: serde_json::Value = client
+            .get(format!("http://{addr}{route}"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let walks = walk_log::take(&root);
+        assert_eq!(walks.len(), 1, "{route}: {walks:?}");
+        assert_ne!(walks[0].thread, serving, "{route} walks where it serves");
+        let entry = answer.get("domains").map_or(&answer, |rows| &rows[0]);
+        assert_eq!(entry["local_changes"], 2, "{answer}");
+        assert_eq!(entry["owned_changes"], 1, "{answer}");
+    }
 }
 
 /// One status, one reading of the tree. A reviewing domain asked for detail
