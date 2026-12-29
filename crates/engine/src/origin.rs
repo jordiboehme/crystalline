@@ -872,7 +872,7 @@ impl UnsharedWork {
 /// Reflection switch is pending and the two readings would differ.
 ///
 /// For a process of its own, such as the CLI's hook: every file is read. The
-/// engine goes through [`unshared_work_by`].
+/// engine goes through `unshared_work_by`.
 pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
     unshared_work_by(domain_root, state_dir, Digests::Exact)
 }

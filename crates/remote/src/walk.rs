@@ -2,8 +2,8 @@
 //!
 //! Reading a tree hashes every file of a domain, which takes minutes on a
 //! large one. So no walk runs on a runtime thread: whatever async code needs
-//! from a tree goes through [`off_runtime`], which runs it on the blocking
-//! pool.
+//! from a tree goes through [`WalkContext::off_runtime`], which runs it on the
+//! blocking pool.
 //!
 //! A blocking task cannot be stopped. When a request is dropped, its walk goes
 //! on, and whatever the request held is free again while the tree is still
