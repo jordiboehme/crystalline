@@ -66,7 +66,8 @@ export interface AttachmentsSectionProps {
    */
   canReplace?: boolean;
   /** Opens the owner's move dialog for a stored path. Absent, no Move. */
-  onMove?: ((path: string) => void) | undefined;
+  onMove?:
+    ((path: string, opener: RefObject<HTMLElement | null>) => void) | undefined;
   /** Called after a file is removed, for whatever else the owner refreshes. */
   onRemoved?: (path: string) => void;
 }
@@ -323,9 +324,9 @@ export function AttachmentsSection({
                       <IconButton
                         label={`Move ${name}`}
                         icon={FolderInput}
-                        onClick={() => {
+                        onClick={(event) => {
                           setFailure(null);
-                          onMove(path);
+                          onMove(path, { current: event.currentTarget });
                         }}
                       />
                     )}

@@ -216,7 +216,8 @@ export default function ReflectionReview(): ReactElement {
         </div>
       </header>
       {status.data && <ReflectionStateNotice status={status.data} />}
-      {status.error && !status.data && (
+      {/* One failure is said once: the review says its own below. */}
+      {status.error && !review.error && (
         <ProblemNotice
           error={status.error}
           className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"

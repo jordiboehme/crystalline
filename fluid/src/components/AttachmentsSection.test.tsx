@@ -342,10 +342,10 @@ describe("a home that can replace and move", () => {
       </QueryClientProvider>,
       { wrapper: Tooltips },
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Move flow.png" }),
-    );
-    expect(onMove).toHaveBeenCalledWith(PATH);
+    const move = await screen.findByRole("button", { name: "Move flow.png" });
+    await userEvent.click(move);
+    // With the button, which gets the focus back.
+    expect(onMove).toHaveBeenCalledWith(PATH, { current: move });
     // No canReplace, no canDelete: only the verb the owner offered.
     expect(
       screen.queryByRole("button", { name: "Replace flow.png" }),

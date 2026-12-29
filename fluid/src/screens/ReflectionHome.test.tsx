@@ -4,9 +4,10 @@
  * notice that sends a reader to the instance where the Reflection lives.
  */
 import { focusManager } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
@@ -1236,7 +1237,6 @@ describe("the Reflection home, fix round 1", () => {
     });
     expect(next).toHaveFocus();
     expect(screen.getByRole("link", { name: "A" })).toBeVisible();
-    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     expect(
       screen.getByRole("status", { name: "Searching the Reflection" }),
     ).toBeVisible();
@@ -1244,10 +1244,171 @@ describe("the Reflection home, fix round 1", () => {
     expect(await screen.findByRole("link", { name: "B" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "A" })).toBeNull();
     expect(next).toHaveFocus();
-    // Fewer hits draw the buttons higher: they stay in view.
-    expect(scrolled).toHaveBeenCalledWith({ block: "nearest" });
-    scrolled.mockRestore();
     expect(next).toHaveAttribute("aria-disabled", "true");
+  });
+
+  describe("the window and the pager", () => {
+    const named = (title: string) => [
+      { path: "x.md", title, section: "_top", heading: "", snippet: "Text." },
+    ];
+    let scrolled: MockInstance<Element["scrollIntoView"]>;
+    /** Lets the page that was asked for last land. */
+    let land: () => void;
+    /** What page 1 holds at its next read. */
+    let first: string;
+
+    beforeEach(() => {
+      scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+      land = () => {
+        throw new Error("no page was asked for");
+      };
+      first = "First";
+      asEditor({
+        "/domains/eng/reflection/search": (path) =>
+          path.includes("page=2")
+            ? new Promise((resolve) => {
+                land = () => {
+                  resolve({ ...longAnswer(25, named("Second"))(), page: 2 });
+                };
+              })
+            : longAnswer(25, named(first))(),
+      });
+    });
+    afterEach(() => {
+      scrolled.mockRestore();
+      focusManager.setFocused(undefined);
+    });
+
+    /** Opens page 1 and puts its buttons `top` pixels under the window's edge. */
+    async function open(top: number): Promise<HTMLElement> {
+      renderApp("/d/eng/reflection?q=night");
+      const next = await screen.findByRole("button", { name: "Next page" });
+      const nav = screen.getByRole("navigation", {
+        name: "Pages of the search",
+      });
+      nav.getBoundingClientRect = () => new DOMRect(0, top, 300, 30);
+      next.focus();
+      scrolled.mockClear();
+      return next;
+    }
+
+    it("brings the buttons back when a shorter page draws them above the window", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+    });
+
+    it("stays where it is when a longer page draws them below the window", async () => {
+      await open(2000);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("does not pull back a person who scrolled since the press", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      fireEvent.scroll(window);
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("stays where it is when the same page is read again", async () => {
+      const next = await open(-400);
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(next).toHaveFocus();
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("stays where it is when the page is read again after a press", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      await userEvent.click(
+        screen.getByRole("button", { name: "Previous page" }),
+      );
+      await screen.findByRole("link", { name: "First" });
+      scrolled.mockClear();
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("says each new page once, and nothing for a read with the same text", async () => {
+      await open(100);
+      const said = screen.getByText(/25 hits, ranked by/).closest("div");
+      if (!said) throw new Error("no status");
+      expect(said).toHaveAttribute("role", "status");
+      expect(said).toHaveTextContent(/Page 1 of 2\.$/);
+      const changes: string[] = [];
+      const watch = new MutationObserver(() => {
+        changes.push(said.textContent);
+      });
+      watch.observe(said, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      await waitFor(() => {
+        expect(changes).toHaveLength(1);
+      });
+      expect(changes[0]).toMatch(/Page 2 of 2\.$/);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Previous page" }),
+      );
+      await screen.findByRole("link", { name: "First" });
+      await waitFor(() => {
+        expect(changes).toHaveLength(2);
+      });
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(changes).toHaveLength(2);
+      watch.disconnect();
+    });
+  });
+
+  it("does not say that nothing matches while a page with hits loads", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("page=9")
+          ? longAnswer(25, [])()
+          : new Promise(() => undefined),
+    });
+    renderApp("/d/eng/reflection?q=night&page=9");
+    await screen.findByText("No page matches.");
+    const back = screen.getByRole("button", { name: "Previous page" });
+    back.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("status", { name: "Searching the Reflection" }),
+    ).toBeVisible();
+    expect(screen.queryByText("No page matches.")).toBeNull();
+    expect(back).toHaveFocus();
   });
 
   it("does not show the hits of the search before while another one loads", async () => {

@@ -9,7 +9,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { ASSETS_PREFIX } from "../api/files";
@@ -20,6 +20,7 @@ import { focusPageHeading } from "../focusHeading";
 import { BUTTON, FIELD, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import type { FocusTarget } from "../useReturnFocus";
 import { useReturnFocus } from "../useReturnFocus";
 import { useMutationOnce } from "../query/useMutationOnce";
 
@@ -64,14 +65,17 @@ function refusalOf(target: string, from: string): string | null {
 export function MoveAssetDialog({
   domain,
   path,
+  opener,
   onClose,
 }: {
   domain: string;
   /** The file's stored path, `assets/...`. */
   path: string;
+  /** Where the focus goes when nothing was moved. */
+  opener?: RefObject<FocusTarget | null>;
   onClose: () => void;
 }): ReactElement {
-  const { onCloseAutoFocus } = useReturnFocus();
+  const { onCloseAutoFocus } = useReturnFocus(opener);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const from = path.startsWith(ASSETS_PREFIX)
     ? path.slice(ASSETS_PREFIX.length)
@@ -125,7 +129,7 @@ export function MoveAssetDialog({
               onCloseAutoFocus(event);
             }
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <Dialog.Title className="text-lg font-semibold">{`Move ${name}`}</Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-slate-500 dark:text-slate-400">

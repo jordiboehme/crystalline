@@ -1867,6 +1867,33 @@ function failAndLookAgain(): void {
   focusManager.setFocused(true);
 }
 
+describe("a review whose Reflection could not be read later", () => {
+  it("stays, and says so", async () => {
+    serve();
+    const answer = apiMock.getMockImplementation();
+    renderApp("/d/eng/reflection/review");
+    const main = await screen.findByRole("main");
+    await within(main).findByRole("region", { name: "Reflect queue" });
+    apiMock.mockImplementation((path, ...rest) =>
+      path === "/domains/eng/reflection"
+        ? Promise.reject(new ApiProblem(422, "internal", "the read failed"))
+        : (answer?.(path, ...rest) ?? Promise.resolve(null)),
+    );
+    try {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      expect(await within(main).findByRole("alert")).toHaveTextContent(
+        "the read failed",
+      );
+      expect(
+        within(main).getByRole("region", { name: "Reflect queue" }),
+      ).toBeVisible();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+});
+
 describe("an empty review that then could not be read", () => {
   it("claims neither an empty queue nor nobody waiting", async () => {
     serve({

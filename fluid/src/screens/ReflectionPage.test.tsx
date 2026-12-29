@@ -1,5 +1,11 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -1494,7 +1500,9 @@ describe("a reflection's attachments", () => {
       expect(more).toHaveFocus();
     });
     const file = await screen.findByRole("button", { name: "Move flow.png" });
-    await user.click(file);
+    // As in Safari, where a click gives a button no focus.
+    more.focus();
+    fireEvent.click(file);
     await screen.findByRole("dialog", { name: "Move flow.png" });
     await user.keyboard("{Escape}");
     await waitFor(() => {

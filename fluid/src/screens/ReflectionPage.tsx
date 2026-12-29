@@ -211,7 +211,10 @@ export default function ReflectionPage(): ReactElement {
   } | null>(null);
   // The file move dialog while it is open, by the file's stored path. It
   // belongs to the page it was opened on, so any change of route shuts it.
-  const [movingFile, setMovingFile] = useState<string | null>(null);
+  const [movingFile, setMovingFile] = useState<{
+    path: string;
+    opener: RefObject<HTMLElement | null>;
+  } | null>(null);
   const [seen, setSeen] = useState(path);
   if (seen !== path) {
     setSeen(path);
@@ -249,7 +252,9 @@ export default function ReflectionPage(): ReactElement {
         onMove={(title, opener) => {
           setMoving({ title, at: path, opener });
         }}
-        onMoveFile={setMovingFile}
+        onMoveFile={(file, opener) => {
+          setMovingFile({ path: file, opener });
+        }}
         account={account}
         statusProblem={status.error}
       />
@@ -278,7 +283,8 @@ export default function ReflectionPage(): ReactElement {
         <LazyBoundary fallback={null}>
           <MoveAssetDialog
             domain={domain}
-            path={movingFile}
+            path={movingFile.path}
+            opener={movingFile.opener}
             onClose={() => {
               setMovingFile(null);
             }}
@@ -327,7 +333,7 @@ function PageBody({
   engramsVisible: boolean;
   onMove: (title: string, opener: RefObject<HTMLButtonElement | null>) => void;
   /** Opens the file move dialog, which the page holds. */
-  onMoveFile: (path: string) => void;
+  onMoveFile: (path: string, opener: RefObject<HTMLElement | null>) => void;
   account: string;
   /** Why the last read of the domain's Reflection failed, if it did. */
   statusProblem: Error | null;

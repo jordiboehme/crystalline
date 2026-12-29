@@ -17,7 +17,7 @@ import {
 } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { BookOpen, ChevronDown, Inbox, Search } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
@@ -568,11 +568,16 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
         ? previous
         : undefined,
   });
+  // The page a press on the pager asked for, until it lands or the person
+  // scrolls: only then may the window move.
+  const stepTo = useRef<number | null>(null);
   const go = (
     query: string,
     nextMode: ReflectionSearchMode,
     nextPage: number,
+    step = false,
   ) => {
+    stepTo.current = step ? nextPage : null;
     void navigate(reflectionSearchRoute(domain, query, nextMode, nextPage));
   };
   const answer = search.data;
@@ -583,14 +588,34 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
   const paging = search.isPlaceholderData;
   // A page that could not be read still has a way back.
   const hasPages = answer ? lastPage > 1 || page > 1 : search.error && page > 1;
-  // A shorter page draws the buttons higher up, above the window: whoever
-  // pages with the keyboard still sees where the focus is.
   const pager = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (pager.current?.contains(document.activeElement)) {
-      pager.current.scrollIntoView({ block: "nearest" });
+    const scrolled = () => {
+      stepTo.current = null;
+    };
+    window.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", scrolled);
+    };
+  }, []);
+  // A shorter page draws the buttons higher up, above the window: whoever
+  // pressed one still sees them. A layout effect, so it runs before the
+  // browser's own scroll event for the shorter document.
+  const landed = !paging && !search.isLoading;
+  useLayoutEffect(() => {
+    if (!landed) return;
+    const stepped = stepTo.current === page;
+    stepTo.current = null;
+    const nav = pager.current;
+    // In the window this does nothing, and below it the hits come first.
+    if (
+      stepped &&
+      nav &&
+      nav.getBoundingClientRect().bottom <= window.innerHeight
+    ) {
+      nav.scrollIntoView({ block: "nearest" });
     }
-  }, [answer]);
+  }, [landed, page]);
   // An empty page says one thing: a count beside "No page matches." would
   // contradict it on a page past the last one.
   const status =
@@ -672,15 +697,24 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           className="text-sm text-red-800 dark:text-red-200"
         />
       )}
-      {search.isLoading && <Loading compact label="Searching the Reflection" />}
+      {(search.isLoading || (paging && !hasPages)) && (
+        <Loading compact label="Searching the Reflection" />
+      )}
       {/* Always there, so a screen reader hears the answer arrive in it. */}
       <div role="status" className="empty:sr-only">
         {status !== null && (
           <p className="text-caption text-slate-600 dark:text-slate-300">
             {status}
+            {/* The page that is drawn, so each step is heard once. */}
+            {answer && lastPage > 1 && (
+              <span className="sr-only">
+                {` Page ${String(answer.page)} of ${String(lastPage)}.`}
+              </span>
+            )}
           </p>
         )}
-        {hits?.length === 0 && (
+        {/* Not while another page loads, which may well have hits. */}
+        {hits?.length === 0 && !paging && (
           <p className="text-sm text-slate-500 dark:text-slate-400">
             No page matches.
           </p>
@@ -729,7 +763,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
         <nav
           ref={pager}
           aria-label="Pages of the search"
-          className="flex scroll-my-16 flex-wrap items-center gap-2 text-sm"
+          className="flex scroll-mt-16 flex-wrap items-center gap-2 text-sm"
         >
           {/* Not `disabled`: a press that arrives at an end keeps the focus. */}
           <button
@@ -738,7 +772,12 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
             onClick={() => {
               if (page <= 1) return;
               // From past the end, back to the last page there is.
-              go(asked, mode, answer ? Math.min(page - 1, lastPage) : page - 1);
+              go(
+                asked,
+                mode,
+                answer ? Math.min(page - 1, lastPage) : page - 1,
+                true,
+              );
             }}
             className={BUTTON.secondary}
           >
@@ -754,7 +793,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
             aria-disabled={page >= lastPage}
             onClick={() => {
               if (page >= lastPage) return;
-              go(asked, mode, page + 1);
+              go(asked, mode, page + 1, true);
             }}
             className={BUTTON.secondary}
           >
