@@ -43,6 +43,7 @@ import {
   readiness,
 } from "../components/primitives";
 import { useSidebarAnnounces } from "../components/sidebarState";
+import { focusAfterRemoval } from "../focusLeft";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
@@ -120,7 +121,7 @@ export default function AdminInvites() {
     onSuccess: (invite) => {
       setRevoked({ kind: "done", text: `Revoked ${inviteName(invite)}.` });
       setLinks((old) => old.filter((one) => one.id !== invite.id));
-      listHeading.current?.focus();
+      focusAfterRemoval(inviteRowId(invite.id), listHeading.current);
       void refresh();
     },
     onError: (error: Error, invite) => {
@@ -490,6 +491,11 @@ function CreateInvite({
   );
 }
 
+/** The row of a link, for the focus when it goes. */
+function inviteRowId(id: number): string {
+  return `invite-row-${String(id)}`;
+}
+
 /** One list of links in one state. */
 function InviteList({
   title,
@@ -545,7 +551,10 @@ function InviteList({
             <tbody>
               {invites.map((invite) => (
                 <Fragment key={invite.id}>
-                  <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+                  <tr
+                    id={inviteRowId(invite.id)}
+                    className="border-t border-slate-200 align-top dark:border-slate-800"
+                  >
                     <td className="min-w-24 py-2 pr-3 wrap-anywhere">
                       {inviteName(invite)}
                       {/* On a phone, instead of the column. */}

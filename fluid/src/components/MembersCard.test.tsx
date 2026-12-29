@@ -29,6 +29,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -779,6 +780,61 @@ describe("the members card", () => {
     ).toHaveFocus();
   });
 
+  /** Two members, with the removal of `ann` held until the test lets it go. */
+  function serveHeldRemoval() {
+    let members = [
+      memberFixture({ principal: "ann" }),
+      memberFixture({ principal: "bob" }),
+    ];
+    const held = heldAnswer();
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({ owner: "ada", visibility: "private", members }),
+      "/domains/eng/members/ann": async () => {
+        await held.answer;
+        members = members.filter((one) => one.principal !== "ann");
+      },
+    });
+    return held;
+  }
+
+  it("leaves the focus in the question of another member when a removal answers", async () => {
+    const held = serveHeldRemoval();
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    for (const name of ["Remove ann", "Confirm remove ann", "Remove bob"]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    const second = within(card).getByRole("button", {
+      name: "Confirm remove bob",
+    });
+    expect(second).toHaveFocus();
+    held.release();
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "ann" })).toBeNull();
+    });
+    expect(second).toHaveFocus();
+  });
+
+  it("takes the focus from a select of the member that goes", async () => {
+    const held = serveHeldRemoval();
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    for (const name of ["Remove ann", "Confirm remove ann"]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    act(() => {
+      within(card).getByRole("combobox", { name: "Level for ann" }).focus();
+    });
+    held.release();
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "ann" })).toBeNull();
+    });
+    expect(
+      within(card).getByRole("heading", { name: "Members" }),
+    ).toHaveFocus();
+  });
+
   it("leaves a member's own reach into the domain behind after it leaves", async () => {
     serve(
       {
@@ -1373,6 +1429,44 @@ describe("the members card on a domain GitHub governs", () => {
           init?.method === "DELETE",
       ),
     ).toBe(true);
+  });
+
+  it("leaves the focus in the question of another collaborator when a removal answers", async () => {
+    let grants = ["ann", "bob"].map((account) => ({
+      account,
+      level: "reader",
+      added_by: "maint",
+      added_at: "2026-10-01T00:00:00Z",
+    }));
+    const held = heldAnswer();
+    serve(
+      {
+        "/domains/eng/members": () =>
+          governedResponse({ reflection_collaborators: grants }),
+        "/domains/eng/reflection-collaborators/ann": async () => {
+          await held.answer;
+          grants = grants.filter((grant) => grant.account !== "ann");
+        },
+      },
+      "maint",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const section = within(await membersCard()).getByRole("region", {
+      name: "Reflection collaborators",
+    });
+    for (const name of ["Remove ann", "Confirm remove ann", "Remove bob"]) {
+      await userEvent.click(within(section).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(
+        within(section).queryByRole("rowheader", { name: "ann" }),
+      ).toBeNull();
+    });
+    expect(
+      within(section).getByRole("button", { name: "Confirm remove bob" }),
+    ).toHaveFocus();
   });
 
   it("lets a GitHub maintainer switch who may read", async () => {

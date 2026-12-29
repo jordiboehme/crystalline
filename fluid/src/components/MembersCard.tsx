@@ -73,7 +73,7 @@ import {
 } from "../api/members";
 import type { DomainMember, MemberLevel, ReflectionLevel } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
-import { focusAfterRemoval } from "../focusAfterRemoval";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatDay } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { DomainInvites } from "./DomainInvites";
@@ -203,7 +203,7 @@ export function MembersCard({ domain }: { domain: string }) {
         leftTheDomain();
         return;
       }
-      focusAfterRemoval(heading.current);
+      focusAfterRemoval(memberRowId(principal), heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -587,6 +587,11 @@ function MemberTable({
   );
 }
 
+/** The row, for the focus when it goes. */
+function memberRowId(principal: string): string {
+  return `member-row-${principal}`;
+}
+
 function MemberRow({
   member,
   isSelf,
@@ -612,7 +617,7 @@ function MemberRow({
   const reasonId = useId();
   const removeLabel = isSelf ? "Leave" : "Remove";
   return (
-    <tr className="align-top">
+    <tr id={memberRowId(member.principal)} className="align-top">
       <th
         scope="row"
         className="px-2 py-2 font-normal max-sm:min-w-14 max-sm:wrap-anywhere"

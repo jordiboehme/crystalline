@@ -23,6 +23,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -1086,6 +1087,34 @@ describe("the domain settings kept texts section", () => {
     expect(await within(section).findByText("No kept texts.")).toBeVisible();
     expect(
       within(section).getByRole("heading", { name: "Kept texts" }),
+    ).toHaveFocus();
+  });
+
+  it("leaves the focus in the question of another kept text when a drop answers", async () => {
+    let kept = [keptEntry(), keptEntry({ id: "k2", path: "guides/b.md" })];
+    const held = heldAnswer();
+    serve({
+      "/domains/eng/kept": () => ({ domain: "eng", kept }),
+      "/domains/eng/kept/k1": async () => {
+        await held.answer;
+        kept = kept.filter((entry) => entry.id !== "k1");
+      },
+    });
+    renderApp("/d/eng/settings");
+    const section = await screen.findByRole("region", { name: "Kept texts" });
+    for (const name of [
+      "Drop the kept text for guides/a.md",
+      "Drop it",
+      "Drop the kept text for guides/b.md",
+    ]) {
+      await userEvent.click(within(section).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(within(section).queryByText("guides/a.md")).toBeNull();
+    });
+    expect(
+      within(section).getByRole("button", { name: "Drop it" }),
     ).toHaveFocus();
   });
 

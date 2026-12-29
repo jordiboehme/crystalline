@@ -28,7 +28,7 @@ import {
 import { sameAccount } from "../api/members";
 import type { Invite, MemberLevel } from "../api/model";
 import { completeServerLink } from "../base";
-import { focusAfterRemoval } from "../focusAfterRemoval";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ShownOnce } from "../screens/AdminParts";
@@ -119,9 +119,9 @@ export function DomainInvites({
 
   const revoke = useMutation({
     mutationFn: (invite: Invite) => revokeInvite(invite.id),
-    onSuccess: () => {
+    onSuccess: (_void, invite) => {
       setProblem(null);
-      focusAfterRemoval(heading.current);
+      focusAfterRemoval(`${ids}-row-${String(invite.id)}`, heading.current);
       void refresh();
     },
     onError: (error: Error) => {
@@ -288,6 +288,7 @@ export function DomainInvites({
           {mine.map((invite) => (
             <li
               key={invite.id}
+              id={`${ids}-row-${String(invite.id)}`}
               className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
             >
               <span className="font-medium break-words">

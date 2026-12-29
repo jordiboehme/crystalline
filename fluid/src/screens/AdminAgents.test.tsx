@@ -25,6 +25,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -507,6 +508,71 @@ describe("the agents page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(screen.queryByRole("group", { name: /Token for/ })).toBeNull();
   });
+
+  it("leaves the focus with another agent when a revoke answers", async () => {
+    const held = heldAnswer();
+    serve({}, { "/agents/nightly/tokens/2": () => held.answer });
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    for (const name of [
+      "Revoke soon (token 2)",
+      "Confirm revoke of token 2",
+      "Revoke far (token 3)",
+    ]) {
+      await userEvent.click(screen.getByRole("button", { name }));
+    }
+    held.release();
+    await screen.findByText("Revoked soon of nightly.");
+    expect(
+      screen.getByRole("button", { name: "Confirm revoke of token 3" }),
+    ).toHaveFocus();
+  });
+
+  it("leaves the focus with another agent when a removal answers", async () => {
+    const held = heldAnswer();
+    const listing = { agents: [nightly(), reflector()] };
+    serve(listing, {
+      "/agents/nightly": async () => {
+        await held.answer;
+        listing.agents = [reflector()];
+      },
+    });
+    renderApp("/admin/agents");
+    await cardFor("Nightly runner");
+    for (const name of [
+      "Remove nightly",
+      "Confirm remove of nightly",
+      "Remove curator",
+    ]) {
+      await userEvent.click(screen.getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Nightly runner" }),
+      ).toBeNull();
+    });
+    expect(
+      screen.getByRole("button", { name: "Confirm remove of curator" }),
+    ).toHaveFocus();
+  });
+
+  it("shows Add agent as not ready after a read that failed", async () => {
+    serve();
+    const answers = apiMock.getMockImplementation();
+    apiMock.mockImplementation((path, init) =>
+      path === "/agents"
+        ? Promise.reject(new ApiProblem(500, "internal", "the read failed"))
+        : (answers?.(path, init) as Promise<never>),
+    );
+    renderApp("/admin/agents");
+    expect(
+      await screen.findByText(/the read failed/, {}, { timeout: 9000 }),
+    ).toBeVisible();
+    const add = screen.getByRole("button", { name: "Add agent" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAttribute("data-off");
+  }, 15000);
 
   it("revokes a token only after the second press", async () => {
     serve({}, { "/agents/nightly/tokens/2": () => undefined });

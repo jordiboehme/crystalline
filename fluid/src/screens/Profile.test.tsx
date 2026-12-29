@@ -27,6 +27,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { BUTTON } from "../components/primitives";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
@@ -38,6 +39,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 import App from "../App";
 import { navigateTo } from "../base";
@@ -229,6 +231,23 @@ describe("the profile screen", () => {
     expect(
       screen.getByRole("button", { name: /connect with token/i }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the main button while nothing is connected", identityPayload(), true],
+    ["a second button once GitHub is connected", CONNECTED, false],
+  ])("draws Connect with GitHub as %s", async (_name, identity, main) => {
+    serveAs("editor", { "/me/github-identity": () => identity });
+    renderApp("/profile");
+    const connect = await screen.findByRole("button", {
+      name: "Connect with GitHub",
+    });
+    if (main) {
+      expect(connect).toHaveClass(...BUTTON.primary.split(" "));
+    } else {
+      expect(connect).toHaveClass(...BUTTON.secondary.split(" "));
+      expect(connect).not.toHaveClass("bg-accent-700");
+    }
   });
 
   it("starts the device flow and shows code, link and polling state", async () => {
@@ -1622,8 +1641,70 @@ describe("the connected clients card", () => {
     expect(
       await screen.findByText(/no client connected yet/i),
     ).toBeInTheDocument();
-    // The pressed button went with its row.
-    expect(document.body).not.toHaveFocus();
+    // The pressed button went with its row, so the answer holds the focus.
+    expect(
+      screen.getByText("The client is disconnected.").parentElement,
+    ).toHaveFocus();
+  });
+
+  it("moves the focus from the client that goes, and not from another one", async () => {
+    const grant = (id: number, name: string) => ({
+      id,
+      client_id: `coc_${String(id)}`,
+      client_name: name,
+      redirect_host: "claude.ai",
+      created_at: "2026-08-01T00:00:00Z",
+      last_used: null,
+      refresh_expires_at: "2026-10-08T04:00:00Z",
+    });
+    let listing = [grant(1, "One"), grant(2, "Two"), grant(3, "Three")];
+    const held = { 1: heldAnswer(), 2: heldAnswer() };
+    const go = (id: 1 | 2) => async () => {
+      await held[id].answer;
+      listing = listing.filter((row) => row.id !== id);
+    };
+    serveAs(
+      "editor",
+      {
+        "/me/oauth-grants": async () => {
+          // Later than the answer to the revoke, as over a network.
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return listing;
+        },
+        "/me/oauth-grants/1": go(1),
+        "/me/oauth-grants/2": go(2),
+      },
+      { oauth: true },
+    );
+    renderApp("/profile");
+    // What a narrow window says under the name, instead of the columns.
+    expect(
+      await screen.findByRole("rowheader", { name: /One/ }),
+    ).toHaveTextContent("To claude.ai. Granted 2026-08-01. Never used.");
+    await press("Revoke One (#1)", "Confirm revoke One (#1)");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Revoke Two (#2)" }),
+    );
+    const confirm = screen.getByRole("button", {
+      name: "Confirm revoke Two (#2)",
+    });
+    held[1].release();
+    await waitFor(() => {
+      expect(screen.queryByRole("rowheader", { name: /One/ })).toBeNull();
+    });
+    expect(confirm).toHaveFocus();
+
+    await userEvent.click(confirm);
+    act(() => {
+      screen.getByRole("button", { name: "Revoke Two (#2)" }).focus();
+    });
+    held[2].release();
+    await waitFor(() => {
+      expect(screen.queryByRole("rowheader", { name: /Two/ })).toBeNull();
+    });
+    expect(
+      screen.getByText("The client is disconnected.").parentElement,
+    ).toHaveFocus();
   });
 
   it("treats a 404 on revoke as already gone, not a red error left on screen", async () => {
@@ -1860,6 +1941,41 @@ describe("the SSO identity card", () => {
     ).toBeInTheDocument();
     // The button went away with the link, so the answer has the focus.
     expect(screen.getByRole("status").parentElement).toHaveFocus();
+  });
+
+  it("leaves the focus on another identity when an unlink answers", async () => {
+    let links = [
+      linkPayload(),
+      linkPayload({ issuer: "https://old.example", subject: "sub-2" }),
+    ];
+    const held = heldAnswer();
+    serveAs(
+      "editor",
+      withProvider({
+        "/me/identity-links": () => ({ links, has_password: true }),
+        "/me/identity-links/https%3A%2F%2Fidp.example": async () => {
+          await held.answer;
+          links = links.slice(1);
+        },
+      }),
+    );
+    renderApp("/profile");
+    await press(
+      "Unlink https://idp.example",
+      "Confirm unlink of https://idp.example",
+    );
+    const other = screen.getByRole("button", {
+      name: "Unlink https://old.example",
+    });
+    act(() => {
+      other.focus();
+    });
+    held.release();
+    await screen.findByText("The identity is unlinked.");
+    await waitFor(() => {
+      expect(screen.queryByText("https://idp.example")).toBeNull();
+    });
+    expect(other).toHaveFocus();
   });
 
   it("says another identity is left when one of two goes without a password", async () => {

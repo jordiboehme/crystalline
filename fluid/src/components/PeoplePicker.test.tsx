@@ -20,6 +20,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 import { TOO_MANY_SEARCHES, unavailableReason } from "./PeoplePicker";
 
@@ -467,6 +468,37 @@ describe("invite links in the members card", () => {
         within(card).getByRole("heading", { name: "Invite links" }),
       ).toHaveFocus();
     });
+  });
+
+  it("leaves the focus in the question of another link when a revoke answers", async () => {
+    let invites = [inviteFixture(), inviteFixture({ id: 8, label: "second" })];
+    const held = heldAnswer();
+    serveInvites({
+      "/invites": () => ({ sign_in: "local", invites }),
+      "/invites/7": async () => {
+        await held.answer;
+        invites = invites.filter((invite) => invite.id !== 7);
+      },
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await within(card).findByRole("list", { name: "Your pending links" });
+    for (const name of [
+      "Revoke for ann (link 7)",
+      "Confirm revoke of link 7",
+      "Revoke second (link 8)",
+    ]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(
+        within(card).queryByRole("button", { name: "Revoke for ann (link 7)" }),
+      ).toBeNull();
+    });
+    expect(
+      within(card).getByRole("button", { name: "Confirm revoke of link 8" }),
+    ).toHaveFocus();
   });
 
   it("gives the focus back to its button when the form is cancelled", async () => {

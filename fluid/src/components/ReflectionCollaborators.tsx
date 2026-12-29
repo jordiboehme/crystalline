@@ -20,7 +20,7 @@ import {
   setReflectionCollaborator,
 } from "../api/members";
 import type { ReflectionGrant } from "../api/model";
-import { focusAfterRemoval } from "../focusAfterRemoval";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatDay } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD, Field, waiting } from "./primitives";
@@ -66,9 +66,9 @@ export function ReflectionCollaborators({
   const remove = useMutation({
     mutationFn: (account: string) =>
       removeReflectionCollaborator(domain, account),
-    onSuccess: () => {
+    onSuccess: (_void, account) => {
       setProblem(null);
-      focusAfterRemoval(heading.current);
+      focusAfterRemoval(grantRowId(account), heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -104,7 +104,8 @@ export function ReflectionCollaborators({
         <div className="overflow-x-auto">
           <table
             aria-labelledby={headingId}
-            className="w-full text-left text-sm"
+            // Tighter on a phone, so that Remove is in view.
+            className="w-full text-left text-sm max-sm:[&_:is(td,th)]:px-1 max-sm:[&_:is(td,th):first-child]:pl-0 max-sm:[&_:is(td,th):last-child]:pr-0 max-sm:[&_select]:px-1"
           >
             <thead className="text-caption font-semibold text-slate-500 dark:text-slate-400">
               <tr>
@@ -159,6 +160,11 @@ export function ReflectionCollaborators({
   );
 }
 
+/** The row, for the focus when it goes. */
+function grantRowId(account: string): string {
+  return `collaborator-row-${account}`;
+}
+
 function GrantRow({
   row,
   pending,
@@ -174,8 +180,11 @@ function GrantRow({
 }): ReactElement {
   const selectId = useId();
   return (
-    <tr className="align-top">
-      <th scope="row" className="px-2 py-2 font-normal">
+    <tr id={grantRowId(row.account)} className="align-top">
+      <th
+        scope="row"
+        className="px-2 py-2 font-normal max-sm:min-w-14 max-sm:wrap-anywhere"
+      >
         <PersonName
           login={row.account}
           display={row.account_display}

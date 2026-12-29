@@ -30,7 +30,7 @@ import { formatInstant } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
 import { BUTTON } from "./primitives";
-import { focusAfterRemoval } from "../focusAfterRemoval";
+import { focusAfterRemoval } from "../focusLeft";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -53,7 +53,7 @@ export function KeptTextsCard({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
       setProblem(null);
-      focusAfterRemoval(heading.current);
+      focusAfterRemoval(`kept-row-${id}`, heading.current);
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
@@ -113,6 +113,7 @@ export function KeptTextsCard({
             return (
               <li
                 key={entry.id}
+                id={`kept-row-${entry.id}`}
                 className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
               >
                 <div className="flex min-w-0 flex-col gap-0.5">

@@ -46,6 +46,15 @@ export function answersFor(routes: Record<string, Answer>) {
   };
 }
 
+/** An answer that waits until the test lets it go. */
+export function heldAnswer(): { answer: Promise<void>; release: () => void } {
+  let release = () => {};
+  const answer = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { answer, release };
+}
+
 /** A `me` answer, defaulting to the anonymous-refused shape: no identity. */
 export function meResponse(overrides: Partial<MeResponse> = {}): MeResponse {
   const probe = {

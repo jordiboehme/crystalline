@@ -42,6 +42,7 @@ import {
   readiness,
 } from "../components/primitives";
 import { plural } from "../format";
+import { focusAfterRemoval } from "../focusLeft";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import type { Notice } from "./accounts";
@@ -219,7 +220,7 @@ export default function AdminAgents() {
         ) : (
           <ul className="flex flex-col gap-4">
             {rows.map((agent) => (
-              <li key={agent.name}>
+              <li key={agent.name} id={agentRowId(agent.name)}>
                 <AgentCard
                   agent={agent}
                   readOnly={capabilities.readOnly}
@@ -246,7 +247,10 @@ export default function AdminAgents() {
                           one.agent !== agent.name || !ended.includes(one.id),
                       ),
                     );
-                    listHeading.current?.focus();
+                    focusAfterRemoval(
+                      agentRowId(agent.name),
+                      listHeading.current,
+                    );
                     void refresh();
                   }}
                 />
@@ -507,6 +511,11 @@ function loopsWords(loops: AgentLoops): string {
   return LOOPS.find((loop) => loop.value === loops)?.label ?? loops;
 }
 
+/** The row of an agent in the list, for the focus when it goes. */
+function agentRowId(name: string): string {
+  return `agent-row-${name}`;
+}
+
 /** One agent: who it is, its tokens, a new token and its removal. */
 function AgentCard({
   agent,
@@ -571,7 +580,7 @@ function AgentCard({
       setAnswer(null);
     },
     onSuccess: (_done, token) => {
-      heading.current?.focus();
+      focusAfterRemoval(`${ids}-token-${token.id}`, heading.current);
       setAnswer({
         at: "head",
         notice: {
@@ -619,7 +628,10 @@ function AgentCard({
     const days = left === null ? 0 : Math.ceil(left / DAY_MS);
     return (
       <Fragment key={token.id}>
-        <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+        <tr
+          id={`${ids}-token-${token.id}`}
+          className="border-t border-slate-200 align-top dark:border-slate-800"
+        >
           <td className="min-w-22 py-2 pr-3 wrap-anywhere">{token.label}</td>
           <td className="py-2 pr-3">{stateWords(token.state)}</td>
           <td className="py-2 pr-3">

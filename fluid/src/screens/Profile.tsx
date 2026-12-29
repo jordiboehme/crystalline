@@ -45,7 +45,7 @@
  * never by this screen.
  */
 
-import { focusLeft } from "../focusLeft";
+import { focusLeft, rowHadFocus } from "../focusLeft";
 import { usePageTitle } from "../usePageTitle";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
@@ -125,6 +125,14 @@ import { useMutationOnce } from "../query/useMutationOnce";
 
 /** How often the identity is asked again while a device flow is running. */
 const POLL_MS = 3000;
+
+/** The rows of the two lists, for the focus when one goes. */
+function identityRowId(issuer: string): string {
+  return `identity-row-${issuer}`;
+}
+function grantRowId(id: number): string {
+  return `grant-row-${String(id)}`;
+}
 
 /** The card's one primary: the way in most people will take. */
 const CONNECT_BUTTON = `${CONTROL_HEIGHT} ${BUTTON.primary}`;
@@ -712,11 +720,11 @@ function SsoIdentityCard({ user }: { user: User }) {
     onMutate: () => {
       setNotice(null);
     },
-    onSuccess: () => {
+    onSuccess: (_void, issuer) => {
       setNotice({
         kind: "done",
         text: "The identity is unlinked.",
-        takesFocus: true,
+        takesFocus: rowHadFocus(identityRowId(issuer)),
       });
       void refreshAfterWrite(queryClient, { queryKey: IDENTITY_LINKS_KEY });
     },
@@ -799,6 +807,7 @@ function SsoIdentityCard({ user }: { user: User }) {
           {links.map((link: IdentityLink, at) => (
             <li
               key={link.issuer}
+              id={identityRowId(link.issuer)}
               className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 dark:border-slate-800"
             >
               <div className="min-w-0">
@@ -1785,8 +1794,12 @@ export function OauthGrantsCard() {
       setNotice(null);
       setRefusedId(null);
     },
-    onSuccess: () => {
-      setNotice({ kind: "done", text: "The client is disconnected." });
+    onSuccess: (_void, id) => {
+      setNotice({
+        kind: "done",
+        text: "The client is disconnected.",
+        takesFocus: rowHadFocus(grantRowId(id)),
+      });
       void invalidate();
     },
     onError: (error: Error, id) => {
@@ -1796,7 +1809,11 @@ export function OauthGrantsCard() {
       // say so in the neutral notice, the same as a genuine revoke, rather
       // than leaving a red error over a row that no longer means anything.
       if (error instanceof ApiProblem && error.status === 404) {
-        setNotice({ kind: "done", text: problemDetail(error) });
+        setNotice({
+          kind: "done",
+          text: problemDetail(error),
+          takesFocus: rowHadFocus(grantRowId(id)),
+        });
         void invalidate();
         return;
       }
@@ -1925,15 +1942,28 @@ function GrantRow({
   }
 
   return (
-    <tr className="border-t border-slate-200 align-top dark:border-slate-800">
+    <tr
+      id={grantRowId(grant.id)}
+      className="border-t border-slate-200 align-top dark:border-slate-800"
+    >
       <th scope="row" className="px-2 py-2 font-normal">
         <span className={NAME_CELL}>{grant.client_name}</span>
         {/* On a narrow window, instead of the columns. */}
         <span className="block text-xs wrap-anywhere text-ink-3 lg:hidden">
-          {`To ${grant.redirect_host}. `}
-          {grant.last_used == null
-            ? "Never used."
-            : `Last used ${formatDay(grant.last_used)}.`}
+          {`To ${grant.redirect_host}.`} Granted{" "}
+          <span className="whitespace-nowrap">
+            {formatDay(grant.created_at)}.
+          </span>{" "}
+          {grant.last_used == null ? (
+            "Never used."
+          ) : (
+            <>
+              Last used{" "}
+              <span className="whitespace-nowrap">
+                {formatDay(grant.last_used)}.
+              </span>
+            </>
+          )}
         </span>
       </th>
       <td className="px-2 py-2 max-lg:hidden">

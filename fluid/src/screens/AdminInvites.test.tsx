@@ -25,6 +25,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -337,6 +338,41 @@ describe("the invites page", () => {
       ).toHaveFocus();
     });
   });
+
+  it("leaves the focus in the question of another link when a revoke answers", async () => {
+    let listed = [
+      invite({ id: 4, label: "for Pia" }),
+      invite({ id: 5, label: "for Ada" }),
+    ];
+    const held = heldAnswer();
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({ invites: listed, sign_in: "local" }),
+        "/invites/4": async () => {
+          await held.answer;
+          listed = listed.filter((one) => one.id !== 4);
+        },
+      }),
+    );
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    for (const name of [
+      "Revoke for Pia (link 4)",
+      "Confirm revoke of link 4",
+      "Revoke for Ada (link 5)",
+    ]) {
+      await userEvent.click(within(pending).getByRole("button", { name }));
+    }
+    held.release();
+    await screen.findByText("Revoked for Pia.");
+    expect(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 5" }),
+    ).toHaveFocus();
+  });
+
   it("shows only the link being revoked as pending", async () => {
     apiMock.mockImplementation(
       answersFor({
