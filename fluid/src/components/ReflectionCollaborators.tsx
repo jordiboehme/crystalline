@@ -24,6 +24,7 @@ import { formatDay } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
 import { BUTTON, FIELD, Field, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -46,7 +47,7 @@ export function ReflectionCollaborators({
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
 
-  const grant = useMutation({
+  const granting = {
     mutationFn: ({ account, level }: { account: string; level: GrantLevel }) =>
       setReflectionCollaborator(domain, account, level),
     onSuccess: () => {
@@ -56,7 +57,10 @@ export function ReflectionCollaborators({
     onError: (error: Error) => {
       setProblem(error);
     },
-  });
+  };
+  const grant = useMutation(granting);
+  // The form's own, so a change in a row does not hold it back.
+  const add = useMutationOnce(granting);
   const remove = useMutation({
     mutationFn: (account: string) =>
       removeReflectionCollaborator(domain, account),
@@ -136,11 +140,11 @@ export function ReflectionCollaborators({
         </div>
       )}
       <AddCollaborator
-        pending={grant.isPending}
+        pending={add.isPending}
         disabledReason={disabledReason}
-        onAdd={(account, level) => {
+        onAdd={(account, level, onDone) => {
           setProblem(null);
-          return grant.mutateAsync({ account, level });
+          add.mutate({ account, level }, { onSuccess: onDone });
         }}
       />
     </section>
@@ -215,7 +219,8 @@ function AddCollaborator({
 }: {
   pending: boolean;
   disabledReason?: string | undefined;
-  onAdd: (account: string, level: GrantLevel) => Promise<unknown>;
+  /** `onDone` runs once the server has taken it: a refused name stays. */
+  onAdd: (account: string, level: GrantLevel, onDone: () => void) => void;
 }): ReactElement {
   const [account, setAccount] = useState("");
   const [level, setLevel] = useState<GrantLevel>("reader");
@@ -231,14 +236,9 @@ function AddCollaborator({
         if (trimmed === "" || disabled) {
           return;
         }
-        onAdd(trimmed, level)
-          .then(() => {
-            setAccount("");
-          })
-          .catch(() => {
-            // Refused: the section shows the server's words, and the typed
-            // name stays so it can be fixed.
-          });
+        onAdd(trimmed, level, () => {
+          setAccount("");
+        });
       }}
     >
       <Field id={nameField} label="Collaborator">
@@ -248,7 +248,7 @@ function AddCollaborator({
           autoComplete="off"
           placeholder="login name"
           value={account}
-          readOnly={disabledReason !== undefined}
+          readOnly={disabled}
           onChange={(event) => {
             setAccount(event.target.value);
           }}

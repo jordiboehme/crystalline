@@ -27,9 +27,6 @@ import { BUTTON, Chip, FOCUS_RING } from "./primitives";
 import { stepWords } from "./takeoverWords";
 import type { TakeoverAct, TakeoverProblem } from "./useReflectionTakeover";
 
-const SHUT =
-  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent";
-
 const LINK = `rounded underline underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
 
 const AGAIN = {
@@ -155,7 +152,7 @@ export function TakeoverStep({
                   onResolve("restore_again");
                 }
               }}
-              className={`${BUTTON.secondary} ${SHUT}`}
+              className={BUTTON.secondary}
             >
               {workingLabel(AGAIN.label, busy === "restore_again")}
             </button>
@@ -189,7 +186,7 @@ export function TakeoverStep({
               onCancel();
             }
           }}
-          className={`self-start ${BUTTON.secondary} ${SHUT}`}
+          className={`self-start ${BUTTON.secondary}`}
         >
           {workingLabel("Cancel", busy === "cancel")}
         </button>

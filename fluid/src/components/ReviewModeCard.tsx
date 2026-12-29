@@ -151,7 +151,7 @@ export function ReviewModeCard({
         {!reviewing && (
           <button
             type="button"
-            className={`${BUTTON.secondary} mt-3 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+            className={`${BUTTON.secondary} mt-3`}
             disabled={readOnly}
             {...waiting(unconnected || enable.isPending)}
             aria-describedby={

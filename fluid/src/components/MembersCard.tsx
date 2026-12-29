@@ -78,7 +78,7 @@ import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { DomainInvites } from "./DomainInvites";
 import { GovernedMembers } from "./GovernedMembers";
 import { PeoplePicker } from "./PeoplePicker";
-import { BUTTON, FIELD, Field } from "./primitives";
+import { BUTTON, FIELD, Field, readiness } from "./primitives";
 import { ReflectionCollaborators } from "./ReflectionCollaborators";
 import { ReflectionLevelSelect } from "./ReflectionLevelSelect";
 import {
@@ -87,6 +87,7 @@ import {
   reflectionWords,
 } from "./reflectionLevels";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -145,7 +146,7 @@ export function MembersCard({ domain }: { domain: string }) {
     void navigate("/");
   }
 
-  const invite = useMutation({
+  const invite = useMutationOnce({
     mutationFn: ({
       principal,
       level,
@@ -354,9 +355,12 @@ export function MembersCard({ domain }: { domain: string }) {
               isAdmin={capabilities.canAdminister}
               pending={invite.isPending}
               disabledReason={disabledReason}
-              onInvite={(principal, level, reflection) => {
+              onInvite={(principal, level, reflection, onDone) => {
                 setProblem(null);
-                return invite.mutateAsync({ principal, level, reflection });
+                invite.mutate(
+                  { principal, level, reflection },
+                  { onSuccess: onDone },
+                );
               }}
             />
           )}
@@ -709,16 +713,16 @@ function InviteForm({
   pending: boolean;
   disabledReason?: string | undefined;
   /**
-   * Returns the request's own promise rather than firing and forgetting: the
-   * field below clears once this resolves, not once it is merely sent, so a
-   * refusal leaves the typed name on screen to be fixed instead of thrown
-   * away.
+   * `onDone` runs once the server has taken it: the field below clears then,
+   * not once it is merely sent, so a refusal leaves the typed name on screen
+   * to be fixed instead of thrown away.
    */
   onInvite: (
     principal: string,
     level: MemberLevel,
     reflection: ReflectionLevel,
-  ) => Promise<unknown>;
+    onDone: () => void,
+  ) => void;
 }) {
   const assigning = ownerless && isAdmin;
   const [principal, setPrincipal] = useState("");
@@ -741,16 +745,10 @@ function InviteForm({
         if (trimmed === "" || disabled) {
           return;
         }
-        onInvite(trimmed, level, raiseForNone(level, reflection))
-          .then(() => {
-            setPrincipal("");
-            setReflection("default");
-          })
-          .catch(() => {
-            // Refused: the card above already shows the server's own words,
-            // and the typed name stays so it can be fixed rather than
-            // retyped from scratch.
-          });
+        onInvite(trimmed, level, raiseForNone(level, reflection), () => {
+          setPrincipal("");
+          setReflection("default");
+        });
       }}
     >
       {assigning && (
@@ -772,7 +770,8 @@ function InviteForm({
           // staying in the tab order and announcing the reason - unlike
           // `disabled`, which would also take it out of the tab order for no
           // reason this field needs. A read-only picker does not search.
-          readOnly={disabledReason !== undefined}
+          // It is the same while the request runs, which clears the field.
+          readOnly={disabled}
           describedBy={disabledReason !== undefined ? reasonId : undefined}
           noMatchAction={
             canInvite ? (
@@ -827,7 +826,10 @@ function InviteForm({
         // the press (`if (trimmed === "" || disabled) return`), so the only
         // thing a native `disabled` attribute would add here is removing the
         // button from the tab order and silencing the reason it carries.
-        aria-disabled={disabled}
+        {...readiness(
+          disabledReason !== undefined || principal.trim() === "",
+          pending,
+        )}
         aria-describedby={disabledReason !== undefined ? reasonId : undefined}
         className={BUTTON.primary}
       >

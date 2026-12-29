@@ -22,7 +22,7 @@ import { READ_ONLY_REASON } from "./DestructiveAction";
 import { SelectAll } from "./SelectAll";
 import { shortAddress } from "./TakeoverLine";
 import { TakeoverRows } from "./TakeoverRows";
-import { BUTTON, CONTROL_HEIGHT, FOCUS_RING } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FOCUS_RING, readiness } from "./primitives";
 import type { FromServer } from "./takeoverBatch";
 import { STAY_HERE, progressText } from "./takeoverRowWords";
 import { useTakeoverBatch } from "./useTakeoverBatch";
@@ -124,7 +124,7 @@ export function MoveEvolveHomes({
               <button
                 ref={moveButton}
                 type="button"
-                aria-disabled={chosen.length === 0}
+                {...readiness(chosen.length === 0)}
                 aria-describedby={
                   chosen.length === 0 ? "evolve-none-selected" : undefined
                 }

@@ -855,7 +855,10 @@ describe("the layout", () => {
 
     // The menu is open again, with the words beside the way to try again.
     const said = "The log out did not work. You may still be logged in.";
-    expect(await screen.findByText(said)).toHaveAttribute("role", "alert");
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent(said);
+    expect(menu).not.toContainElement(screen.getByRole("alert"));
     // It is said once: the menu that a person opens later is the plain one.
     await user.keyboard("{Escape}");
     expect(screen.queryByText(said)).toBeNull();
@@ -864,6 +867,80 @@ describe("the layout", () => {
     await user.click(screen.getByRole("menuitem", { name: "Log out" }));
     expect(await screen.findByLabelText("Name")).toBeVisible();
     expect(tries).toBe(2);
+  });
+
+  it("a log out that fails late interrupts nobody who writes on", async () => {
+    let tries = 0;
+    let refuse = () => {};
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture(), csrf: "sess" }),
+      "/auth/logout": () => {
+        tries += 1;
+        return new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(0, "network error", "no answer"));
+          };
+        });
+      },
+      "/domains": domainsResponse,
+      "/activity": () => new Promise<never>(() => {}),
+    });
+    const text = document.createElement("textarea");
+    text.setAttribute("aria-label", "Text");
+    document.body.append(text);
+    try {
+      renderApp("/");
+      const user = userEvent.setup();
+      await openAvatar(user);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Log out" }),
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      await user.type(text, "one ");
+      act(() => {
+        refuse();
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The log out did not work. You may still be logged in.",
+      );
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(text).toHaveFocus();
+      await user.keyboard("two{Escape}");
+      expect(text).toHaveValue("one two");
+      // Escape in the text is the text's, the note stays.
+      expect(screen.getByRole("alert")).toBeVisible();
+
+      // Closed, the focus is back in the text.
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(text).toHaveFocus();
+
+      // And once more, now trying again from the note.
+      await openAvatar(user);
+      await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      await user.click(text);
+      act(() => {
+        refuse();
+      });
+      await user.click(
+        await screen.findByRole("button", { name: "Try again" }),
+      );
+      await waitFor(() => {
+        expect(tries).toBe(3);
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Ada Lovelace" }),
+      ).toHaveFocus();
+    } finally {
+      text.remove();
+    }
   });
 
   it("ends the session and asks who you are again", async () => {

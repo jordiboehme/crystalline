@@ -10,7 +10,13 @@
  * "what may I do here" field the route does not carry.
  */
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -252,6 +258,46 @@ describe("the members card", () => {
         level: "editor",
         reflection: "default",
       });
+    });
+  });
+
+  it("invites once for two presses in a row, and empties the field after", async () => {
+    let sent = 0;
+    let answer: (value: unknown) => void = () => undefined;
+    serve(
+      {
+        "/domains/eng/members": () =>
+          membersResponse({ owner: "ada", visibility: "private", members: [] }),
+        "/domains/eng/members/ann": () => {
+          sent += 1;
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      },
+      "ada",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    const field = within(card).getByRole("combobox", { name: "Account" });
+    const invite = within(card).getByRole("button", { name: "Invite" });
+    // Not filled in is the grey of a button that is not ready.
+    expect(invite).toHaveAttribute("data-off");
+    await userEvent.type(field, "ann");
+    expect(invite).not.toHaveAttribute("data-off");
+    act(() => {
+      invite.click();
+      invite.click();
+    });
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    expect(invite).not.toHaveAttribute("data-off");
+    expect(sent).toBe(1);
+    answer(undefined);
+    await waitFor(() => {
+      expect(field).toHaveValue("");
     });
   });
 
@@ -1172,6 +1218,42 @@ describe("the members card on a domain GitHub governs", () => {
     // Read-only: GitHub decides, so no row offers a change or a removal.
     expect(within(overridden).queryAllByRole("combobox")).toEqual([]);
     expect(within(overridden).queryAllByRole("button")).toEqual([]);
+  });
+
+  it("adds a Reflection collaborator once for two presses in a row", async () => {
+    let sent = 0;
+    let answer: (value: unknown) => void = () => undefined;
+    serve(
+      {
+        "/domains/eng/members": () =>
+          governedResponse({ reflection_collaborators: [] }),
+        "/domains/eng/reflection-collaborators/bob": () => {
+          sent += 1;
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      },
+      "maint",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    const field = within(card).getByRole("textbox", { name: "Collaborator" });
+    const add = within(card).getByRole("button", { name: "Add collaborator" });
+    await userEvent.type(field, "bob");
+    act(() => {
+      add.click();
+      add.click();
+    });
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    expect(sent).toBe(1);
+    answer(undefined);
+    await waitFor(() => {
+      expect(field).toHaveValue("");
+    });
   });
 
   it("adds and removes a Reflection collaborator", async () => {

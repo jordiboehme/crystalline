@@ -72,3 +72,8 @@ it("sends again after a refusal", async () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 });
+
+it("hands out no way around the guard", () => {
+  const { result } = mounted(vi.fn(() => Promise.resolve("done")));
+  expect(result.current).not.toHaveProperty("mutateAsync");
+});

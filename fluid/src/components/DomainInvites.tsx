@@ -32,7 +32,7 @@ import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ShownOnce } from "../screens/AdminParts";
 import { DestructiveAction } from "./DestructiveAction";
-import { BUTTON, CONTROL_HEIGHT, FIELD } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, readiness } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useMutationOnce } from "../query/useMutationOnce";
 
@@ -195,6 +195,7 @@ export function DomainInvites({
               id={`${ids}-label`}
               autoComplete="off"
               placeholder="Who it is for"
+              readOnly={create.isPending}
               value={label}
               onChange={(event) => {
                 setLabel(event.target.value);
@@ -210,6 +211,7 @@ export function DomainInvites({
               min={1}
               max={30}
               required
+              readOnly={create.isPending}
               value={days}
               onChange={(event) => {
                 setDays(event.target.value);
@@ -219,7 +221,7 @@ export function DomainInvites({
           </div>
           <button
             type="submit"
-            aria-disabled={disabled}
+            {...readiness(disabledReason !== undefined, create.isPending)}
             aria-describedby={
               disabledReason !== undefined ? `${ids}-reason` : undefined
             }

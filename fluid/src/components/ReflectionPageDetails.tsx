@@ -62,6 +62,7 @@ import {
   FOCUS_RING,
   PHONE_TARGET,
   RAIL_LABEL,
+  readiness,
   waiting,
 } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
@@ -487,7 +488,7 @@ function SettingsForm({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="submit"
-          aria-disabled={!dirty || save.isPending}
+          {...readiness(!dirty, save.isPending)}
           className={BUTTON.primary}
         >
           Save

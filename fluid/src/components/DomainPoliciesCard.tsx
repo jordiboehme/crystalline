@@ -365,7 +365,7 @@ export function DomainPoliciesCard({
                               }
                               onRename(event.currentTarget);
                             }}
-                            className={`${BUTTON.secondary} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+                            className={BUTTON.secondary}
                           >
                             Change name
                           </button>

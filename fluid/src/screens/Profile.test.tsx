@@ -477,12 +477,17 @@ describe("the display name control", () => {
     const field = await screen.findByLabelText("Display name");
     expect(field).toHaveValue("Ada Lovelace");
     const save = screen.getByRole("button", { name: "Save display name" });
-    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
 
     const user = userEvent.setup();
+    await user.click(field);
+    await user.keyboard("{Enter}");
+    expect(apiMock.mock.calls.map(([path]) => path)).not.toContain("/me");
     await user.clear(field);
     await user.type(field, "  Ada, Countess ");
-    await user.click(save);
+    expect(save).toHaveAttribute("aria-disabled", "false");
+    save.focus();
+    await user.keyboard("{Enter}");
 
     expect(sentBody("/me", "PATCH")).toEqual({ display: "  Ada, Countess " });
     expect(await screen.findByRole("status")).toHaveTextContent(
@@ -497,9 +502,31 @@ describe("the display name control", () => {
       screen.getByRole("button", { name: "Ada, Countess" }),
     ).toBeInTheDocument();
     expect(field).toHaveValue("Ada, Countess");
-    expect(
-      screen.getByRole("button", { name: "Save display name" }),
-    ).toBeDisabled();
+    // Nothing to save any more, and the focus is still there.
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveFocus();
+  });
+
+  it("keeps the name as it was sent while it is being saved", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    serveAs("editor", {
+      "/me": () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    renderApp("/profile");
+    const field = await screen.findByLabelText("Display name");
+    const user = userEvent.setup();
+    await user.type(field, "!{Enter}");
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    answer({ user: userFixture({ display: "Ada Lovelace!" }) });
+    await waitFor(() => {
+      expect(field).not.toHaveAttribute("readonly");
+    });
+    expect(field).toHaveValue("Ada Lovelace!");
   });
 
   it("sends an empty name, which the server resets to the login name", async () => {

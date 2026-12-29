@@ -258,10 +258,13 @@ describe("the destructive action", () => {
     await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
 
     // Focus landed on something the reader chose, so the question is over:
-    // this is the second press being abandoned rather than skipped.
-    expect(
-      screen.queryByRole("button", { name: "Confirm unregister" }),
-    ).toBeNull();
+    // this is the second press being abandoned rather than skipped. It goes
+    // a moment after the click.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Confirm unregister" }),
+      ).toBeNull();
+    });
   });
 
   it("keeps it when focus is parked on something out of the tab order", async () => {

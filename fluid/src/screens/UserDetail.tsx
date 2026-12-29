@@ -601,6 +601,7 @@ function AccountFields({
         className="flex flex-col gap-1"
         onSubmit={(event) => {
           event.preventDefault();
+          if (display === account.display) return;
           onPatch({ display }).then(
             () => {
               setTyped((now) => (now === display ? null : now));
@@ -627,7 +628,7 @@ function AccountFields({
           <button
             type="submit"
             aria-label={`Save display for ${account.name}`}
-            disabled={display === account.display}
+            aria-disabled={display === account.display}
             className={SECONDARY}
           >
             Save
@@ -945,15 +946,25 @@ function WriteList({
   onSave: (list: string[] | null) => Promise<unknown>;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
   const sent = useRef(false);
   function save(list: string[] | null) {
     // `saving` is drawn a moment after the send.
     if (saving || sent.current) return;
     sent.current = true;
     onSave(list)
-      .catch((error: Error) => {
-        focusRefused(input.current, error, 422);
-      })
+      .then(
+        () => {
+          // The button that removed the list goes with it.
+          const at = document.activeElement;
+          if (at === document.body || at === removeButton.current) {
+            input.current?.focus();
+          }
+        },
+        (error: Error) => {
+          focusRefused(input.current, error, 422);
+        },
+      )
       .finally(() => {
         sent.current = false;
       });
@@ -1009,14 +1020,16 @@ function WriteList({
             <button
               type="submit"
               aria-label={`Save write list for ${name}`}
-              disabled={unchanged}
-              {...waiting(saving)}
+              // Not `disabled`: after a save nothing is changed, and the
+              // focus stays on the button.
+              aria-disabled={unchanged || saving}
               className={SECONDARY}
             >
               Save
             </button>
             {stored !== null && (
               <button
+                ref={removeButton}
                 type="button"
                 aria-label={`Remove the write list of ${name}`}
                 {...waiting(saving)}

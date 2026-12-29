@@ -954,20 +954,26 @@ function RuleGroup({
   const summary = action?.summary ?? null;
   const name = summary === null ? rule : `${rule} ${summary}`;
   const acknowledged = rows.filter((row) => row.finding.acknowledged).length;
-  const asking = useRef(new Set<string>());
+  const reasonId = useId();
+  const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
   const onAsking = useCallback((key: string, on: boolean) => {
-    if (on) {
-      asking.current.add(key);
-      setKept((was) => new Set(was).add(key));
-    } else {
-      asking.current.delete(key);
-    }
+    setAsking((was) => {
+      const now = new Set(was);
+      if (on) now.add(key);
+      else now.delete(key);
+      return now;
+    });
+    if (on) setKept((was) => new Set(was).add(key));
   }, []);
   const isShown = (row: Row, index: number) =>
     open || index < SHOWN_PER_RULE || kept.has(row.key);
   // Also when the rows that are kept leave none to open.
   const unfolded = rows.every(isShown);
+  // Folding would hide nothing: a question is open on every finding below.
+  const held =
+    unfolded &&
+    rows.every((row, index) => index < SHOWN_PER_RULE || asking.has(row.key));
   const face = unfolded
     ? `Show the first ${String(SHOWN_PER_RULE)}`
     : `Show all ${String(rows.length)}`;
@@ -1014,12 +1020,15 @@ function RuleGroup({
           aria-expanded={unfolded}
           aria-controls={listId}
           aria-label={`${face}: ${name}`}
+          aria-disabled={held}
+          aria-describedby={held ? reasonId : undefined}
           className={BUTTON.secondary}
           onClick={(event) => {
+            if (held) return;
             const button = event.currentTarget;
             const folded = rows.findIndex((row, index) => !isShown(row, index));
             flushSync(() => {
-              if (unfolded) setKept(new Set(asking.current));
+              if (unfolded) setKept(asking);
               onOpen(rule, !unfolded);
             });
             if (unfolded) {
@@ -1032,6 +1041,11 @@ function RuleGroup({
         >
           {face}
         </button>
+      )}
+      {held && rows.length > SHOWN_PER_RULE && (
+        <span id={reasonId} className="sr-only">
+          Answer or cancel the open question first.
+        </span>
       )}
     </div>
   );

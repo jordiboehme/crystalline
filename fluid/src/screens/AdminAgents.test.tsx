@@ -279,6 +279,23 @@ describe("the agents page", () => {
     ).toHaveClass("max-sm:hidden");
   });
 
+  it("keeps what was sent for a new agent until the answer", async () => {
+    serve({ agents: [] }, { "/agents": () => new Promise<never>(() => {}) });
+    renderApp("/admin/agents");
+    await screen.findByText("No agents yet.");
+    await userEvent.type(screen.getByLabelText("Name"), "builder{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Name")).toHaveAttribute("readonly");
+    });
+    for (const label of [
+      "Display name",
+      "First token label",
+      "Token life in days",
+    ]) {
+      expect(screen.getByLabelText(label)).toHaveAttribute("readonly");
+    }
+  });
+
   it("says when auth.mcp is off and holds the create button back", async () => {
     serve({
       auth_mcp: false,

@@ -240,6 +240,17 @@ describe("the invites page", () => {
     expect(screen.queryByDisplayValue(/cin_secret/)).toBeNull();
   });
 
+  it("keeps the label that was sent until the answer", async () => {
+    serve("local", () => new Promise<never>(() => {}));
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const label = screen.getByLabelText("Label");
+    await userEvent.type(label, "for Ida{Enter}");
+    await waitFor(() => {
+      expect(label).toHaveAttribute("readonly");
+    });
+  });
+
   it("completes a relative link with this page's origin", async () => {
     serve("local", made("/crystalline/invite#cin_secret", true));
     renderApp("/admin/invites");

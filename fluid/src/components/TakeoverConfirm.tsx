@@ -104,7 +104,7 @@ export function TakeoverConfirm({
             ...(setAside + tooLarge > 0 ? [`${id}-files`] : []),
             ...(matches ? [] : [`${id}-blocked`]),
           ].join(" ")}
-          className={`${BUTTON.destructive} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+          className={BUTTON.destructive}
         >
           {`Take over ${count}`}
         </button>

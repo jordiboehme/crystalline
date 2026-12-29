@@ -684,6 +684,18 @@
     outline-offset: 2px;
   }
 
+  /*
+   * Forced colors draw no shadow, so there everything shows the outline, also
+   * a part that switched it off. Important rules of this layer win over the
+   * utilities.
+   */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+      outline-offset: 2px !important;
+    }
+  }
+
   input:is([type="checkbox"], [type="radio"]) {
     accent-color: var(--focus-ring);
   }

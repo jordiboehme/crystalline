@@ -36,7 +36,12 @@ import {
   DestructiveAction,
   READ_ONLY_REASON,
 } from "../components/DestructiveAction";
-import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
+import {
+  BUTTON,
+  CONTROL_HEIGHT,
+  FIELD,
+  readiness,
+} from "../components/primitives";
 import { useSidebarAnnounces } from "../components/sidebarState";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
@@ -391,6 +396,7 @@ function CreateInvite({
               <input
                 id={id}
                 autoComplete="off"
+                readOnly={create.isPending}
                 value={label}
                 placeholder="Who it is for"
                 onChange={(event) => {
@@ -408,6 +414,7 @@ function CreateInvite({
                 min={1}
                 max={30}
                 required
+                readOnly={create.isPending}
                 value={days}
                 onChange={(event) => {
                   setDays(event.target.value);
@@ -443,7 +450,7 @@ function CreateInvite({
           <button
             ref={makeButton}
             type="submit"
-            aria-disabled={disabled}
+            {...readiness(disabledReason !== undefined, create.isPending)}
             aria-describedby={
               disabledReason !== undefined ? `${ids}-reason` : undefined
             }

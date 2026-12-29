@@ -34,7 +34,9 @@ import {
   UserRoundX,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import type { KeyboardEvent, ReactElement, ReactNode } from "react";
+import { useId, useRef } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Link, useMatch } from "react-router";
 
 import { leaveThrough } from "../backGates";
@@ -49,7 +51,9 @@ import { useTheme } from "../theme/context";
 import { useWide } from "../useWide";
 import type { ThemePreference } from "../theme/context";
 import { ITEM_CLASSES, MENU_SEPARATOR } from "./menu";
-import { Chip, RAIL_LABEL } from "./primitives";
+import { BUTTON, Chip, RAIL_LABEL } from "./primitives";
+
+const NOT_OUT = "The log out did not work. You may still be logged in.";
 
 const ICON = "shrink-0 text-muted";
 const SEGMENT =
@@ -178,6 +182,7 @@ export default function AvatarMenuBody({
   /** The last log out failed, and nothing was pressed since. */
   notOut: boolean;
 }): ReactElement {
+  const notOutId = useId();
   const { user, capabilities } = useAuth();
   const { preference, resolved, choose } = useTheme();
   const { largeText, toggleLargeText } = useLargeText();
@@ -360,25 +365,105 @@ export default function AvatarMenuBody({
       {user && (
         <>
           <DropdownMenu.Separator className={MENU_SEPARATOR} />
-          {notOut && (
-            <p
-              role="alert"
-              className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+          <DropdownMenu.Group>
+            {notOut && (
+              <DropdownMenu.Label
+                id={notOutId}
+                className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+              >
+                {NOT_OUT}
+              </DropdownMenu.Label>
+            )}
+            <DropdownMenu.Item
+              className={ITEM_CLASSES}
+              aria-describedby={notOut ? notOutId : undefined}
+              onSelect={() => {
+                leaveThrough(onLogout);
+              }}
             >
-              The log out did not work. You may still be logged in.
-            </p>
-          )}
-          <DropdownMenu.Item
-            className={ITEM_CLASSES}
-            onSelect={() => {
-              leaveThrough(onLogout);
-            }}
-          >
-            <LogOut {...glyph} className={ICON} />
-            Log out
-          </DropdownMenu.Item>
+              <LogOut {...glyph} className={ICON} />
+              Log out
+            </DropdownMenu.Item>
+          </DropdownMenu.Group>
+          {/* A menu holds only rows, so what is read aloud stands outside.
+              `aria-live` keeps it readable while the menu hides the page. */}
+          {notOut &&
+            createPortal(
+              <p role="alert" aria-live="assertive" className="sr-only">
+                {NOT_OUT}
+              </p>,
+              document.body,
+            )}
         </>
       )}
     </>
+  );
+}
+
+/**
+ * A log out that failed while the person went on with something else. It
+ * stands under the avatar, takes no focus and no key, and stays until it is
+ * closed. The header it stands in is under every dialog.
+ */
+export function NotOutNote({
+  avatar,
+  onLogout,
+  onClose,
+}: {
+  avatar: RefObject<HTMLButtonElement | null>;
+  onLogout: () => void;
+  onClose: () => void;
+}): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  // Where the keyboard came from, to go back there.
+  const from = useRef<HTMLElement | null>(null);
+  return (
+    <div
+      ref={box}
+      className="menu-face fixed top-16 right-3 w-72"
+      onMouseDown={(event) => {
+        // A press here leaves the caret where it is.
+        event.preventDefault();
+      }}
+      onFocus={(event) => {
+        const last = event.relatedTarget;
+        if (last instanceof HTMLElement && !box.current?.contains(last)) {
+          from.current = last;
+        }
+      }}
+    >
+      <p
+        role="alert"
+        className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+      >
+        {NOT_OUT}
+      </p>
+      <div className="flex justify-end gap-2 p-1">
+        <button
+          type="button"
+          className={BUTTON.ghost}
+          onClick={() => {
+            if (box.current?.contains(document.activeElement)) {
+              const back = from.current;
+              (back?.isConnected ? back : avatar.current)?.focus();
+            }
+            onClose();
+          }}
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          className={BUTTON.secondary}
+          onClick={() => {
+            avatar.current?.focus();
+            onClose();
+            leaveThrough(onLogout);
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    </div>
   );
 }

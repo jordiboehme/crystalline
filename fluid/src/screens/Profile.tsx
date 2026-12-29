@@ -238,6 +238,7 @@ function DisplayNameForm({ user }: { user: User }) {
             id={fieldId}
             autoComplete="name"
             placeholder={user.name}
+            readOnly={save.isPending}
             value={display}
             onChange={(event) => {
               setDisplay(event.target.value);
@@ -248,8 +249,9 @@ function DisplayNameForm({ user }: { user: User }) {
         <button
           type="submit"
           aria-label="Save display name"
-          disabled={display === user.display}
-          {...waiting(save.isPending)}
+          // Not `disabled`: after a save there is nothing to save, and the
+          // focus stays on the button.
+          aria-disabled={display === user.display || save.isPending}
           className={SECONDARY_BUTTON}
         >
           Save
@@ -1087,6 +1089,7 @@ function IdentityPanel() {
                   type="password"
                   required
                   autoComplete="off"
+                  readOnly={withToken.isPending}
                   value={token}
                   onChange={(event) => {
                     setToken(event.target.value);

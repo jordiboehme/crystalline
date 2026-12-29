@@ -2318,24 +2318,29 @@ describe("a question about a finding", () => {
     expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
   });
 
-  it("offers no more than there is when a kept finding is the last one", async () => {
+  it("does not offer to fold a group whose open question keeps all of it", async () => {
     await open({ "/evolve": () => sweepOf(findingsOf("V102", 6, "Beta")) });
     await userEvent.click(
       await screen.findByRole("button", { name: /^Show all 6/ }),
     );
+    const fold = screen.getByRole("button", { name: /^Show the first 5/ });
+    expect(fold).toHaveAttribute("aria-disabled", "false");
     await userEvent.click(
       screen.getByRole("button", { name: "Acknowledge: V102 on Beta 6" }),
     );
-    await userEvent.click(
-      screen.getByRole("button", { name: /^Show the first 5/ }),
+    // The question keeps the sixth, so there is nothing to fold.
+    expect(fold).toHaveAttribute("aria-disabled", "true");
+    expect(fold).toHaveAccessibleDescription(
+      "Answer or cancel the open question first.",
     );
-    // The question keeps the sixth, so all are drawn already.
+    fold.focus();
+    await userEvent.keyboard("{Enter}");
     expect(ruleRows(BROKEN)).toHaveLength(6);
+    expect(fold).toHaveFocus();
     expect(screen.queryByRole("button", { name: /^Show all 6/ })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    const fold = screen.getByRole("button", { name: /^Show the first 5/ });
-    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(fold).toHaveAttribute("aria-disabled", "false");
     await userEvent.click(fold);
     expect(ruleRows(BROKEN)).toHaveLength(5);
     expect(screen.getByRole("button", { name: /^Show all 6/ })).toHaveFocus();

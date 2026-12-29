@@ -717,6 +717,12 @@ describe("the focus ring and the boxes", () => {
     );
   });
 
+  it("forced colors show the focus where a ring is a shadow", () => {
+    expect(css).toMatch(
+      /@media \(forced-colors: active\)\s*\{\s*:focus-visible\s*\{\s*outline: 2px solid Highlight !important;/,
+    );
+  });
+
   it("radios and boxes take the accent in both schemes", () => {
     expect(css).toMatch(
       /input:is\(\[type="checkbox"\], \[type="radio"\]\)\s*\{\s*accent-color: var\(--focus-ring\);/,

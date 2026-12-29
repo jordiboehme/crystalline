@@ -106,6 +106,8 @@ export function NewReflectionDialog({
             <Field id={titleId} label="Title">
               <input
                 id={titleId}
+                // The page opens at the address these two name.
+                readOnly={create.isPending}
                 value={title}
                 onChange={(e) => {
                   setTitle(e.target.value);
@@ -117,6 +119,7 @@ export function NewReflectionDialog({
               <input
                 id={folderId}
                 aria-describedby={`${folderId}-help`}
+                readOnly={create.isPending}
                 value={where}
                 onChange={(e) => {
                   setWhere(e.target.value);

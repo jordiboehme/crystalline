@@ -733,7 +733,7 @@ function DomainPage({
                     renameOpener.current = event.currentTarget;
                     setRenamingOpen(true);
                   }}
-                  className={`${BUTTON.secondary} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+                  className={BUTTON.secondary}
                 >
                   Rename
                 </button>
@@ -1105,7 +1105,7 @@ function PendingRenameBanner({
       ),
   });
   const blocked = disabledReason !== undefined || answer.isPending;
-  const button = `${BUTTON.secondary} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`;
+  const button = BUTTON.secondary;
   return (
     <div
       role="status"

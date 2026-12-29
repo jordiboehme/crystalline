@@ -1277,6 +1277,7 @@ function EndDraftsForm({
             id={nameField}
             ref={nameInput}
             className={FIELD}
+            readOnly={end.isPending}
             value={name}
             autoComplete="off"
             onChange={(event) => {
@@ -1291,6 +1292,7 @@ function EndDraftsForm({
           <input
             id={confirmField}
             className={FIELD}
+            readOnly={end.isPending}
             value={confirmation}
             autoComplete="off"
             onChange={(event) => {
@@ -1301,8 +1303,8 @@ function EndDraftsForm({
         <Answer notice={notice} />
         <button
           type="submit"
-          disabled={!ready}
-          {...waiting(end.isPending)}
+          // Not `disabled`: a success empties the fields, and the focus stays.
+          aria-disabled={!ready || end.isPending}
           className={DANGER_BUTTON}
         >
           End these drafts
@@ -1412,6 +1414,7 @@ function CreateForm({
             ref={nameInput}
             required
             autoComplete="off"
+            readOnly={add.isPending}
             value={name}
             onChange={(event) => {
               setName(event.target.value);
@@ -1430,6 +1433,7 @@ function CreateForm({
           <input
             id={displayField}
             autoComplete="off"
+            readOnly={add.isPending}
             value={display}
             onChange={(event) => {
               setDisplay(event.target.value);
@@ -1492,6 +1496,7 @@ function CreateForm({
             required
             autoComplete="new-password"
             aria-describedby={passwordHelp}
+            readOnly={add.isPending}
             value={password}
             onChange={(event) => {
               setPassword(event.target.value);

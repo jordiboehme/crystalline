@@ -537,6 +537,7 @@ function TokenForm({
           type="password"
           required
           autoComplete="off"
+          readOnly={pending}
           value={token}
           onChange={(event) => {
             onToken(event.target.value);

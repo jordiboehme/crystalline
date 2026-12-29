@@ -25,7 +25,7 @@ import { TakeoverConfirm } from "./TakeoverConfirm";
 import { OldServerNote } from "./TakeoverPreview";
 import { SelectAll } from "./SelectAll";
 import { TakeoverRows } from "./TakeoverRows";
-import { BUTTON, CONTROL_HEIGHT, FOCUS_RING } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FOCUS_RING, readiness } from "./primitives";
 import { canCheck, groupsToConfirm, progressOf } from "./takeoverBatch";
 import { STAY_HERE, progressText } from "./takeoverRowWords";
 import { useTakeoverBatch } from "./useTakeoverBatch";
@@ -101,7 +101,7 @@ export function MoveReflections({
               )}
               <button
                 type="button"
-                aria-disabled={!mayCheck}
+                {...readiness(!mayCheck)}
                 aria-describedby="takeover-check-does"
                 onClick={() => {
                   if (mayCheck) {

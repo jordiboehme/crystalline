@@ -834,13 +834,19 @@ describe("an account's detail panel", () => {
     const save = within(panel).getByRole("button", {
       name: "Save display for eddy",
     });
-    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
     const display = within(panel).getByRole("textbox", {
       name: "Display name for eddy",
     });
     await userEvent.clear(display);
     await userEvent.type(display, "Edward");
-    await userEvent.click(save);
+    save.focus();
+    await userEvent.keyboard("{Enter}");
+    // The name shows at once, so there is nothing to save: the focus stays.
+    await waitFor(() => {
+      expect(save).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(save).toHaveFocus();
 
     await waitFor(() => {
       expect(sentBody("/users/eddy", "PATCH")).toEqual({ display: "Edward" });
@@ -1199,7 +1205,7 @@ describe("an account's detail panel", () => {
     const save = within(panel).getByRole("button", {
       name: "Save write list for nora",
     });
-    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
     expect(
       within(panel).queryByRole("button", { name: /remove the write list/i }),
     ).toBeNull();
@@ -1208,7 +1214,8 @@ describe("an account's detail panel", () => {
       within(panel).getByRole("textbox", { name: "Write list for nora" }),
       "eng, agents-*, ",
     );
-    await userEvent.click(save);
+    save.focus();
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => {
       expect(sentBody("/users/nora/writes", "PUT")).toEqual({
         writes: ["eng", "agents-*"],
@@ -1220,6 +1227,9 @@ describe("an account's detail panel", () => {
     expect(
       within(panel).getByRole("textbox", { name: "Write list for nora" }),
     ).toHaveValue("agents-*, eng");
+    // Nothing to save any more, and the focus is still there.
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveFocus();
     expect(
       within(panel).getByText("It writes only to these domains."),
     ).toBeVisible();
@@ -1277,6 +1287,11 @@ describe("an account's detail panel", () => {
     expect(
       await screen.findByText("Removed the write list of Eddy (eddy)."),
     ).toBeInTheDocument();
+    // The button went with the list, so the focus is on the field.
+    expect(
+      within(panel).queryByRole("button", { name: /remove the write list/i }),
+    ).toBeNull();
+    expect(field).toHaveFocus();
   });
 
   it("counts the drafts an account holds, and changes none of them", async () => {
@@ -1337,7 +1352,7 @@ describe("an account's detail panel", () => {
     });
     expect(
       within(panel).getByRole("button", { name: "Save display for eddy" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
 
     await userEvent.clear(field);
     await userEvent.type(field, "Ed");
@@ -1744,18 +1759,22 @@ describe("adding accounts and ending drafts", () => {
     });
     renderApp("/admin/users");
     const end = await screen.findByRole("button", { name: "End these drafts" });
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
 
     await user.type(screen.getByLabelText("Removed account's name"), "ada");
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
     await user.type(screen.getByLabelText("Type the name again"), "adb");
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
     await user.clear(screen.getByLabelText("Type the name again"));
     await user.type(screen.getByLabelText("Type the name again"), "ada");
-    expect(end).toBeEnabled();
-    await user.click(end);
+    expect(end).toHaveAttribute("aria-disabled", "false");
+    end.focus();
+    await user.keyboard("{Enter}");
 
     expect(await screen.findByText(/team: 2 ended/)).toBeVisible();
+    // The fields are empty again, and the focus is still on the button.
+    expect(end).toHaveAttribute("aria-disabled", "true");
+    expect(end).toHaveFocus();
     expect(
       apiMock.mock.calls.some(
         ([sent, init]) =>
@@ -1922,6 +1941,10 @@ describe("the answer stands where the person asked", () => {
     await waitFor(() => {
       expect(add).toHaveAttribute("aria-disabled", "true");
     });
+    // What is typed now would be lost with the answer.
+    for (const label of ["Login name", "Display name", "Password"]) {
+      expect(within(form).getByLabelText(label)).toHaveAttribute("readonly");
+    }
     expect(add).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await userEvent.type(password, "{Enter}");
@@ -2004,7 +2027,7 @@ describe("the answer stands where the person asked", () => {
     await within(drafts).findByRole("alert");
     refused = false;
     await waitFor(() => {
-      expect(end).not.toHaveAttribute("aria-disabled");
+      expect(end).toHaveAttribute("aria-disabled", "false");
     });
     await userEvent.click(end);
 

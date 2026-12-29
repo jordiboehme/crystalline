@@ -68,12 +68,21 @@ export const SIDE = {
 export const RAIL_LABEL =
   "text-[11.5px] font-semibold tracking-[0.04em] text-muted uppercase";
 
-/** The face of a button that waits, see `waiting`. */
-const WAITS = "aria-disabled:cursor-default aria-disabled:opacity-50";
+/** The face of a button that waits, see `waiting`: no answer to the pointer. */
+const WAITS =
+  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent";
+
+/**
+ * The filled button's two faces of being off. While it waits it keeps its
+ * color, half transparent. While it is not ready it is grey, whether it is
+ * `disabled` or says so with `readiness`.
+ */
+const PRIMARY_OFF =
+  "disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-accent-700 dark:aria-disabled:hover:bg-accent-400 data-off:bg-slate-200 data-off:text-slate-500 data-off:opacity-100 data-off:hover:bg-slate-200 dark:data-off:bg-slate-800 dark:data-off:text-slate-500 dark:data-off:hover:bg-slate-800";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const BUTTON = {
-  primary: `rounded bg-accent-700 px-3 py-1 text-sm font-medium text-white hover:bg-accent-800 disabled:bg-slate-200 disabled:text-slate-500 dark:bg-accent-400 dark:text-accent-950 dark:hover:bg-accent-300 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 ${WAITS} ${FOCUS_RING}`,
+  primary: `rounded bg-accent-700 px-3 py-1 text-sm font-medium text-white hover:bg-accent-800 dark:bg-accent-400 dark:text-accent-950 dark:hover:bg-accent-300 ${PRIMARY_OFF} ${FOCUS_RING}`,
   secondary: `rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 ${WAITS} ${FOCUS_RING}`,
   ghost: `rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 ${WAITS} ${FOCUS_RING}`,
   destructive: `rounded border border-red-300 px-3 py-1 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950 ${WAITS} ${FOCUS_RING}`,
@@ -89,6 +98,22 @@ export type ButtonTier = keyof typeof BUTTON;
 // eslint-disable-next-line react-refresh/only-export-components
 export function waiting(pending: boolean): { "aria-disabled"?: true } {
   return pending ? { "aria-disabled": true } : {};
+}
+
+/**
+ * For a primary button that can be off for two reasons: something is still
+ * missing, or its request runs. It stays focusable for both, so the handler
+ * returns early here too.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function readiness(
+  notReady: boolean,
+  pending = false,
+): { "aria-disabled": boolean; "data-off"?: true } {
+  return {
+    "aria-disabled": notReady || pending,
+    ...(notReady && !pending ? { "data-off": true } : {}),
+  };
 }
 
 /**

@@ -35,7 +35,12 @@ import {
   DestructiveAction,
   READ_ONLY_REASON,
 } from "../components/DestructiveAction";
-import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
+import {
+  BUTTON,
+  CONTROL_HEIGHT,
+  FIELD,
+  readiness,
+} from "../components/primitives";
 import { plural } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
@@ -339,6 +344,7 @@ function CreateAgent({
                 ref={nameInput}
                 required
                 autoComplete="off"
+                readOnly={create.isPending}
                 value={name}
                 onChange={(event) => {
                   setName(event.target.value);
@@ -352,6 +358,7 @@ function CreateAgent({
               <input
                 id={id}
                 autoComplete="off"
+                readOnly={create.isPending}
                 value={display}
                 placeholder="Same as the name"
                 onChange={(event) => {
@@ -384,6 +391,7 @@ function CreateAgent({
               <input
                 id={id}
                 autoComplete="off"
+                readOnly={create.isPending}
                 value={label}
                 placeholder="The day it is issued"
                 onChange={(event) => {
@@ -401,6 +409,7 @@ function CreateAgent({
                 min={1}
                 max={365}
                 required
+                readOnly={create.isPending}
                 value={days}
                 onChange={(event) => {
                   setDays(event.target.value);
@@ -419,7 +428,10 @@ function CreateAgent({
           <button
             ref={addButton}
             type="submit"
-            aria-disabled={disabled}
+            {...readiness(
+              disabledReason !== undefined,
+              waiting || create.isPending,
+            )}
             aria-describedby={
               disabledReason !== undefined ? `${ids}-reason` : undefined
             }
@@ -761,6 +773,7 @@ function AgentCard({
             <input
               id={id}
               autoComplete="off"
+              readOnly={issue.isPending}
               value={label}
               placeholder="The day it is issued"
               onChange={(event) => {
@@ -778,6 +791,7 @@ function AgentCard({
               min={1}
               max={365}
               required
+              readOnly={issue.isPending}
               value={days}
               onChange={(event) => {
                 setDays(event.target.value);

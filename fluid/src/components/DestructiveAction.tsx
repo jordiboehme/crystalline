@@ -43,7 +43,7 @@ import { focusLeft } from "../focusLeft";
 import type { ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, readiness } from "./primitives";
 
 /**
  * Calls `over` when the mouse button is up again, and returns the way to stop.
@@ -88,9 +88,6 @@ export const READ_ONLY_REASON =
  * not be able to drift into three.
  */
 export const RENAMING_REASON = "A rename of this domain is already running.";
-
-const SHUT =
-  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent";
 
 export function DestructiveAction({
   label,
@@ -361,7 +358,7 @@ export function DestructiveAction({
             }
             setOpen(true);
           }}
-          className={`${harmless ? BUTTON.secondary : BUTTON.destructive} ${SHUT}`}
+          className={harmless ? BUTTON.secondary : BUTTON.destructive}
         >
           {label}
         </button>
@@ -414,7 +411,7 @@ export function DestructiveAction({
                 ? blockedId
                 : confirmDescribedBy
             }
-            aria-disabled={confirmDisabled}
+            {...readiness(confirmDisabled && !pending, pending)}
             onClick={() => {
               if (confirmDisabled) {
                 return;
@@ -424,9 +421,7 @@ export function DestructiveAction({
               setValue("");
               onConfirm(confirmed);
             }}
-            className={
-              harmless ? `${BUTTON.primary}` : `${BUTTON.destructive} ${SHUT}`
-            }
+            className={harmless ? BUTTON.primary : BUTTON.destructive}
           >
             {confirmLabel}
           </button>
