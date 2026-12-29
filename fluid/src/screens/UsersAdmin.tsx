@@ -920,8 +920,10 @@ function Pager({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          disabled={request.page <= 1}
+          // Not `disabled`: a press that arrives at the end keeps the focus.
+          aria-disabled={request.page <= 1}
           onClick={() => {
+            if (request.page <= 1) return;
             onPage(request.page - 1);
           }}
           className={SECONDARY}
@@ -933,8 +935,9 @@ function Pager({
         </span>
         <button
           type="button"
-          disabled={request.page >= lastPage}
+          aria-disabled={request.page >= lastPage}
           onClick={() => {
+            if (request.page >= lastPage) return;
             onPage(request.page + 1);
           }}
           className={SECONDARY}

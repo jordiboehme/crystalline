@@ -955,6 +955,7 @@ function WriteList({
     onSave(list)
       .then(
         () => {
+          if (list !== null) return;
           // The button that removed the list goes with it.
           const at = document.activeElement;
           if (at === document.body || at === removeButton.current) {

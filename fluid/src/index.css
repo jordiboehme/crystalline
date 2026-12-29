@@ -674,6 +674,17 @@
 
 @layer base {
   /*
+   * Print-only blocks carry `hidden`, which keeps them off the screen and out
+   * of the accessibility tree there. Here and in this layer, because the
+   * reset's own `[hidden]` rule is important in it.
+   */
+  @media print {
+    [hidden][data-print] {
+      display: block !important;
+    }
+  }
+
+  /*
    * The focus ring of everything that has none of its own: links in text,
    * folds, boxes. `FOCUS_RING` and the fields draw theirs as a shadow and
    * switch this one off. The editor's text has no ring, its caret shows the
@@ -698,17 +709,6 @@
 
   input:is([type="checkbox"], [type="radio"]) {
     accent-color: var(--focus-ring);
-  }
-
-  /*
-   * Print-only blocks carry `hidden`, which keeps them off the screen and out
-   * of the accessibility tree there. Here and in this layer, because the
-   * reset's own `[hidden]` rule is important in it.
-   */
-  @media print {
-    [hidden][data-print] {
-      display: block !important;
-    }
   }
 }
 

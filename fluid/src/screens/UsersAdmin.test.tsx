@@ -471,6 +471,35 @@ describe("the users table", () => {
     });
   });
 
+  it("keeps the focus on the pager at the last page and the first", async () => {
+    const user = userEvent.setup();
+    serveAs("admin", {
+      "/users": () => ({ users: [account("nora")], total: 100 }),
+    });
+    renderApp("/admin/users");
+    const pages = await screen.findByRole("navigation", { name: "Pages" });
+    const next = within(pages).getByRole("button", { name: "Next page" });
+    const previous = within(pages).getByRole("button", {
+      name: "Previous page",
+    });
+    for (const [button, page] of [
+      [next, "2"],
+      [previous, "1"],
+    ] as const) {
+      button.focus();
+      await user.keyboard("{Enter}");
+      expect(
+        await within(pages).findByText(`Page ${page} of 2`),
+      ).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveFocus();
+      // There is no page behind it.
+      await user.keyboard("{Enter}");
+      expect(within(pages).getByText(`Page ${page} of 2`)).toBeInTheDocument();
+      expect(lastListing().get("page")).toBe(page);
+    }
+  });
+
   it("pages with the total, and changes the page size", async () => {
     const user = userEvent.setup();
     const many = Array.from({ length: 50 }, (_, index) => ({
@@ -487,7 +516,7 @@ describe("the users table", () => {
     expect(within(pages).getByText("Page 1 of 3")).toBeInTheDocument();
     expect(
       within(pages).getByRole("button", { name: "Previous page" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
 
     await user.click(within(pages).getByRole("button", { name: "Next page" }));
     await waitFor(() => {
@@ -1233,6 +1262,34 @@ describe("an account's detail panel", () => {
     expect(
       within(panel).getByText("It writes only to these domains."),
     ).toBeVisible();
+  });
+
+  it("a saved write list leaves the focus to its answer", async () => {
+    serveAs("admin", {
+      "/users/nora/writes": () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({ name: "nora", writes: ["eng"] });
+          }, 50);
+        }),
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const field = await within(panel).findByRole("textbox", {
+      name: "Write list for nora",
+    });
+    await userEvent.type(field, "eng{Enter}");
+    // The person has left the field before the answer.
+    field.blur();
+    const said = await screen.findByText(
+      "Saved the write list of Nora (nora).",
+    );
+    // A lost focus goes to the answer, and only Remove sends it to the field.
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+    });
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toContainElement(said);
   });
 
   it("removes a write list, and shows a refused one in the server's words", async () => {
