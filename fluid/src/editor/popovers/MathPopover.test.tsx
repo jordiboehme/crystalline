@@ -44,7 +44,14 @@ function press(el: Element): void {
 }
 
 async function dialog(): Promise<HTMLElement> {
-  return screen.findByRole("dialog", { name: "Formula" });
+  const box = await screen.findByRole("dialog", { name: "Formula" });
+  // Its first field takes the focus in an effect, after the box is drawn.
+  await waitFor(() => expect(box).toContainElement(focused()));
+  return box;
+}
+
+function focused(): HTMLElement | null {
+  return document.activeElement as HTMLElement | null;
 }
 
 describe.each(CASES)("a formula ($mode mode, room $room)", ({ mode, room }) => {

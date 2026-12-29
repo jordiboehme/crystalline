@@ -47,7 +47,14 @@ function press(el: Element): MouseEvent {
 }
 
 async function dialog(): Promise<HTMLElement> {
-  return screen.findByRole("dialog", { name: "Status label" });
+  const box = await screen.findByRole("dialog", { name: "Status label" });
+  // Its first field takes the focus in an effect, after the box is drawn.
+  await waitFor(() => expect(box).toContainElement(focused()));
+  return box;
+}
+
+function focused(): HTMLElement | null {
+  return document.activeElement as HTMLElement | null;
 }
 
 describe.each(CASES)(
