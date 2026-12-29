@@ -1766,10 +1766,11 @@ function DomainSidebar({
   // From the breakpoint up it is a column under the top bar that sticks
   // while the page scrolls, inside a column that carries the chrome colour
   // and the hairline on its right down the whole page; the shadow carries that colour on to the window's left edge when
-  // the frame is capped narrower than the window.
+  // the frame is capped narrower than the window. It is no scroll anchor:
+  // Chromium would hold on to it, and the text would move when something above it grows.
   return (
     <div
-      className={`relative shrink-0 border-r border-hair bg-chrome print:hidden ${
+      className={`relative shrink-0 border-r border-hair bg-chrome [overflow-anchor:none] print:hidden ${
         rail
           ? "w-12 shadow-[-48px_0_0_var(--chrome),-96px_0_0_var(--chrome),-144px_0_0_var(--chrome),-192px_0_0_var(--chrome)]"
           : ""
