@@ -1048,7 +1048,7 @@ test.describe.serial("the Reflection journeys", () => {
     await search.getByRole("button", { name: "Search", exact: true }).click();
     const hit = page.getByRole("link", { name: "Welcome: Night deploys" });
     await expect(hit).toBeVisible();
-    await expect(page.getByText(/ranked by text\./)).toBeVisible();
+    await expect(page.getByText(/ranked by words\./)).toBeVisible();
     await hit.click();
     await expect(
       page.getByRole("heading", { name: "Welcome", level: 1 }),

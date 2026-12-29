@@ -823,7 +823,7 @@ describe("the Reflection home", () => {
         },
       ],
     });
-    const count = await screen.findByText("1 hit, ranked by hybrid.");
+    const count = await screen.findByText("1 hit, ranked by words and meaning.");
     expect(regions).toContain(count.closest('[role="status"]'));
     expect(screen.queryByText("Searching the Reflection")).toBeNull();
   });
@@ -854,7 +854,7 @@ describe("the Reflection home", () => {
       "href",
       "/d/eng/reflection/a.md#s-_top",
     );
-    expect(screen.getByText("25 hits, ranked by hybrid.")).toBeVisible();
+    expect(screen.getByText("25 hits, ranked by words and meaning.")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
@@ -1507,7 +1507,7 @@ describe("the Reflection home, fix round 1", () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25, []) });
     renderApp("/d/eng/reflection?q=night&page=9");
     expect(await screen.findByText("No page matches.")).toBeVisible();
-    expect(screen.queryByText("25 hits, ranked by hybrid.")).toBeNull();
+    expect(screen.queryByText("25 hits, ranked by words and meaning.")).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Previous page" }),
     );

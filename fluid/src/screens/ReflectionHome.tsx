@@ -72,7 +72,7 @@ import { useHeadingFocusRequest } from "../focusHeading";
 import { withoutHtmlComments } from "../markdown/htmlComments";
 import { RETIRED_CLASS } from "../lifecycle";
 import { stripIdLines } from "../reflectionText";
-import { modeName, searchedAs } from "../searchWords";
+import { modeName, rankedBy, searchedAs } from "../searchWords";
 import { searchTerms, stripSnippetMarkup } from "../snippet";
 import { endingError } from "../keptRead";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
@@ -520,7 +520,7 @@ function searchStatus(
   const hits = plural(total, "hit", "hits");
   const explained = searchedAs(asked, ran);
   return explained === null
-    ? `${hits}, ranked by ${ran}.`
+    ? `${hits}, ${rankedBy(ran)}.`
     : `${hits}. ${explained}`;
 }
 
