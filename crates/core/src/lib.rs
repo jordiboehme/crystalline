@@ -26,6 +26,7 @@ pub mod desktop_extension;
 pub mod desktop_record;
 pub mod emit;
 pub mod engram;
+pub mod file_stat;
 pub mod folders;
 pub mod frontmatter;
 pub mod harness;
