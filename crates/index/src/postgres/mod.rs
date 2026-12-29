@@ -1928,6 +1928,40 @@ async fn delete_children(conn: &mut PgConnection, engram_id: i64) -> Result<()> 
 #[doc(hidden)]
 pub const HOST_MOVE_SQL: &str = "SELECT host_move FROM domain WHERE id=$1";
 
+/// What [`ReadStore::domain_stats`] reads: every domain with its counts.
+///
+/// Each count is taken once for all domains and joined to them. As a count
+/// per domain, Postgres read the whole of `link` twice for each one, which has
+/// no index on its domain: seconds with a few dozen domains. `MATERIALIZED`
+/// keeps it at one pass whatever the planner expects of the domain table.
+/// Turso groups the per-domain counts of its twin by itself.
+#[doc(hidden)]
+pub const DOMAIN_STATS_SQL: &str = "WITH \
+     bases AS MATERIALIZED (SELECT e.domain_id, count(*) AS n FROM engram e \
+      WHERE e.actor = '' GROUP BY e.domain_id), \
+     observations AS MATERIALIZED (SELECT e.domain_id, count(*) AS n \
+      FROM observation o JOIN engram e ON e.id=o.engram_id \
+      WHERE e.actor = '' GROUP BY e.domain_id), \
+     relations AS MATERIALIZED (SELECT r.domain_id, count(*) AS n, \
+      count(*) - count(r.to_id) AS unresolved \
+      FROM relation r JOIN engram e ON e.id=r.engram_id \
+      WHERE e.actor = '' GROUP BY r.domain_id), \
+     links AS MATERIALIZED (SELECT l.domain_id, count(*) AS n, \
+      count(*) - count(l.to_id) AS unresolved \
+      FROM link l JOIN engram e ON e.id=l.engram_id \
+      WHERE e.actor = '' GROUP BY l.domain_id) \
+     SELECT d.id, d.name, d.path, d.kind, d.last_sync, \
+     COALESCE(bases.n, 0), COALESCE(observations.n, 0), \
+     COALESCE(relations.n, 0), COALESCE(relations.unresolved, 0), \
+     COALESCE(links.n, 0), COALESCE(links.unresolved, 0), \
+     dl.holder_instance_id, COALESCE(NULLIF(dl.holder_label,''), dl.holder_instance_id), dl.heartbeat_at, \
+     d.last_registered, d.rebuild_started, d.rebuild_kind, d.host_move \
+     FROM domain d LEFT JOIN domain_lock dl ON dl.domain_id=d.id \
+     LEFT JOIN bases ON bases.domain_id=d.id \
+     LEFT JOIN observations ON observations.domain_id=d.id \
+     LEFT JOIN relations ON relations.domain_id=d.id \
+     LEFT JOIN links ON links.domain_id=d.id ORDER BY d.id";
+
 /// The sync stamp an apply writes when it changed the index, when the domain
 /// has none yet, or when the one it has is older than `$4`: one primary-key
 /// seek. `$3` is whether it changed.
@@ -3783,26 +3817,10 @@ impl ReadStore for PostgresStore {
 
     async fn domain_stats(&self) -> Result<Vec<DomainStats>> {
         let mut conn = self.acquire().await?;
-        let rows = sqlx::query(
-            "SELECT d.id, d.name, d.path, d.kind, d.last_sync, \
-             (SELECT count(*) FROM engram e WHERE e.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM observation o JOIN engram e ON e.id=o.engram_id \
-              WHERE e.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
-              WHERE r.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
-              WHERE r.domain_id=d.id AND r.to_id IS NULL AND e.actor = ''), \
-             (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
-              WHERE l.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
-              WHERE l.domain_id=d.id AND l.to_id IS NULL AND e.actor = ''), \
-             dl.holder_instance_id, COALESCE(NULLIF(dl.holder_label,''), dl.holder_instance_id), dl.heartbeat_at, \
-             d.last_registered, d.rebuild_started, d.rebuild_kind, d.host_move \
-             FROM domain d LEFT JOIN domain_lock dl ON dl.domain_id=d.id ORDER BY d.id",
-        )
-        .fetch_all(conn.as_mut())
-        .await
-        .map_err(IndexError::from)?;
+        let rows = sqlx::query(DOMAIN_STATS_SQL)
+            .fetch_all(conn.as_mut())
+            .await
+            .map_err(IndexError::from)?;
         Ok(rows
             .iter()
             .map(|r| DomainStats {

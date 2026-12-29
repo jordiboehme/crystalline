@@ -1548,6 +1548,24 @@ fn resolve_pending_sql(table: &str) -> String {
 #[doc(hidden)]
 pub const HOST_MOVE_SQL: &str = "SELECT host_move FROM domain WHERE id=?1";
 
+/// What [`ReadStore::domain_stats`] reads: every domain with its counts.
+#[doc(hidden)]
+pub const DOMAIN_STATS_SQL: &str = "SELECT d.id, d.name, d.path, d.kind, d.last_sync, \
+     (SELECT count(*) FROM engram e WHERE e.domain_id=d.id AND e.actor = ''), \
+     (SELECT count(*) FROM observation o JOIN engram e ON e.id=o.engram_id \
+      WHERE e.domain_id=d.id AND e.actor = ''), \
+     (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
+      WHERE r.domain_id=d.id AND e.actor = ''), \
+     (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
+      WHERE r.domain_id=d.id AND r.to_id IS NULL AND e.actor = ''), \
+     (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
+      WHERE l.domain_id=d.id AND e.actor = ''), \
+     (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
+      WHERE l.domain_id=d.id AND l.to_id IS NULL AND e.actor = ''), \
+     dl.holder_instance_id, COALESCE(NULLIF(dl.holder_label,''), dl.holder_instance_id), dl.heartbeat_at, \
+     d.last_registered, d.rebuild_started, d.rebuild_kind, d.host_move \
+     FROM domain d LEFT JOIN domain_lock dl ON dl.domain_id=d.id ORDER BY d.id";
+
 /// The sync stamp an apply writes when it changed the index, when the domain
 /// has none yet, or when the one it has is older than `?4`: one primary-key
 /// seek. `?3` is whether it changed.
@@ -3421,26 +3439,7 @@ impl ReadStore for TursoStore {
     }
 
     async fn domain_stats(&self) -> Result<Vec<DomainStats>> {
-        let rows = query_all(
-            &self.conn,
-            "SELECT d.id, d.name, d.path, d.kind, d.last_sync, \
-             (SELECT count(*) FROM engram e WHERE e.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM observation o JOIN engram e ON e.id=o.engram_id \
-              WHERE e.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
-              WHERE r.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM relation r JOIN engram e ON e.id=r.engram_id \
-              WHERE r.domain_id=d.id AND r.to_id IS NULL AND e.actor = ''), \
-             (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
-              WHERE l.domain_id=d.id AND e.actor = ''), \
-             (SELECT count(*) FROM link l JOIN engram e ON e.id=l.engram_id \
-              WHERE l.domain_id=d.id AND l.to_id IS NULL AND e.actor = ''), \
-             dl.holder_instance_id, COALESCE(NULLIF(dl.holder_label,''), dl.holder_instance_id), dl.heartbeat_at, \
-             d.last_registered, d.rebuild_started, d.rebuild_kind, d.host_move \
-             FROM domain d LEFT JOIN domain_lock dl ON dl.domain_id=d.id ORDER BY d.id",
-            vec![],
-        )
-        .await?;
+        let rows = query_all(&self.conn, DOMAIN_STATS_SQL, vec![]).await?;
         Ok(rows
             .iter()
             .map(|r| DomainStats {

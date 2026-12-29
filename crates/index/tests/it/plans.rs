@@ -2558,6 +2558,28 @@ async fn text_and_semantic_scans_drive_from_the_side_table_at_every_length() {
     }
 }
 
+/// The counts of `status` read a table once per count, never once per domain:
+/// turso groups each count by its domain by itself. Whole passes on purpose,
+/// so the statement is not in the registry.
+#[tokio::test]
+async fn the_domain_counts_read_no_table_per_domain_on_turso() {
+    let store = turso_fixture().await;
+    let plan = store
+        .explain_query_plan(crystalline_index::turso::DOMAIN_STATS_SQL)
+        .await
+        .unwrap();
+    assert!(
+        !plan.iter().any(|line| line.contains("CORRELATED")),
+        "a count runs once per domain: {plan:#?}"
+    );
+    // A count that is answered from a grouped pass is looked up by its domain.
+    let grouped = plan
+        .iter()
+        .filter(|line| line.contains("INDEX ephemeral_subquery"))
+        .count();
+    assert_eq!(grouped, 6, "every count is grouped once: {plan:#?}");
+}
+
 // --- the postgres leg --------------------------------------------------------
 
 #[cfg(feature = "postgres")]
@@ -2723,6 +2745,41 @@ mod postgres_plans {
     fn planned_at_scale(entry: &HotStatement) -> bool {
         entry.issued_by.starts_with("search::metadata_clause")
             || entry.issued_by == "search::scored_lexical"
+    }
+
+    /// The postgres twin of `the_domain_counts_read_no_table_per_domain_on_turso`:
+    /// no count hangs on the domain row. Each child table is read once, the
+    /// engrams once for themselves and once beside each child, whose actor
+    /// they know.
+    #[tokio::test]
+    async fn the_domain_counts_read_no_table_per_domain_on_postgres() {
+        let Some(scratch) = crate::pg::scratch("cp") else {
+            return;
+        };
+        let store = open_seeded(scratch.url(), scratch.name()).await;
+        let plan = store
+            .explain_json(crystalline_index::postgres::DOMAIN_STATS_SQL)
+            .await
+            .unwrap();
+        let mut all = Vec::new();
+        nodes(&plan, &mut all);
+        assert!(
+            !all.iter()
+                .any(|node| node["Parent Relationship"] == "SubPlan"),
+            "a count runs once per domain: {plan}"
+        );
+        for (table, passes) in [
+            ("observation", 1),
+            ("relation", 1),
+            ("link", 1),
+            ("engram", 4),
+        ] {
+            let reads = all
+                .iter()
+                .filter(|node| node["Relation Name"] == table)
+                .count();
+            assert_eq!(reads, passes, "passes over {table}: {plan}");
+        }
     }
 
     /// Every hot statement reaches its rows through an index, on postgres.

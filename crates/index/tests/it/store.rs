@@ -6500,8 +6500,8 @@ parity!(
 /// same byte order.
 ///
 /// `domain_names` exists so the serving screen - which asks on every read which
-/// domains the index holds - does not pay for `domain_stats`' six correlated
-/// counting scans per domain to learn a name. Two answers for one question is
+/// domains the index holds - does not pay for `domain_stats`' counts
+/// over every table to learn a name. Two answers for one question is
 /// how they drift, so this pins them together; the mixed case is here because a
 /// Postgres locale collation would order the two differently without the
 /// explicit `COLLATE "C"`.
@@ -6537,6 +6537,111 @@ async fn names_and_stats_describe_the_same_domains(store: &dyn Store) {
 parity!(
     domain_names_matches_domain_stats,
     names_and_stats_describe_the_same_domains
+);
+
+/// Every domain gets its own counts, whatever the others hold: resolved and
+/// unresolved references apart, a domain without an engram with zeros, and a
+/// draft with children of every kind counted nowhere.
+async fn every_domain_is_counted_alone(store: &dyn Store) {
+    let sync = async |name: &str, files: &[(&str, String)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            write(dir.path(), path, text);
+        }
+        sync_domain(store, name, dir.path()).await.unwrap();
+        store.domain_id(name).await.unwrap().unwrap()
+    };
+    let one = sync(
+        "one",
+        &[
+            (
+                "a.md",
+                engram(
+                    "A",
+                    "a",
+                    "engram",
+                    "",
+                    "- [fact] first\n- [fact] second\n- relates_to [[b]]\n- relates_to [[gone]]\n\nSee [[b]] and [[lost]].\n",
+                ),
+            ),
+            ("b.md", engram("B", "b", "engram", "", "- [fact] third\n")),
+        ],
+    )
+    .await;
+    store
+        .upsert_domain("empty", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    sync(
+        "two",
+        &[(
+            "c.md",
+            engram("C", "c", "engram", "", "- needs [[nobody]]\n\nplain\n"),
+        )],
+    )
+    .await;
+    // Only a draft: no base row, so nothing to count.
+    let drafts = store
+        .upsert_domain("drafts", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    for domain in [one, drafts] {
+        let text = engram(
+            "Draft",
+            "draft",
+            "engram",
+            "",
+            "- [fact] mine\n- relates_to [[a]]\n- relates_to [[away]]\n\nSee [[a]] and [[away]].\n",
+        );
+        let record = EngramRecord::from_engram(
+            &crystalline_core::parse_engram(&text).unwrap(),
+            "draft.md",
+            FileStamp {
+                mtime: 0,
+                size: 0,
+                sha256: "draft".to_string(),
+            },
+        );
+        store
+            .upsert_overlay(domain, "alice", &record)
+            .await
+            .unwrap();
+        store.resolve_pending_relations(domain).await.unwrap();
+        store.resolve_pending_links(domain).await.unwrap();
+    }
+
+    let counted: Vec<(String, [i64; 6])> = store
+        .domain_stats()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| {
+            (
+                s.name,
+                [
+                    s.engrams,
+                    s.observations,
+                    s.relations,
+                    s.unresolved_relations,
+                    s.links,
+                    s.unresolved_links,
+                ],
+            )
+        })
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            ("one".to_string(), [2, 3, 2, 1, 2, 1]),
+            ("empty".to_string(), [0; 6]),
+            ("two".to_string(), [1, 0, 1, 1, 0, 0]),
+            ("drafts".to_string(), [0; 6]),
+        ]
+    );
+}
+parity!(
+    domain_stats_count_every_domain_alone,
+    every_domain_is_counted_alone
 );
 
 /// A domain has a MANIFEST when its shared rows hold one: a domain without it
@@ -13023,7 +13128,7 @@ parity!(
 /// scan would never know. Every such statement that feeds a base-facing answer
 /// has been given a join onto `engram` for exactly that reason, which is what
 /// puts it back inside this census (the graph frontier in both `search.rs`,
-/// `domain_stats`' four edge counts, and `vocabulary`'s unscoped branches and
+/// `domain_stats`' edge counts, and `vocabulary`'s unscoped branches and
 /// its relation-type scan). The behavioural counterpart is
 /// `a_draft_never_reaches_a_base_count_or_the_base_graph`, which gives a draft
 /// child rows of every kind and then asks those surfaces; a new statement over
@@ -13048,9 +13153,9 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
         census.failures.join("\n")
     );
     assert_eq!(
-        census.sites, 196,
+        census.sites, 194,
         "the engram statement census moved; every new one needs a predicate or a waiver. \
-         80 per backend in mod.rs (the engram read of `DERIVED_ROWS_SQL`, what the reparse compares, is the newest, on the base rows; before it `HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
+         80 in turso's mod.rs and 78 in postgres', whose `DOMAIN_STATS_SQL` counts the unresolved references beside all of them (the engram read of `DERIVED_ROWS_SQL`, what the reparse compares, is the newest, on the base rows; before it `HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
          `ENGRAM_ROWS_UNDER_REFLECTIONS_SQL` and `HAS_ENGRAM_ROWS_SQL`, are the newest, \
          both on the base rows; before them the `LIMIT 1` probe of `folder_holds_other`, \
          on the base rows; before it the path listing of `overlay_paths`, on \
