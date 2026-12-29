@@ -3,8 +3,8 @@
 #
 # 1. A Swarm does not build. Build the runner image, push it to your registry
 #    and name it in RUNNER_IMAGE below:
-#      docker build -t registry.example.com/crystalline-runner:0.42.0 ../runner
-#      docker push registry.example.com/crystalline-runner:0.42.0
+#      docker build -t registry.example.com/crystalline-runner:0.42.1 ../runner
+#      docker push registry.example.com/crystalline-runner:0.42.1
 # 2. Put the two tokens into the Swarm's secrets. `-` reads the token from the
 #    keyboard: paste it, press Enter and then Ctrl-D.
 #      docker secret create crystalline-token -
@@ -15,7 +15,7 @@
 # 4. Start it, in this folder. `docker stack` does not read .env, so give the
 #    values here:
 #      CRYSTALLINE_HOST=crystalline.example.com \
-#      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.0 \
+#      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.1 \
 #        docker stack deploy --with-registry-auth -c stack.yaml crystalline-loops
 #
 # A Swarm cannot change a secret or a config. For a new token, remove the stack

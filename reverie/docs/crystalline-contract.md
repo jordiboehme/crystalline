@@ -32,6 +32,9 @@ changed since v0.41.0. What moved for the runner is the optional `usage` of the 
 `SignInAgain`; `is_refusal` counts neither, so the choice about a 401 stays as it is. The prompts say more about names of
 people, and the server sends them. Every other fact below is the same, and the line numbers are still those of v0.40.2.
 
+Read against v0.42.1 on 2026-12-29: none of the files named below changed since v0.42.0. Every fact below is the same,
+and the line numbers are still those of v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).

@@ -25,7 +25,7 @@
 # older than 0.42.0 does not report what a run used. Claude Code 2.1.355 is
 # the version the runner's flags were checked against.
 
-ARG CRYSTALLINE_TAG=0.42.0
+ARG CRYSTALLINE_TAG=0.42.1
 FROM ghcr.io/jordiboehme/crystalline:${CRYSTALLINE_TAG} AS crystalline
 
 FROM node:24-bookworm-slim
