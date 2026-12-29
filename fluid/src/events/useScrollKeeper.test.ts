@@ -109,6 +109,22 @@ describe("the scroll keeper", () => {
     );
   });
 
+  it("passes over the ids inside a drawing", () => {
+    // A marker in `defs` is not drawn: its box is all zeros, so it always
+    // looks like the element nearest to the top.
+    const root = layout([["late", 900]], 300);
+    const figure = document.createElement("figure");
+    figure.id = "chart";
+    figure.getBoundingClientRect = () => rect(-50, 50);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = '<defs><marker id="arrow"></marker></defs>';
+    figure.append(svg);
+    root.prepend(figure);
+    expect(captureAnchor(root, { scrollY: 300, innerHeight: 600 }).id).toBe(
+      "chart",
+    );
+  });
+
   it("finds an anchor whose id a CSS selector could not spell", () => {
     // Heading slugs come from prose: a leading digit or a dot is an id a
     // browser accepts and a bare `#id` selector does not.

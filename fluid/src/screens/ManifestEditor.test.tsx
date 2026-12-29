@@ -669,7 +669,11 @@ describe("the MANIFEST editor", () => {
     );
     serveEditor();
     renderApp("/d/eng/manifest/edit");
-    expect(await screen.findByText(/unsaved draft/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /unsaved draft .* from 2026-08-(08|09|10) \d\d:\d\d is on/i,
+      ),
+    ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Restore draft" }),
     );

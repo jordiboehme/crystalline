@@ -176,6 +176,8 @@ export default function GrantedDraft(): ReactElement {
           permalink: opened.permalink,
         });
       }
+      // The button that was pressed goes away, and the text takes typing now.
+      textRef.current?.focus({ preventScroll: true });
     },
     onError: (error: Error) => {
       setProblem(error);
@@ -360,10 +362,6 @@ export default function GrantedDraft(): ReactElement {
           link again.
         </p>
       )}
-      {notice && !problem && !dirty && !save.isPending && (
-        <p className="text-sm text-slate-500 dark:text-slate-400">{notice}</p>
-      )}
-
       <textarea
         ref={textRef}
         aria-label={`${personLabel(draft.owner, draft.owner_display)}'s draft of ${draft.path}`}
@@ -377,6 +375,12 @@ export default function GrantedDraft(): ReactElement {
         rows={24}
         className="w-full rounded border border-slate-300 bg-transparent p-2 font-mono text-sm focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:border-slate-700 dark:focus-visible:ring-accent-400"
       />
+      {/* Under the text: it goes with the next key, and the text stays put. */}
+      {notice && !problem && !dirty && !save.isPending && (
+        <p className="text-sm text-slate-500 first-letter:uppercase dark:text-slate-400">
+          {notice}
+        </p>
+      )}
       {guard.leaving && (asked || overdue) && (
         <ConfirmLeaveDialog
           text={textRef}

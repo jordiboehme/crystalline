@@ -17,7 +17,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement, RefObject } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { absoluteUrl } from "../base";
 import {
@@ -32,6 +32,7 @@ import { useReturnFocus } from "../useReturnFocus";
 import { BUTTON, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useMutationOnce } from "../query/useMutationOnce";
+import { ShownOnce } from "../screens/AdminParts";
 
 export interface DraftLinkDialogProps {
   /** The domain the draft lives in. */
@@ -51,6 +52,7 @@ export function DraftLinkDialog({
 }: DraftLinkDialogProps): ReactElement {
   const { onCloseAutoFocus } = useReturnFocus(opener);
   const queryClient = useQueryClient();
+  const create = useRef<HTMLButtonElement>(null);
   const [minted, setMinted] = useState<string | null>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
 
@@ -99,7 +101,7 @@ export function DraftLinkDialog({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
         <Dialog.Content
           onCloseAutoFocus={onCloseAutoFocus}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <Dialog.Title className="text-base font-semibold">
             Share this draft
@@ -119,16 +121,18 @@ export function DraftLinkDialog({
           )}
 
           {minted && (
-            <div className="mt-3 rounded border border-accent-300 bg-accent-50 p-2 dark:border-accent-700 dark:bg-accent-950">
-              <p className="text-sm">
-                Copy this link now. It is readable here and never again.
-              </p>
-              <code
-                className="mt-1 block break-all text-xs"
-                data-testid="minted-link"
-              >
-                {absoluteUrl(`/draft/${minted}`)}
-              </code>
+            <div className="mt-3">
+              <ShownOnce
+                // A second link takes the focus as the first one did.
+                key={minted}
+                label="Link to this draft"
+                copyLabel="Copy the link"
+                value={absoluteUrl(`/draft/${minted}`)}
+                onDone={() => {
+                  setMinted(null);
+                  create.current?.focus();
+                }}
+              />
             </div>
           )}
 
@@ -186,6 +190,7 @@ export function DraftLinkDialog({
               Close
             </button>
             <button
+              ref={create}
               type="button"
               {...waiting(mint.isPending)}
               onClick={() => {

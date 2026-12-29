@@ -554,9 +554,12 @@ const drawing = ViewPlugin.fromClass(
 
 const theme = EditorView.baseTheme({
   ".cm-footnote-ref": {
+    // As the page draws it: `super` stands on the line's own height here.
     fontSize: "0.75em",
     lineHeight: "0",
-    verticalAlign: "super",
+    position: "relative",
+    top: "-0.5em",
+    verticalAlign: "baseline",
   },
   ".cm-footnote-button": {
     all: "unset",

@@ -223,6 +223,7 @@ function CalloutSegment({
           <DropdownMenu.Content
             align="start"
             sideOffset={6}
+            collisionPadding={8}
             className={MENU_CLASSES}
             // The bar's discipline: back to the buffer when the menu closes.
             onCloseAutoFocus={(event) => {
@@ -485,7 +486,8 @@ export function EditorToolbar({
   // On the reading column the bar is one row on a phone, on purpose: it
   // scrolls, and a fade says which side goes on. From md up it wraps, so a
   // context segment (a callout's kind and fold, a label's colours) stands in
-  // view where the caret asks for it.
+  // view where the caret asks for it. A low window, as a phone on its side,
+  // keeps the one row: a second one would take the room the text needs.
   return (
     <div
       role="toolbar"
@@ -498,10 +500,10 @@ export function EditorToolbar({
       }
     >
       <ScrollRow
-        fade="from-canvas md:hidden"
+        fade="from-canvas [@media(min-height:30rem)]:md:hidden"
         className={
           bare
-            ? "flex-nowrap overflow-x-auto overscroll-x-contain py-1.5 md:flex-wrap md:overflow-x-visible"
+            ? "flex-nowrap overflow-x-auto overscroll-x-contain py-1.5 [@media(min-height:30rem)]:md:flex-wrap [@media(min-height:30rem)]:md:overflow-x-visible"
             : "flex-wrap px-1.5 py-1"
         }
       >
@@ -647,6 +649,7 @@ export function EditorToolbar({
                 <DropdownMenu.Content
                   align="start"
                   sideOffset={6}
+                  collisionPadding={8}
                   className={MENU_CLASSES}
                   // The heading menu's discipline, for the same reason: Radix
                   // hands focus back to the trigger on close, and this bar
@@ -743,6 +746,7 @@ export function EditorToolbar({
                 <DropdownMenu.Content
                   align="start"
                   sideOffset={6}
+                  collisionPadding={8}
                   className={MENU_CLASSES}
                   // The heading menu's discipline, for the same reason: Radix
                   // hands focus back to the trigger on close, and this bar

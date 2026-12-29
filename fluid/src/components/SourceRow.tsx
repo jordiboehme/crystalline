@@ -49,7 +49,9 @@ export function SourceRow({
   );
   return (
     // The row wraps, so a long title does not break the words beside it.
-    <li className={`flex flex-wrap items-center gap-x-2 ${className}`}>
+    <li
+      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${className}`}
+    >
       {source.webUrl !== null ? (
         <a
           href={source.webUrl}

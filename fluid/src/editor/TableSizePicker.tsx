@@ -202,6 +202,7 @@ export function TableSizePicker({
         <Popover.Content
           align="start"
           sideOffset={6}
+          collisionPadding={8}
           // The shared menu surface exactly as it is, minimum width included:
           // a `min-w-0` written after it would be the same cascade trap the
           // cell faces avoid - Tailwind emits `.min-w-48` after `.min-w-0`, so

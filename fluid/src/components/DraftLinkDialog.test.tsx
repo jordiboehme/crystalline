@@ -74,16 +74,24 @@ describe.each([
     await user.click(
       await screen.findByRole("button", { name: "Create link" }),
     );
-    await waitFor(() => {
-      expect(screen.getByTestId("minted-link")).toHaveTextContent(
-        "/draft/dl_secret",
-      );
+    const link = await screen.findByRole("textbox", {
+      name: "Link to this draft",
     });
+    expect((link as HTMLInputElement).value).toMatch(/\/draft\/dl_secret$/);
+    expect(link).toHaveFocus();
     expect(
-      screen.getByText(
-        "Copy this link now. It is readable here and never again.",
-      ),
+      screen.getByText("Copy it now. It is not shown again."),
     ).toBeInTheDocument();
+    const written = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    await user.click(screen.getByRole("button", { name: "Copy the link" }));
+    expect(written).toHaveBeenCalledWith(
+      expect.stringMatching(/\/draft\/dl_secret$/),
+    );
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue(/dl_secret/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Create link" })).toHaveFocus();
   });
 
   it("names who is holding a link and takes it back", async () => {

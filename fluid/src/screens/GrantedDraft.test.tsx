@@ -311,6 +311,11 @@ describe("what the page says about saving", () => {
     return event.defaultPrevented;
   }
 
+  it("gives the focus to the text after a join", async () => {
+    const { buffer } = await joinedPage();
+    expect(buffer).toHaveFocus();
+  });
+
   it("typing after a save says there are unsaved changes", async () => {
     const { user, buffer } = await joinedPage();
     await user.type(buffer, "!");

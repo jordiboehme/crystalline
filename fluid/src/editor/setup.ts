@@ -19,6 +19,7 @@ import { tags } from "@lezer/highlight";
 import { codeLanguageFor } from "./codeLanguage";
 import { dialectGrammar } from "./dialectHighlight";
 import { mainShiftedZRedo } from "./undoStack";
+import { belowStickyBars } from "./visibleWindow";
 
 /**
  * Round-trip the document's own line endings. CodeMirror splits an incoming
@@ -262,6 +263,15 @@ export const documentLanguage: Extension = markdown({
 });
 
 /**
+ * Keeps the caret out from under the app header and the toolbar: a scroll to
+ * it, by an arrow key too, stops below them and not at the window's edge.
+ */
+export const clearOfStickyBars = EditorView.coveredMargins.of((view) => ({
+  top: belowStickyBars(view.dom),
+  elt: view.dom,
+}));
+
+/**
  * Everything an editor surface starts from.
  *
  * `history` is a switch rather than a fixture because a co-editing buffer has
@@ -287,6 +297,7 @@ export function baseExtensions(
       ...searchKeymap,
     ]),
     EditorView.lineWrapping,
+    clearOfStickyBars,
     documentLanguage,
     syntaxHighlighting(editorHighlight),
     editorTheme(dark),

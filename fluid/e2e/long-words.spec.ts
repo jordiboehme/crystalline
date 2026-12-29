@@ -10,7 +10,7 @@
  * way (`bash fluid/e2e/run-smoke.sh e2e/long-words.spec.ts`).
  */
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 
 const USER = process.env.FLUID_E2E_USER ?? "smoke";
@@ -95,6 +95,19 @@ async function expectTableScrollsAlone(page: Page): Promise<void> {
   expect(size.cell).toBeGreaterThanOrEqual(size.word);
 }
 
+/** The text stands on one line, and beside nothing it lies under. */
+async function expectOneLine(text: Locator): Promise<void> {
+  await expect(text).toBeVisible();
+  const lines = await text.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set(
+      [...range.getClientRects()].map((rect) => Math.round(rect.top)),
+    ).size;
+  });
+  expect(lines).toBe(1);
+}
+
 /** What a test made, taken away after it. */
 const undo: ((page: Page, token: string) => Promise<void>)[] = [];
 
@@ -139,6 +152,60 @@ test("an engram with long words fits a phone, and its table scrolls alone", asyn
   ).toBeVisible();
   await expectTableScrollsAlone(page);
   await expectNoSidewaysScroll(page, "the engram");
+
+  // Copied or refused: either answer keeps to one line beside the address.
+  await page
+    .getByRole("button", { name: "Copy crystalline:// address" })
+    .click();
+  const answer = page.getByRole("status", { name: "Copy address result" });
+  await expect(answer).toHaveText(/^Cop/);
+  await expectOneLine(answer);
+  await expectNoSidewaysScroll(page, "the engram after a copy");
+});
+
+test("a domain name beside a long source title stays on one line", async ({
+  page,
+}) => {
+  const title = "What the night shift writes down before the tide turns again";
+  await page.route(
+    `**/api/v1/domains/${PAGES}/reflections/guides/welcome.md`,
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replaceAll(
+        '"title":"Tide Tables"',
+        `"title":"${title}"`,
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+  await page.goto(`d/${PAGES}/reflection/guides/welcome.md`);
+  await page
+    .getByRole("button", { name: /^\d+ sources? for Night deploys$/ })
+    .click();
+  const link = page.getByRole("link", { name: title });
+  const row = page.getByRole("listitem").filter({ has: link });
+  await expectOneLine(row.locator("> span[aria-hidden]").first());
+  await expectNoSidewaysScroll(page, "the sources");
+});
+
+test("a dialog scrolls in a low window, and its buttons can be reached", async ({
+  page,
+}) => {
+  // A phone on its side.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(`d/${DOMAIN}`);
+  const open = page.getByRole("button", { name: "New engram" }).first();
+  await open.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Title", { exact: true }).fill("Low window");
+  const box = await dialog.boundingBox();
+  expect(box?.y).toBeGreaterThanOrEqual(0);
+  expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(390);
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await create.focus();
+  await expect(create).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
 });
 
 test("a Reflection page with long words fits a phone, and so does Review", async ({

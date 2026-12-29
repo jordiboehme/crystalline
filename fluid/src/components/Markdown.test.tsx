@@ -1667,6 +1667,8 @@ describe("footnotes and code copy", () => {
     expect(label).not.toHaveClass("text-prose-h2");
     const back = notes?.querySelector('a[href*="fnref-1"]');
     expect(back?.getAttribute("href")).toMatch(/#user-content-.*fnref-1$/);
+    // With the sign that asks for text: some systems draw it as an emoji.
+    expect(back?.textContent).toBe("\u21a9\ufe0e");
     for (const link of [ref, back]) {
       const id = link?.getAttribute("href")?.split("#")[1] ?? "";
       expect(container.querySelector(`[id="${id}"]`)).not.toBeNull();

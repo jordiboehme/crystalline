@@ -9,6 +9,7 @@
  * editing a page that now 404s.
  */
 
+import { formatInstant } from "../format";
 import { usePageTitle } from "../usePageTitle";
 import { LOST_FIELD_TEXT, settleFieldDraft } from "../editor/diagram/draws";
 import type { Extension } from "@codemirror/state";
@@ -1470,8 +1471,10 @@ function Surface({
             <aside role="note" className={AMBER_BANNER}>
               <span>
                 An unsaved draft of this engram from{" "}
-                {session.offeredDraft.savedAt || "an earlier session"} is on
-                this browser.
+                {session.offeredDraft.savedAt
+                  ? formatInstant(session.offeredDraft.savedAt)
+                  : "an earlier session"}{" "}
+                is on this browser.
               </span>
               <button
                 type="button"

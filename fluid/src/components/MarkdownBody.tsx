@@ -414,6 +414,24 @@ function stampFence(code: HastNode, source: string): void {
 }
 
 /**
+ * The way back from a footnote: the arrow asks to be drawn as text, because
+ * some systems draw it as a coloured emoji. A second way back has its number.
+ */
+const footnoteBackContent = (_note: number, nth: number) => [
+  { type: "text" as const, value: "\u21a9\ufe0e" },
+  ...(nth > 1
+    ? [
+        {
+          type: "element" as const,
+          tagName: "sup",
+          properties: {},
+          children: [{ type: "text" as const, value: String(nth) }],
+        },
+      ]
+    : []),
+];
+
+/**
  * The line under the first title, handed to the heading through context and
  * not through the component map or the plugin chain: those are memoised so a
  * changed line cannot remount what the document drew (images, diagrams, an
@@ -1010,7 +1028,8 @@ function preFor(
     }
     return (
       <div className="group breakout relative my-4">
-        <pre className="overflow-x-auto rounded bg-slate-100 p-3 text-sm dark:bg-slate-900">
+        {/* Without a pointer "Copy" always shows, so it gets its own line. */}
+        <pre className="overflow-x-auto rounded bg-slate-100 p-3 text-sm dark:bg-slate-900 [@media(hover:none)]:pt-8 print:pt-3">
           {children}
         </pre>
         <CopyCode text={source.replace(/\n$/, "")} />
@@ -1974,7 +1993,10 @@ export default function MarkdownBody({
       rehypePlugins={rehypePlugins}
       components={componentMap}
       urlTransform={urlTransform}
-      remarkRehypeOptions={{ clobberPrefix: `user-content-${noteScope}-` }}
+      remarkRehypeOptions={{
+        clobberPrefix: `user-content-${noteScope}-`,
+        footnoteBackContent,
+      }}
     >
       {shown}
     </ReactMarkdown>

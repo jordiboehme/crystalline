@@ -18,6 +18,7 @@
  * buffer.
  */
 
+import { formatInstant } from "../format";
 import { usePageTitle } from "../usePageTitle";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -624,8 +625,10 @@ function EditorSurface({
         >
           <span>
             An unsaved draft of this MANIFEST from{" "}
-            {session.offeredDraft.savedAt || "an earlier session"} is on this
-            browser.
+            {session.offeredDraft.savedAt
+              ? formatInstant(session.offeredDraft.savedAt)
+              : "an earlier session"}{" "}
+            is on this browser.
           </span>
           <button
             type="button"

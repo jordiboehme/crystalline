@@ -2329,7 +2329,12 @@ describe("the engram editor", () => {
     );
     serveEditor();
     renderApp("/d/eng/edit/alpha");
-    expect(await screen.findByText(/unsaved draft/i)).toBeInTheDocument();
+    // The reader's own clock, and no stored timestamp.
+    expect(
+      await screen.findByText(
+        /unsaved draft .* from 2026-08-(08|09|10) \d\d:\d\d is on/i,
+      ),
+    ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Restore draft" }),
     );
@@ -2499,7 +2504,7 @@ describe("the engram editor", () => {
     expect(screen.getByText(/Somebody else's rule\./)).toBeInTheDocument();
     // The refusal itself, in the server's words.
     expect(
-      screen.getByText(/stale edit: engram changed since it was read/),
+      screen.getByText("Nothing is lost yet. Pick the version to keep."),
     ).toBeInTheDocument();
   });
 

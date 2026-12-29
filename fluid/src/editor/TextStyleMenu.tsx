@@ -98,7 +98,7 @@ function ConfirmHeadingDialog({
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
         <AlertDialog.Content
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
           {...layer}
           // React hands a portal's events to the tree it was rendered in:
           // the bar's own mousedown guard is for its verbs, not this dialog.
@@ -210,6 +210,7 @@ export function TextStyleMenu({
     <DropdownMenu.Content
       align="start"
       sideOffset={6}
+      collisionPadding={8}
       className={MENU_CLASSES}
       {...layer}
       // Radix hands focus back to the trigger when the menu closes, which

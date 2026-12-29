@@ -144,3 +144,23 @@ describe("the editor's face", () => {
     rawView.destroy();
   });
 });
+
+describe("the caret under the sticky bars", () => {
+  it("is scrolled clear of the formatting toolbar", () => {
+    const page = document.createElement("div");
+    const toolbar = document.createElement("div");
+    toolbar.setAttribute("role", "toolbar");
+    toolbar.setAttribute("aria-label", "Formatting");
+    toolbar.getBoundingClientRect = () => new DOMRect(0, 56, 600, 45);
+    const parent = document.createElement("div");
+    page.append(toolbar, parent);
+    document.body.append(page);
+    const view = new EditorView({ state: open("text"), parent });
+    const covered = view.state
+      .facet(EditorView.coveredMargins)
+      .map((margin) => margin(view)?.top);
+    expect(covered).toContain(101);
+    view.destroy();
+    page.remove();
+  });
+});
