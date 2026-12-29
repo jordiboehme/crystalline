@@ -747,7 +747,10 @@ impl Engine {
             )));
         };
         let state_dir = self.origin_state_dir(domain)?;
-        if let Some(unshared) = crate::origin::unshared_work(&root, &state_dir)
+        let unshared = crystalline_remote::walk::WalkContext::default()
+            .off_runtime(move || crate::origin::unshared_work(&root, &state_dir))
+            .await?;
+        if let Some(unshared) = unshared
             && !unshared.paths.is_empty()
         {
             return Err(EngineError::Conflict(format!(

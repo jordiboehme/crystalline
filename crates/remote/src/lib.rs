@@ -44,6 +44,7 @@ pub mod token;
 pub mod tree;
 mod unanswered;
 pub mod vault;
+pub mod walk;
 
 pub use error::RemoteError;
 pub use fanout::{

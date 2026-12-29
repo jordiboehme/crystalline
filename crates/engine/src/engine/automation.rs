@@ -2022,8 +2022,7 @@ impl Engine {
                 })
                 .collect());
         }
-        let (_, _, _, local) =
-            self.team_local_changes(domain, self.reflection_mode(domain).await?)?;
+        let (_, _, _, local) = self.team_local_changes(domain, None).await?;
         Ok(local
             .substantive()
             .map(|change| PathChecksum {

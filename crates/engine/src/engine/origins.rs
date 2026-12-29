@@ -4,6 +4,7 @@ use crate::params::Readers;
 use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
 use crystalline_remote::changes::LocalChanges;
+use crystalline_remote::walk::WalkContext;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
 /// it does not say who may read the domain. Access there follows GitHub, so
@@ -25,6 +26,17 @@ const SHARED_ON_PRIVATE: &str =
 /// The note a connect carries when it was given readers on an instance
 /// without a GitHub App.
 const READERS_IGNORED: &str = "this instance has no GitHub App, so readers was ignored: who may read this domain follows this instance's own accounts, as for any other domain";
+
+/// A domain's origin lock, taken by an operation that also reads the domain's
+/// tree. Shared with every walk it makes, so the lock is free again only when
+/// the operation is over and the last walk has ended, also when the request
+/// was dropped in between.
+pub(super) type OriginGuard = Arc<tokio::sync::OwnedMutexGuard<()>>;
+
+/// The context of the walks an operation makes while it holds `held`.
+pub(super) fn walks_under(held: &OriginGuard) -> WalkContext {
+    WalkContext::default().holding(held.clone())
+}
 
 /// What a connect does about who may read the domain; see
 /// [`Engine::connect_readers`].
@@ -440,7 +452,7 @@ impl Engine {
         };
 
         let lock = self.origin_lock(&domain_name);
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
 
         // Re-read the config under the lock. A connect that raced ahead of us
         // - a timed-out client's first attempt, still downloading when our
@@ -519,15 +531,17 @@ impl Engine {
             super::root_pin::prepare_default_root(domains_root)?;
         }
         progress_at(1, &format!("downloading {repo}"));
-        let report = ops::subscribe(
+        let subscribed = ops::subscribe(
             provider.as_ref(),
             &spec,
             &root,
             &state_dir,
             subscribed_reflection_mode,
-        )
-        .await
-        .inspect_err(|e| self.drop_github_credential_on_auth(e))?;
+        );
+        let report = walks_under(&held)
+            .scope(subscribed)
+            .await
+            .inspect_err(|e| self.drop_github_credential_on_auth(e))?;
         progress_at(
             2,
             &format!(
@@ -853,6 +867,7 @@ impl Engine {
         tree: &Path,
         state_dir: &Path,
         files: Option<&[String]>,
+        walks: &WalkContext,
     ) -> Result<Option<TeamMarker>> {
         if self.read_only || self.writes_refused(domain).await {
             return Ok(None);
@@ -873,15 +888,27 @@ impl Engine {
         if declares_team || marked == current {
             return Ok(None);
         }
-        let Some(state) = crystalline_remote::state::OriginState::load(state_dir)? else {
+        let reflection = self.reflection_mode(domain).await?;
+        let (tree, state_dir) = (tree.to_path_buf(), state_dir.to_path_buf());
+        let detected = walks
+            .clone()
+            .off_runtime(move || -> Result<Option<LocalChanges>> {
+                let Some(state) = crystalline_remote::state::OriginState::load(&state_dir)? else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    crystalline_remote::changes::detect_local_changes_against(
+                        &tree,
+                        &ops::unshared_base(&state),
+                        &state_dir,
+                        reflection,
+                    )?,
+                ))
+            })
+            .await??;
+        let Some(local) = detected else {
             return Ok(None);
         };
-        let local = crystalline_remote::changes::detect_local_changes_against(
-            tree,
-            &ops::unshared_base(&state),
-            state_dir,
-            self.reflection_mode(domain).await?,
-        )?;
         let changed: Vec<&str> = local
             .changes
             .iter()
@@ -1402,8 +1429,8 @@ impl Engine {
     /// behind `origin_update`'s aggregate loop.
     pub(super) async fn origin_update_one(&self, name: &str, entry: &DomainEntry) -> Result<Value> {
         let lock = self.origin_lock(name);
-        let _guard = lock.lock().await;
-        self.origin_update_held(name, entry).await
+        let held = Arc::new(lock.lock_owned().await);
+        self.origin_update_held(name, entry, &held).await
     }
 
     /// Keep what a pull started by hand ended with as the last result of the
@@ -1418,7 +1445,12 @@ impl Engine {
 
     /// [`Engine::origin_update_one`] for a caller that already holds the
     /// domain's origin lock.
-    async fn origin_update_held(&self, name: &str, entry: &DomainEntry) -> Result<Value> {
+    async fn origin_update_held(
+        &self,
+        name: &str,
+        entry: &DomainEntry,
+        held: &OriginGuard,
+    ) -> Result<Value> {
         // A pull writes the domain's files: only its host pulls, before any
         // file lands. A lock nobody holds, or whose holder went silent, is
         // claimed as a sync claims it.
@@ -1441,13 +1473,13 @@ impl Engine {
                 .flatten()
                 .is_none()
         {
-            return self
-                .bootstrap_env_origin(name, &spec, &root, &state_dir)
-                .await;
+            let bootstrap = self.bootstrap_env_origin(name, &spec, &root, &state_dir);
+            return walks_under(held).scope(bootstrap).await;
         }
 
         let provider = self.resolve_origin_provider()?;
-        let report = ops::pull(provider.as_ref(), &spec, &root, &state_dir)
+        let report = walks_under(held)
+            .scope(ops::pull(provider.as_ref(), &spec, &root, &state_dir))
             .await
             .inspect_err(|e| self.drop_github_credential_on_auth(e))?;
         // Before the sync, which can fail and return here: the paths this pull
@@ -2026,11 +2058,13 @@ impl Engine {
         // A running share holds the lock for as long as it waits on GitHub,
         // which can be minutes: the status then answers from local state at
         // once, without a probe, and says a share runs.
-        let (_guard, share_running) = match lock.try_lock() {
+        let (held, share_running) = match lock.clone().try_lock_owned() {
             Ok(guard) => (Some(guard), false),
             Err(_) if self.share_running_of(name) => (None, true),
-            Err(_) => (Some(lock.lock().await), false),
+            Err(_) => (Some(lock.lock_owned().await), false),
         };
+        let held: Option<OriginGuard> = held.map(Arc::new);
+        let walks = held.as_ref().map(walks_under).unwrap_or_default();
         let (spec, root, state_dir) = self.origin_spec_for(name, entry)?;
         // The mode in effect, as share changes use it: the count and the
         // detail below agree with the change list while a switch is pending.
@@ -2094,7 +2128,9 @@ impl Engine {
             }
             let (root, state_dir) = (root.clone(), state_dir.clone());
             Some(
-                tokio::task::spawn_blocking(move || origin::unshared_work(&root, &state_dir))
+                walks
+                    .clone()
+                    .off_runtime(move || origin::unshared_work(&root, &state_dir))
                     .await
                     .ok()
                     .flatten()
@@ -2155,16 +2191,15 @@ impl Engine {
             }
             value
         };
-        match ops::status_with_changes(
+        let probed = ops::status_with_changes(
             &spec,
             &root,
             &state_dir,
             probe.as_deref(),
             settle_owed_link,
             reflection,
-        )
-        .await
-        {
+        );
+        match walks.clone().scope(probed).await {
             Ok((report, changes)) => Ok(with_out_of_band(
                 origin::status_report_json(
                     name,
@@ -2189,15 +2224,15 @@ impl Engine {
                 // credential here too; the retry below runs probe-free, so
                 // status still comes back offline.
                 self.drop_github_credential_on_auth(&e);
-                let (report, changes) = ops::status_with_changes(
+                let offline = ops::status_with_changes(
                     &spec,
                     &root,
                     &state_dir,
                     None,
                     settle_owed_link,
                     reflection,
-                )
-                .await?;
+                );
+                let (report, changes) = walks.clone().scope(offline).await?;
                 Ok(with_out_of_band(
                     origin::status_report_json(
                         name,
@@ -2344,7 +2379,7 @@ impl Engine {
             // for: one serial tick must not stop every other domain's pull.
             // It is due again on the next heartbeat.
             let lock = self.origin_lock(&name);
-            let Ok(_held) = lock.try_lock() else {
+            let Ok(held) = lock.try_lock_owned().map(Arc::new) else {
                 tracing::debug!(
                     domain = %name,
                     "origin poll: a share or another origin operation is running; skipped until the next heartbeat"
@@ -2356,7 +2391,7 @@ impl Engine {
             // This poll writes its own WARN while a domain fails, with
             // GitHub's answer in it, so each answer is logged at DEBUG.
             let pulled = crystalline_remote::github::answers_logged_quietly(
-                self.origin_update_held(&name, &entry),
+                self.origin_update_held(&name, &entry, &held),
             )
             .await;
             match pulled {
@@ -2745,7 +2780,8 @@ impl Engine {
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         let lock = self.origin_lock_registered(domain)?;
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
+        let walks = walks_under(&held);
         let (spec, root, state_dir) = self.origin_spec_for_domain(domain)?;
         // The policy, read off the REAL folder and never off the tree the
         // share detects in: in review mode that tree holds the actor's own
@@ -2764,7 +2800,7 @@ impl Engine {
         let mut marker: Option<TeamMarker> = None;
         if drafting.is_none() {
             match self
-                .plan_team_marker(domain, &root, &state_dir, files)
+                .plan_team_marker(domain, &root, &state_dir, files, &walks)
                 .await
             {
                 Ok(Some(plan)) => match self.write_team_marker(domain, &root, &plan.marked).await {
@@ -2789,17 +2825,16 @@ impl Engine {
         // the index and on nobody's disk, so the tree `ops` detects against is
         // staged here. `None` is a domain that takes changes directly, whose
         // share is the folder walk it always was.
-        let staging = self
-            .overlay_share_tree(
-                domain,
-                drafting.as_deref(),
-                provider.as_ref(),
-                (&spec, &root, &state_dir),
-                acting.as_deref(),
-                ops::BranchCleanup::Defer,
-                SharePass::Everyone,
-            )
-            .await?;
+        let staged = self.overlay_share_tree(
+            domain,
+            drafting.as_deref(),
+            provider.as_ref(),
+            (&spec, &root, &state_dir),
+            acting.as_deref(),
+            ops::BranchCleanup::Defer,
+            SharePass::Everyone,
+        );
+        let staging = walks.clone().scope(staged).await?;
         // Somebody else's proposal is open: this share waits for it, read
         // after the pull above so one the forge merged or closed is gone.
         if let Some(who) = drafting.as_deref()
@@ -2832,7 +2867,10 @@ impl Engine {
         // folder moves only when the team merges it.
         if let Some(prepared) = staging.as_ref() {
             let tree = prepared.staging.root();
-            match self.plan_team_marker(domain, tree, &state_dir, files).await {
+            match self
+                .plan_team_marker(domain, tree, &state_dir, files, &walks)
+                .await
+            {
                 Ok(Some(plan)) => match write_file(&tree.join(MANIFEST_PATH), &plan.marked) {
                     Ok(()) => marker = Some(plan),
                     Err(e) => tracing::warn!(
@@ -2868,7 +2906,7 @@ impl Engine {
             Some(who) => self.case_only_moves(domain, who, &state_dir).await?,
             None => Vec::new(),
         };
-        match ops::propose(
+        let proposed = ops::propose(
             share_provider,
             &spec,
             detect_in,
@@ -2891,10 +2929,13 @@ impl Engine {
                 // engrams still under `reflections/` until they move out.
                 reflection: self.reflection_mode(domain).await?,
             },
-        )
-        .await
-        .inspect_err(|e| self.drop_github_credential_on_auth(e))
-        .inspect(|_| crystalline_remote::progress::enter(ShareStep::Recording))
+        );
+        match walks
+            .clone()
+            .scope(proposed)
+            .await
+            .inspect_err(|e| self.drop_github_credential_on_auth(e))
+            .inspect(|_| crystalline_remote::progress::enter(ShareStep::Recording))
         {
             Ok(outcome) => {
                 let mut receipt = origin::propose_outcome_json(&outcome);
@@ -3767,7 +3808,8 @@ impl Engine {
         self.refuse_read_only_flag(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         let lock = self.origin_lock_registered(domain)?;
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
+        let walks = walks_under(&held);
         let (spec, root, state_dir) = self.origin_spec_for_domain(domain)?;
         // Read exactly where the share reads it, and for the same reason: off
         // the folder the team reviewed, never off the tree the preview detects
@@ -3802,17 +3844,16 @@ impl Engine {
         // planned against the folder would promise a share of files nobody
         // drafted (see `Engine::overlay_share_tree`). Its pass writes only the
         // caller's own drafts, since a preview is a question about those.
-        let staging = self
-            .overlay_share_tree(
-                domain,
-                drafting.as_deref(),
-                provider.as_ref(),
-                (&spec, &root, &state_dir),
-                acting.as_deref(),
-                ops::BranchCleanup::Defer,
-                pass,
-            )
-            .await?;
+        let staged = self.overlay_share_tree(
+            domain,
+            drafting.as_deref(),
+            provider.as_ref(),
+            (&spec, &root, &state_dir),
+            acting.as_deref(),
+            ops::BranchCleanup::Defer,
+            pass,
+        );
+        let staging = walks.clone().scope(staged).await?;
         // The share's own wait for somebody else's open proposal, read after
         // the same pull, and answered in the plan so the changes still show.
         let anothers = match drafting.as_deref() {
@@ -3838,7 +3879,7 @@ impl Engine {
             .as_ref()
             .map(|prepared| prepared.conflicts.clone())
             .unwrap_or_default();
-        let mut plan = ops::propose_preview(
+        let planned = ops::propose_preview(
             preview_provider,
             &spec,
             detect_in,
@@ -3860,10 +3901,13 @@ impl Engine {
                 // engrams still under `reflections/` until they move out.
                 reflection: self.reflection_mode(domain).await?,
             },
-        )
-        .await
-        .inspect_err(|e| self.drop_github_credential_on_auth(e))
-        .map_err(|e| enrich_write_error(e, acting.as_deref(), &spec.repo))?;
+        );
+        let mut plan = walks
+            .clone()
+            .scope(planned)
+            .await
+            .inspect_err(|e| self.drop_github_credential_on_auth(e))
+            .map_err(|e| enrich_write_error(e, acting.as_deref(), &spec.repo))?;
         self.index_what_the_share_pull_applied(domain, "previewing a share")
             .await;
         // Provenance preselection is a guess at whose work a mixed delta holds,
@@ -3906,7 +3950,7 @@ impl Engine {
         // in its change list: the folder does not hold it yet, and the
         // change list is what a person ticks and discards.
         if let Ok(Some(_)) = self
-            .plan_team_marker(domain, detect_in, &state_dir, files)
+            .plan_team_marker(domain, detect_in, &state_dir, files, &walks)
             .await
         {
             plan["team_marker"] = team_marker_json();
@@ -3953,7 +3997,7 @@ impl Engine {
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         let lock = self.origin_lock_registered(domain)?;
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
         let (spec, root, state_dir) = self.origin_spec_for_domain(domain)?;
         // Whose withdrawal this is, on a domain that reviews changes - and the
         // refusal an agent with no identity gets, in the words every draft verb
@@ -3977,7 +4021,7 @@ impl Engine {
         };
         let (provider, login) = self.resolve_share_provider(&actor, &spec.repo).await?;
         let acting = self.personal_write_login(login.as_deref());
-        let mut report = ops::withdraw(
+        let withdrawn = ops::withdraw(
             provider.as_ref(),
             &spec,
             &root,
@@ -3993,10 +4037,12 @@ impl Engine {
             // is still pending. Once it is in effect, the revert leaves the
             // files under `reflections/` alone.
             self.reflection_mode(domain).await?,
-        )
-        .await
-        .inspect_err(|e| self.drop_github_credential_on_auth(e))
-        .map_err(|e| enrich_write_error(e, acting.as_deref(), &spec.repo))?;
+        );
+        let mut report = walks_under(&held)
+            .scope(withdrawn)
+            .await
+            .inspect_err(|e| self.drop_github_credential_on_auth(e))
+            .map_err(|e| enrich_write_error(e, acting.as_deref(), &spec.repo))?;
 
         if drafting.is_some() {
             // The proposal is gone from the chain, so whose it was is no longer
@@ -4198,30 +4244,38 @@ impl Engine {
     }
 
     /// The team-domain walk every method below shares: the origin state, the
-    /// base it detects against and the detected delta. Under no lock; a read
-    /// a beat stale is the promise every offline read here makes.
-    /// `reflection` is the domain's Reflection mode in effect
-    /// ([`Engine::reflection_mode`]), which a plain `fn` cannot read itself.
-    pub(super) fn team_local_changes(
+    /// base it detects against and the detected delta, read on the blocking
+    /// pool. `held` is the domain's origin lock where the caller took it: it
+    /// stays taken until the walk has ended. A listing takes none; a read a
+    /// beat stale is the promise every offline read here makes.
+    pub(super) async fn team_local_changes(
         &self,
         domain: &str,
-        reflection: crystalline_core::ReflectionMode,
+        held: Option<&OriginGuard>,
     ) -> Result<TeamChanges> {
         #[cfg(any(test, feature = "testing"))]
         self.detection_walks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reflection = self.reflection_mode(domain).await?;
         let (_, root, state_dir) = self.origin_spec_for_domain(domain)?;
-        let state = crystalline_remote::state::OriginState::load(&state_dir)?.ok_or_else(|| {
-            EngineError::Invalid(format!("domain '{domain}' has no origin state"))
-        })?;
-        let sources = ops::unshared_sources(&state);
-        let local = crystalline_remote::changes::detect_local_changes_against(
-            &root,
-            &ops::tip_stamps(&sources),
-            &state_dir,
-            reflection,
-        )?;
-        Ok((root, state_dir, sources, local))
+        let name = domain.to_string();
+        held.map(walks_under)
+            .unwrap_or_default()
+            .off_runtime(move || -> Result<TeamChanges> {
+                let state =
+                    crystalline_remote::state::OriginState::load(&state_dir)?.ok_or_else(|| {
+                        EngineError::Invalid(format!("domain '{name}' has no origin state"))
+                    })?;
+                let sources = ops::unshared_sources(&state);
+                let local = crystalline_remote::changes::detect_local_changes_against(
+                    &root,
+                    &ops::tip_stamps(&sources),
+                    &state_dir,
+                    reflection,
+                )?;
+                Ok((root, state_dir, sources, local))
+            })
+            .await?
     }
 
     /// The domain's own refusal for a caller that asked about local changes
@@ -4299,8 +4353,7 @@ impl Engine {
                 json!({ "domain": domain, "mode": "review", "changes": changes, "skipped_large": [] }),
             );
         }
-        let (root, state_dir, sources, local) =
-            self.team_local_changes(domain, self.reflection_mode(domain).await?)?;
+        let (root, state_dir, sources, local) = self.team_local_changes(domain, None).await?;
         let mut changes = Vec::new();
         for change in local.substantive() {
             let Some(found) =
@@ -4370,8 +4423,7 @@ impl Engine {
             value["domain"] = json!(domain);
             return Ok(value);
         }
-        let (root, state_dir, sources, local) =
-            self.team_local_changes(domain, self.reflection_mode(domain).await?)?;
+        let (root, state_dir, sources, local) = self.team_local_changes(domain, None).await?;
         let sides = ops::local_change_sides(&root, &state_dir, &sources, &local, path)?
             .ok_or_else(not_a_change)?;
         let mut value = origin::change_detail_json(
@@ -4411,7 +4463,7 @@ impl Engine {
         }
         self.local_changes_need_an_origin(domain)?;
         let lock = self.origin_lock_registered(domain)?;
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
         // A discard puts the domain's files back: only its host does that,
         // refused before any file is touched.
         self.require_file_host(domain, &crate::scope::Scope::Unrestricted)
@@ -4421,7 +4473,7 @@ impl Engine {
             return self.discard_into_overlay(domain, &who, targets).await;
         }
         let (root, state_dir, sources, local) =
-            self.team_local_changes(domain, self.reflection_mode(domain).await?)?;
+            self.team_local_changes(domain, Some(&held)).await?;
         let targets = fill_unguarded(targets, &local);
         // A path whose content an open proposal carries is restored from the
         // local copy a share keeps. Only a proposal shared by an older
@@ -4907,7 +4959,7 @@ impl Engine {
         if is_assets_reserved(path) {
             let resolution = origin::resolution_from(keep, content)?;
             let lock = self.origin_lock_registered(domain)?;
-            let _guard = lock.lock().await;
+            let held = Arc::new(lock.lock_owned().await);
             // In a reviewing domain a resolve by path settles the caller's own
             // draft of the file first, from its own record, as for a page. With
             // no draft of hers there, the folder's conflict at that path is the
@@ -4945,12 +4997,12 @@ impl Engine {
                 }
             }
             return self
-                .resolve_folder_file(domain, path, resolution, &actor)
+                .resolve_folder_file(domain, path, resolution, &actor, &held)
                 .await;
         }
         let resolution = origin::resolution_from(keep, content)?;
         let lock = self.origin_lock_registered(domain)?;
-        let _guard = lock.lock().await;
+        let held = Arc::new(lock.lock_owned().await);
         let (_, root, state_dir) = self.origin_spec_for_domain(domain)?;
         // One spelling from here down. A caller who names `notes/plan` and a
         // caller who names `notes/plan.md` mean one engram, and the draft
@@ -5018,7 +5070,9 @@ impl Engine {
         if !self.config.read().unwrap().github_enabled() {
             return Err(RemoteError::NotEnabled.into());
         }
-        let report = ops::resolve(&root, &state_dir, path, resolution)?;
+        let report = walks_under(&held)
+            .scope(ops::resolve(&root, &state_dir, path, resolution))
+            .await?;
         self.index_after_folder_resolve(domain).await?;
         Ok(json!({
             "resolved": report.resolved,
@@ -5060,6 +5114,7 @@ impl Engine {
         path: &str,
         resolution: ops::Resolution<'_>,
         actor: &ShareActor,
+        held: &OriginGuard,
     ) -> Result<Value> {
         if matches!(resolution, ops::Resolution::Merged(_)) {
             return Err(EngineError::Invalid(FILE_NOT_MERGED.to_string()));
@@ -5073,7 +5128,9 @@ impl Engine {
         let theirs = matches!(resolution, ops::Resolution::Theirs);
         let mut kept_file: Option<String> = None;
         if theirs {
-            let sides = ops::conflict_sides(&root, &state_dir, path)?;
+            let sides = walks_under(held)
+                .scope(ops::conflict_sides(&root, &state_dir, path))
+                .await?;
             if let Some(bytes) = sides
                 .folder
                 .filter(|folder| Some(folder) != sides.team.as_ref())
@@ -5095,7 +5152,9 @@ impl Engine {
                 kept_file = Some(file.display().to_string());
             }
         }
-        let report = ops::resolve(&root, &state_dir, path, resolution)?;
+        let report = walks_under(held)
+            .scope(ops::resolve(&root, &state_dir, path, resolution))
+            .await?;
         drop(guard);
         self.index_after_folder_resolve(domain).await?;
         Ok(json!({

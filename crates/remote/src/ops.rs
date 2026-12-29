@@ -15,9 +15,9 @@
 //!
 //! Every function is a plain async library function over a [`Provider`] trait
 //! object and filesystem paths. There is no service, engine or CLI knowledge
-//! here; wiring these into the daemon is a later task. Filesystem work is
-//! synchronous `std::fs`; the caller wraps a whole operation in
-//! `spawn_blocking` as needed. Provider calls are the only await points.
+//! here. Every walk of the working tree reads all of its files, so it runs on
+//! the blocking pool ([`crate::walk`]); the other filesystem work touches single
+//! files and the origin state and is synchronous `std::fs`.
 //!
 //! ## Path spaces
 //!
@@ -48,8 +48,8 @@ use crystalline_core::time::{self, Stamp};
 
 use crate::archive::{extract_repo_subtree, extract_tarball};
 use crate::changes::{
-    LocalChange, LocalChanges, MAX_SHARED_FILE_BYTES, detect_local_changes,
-    detect_local_changes_against,
+    LocalChange, LocalChanges, MAX_SHARED_FILE_BYTES, local_changes_off_runtime,
+    plain_changes_off_runtime,
 };
 use crate::error::RemoteError;
 use crate::merge::{FileMerge, merge_file};
@@ -529,8 +529,14 @@ async fn subscribe_inner(
 
     let engrams = extracted.keys().filter(|p| is_engram_path(p)).count();
     let local_changes = if adopted {
-        detect_local_changes_against(domain_root, &files, state_dir, reflection(domain_root))?
-            .substantive_count()
+        local_changes_off_runtime(
+            domain_root,
+            files.clone(),
+            state_dir,
+            reflection(domain_root),
+        )
+        .await?
+        .substantive_count()
     } else {
         0
     };
@@ -551,6 +557,16 @@ async fn subscribe_inner(
         adopted,
         local_changes,
     })
+}
+
+/// Where the files of `base` lie on this disk: a detection asked for its
+/// spellings ([`LocalChanges::disk_path`]) rather than for what to share.
+async fn files_on_disk(
+    domain_root: &Path,
+    base: &BTreeMap<String, BaseStamp>,
+) -> Result<LocalChanges, RemoteError> {
+    let reflection = declared_reflection_mode(domain_root);
+    plain_changes_off_runtime(domain_root, base.clone(), reflection).await
 }
 
 /// The Reflection mode the MANIFEST at `root` declares, read without the
@@ -1679,19 +1695,9 @@ pub async fn status_with_changes(
 
     // After the probe, not before: a layer the forge just reported declined
     // hands its files back to this count.
-    // The walk reads and hashes every file, which takes minutes on a large
-    // domain: it runs on a blocking thread so the caller's runtime keeps
-    // serving everything else.
-    let local = {
-        let root = domain_root.to_path_buf();
-        let base = unshared_base(&state);
-        let dir = state_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            detect_local_changes_against(&root, &base, &dir, reflection)
-        })
-        .await
-        .map_err(|e| RemoteError::working_tree(".", std::io::Error::other(e)))??
-    };
+    let local =
+        local_changes_off_runtime(domain_root, unshared_base(&state), state_dir, reflection)
+            .await?;
 
     let open_proposals = state
         .proposals
@@ -2063,7 +2069,7 @@ fn chain_is_stacked(state: &OriginState) -> bool {
 
 /// The chain tip: what the working tree would look like if every open layer
 /// were already merged, as a base snapshot manifest
-/// [`detect_local_changes`] can compare against.
+/// [`crate::changes::detect_local_changes`] can compare against.
 ///
 /// This is the base a stacked share detects against, and it is a base rather
 /// than a filter on purpose. A layer must record ITS delta and nothing else:
@@ -2693,7 +2699,7 @@ async fn propose_inner(
             None => state.files.clone(),
         };
         let local = select_share_files(
-            detect_local_changes_against(domain_root, &base, state_dir, options.reflection)?,
+            local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
             options.files,
         )?;
         if local.changes.is_empty() {
@@ -3011,7 +3017,8 @@ pub async fn propose_preview(
     // The direct plan is computed off state alone: nothing in
     // [`preview_as_proposal`] is about a commit onto the connected branch.
     if let ShareRoute::Direct { fall_back } = share_route(&options, &state) {
-        let mut plan = preview_direct(spec, domain_root, domain_name, state_dir, &state, options)?;
+        let mut plan =
+            preview_direct(spec, domain_root, domain_name, state_dir, &state, options).await?;
         if fall_back && matches!(plan.action, PlannedAction::Commit { .. }) {
             plan.note = Some(crate::error::PREVIEW_FALLS_BACK.to_string());
         }
@@ -3031,12 +3038,13 @@ pub async fn propose_preview(
                     own: false,
                 },
                 changes: select_share_files(
-                    detect_local_changes_against(
+                    local_changes_off_runtime(
                         domain_root,
-                        &effective_tip_files(&state),
+                        effective_tip_files(&state),
                         state_dir,
                         options.reflection,
-                    )?,
+                    )
+                    .await?,
                     options.files,
                 )?,
                 effective_title: String::new(),
@@ -3115,7 +3123,7 @@ async fn preview_as_proposal(
             state.files.clone()
         };
         let local = select_share_files(
-            detect_local_changes_against(domain_root, &base, state_dir, options.reflection)?,
+            local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
             options.files,
         )?;
         if !state.conflicts.is_empty() {
@@ -3237,7 +3245,7 @@ async fn preview_as_proposal(
         state.files.clone()
     };
     let local = select_share_files(
-        detect_local_changes_against(domain_root, &base, state_dir, options.reflection)?,
+        local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
         options.files,
     )?;
 
@@ -3463,7 +3471,7 @@ impl<'a> Description<'a> {
 /// with no provider call at all. No stacks probe is made - a direct share
 /// never asks the forge whether it stacks - and the protected-branch answer
 /// is the share's alone, since finding out needs a write.
-fn preview_direct(
+async fn preview_direct(
     spec: &OriginSpec,
     domain_root: &Path,
     domain_name: &str,
@@ -3473,12 +3481,13 @@ fn preview_direct(
 ) -> Result<SharePlan, RemoteError> {
     // Against the chain tip, as the commit does (see [`commit_direct`]).
     let local = select_share_files(
-        detect_local_changes_against(
+        local_changes_off_runtime(
             domain_root,
-            &effective_tip_files(state),
+            effective_tip_files(state),
             state_dir,
             options.reflection,
-        )?,
+        )
+        .await?,
         options.files,
     )?;
     let plan = |action: PlannedAction, effective_title: String| SharePlan {
@@ -3647,12 +3656,13 @@ async fn commit_direct(
     // put them on the branch past their review. With nothing open the tip is
     // the trunk.
     let mut local = select_share_files(
-        detect_local_changes_against(
+        local_changes_off_runtime(
             domain_root,
-            &effective_tip_files(&state),
+            effective_tip_files(&state),
             state_dir,
             options.reflection,
-        )?,
+        )
+        .await?,
         options.files,
     )?;
     if local.changes.is_empty() {
@@ -3747,12 +3757,13 @@ async fn commit_direct(
                     });
                 }
                 local = select_share_files(
-                    detect_local_changes_against(
+                    local_changes_off_runtime(
                         domain_root,
-                        &effective_tip_files(&state),
+                        effective_tip_files(&state),
                         state_dir,
                         options.reflection,
-                    )?,
+                    )
+                    .await?,
                     options.files,
                 )?;
                 if local.changes.is_empty() {
@@ -4739,12 +4750,13 @@ async fn amend_layer(
     // This share's own work is what stands against the chain tip; the layer's
     // recorded files are already proposed and are not it.
     let fresh = select_share_files(
-        detect_local_changes_against(
+        local_changes_off_runtime(
             domain_root,
-            &effective_tip_files(&state),
+            effective_tip_files(&state),
             state_dir,
             options.reflection,
-        )?,
+        )
+        .await?,
         files,
     )?;
     if fresh.changes.is_empty() {
@@ -6318,14 +6330,7 @@ async fn revert_layer_files(
     // The detection a share made, with the Reflection mode in effect: while a
     // switch is pending, the engrams still under `reflections/` were shared
     // and are reverted like any other file.
-    let local = crate::changes::detect_local_changes_with(
-        domain_root,
-        &stamps,
-        crystalline_core::generated_indexes_at(domain_root),
-        reflection,
-        None,
-        None,
-    )?;
+    let local = plain_changes_off_runtime(domain_root, stamps, reflection).await?;
     let targets: Vec<DiscardTarget> = proposal
         .files
         .iter()
@@ -6400,13 +6405,13 @@ async fn revert_layer_files(
 /// [`ResolveReport::resolved`] keep naming the recorded spelling, which is the
 /// one the conflict, the forge and every other surface know.
 ///
-/// The map is [`detect_local_changes`] over the base snapshot, which the pull
+/// The map is [`crate::changes::detect_local_changes`] over the base snapshot, which the pull
 /// that recorded the conflict advanced past it, so the recorded spelling is
 /// still a base entry there and the fold adopts whatever the disk spells it.
 /// That detection walks and hashes the domain, so it is paid only by the arms
 /// that write: [`Resolution::Mine`] keeps the local file untouched and needs
 /// neither the path nor the walk's failure mode.
-pub fn resolve(
+pub async fn resolve(
     domain_root: &Path,
     state_dir: &Path,
     path: &str,
@@ -6432,7 +6437,7 @@ pub fn resolve(
         Resolution::Mine => {}
         Resolution::Theirs => {
             let (_, upstream) = state::read_conflict_files(state_dir, &conflict.id)?;
-            let local = detect_local_changes(domain_root, &state.files)?;
+            let local = files_on_disk(domain_root, &state.files).await?;
             let wt_path = checked_working_path(state_dir, domain_root, local.disk_path(path))?;
             match upstream {
                 Some(bytes) => write_pulled_file(&wt_path, &bytes)?,
@@ -6452,7 +6457,7 @@ pub fn resolve(
             }
         }
         Resolution::Merged(content) => {
-            let local = detect_local_changes(domain_root, &state.files)?;
+            let local = files_on_disk(domain_root, &state.files).await?;
             let wt_path = checked_working_path(state_dir, domain_root, local.disk_path(path))?;
             write_pulled_file(&wt_path, content)?;
         }
@@ -6486,7 +6491,7 @@ pub struct ConflictSides {
 ///
 /// Errors with [`RemoteError::ConflictNotFound`] as [`resolve`] does when no
 /// conflict is open at `path`. Offline.
-pub fn conflict_sides(
+pub async fn conflict_sides(
     domain_root: &Path,
     state_dir: &Path,
     path: &str,
@@ -6505,7 +6510,7 @@ pub fn conflict_sides(
             open: state.conflicts.iter().map(|c| c.path.clone()).collect(),
         })?;
     let (_, team) = state::read_conflict_files(state_dir, &conflict.id)?;
-    let local = detect_local_changes(domain_root, &state.files)?;
+    let local = files_on_disk(domain_root, &state.files).await?;
     let wt_path = checked_working_path(state_dir, domain_root, local.disk_path(path))?;
     Ok(ConflictSides {
         folder: read_optional_file(&wt_path)?,
@@ -6642,7 +6647,7 @@ async fn rebaseline(
     // Detected against the base that is about to go, since that is the map
     // from a recorded spelling to the one on disk. See this function's own
     // doc comment for why the question has to be asked that way round.
-    let local = detect_local_changes(domain_root, &state.files)?;
+    let local = files_on_disk(domain_root, &state.files).await?;
     let mut applied = Vec::new();
     for (rel, content) in &extracted {
         let wt_path = checked_working_path(state_dir, domain_root, local.disk_path(rel))?;

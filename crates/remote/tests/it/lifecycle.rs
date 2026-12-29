@@ -3960,6 +3960,7 @@ async fn scenario_22_resolve_mine_keeps_local_content_untouched() {
         "notes/a.md",
         Resolution::Mine,
     )
+    .await
     .unwrap();
     assert_eq!(report.resolved, "notes/a.md");
     assert_eq!(report.remaining, 0);
@@ -3982,6 +3983,7 @@ async fn scenario_22_resolve_theirs_edit_edit_takes_upstream_content() {
         "notes/a.md",
         Resolution::Theirs,
     )
+    .await
     .unwrap();
     assert_eq!(report.remaining, 0);
     assert_eq!(
@@ -4017,6 +4019,7 @@ async fn scenario_22_resolve_theirs_edit_delete_deletes_the_local_file() {
         "notes/a.md",
         Resolution::Theirs,
     )
+    .await
     .unwrap();
     assert_eq!(report.remaining, 0);
     assert!(!sub.domain_root.join("notes/a.md").exists());
@@ -4036,6 +4039,7 @@ async fn scenario_22_resolve_merged_writes_the_supplied_content() {
         "notes/a.md",
         Resolution::Merged(merged),
     )
+    .await
     .unwrap();
     assert_eq!(report.remaining, 0);
     assert_eq!(read(&sub.domain_root.join("notes/a.md")), merged);
@@ -4130,6 +4134,7 @@ async fn a_resolved_merge_lands_on_the_recased_file() {
         "notes/a.md",
         Resolution::Merged(merged),
     )
+    .await
     .unwrap();
     assert_eq!(
         report.resolved, "notes/a.md",
@@ -4168,6 +4173,7 @@ async fn a_resolved_theirs_replaces_the_recased_file() {
         "notes/a.md",
         Resolution::Theirs,
     )
+    .await
     .unwrap();
     assert_eq!(report.remaining, 0);
 
@@ -4195,6 +4201,7 @@ async fn scenario_22_resolve_unknown_path_errors_and_lists_open_conflicts() {
         "notes/missing.md",
         Resolution::Mine,
     )
+    .await
     .unwrap_err();
     match err {
         crystalline_remote::RemoteError::ConflictNotFound { path, open } => {
@@ -13328,6 +13335,7 @@ async fn keeping_theirs_never_removes_a_file_another_spelling_still_needs() {
         "notes/A.md",
         Resolution::Theirs,
     )
+    .await
     .expect("keeping theirs clears the conflict");
     assert!(sub.domain_root.join("notes/A.md").exists());
     assert_eq!(read(&sub.domain_root.join("notes/a.md")), b"edited\n");
@@ -14052,10 +14060,22 @@ async fn a_blob_that_does_not_hash_names_digest_mismatch() {
     );
 }
 
+/// The walks of `root` since the last look, each of which must have run on
+/// another thread than this one. `tokio::test` runs on the current thread,
+/// which stands for the serving one here.
+fn walks_off_this_thread(root: &Path, what: &str) -> usize {
+    let walks = crystalline_remote::changes::walk_log::take(root);
+    assert!(!walks.is_empty(), "{what} read the tree");
+    let serving = std::thread::current().id();
+    assert!(
+        walks.iter().all(|walk| walk.thread != serving),
+        "{what} walked the tree on the serving thread: {walks:?}"
+    );
+    walks.len()
+}
+
 /// Reading and hashing the working tree takes minutes on a large domain, so a
-/// status must not do it on the thread that serves everything else. On a
-/// current-thread runtime another task runs during a status only if the status
-/// yields, and with no probe the walk is the only thing it can yield for.
+/// status must not do it on the thread that serves everything else.
 #[tokio::test]
 async fn a_status_reads_the_working_tree_off_the_runtime_thread() {
     let mock = MockProvider::new();
@@ -14064,10 +14084,6 @@ async fn a_status_reads_the_working_tree_off_the_runtime_thread() {
         None,
     );
     let (sub, _) = subscribe_at(&mock, &c1).await;
-
-    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = ran.clone();
-    let other = tokio::spawn(async move { flag.store(true, std::sync::atomic::Ordering::SeqCst) });
 
     status(
         &spec(),
@@ -14080,11 +14096,100 @@ async fn a_status_reads_the_working_tree_off_the_runtime_thread() {
     .await
     .unwrap();
 
-    assert!(
-        ran.load(std::sync::atomic::Ordering::SeqCst),
-        "the status held the runtime thread for its whole walk"
-    );
-    other.await.unwrap();
+    walks_off_this_thread(&sub.domain_root, "a status");
+}
+
+/// The same promise for everything that changes something: the preview, the
+/// share on both routes and as an amend, the withdrawal that puts files back,
+/// a resolve and its two sides, a pull that starts over and a connect that
+/// adopts a folder.
+#[tokio::test]
+async fn no_operation_reads_the_working_tree_on_the_runtime_thread() {
+    // A share as a proposal, then its amend and its withdrawal.
+    let mock = MockProvider::new();
+    mock.enable_stacks();
+    let (sub, first) = shared_once(&mock).await;
+    let root = sub.domain_root.clone();
+    walks_off_this_thread(&root, "a share");
+    write(&root.join("notes/a.md"), b"alpha v3\n");
+    let amend = || ShareOptions {
+        proposal: Some(first.number),
+        stacks_allowed: true,
+        ..ShareOptions::default()
+    };
+    propose_preview(&mock, &spec(), &root, "eng", &sub.state_dir, amend())
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "a preview of an amend");
+    propose(&mock, &spec(), &root, "eng", &sub.state_dir, amend())
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "an amend");
+    withdraw(
+        &mock,
+        &spec(),
+        &root,
+        &sub.state_dir,
+        None,
+        true,
+        true,
+        crystalline_core::ReflectionMode::Off,
+    )
+    .await
+    .unwrap();
+    walks_off_this_thread(&root, "a withdrawal");
+    write(&root.join("notes/a.md"), b"alpha v4\n");
+    let direct = || ShareOptions {
+        sharing: Sharing::Direct,
+        ..ShareOptions::default()
+    };
+    propose_preview(&mock, &spec(), &root, "eng", &sub.state_dir, direct())
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "a preview of a direct share");
+    propose(&mock, &spec(), &root, "eng", &sub.state_dir, direct())
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "a direct share");
+
+    // A pull whose base commit is gone upstream starts over.
+    set_base_commit(&sub.state_dir, "ghost-commit");
+    mock.gc_commit("ghost-commit");
+    let pulled = pull(&mock, &spec(), &root, &sub.state_dir).await.unwrap();
+    assert!(pulled.re_baselined);
+    walks_off_this_thread(&root, "a pull that starts over");
+
+    // A conflict: its two sides, then its resolution.
+    let mock = MockProvider::new();
+    let sub = seeded_edit_edit_conflict(&mock, &share_spec()).await;
+    let root = sub.domain_root.clone();
+    crystalline_remote::changes::walk_log::take(&root);
+    crystalline_remote::ops::conflict_sides(&root, &sub.state_dir, "notes/a.md")
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "the sides of a conflict");
+    resolve(&root, &sub.state_dir, "notes/a.md", Resolution::Theirs)
+        .await
+        .unwrap();
+    walks_off_this_thread(&root, "a resolve");
+
+    // A connect that adopts a folder somebody already filled.
+    let mock = MockProvider::new();
+    let c1 = mock.add_commit(commit_files(&[("MANIFEST.md", b"# Manifest")]), None);
+    mock.set_branch("main", &c1);
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("domain");
+    write(&root.join("mine.md"), b"mine");
+    subscribe(
+        &mock,
+        &spec(),
+        &root,
+        &work.path().join("origin"),
+        declared_reflection_mode,
+    )
+    .await
+    .unwrap();
+    walks_off_this_thread(&root, "a connect that adopts a folder");
 }
 
 /// The list a status hands back is the one its count was taken from.

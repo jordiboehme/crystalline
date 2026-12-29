@@ -258,6 +258,42 @@ pub fn detect_local_changes_against(
     )
 }
 
+/// [`detect_local_changes_against`] for async code: on the blocking pool, under
+/// the [`crate::walk::WalkContext`] the caller runs in.
+pub(crate) async fn local_changes_off_runtime(
+    domain_root: &Path,
+    base: BTreeMap<String, BaseStamp>,
+    state_dir: &Path,
+    reflection: ReflectionMode,
+) -> Result<LocalChanges, RemoteError> {
+    let (root, state_dir) = (domain_root.to_path_buf(), state_dir.to_path_buf());
+    crate::walk::off_runtime(move || {
+        detect_local_changes_against(&root, &base, &state_dir, reflection)
+    })
+    .await?
+}
+
+/// The same with no base copies to compare against, for a caller that asks
+/// where the files of `base` lie on this disk rather than what to share.
+pub(crate) async fn plain_changes_off_runtime(
+    domain_root: &Path,
+    base: BTreeMap<String, BaseStamp>,
+    reflection: ReflectionMode,
+) -> Result<LocalChanges, RemoteError> {
+    let root = domain_root.to_path_buf();
+    crate::walk::off_runtime(move || {
+        detect_local_changes_with(
+            &root,
+            &base,
+            crystalline_core::generated_indexes_at(&root),
+            reflection,
+            None,
+            None,
+        )
+    })
+    .await?
+}
+
 fn same_text_as_base(state_dir: Option<&Path>, rel: &str, stamp: &BaseStamp, disk: &[u8]) -> bool {
     state_dir.is_some_and(|dir| matches_base_as_lf(dir, rel, stamp, disk))
 }
