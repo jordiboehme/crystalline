@@ -167,7 +167,7 @@ const ReflectionEditor = lazyChunk(() => import("./screens/ReflectionEditor"));
  * the station is an Easter egg, meant to be reached from the C64 screen
  * rather than typed in, and there is no `/game` alias into it.
  */
-const ExploreRoute = lazy(() => import("./game/ExploreRoute"));
+const ExploreRoute = lazyChunk(() => import("./game/ExploreRoute"));
 
 /**
  * The station's look demo at `/π/dev`, and only in development.
@@ -301,10 +301,11 @@ function DomainEntry({ engramsView = false }: { engramsView?: boolean }) {
 }
 
 /*
- * Every Fluid route below that loads on demand waits behind `LazyBoundary`
- * with one of these fallbacks: the loading shape while its chunk is on the
- * way, and a reload prompt if the chunk never arrives (a tab left open across
- * a deploy). The station's routes keep their plain `Suspense`.
+ * Every route below that loads on demand waits behind `LazyBoundary`, the
+ * screens with one of these fallbacks: the loading shape while its chunk is on
+ * the way, and a reload prompt if the chunk never arrives (a tab left open
+ * across a deploy). Only the station's development tools keep a plain
+ * `Suspense`.
  */
 const EDITOR_FALLBACK = (
   <Loading label="Loading the editor" subject="the editor" />
@@ -443,9 +444,9 @@ export function AppRoutes() {
         <Route
           path="/π/*"
           element={
-            <Suspense fallback={null}>
+            <LazyBoundary fallback={null}>
               <ExploreRoute />
-            </Suspense>
+            </LazyBoundary>
           }
         />
         <Route element={<Layout />}>

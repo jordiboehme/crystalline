@@ -2342,7 +2342,8 @@ export function createSession(opts: SessionOptions): Session {
           player = { ...player, x: spot.x, z: spot.z, vx: 0, vz: 0 };
           previous = player;
         }
-        if (hovering !== null) standFree();
+        // A point can be free and the gap round it still too narrow to walk.
+        standFree();
       }
       dark = true;
       placeNotice = FAILED[loaded.kind];
@@ -2432,7 +2433,7 @@ export function createSession(opts: SessionOptions): Session {
     setHeavy(wasHeavy && gravityConsoles.length > 0);
     if (player !== null) {
       player = { ...player, pitch: was.pitch };
-      if (hovering !== null) standFree();
+      standFree();
       previous = player;
     }
     lastReshape = now();

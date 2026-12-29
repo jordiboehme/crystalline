@@ -124,8 +124,12 @@ import {
   blockersFor,
   freeSpot,
   headBob,
+  spawnPlayer,
+  stepPlayer,
+  type Intent,
   type Player,
 } from "./world/move";
+import { isFloor } from "./world/layout";
 import {
   DIP_SWAP_MS,
   FLICKER_MS,
@@ -6123,6 +6127,159 @@ describe("live changes (M4 C13 to C19)", () => {
       for (const d of inDip)
         expect(d.levels.reduce((p, q) => p + q, 0)).toBeLessThan(0.2 * lit);
       expect(session.current).toEqual(ROOM_AT);
+    });
+
+    /** The keys that take the player somewhere: the farthest they get. */
+    function farthest(): number {
+      const from = eyeAt();
+      let far = 0;
+      for (const code of ["KeyW", "KeyA", "KeyS", "KeyD"]) {
+        key("keydown", code);
+        for (let i = 0; i < 90; i++) {
+          frames(1);
+          const at = eyeAt();
+          far = Math.max(far, Math.hypot(at[0] - from[0], at[1] - from[1]));
+        }
+        key("keyup", code);
+      }
+      return far;
+    }
+
+    it("puts a player on foot clear of a prop that came up in their corner", async () => {
+      // Mutation caught: only a rider put clear. The point is free, but the
+      // gap between the prop and the wall is too narrow for the player, and
+      // the walk's push-out gives up in it on every tick.
+      const a = built(placeOf());
+      const lit = blockersFor(a);
+      const empty = (cx: number, cy: number) =>
+        lit.every(
+          (b) =>
+            b.x1 <= cx * CELL ||
+            b.x0 >= (cx + 1) * CELL ||
+            b.z1 <= cy * CELL ||
+            b.z0 >= (cy + 1) * CELL,
+        );
+      /** A corner cell, and the sides its two walls stand on. */
+      let corner: { x: number; y: number; sx: number; sy: number } | null =
+        null;
+      for (let y = 0; y < a.depth && corner === null; y++)
+        for (let x = 0; x < a.width; x++)
+          for (const sx of [-1, 1])
+            for (const sy of [-1, 1])
+              if (
+                isFloor(a.grid, x, y) &&
+                !isFloor(a.grid, x + sx, y) &&
+                !isFloor(a.grid, x, y + sy) &&
+                empty(x, y)
+              )
+                corner = { x, y, sx, sy };
+      if (corner === null) throw new Error("no empty corner");
+      const { x, y, sx, sy } = corner;
+      const session = standAt({
+        x: (x + 0.5) * CELL + sx * 0.6,
+        z: (y + 0.5) * CELL + sy * 0.6,
+      });
+      const spot = eyeAt();
+      facing.edit = (r) => ({
+        ...r,
+        props: [
+          ...r.props,
+          {
+            kind: "potted-tree",
+            variant: 0,
+            anchor: "floor",
+            x: x + 0.5,
+            y: y + 0.5,
+            turn: 0,
+            seed: 1,
+          },
+        ],
+      });
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(inBlocker(shown(), spot)).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(farthest()).toBeGreaterThan(1);
+    });
+
+    it("puts a player on foot clear of a prop when the room goes dark", async () => {
+      // Mutation caught: as above, in the dark room.
+      const ahead: Intent = {
+        forward: 1,
+        strafe: 0,
+        turn: 0,
+        lookDx: 0,
+        lookDy: 0,
+        run: false,
+      };
+      const stuckIn = (r: RoomSpec, x: number, z: number) => {
+        const blockers = blockersFor(r);
+        return (
+          inBlocker(r, [x, z]) &&
+          [0, 1, 2, 3, 4, 5, 6, 7].every((turn) => {
+            const yaw = (turn * Math.PI) / 4;
+            let p: Player = { ...spawnPlayer(r), x, z, yaw };
+            for (let i = 0; i < 40; i++) p = stepPlayer(p, ahead, r, blockers);
+            return Math.hypot(p.x - x, p.z - z) < 0.1;
+          })
+        );
+      };
+      let found: {
+        place: PlaceInput;
+        room: RoomSpec;
+        x: number;
+        z: number;
+      } | null = null;
+      for (const base of [CANNED_WORKSHOP, CANNED_HUB]) {
+        for (let i = 0; i < 200 && found === null; i++) {
+          const place = {
+            ...base,
+            domain: "station",
+            permalink: `p${String(i)}`,
+          };
+          const room = built(place);
+          const dark = darkened(room, "station");
+          for (const b of blockersFor(dark)) {
+            for (const [x, z] of [
+              [b.x0 - 0.1, b.z0 - 0.1],
+              [b.x0 - 0.1, (b.z0 + b.z1) / 2],
+              [b.x0 - 0.1, b.z1 + 0.1],
+              [b.x1 + 0.1, b.z0 - 0.1],
+              [b.x1 + 0.1, (b.z0 + b.z1) / 2],
+              [b.x1 + 0.1, b.z1 + 0.1],
+              [(b.x0 + b.x1) / 2, b.z0 - 0.1],
+              [(b.x0 + b.x1) / 2, b.z1 + 0.1],
+            ] as const) {
+              const free = [room, dark].every((r) => {
+                const s = settleSpot(r, x, z);
+                return s.x === x && s.z === z;
+              });
+              if (!free || inBlocker(room, [x, z]) || !stuckIn(dark, x, z))
+                continue;
+              const clear = freeSpot(room, blockersFor(room), x, z);
+              if (clear?.x !== x || clear.z !== z) continue;
+              found = { place, room, x, z };
+              break;
+            }
+            if (found !== null) break;
+          }
+        }
+      }
+      if (found === null) throw new Error("no such corner");
+      const { place, room, x, z } = found;
+      const session = start({ load: liveLoad });
+      session.showRoom(
+        { ...room, spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: 0.7 } },
+        { pitch: 0 },
+        engramAt("station", place.permalink),
+      );
+      frames(2);
+      session.changed(frameOf({ permalink: place.permalink, kind: "deleted" }));
+      await run(1000);
+      expect(inBlocker(shown(), [x, z])).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(farthest()).toBeGreaterThan(1);
     });
 
     it("moves the player to the nearest free cell when their spot is blocked", async () => {
