@@ -44,6 +44,7 @@ export default function CreateEngramDialogBody({
   onClose,
   returnFocusTo,
 }: CreateEngramDialogProps): ReactElement {
+  useKeyAnswersOnce();
   // A create moves on to the editor, which takes the keyboard itself; only a
   // dismissal hands it back to the launcher.
   const wasCreated = useRef(false);
@@ -301,7 +302,6 @@ function FolderPicker({
   chosen: string;
   onChoose: (folder: string) => void;
 }) {
-  useKeyAnswersOnce();
   return (
     <fieldset className="flex flex-col gap-1 text-sm">
       <legend className="pb-1">Folder</legend>

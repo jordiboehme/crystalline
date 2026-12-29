@@ -316,6 +316,25 @@ describe("a key that answered a dialog", () => {
     expect(repeat()).toBe(true);
   });
 
+  it("goes on repeating after a composition, but not the Enter that ended it", async () => {
+    await open(<Page />);
+    const name = screen.getByLabelText("Name");
+    const key = (code: string, more: KeyboardEventInit) =>
+      fireEvent.keyDown(name, { key: code, code, ...more });
+    // Held on purpose, from the composition on until past its end.
+    for (const code of ["Backspace", "ArrowLeft"]) {
+      key(code, { isComposing: true });
+      expect(key(code, { isComposing: true, repeat: true })).toBe(true);
+      expect(key(code, { repeat: true })).toBe(true);
+      fireEvent.keyUp(name, { key: code, code });
+    }
+    // Enter took the word. Its repeats would send the form, also when the
+    // last letter is not let go yet.
+    key("KeyA", {});
+    key("Enter", { isComposing: true });
+    expect(key("Enter", { repeat: true })).toBe(false);
+  });
+
   it("does not press what a step in the dialog gave the focus to", async () => {
     const user = await open(<Page />);
     await user.keyboard("{Enter>}");

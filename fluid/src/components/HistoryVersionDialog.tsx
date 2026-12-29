@@ -83,6 +83,7 @@ export default function HistoryVersionDialog({
   onClose,
   onDone,
 }: VersionDialogProps): ReactElement {
+  useKeyAnswersOnce();
   const version = useQuery({
     queryKey: versionKey(domain, page, row),
     queryFn: () => fetchVersion(domain, page, row.commit, row.page),
@@ -286,7 +287,6 @@ function VersionText({
   /** The class with the least height of the text. */
   room: string;
 }): ReactElement {
-  useKeyAnswersOnce();
   const { text, before, added, removed, writer, note } = version;
   const [full, setFull] = useState(false);
   const compared = before !== null && text !== null;

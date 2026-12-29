@@ -9,6 +9,7 @@ import { Component } from "react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { repeatEnter } from "../test/heldEnter";
 import { lazyPart } from "./lazyPart";
 
 function Body({ name }: { name: string }) {
@@ -132,6 +133,23 @@ describe("lazyPart", () => {
 
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("an Enter held since before does not press Try again in a dialog's place", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const Part = lazyPart<{ onClose: () => void }>(() =>
+      Promise.reject(new TypeError("offline")),
+    );
+    const card = render(<Part overlay fallback={null} onClose={vi.fn()} />);
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toHaveFocus();
+    expect(repeatEnter()).toBe(false);
+    card.unmount();
+    // A part inside a page is no dialog, and the page's keys are not its own.
+    render(<Part fallback={null} onClose={vi.fn()} />);
+    await screen.findByRole("alert");
+    expect(repeatEnter()).toBe(true);
   });
 
   it("gives the focus back to returnFocusTo on Close", async () => {
