@@ -549,6 +549,28 @@ describe("the MANIFEST editor", () => {
     ).toBeInTheDocument();
   });
 
+  it("Done during a save says that the save is still written", async () => {
+    const { put, land } = gatedPut();
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("Route here for eng.");
+    });
+    await typeIntoBuffer(editor, "\nOne.\n");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(put).toHaveBeenCalled();
+    });
+    await typeIntoBuffer(editor, "\nTwo.\n");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "A save is running and will still be written.",
+    );
+    land();
+    await settled();
+  });
+
   it("Discard changes walks out and takes the recovery draft with it", async () => {
     const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
     serveEditor(savingManifest(put));
