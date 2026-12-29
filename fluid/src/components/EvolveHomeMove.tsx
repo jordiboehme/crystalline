@@ -166,7 +166,7 @@ export function EvolveHomeMove({
             className="text-caption text-slate-500 dark:text-slate-400"
           >
             {reason ??
-              "Scheduled evolve runs of this domain run on this server then. The Reflection stays where it is."}
+              "After that, scheduled evolve runs of this domain run on this server. The Reflection stays where it is."}
           </p>
           {startFailed !== null && (
             <TakeoverFailure id={problemId} problem={startFailed} />

@@ -12,7 +12,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import {
   membersKey,
@@ -20,9 +20,10 @@ import {
   setReflectionCollaborator,
 } from "../api/members";
 import type { ReflectionGrant } from "../api/model";
+import { focusAfterRemoval } from "../focusAfterRemoval";
 import { formatDay } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
-import { BUTTON, FIELD, Field, waiting } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, Field, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { useMutationOnce } from "../query/useMutationOnce";
 import { PersonName } from "./PersonName";
@@ -43,6 +44,7 @@ export function ReflectionCollaborators({
 }): ReactElement {
   const queryClient = useQueryClient();
   const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
@@ -66,6 +68,7 @@ export function ReflectionCollaborators({
       removeReflectionCollaborator(domain, account),
     onSuccess: () => {
       setProblem(null);
+      focusAfterRemoval(heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -75,7 +78,12 @@ export function ReflectionCollaborators({
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <h3 id={headingId} className="text-sm font-semibold">
+      <h3
+        ref={heading}
+        id={headingId}
+        tabIndex={-1}
+        className="scroll-mt-20 text-sm font-semibold focus:outline-none"
+      >
         Reflection collaborators
       </h3>
       <p className="text-sm text-ink-3">
@@ -106,7 +114,7 @@ export function ReflectionCollaborators({
                 <th scope="col" className="px-2 py-2">
                   Reflection
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-sm:hidden">
                   Added
                 </th>
                 <th scope="col" className="px-2 py-2">
@@ -196,7 +204,9 @@ function GrantRow({
           ))}
         </select>
       </td>
-      <td className="px-2 py-2 tabular-nums">{formatDay(row.added_at)}</td>
+      <td className="px-2 py-2 tabular-nums max-sm:hidden">
+        {formatDay(row.added_at)}
+      </td>
       <td className="px-2 py-2">
         <DestructiveAction
           label="Remove"
@@ -275,7 +285,7 @@ function AddCollaborator({
       <button
         type="submit"
         aria-disabled={disabled}
-        className={BUTTON.secondary}
+        className={`${CONTROL_HEIGHT} ${BUTTON.secondary}`}
       >
         Add collaborator
       </button>

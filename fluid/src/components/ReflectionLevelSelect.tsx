@@ -41,7 +41,11 @@ export function ReflectionLevelSelect({
     // With no `id` (the inline member row) nothing labels it, so it carries
     // the label itself.
     return (
-      <output id={id} aria-label={id === undefined ? label : undefined}>
+      <output
+        id={id}
+        aria-label={id === undefined ? label : undefined}
+        className="text-sm"
+      >
         curator
       </output>
     );

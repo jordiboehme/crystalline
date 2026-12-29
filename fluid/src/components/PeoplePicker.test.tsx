@@ -427,6 +427,9 @@ describe("invite links in the members card", () => {
     expect(
       within(card).queryByRole("group", { name: "Invite link" }),
     ).toBeNull();
+    expect(
+      within(card).getByRole("heading", { name: "Invite links" }),
+    ).toHaveFocus();
   });
 
   it("lists only the caller's own pending links to this domain, with revoke", async () => {
@@ -458,6 +461,25 @@ describe("invite links in the members card", () => {
         ),
       ).toBe(true);
     });
+    // The row can go, so the focus is not left on its button.
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("heading", { name: "Invite links" }),
+      ).toHaveFocus();
+    });
+  });
+
+  it("gives the focus back to its button when the form is cancelled", async () => {
+    serveInvites({ "/invites": () => ({ sign_in: "local", invites: [] }) });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await userEvent.click(
+      await within(card).findByRole("button", { name: "Make an invite link" }),
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(
+      within(card).getByRole("button", { name: "Make an invite link" }),
+    ).toHaveFocus();
   });
 
   it("has a plain button for a link and says the server's refusal", async () => {

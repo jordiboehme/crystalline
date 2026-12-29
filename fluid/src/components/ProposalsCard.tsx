@@ -469,7 +469,7 @@ function ProposalRow({
           )}
           {/* Where this one stands, pushed to the far end of the row: the rail
               says the order, and this side says the standing. */}
-          <span className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="flex flex-wrap items-center gap-2 max-sm:w-full sm:ml-auto">
             {position !== null && (
               <span className="text-caption text-slate-500 dark:text-slate-400">
                 layer {String(position[0])} of {String(position[1])}

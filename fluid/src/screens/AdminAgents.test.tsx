@@ -172,6 +172,22 @@ beforeEach(() => {
 });
 
 describe("the agents page", () => {
+  it("shows Add agent as not ready while the agents are unknown", async () => {
+    serve();
+    const answers = apiMock.getMockImplementation();
+    apiMock.mockImplementation((path, init) =>
+      path === "/agents"
+        ? new Promise(() => undefined)
+        : (answers?.(path, init) as Promise<never>),
+    );
+    renderApp("/admin/agents");
+
+    // Grey: half transparent would say that a request of its own runs.
+    const add = await screen.findByRole("button", { name: "Add agent" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAttribute("data-off");
+  });
+
   it("lists each agent with its loops and its tokens", async () => {
     serve();
     renderApp("/admin/agents");

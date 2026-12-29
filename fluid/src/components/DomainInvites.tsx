@@ -17,7 +17,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 
 import {
   INVITES_KEY,
@@ -28,6 +28,7 @@ import {
 import { sameAccount } from "../api/members";
 import type { Invite, MemberLevel } from "../api/model";
 import { completeServerLink } from "../base";
+import { focusAfterRemoval } from "../focusAfterRemoval";
 import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ShownOnce } from "../screens/AdminParts";
@@ -73,6 +74,16 @@ export function DomainInvites({
   const [level, setLevel] = useState<MemberLevel>("viewer");
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("7");
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The button is not on the page while the form is, so it takes the focus
+  // back when it is drawn again.
+  const cancelled = useRef(false);
+  const openButton = useCallback((node: HTMLButtonElement | null) => {
+    if (node && cancelled.current) {
+      cancelled.current = false;
+      node.focus();
+    }
+  }, []);
 
   const invites = useQuery({ queryKey: INVITES_KEY, queryFn: fetchInvites });
   const refresh = () =>
@@ -110,6 +121,7 @@ export function DomainInvites({
     mutationFn: (invite: Invite) => revokeInvite(invite.id),
     onSuccess: () => {
       setProblem(null);
+      focusAfterRemoval(heading.current);
       void refresh();
     },
     onError: (error: Error) => {
@@ -131,7 +143,12 @@ export function DomainInvites({
       aria-labelledby={`${ids}-title`}
       className="flex flex-col gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
     >
-      <h3 id={`${ids}-title`} className="text-base font-semibold">
+      <h3
+        ref={heading}
+        id={`${ids}-title`}
+        tabIndex={-1}
+        className="scroll-mt-20 text-sm font-semibold focus:outline-none"
+      >
         Invite links
       </h3>
       <p className="text-sm text-ink-3">
@@ -157,6 +174,7 @@ export function DomainInvites({
           }
           onDone={() => {
             setLink(null);
+            heading.current?.focus();
           }}
         />
       )}
@@ -189,7 +207,7 @@ export function DomainInvites({
               ))}
             </select>
           </div>
-          <div className="flex flex-col gap-1 text-sm">
+          <div className="flex max-w-full flex-col gap-1 text-sm">
             <label htmlFor={`${ids}-label`}>Label</label>
             <input
               id={`${ids}-label`}
@@ -200,10 +218,10 @@ export function DomainInvites({
               onChange={(event) => {
                 setLabel(event.target.value);
               }}
-              className={`w-40 ${FIELD}`}
+              className={`w-40 max-w-full ${FIELD}`}
             />
           </div>
-          <div className="flex flex-col gap-1 text-sm">
+          <div className="flex max-w-full flex-col gap-1 text-sm">
             <label htmlFor={`${ids}-days`}>Expires in days</label>
             <input
               id={`${ids}-days`}
@@ -216,7 +234,7 @@ export function DomainInvites({
               onChange={(event) => {
                 setDays(event.target.value);
               }}
-              className={`w-24 ${FIELD}`}
+              className={`w-24 max-w-full ${FIELD}`}
             />
           </div>
           <button
@@ -232,6 +250,7 @@ export function DomainInvites({
           <button
             type="button"
             onClick={() => {
+              cancelled.current = true;
               onFormOpenChange(false);
             }}
             className={SECONDARY}
@@ -247,6 +266,7 @@ export function DomainInvites({
       ) : (
         <div>
           <button
+            ref={openButton}
             type="button"
             onClick={() => {
               onFormOpenChange(true);

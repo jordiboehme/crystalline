@@ -34,7 +34,7 @@ const THIRD = "https://third.example.com";
 const MOVE_HERE = "Move the evolve home here";
 const QUESTION = "Move the evolve home of eng to this server?";
 const CAPTION =
-  "Scheduled evolve runs of this domain run on this server then. The Reflection stays where it is.";
+  "After that, scheduled evolve runs of this domain run on this server. The Reflection stays where it is.";
 const TAKEOVER_RUNS =
   "a takeover or restore of the Reflection of 'eng' runs; wait until it is done, or cancel it, then move the evolve home";
 const MOVE_RUNS = "a move of the evolve home of 'eng' runs";

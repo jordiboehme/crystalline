@@ -214,7 +214,7 @@ function UpdateCheckText({
       <div className="flex flex-col gap-1">
         <p>Update check off.</p>
         <div className="flex flex-wrap items-center gap-2">
-          <span>Turn it on on the server:</span>
+          <span>To turn it on, run this on the server:</span>
           <Command>{UPDATE_AUTO_ON_COMMAND}</Command>
           <button
             type="button"

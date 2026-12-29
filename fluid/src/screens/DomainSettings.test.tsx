@@ -1084,6 +1084,9 @@ describe("the domain settings kept texts section", () => {
       expect(dropped).toEqual(["k1"]);
     });
     expect(await within(section).findByText("No kept texts.")).toBeVisible();
+    expect(
+      within(section).getByRole("heading", { name: "Kept texts" }),
+    ).toHaveFocus();
   });
 
   it("shows Drop shut on a read-only instance", async () => {

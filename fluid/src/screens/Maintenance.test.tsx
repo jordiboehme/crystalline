@@ -2333,6 +2333,10 @@ describe("a question about a finding", () => {
     expect(fold).toHaveAccessibleDescription(
       "Answer or cancel the open question first.",
     );
+    // On the page too, not only for a screen reader.
+    expect(
+      screen.getByText("Answer or cancel the open question first."),
+    ).not.toHaveClass("sr-only");
     fold.focus();
     await userEvent.keyboard("{Enter}");
     expect(ruleRows(BROKEN)).toHaveLength(6);

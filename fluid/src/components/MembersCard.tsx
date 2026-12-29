@@ -58,7 +58,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { DOMAINS_QUERY_KEY } from "../api/domains";
@@ -73,12 +73,13 @@ import {
 } from "../api/members";
 import type { DomainMember, MemberLevel, ReflectionLevel } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
+import { focusAfterRemoval } from "../focusAfterRemoval";
 import { formatDay } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { DomainInvites } from "./DomainInvites";
 import { GovernedMembers } from "./GovernedMembers";
 import { PeoplePicker } from "./PeoplePicker";
-import { BUTTON, FIELD, Field, readiness } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, Field, readiness } from "./primitives";
 import { ReflectionCollaborators } from "./ReflectionCollaborators";
 import { ReflectionLevelSelect } from "./ReflectionLevelSelect";
 import {
@@ -131,6 +132,7 @@ export function MembersCard({ domain }: { domain: string }) {
   const queryClient = useQueryClient();
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [inviteFormOpen, setInviteFormOpen] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const query = useQuery({
     queryKey: membersKey(domain),
@@ -201,6 +203,7 @@ export function MembersCard({ domain }: { domain: string }) {
         leftTheDomain();
         return;
       }
+      focusAfterRemoval(heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -281,7 +284,12 @@ export function MembersCard({ domain }: { domain: string }) {
   return (
     <section aria-labelledby="domain-members" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h2 id="domain-members" className="text-section">
+        <h2
+          ref={heading}
+          id="domain-members"
+          tabIndex={-1}
+          className="scroll-mt-20 text-section focus:outline-none"
+        >
           Members
         </h2>
         <span className="text-caption text-slate-500 dark:text-slate-400">
@@ -523,7 +531,8 @@ function MemberTable({
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
+      {/* Tighter on a phone, so that Remove is in view beside the selects. */}
+      <table className="w-full text-left text-sm max-sm:[&_:is(td,th)]:px-1 max-sm:[&_:is(td,th):first-child]:pl-0 max-sm:[&_:is(td,th):last-child]:pr-0 max-sm:[&_select]:px-1">
         <caption className="sr-only">Members</caption>
         <thead className="text-caption font-semibold text-slate-500 dark:text-slate-400">
           <tr>
@@ -536,7 +545,7 @@ function MemberTable({
             <th scope="col" className="px-2 py-2">
               Reflection
             </th>
-            <th scope="col" className="px-2 py-2">
+            <th scope="col" className="px-2 py-2 max-sm:hidden">
               Added
             </th>
             <th scope="col" className="px-2 py-2">
@@ -604,7 +613,10 @@ function MemberRow({
   const removeLabel = isSelf ? "Leave" : "Remove";
   return (
     <tr className="align-top">
-      <th scope="row" className="px-2 py-2 font-normal">
+      <th
+        scope="row"
+        className="px-2 py-2 font-normal max-sm:min-w-14 max-sm:wrap-anywhere"
+      >
         <PersonName
           login={member.principal}
           display={member.principal_display}
@@ -640,7 +652,7 @@ function MemberRow({
                 const level = event.target.value as MemberLevel;
                 onRelevel(level, raiseForNone(level, member.reflection));
               }}
-              className={`${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
+              className={`max-sm:w-21 ${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
             >
               {LEVELS.map((level) => (
                 <option key={level} value={level}>
@@ -658,7 +670,7 @@ function MemberRow({
           member.level
         )}
       </td>
-      <td className="px-2 py-2">
+      <td className="px-2 py-2 max-sm:[&_select]:w-30">
         {mayRelevel ? (
           <ReflectionLevelSelect
             label={`Reflection for ${member.principal}`}
@@ -673,7 +685,9 @@ function MemberRow({
           reflectionWords(member.level, member.reflection)
         )}
       </td>
-      <td className="px-2 py-2 tabular-nums">{formatDay(member.added_at)}</td>
+      <td className="px-2 py-2 tabular-nums max-sm:hidden">
+        {formatDay(member.added_at)}
+      </td>
       <td className="px-2 py-2">
         {mayRemove && (
           <DestructiveAction
@@ -831,7 +845,7 @@ function InviteForm({
           pending,
         )}
         aria-describedby={disabledReason !== undefined ? reasonId : undefined}
-        className={BUTTON.primary}
+        className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
       >
         {assigning ? "Assign manager" : "Invite"}
       </button>

@@ -703,7 +703,7 @@ function LastRuns({
   return (
     <ul
       aria-label="Last maintenance runs"
-      className="text-caption flex flex-col gap-1 wrap-anywhere text-slate-500 dark:text-slate-400"
+      className="text-caption flex flex-col gap-2 wrap-anywhere text-slate-500 dark:text-slate-400"
     >
       {rows.map((row) => (
         <li key={row.name}>
@@ -1043,7 +1043,10 @@ function RuleGroup({
         </button>
       )}
       {held && rows.length > SHOWN_PER_RULE && (
-        <span id={reasonId} className="sr-only">
+        <span
+          id={reasonId}
+          className="text-caption text-slate-500 dark:text-slate-400"
+        >
           Answer or cancel the open question first.
         </span>
       )}

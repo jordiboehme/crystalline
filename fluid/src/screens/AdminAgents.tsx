@@ -336,7 +336,7 @@ function CreateAgent({
           create.mutate();
         }}
       >
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Labelled label="Name">
             {(id) => (
               <input
@@ -429,8 +429,8 @@ function CreateAgent({
             ref={addButton}
             type="submit"
             {...readiness(
-              disabledReason !== undefined,
-              waiting || create.isPending,
+              waiting || disabledReason !== undefined,
+              create.isPending,
             )}
             aria-describedby={
               disabledReason !== undefined ? `${ids}-reason` : undefined
@@ -701,7 +701,7 @@ function AgentCard({
       {agent.tokens.length === 0 ? (
         <p className="text-sm text-muted">No tokens.</p>
       ) : (
-        <div className="@container overflow-x-auto">
+        <div className="@container relative overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Tokens of {agent.name}</caption>
             <thead className={HINT}>
@@ -779,7 +779,7 @@ function AgentCard({
               onChange={(event) => {
                 setLabel(event.target.value);
               }}
-              className={FIELD}
+              className={`max-w-full ${FIELD}`}
             />
           )}
         </Labelled>
@@ -796,7 +796,7 @@ function AgentCard({
               onChange={(event) => {
                 setDays(event.target.value);
               }}
-              className={`w-24 ${FIELD}`}
+              className={`w-24 max-w-full ${FIELD}`}
             />
           )}
         </Labelled>

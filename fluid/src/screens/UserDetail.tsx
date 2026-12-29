@@ -428,7 +428,7 @@ export function UserDetail({
             id="user-detail-heading"
             ref={heading}
             tabIndex={-1}
-            className="text-lg font-semibold focus:outline-none"
+            className="text-section focus:outline-none"
           >
             No such account
           </h2>
@@ -573,7 +573,7 @@ function AccountFields({
           id="user-detail-heading"
           ref={heading}
           tabIndex={-1}
-          className="text-lg font-semibold focus:outline-none"
+          className="text-section focus:outline-none"
         >
           {account.display}
         </h2>
@@ -582,7 +582,7 @@ function AccountFields({
         </p>
       </header>
 
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1 text-sm">
         <dt className={TERM}>Sign-in</dt>
         <dd>{signInWords(account.sign_in)}</dd>
         <dt className={TERM}>Last seen</dt>
@@ -738,6 +738,12 @@ function AccountFields({
               onReset(password).then(closeReset, (error: Error) => {
                 focusRefused(passwordInput.current, error, 422);
               });
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || resettingNow) return;
+              event.stopPropagation();
+              closeReset();
+              onResetToggled();
             }}
           >
             <label className="sr-only" htmlFor={`password-${account.name}`}>

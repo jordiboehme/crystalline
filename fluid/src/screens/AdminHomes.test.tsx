@@ -1435,6 +1435,8 @@ describe("a takeover list that was empty and then could not be read", () => {
     serve({ list: () => ({ domains: [] }) });
     renderApp(PAGE);
     await screen.findByText(/^There is nothing to take over/);
+    // Nothing comes back from a backup when nothing moves.
+    expect(screen.queryByText(/^The pages come back/)).toBeNull();
     failAndLookAgain();
     expect(
       await screen.findByRole("alert", {}, { timeout: 4000 }),

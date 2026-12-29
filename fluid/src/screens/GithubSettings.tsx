@@ -525,7 +525,7 @@ function TokenForm({
         onSubmit();
       }}
     >
-      <div className="flex flex-col gap-1">
+      <div className="flex max-w-full flex-col gap-1">
         <label
           htmlFor={tokenField}
           className="text-xs text-slate-500 dark:text-slate-400"
@@ -542,7 +542,7 @@ function TokenForm({
           onChange={(event) => {
             onToken(event.target.value);
           }}
-          className={`w-72 ${FIELD}`}
+          className={`w-72 max-w-full ${FIELD}`}
         />
       </div>
       <button type="submit" {...waiting(pending)} className={SECONDARY_BUTTON}>
@@ -913,7 +913,7 @@ function AppSection({
             create.mutate();
           }}
         >
-          <div className="flex flex-col gap-1">
+          <div className="flex max-w-full flex-col gap-1">
             <label
               htmlFor={orgField}
               className="text-xs text-slate-500 dark:text-slate-400"
@@ -928,7 +928,7 @@ function AppSection({
               onChange={(event) => {
                 setOrg(event.target.value);
               }}
-              className={`w-72 ${FIELD}`}
+              className={`w-72 max-w-full ${FIELD}`}
             />
           </div>
           <button

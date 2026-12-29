@@ -2219,6 +2219,10 @@ describe("the answer stands where the person asked", () => {
     expect(open()).toHaveFocus();
 
     await userEvent.click(open());
+    await userEvent.keyboard("{Escape}");
+    expect(open()).toHaveFocus();
+
+    await userEvent.click(open());
     const field = within(panel).getByLabelText("New password for eddy");
     await userEvent.type(field, "short");
     await userEvent.click(

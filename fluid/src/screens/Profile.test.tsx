@@ -1622,6 +1622,8 @@ describe("the connected clients card", () => {
     expect(
       await screen.findByText(/no client connected yet/i),
     ).toBeInTheDocument();
+    // The pressed button went with its row.
+    expect(document.body).not.toHaveFocus();
   });
 
   it("treats a 404 on revoke as already gone, not a red error left on screen", async () => {

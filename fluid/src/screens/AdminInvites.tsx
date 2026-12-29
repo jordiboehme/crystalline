@@ -333,7 +333,7 @@ function CreateInvite({
           create.mutate();
         }}
       >
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Labelled label="Role">
             {(id) => (
               <select
@@ -520,7 +520,7 @@ function InviteList({
       {invites.length === 0 ? (
         empty !== null && <p className="text-sm text-muted">{empty}</p>
       ) : (
-        <div className="@container overflow-x-auto">
+        <div className="@container relative overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">{title} invite links</caption>
             <thead className={HINT}>

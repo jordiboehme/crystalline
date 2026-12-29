@@ -52,10 +52,6 @@ export function MoveReflections({
 
   return (
     <>
-      <p className="text-sm text-muted">
-        The pages come back from the backup on GitHub.
-      </p>
-
       {capabilities.readOnly && (
         <p className="text-sm text-muted">{READ_ONLY_REASON}</p>
       )}
@@ -81,6 +77,9 @@ export function MoveReflections({
           <h2 id="takeover-domains" className="text-section">
             Domains with their home on another server
           </h2>
+          <p className="text-sm text-muted">
+            The pages come back from the backup on GitHub.
+          </p>
           {!capabilities.readOnly && (
             <p id="takeover-check-does" className="text-sm text-muted">
               Check selected downloads the backups and shows what a takeover

@@ -753,6 +753,32 @@ describe("the members card", () => {
     expect(trigger).toHaveFocus();
   });
 
+  it("puts the focus on its heading once a removed member's row is gone", async () => {
+    let members = [memberFixture({ principal: "mem" })];
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({ owner: "ada", visibility: "private", members }),
+      "/domains/eng/members/mem": () => {
+        members = [];
+        return undefined;
+      },
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove mem" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove mem" }),
+    );
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "mem" })).toBeNull();
+    });
+    expect(
+      within(card).getByRole("heading", { name: "Members" }),
+    ).toHaveFocus();
+  });
+
   it("leaves a member's own reach into the domain behind after it leaves", async () => {
     serve(
       {
@@ -1334,6 +1360,12 @@ describe("the members card on a domain GitHub governs", () => {
         within(section).queryByRole("rowheader", { name: "ann" }),
       ).toBeNull();
     });
+    // The pressed button went with its row.
+    expect(
+      within(section).getByRole("heading", {
+        name: "Reflection collaborators",
+      }),
+    ).toHaveFocus();
     expect(
       apiMock.mock.calls.some(
         ([path, init]) =>

@@ -917,7 +917,7 @@ function Pager({
           ? `${String(total)} accounts`
           : `${String(first)} to ${String(last)} of ${String(total)}`}
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           // Not `disabled`: a press that arrives at the end keeps the focus.
@@ -1254,7 +1254,7 @@ function EndDraftsForm({
       aria-labelledby="users-end-drafts"
       className="rounded border border-slate-200 p-4 dark:border-slate-800"
     >
-      <h2 id="users-end-drafts" className="text-lg font-semibold">
+      <h2 id="users-end-drafts" className="text-section">
         End a removed account&apos;s drafts
       </h2>
       <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -1273,13 +1273,16 @@ function EndDraftsForm({
         }}
       >
         <div className="flex flex-col gap-1">
-          <label htmlFor={nameField} className="text-sm font-medium">
+          <label
+            htmlFor={nameField}
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
             Removed account&apos;s name
           </label>
           <input
             id={nameField}
             ref={nameInput}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
             readOnly={end.isPending}
             value={name}
             autoComplete="off"
@@ -1289,12 +1292,15 @@ function EndDraftsForm({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={confirmField} className="text-sm font-medium">
+          <label
+            htmlFor={confirmField}
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
             Type the name again
           </label>
           <input
             id={confirmField}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
             readOnly={end.isPending}
             value={confirmation}
             autoComplete="off"
@@ -1384,7 +1390,7 @@ function CreateForm({
       aria-labelledby="users-create"
       className="rounded border border-slate-200 p-4 dark:border-slate-800"
     >
-      <h2 id="users-create" className="text-lg font-semibold">
+      <h2 id="users-create" className="text-section">
         Add an account
       </h2>
       <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -1392,7 +1398,7 @@ function CreateForm({
         the app calls them, and defaults to the login name.
       </p>
       <form
-        className="mt-4 flex flex-wrap items-end gap-3"
+        className="mt-4 flex flex-wrap items-start gap-3"
         onSubmit={(event) => {
           event.preventDefault();
           if (add.isPending) return;
@@ -1422,7 +1428,7 @@ function CreateForm({
             onChange={(event) => {
               setName(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
         </div>
 
@@ -1441,7 +1447,7 @@ function CreateForm({
             onChange={(event) => {
               setDisplay(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
         </div>
 
@@ -1504,7 +1510,7 @@ function CreateForm({
             onChange={(event) => {
               setPassword(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
           <p
             id={passwordHelp}
@@ -1519,13 +1525,15 @@ function CreateForm({
           The one primary on the screen, in the app's own accent rather than
           the stray blue this was written in before the tiers existed.
         */}
-        <button
-          type="submit"
-          {...waiting(add.isPending)}
-          className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
-        >
-          Add user
-        </button>
+        <div className="w-full">
+          <button
+            type="submit"
+            {...waiting(add.isPending)}
+            className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
+          >
+            Add user
+          </button>
+        </div>
       </form>
     </section>
   );

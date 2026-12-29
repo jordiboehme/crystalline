@@ -13,7 +13,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { KeptTextEntry } from "../api/kept";
 import {
@@ -30,6 +30,7 @@ import { formatInstant } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
 import { BUTTON } from "./primitives";
+import { focusAfterRemoval } from "../focusAfterRemoval";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -47,10 +48,12 @@ export function KeptTextsCard({
   const queryClient = useQueryClient();
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const drop = useMutation({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
       setProblem(null);
+      focusAfterRemoval(heading.current);
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
@@ -66,7 +69,12 @@ export function KeptTextsCard({
 
   return (
     <section aria-labelledby="domain-kept" className="flex flex-col gap-4">
-      <h2 id="domain-kept" className="text-section">
+      <h2
+        ref={heading}
+        id="domain-kept"
+        tabIndex={-1}
+        className="scroll-mt-20 text-section focus:outline-none"
+      >
         Kept texts
       </h2>
       <p className="text-sm text-ink-3">

@@ -227,7 +227,7 @@ function DisplayNameForm({ user }: { user: User }) {
           save.mutate(display);
         }}
       >
-        <div className="flex flex-col gap-1">
+        <div className="flex max-w-full flex-col gap-1">
           <label
             htmlFor={fieldId}
             className="text-xs text-slate-500 dark:text-slate-400"
@@ -243,7 +243,7 @@ function DisplayNameForm({ user }: { user: User }) {
             onChange={(event) => {
               setDisplay(event.target.value);
             }}
-            className={`w-64 ${FIELD}`}
+            className={`w-64 max-w-full ${FIELD}`}
           />
         </div>
         <button
@@ -1047,7 +1047,11 @@ function IdentityPanel() {
                   if (connect.isPending) return;
                   connect.mutate();
                 }}
-                className={CONNECT_BUTTON}
+                className={
+                  connection?.connected === true
+                    ? SECONDARY_BUTTON
+                    : CONNECT_BUTTON
+                }
               >
                 Connect with GitHub
               </button>
@@ -1077,7 +1081,7 @@ function IdentityPanel() {
                 withToken.mutate();
               }}
             >
-              <div className="flex flex-col gap-1">
+              <div className="flex max-w-full flex-col gap-1">
                 <label
                   htmlFor={tokenField}
                   className="text-xs text-slate-500 dark:text-slate-400"
@@ -1094,7 +1098,7 @@ function IdentityPanel() {
                   onChange={(event) => {
                     setToken(event.target.value);
                   }}
-                  className={`w-72 ${FIELD}`}
+                  className={`w-72 max-w-full ${FIELD}`}
                 />
               </div>
               <button
@@ -1445,7 +1449,7 @@ export function AgentAccessCard() {
                 <th scope="col" className="px-2 py-2">
                   Label
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-sm:hidden">
                   Created
                 </th>
                 <th scope="col" className="px-2 py-2">
@@ -1518,7 +1522,7 @@ export function AgentAccessCard() {
           issue.mutate(label);
         }}
       >
-        <div className="flex flex-col gap-1">
+        <div className="flex max-w-full flex-col gap-1">
           <label
             htmlFor={labelField}
             className="text-xs text-slate-500 dark:text-slate-400"
@@ -1535,7 +1539,7 @@ export function AgentAccessCard() {
             onChange={(event) => {
               setLabel(event.target.value);
             }}
-            className={`w-56 ${FIELD}`}
+            className={`w-56 max-w-full ${FIELD}`}
           />
         </div>
         <Answer notice={answer?.at === "issue" ? answer.notice : null} />
@@ -1625,7 +1629,7 @@ function TokenRow({
         <th scope="row" className="px-2 py-2 font-normal">
           <span className={NAME_CELL}>{token.label}</span>
         </th>
-        <td className="px-2 py-2 tabular-nums">
+        <td className="px-2 py-2 tabular-nums max-sm:hidden">
           <span className={DATE_CELL}>{formatDay(token.created_at)}</span>
         </td>
         <td className="px-2 py-2 tabular-nums">
@@ -1847,13 +1851,13 @@ export function OauthGrantsCard() {
                 <th scope="col" className="px-2 py-2">
                   Client
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-lg:hidden">
                   Redirects to
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-lg:hidden">
                   Granted
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-lg:hidden">
                   Last use
                 </th>
                 <th scope="col" className="px-2 py-2">
@@ -1924,14 +1928,21 @@ function GrantRow({
     <tr className="border-t border-slate-200 align-top dark:border-slate-800">
       <th scope="row" className="px-2 py-2 font-normal">
         <span className={NAME_CELL}>{grant.client_name}</span>
+        {/* On a narrow window, instead of the columns. */}
+        <span className="block text-xs wrap-anywhere text-ink-3 lg:hidden">
+          {`To ${grant.redirect_host}. `}
+          {grant.last_used == null
+            ? "Never used."
+            : `Last used ${formatDay(grant.last_used)}.`}
+        </span>
       </th>
-      <td className="px-2 py-2">
+      <td className="px-2 py-2 max-lg:hidden">
         <span className={CELL}>{grant.redirect_host}</span>
       </td>
-      <td className="px-2 py-2 tabular-nums">
+      <td className="px-2 py-2 tabular-nums max-lg:hidden">
         <span className={DATE_CELL}>{formatDay(grant.created_at)}</span>
       </td>
-      <td className="px-2 py-2 tabular-nums">
+      <td className="px-2 py-2 tabular-nums max-lg:hidden">
         <span className={DATE_CELL}>
           {grant.last_used == null ? (
             <span className="text-slate-500 dark:text-slate-400">Never</span>

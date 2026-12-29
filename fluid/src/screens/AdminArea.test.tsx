@@ -362,7 +362,7 @@ describe("the Updates row of the General page", () => {
 
     const row = await updatesRow();
     expect(row).toHaveTextContent(
-      /Update check off\.\s*Turn it on on the server:\s*crystalline update auto on/,
+      /Update check off\.\s*To turn it on, run this on the server:\s*crystalline update auto on/,
     );
     expect(row).not.toHaveTextContent("/etc/default/crystalline");
     // No switch: the check is changed on the server only.
