@@ -359,7 +359,7 @@ jobs:
         if: ${{ env.IDLE != 'true' }}
         run: rustup show
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         if: ${{ env.IDLE != 'true' }}
         with:
           tool: nextest@0.9.152
@@ -562,7 +562,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@0.9.152
           fallback: none
