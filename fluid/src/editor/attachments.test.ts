@@ -11,7 +11,7 @@ import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiProblem } from "../api/client";
+import { ApiProblem, dropLateAnswers } from "../api/client";
 import type { AssetHome } from "../api/files";
 import { listAttachments, uploadAttachment } from "../api/files";
 import {
@@ -297,6 +297,29 @@ describe("uploadAttachments", () => {
       "assets/2026/08/shot-2.png",
       "assets/2026/08/shot-3.png",
     ]);
+  });
+
+  it("sends no file after the account changed", async () => {
+    const target = mount();
+    listMock.mockResolvedValueOnce([]);
+    uploadMock.mockImplementation((_domain, path) => {
+      // Somebody else signs in while the first file is on its way.
+      dropLateAnswers();
+      return Promise.resolve({ path, mime: "image/png", size: 8, sha256: "a" });
+    });
+    const errors: (string | null)[] = [];
+
+    const inserted = await uploadAttachments({
+      domain: "eng",
+      files: [fileOf("one.png"), fileOf("two.png")],
+      view: target,
+      onError: (message) => errors.push(message),
+    });
+
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect(inserted).toBe(0);
+    expect(target.state.doc.toString()).toBe("Body line\n");
+    expect(errors).toEqual([null]);
   });
 
   it("reports a refused file and never uploads it", async () => {
