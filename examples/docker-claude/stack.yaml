@@ -30,6 +30,7 @@ x-runner: &runner
   networks: [inside]
   environment:
     CRYSTALLINE_REMOTE_URL: https://${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST}${CRYSTALLINE_PATH:-}
+    CRYSTALLINE_PATH: ${CRYSTALLINE_PATH:-}
     CRYSTALLINE_REMOTE_TOKEN_FILE: /run/secrets/crystalline-token
     CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/claude-token
     HTTPS_PROXY: http://proxy:3128

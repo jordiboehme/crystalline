@@ -285,6 +285,17 @@ for address in '' ' '; do
     CRYSTALLINE_REMOTE_TOKEN= -- reflect
 done
 
+# The path in the address. Compose puts it right behind the host name, so
+# without its slash the address names another host.
+slash="CRYSTALLINE_PATH is 'crystalline'. It must start with a slash, for example /crystalline."
+begin 'a path without its slash'
+run 2 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_PATH=crystalline -- reflect
+says "$slash"
+for path in '' /crystalline; do
+  begin "a path of '$path'"
+  run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" CRYSTALLINE_PATH="$path" -- reflect
+done
+
 # Crystalline.
 begin 'status fails twice'
 echo 2 >"$tmp/state/failures"
@@ -295,7 +306,8 @@ check 'not 3 tries' lines "$tmp/state/status" 3
 begin 'status always fails'
 echo 99 >"$tmp/state/failures"
 run 7 CLAUDE_CODE_OAUTH_TOKEN="$token" -- reflect
-says "Crystalline does not answer yet at $url. The runner goes on and asks again."
+says "Crystalline cannot be used yet at $url. The reason is above. The runner goes on and asks again."
+silent_on 'does not answer'
 silent_on 'Crystalline answers.'
 check 'not 6 tries' lines "$tmp/state/status" 6
 check 'not 5 waits' lines "$tmp/state/sleeps" 5

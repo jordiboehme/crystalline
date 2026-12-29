@@ -3,8 +3,9 @@
 #
 # Checks the login and the way to Crystalline, says what it found, and then
 # becomes `crystalline <loop> watch`. A missing login, a missing Claude Code or
-# a missing token for Crystalline ends it with exit code 2. A Crystalline that
-# does not answer does not: `watch` goes on asking.
+# a missing token for Crystalline ends it with exit code 2, and so does a
+# CRYSTALLINE_PATH without its slash. A Crystalline that does not answer or
+# refuses the token does not: `watch` goes on asking.
 #
 # CLAUDE_CODE_OAUTH_TOKEN_FILE names a file with the token from
 # `claude setup-token`, for example a Docker secret. Claude Code does not know
@@ -96,6 +97,13 @@ version="$(claude --version)" || die 'Claude Code does not start in this image.'
 # It prints "2.1.355 (Claude Code)".
 echo "Claude Code: ${version%% *}"
 
+# The compose files put CRYSTALLINE_PATH right behind the host name, so without
+# its slash the address names another host. Nothing else reads the variable.
+case "${CRYSTALLINE_PATH:-}" in
+  '' | /*) unset CRYSTALLINE_PATH ;;
+  *) die "CRYSTALLINE_PATH is '$CRYSTALLINE_PATH'. It must start with a slash, for example /crystalline." ;;
+esac
+
 # With an address and no token, `crystalline` asks the daemon on this machine
 # instead of the server. An empty or unreadable token file is no token.
 case "${CRYSTALLINE_REMOTE_URL:-}" in
@@ -126,8 +134,15 @@ case "$limit" in '' | 0* | *[!0-9]*) limit=10 ;; esac
 answers=yes
 tries=1
 until timeout -k 5 "$limit" crystalline "$loop" status --no-counts >/dev/null; do
+  code=$?
   if [ "$tries" -eq 6 ]; then
-    echo "Crystalline does not answer yet at ${CRYSTALLINE_REMOTE_URL:-this machine}. The runner goes on and asks again." >&2
+    where="${CRYSTALLINE_REMOTE_URL:-this machine}"
+    # `timeout` ends with 124, or 137 when it had to kill the call. That call
+    # wrote no reason. Every other one did, for example a refused token.
+    case "$code" in
+      124 | 137) echo "Crystalline does not answer yet at $where. The runner goes on and asks again." >&2 ;;
+      *) echo "Crystalline cannot be used yet at $where. The reason is above. The runner goes on and asks again." >&2 ;;
+    esac
     answers=no
     break
   fi

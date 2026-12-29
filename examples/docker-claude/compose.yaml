@@ -12,6 +12,9 @@
 # You need Docker 28 or newer, and a Crystalline that answers with https on
 # port 443 and has `auth.mcp` on.
 #
+# This folder builds ../runner, so keep examples/runner/ of the same release
+# beside it.
+#
 # Setup:
 #
 # 1. On the server, make an agent for the loops. It prints its token once:
@@ -33,11 +36,13 @@
 # Both tokens end: the one of Crystalline after 90 days unless you gave
 # --expires (at most 365), the one of Claude Code after a year. Make a new one in
 # time (`crystalline agents token home-runner` or `claude setup-token`), write it
-# into its file and restart both runners:
+# into its file and restart the runners you use:
 #   docker compose restart reflect evolve
 #
 # Both loops count against the limits of your plan. To spare them, stop one:
 #   docker compose stop evolve
+# `restart` and `up -d` start it again. Name only the runners you use there:
+#   docker compose up -d reflect
 #
 # Swarm: stack.yaml.
 
@@ -49,6 +54,8 @@ x-runner: &runner
   networks: [inside]
   environment:
     CRYSTALLINE_REMOTE_URL: https://${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST in .env}${CRYSTALLINE_PATH:-}
+    # Only for the start script, which refuses a path without its slash.
+    CRYSTALLINE_PATH: ${CRYSTALLINE_PATH:-}
     CRYSTALLINE_REMOTE_TOKEN_FILE: /run/secrets/crystalline-token
     CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/claude-token
     # No NO_PROXY: Crystalline is reached through the proxy too, because there

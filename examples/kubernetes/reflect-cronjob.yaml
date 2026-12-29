@@ -54,7 +54,7 @@ spec:
             fsGroup: 65532
           containers:
             - name: runner
-              image: registry.example.com/crystalline-runner:0.29.0
+              image: registry.example.com/crystalline-runner:0.42.0
               command: ["crystalline-loop", "reflect"]
               args: ["--domain", "eng", "--runner", "k8s", "--max-items", "20"]
               env:

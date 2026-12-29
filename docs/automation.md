@@ -332,22 +332,24 @@ The token of a subscription is yours and for your own use (see [Legal and compli
 
 You need Docker 28 or newer and a Crystalline server that answers with https on port 443 and has `auth.mcp` on. Another port does not work, because the proxy opens port 443 only.
 
-1. On the server, make an agent of the loops: `crystalline agents add home-runner --loops reflect,evolve`. It prints its `cag_` token once.
-2. On a machine with a browser, run `claude setup-token`. It prints a token for your subscription.
-3. In `examples/docker-claude/`, make a folder for the two tokens with `mkdir -m 700 secrets`. Save them as `secrets/crystalline-token` and `secrets/claude-token` and run `chmod 644` on both files. The user in the containers must be able to read the files, and the folder keeps the other users of the machine out.
-4. Copy `.env.example` to `.env` and set `CRYSTALLINE_HOST` to the host name of your server. When Crystalline lives under a path, set `CRYSTALLINE_PATH` too.
-5. Start it with `docker compose up -d --build`.
+1. Get the folder. It is part of the repository, so clone it at the tag of a release: `git clone --depth 1 --branch v0.42.0 https://github.com/jordiboehme/crystalline.git`. Keep `examples/runner/` beside `examples/docker-claude/`, because the runner image is built from it.
+2. On the server, make an agent of the loops: `crystalline agents add home-runner --loops reflect,evolve`. It prints its `cag_` token once.
+3. On a machine with a browser, run `claude setup-token`. It prints a token for your subscription.
+4. In `examples/docker-claude/`, make a folder for the two tokens with `mkdir -m 700 secrets`. Save them as `secrets/crystalline-token` and `secrets/claude-token` and run `chmod 644` on both files. The user in the containers must be able to read the files, and the folder keeps the other users of the machine out.
+5. Copy `.env.example` to `.env` and set `CRYSTALLINE_HOST` to the host name of your server. When Crystalline lives under a path, set `CRYSTALLINE_PATH` too, with a slash at its start.
+6. Start it with `docker compose up -d --build`.
 
 `docker compose logs reflect` then shows the version of Claude Code and `Crystalline answers.`
 
-**The tokens.** Both tokens end. After you wrote a new one into its file, run `docker compose restart reflect evolve`, so that both runners read it.
+**The tokens.** Both tokens end. After you wrote a new one into its file, run `docker compose restart reflect evolve`, so that both runners read it. Name only the runners you use, because `restart` also starts one that you stopped.
 
 - The `cag_` token of Crystalline is valid for 90 days, or for the days you give with `--expires`, up to 365. Make a new one on the server with `crystalline agents token home-runner` and write it into `secrets/crystalline-token`. Then take the old one back with `crystalline agents revoke home-runner <id>`; `crystalline agents list` shows the id.
+- From 14 days before the end of the `cag_` token, the log of each runner has a warning once a day. When the log says that the server `refused the token from CRYSTALLINE_REMOTE_TOKEN`, the token is wrong, expired or revoked: make a new one as above and restart the runners. `crystalline connect` does not help, because it does not work with an agent token.
 - The token from `claude setup-token` is valid for one year. Make a new one the same way and write it into `secrets/claude-token`.
 
 Anthropic documents no command to take a token of `claude setup-token` back (checked on 2026-12-28, see [Generate a long-lived token](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)). So keep the file as safe as a password.
 
-**Your plan.** The runs count against the limits of your plan, together with your own use of Claude. Both loops can run at the same time. To spare the plan, stop one with `docker compose stop evolve`. When the limit is reached, the run ends as failed, and the server waits longer after each failure before it offers the work again (see [The lease and the run record](#the-lease-and-the-run-record)). The last run in Fluid shows the tokens and what they would have cost at API prices.
+**Your plan.** The runs count against the limits of your plan, together with your own use of Claude. Both loops can run at the same time. To spare the plan, stop one with `docker compose stop evolve`. A later `docker compose up -d` starts it again, so name only the runner you use there: `docker compose up -d reflect`. When the limit is reached, the run ends as failed, and the server waits longer after each failure before it offers the work again (see [The lease and the run record](#the-lease-and-the-run-record)). The last run in Fluid shows the tokens and what they would have cost at API prices.
 
 **When it runs.** `watch` starts a run when something is due, not at a time of day. If you want a time of day for evolve, stop its container and let a scheduler such as cron start one run:
 
@@ -364,7 +366,7 @@ docker compose run --rm evolve sh -c \
 
 **What was refused.** `docker compose logs proxy | grep TCP_DENIED` shows each connection the proxy refused, with the host and the port. An allowed one has `TCP_TUNNEL`.
 
-**Updates.** Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
+**Updates.** To update the runners to a new release, get its files in your clone with `git fetch --depth 1 origin tag v<version>` and `git checkout v<version>`. Then run `docker compose down` and `docker compose up -d --build` in `examples/docker-claude/`, or `docker compose up -d --build reflect` when you use only that one. Your `.env` and `secrets/` stay. Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
 
 For a Docker Swarm use `stack.yaml` in the same folder. Its first lines have the steps. What the containers can reach, and what the proxy does not stop, is in [A runner at home](security.md#a-runner-at-home).
 
