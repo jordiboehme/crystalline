@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { Dialog } from "radix-ui";
 import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { FocusTarget } from "./useReturnFocus";
 import { useReturnFocus } from "./useReturnFocus";
@@ -154,22 +154,48 @@ describe("useReturnFocus", () => {
     });
   });
 
-  it("does not take the page itself for what opened the dialog", async () => {
-    // Safari gives a clicked button no focus: the page around it has it.
+  it("takes the page itself only when nothing better is named", async () => {
+    // Safari gives a clicked button no focus: the page around it has it. The
+    // same after a page change, when the palette asks for the dialog.
     for (const text of [true, false]) {
       const { unmount } = render(<Page text={text} />);
-      screen.getByRole("main").focus();
+      const main = screen.getByRole("main");
+      main.focus();
+      const focus = vi.spyOn(main, "focus");
       fireEvent.click(button("Open"));
       await userEvent.keyboard("{Escape}");
       await waitFor(() => {
-        expect(
-          text
-            ? screen.getByLabelText("Text")
-            : screen.getByRole("heading", { name: "The page" }),
-        ).toHaveFocus();
+        expect(text ? screen.getByLabelText("Text") : main).toHaveFocus();
       });
+      if (!text) {
+        expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      }
       unmount();
     }
+  });
+
+  it("goes back to the section a person had gone to", async () => {
+    render(<Page />);
+    const section = document.createElement("h2");
+    section.tabIndex = -1;
+    screen.getByRole("main").append(section);
+    section.focus();
+    fireEvent.click(button("Open"));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(section).toHaveFocus();
+    });
+  });
+
+  it("does not move the page when it goes to the heading", async () => {
+    const user = await open(<Page gone />);
+    const heading = screen.getByText("The page");
+    const focus = vi.spyOn(heading, "focus");
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
   });
 
   it("does not go behind a dialog that is still open", async () => {
@@ -199,5 +225,102 @@ describe("useReturnFocus", () => {
     await user.keyboard("{Escape}");
     await settled();
     expect(screen.getByLabelText("New")).toHaveFocus();
+  });
+});
+
+describe("a key that answered a dialog", () => {
+  /** What gets through to the page, as `Enter` or `Enter again`. */
+  function heard() {
+    const keys: string[] = [];
+    const listen = (event: KeyboardEvent) => {
+      keys.push(event.repeat ? `${event.key} again` : event.key);
+    };
+    document.addEventListener("keydown", listen);
+    onTestFinished(() => {
+      document.removeEventListener("keydown", listen);
+    });
+    return keys;
+  }
+
+  /** One repeat of a held Enter. Whether the browser would act on it. */
+  const again = () =>
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Enter",
+      code: "Enter",
+      repeat: true,
+    });
+
+  it("does nothing more while it is held", async () => {
+    const user = await open(<Page named />);
+    button("Go away").focus();
+    const keys = heard();
+    await user.keyboard("{Enter>}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Wherever the focus is: the repeats would write into the text.
+    const text = screen.getByLabelText("Text");
+    text.focus();
+    expect([again(), again()]).toEqual([false, false]);
+    expect(keys).toEqual(["Enter"]);
+
+    // Let go, the key is a key again, and holding it is too.
+    await user.keyboard("{/Enter}{Enter>}");
+    expect(text).toHaveValue("\n");
+    expect(again()).toBe(true);
+    expect(keys).toEqual(["Enter", "Enter", "Enter again"]);
+  });
+
+  it("does not hold back another key or a composition", async () => {
+    const user = await open(<Page />);
+    button("Go away").focus();
+    await user.keyboard("{Enter>}");
+    const keys = heard();
+    fireEvent.keyDown(document.body, { key: "a", code: "KeyA", repeat: true });
+    fireEvent.keyDown(document.body, {
+      key: "Enter",
+      code: "Enter",
+      repeat: true,
+      isComposing: true,
+    });
+    expect(keys).toEqual(["a again", "Enter again"]);
+  });
+
+  it("is a new press again when its release was not seen", async () => {
+    const user = await open(<Page />);
+    button("Go away").focus();
+    await user.keyboard("{Enter>}");
+    const keys = heard();
+    const press = { key: "Enter", code: "Enter" };
+    fireEvent.keyDown(document.body, press);
+    fireEvent.keyDown(document.body, { ...press, repeat: true });
+    expect(keys).toEqual(["Enter", "Enter again"]);
+  });
+
+  it("leaves no listener behind", async () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    onTestFinished(() => {
+      add.mockRestore();
+      remove.mockRestore();
+    });
+    const left = () =>
+      ["keydown", "keyup"].map(
+        (type) =>
+          add.mock.calls.filter(([name]) => name === type).length -
+          remove.mock.calls.filter(([name]) => name === type).length,
+      );
+    const start = left();
+    const user = await open(<Page />);
+    expect(left()).not.toEqual(start);
+    // By mouse nothing is held, so they go with the dialog.
+    await user.click(button("Go away"));
+    expect(left()).toEqual(start);
+    // By key they go with its release.
+    await user.click(button("Open"));
+    button("Go away").focus();
+    await user.keyboard("{Enter>}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(left()).not.toEqual(start);
+    await user.keyboard("{/Enter}");
+    expect(left()).toEqual(start);
   });
 });

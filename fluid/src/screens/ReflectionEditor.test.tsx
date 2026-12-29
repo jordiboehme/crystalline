@@ -789,6 +789,24 @@ describe("the reflection editor taking the file version", () => {
     }
   });
 
+  it("does not open for a later conflict that nobody asked about", async () => {
+    serve("edit");
+    const raised = () => ({
+      saveState: "conflict" as const,
+      conflict: { kind: "edit" as const, theirs: PAGE, detail: "d" },
+    });
+    const session = live({ ...room(`${PAGE}mine\n`), ...raised() });
+    await openEditor();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    // Somebody else in the room settles it, and later there is another one.
+    session.set({ saveState: "ok", conflict: null });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    session.set(raised());
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("keeps this tab's text as an offer that the file version does not overwrite", async () => {
     serve("edit");
     const session = live({

@@ -7,9 +7,7 @@
  */
 
 import type { RefObject } from "react";
-import { useEffect, useRef, useState } from "react";
-
-import { focusPageHeading } from "./focusHeading";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** An element, or a text editor, which has to put its caret back itself. */
 export type FocusTarget =
@@ -67,13 +65,70 @@ export function focusStayedText(text: FocusTarget | null): void {
 }
 
 /**
+ * A key that answered the dialog does nothing more until it is let go. Held, it
+ * would go on into whatever gets the focus: a line break in the text, or an
+ * answer to the next question. A new press is a press again.
+ */
+function useKeyAnswersOnce(): void {
+  // A layout effect, so that it knows of the close before the next key event.
+  useLayoutEffect(() => {
+    let closed = false;
+    // The key that is down since a press in this dialog.
+    let held: string | null = null;
+    const stop = () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+    };
+    const release = () => {
+      held = null;
+      if (closed) {
+        stop();
+      }
+    };
+    const down = (event: KeyboardEvent) => {
+      if (event.isComposing) {
+        return;
+      }
+      if (!event.repeat) {
+        if (!closed) {
+          held = event.code;
+        } else if (event.code === held) {
+          // macOS does not report every release, such as one under Cmd.
+          release();
+        }
+      } else if (closed && event.code === held) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code === held) {
+        release();
+      }
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    return () => {
+      closed = true;
+      if (held === null) {
+        stop();
+      }
+    };
+  }, []);
+}
+
+/**
  * For the `onCloseAutoFocus` of a dialog's content.
  *
  * `opener` is what the focus goes to. Name it for a dialog opened from a menu,
  * whose row is gone by then, and for a button: Safari does not focus a button
  * that is clicked. Without it, or when it cannot take the focus any more, it is
  * what had the focus before the dialog, then `otherwise`, then the page's
- * heading.
+ * heading. The page itself or a section's heading can have had it too, after a
+ * page change or a press in the outline: these come after `otherwise`, as in
+ * Safari they only stand for a clicked button. Nothing of this scrolls.
+ *
+ * It also holds back the key that answered the dialog (`useKeyAnswersOnce`).
  *
  * `skip` is for an action that leaves the page: the new one takes the focus.
  * `openerLeaves` is for an action after which the opener goes away with the
@@ -90,6 +145,7 @@ export function useReturnFocus(
   skip: () => void;
   openerLeaves: () => void;
 } {
+  useKeyAnswersOnce();
   // Read while rendering, because a field with `autoFocus` takes the focus
   // before any effect runs.
   const [before] = useState(focused);
@@ -108,12 +164,13 @@ export function useReturnFocus(
       if (skipped.current || focused() !== null) {
         return;
       }
-      const back =
-        !leaving.current &&
-        (takesFocus(opener?.current) ||
-          (!onlyHolds(before) && takesFocus(before)) ||
-          (!onlyHolds(handedBack.current) && takesFocus(handedBack.current)));
-      if (back || takesFocus(otherwise?.current)) {
+      const own = leaving.current ? [] : [before, handedBack.current];
+      if (
+        (!leaving.current && takesFocus(opener?.current)) ||
+        own.some((element) => !onlyHolds(element) && takesFocus(element)) ||
+        takesFocus(otherwise?.current) ||
+        own.some(takesFocus)
+      ) {
         return;
       }
       if (leaving.current) {
@@ -122,7 +179,7 @@ export function useReturnFocus(
       }
       // The heading is out of reach behind a dialog that is still open.
       if (!takesFocus(before?.closest<HTMLElement>('[role="dialog"]'))) {
-        focusPageHeading();
+        takesFocus(document.querySelector<HTMLElement>("main h1"));
       }
     },
     skip: () => {

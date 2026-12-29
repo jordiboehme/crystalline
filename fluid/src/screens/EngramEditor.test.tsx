@@ -1814,8 +1814,14 @@ describe("the engram editor", () => {
       const before = editor.textContent;
       await userEvent.click(screen.getByRole("button", { name: "Done" }));
       (await screen.findByRole("button", { name: "Save and leave" })).focus();
+      const heading = screen.getByText(/^Editing /, { selector: "main h1" });
+      const focus = vi.spyOn(heading, "focus");
       await userEvent.keyboard("{Enter}");
       await settled();
+      // Without a jump to the top: a refusal leaves the person here.
+      expect(heading).toHaveFocus();
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+      focus.mockRestore();
       await userEvent.keyboard("{Enter}");
       expect(editor).not.toHaveFocus();
       expect(editor.textContent).toBe(before);

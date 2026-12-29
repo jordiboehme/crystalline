@@ -27,6 +27,8 @@ export interface ManifestRenameDialogProps {
   opener: RefObject<HTMLElement | null>;
   /** The text, for when Save cannot take the focus back while it saves. */
   text: RefObject<FocusTarget | null>;
+  /** Whether the save was asked for by Save and leave. */
+  leaving: boolean;
   onUndo: () => void;
   onKeep: () => void;
   onRename: () => void;
@@ -39,12 +41,18 @@ export function ManifestRenameDialog({
   to,
   opener,
   text,
+  leaving,
   onUndo,
   onKeep,
   onRename,
   onDismiss,
 }: ManifestRenameDialogProps): ReactElement {
-  const { onCloseAutoFocus } = useReturnFocus(opener, text);
+  // On the way out the text is the opener: whoever stays goes on in it, and
+  // `onKeep` leaves it, where a second press would hold the leave back.
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(
+    leaving ? text : opener,
+    leaving ? undefined : text,
+  );
   return (
     <Dialog.Root
       open
@@ -75,7 +83,16 @@ export function ManifestRenameDialog({
             >
               Undo the name change
             </button>
-            <button type="button" onClick={onKeep} className={BUTTON.secondary}>
+            <button
+              type="button"
+              onClick={() => {
+                if (leaving) {
+                  openerLeaves();
+                }
+                onKeep();
+              }}
+              className={BUTTON.secondary}
+            >
               Save without renaming
             </button>
             <button type="button" onClick={onRename} className={BUTTON.primary}>

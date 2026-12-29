@@ -318,6 +318,7 @@ function EditorSurface({
     from: string;
     to: string;
     opener: RefObject<HTMLElement | null>;
+    leaving: boolean;
   } | null>(null);
   // Save while its press is handled; a save by Mod-S has no button.
   const pressed = useRef<HTMLElement | null>(null);
@@ -364,6 +365,7 @@ function EditorSurface({
         from: savedName.current,
         to,
         opener: { current: pressed.current },
+        leaving: exit.rides(),
       });
       return true;
     },
@@ -690,6 +692,8 @@ function EditorSurface({
           to={asked.to}
           opener={asked.opener}
           text={session.viewRef}
+          // Hard errors found meanwhile refuse the save, and nobody leaves.
+          leaving={asked.leaving && session.hardErrors === 0}
           onUndo={undoNameChange}
           onKeep={() => {
             answerAsk("keep");

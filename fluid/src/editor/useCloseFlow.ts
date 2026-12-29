@@ -65,6 +65,8 @@ export interface ExitRequest {
    * what they were writing, and takes the focus when they stay after all.
    */
   arm: (text: FocusTarget | null) => void;
+  /** Whether an exit is riding, for a question the save asks on its way. */
+  rides: () => boolean;
   /** Whatever was riding is withdrawn, and the author stays. */
   disarm: () => void;
   /**
@@ -90,6 +92,7 @@ export function useExitRequest(): ExitRequest {
     arm: (text) => {
       armed.current = { text };
     },
+    rides: () => armed.current !== null,
     disarm: stay,
     consume: (carriesWhatIsOnScreen) => {
       if (armed.current !== null && carriesWhatIsOnScreen) {

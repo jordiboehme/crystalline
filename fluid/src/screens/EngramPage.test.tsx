@@ -1813,6 +1813,62 @@ describe("what changed on this page", () => {
     ).not.toBeChecked();
   });
 
+  it("a finished share of this change goes to the title, not to its chip", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains/eng/sync": () => ({
+        domain: "eng",
+        mode: "github",
+        repo: "acme/kb",
+        branch: "main",
+        local_changes: 1,
+        open_proposals: [],
+        declined_proposals: [],
+        conflicts: [],
+        connection: { connected: true },
+      }),
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({ local_change: "modified" }),
+      "/domains/eng/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 1 engram from eng",
+        changes: [{ path: "alpha.md", kind: "modified", sha: "9f2c" }],
+      }),
+      "/domains/eng/sync/share": () => ({
+        outcome: "proposed",
+        number: 7,
+        url: "https://example.com/7",
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const chip = await screen.findByRole("button", { name: "Changed" });
+    const open = async () => {
+      await userEvent.click(chip);
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Share this change" }),
+      );
+      return screen.findByRole("dialog", { name: "Share changes" });
+    };
+    // Nothing shared: the chip is still there and takes the focus.
+    await open();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(chip).toHaveFocus();
+    });
+    const dialog = await open();
+    await within(dialog).findByRole("checkbox", { name: "alpha.md" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Share" }),
+    );
+    await within(dialog).findByText(/opened proposal/i);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Alpha", level: 1 }),
+      ).toHaveFocus();
+    });
+  });
+
   it("discarding a modification reloads the page without the chip", async () => {
     let local: string | undefined = "modified";
     const discarded = vi.fn(() => ({

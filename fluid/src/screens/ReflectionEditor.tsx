@@ -52,7 +52,11 @@ import {
   reflectionOfferKey,
   reflectionRoomKey,
 } from "../collab/provider";
-import type { CollabMovedTo, CollabSession } from "../collab/useCollabSession";
+import type {
+  CollabConflict,
+  CollabMovedTo,
+  CollabSession,
+} from "../collab/useCollabSession";
 import { NOT_LIVE, useCollabSession } from "../collab/useCollabSession";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
@@ -520,7 +524,9 @@ function Surface({
   const [kept, setKept] = useState<Draft[]>(found.offers);
   // Whether the copy under `key` is this mount's own.
   const wrote = useRef(false);
-  const [resolving, setResolving] = useState(false);
+  // The conflict whose dialog is open, and not a flag: when somebody else
+  // settles it, a later one must not open the dialog over a person who types.
+  const [resolving, setResolving] = useState<CollabConflict | null>(null);
   const [resolveProblem, setResolveProblem] = useState<string | null>(null);
   const [mountText] = useState(() => ytext.toJSON());
   const [title] = useState(() => titleOf(mountText, path));
@@ -1131,7 +1137,7 @@ function Surface({
             type="button"
             className={`rounded ${BANNER_BUTTON} focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none`}
             onClick={() => {
-              setResolving(true);
+              setResolving(collab.conflict);
             }}
           >
             Resolve
@@ -1189,7 +1195,7 @@ function Surface({
         {/* The element popovers; none once the room has ended (R17). */}
         <ElementPopoverSlot main={view} request={ended ? null : elementEdit} />
       </div>
-      {collab.conflict !== null && resolving && (
+      {collab.conflict !== null && resolving === collab.conflict && (
         <CollabConflictDialog
           text={uploadView}
           conflict={collab.conflict}
@@ -1212,11 +1218,11 @@ function Surface({
               return;
             }
             setResolveProblem(null);
-            setResolving(false);
+            setResolving(null);
           }}
           onClose={() => {
             setResolveProblem(null);
-            setResolving(false);
+            setResolving(null);
           }}
         />
       )}
