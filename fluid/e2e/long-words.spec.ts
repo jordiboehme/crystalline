@@ -201,6 +201,25 @@ test("a dialog scrolls in a low window, and its buttons can be reached", async (
   const box = await dialog.boundingBox();
   expect(box?.y).toBeGreaterThanOrEqual(0);
   expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(390);
+  // The suggestions lie inside the dialog, or the dialog scrolls to them.
+  for (const name of ["Type", "Status"]) {
+    const field = dialog.getByRole("combobox", { name });
+    await field.click();
+    const list = page.getByRole("listbox");
+    await expect(list).toBeVisible();
+    const last = list.getByRole("option").last();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const room = await dialog.boundingBox();
+    const row = await last.boundingBox();
+    expect(row?.y).toBeGreaterThanOrEqual(room?.y ?? 0);
+    expect((row?.y ?? 0) + (row?.height ?? 0)).toBeLessThanOrEqual(
+      (room?.y ?? 0) + (room?.height ?? 0),
+    );
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+  }
   const create = dialog.getByRole("button", { name: "Create", exact: true });
   await create.focus();
   await expect(create).toBeInViewport({ ratio: 1 });

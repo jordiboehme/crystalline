@@ -12,6 +12,7 @@
  */
 
 import { EditorView } from "@codemirror/view";
+import { focusManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -654,6 +655,47 @@ describe("the MANIFEST editor", () => {
     expect(screen.getByLabelText("MANIFEST source")).toBeInTheDocument();
     // Nobody left, so the domain page's heading is nowhere on screen.
     expect(screen.queryByRole("heading", { name: "eng", level: 1 })).toBeNull();
+  });
+
+  it("keeps unsaved text on screen when a later read fails", async () => {
+    let broken = false;
+    let failed = 0;
+    serveEditor({
+      "/domains/eng/manifest": () => {
+        if (broken) {
+          failed += 1;
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return manifestResponse();
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    act(() => {
+      const view = EditorView.findFromDOM(editor);
+      view?.dispatch({
+        changes: { from: view.state.doc.length, insert: "Fresh words." },
+      });
+    });
+    broken = true;
+    // Late enough that coming back to the window reads the text again.
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => {
+      expect(failed).toBeGreaterThan(0);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+    expect(screen.getByLabelText("MANIFEST source").textContent).toContain(
+      "Fresh words.",
+    );
   });
 
   it("offers a stored draft and restores it into the buffer", async () => {

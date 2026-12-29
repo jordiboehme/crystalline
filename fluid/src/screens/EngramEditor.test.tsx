@@ -12,6 +12,7 @@
 import { undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { focusManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -2318,6 +2319,47 @@ describe("the engram editor", () => {
     expect(put).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps unsaved text on screen when a later read fails", async () => {
+    let broken = false;
+    let failed = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        if (broken) {
+          failed += 1;
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await screen.findByLabelText("Engram source");
+    act(() => {
+      const view = EditorView.findFromDOM(editor);
+      view?.dispatch({
+        changes: { from: view.state.doc.length, insert: "Fresh words." },
+      });
+    });
+    broken = true;
+    // Late enough that coming back to the window reads the text again.
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => {
+      expect(failed).toBeGreaterThan(0);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+    expect(screen.getByLabelText("Engram source").textContent).toContain(
+      "Fresh words.",
+    );
+  });
+
   it("offers a stored draft and restores it", async () => {
     localStorage.setItem(
       "fluid.draft.ada.eng/alpha",
@@ -2502,7 +2544,7 @@ describe("the engram editor", () => {
       await screen.findByRole("dialog", { name: /someone else saved/i }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Somebody else's rule\./)).toBeInTheDocument();
-    // The refusal itself, in the server's words.
+    // What to do, and none of the server's checksums.
     expect(
       screen.getByText("Nothing is lost yet. Pick the version to keep."),
     ).toBeInTheDocument();

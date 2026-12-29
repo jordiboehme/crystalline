@@ -316,6 +316,38 @@ describe("what the page says about saving", () => {
     expect(buffer).toHaveFocus();
   });
 
+  it("leaves the focus where the person moved it during a join", async () => {
+    let join: () => void = () => undefined;
+    const base = apiMock.getMockImplementation();
+    apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/join")) {
+        await new Promise<void>((resolve) => {
+          join = resolve;
+        });
+      }
+      return await base?.(path, init);
+    });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/draft/dl_token"]}>
+        <button type="button">Elsewhere</button>
+        {page()}
+      </MemoryRouter>,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Join this draft" }),
+    );
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    act(() => {
+      join();
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText(LABEL)).not.toHaveAttribute("readonly");
+    });
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("typing after a save says there are unsaved changes", async () => {
     const { user, buffer } = await joinedPage();
     await user.type(buffer, "!");

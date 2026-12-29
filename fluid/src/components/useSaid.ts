@@ -48,16 +48,16 @@ export function useSaid(
 
 /**
  * Copy `text` and say how it went: "Copied", or "Could not copy" when the
- * browser refused. The shared half of the code block's Copy and the update
+ * browser refused or has no clipboard, as on a plain http address. The shared half of the code block's Copy and the update
  * note's.
  */
 export function copyText(text: string, say: (text: string) => void): void {
-  void navigator.clipboard.writeText(text).then(
-    () => {
+  void (async () => {
+    try {
+      await navigator.clipboard.writeText(text);
       say("Copied");
-    },
-    () => {
+    } catch {
       say("Could not copy");
-    },
-  );
+    }
+  })();
 }

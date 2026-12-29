@@ -158,9 +158,24 @@ describe("the caret under the sticky bars", () => {
     const view = new EditorView({ state: open("text"), parent });
     const covered = view.state
       .facet(EditorView.coveredMargins)
-      .map((margin) => margin(view)?.top);
-    expect(covered).toContain(101);
+      .map((margin) => margin(view));
+    // The bar itself: a margin of an element inside a box that scrolls is
+    // dropped once that box is passed, as in a cell of a wide table.
+    const margin = covered.find((at) => at?.elt === toolbar);
+    expect(margin?.top).toBe(101);
     view.destroy();
     page.remove();
+  });
+
+  it("names its own box where no toolbar covers it", () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({ state: open("text"), parent });
+    const covered = view.state
+      .facet(EditorView.coveredMargins)
+      .map((margin) => margin(view)?.elt);
+    expect(covered).toContain(view.dom);
+    view.destroy();
+    parent.remove();
   });
 });

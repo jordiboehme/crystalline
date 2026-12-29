@@ -209,7 +209,6 @@ describe("the engram writes module", () => {
     expect(conflict).toEqual({
       currentChecksum: "def456",
       currentContent: "theirs",
-      detail: "stale edit: changed",
     });
     expect(conflictOf(new ApiProblem(409, "conflict", "taken"))).toBeNull();
     expect(conflictOf(new Error("network"))).toBeNull();

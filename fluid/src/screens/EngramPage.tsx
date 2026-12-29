@@ -125,6 +125,7 @@ import { useHoldPlace, useScrollKeeper } from "../events/useScrollKeeper";
 import { actorLogin, formatActor, plural } from "../format";
 import { useFullWidth } from "../layoutWidth";
 import { followsMove, isOpening, useFollowsMove } from "../opened";
+import { endingError } from "../keptRead";
 import { useWide } from "../useWide";
 import {
   editRoute,
@@ -140,6 +141,7 @@ import type { WikilinkResolver } from "../wikilinks";
 import { buildWikilinkResolver, innerOf, referenceState } from "../wikilinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { PageUnread } from "../components/PageUnread";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { useMutationOnce } from "../query/useMutationOnce";
 
@@ -561,15 +563,22 @@ export default function EngramPage() {
   const inRail = wide && large && !fullWidth;
   const inDisclosure = wide && !inRail && outlineNode !== null;
 
-  usePageTitle(detail.error ? null : detail.data?.title);
-  if (isMissing(detail.error)) {
+  // Any other failure of a later read leaves the page, and what is being
+  // written in a dialog on it, where they are, with the failure above the text.
+  const ending = endingError(detail);
+  usePageTitle(ending ? null : detail.data?.title);
+  // A notice that comes or goes above the text does not move the text.
+  useHoldPlace(() => bodyRef.current, detail.error !== null);
+  if (isMissing(ending)) {
     return <EngramNotFound domain={domain} permalink={permalink} />;
   }
-  if (detail.error) {
+  if (ending) {
     return (
-      <ProblemNotice
-        error={detail.error}
-        className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+      <PageUnread
+        domain={domain}
+        path={permalink}
+        error={ending}
+        asks="engram"
       />
     );
   }
@@ -963,6 +972,12 @@ export default function EngramPage() {
                 <PageOutline headings={outline} label={false} />
               </div>
             </details>
+          )}
+          {detail.error !== null && (
+            <ProblemNotice
+              error={detail.error}
+              className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 print:hidden dark:bg-red-950 dark:text-red-200"
+            />
           )}
           <article ref={bodyRef} aria-labelledby="engram-title">
             {/*

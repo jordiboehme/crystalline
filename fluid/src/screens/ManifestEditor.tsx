@@ -19,6 +19,7 @@
  */
 
 import { formatInstant } from "../format";
+import { endingError } from "../keptRead";
 import { usePageTitle } from "../usePageTitle";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -198,7 +199,9 @@ export default function ManifestEditor() {
     enabled: mayEdit,
   });
 
-  usePageTitle(mayEdit && !detail.error ? `${domain} MANIFEST` : null);
+  // A later read that fails leaves the editor and the text in it.
+  const ending = endingError(detail);
+  usePageTitle(mayEdit && !ending ? `${domain} MANIFEST` : null);
   if (!mayEdit) {
     if (members.isPending || listing.isPending || !lockKnown) {
       return (
@@ -216,10 +219,10 @@ export default function ManifestEditor() {
     }
     return <NotFound />;
   }
-  if (detail.error) {
+  if (ending) {
     return (
       <ProblemNotice
-        error={detail.error}
+        error={ending}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
       />
     );

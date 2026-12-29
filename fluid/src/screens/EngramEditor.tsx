@@ -10,6 +10,7 @@
  */
 
 import { formatInstant } from "../format";
+import { endingError } from "../keptRead";
 import { usePageTitle } from "../usePageTitle";
 import { LOST_FIELD_TEXT, settleFieldDraft } from "../editor/diagram/draws";
 import type { Extension } from "@codemirror/state";
@@ -377,17 +378,19 @@ export default function EngramEditor() {
     staleTime: DETAIL_STALE_MS,
   });
 
-  usePageTitle(canWrite && !detail.error ? detail.data?.title : null);
+  // A later read that fails leaves the editor and the text in it.
+  const ending = endingError(detail);
+  usePageTitle(canWrite && !ending ? detail.data?.title : null);
   if (!canWrite) {
     return <NotFound />;
   }
-  if (isMissing(detail.error)) {
+  if (isMissing(ending)) {
     return <EngramNotFound domain={domain} permalink={permalink} />;
   }
-  if (detail.error) {
+  if (ending) {
     return (
       <ProblemNotice
-        error={detail.error}
+        error={ending}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
       />
     );

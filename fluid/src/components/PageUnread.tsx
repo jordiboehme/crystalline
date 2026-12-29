@@ -1,10 +1,13 @@
-/** What stands in the place of a Reflection page that cannot be shown. */
+/**
+ * What stands in the place of a Reflection page or an engram that cannot be
+ * shown. An engram that is not there has its own screen, `EngramNotFound`.
+ */
 
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
 import { problemDetail, isMissing } from "../api/client";
-import { reflectionRoute } from "../paths";
+import { engramsRoute, reflectionRoute } from "../paths";
 import { ProblemNotice } from "./ProblemNotice";
 
 export function PageUnread({
@@ -16,15 +19,18 @@ export function PageUnread({
   domain: string;
   path: string;
   error: Error;
-  /** What was asked for: the page, or the domain's Reflection before it. */
-  asks: "page" | "domain";
+  /**
+   * What was asked for: the page, the domain's Reflection before it, or an
+   * engram.
+   */
+  asks: "page" | "domain" | "engram";
 }): ReactElement {
   const missing = isMissing(error);
   return (
     <div className="flex flex-col items-start gap-3">
       <h1 className="text-display">
         {!missing
-          ? "The page could not be read"
+          ? `The ${asks === "engram" ? "engram" : "page"} could not be read`
           : asks === "page"
             ? "Page not found"
             : "Domain not found"}
@@ -43,10 +49,14 @@ export function PageUnread({
       )}
       {!(missing && asks === "domain") && (
         <Link
-          to={reflectionRoute(domain)}
+          to={
+            asks === "engram" ? engramsRoute(domain) : reflectionRoute(domain)
+          }
           className="text-sm wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
         >
-          {`See the Reflection of ${domain}`}
+          {asks === "engram"
+            ? `See what ${domain} does hold`
+            : `See the Reflection of ${domain}`}
         </Link>
       )}
     </div>

@@ -11,6 +11,17 @@ export function visibleWindow(): { top: number; bottom: number } {
     : { top: 0, bottom: window.innerHeight };
 }
 
+/** The Formatting toolbar nearest to `el`, which sticks to the window's top. */
+export function stickyToolbar(el: Element): Element | null {
+  for (let at = el.parentElement; at; at = at.parentElement) {
+    const toolbar = at.querySelector(
+      '[role="toolbar"][aria-label="Formatting"]',
+    );
+    if (toolbar) return toolbar;
+  }
+  return null;
+}
+
 /**
  * Where the part of the window below the editor's sticky bars begins, for a
  * bar or a menu drawn by `el`: the foot of the Formatting toolbar nearest to
@@ -18,13 +29,8 @@ export function visibleWindow(): { top: number; bottom: number } {
  */
 export function belowStickyBars(el: Element): number {
   const { top } = visibleWindow();
-  for (let at = el.parentElement; at; at = at.parentElement) {
-    const toolbar = at.querySelector(
-      '[role="toolbar"][aria-label="Formatting"]',
-    );
-    if (toolbar) return Math.max(top, toolbar.getBoundingClientRect().bottom);
-  }
-  return top;
+  const toolbar = stickyToolbar(el);
+  return toolbar ? Math.max(top, toolbar.getBoundingClientRect().bottom) : top;
 }
 
 /**

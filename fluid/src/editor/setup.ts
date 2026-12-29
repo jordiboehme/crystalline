@@ -19,7 +19,7 @@ import { tags } from "@lezer/highlight";
 import { codeLanguageFor } from "./codeLanguage";
 import { dialectGrammar } from "./dialectHighlight";
 import { mainShiftedZRedo } from "./undoStack";
-import { belowStickyBars } from "./visibleWindow";
+import { belowStickyBars, stickyToolbar } from "./visibleWindow";
 
 /**
  * Round-trip the document's own line endings. CodeMirror splits an incoming
@@ -268,7 +268,9 @@ export const documentLanguage: Extension = markdown({
  */
 export const clearOfStickyBars = EditorView.coveredMargins.of((view) => ({
   top: belowStickyBars(view.dom),
-  elt: view.dom,
+  // The bar that covers, not this editor: a cell stands in a box that scrolls
+  // sideways, and CodeMirror drops the margin of an element inside such a box.
+  elt: stickyToolbar(view.dom) ?? view.dom,
 }));
 
 /**

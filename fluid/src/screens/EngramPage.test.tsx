@@ -20,6 +20,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { NavigateFunction } from "react-router";
 import {
@@ -1311,6 +1312,88 @@ describe("the engram page", () => {
     expect(
       await screen.findByRole("heading", { name: "Engram not found" }),
     ).toBeVisible();
+  });
+});
+
+describe("a later read of the engram", () => {
+  const refresh = () => {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+  };
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+  });
+
+  it("that fails keeps the page and the dialog in work", async () => {
+    let broken = false;
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        if (broken) {
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: "Alpha" });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Move" }));
+    const target = await screen.findByLabelText("Destination path");
+    await user.clear(target);
+    await user.type(target, "half/typed");
+    broken = true;
+    refresh();
+    expect(await screen.findByText("the index is locked")).toBeInTheDocument();
+    expect(screen.getByLabelText("Destination path")).toHaveValue("half/typed");
+    expect(screen.getByText(/Body prose/)).toBeInTheDocument();
+    expect(document.title).toContain("Alpha");
+    broken = false;
+    refresh();
+    await waitFor(() => {
+      expect(screen.queryByText("the index is locked")).toBeNull();
+    });
+  });
+
+  it.each([
+    [401, "The engram could not be read"],
+    [403, "The engram could not be read"],
+    [404, "Engram not found"],
+  ])("that is refused with %i ends the page", async (code, heading) => {
+    let refused = false;
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        if (refused) throw new ApiProblem(code, "refused", "not for you");
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    await screen.findByRole("heading", { name: "Alpha" });
+    refused = true;
+    refresh();
+    expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
+    expect(screen.queryByText(/Body prose/)).toBeNull();
+    expect(document.title).not.toContain("Alpha");
+  });
+
+  it("names a first read that fails and links to the domain", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(422, "internal", "the index is locked");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The engram could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("the index is locked");
+    expect(
+      screen.getByRole("link", { name: "See what eng does hold" }),
+    ).toHaveAttribute("href", "/d/eng/engrams");
   });
 });
 

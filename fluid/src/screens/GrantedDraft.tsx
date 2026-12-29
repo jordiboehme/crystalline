@@ -108,6 +108,7 @@ export default function GrantedDraft(): ReactElement {
   // was refused while the question about it was open.
   const [overdue, setOverdue] = useState<false | "waiting" | "refused">(false);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const joinRef = useRef<HTMLButtonElement>(null);
 
   const write = useCallback((text: string) => {
     latest.current = text;
@@ -177,7 +178,11 @@ export default function GrantedDraft(): ReactElement {
         });
       }
       // The button that was pressed goes away, and the text takes typing now.
-      textRef.current?.focus({ preventScroll: true });
+      // Not for a person who went on to something else meanwhile.
+      const at = document.activeElement;
+      if (at === null || at === document.body || at === joinRef.current) {
+        textRef.current?.focus({ preventScroll: true });
+      }
     },
     onError: (error: Error) => {
       setProblem(error);
@@ -318,6 +323,7 @@ export default function GrantedDraft(): ReactElement {
           )}
           {draft.editable && !joined && (
             <button
+              ref={joinRef}
               type="button"
               {...waiting(join.isPending)}
               onClick={() => {

@@ -28,8 +28,6 @@ export interface SaveConflict {
   currentChecksum: string;
   /** The full markdown the server holds now. */
   currentContent: string;
-  /** The refusal, in the server's words. */
-  detail: string;
 }
 
 /**
@@ -56,7 +54,6 @@ export function conflictOf(error: unknown): SaveConflict | null {
   return {
     currentChecksum: etag.replace(/^"|"$/g, "").split("-")[0] ?? "",
     currentContent: content,
-    detail: error.detail,
   };
 }
 
