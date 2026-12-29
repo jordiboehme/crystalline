@@ -14,6 +14,10 @@
 //! HF_XET_TELEMETRY_ENABLED=false CRYSTALLINE_MODELS_DIR=/path/to/scratch/models \
 //!   cargo test -p crystalline-index --test it -- embed_model:: --ignored --nocapture --test-threads=1
 //! ```
+//!
+//! Add `--features cuda` to run them on an NVIDIA GPU: the reference vectors
+//! and the batch comparison then hold the GPU to the same tolerances, and
+//! `the_model_loads_on_the_device_this_build_is_for` fails if it fell back.
 
 #![cfg(feature = "local-embeddings")]
 
@@ -23,8 +27,8 @@ use std::time::Instant;
 use crystalline_core::config::EmbeddingsConfig;
 use crystalline_index::ReadStore;
 use crystalline_index::{
-    ChunkParams, EMBED_PAGE_SIZE, SearchMode, SearchQuery, TursoStore, download_local_model,
-    provider_from_config, run_embedding_pass, sync_domain_with,
+    ACCELERATION_ENV, ChunkParams, DeviceKind, EMBED_PAGE_SIZE, SearchMode, SearchQuery,
+    TursoStore, download_local_model, provider_from_config, run_embedding_pass, sync_domain_with,
 };
 
 fn write(dir: &Path, rel: &str, content: &str) {
@@ -207,6 +211,29 @@ async fn semantic_query_without_term_overlap_ranks_related_engram_top_three() {
         .unwrap();
     assert!(pending.is_empty(), "a warm resync re-embeds nothing");
     eprintln!("warm resync: 0 re-embeds");
+}
+
+/// What makes the other tests here count for a GPU build: a model that fell
+/// back to the CPU would pass every one of them.
+#[tokio::test]
+#[ignore = "downloads the real granite model"]
+async fn the_model_loads_on_the_device_this_build_is_for() {
+    require_dedicated_models_dir();
+    let provider = provider_from_config(&local_config()).await.unwrap();
+    let expected =
+        if std::env::var(ACCELERATION_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+            DeviceKind::Cpu
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            DeviceKind::Metal
+        } else if cfg!(feature = "cuda") {
+            DeviceKind::Cuda
+        } else {
+            DeviceKind::Cpu
+        };
+    let device = provider
+        .device()
+        .expect("the local model reports its device");
+    assert_eq!(device.kind, expected, "{device}");
 }
 
 /// The point of the model swap: one fact said in two languages has to sit

@@ -27,6 +27,14 @@ local-embeddings = [
     # read before candle opens a device so a Mac without one never panics.
     "dep:candle-metal-kernels",
 ]
+# The local models on an NVIDIA GPU (see src/device.rs). Off by default:
+# building it needs the CUDA Toolkit, so released binaries do not carry it.
+cuda = [
+    "local-embeddings",
+    "candle-core/cuda",
+    "candle-nn/cuda",
+    "candle-transformers/cuda",
+]
 # The PostgreSQL backend: the sqlx pool, pgvector and the parallel store module.
 # Runtime is selected from config, so a release binary must carry this to honor
 # `backend: postgres` at all; `--no-default-features` produces a Turso-only

@@ -43,20 +43,27 @@ fn enabled() -> bool {
 }
 
 /// The device the checkpoint loaded on, held to what this run asked for: on
-/// an Apple Silicon Mac the GPU, or the CPU when `CRYSTALLINE_ACCELERATION`
-/// is `off`; the CPU everywhere else. A silent fallback would otherwise make
-/// a "Metal" run a second CPU run with the same numbers.
+/// an Apple Silicon Mac or in a `cuda` build the GPU, or the CPU when
+/// `CRYSTALLINE_ACCELERATION` is `off`; the CPU everywhere else. A silent
+/// fallback would otherwise make a GPU run a second CPU run with the same
+/// numbers.
 fn expected_device(nli: &LocalNli) -> DeviceReport {
     let device = nli
         .device()
         .expect("a loaded checkpoint reports its device");
     let off = std::env::var(ACCELERATION_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    if apple_silicon || cfg!(feature = "cuda") {
         if off {
             assert_eq!(device.kind, DeviceKind::Cpu, "{device}");
             assert_eq!(device.reason, Some(CpuReason::Off), "{device}");
         } else {
-            assert_eq!(device, DeviceReport::metal(), "no silent CPU fallback");
+            let gpu = if apple_silicon {
+                DeviceReport::metal()
+            } else {
+                DeviceReport::cuda()
+            };
+            assert_eq!(device, gpu, "no silent CPU fallback");
         }
     } else {
         assert_eq!(device, DeviceReport::cpu());
@@ -237,19 +244,22 @@ async fn a_runtime_gpu_failure_scores_the_batch_again_on_the_cpu() {
         assert!((b - a).abs() < 1e-4, "{before:?} against {after:?}");
     }
     let now = nli.device().unwrap();
-    if device.kind == DeviceKind::Metal {
+    if device.kind != DeviceKind::Cpu {
+        let gpu = device.kind.as_str();
         assert_eq!(now.kind, DeviceKind::Cpu, "{now}");
         assert_eq!(
             now.to_string(),
-            "cpu (metal failed at runtime: contradiction model error: injected runtime failure)"
+            format!(
+                "cpu ({gpu} failed at runtime: contradiction model error: injected runtime failure)"
+            )
         );
-        eprintln!("runtime fallback: {before:?} on metal, {after:?} on the cpu");
+        eprintln!("runtime fallback: {before:?} on {gpu}, {after:?} on the cpu");
         // A load later in the process (the daemon's reload after the idle
         // drop) stays on the CPU. The failure is remembered for the whole
         // process, which is why these tests run under nextest, one process
         // per test.
         let reloaded = LocalNli::load(model).await.unwrap();
-        assert_eq!(reloaded.device().unwrap(), now, "no second try on metal");
+        assert_eq!(reloaded.device().unwrap(), now, "no second try on the gpu");
     } else {
         assert_eq!(now, device, "nothing to fall back from");
     }

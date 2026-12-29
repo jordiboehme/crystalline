@@ -463,7 +463,15 @@ flowchart LR
 
 ## Embedding model hardware
 
-On a Mac with Apple Silicon the local embedding model runs on the GPU through Metal. Every other platform runs it on the CPU: Linux, Windows, containers and Intel Macs. Intel Macs are left out because the GPU kernels the model needs use matrix instructions only Apple Silicon GPUs have. Nothing needs to be set up for Metal. Crystalline (the daemon, or a CLI command that embeds on its own) opens the GPU, loads the model there and embeds one test text. If any of that fails, it logs one warning with the reason and runs on the CPU, so a Mac without a usable GPU (a virtual machine, for example) works as before. Set `CRYSTALLINE_ACCELERATION=off` to keep the model on the CPU.
+On a Mac with Apple Silicon the local embedding model runs on the GPU through Metal. Released builds run it on the CPU everywhere else: Linux, Windows, containers and Intel Macs. On Linux and Windows you can build for an NVIDIA GPU, see below. Intel Macs are left out because the GPU kernels the model needs use matrix instructions only Apple Silicon GPUs have. Nothing needs to be set up for Metal. Crystalline (the daemon, or a CLI command that embeds on its own) opens the GPU, loads the model there and embeds one test text. If any of that fails, it logs one warning with the reason and runs on the CPU, so a Mac without a usable GPU (a virtual machine, for example) works as before. Set `CRYSTALLINE_ACCELERATION=off` to keep the model on the CPU.
+
+To use an NVIDIA GPU, build from source with the `cuda` feature. The build needs the CUDA Toolkit and a C++ compiler, and the CUDA libraries must be on the search path when Crystalline runs: without them a `cuda` build does not start at all, it does not fall back to the CPU. The toolkit must not be newer than what the driver supports (`nvidia-smi` shows that version).
+
+```sh
+cargo install --path crates/cli --locked --features cuda
+```
+
+A build with `cuda` picks the device the same way as the Mac build: it loads the model on the first GPU, embeds one test text and runs on the CPU if any of that fails. `crystalline status` then shows `device: cuda`.
 
 The GPU takes the embedding work off the CPU, which matters for a daemon that shares the machine with other work. The results are the same to the last float digits on both devices (in a measurement on real engrams, the cosine between the CPU and the GPU vector of a chunk was never below 0.9999998), so an index embedded partly on the CPU and partly on the GPU needs no re-embedding. The GPU costs some more memory while the model is loaded. The very first start after an install compiles the GPU programs, which can take about 15 seconds once; macOS keeps them, so later starts are fast.
 

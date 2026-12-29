@@ -1,15 +1,17 @@
 //! Where the local models run (the embedding model and the contradiction
-//! model): on the Metal GPU of an Apple Silicon Mac when one is usable, on the
-//! CPU otherwise. Each model makes the pick on its own load.
+//! model): on the Metal GPU of an Apple Silicon Mac when one is usable, on an
+//! NVIDIA GPU in a build with the `cuda` feature, on the CPU otherwise. Each
+//! model makes the pick on its own load.
 //!
-//! On an Apple Silicon Mac the loader first tries Metal device 0, builds the
+//! On a machine with such a GPU the loader first tries device 0, builds the
 //! model there and runs one warm-up forward pass, reading the result back so
 //! an error the GPU only reports at sync surfaces here. Any failure on that
 //! path (no device, an unsupported op, a failed warm-up) falls back to the CPU
 //! with one warn line, and the report says why. Only a failure on the CPU is
 //! returned to the caller, so a GPU problem never triggers the corrupt-cache
-//! self-heal. Every other platform (Linux, Windows, Intel Macs) runs on the
-//! CPU and reports plain `cpu`, because there was nothing to fall back from.
+//! self-heal. Every other build (Linux and Windows without `cuda`, Intel Macs)
+//! runs on the CPU and reports plain `cpu`, because there was nothing to fall
+//! back from.
 //!
 //! The pick also covers the time after the load. When an inference call on
 //! the GPU fails or panics after a good load and warm-up, the model's
@@ -32,12 +34,14 @@ use std::fmt;
 /// The environment variable that forces the CPU when set to `off`.
 pub const ACCELERATION_ENV: &str = "CRYSTALLINE_ACCELERATION";
 
-/// Whether this build can run a local model on a GPU at all: an Apple Silicon
-/// Mac with the local model stack compiled in.
+/// Whether this build can run a local model on a GPU at all: the local model
+/// stack compiled in, on an Apple Silicon Mac or with the `cuda` feature.
 pub const ACCELERATION_BUILT_IN: bool = cfg!(all(
     feature = "local-embeddings",
-    target_os = "macos",
-    target_arch = "aarch64"
+    any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        feature = "cuda"
+    )
 ));
 
 /// The kind of device a local model runs on.
@@ -45,6 +49,7 @@ pub const ACCELERATION_BUILT_IN: bool = cfg!(all(
 pub enum DeviceKind {
     Cpu,
     Metal,
+    Cuda,
 }
 
 impl DeviceKind {
@@ -53,6 +58,7 @@ impl DeviceKind {
         match self {
             DeviceKind::Cpu => "cpu",
             DeviceKind::Metal => "metal",
+            DeviceKind::Cuda => "cuda",
         }
     }
 }
@@ -89,6 +95,13 @@ impl DeviceReport {
     pub fn metal() -> DeviceReport {
         DeviceReport {
             kind: DeviceKind::Metal,
+            reason: None,
+        }
+    }
+
+    pub fn cuda() -> DeviceReport {
+        DeviceReport {
+            kind: DeviceKind::Cuda,
             reason: None,
         }
     }
@@ -192,11 +205,11 @@ mod loader {
         FailedAtRuntime(String),
         /// Try this device first.
         ///
-        /// Only Apple Silicon builds construct it outside the tests; elsewhere
-        /// it is matched but never built, so the lint is allowed there (not
+        /// Only GPU builds construct it outside the tests; elsewhere it is
+        /// matched but never built, so the lint is allowed there (not
         /// expected: the test build constructs it on every platform).
         #[cfg_attr(
-            not(all(target_os = "macos", target_arch = "aarch64")),
+            not(any(all(target_os = "macos", target_arch = "aarch64"), feature = "cuda")),
             allow(dead_code)
         )]
         Device(Device, DeviceKind),
@@ -215,13 +228,13 @@ mod loader {
     }
 
     /// Run `open` and turn a panic into [`Accelerator::Unusable`]: candle's
-    /// Metal code unwraps in places, and a GPU problem must never take the
+    /// GPU code unwraps in places, and a GPU problem must never take the
     /// process, or the caller's recovery, with it.
     pub(super) fn guarded_open(open: impl FnOnce() -> Accelerator) -> Accelerator {
         match catch_unwind(AssertUnwindSafe(open)) {
             Ok(accelerator) => accelerator,
             Err(payload) => Accelerator::Unusable(format!(
-                "opening the Metal device panicked: {}",
+                "opening the GPU panicked: {}",
                 panic_text(payload.as_ref())
             )),
         }
@@ -254,7 +267,23 @@ mod loader {
         }
     }
 
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "cuda",
+        not(all(target_os = "macos", target_arch = "aarch64"))
+    ))]
+    fn platform_accelerator() -> Accelerator {
+        // A machine without an NVIDIA driver or GPU fails here (or panics,
+        // which `guarded_open` catches) and runs on the CPU.
+        match Device::new_cuda(0) {
+            Ok(device) => Accelerator::Device(device, DeviceKind::Cuda),
+            Err(e) => Accelerator::Unusable(format!(
+                "no usable CUDA device: {}",
+                one_line(&e.to_string())
+            )),
+        }
+    }
+
+    #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), feature = "cuda")))]
     fn platform_accelerator() -> Accelerator {
         Accelerator::None
     }
@@ -627,12 +656,11 @@ mod tests {
     }
 
     #[test]
-    fn a_gpu_is_built_in_only_on_apple_silicon() {
+    fn a_gpu_is_built_in_only_on_apple_silicon_or_with_cuda() {
+        let apple_silicon = cfg!(target_os = "macos") && cfg!(target_arch = "aarch64");
         assert_eq!(
             ACCELERATION_BUILT_IN,
-            cfg!(feature = "local-embeddings")
-                && cfg!(target_os = "macos")
-                && cfg!(target_arch = "aarch64")
+            cfg!(feature = "local-embeddings") && (apple_silicon || cfg!(feature = "cuda"))
         );
     }
 
@@ -815,10 +843,7 @@ mod tests {
         fn a_panicking_device_open_is_an_unusable_gpu() {
             match guarded_open(|| panic!("index out of bounds: the len is 0")) {
                 Accelerator::Unusable(reason) => {
-                    assert!(
-                        reason.starts_with("opening the Metal device panicked: "),
-                        "{reason}"
-                    );
+                    assert!(reason.starts_with("opening the GPU panicked: "), "{reason}");
                     assert!(reason.contains("the len is 0"), "{reason}");
                 }
                 _ => panic!("a panic must read as an unusable GPU"),
@@ -835,11 +860,11 @@ mod tests {
             assert_eq!(report, DeviceReport::cpu());
         }
 
-        /// Linux, Windows and Intel Macs never open a GPU, whatever the
-        /// environment says.
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        /// Linux, Windows and Intel Macs never open a GPU without the `cuda`
+        /// feature, whatever the environment says.
+        #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), feature = "cuda")))]
         #[test]
-        fn a_non_apple_silicon_build_always_picks_the_cpu() {
+        fn a_build_without_a_gpu_always_picks_the_cpu() {
             const { assert!(!ACCELERATION_BUILT_IN) };
             assert!(matches!(accelerator(false), Accelerator::None));
             assert!(matches!(accelerator(true), Accelerator::None));
