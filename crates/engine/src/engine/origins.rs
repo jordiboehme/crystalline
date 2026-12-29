@@ -4,7 +4,7 @@ use crate::params::Readers;
 use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
 use crystalline_remote::changes::LocalChanges;
-use crystalline_remote::digests::{DigestMemory, Digests};
+use crystalline_remote::digests::{DigestMemory, Digests, Seed, Seeds};
 use crystalline_remote::walk::WalkContext;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
@@ -189,6 +189,55 @@ fn refusal_for(actor: &ShareActor, e: EngineError) -> EngineError {
         }
         _ => e,
     }
+}
+
+/// The rows of a domain as [`Seeds`] for a walk of its tree at `root`.
+///
+/// An engram's row carries the path a walk gives its file. An attachment's row
+/// always says `assets/`, also when the folder is spelled `Assets` on a disk
+/// that folds case, so its seed gets the name the folder has there. Where two
+/// folders differ only in case, nothing says which one a row describes, and
+/// the attachments are read.
+fn seeds_from_rows(
+    root: &Path,
+    engrams: HashMap<String, crystalline_index::FileStamp>,
+    assets: Vec<crystalline_index::AttachmentRow>,
+) -> Seeds {
+    let mut seeds: Seeds = engrams
+        .into_iter()
+        .map(|(path, stamp)| {
+            let seed = Seed {
+                size: stamp.size,
+                modified: stamp.mtime,
+                sha256: stamp.sha256.into(),
+            };
+            (path, seed)
+        })
+        .collect();
+    let folders: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.eq_ignore_ascii_case(crystalline_core::ASSETS_FOLDER))
+        .collect();
+    if let [folder] = folders.as_slice() {
+        for row in assets {
+            let (Some(inner), Some(modified)) = (
+                row.path.strip_prefix(crystalline_core::ASSETS_PREFIX),
+                crystalline_core::time::parse_rfc3339(&row.modified),
+            ) else {
+                continue;
+            };
+            let seed = Seed {
+                size: row.size,
+                modified: modified.stamp().unix_seconds(),
+                sha256: row.sha256.into(),
+            };
+            seeds.insert(format!("{folder}/{inner}"), seed);
+        }
+    }
+    seeds
 }
 
 impl Engine {
@@ -2102,7 +2151,7 @@ impl Engine {
         };
         let held: Option<OriginGuard> = held.map(Arc::new);
         let (spec, root, state_dir) = self.origin_spec_for(name, entry)?;
-        let walks = self.walks_of(name, &root, held.as_ref());
+        let walks = self.report_walks_of(name, &root, held.as_ref()).await;
         // The mode in effect, as share changes use it: the count and the
         // detail below agree with the change list while a switch is pending.
         let reflection = self.reflection_mode(name).await?;
@@ -2592,7 +2641,8 @@ impl Engine {
             // anyway; withholding the permission says so at the call rather
             // than leaving it to be inferred from the `None` beside it.
             let status = ops::status(&spec, &root, &state_dir, None, false, reflection);
-            let Ok(report) = self.walks_of(&name, &root, None).scope(status).await else {
+            let walks = self.report_walks_of(&name, &root, None).await;
+            let Ok(report) = walks.scope(status).await else {
                 continue;
             };
             let next_due = self.origin_poller.next_due_at(&name);
@@ -4322,7 +4372,11 @@ impl Engine {
         let reflection = self.reflection_mode(domain).await?;
         let (_, root, state_dir) = self.origin_spec_for_domain(domain)?;
         let name = domain.to_string();
-        self.walks_of(domain, &root, held)
+        let walks = match digests {
+            Digests::Remembered => self.report_walks_of(domain, &root, held).await,
+            Digests::Exact => self.walks_of(domain, &root, held),
+        };
+        walks
             .off_runtime(move || -> Result<TeamChanges> {
                 let state =
                     crystalline_remote::state::OriginState::load(&state_dir)?.ok_or_else(|| {
@@ -6148,28 +6202,93 @@ impl Engine {
     ///
     /// A memory describes one folder, so a domain that now lies elsewhere
     /// starts with an empty one.
+    ///
+    /// For walks that read every file. A report uses
+    /// [`Engine::report_walks_of`].
     pub(super) fn walks_of(
         &self,
         domain: &str,
         root: &Path,
         held: Option<&OriginGuard>,
     ) -> WalkContext {
-        let memory = {
-            let mut memories = self.digest_memories.lock().unwrap();
-            match memories.get(domain) {
-                Some(memory) if memory.is_of(root) => memory.clone(),
-                _ => {
-                    let memory = Arc::new(DigestMemory::new(root));
-                    memories.insert(domain.to_string(), memory.clone());
-                    memory
-                }
-            }
-        };
-        let walks = WalkContext::remembering(memory);
+        let walks = WalkContext::remembering(self.digests_of(domain, root));
         match held {
             Some(held) => walks.holding(held.clone()),
             None => walks,
         }
+    }
+
+    /// [`Engine::walks_of`] for a report ([`Digests::Remembered`]): while this
+    /// engine knows nothing of the tree yet, it first takes what the index
+    /// recorded of the files, so the first status after a start does not read
+    /// them all. Whatever writes or decides walks with [`Engine::walks_of`]
+    /// and never gets there.
+    pub(super) async fn report_walks_of(
+        &self,
+        domain: &str,
+        root: &Path,
+        held: Option<&OriginGuard>,
+    ) -> WalkContext {
+        self.digests_of(domain, root)
+            .seeded_from(self.digest_seeds(domain, root))
+            .await;
+        self.walks_of(domain, root, held)
+    }
+
+    /// The digests remembered of `domain`'s tree at `root`.
+    fn digests_of(&self, domain: &str, root: &Path) -> Arc<DigestMemory> {
+        let mut memories = self.digest_memories.lock().unwrap();
+        match memories.get(domain) {
+            Some(memory) if memory.is_of(root) => memory.clone(),
+            _ => {
+                let memory = Arc::new(DigestMemory::new(root));
+                memories.insert(domain.to_string(), memory.clone());
+                memory
+            }
+        }
+    }
+
+    /// What the index recorded of the files under `root`: the engrams and the
+    /// attachments, whose rows hold the digest of the bytes on disk. A file
+    /// under `reflections/` with a row of the Reflection's own takes part in no
+    /// walk of a share, so its rows are not read.
+    ///
+    /// `None` when there is nothing to tell: a domain without rows, one whose
+    /// rows describe the disk of another instance, or a read that failed. The
+    /// walk then reads the files.
+    async fn digest_seeds(&self, domain: &str, root: &Path) -> Option<Seeds> {
+        let rows = async {
+            let reader = self.reader();
+            let Some(id) = reader.domain_id(domain).await? else {
+                return Ok(None);
+            };
+            // On a shared database the rows follow the files of the host.
+            if self.store_is_shared().await {
+                let host = reader.domain_host(id).await?;
+                if !host.is_some_and(|host| host.instance_id == self.instance_id) {
+                    return Ok(None);
+                }
+            }
+            let engrams = reader.file_stamps(id).await?;
+            let assets = reader.list_attachments(id).await?;
+            Ok::<_, EngineError>(Some((engrams, assets)))
+        };
+        let (engrams, assets) = match rows.await {
+            Ok(rows) => rows?,
+            Err(e) => {
+                tracing::debug!(
+                    domain,
+                    "the index did not say what it knows of the files, so they are read: {e}"
+                );
+                return None;
+            }
+        };
+        let root = root.to_path_buf();
+        // A large domain has as many rows as files, so not on a runtime thread.
+        tokio::task::spawn_blocking(move || seeds_from_rows(&root, engrams, assets))
+            .await
+            .ok()
+            .filter(|seeds| !seeds.is_empty())
     }
 
     /// Test seam: the digests remembered of `domain`'s tree, if any walk made

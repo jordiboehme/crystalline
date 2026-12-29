@@ -1402,7 +1402,8 @@ pub struct Engine {
         std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<crate::index_files::ListingMemo>>>>,
     // The digests of each team domain's files by domain name, so a status
     // reads only what changed since the last walk. In memory only: the first
-    // walk after a start reads every file. See `walks_of`.
+    // report after a start asks the index what it knows. See `walks_of` and
+    // `report_walks_of`.
     digest_memories:
         std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and

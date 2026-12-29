@@ -1544,17 +1544,17 @@ impl Engine {
     /// a count for a delta that never existed.
     ///
     /// The walk stats every file of the domain and hashes the ones that changed
-    /// since the last one, all of them at first, so it runs on the blocking
-    /// pool and the owned guard goes with it: a request that is dropped
-    /// meanwhile leaves the lock taken until the walk ended. Never called with
-    /// the sweep permit in hand, since this waits for the lock. A walk that
-    /// panicked is an error, not a domain that owes nothing.
+    /// since the last one, at first also those the index has no digest of, so
+    /// it runs on the blocking pool and the owned guard goes with it: a request
+    /// that is dropped meanwhile leaves the lock taken until the walk ended.
+    /// Never called with the sweep permit in hand, since this waits for the
+    /// lock. A walk that panicked is an error, not a domain that owes nothing.
     async fn share_facts(&self, name: &str) -> Result<Option<ShareFacts>> {
         let guard = self.origin_lock(name).lock_owned().await;
         let Ok((_spec, root, state_dir)) = self.origin_spec_for_domain(name) else {
             return Ok(None);
         };
-        let walks = self.walks_of(name, &root, None);
+        let walks = self.report_walks_of(name, &root, None).await;
         self.sweep_gate
             .run("walk", name, guard, move || {
                 walks
@@ -1608,7 +1608,7 @@ impl Engine {
     pub(crate) async fn unshared_change_count(&self, name: &str) -> Option<u64> {
         let guard = self.origin_lock(name).try_lock_owned().ok()?;
         let (_spec, root, state_dir) = self.origin_spec_for_domain(name).ok()?;
-        let walks = self.walks_of(name, &root, None);
+        let walks = self.report_walks_of(name, &root, None).await;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             walks
