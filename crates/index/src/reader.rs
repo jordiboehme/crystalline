@@ -258,6 +258,7 @@ mod locked {
 pub struct CountingReader {
     inner: Arc<dyn ReadStore>,
     calls: std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>,
+    fails: std::sync::Mutex<Option<&'static str>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -266,6 +267,7 @@ impl CountingReader {
         CountingReader {
             inner,
             calls: std::sync::Mutex::default(),
+            fails: std::sync::Mutex::default(),
         }
     }
 
@@ -273,6 +275,19 @@ impl CountingReader {
     /// called left out.
     pub fn take(&self) -> std::collections::BTreeMap<&'static str, usize> {
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    /// Let the next call of `method` fail.
+    pub fn fail_next(&self, method: &'static str) {
+        *self.fails.lock().unwrap() = Some(method);
+    }
+
+    fn fails(&self, method: &'static str) -> bool {
+        self.fails
+            .lock()
+            .unwrap()
+            .take_if(|m| *m == method)
+            .is_some()
     }
 
     fn note(&self, method: &'static str) {
@@ -284,6 +299,9 @@ impl CountingReader {
 macro_rules! counted_call {
     ($self:ident, $name:ident, ($($arg:ident),*)) => {{
         $self.note(stringify!($name));
+        if $self.fails(stringify!($name)) {
+            return Err(crate::IndexError::db("a test let this read fail"));
+        }
         $self.inner.$name($($arg),*).await
     }};
 }

@@ -542,3 +542,51 @@ async fn a_rename_beside_a_reparse_is_compared_by_the_next_sync() {
     engine.sync(None).await.unwrap();
     assert_eq!(generation(&engine, "one").await, PARSE_GENERATION);
 }
+
+/// A domain that cannot be looked up between its walk and its reparse is named
+/// as failed, and the ones after it are reparsed.
+#[tokio::test]
+async fn a_failed_lookup_leaves_the_next_domains_their_reparse() {
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+    let engram = text("staged", "- [fact] what is there");
+    let files = [("staged.md", engram)];
+    let start = start(
+        store.clone(),
+        &[("one", &files), ("three", &files), ("two", &files)],
+        &[],
+    )
+    .await;
+    let engine = Arc::try_unwrap(start.engine).ok().unwrap();
+    let (engine, reads) = engine.with_counted_reads();
+    let engine = Arc::new(engine);
+    engine.sync(None).await.unwrap();
+    {
+        let store = store.lock().await;
+        for name in ["one", "two", "three"] {
+            let id = store.domain_id(name).await.unwrap().unwrap();
+            store.set_parse_generation(id, 0).await.unwrap();
+        }
+    }
+    let (entered, release) = engine.hold_next_reparse_until();
+    let sync = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.sync(None).await })
+    };
+    tokio::time::timeout(PATIENCE, entered.notified())
+        .await
+        .expect("the reparse of `one` started");
+    reads.fail_next("domain_id");
+    release.notify_one();
+    let result = sync.await.unwrap().expect("the sync goes on");
+    let failed = result["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{result}");
+    let mut stamped = Vec::new();
+    for name in ["one", "two", "three"] {
+        if generation(&engine, name).await == PARSE_GENERATION {
+            stamped.push(name);
+        }
+    }
+    assert_eq!(stamped.len(), 2, "{result}");
+    assert!(!stamped.contains(&failed[0]["domain"].as_str().unwrap()));
+}

@@ -514,8 +514,15 @@ impl Engine {
             let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
                 continue;
             };
-            if !self.is_still(name, *domain, root).await? {
-                continue;
+            match self.is_still(name, *domain, root).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(domain = name.as_str(), error = %e, "reparse of '{name}' skipped: {e}");
+                    run.failed
+                        .push(json!({ "domain": name, "error": e.to_string() }));
+                    continue;
+                }
             }
             self.take_reparse_hold().await;
             let (reparsed, failure) = self
