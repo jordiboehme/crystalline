@@ -1177,6 +1177,29 @@ async fn stop_child(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+/// [`token_warning`] for a process that asks every minute: at most one line
+/// a day.
+#[derive(Default)]
+pub(super) struct DailyTokenWarning {
+    said: Option<Instant>,
+}
+
+impl DailyTokenWarning {
+    /// The line to print for `answer` at `now`, when one is due.
+    pub(super) fn line(&mut self, answer: &Value, now: Instant) -> Option<String> {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        if self
+            .said
+            .is_some_and(|said| now.saturating_duration_since(said) < DAY)
+        {
+            return None;
+        }
+        let line = token_warning(answer)?;
+        self.said = Some(now);
+        Some(line)
+    }
+}
+
 /// Poll every `interval` seconds and run each due domain, until a stop
 /// signal. An error is printed and the next poll tries again, so a daemon
 /// restart or a network gap does not end a sidecar.
@@ -1189,6 +1212,7 @@ pub(super) async fn watch_loop(
     opts: &RunOptions,
     mut stop: watch::Receiver<bool>,
 ) {
+    let mut token = DailyTokenWarning::default();
     loop {
         if *stop.borrow() {
             return;
@@ -1199,6 +1223,9 @@ pub(super) async fn watch_loop(
         };
         match status {
             Ok(answer) => {
+                if let Some(line) = token.line(&answer, Instant::now()) {
+                    eprintln!("{line}");
+                }
                 let due: Vec<String> = domains_of(&answer)
                     .iter()
                     .filter(|d| d["due"] == true)

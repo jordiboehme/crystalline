@@ -17,7 +17,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use crystalline_core::automation::{
@@ -661,6 +661,32 @@ mod tests {
         assert_eq!(super::token_warning(&json!({"domains": []})), None);
         let line = super::token_warning(&answer(-60)).unwrap();
         assert!(line.contains("ended"), "{line}");
+    }
+
+    /// `watch` asks every minute and warns at once, then once a day. An
+    /// answer without a warning does not use the day up.
+    #[test]
+    fn watch_warns_about_a_token_once_a_day() {
+        use std::time::{Duration, Instant};
+        let ends_in = |days: i64| {
+            json!({
+                "token_expires_at": "2026-11-03T10:00:00Z",
+                "token_expires_in_secs": days * 86_400,
+            })
+        };
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut warning = super::run::DailyTokenWarning::default();
+        assert_eq!(warning.line(&ends_in(15), start), None);
+        let said = warning.line(&ends_in(14), start + hour);
+        assert_eq!(said, super::token_warning(&ends_in(14)));
+        assert!(said.is_some());
+        for later in [hour, 2 * hour, 25 * hour - Duration::from_secs(1)] {
+            assert_eq!(warning.line(&ends_in(13), start + later), None);
+        }
+        let again = warning.line(&ends_in(13), start + 25 * hour);
+        assert!(again.unwrap().contains("in 13 days"));
+        assert_eq!(warning.line(&ends_in(13), start + 26 * hour), None);
     }
 
     /// The status names when the next page falls due, also without

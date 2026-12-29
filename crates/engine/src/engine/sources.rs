@@ -167,6 +167,9 @@ fn no_answer_why(failure: &crystalline_remote::RemoteFailure) -> String {
             "it needs a new sign-in: crystalline connect {}",
             without_userinfo(url)
         ),
+        F::TokenRefused { .. } => {
+            "it refused the token from CRYSTALLINE_REMOTE_TOKEN, which needs a new one".to_string()
+        }
         F::Expired { .. } => "its access needs renewing".to_string(),
         F::Credential(_) => "its saved sign-in could not be used here".to_string(),
         F::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {

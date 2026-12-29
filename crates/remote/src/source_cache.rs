@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use crate::error::RemoteError;
 use crate::mounts::RemoteDomain;
 use crate::server_client::{
-    Connection, CtlAnswer, RemoteFailure, SLOW_WORDS, TOO_OLD_WORDS, UNREACHABLE_WORDS,
+    Connection, CtlAnswer, RemoteFailure, SLOW_WORDS, TOKEN_REFUSED_WORDS, TOO_OLD_WORDS,
+    UNREACHABLE_WORDS,
 };
 
 /// The cached routing model.
@@ -225,7 +226,8 @@ pub fn unchecked_line(source: &str, url: &str, fetched_at: Stamp) -> String {
 /// The one line a stale part of the routing block carries. `failure` is the
 /// recorded reason (a [`RemoteFailure`]'s words), `None` for a copy that is
 /// merely old. The line names the cause in a fixed sentence per kind (a
-/// server that did not answer, a sign-in that ran out, a server too old for
+/// server that did not answer, a sign-in that ran out, a refused token from
+/// the environment, a server too old for
 /// the remote protocol, any other error) and never quotes the failure, so no
 /// text a server sent reaches the routing block.
 pub fn stale_line(source: &str, url: &str, fetched_at: Stamp, failure: Option<&str>) -> String {
@@ -233,6 +235,9 @@ pub fn stale_line(source: &str, url: &str, fetched_at: Stamp, failure: Option<&s
     match failure {
         Some(failure) if failure.contains("sign in again") => format!(
             "Note: the sign-in to {source} ({url}) has run out, so its domains in this routing block are the copy from {when} and may be out of date. Ask the user to run: crystalline connect {url}"
+        ),
+        Some(failure) if failure.contains(TOKEN_REFUSED_WORDS) => format!(
+            "Note: {source} ({url}) {TOKEN_REFUSED_WORDS}, so its domains in this routing block are the copy from {when} and may be out of date. Ask the user for a new token."
         ),
         Some(failure) if failure.contains(UNREACHABLE_WORDS) => format!(
             "Note: {source} ({url}) cannot be reached right now, so its domains in this routing block are the copy from {when} and may be out of date."
