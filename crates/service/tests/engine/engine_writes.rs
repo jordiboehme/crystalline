@@ -2852,6 +2852,26 @@ async fn the_sync_after_a_parser_change_reparses_file_and_virtual_domains_once()
         })
         .await
         .unwrap();
+    // An engram the parser change does not touch.
+    engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "scratch".to_string(),
+            title: "Other Notes".to_string(),
+            content: Some("Nothing here wraps, so nothing changes.".to_string()),
+            folder: None,
+            engram_type: None,
+            tags: vec![],
+            status: None,
+            metadata: None,
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
 
     let store = engine.store();
     let stored_before = {
@@ -2868,9 +2888,25 @@ async fn the_sync_after_a_parser_change_reparses_file_and_virtual_domains_once()
         assert_eq!(purge_observations(&*store, "scratch").await, 0);
         rows
     };
+    let mut rx = engine.changes().subscribe();
 
     engine.sync(None).await.unwrap();
 
+    // The two engrams whose rows changed are announced, and nothing else.
+    let mut announced = Vec::new();
+    while let Ok(envelope) = rx.try_recv() {
+        if let crystalline_service::changes::Change::Engram(change) = envelope.change {
+            announced.push((change.domain, change.permalink));
+        }
+    }
+    announced.sort();
+    assert_eq!(
+        announced,
+        [
+            ("eng".to_string(), "purge".to_string()),
+            ("scratch".to_string(), "purge-notes".to_string())
+        ]
+    );
     let store = store.lock().await;
     assert_eq!(purge_observations(&*store, "eng").await, 1);
     assert_eq!(purge_observations(&*store, "scratch").await, 1);
@@ -2898,7 +2934,7 @@ async fn the_sync_after_a_parser_change_reparses_file_and_virtual_domains_once()
     );
 }
 
-/// A virtual domain whose reparse fails never holds up the sync: the failure
+/// A virtual domain whose reparse leaves a row out never holds up the sync: the failure
 /// is reported under `failed`, the domain stays behind so the next sync tries
 /// again, and the file domains are synced as on any other day. The failure is
 /// a stored row whose document claims a permalink another row owns, which the

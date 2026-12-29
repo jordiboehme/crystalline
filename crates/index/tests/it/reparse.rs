@@ -1,9 +1,10 @@
 //! The once-per-parser-change reparse, on both backends: a domain whose rows
-//! an older parser derived is reparsed whole by its next sync (a file domain
-//! from its files, a virtual domain from the content the database stores),
-//! without a byte of either changing, and stamped with the current
-//! `PARSE_GENERATION`; an interrupted run repeats, and a current domain is
-//! left alone.
+//! an older parser derived is compared by its next sync with what the parser
+//! reads now (a file domain from its files, a virtual domain from the content
+//! the database stores), engram by engram in batches. Only rows that differ
+//! are written, no byte of a text changes, and the domain is stamped with the
+//! current `PARSE_GENERATION` at the end; an interrupted run goes on where it
+//! stopped, and a current domain is left alone.
 //!
 //! The "older parser" is staged by hand: the rows of a wrapped bullet are
 //! rewritten to what the parser before generation 1 derived from it (the
@@ -17,8 +18,9 @@ use std::sync::Arc;
 
 use crystalline_core::{PARSE_GENERATION, parse_engram};
 use crystalline_index::{
-    ChunkParams, DomainId, DomainKind, EngramRecord, FileStamp, ReparseSeam, ReparseStep, Store,
-    StoreLock, TursoStore, apply_scan, reparse_stored_domain, reparse_stored_domain_with,
+    ChunkParams, ChunkTable, DomainId, DomainKind, EmbeddingRow, EngramRecord, FileStamp, NewChunk,
+    Reparse, ReparseStore, Reparsed, Store, StoreLock, SyncReport, TursoStore, apply_scan,
+    reparse::{ReparseSeam, ReparseStep},
     scan_paths, sync_domain_with,
 };
 
@@ -32,6 +34,42 @@ const OTHER: &str = "---\ntype: engram\ntitle: Other\npermalink: other\ntags:\n 
 
 fn params() -> ChunkParams {
     ChunkParams::default()
+}
+
+/// The reparse of a store the test holds, `root` the folder of a file domain.
+fn reparse<'a>(
+    store: &'a dyn Store,
+    name: &'a str,
+    domain: DomainId,
+    root: Option<&'a Path>,
+    chunk_params: &'a ChunkParams,
+) -> Reparse<'a, dyn Store + 'a> {
+    Reparse {
+        store: ReparseStore::Held(store),
+        name,
+        domain,
+        root,
+        chunk_params,
+        walker: None,
+    }
+}
+
+/// Run the reparse of a virtual domain and answer what it did.
+async fn reparse_virtual(store: &dyn Store, domain: DomainId) -> (Option<Reparsed>, SyncReport) {
+    let mut report = SyncReport::default();
+    let run = reparse(store, "v", domain, None, &params())
+        .run(&mut report)
+        .await
+        .unwrap();
+    (run, report)
+}
+
+fn done(checked: usize, rewritten: usize) -> Option<Reparsed> {
+    Some(Reparsed {
+        checked,
+        rewritten,
+        stamped: true,
+    })
 }
 
 /// What the parser before generation 1 derived from [`WRAPPED`]: the
@@ -108,9 +146,9 @@ async fn staged_file_domain(store: &dyn Store, root: &Path) -> DomainId {
 
 // --- file domain -----------------------------------------------------------------
 
-/// The upgrade, on a file domain: the next plain sync reparses every file
-/// once, the wrapped bullet becomes one observation and one relation, the
-/// files keep every byte and the domain is stamped current.
+/// The upgrade, on a file domain: the next plain sync compares every engram
+/// once and rewrites the wrapped one, whose bullets become one observation and
+/// one relation, the files keep every byte and the domain is stamped current.
 async fn a_file_domain_behind_is_reparsed_by_its_next_sync(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -120,7 +158,10 @@ async fn a_file_domain_behind_is_reparsed_by_its_next_sync(store: Arc<StoreLock<
     let report = sync_domain_with(&*store, "d", &root, &params())
         .await
         .unwrap();
-    assert_eq!(report.updated, 2, "every file was reparsed: {report:?}");
+    assert_eq!(report.updated, 1, "only the wrapped engram: {report:?}");
+    assert_eq!(report.unchanged, 1, "{report:?}");
+    let changed: Vec<&str> = report.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(changed, ["wrapped.md"]);
     assert_eq!(wrapped_counts(&*store, "d").await, (1, 1));
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
     assert_eq!(
@@ -170,7 +211,7 @@ async fn an_interrupted_file_reparse_repeats_on_the_next_sync(store: Arc<StoreLo
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
 }
 
-/// A domain at the current generation is never walked whole: the sync is the
+/// A domain at the current generation is never compared: the sync is the
 /// ordinary prefiltered one, so rows nothing changed stay as they are, even
 /// the staged fragments here.
 async fn a_current_file_domain_is_not_reparsed(store: Arc<StoreLock<dyn Store>>) {
@@ -245,10 +286,9 @@ async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(
     let before = store.all_engram_contents(domain).await.unwrap();
     let stamps_before = store.file_stamps(domain).await.unwrap();
 
-    let reparsed = reparse_stored_domain(&*store, "v", domain, &params())
-        .await
-        .unwrap();
-    assert_eq!(reparsed, 2);
+    let (run, report) = reparse_virtual(&*store, domain).await;
+    assert_eq!(run, done(2, 1));
+    assert_eq!(report.changes.len(), 1, "{report:?}");
     assert_eq!(wrapped_counts(&*store, "v").await, (1, 1));
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
 
@@ -271,20 +311,17 @@ async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(
     );
 
     assert_eq!(
-        reparse_stored_domain(&*store, "v", domain, &params())
-            .await
-            .unwrap(),
-        0,
+        reparse_virtual(&*store, domain).await.0,
+        None,
         "a current domain is not reparsed again"
     );
 }
 
-/// A virtual reparse is one transaction: a failure anywhere in it rolls back
-/// every row it rewrote and leaves the old generation, so the next sync
-/// repeats it. The failure injected is a permalink collision: the wrapped
-/// engram's stored document claims the other engram's permalink, which its
-/// stored row (written by hand) did not.
-async fn an_interrupted_virtual_reparse_repeats(store: Arc<StoreLock<dyn Store>>) {
+/// A row the index refuses is left as it is and named, and it keeps the domain
+/// at the old generation, so the next sync tries again. The refusal is a
+/// permalink collision: the wrapped engram's stored document claims the other
+/// engram's permalink, which its stored row (written by hand) did not.
+async fn a_refused_row_keeps_the_domain_behind(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let domain = store
         .upsert_domain("v", None, DomainKind::Virtual)
@@ -313,9 +350,17 @@ async fn an_interrupted_virtual_reparse_repeats(store: Arc<StoreLock<dyn Store>>
     }
     store.set_parse_generation(domain, 0).await.unwrap();
 
-    reparse_stored_domain(&*store, "v", domain, &params())
-        .await
-        .expect_err("the second row's reparse collides");
+    let (run, report) = reparse_virtual(&*store, domain).await;
+    assert_eq!(
+        run,
+        Some(Reparsed {
+            checked: 2,
+            rewritten: 0,
+            stamped: false
+        })
+    );
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(report.failed[0].0, "b-wrapped.md");
     assert_eq!(generation(&*store, domain).await, 0, "nothing was stamped");
     assert_eq!(
         wrapped_counts(&*store, "v").await,
@@ -324,14 +369,9 @@ async fn an_interrupted_virtual_reparse_repeats(store: Arc<StoreLock<dyn Store>>
     );
 
     // The collision is gone (the first engram retired), so the next run
-    // finishes what the interrupted one started.
+    // finishes.
     store.delete_engram(domain, "a-first.md").await.unwrap();
-    assert_eq!(
-        reparse_stored_domain(&*store, "v", domain, &params())
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(reparse_virtual(&*store, domain).await.0, done(1, 1));
     assert_eq!(wrapped_counts(&*store, "v").await.0, 1);
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
 }
@@ -404,7 +444,7 @@ async fn a_heading_fragment_link_resolves_after_the_reparse(store: Arc<StoreLock
     let report = sync_domain_with(&*store, "d", &root, &params())
         .await
         .unwrap();
-    assert_eq!(report.updated, 3, "every file was reparsed: {report:?}");
+    assert_eq!(report.updated, 1, "the linker alone: {report:?}");
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
     let linker = store.lookup_id("d", "linker").await.unwrap().unwrap();
     let refs = store.outbound_refs(linker, None).await.unwrap();
@@ -499,8 +539,8 @@ parity!(
     a_virtual_domain_behind_is_reparsed_from_its_stored_content
 );
 parity!(
-    interrupted_virtual_reparse_repeats,
-    an_interrupted_virtual_reparse_repeats
+    refused_row_keeps_the_domain_behind,
+    a_refused_row_keeps_the_domain_behind
 );
 parity!(
     heading_fragment_link_resolves_after_the_reparse,
@@ -513,10 +553,9 @@ parity!(
 
 // --- fix round 1 -------------------------------------------------------------------
 
-/// A forced walk that could not read one file has not reparsed the whole
-/// domain: the unreadable file keeps the rows an older parser derived, so the
-/// domain stays behind and the next sync reads everything again. Without
-/// this, a file unreadable during the upgrade sync would keep its old rows for
+/// A reparse that could not read one file has not compared the whole domain:
+/// the unreadable file keeps the rows an older parser derived, so the domain
+/// stays behind and the next sync compares again. Without this, a file unreadable during the upgrade sync would keep its old rows for
 /// good, since a permission fix moves neither its mtime nor its size. Unix
 /// only: the test makes the file unreadable through its permission bits.
 #[cfg(unix)]
@@ -532,11 +571,15 @@ async fn an_unreadable_file_leaves_the_domain_behind(store: Arc<StoreLock<dyn St
     let report = sync_domain_with(&*store, "d", &root, &params())
         .await
         .unwrap();
-    assert!(!report.failed.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(
+        report.updated, 1,
+        "the readable one is right now: {report:?}"
+    );
     assert_eq!(
         generation(&*store, domain).await,
         0,
-        "a walk that missed a file does not stamp"
+        "a reparse that missed a file does not stamp"
     );
 
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -544,7 +587,7 @@ async fn an_unreadable_file_leaves_the_domain_behind(store: Arc<StoreLock<dyn St
         .await
         .unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
-    assert_eq!(report.updated, 2, "read whole again: {report:?}");
+    assert_eq!(report.updated, 0, "the rest was right already: {report:?}");
     assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
 }
 
@@ -653,32 +696,31 @@ parity!(
     a_stale_compare_keeps_the_newer_content
 );
 
-/// After a sync whose stamp was refused: the domain is still behind and its
-/// rows are the ones from before the run, because the stamp and the rows it
-/// vouches for commit together.
-async fn assert_rolled_back(store: &dyn Store, domain: DomainId) {
+/// After a sync whose stamp was refused: the domain is still behind, and the
+/// rows the run rewrote before it are right and stay.
+async fn assert_behind_with_its_rows(store: &dyn Store, domain: DomainId) {
     assert_eq!(generation(store, domain).await, 0, "nothing was stamped");
     assert_eq!(
         wrapped_counts(store, "d").await,
-        (0, 0),
-        "the rows went back with the stamp"
+        (1, 1),
+        "the batch committed on its own"
     );
 }
 
-/// The next sync with the stamp allowed again repeats the whole reparse.
-async fn assert_repeats(store: &dyn Store, root: &Path, domain: DomainId) {
+/// The next sync with the stamp allowed again finds nothing to write.
+async fn assert_only_stamps(store: &dyn Store, root: &Path, domain: DomainId) {
     let report = sync_domain_with(store, "d", root, &params()).await.unwrap();
-    assert_eq!(report.updated, 2, "the whole domain again: {report:?}");
+    assert_eq!(report.updated, 0, "{report:?}");
     assert_eq!(wrapped_counts(store, "d").await, (1, 1));
     assert_eq!(generation(store, domain).await, PARSE_GENERATION);
 }
 
 /// A reparse whose stamp is refused, a trigger standing in for a crash
-/// between the rows and the stamp, rolls its rows back too and is repeated
-/// by the next sync. Turso: the trigger is set up through a connection of its
+/// between the rows and the stamp, keeps the rows it wrote, and the next sync
+/// has only the stamp left. Turso: the trigger is set up through a connection of its
 /// own while no store holds the file.
 #[tokio::test]
-async fn a_refused_stamp_rolls_the_reparse_back_and_it_repeats_on_turso() {
+async fn a_refused_stamp_keeps_the_rows_and_the_next_sync_stamps_on_turso() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("index.db");
     let root = tmp.path().join("d");
@@ -703,18 +745,18 @@ async fn a_refused_stamp_rolls_the_reparse_back_and_it_repeats_on_turso() {
         sync_domain_with(&store, "d", &root, &params())
             .await
             .expect_err("the stamp is refused");
-        assert_rolled_back(&store, domain).await;
+        assert_behind_with_its_rows(&store, domain).await;
     }
     raw("DROP TRIGGER refuse_stamp").await;
     let store = TursoStore::open(&db).await.unwrap();
-    assert_repeats(&store, &root, domain).await;
+    assert_only_stamps(&store, &root, domain).await;
 }
 
 /// The same on Postgres, with the trigger set up over a plain connection to
 /// the store's schema.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn a_refused_stamp_rolls_the_reparse_back_and_it_repeats_on_postgres() {
+async fn a_refused_stamp_keeps_the_rows_and_the_next_sync_stamps_on_postgres() {
     use sqlx::Connection;
     let Some(scratch) = crate::pg::scratch("rp") else {
         return;
@@ -742,13 +784,13 @@ async fn a_refused_stamp_rolls_the_reparse_back_and_it_repeats_on_postgres() {
     sync_domain_with(&store, "d", &root, &params())
         .await
         .expect_err("the stamp is refused");
-    assert_rolled_back(&store, domain).await;
+    assert_behind_with_its_rows(&store, domain).await;
 
     sqlx::raw_sql("DROP TRIGGER refuse_stamp ON domain")
         .execute(&mut raw)
         .await
         .unwrap();
-    assert_repeats(&store, &root, domain).await;
+    assert_only_stamps(&store, &root, domain).await;
 }
 
 /// Two instances on one Postgres schema: B holds an uncommitted write of a
@@ -842,22 +884,28 @@ async fn a_concurrent_write_survives_the_reparse_on_postgres() {
 
 /// A virtual engram another writer deletes after the reparse read it stays
 /// deleted: the reparse rewrites rows, it never inserts one. `other` is the
-/// second writer: the same store on Turso (its write lands inside the
-/// reparse's own transaction, the sequential stand-in), a second store on the
-/// same schema on Postgres.
+/// second writer: the same store on Turso, a second store on the same schema on
+/// Postgres.
 async fn a_row_deleted_during_the_reparse_stays_deleted(store: &dyn Store, other: &dyn Store) {
     let domain = staged_virtual_domain(store).await;
     let seam = |step: ReparseStep| -> ReparseSeam<'_> {
         Box::pin(async move {
-            if step == ReparseStep::ContentsRead {
+            if step == ReparseStep::Read(0) {
                 other.delete_engram(domain, "wrapped.md").await.unwrap();
             }
         })
     };
-    let reparsed = reparse_stored_domain_with(store, "v", domain, &params(), &seam)
+    let mut report = SyncReport::default();
+    let run = reparse(store, "v", domain, None, &params())
+        .run_with(&mut report, 256, &seam)
         .await
         .unwrap();
-    assert_eq!(reparsed, 1, "only the engram still there");
+    assert_eq!(
+        run,
+        done(2, 0),
+        "the deleted engram is left to its deletion"
+    );
+    assert!(report.changes.is_empty(), "{report:?}");
     assert_eq!(
         store.engram_content(domain, "wrapped.md").await.unwrap(),
         None,
@@ -866,8 +914,8 @@ async fn a_row_deleted_during_the_reparse_stays_deleted(store: &dyn Store, other
     assert_eq!(generation(store, domain).await, PARSE_GENERATION);
 }
 
-/// An edit that lands between the reparse's read of the stamps and its read
-/// of the contents leaves a row whose checksum is the checksum of the text it
+/// An edit that lands between the reparse's list of the domain and its read
+/// of the rows leaves a row whose checksum is the checksum of the text it
 /// holds, so a later guarded edit against that checksum is accepted.
 async fn a_row_edited_between_the_reads_keeps_a_true_checksum(
     store: &dyn Store,
@@ -878,7 +926,7 @@ async fn a_row_edited_between_the_reads_keeps_a_true_checksum(
     let seam = |step: ReparseStep| -> ReparseSeam<'_> {
         let newer = newer.clone();
         Box::pin(async move {
-            if step == ReparseStep::StampsRead {
+            if step == ReparseStep::Listed {
                 let mut record = EngramRecord::from_engram(
                     &parse_engram(&newer).unwrap(),
                     "wrapped.md",
@@ -893,7 +941,8 @@ async fn a_row_edited_between_the_reads_keeps_a_true_checksum(
             }
         })
     };
-    reparse_stored_domain_with(store, "v", domain, &params(), &seam)
+    reparse(store, "v", domain, None, &params())
+        .run_with(&mut SyncReport::default(), 256, &seam)
         .await
         .unwrap();
     let row = store
@@ -963,4 +1012,611 @@ async fn row_edited_between_the_reads_keeps_a_true_checksum_on_postgres() {
         .await
         .unwrap();
     a_row_edited_between_the_reads_keeps_a_true_checksum(&a, &b).await;
+}
+
+// --- the comparison ----------------------------------------------------------------
+
+const MANIFEST: &str = "---\ntype: manifest\ntitle: D\npermalink: manifest\ntags: [manifest]\nstatus: stable\nreflection: on\ntag_aliases:\n  pumps: pump\n---\n\n# D\n\n## Scope\n\n- pumps\n\n## When to Use\n\n- pump questions\n";
+
+/// Everything a write derives rows from, spelled the awkward ways: tags in
+/// mixed case and twice, numbers `jsonb` prints another way, nested values,
+/// dates, observations with a context, the same observation, relation and link
+/// twice, aliases, heading fragments, other domains and a non-ASCII text.
+const RICH: &str = "---\ntype: guide\ntitle: \"Rich: \u{dc}bersicht\"\npermalink: rich\ntags: [Pump, pump, Nacht, \u{c4}rger]\nstatus: current\nrecorded_at: 2026-01-01\nvalid_from: 2026-01-02\nvalid_to: 2027-01-02\ndescription: What the pump does\nsources: [a, b, a]\nscore: 1.50\nhuge: 1e16\nsmall: 1.0e-7\nlong: 0.1234567890123456789\nbig: 12345678901234567890\nwhole: 3.0\nnothing: null\nflag: true\nnested:\n  deep: [1, 2.0, {x: y}]\n  empty: {}\n---\n\n# Rich\n\nIt starts with [[other]], again [[other]], [[Other|the other]] and [[b#Setup]].\n\n- [fact] the pump purges #Night #night (since May)\n- [fact] the pump purges #Night #night (since May)\n- [idea] a second line,\n  which wraps #purge\n- relates_to [[other]]\n- relates_to [[other]]\n- depends_on [[elsewhere:Some Page#Part|a page]]\n- [[Log: Weekly Notes]]\n\n## Part\n\n```\n- [fact] not one, it is code\n```\n\nMore text with `code` and [[C# Basics]].\n";
+
+const BARE: &str = "# Bare\n\nNo frontmatter, and a [link](other.md) to follow.\n";
+
+const PAGE: &str = "---\ntitle: P\n---\n\n# P\n\nThe top.\n\n## Part\n<!-- r:aaaa1111 -->\n\nText with ```inline``` code.\n\n## Next\n\nMore.\n";
+
+/// A corpus of the shapes above, one file with Windows line ends, synced into
+/// domain `d` by the current parser.
+async fn synced_corpus(store: &dyn Store, root: &Path) -> DomainId {
+    std::fs::create_dir_all(root.join("reflections")).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    for (path, text) in [
+        ("MANIFEST.md", MANIFEST),
+        ("rich.md", RICH),
+        ("bare.md", BARE),
+        ("other.md", OTHER),
+        ("sub/wrapped.md", WRAPPED),
+        ("sub/linker.md", LINKER),
+        ("build.md", INLINE_CODE),
+        ("reflections/p.md", PAGE),
+    ] {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    std::fs::write(root.join("b.md"), BEE.replace('\n', "\r\n")).unwrap();
+    let report = sync_domain_with(store, "d", root, &params()).await.unwrap();
+    assert_eq!(report.added, 8, "{report:?}");
+    assert_eq!(report.failed, [], "{report:?}");
+    store.domain_id("d").await.unwrap().unwrap()
+}
+
+/// Give every chunk of `domain` a vector of `fake` and answer the chunk rows:
+/// each table's `(chunk id, text)`.
+async fn embed_all(store: &dyn Store, domain: DomainId) -> Vec<(i64, String)> {
+    for table in [ChunkTable::Engram, ChunkTable::Reflection] {
+        let jobs = store
+            .chunks_needing_embedding_in(table, "fake", Some(&[domain]), 1000, None)
+            .await
+            .unwrap();
+        let rows: Vec<EmbeddingRow> = jobs
+            .iter()
+            .map(|job| EmbeddingRow {
+                chunk_id: job.chunk_id,
+                embedding: vec![0.6, 0.8],
+                dims: 2,
+            })
+            .collect();
+        store
+            .store_embeddings_in(table, &rows, "fake")
+            .await
+            .unwrap();
+    }
+    let rows = chunk_rows(store, domain).await;
+    assert!(rows.len() > 8, "{rows:?}");
+    rows
+}
+
+/// The chunk rows of `domain`, vector or not: asked for a model no chunk has.
+async fn chunk_rows(store: &dyn Store, domain: DomainId) -> Vec<(i64, String)> {
+    let mut rows = Vec::new();
+    for table in [ChunkTable::Engram, ChunkTable::Reflection] {
+        let jobs = store
+            .chunks_needing_embedding_in(table, "another", Some(&[domain]), 1000, None)
+            .await
+            .unwrap();
+        rows.extend(jobs.into_iter().map(|job| (job.chunk_id, job.text)));
+    }
+    rows
+}
+
+/// How many chunks of `domain` have no vector.
+async fn without_vector(store: &dyn Store, domain: DomainId) -> usize {
+    let mut n = 0;
+    for table in [ChunkTable::Engram, ChunkTable::Reflection] {
+        n += store
+            .chunks_needing_embedding_in(table, "fake", Some(&[domain]), 1000, None)
+            .await
+            .unwrap()
+            .len();
+    }
+    n
+}
+
+/// The comparison has no false difference: a corpus this parser derived is
+/// compared whole, nothing is written, every chunk keeps its row and its
+/// vector, and the domain is stamped.
+async fn a_fresh_file_corpus_compares_equal(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = synced_corpus(&*store, &root).await;
+    let chunks = embed_all(&*store, domain).await;
+    let stamps = store.file_stamps(domain).await.unwrap();
+    store.set_parse_generation(domain, 0).await.unwrap();
+
+    let mut report = SyncReport::default();
+    let run = reparse(&*store, "d", domain, Some(&root), &params())
+        .run(&mut report)
+        .await
+        .unwrap();
+    assert_eq!(run, done(8, 0), "{report:?}");
+    assert!(report.changes.is_empty(), "{report:?}");
+    assert!(report.reflection_changes.is_empty(), "{report:?}");
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+    assert_eq!(chunk_rows(&*store, domain).await, chunks);
+    assert_eq!(without_vector(&*store, domain).await, 0);
+    assert_eq!(store.file_stamps(domain).await.unwrap(), stamps);
+}
+
+/// The same for a virtual domain, whose rows hold the whole document.
+async fn a_fresh_virtual_corpus_compares_equal(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let domain = store
+        .upsert_domain("v", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    let corpus = [
+        ("MANIFEST.md", MANIFEST),
+        ("bare.md", BARE),
+        ("other.md", OTHER),
+        ("rich.md", RICH),
+        ("wrapped.md", WRAPPED),
+    ];
+    for (path, text) in corpus {
+        let stamp = FileStamp {
+            mtime: 1_700_000_000,
+            size: text.len() as u64,
+            sha256: sha256(text),
+        };
+        let mut record = EngramRecord::from_engram(&parse_engram(text).unwrap(), path, stamp);
+        record.content = text.to_string();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    store.set_parse_generation(domain, 0).await.unwrap();
+    let (run, report) = reparse_virtual(&*store, domain).await;
+    assert_eq!(run, done(corpus.len(), 0), "{report:?}");
+}
+
+/// Every column a parser derives counts: with any one of them changed in the
+/// store, the reparse finds the row and puts it right.
+async fn every_derived_column_counts(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = synced_corpus(&*store, &root).await;
+    let stamp = store.file_stamps(domain).await.unwrap()["rich.md"].clone();
+    let right = EngramRecord::from_engram(&parse_engram(RICH).unwrap(), "rich.md", stamp);
+    let read = async || {
+        let mut rows = store
+            .derived_rows(domain, &["rich.md".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    };
+    assert!(read().await.agrees_with(&right));
+
+    type Break = (&'static str, fn(&mut EngramRecord));
+    let breaks: [Break; 23] = [
+        ("permalink", |r| r.permalink = "richer".into()),
+        ("title", |r| r.title = "Poor".into()),
+        ("type", |r| r.engram_type = "engram".into()),
+        ("status", |r| r.status = "draft".into()),
+        ("recorded_at", |r| r.recorded_at = None),
+        ("valid_from", |r| r.valid_from = None),
+        ("valid_to", |r| r.valid_to = Some("2028-01-01".into())),
+        ("timestamp", |r| r.timestamp = Some("2026-01-01".into())),
+        ("description", |r| r.description = None),
+        ("content", |r| r.content.push('x')),
+        ("metadata", |r| r.metadata["score"] = 1.25.into()),
+        ("tags", |r| r.tags.retain(|t| t != "Nacht")),
+        ("observation line", |r| r.observations[0].line += 1),
+        ("observation category", |r| {
+            r.observations[0].category = "idea".into()
+        }),
+        ("observation content", |r| {
+            r.observations[0].content.push('x')
+        }),
+        ("observation tags", |r| r.observations[0].tags.clear()),
+        ("observation context", |r| r.observations[0].context = None),
+        ("observation count", |r| {
+            r.observations.remove(1);
+        }),
+        ("relation", |r| r.relations[0].rel_type = "part_of".into()),
+        ("relation alias", |r| {
+            for relation in &mut r.relations {
+                relation.to_alias = None;
+            }
+        }),
+        ("relation count", |r| {
+            r.relations.remove(0);
+        }),
+        ("link", |r| r.links[0].to_target = "else".into()),
+        ("link whole", |r| {
+            for link in &mut r.links {
+                link.to_whole = None;
+            }
+        }),
+    ];
+    for (what, change) in breaks {
+        let mut broken = right.clone();
+        change(&mut broken);
+        assert_ne!(broken, right, "{what}: the fixture has it");
+        store.upsert_engram(domain, &broken).await.unwrap();
+        store.set_parse_generation(domain, 0).await.unwrap();
+        assert!(!read().await.agrees_with(&right), "{what} is compared");
+        let mut report = SyncReport::default();
+        let run = reparse(&*store, "d", domain, Some(&root), &params())
+            .run(&mut report)
+            .await
+            .unwrap();
+        assert_eq!(run, done(8, 1), "{what}: {report:?}");
+        assert!(read().await.agrees_with(&right), "{what} is right again");
+    }
+}
+
+/// A rewritten engram whose text gives the same chunks keeps them, vectors
+/// and row ids included: the staged fragments differ in their observation and
+/// relation rows alone.
+async fn a_rewrite_keeps_unchanged_chunks(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = synced_corpus(&*store, &root).await;
+    let chunks = embed_all(&*store, domain).await;
+    let stamp = store.file_stamps(domain).await.unwrap()["sub/wrapped.md"].clone();
+    store
+        .upsert_engram(domain, &fragment_record(WRAPPED, "sub/wrapped.md", stamp))
+        .await
+        .unwrap();
+    store.set_parse_generation(domain, 0).await.unwrap();
+
+    let report = sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    assert_eq!(report.updated, 1, "{report:?}");
+    assert_eq!(chunk_rows(&*store, domain).await, chunks);
+    assert_eq!(without_vector(&*store, domain).await, 0);
+}
+
+/// Writing the chunks an engram holds changes no row, and other chunks replace
+/// them. A chunk that lost its vector while another of the same text has one
+/// takes it over, which is what `reindex --full` repairs.
+async fn the_same_chunks_are_not_written_again(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let domain = staged_virtual_domain(&*store).await;
+    let id = store.lookup_id("v", "wrapped").await.unwrap().unwrap();
+    let chunk = |seq: i64, text: &str| NewChunk {
+        seq,
+        text: text.to_string(),
+        text_hash: sha256(text),
+    };
+    let set = [chunk(0, "one"), chunk(1, "two"), chunk(2, "one")];
+    store.replace_chunks(id, &set).await.unwrap();
+    let before = embed_all_of(&*store, domain, 3).await;
+
+    store.replace_chunks(id, &set).await.unwrap();
+    assert_eq!(chunk_rows(&*store, domain).await, before);
+    assert_eq!(without_vector(&*store, domain).await, 0);
+
+    // The first chunk alone keeps its vector: the third takes it over.
+    store.replace_chunks(id, &[chunk(0, "one")]).await.unwrap();
+    store
+        .replace_chunks(id, &[chunk(0, "one"), chunk(1, "two")])
+        .await
+        .unwrap();
+    assert_eq!(without_vector(&*store, domain).await, 1, "two is new");
+    let rows = chunk_rows(&*store, domain).await;
+    store
+        .replace_chunks(id, &[chunk(0, "one"), chunk(1, "two")])
+        .await
+        .unwrap();
+    assert_eq!(chunk_rows(&*store, domain).await, rows);
+}
+
+/// [`embed_all`] for a domain of exactly `n` chunks.
+async fn embed_all_of(store: &dyn Store, domain: DomainId, n: usize) -> Vec<(i64, String)> {
+    let jobs = store
+        .chunks_needing_embedding("fake", Some(&[domain]), 1000, None)
+        .await
+        .unwrap();
+    let rows: Vec<EmbeddingRow> = jobs
+        .iter()
+        .map(|job| EmbeddingRow {
+            chunk_id: job.chunk_id,
+            embedding: vec![0.6, 0.8],
+            dims: 2,
+        })
+        .collect();
+    store.store_embeddings(&rows, "fake").await.unwrap();
+    let rows = chunk_rows(store, domain).await;
+    assert_eq!(rows.len(), n, "{rows:?}");
+    rows
+}
+
+/// A Reflection page an older parser cut into other sections, or titled
+/// otherwise, is cut again from its stored text; the engrams are not written.
+async fn a_reflection_page_is_cut_again(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = synced_corpus(&*store, &root).await;
+    embed_all(&*store, domain).await;
+    let right = store.reflection_chunks(domain, "p.md").await.unwrap();
+    assert!(right.len() > 1, "{right:?}");
+    // The older parser read no heading below the inline code.
+    store
+        .replace_reflection_chunks(domain, "p.md", &right[..right.len() - 1])
+        .await
+        .unwrap();
+    let mut row = store.get_reflection(domain, "p.md").await.unwrap().unwrap();
+    row.title = "An older title".to_string();
+    store.upsert_reflection(domain, &row).await.unwrap();
+    store.set_parse_generation(domain, 0).await.unwrap();
+
+    let report = sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    assert_eq!(report.updated, 0, "{report:?}");
+    assert_eq!(report.reflection_changes.len(), 1, "{report:?}");
+    assert_eq!(
+        store.reflection_chunks(domain, "p.md").await.unwrap(),
+        right
+    );
+    let row = store.get_reflection(domain, "p.md").await.unwrap().unwrap();
+    assert_eq!(row.title, "P");
+    assert_eq!(
+        without_vector(&*store, domain).await,
+        1,
+        "only the section that came back needs a vector"
+    );
+}
+
+parity!(
+    fresh_file_corpus_compares_equal,
+    a_fresh_file_corpus_compares_equal
+);
+parity!(
+    fresh_virtual_corpus_compares_equal,
+    a_fresh_virtual_corpus_compares_equal
+);
+parity!(
+    every_derived_column_is_compared,
+    every_derived_column_counts
+);
+parity!(
+    rewrite_keeps_unchanged_chunks,
+    a_rewrite_keeps_unchanged_chunks
+);
+parity!(
+    same_chunks_are_not_written_again,
+    the_same_chunks_are_not_written_again
+);
+parity!(reflection_page_is_cut_again, a_reflection_page_is_cut_again);
+
+// --- other writers and interruptions -------------------------------------------------
+
+/// Three wrapped engrams of a file domain, all staged as fragments.
+async fn three_staged(store: &dyn Store, root: &Path) -> DomainId {
+    std::fs::create_dir_all(root).unwrap();
+    let text = |name: &str| WRAPPED.replace("permalink: wrapped", &format!("permalink: {name}"));
+    for name in ["a", "b", "c"] {
+        std::fs::write(root.join(format!("{name}.md")), text(name)).unwrap();
+    }
+    sync_domain_with(store, "d", root, &params()).await.unwrap();
+    let domain = store.domain_id("d").await.unwrap().unwrap();
+    let stamps = store.file_stamps(domain).await.unwrap();
+    for name in ["a", "b", "c"] {
+        let path = format!("{name}.md");
+        let record = fragment_record(&text(name), &path, stamps[&path].clone());
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    store.set_parse_generation(domain, 0).await.unwrap();
+    assert_eq!(wrapped_counts(store, "d").await.0, 0);
+    domain
+}
+
+/// The reparse of a file domain that takes the lock per batch, one engram a
+/// batch.
+async fn locked<'a>(
+    lock: &'a StoreLock<dyn Store>,
+    domain: DomainId,
+    root: &'a Path,
+    chunk_params: &'a ChunkParams,
+) -> Reparse<'a, dyn Store> {
+    Reparse {
+        store: ReparseStore::locked(lock).await,
+        name: "d",
+        domain,
+        root: Some(root),
+        chunk_params,
+        walker: None,
+    }
+}
+
+/// An edit lands while the reparse runs, between two batches and inside one:
+/// it gets the store lock at once, and what it wrote stays.
+async fn an_edit_lands_while_the_reparse_runs(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = three_staged(&*store.lock().await, &root).await;
+    let edit = async |path: &str| {
+        let text = std::fs::read_to_string(root.join(path)).unwrap() + "- [fact] edited #purge\n";
+        std::fs::write(root.join(path), &text).unwrap();
+        let stamp = FileStamp {
+            mtime: 1_700_000_100,
+            size: text.len() as u64,
+            sha256: sha256(&text),
+        };
+        let record = EngramRecord::from_engram(&parse_engram(&text).unwrap(), path, stamp);
+        let store = tokio::time::timeout(std::time::Duration::from_secs(5), store.lock())
+            .await
+            .expect("the reparse holds no lock here");
+        store.upsert_engram(domain, &record).await.unwrap();
+    };
+    let edit = &edit;
+    let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+        Box::pin(async move {
+            match step {
+                // Between the first batch and the second, on the second's row.
+                ReparseStep::Done(0) => edit("b.md").await,
+                // After the third batch read its row, before it writes.
+                ReparseStep::Read(2) => edit("c.md").await,
+                _ => {}
+            }
+        })
+    };
+    let mut report = SyncReport::default();
+    let run = locked(&store, domain, &root, &params())
+        .await
+        .run_with(&mut report, 1, &seam)
+        .await
+        .unwrap();
+    assert_eq!(run, done(3, 1), "{report:?}");
+    let store = store.lock().await;
+    assert_eq!(
+        wrapped_counts(&*store, "d").await.0,
+        5,
+        "one of a, two each of the edited b and c"
+    );
+    for path in ["b.md", "c.md"] {
+        assert_eq!(
+            store.file_stamps(domain).await.unwrap()[path].sha256,
+            sha256(&std::fs::read_to_string(root.join(path)).unwrap())
+        );
+    }
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+}
+
+/// A run dropped half way keeps the batches it committed and the old
+/// generation; the next one writes only the rest, then stamps.
+async fn a_run_dropped_half_way_goes_on(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = three_staged(&*store.lock().await, &root).await;
+    let reached = tokio::sync::Notify::new();
+    let reached = &reached;
+    let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+        Box::pin(async move {
+            if step == ReparseStep::Read(1) {
+                reached.notify_one();
+                std::future::pending::<()>().await;
+            }
+        })
+    };
+    let mut report = SyncReport::default();
+    {
+        let params = params();
+        let run = locked(&store, domain, &root, &params).await;
+        tokio::select! {
+            _ = run.run_with(&mut report, 1, &seam) => panic!("it waits at the seam"),
+            () = reached.notified() => {}
+        }
+    }
+    assert_eq!(report.updated, 1, "the first batch is in the report");
+    {
+        let store = store.lock().await;
+        assert_eq!(wrapped_counts(&*store, "d").await.0, 1);
+        assert_eq!(generation(&*store, domain).await, 0);
+    }
+
+    let mut report = SyncReport::default();
+    let run = locked(&store, domain, &root, &params())
+        .await
+        .run(&mut report)
+        .await
+        .unwrap();
+    assert_eq!(run, done(3, 2), "{report:?}");
+    let store = store.lock().await;
+    assert_eq!(wrapped_counts(&*store, "d").await.0, 3);
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+}
+
+/// A file that is gone, or that changed without its time and size moving: the
+/// first keeps its row for the walk to settle, the second is indexed as it is.
+async fn files_that_moved_on_are_settled(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = three_staged(&*store, &root).await;
+    std::fs::remove_file(root.join("a.md")).unwrap();
+    let changed = std::fs::read_to_string(root.join("b.md"))
+        .unwrap()
+        .replace("pump rules", "pond rules");
+    std::fs::write(root.join("b.md"), &changed).unwrap();
+
+    let mut report = SyncReport::default();
+    let run = reparse(&*store, "d", domain, Some(&root), &params())
+        .run(&mut report)
+        .await
+        .unwrap();
+    assert_eq!(run, done(3, 2), "{report:?}");
+    let stamps = store.file_stamps(domain).await.unwrap();
+    assert!(stamps.contains_key("a.md"), "left to the next walk");
+    assert_eq!(stamps["b.md"].sha256, sha256(&changed));
+    assert_eq!(report.failed, [], "{report:?}");
+}
+
+/// A virtual engram whose stored text no longer parses, or is missing, keeps
+/// the rows of its last good version, and neither holds the domain back.
+async fn a_virtual_text_that_gives_nothing_keeps_its_rows(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let domain = staged_virtual_domain(&*store).await;
+    let stamp = store.file_stamps(domain).await.unwrap()["other.md"].clone();
+    for (path, content) in [
+        ("broken.md", "---\ntitle: [\n---\n\n# X\n"),
+        ("gone.md", ""),
+    ] {
+        let mut record =
+            EngramRecord::from_engram(&parse_engram(OTHER).unwrap(), path, stamp.clone());
+        record.permalink = path.trim_end_matches(".md").to_string();
+        record.content = content.to_string();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    let paths = ["broken.md".to_string(), "gone.md".to_string()];
+    let before = store.derived_rows(domain, &paths).await.unwrap();
+    assert_eq!(before.len(), 2);
+
+    let (run, report) = reparse_virtual(&*store, domain).await;
+    assert_eq!(run, done(4, 1), "{report:?}");
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(store.derived_rows(domain, &paths).await.unwrap(), before);
+}
+
+parity!(
+    edit_lands_while_the_reparse_runs,
+    an_edit_lands_while_the_reparse_runs
+);
+parity!(run_dropped_half_way_goes_on, a_run_dropped_half_way_goes_on);
+parity!(
+    files_that_moved_on_are_settled_by_the_reparse,
+    files_that_moved_on_are_settled
+);
+parity!(
+    virtual_text_that_gives_nothing_keeps_its_rows,
+    a_virtual_text_that_gives_nothing_keeps_its_rows
+);
+
+/// On a shared database a file domain is its host's: a reparse whose instance
+/// does not hold the domain's lock writes no row and no stamp.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_domain_another_instance_hosts_is_left_alone() {
+    let Some(scratch) = crate::pg::scratch("rp") else {
+        return;
+    };
+    let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = staged_file_domain(&store, &root).await;
+    let now = "2026-12-29T12:00:00Z";
+    store
+        .claim_domain_host(domain, "theirs", "theirs", now, now, false)
+        .await
+        .unwrap();
+    let store: &dyn Store = &store;
+    let params = params();
+    let as_walker = |walker| Reparse {
+        walker: Some(walker),
+        ..reparse(store, "d", domain, Some(&root), &params)
+    };
+    let mut report = SyncReport::default();
+    let err = as_walker("ours")
+        .run(&mut report)
+        .await
+        .expect_err("another instance hosts it");
+    assert!(
+        matches!(err, crystalline_index::IndexError::NotHost(_)),
+        "{err}"
+    );
+    assert!(report.changes.is_empty(), "{report:?}");
+    assert_eq!(generation(store, domain).await, 0);
+    assert_eq!(wrapped_counts(store, "d").await, (0, 0));
+
+    let run = as_walker("theirs").run(&mut report).await.unwrap();
+    assert_eq!(run, done(2, 1), "the host does it");
 }

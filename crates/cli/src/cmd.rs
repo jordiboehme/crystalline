@@ -641,7 +641,7 @@ pub(crate) async fn sync_domain_direct(
         // First lock window: resolve the domain id, claim the host lock on a
         // shared database and snapshot its stamps. The scan then runs with no
         // lock held; the second window applies transactionally.
-        let (domain, snapshot, force) = {
+        let (domain, snapshot) = {
             let store = store.lock().await;
             let domain = store
                 .upsert_domain(name, Some(&root.to_string_lossy()), DomainKind::File)
@@ -653,24 +653,60 @@ pub(crate) async fn sync_domain_direct(
                 }
             }
             let snapshot = store.file_stamps(domain).await?;
-            // A domain an older parser derived is walked whole, once.
-            let force = crystalline_index::reparse_due(&*store, domain).await?;
-            (domain, snapshot, force)
+            (domain, snapshot)
         };
-        let mut scan = scan_domain(name, root, snapshot, &params, force).await?;
+        let mut scan = scan_domain(name, root, snapshot, &params, false).await?;
         if let Some(host) = &host {
             scan.walked_by(&host.instance_id);
         }
-        let store = store.lock().await;
-        apply_scan(&*store, domain, scan)
+        let mut report = {
+            let store = store.lock().await;
+            apply_scan(&*store, domain, scan).await
+        }
+        .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+        let mut reparsed = crystalline_index::SyncReport::default();
+        direct_reparse(&store, name, domain, Some(root), &params, host.as_ref())
             .await
-            .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))
+            .run(&mut reparsed)
+            .await
+            .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+        report.add_reparse(reparsed);
+        Ok(report)
     }
     .await;
     if let Some(host) = &host {
         host.release(&store, &claimed).await;
     }
     applied
+}
+
+/// The reparse a sync without a daemon runs after a parser change, `root` the
+/// folder of a file domain. It does nothing where the rows are this parser's.
+async fn direct_reparse<'a>(
+    store: &'a Arc<StoreLock<dyn Store>>,
+    name: &'a str,
+    domain: crystalline_index::DomainId,
+    root: Option<&'a Path>,
+    chunk_params: &'a crystalline_index::ChunkParams,
+    host: Option<&'a DirectHost>,
+) -> crystalline_index::Reparse<'a, dyn Store> {
+    crystalline_index::Reparse {
+        store: crystalline_index::ReparseStore::locked(&**store).await,
+        name,
+        domain,
+        root,
+        chunk_params,
+        walker: root.and(host).map(|host| host.instance_id.as_str()),
+    }
+}
+
+/// Say what a finished reparse did, the way a sync without a daemon says it.
+fn print_reparsed(name: &str, run: crystalline_index::Reparsed) {
+    println!(
+        "reparsed {} of '{name}' after a parser change, {} rewritten",
+        plural(run.checked, "engram", "engrams"),
+        run.rewritten
+    );
 }
 
 /// The host lock a sync without a daemon takes on a shared database, as
@@ -3012,20 +3048,20 @@ async fn sync_targets(
         // their stored rows behind, and the daemon's own reparse is not here
         // to catch it up.
         let Some(path) = resolve_domain_path(&entry) else {
-            let store = store.lock().await;
-            let Some(domain) = store.domain_id(&name).await? else {
+            let Some(domain) = store.lock().await.domain_id(&name).await? else {
                 continue;
             };
-            if crystalline_index::reparse_due(&*store, domain).await? {
-                let n = crystalline_index::reparse_stored_domain(&*store, &name, domain, &params)
-                    .await
-                    .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
-                if !json {
-                    println!(
-                        "reparsed {} of '{name}' after a parser change",
-                        plural(n, "engram", "engrams")
-                    );
-                }
+            let mut report = crystalline_index::SyncReport::default();
+            let run = direct_reparse(store, &name, domain, None, &params, None)
+                .await
+                .run(&mut report)
+                .await
+                .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+            if let Some(run) = run.filter(|_| !json) {
+                print_reparsed(&name, run);
+            }
+            for (path, why) in &report.failed {
+                eprintln!("not reparsed: {path} of '{name}': {why}");
             }
             continue;
         };
@@ -3038,7 +3074,7 @@ async fn sync_targets(
         // First lock window: snapshot the stamps; scan with no lock held so the
         // walk-and-hash pass does not block concurrent readers; second window:
         // apply transactionally with the TOCTOU guards.
-        let (domain, snapshot, force) = {
+        let (domain, snapshot) = {
             let store = store.lock().await;
             let domain = store
                 .upsert_domain(&name, Some(&path.to_string_lossy()), DomainKind::File)
@@ -3057,11 +3093,9 @@ async fn sync_targets(
                 }
             }
             let snapshot = store.file_stamps(domain).await?;
-            // A domain an older parser derived is walked whole, once.
-            let force = crystalline_index::reparse_due(&*store, domain).await?;
-            (domain, snapshot, force)
+            (domain, snapshot)
         };
-        let mut scan = scan_domain(&name, &path, snapshot, &params, force).await?;
+        let mut scan = scan_domain(&name, &path, snapshot, &params, false).await?;
         if flags.accept_disk {
             scan.accept_disk();
         }
@@ -3072,7 +3106,7 @@ async fn sync_targets(
             let store = store.lock().await;
             apply_scan(&*store, domain, scan).await
         };
-        let report = match applied_scan {
+        let mut report = match applied_scan {
             Ok(report) => report,
             // Another instance took the domain over while this walk ran:
             // nothing was written. A named sync fails, a full one goes on.
@@ -3085,6 +3119,24 @@ async fn sync_targets(
             }
             Err(e) => bail!("sync of '{name}' failed: {e}"),
         };
+        let mut reparsed = crystalline_index::SyncReport::default();
+        let run = direct_reparse(store, &name, domain, Some(&path), &params, host)
+            .await
+            .run(&mut reparsed)
+            .await;
+        report.add_reparse(reparsed);
+        match run {
+            Ok(run) => {
+                if let Some(run) = run.filter(|_| !json) {
+                    print_reparsed(&name, run);
+                }
+            }
+            // The walk is in, the rest of the comparison is the new host's.
+            Err(e @ crystalline_index::IndexError::NotHost(_)) if only.is_none() => {
+                eprintln!("skipped: {e}");
+            }
+            Err(e) => bail!("sync of '{name}' failed: {e}"),
+        }
         applied.push((domain, report));
     }
 

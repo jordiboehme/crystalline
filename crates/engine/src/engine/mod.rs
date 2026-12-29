@@ -1203,6 +1203,9 @@ pub struct Engine {
     // `EngineError::ReadOnly`. Set at construction from the effective mode
     // (explicit flag or `service.read_only`). Index maintenance is unaffected.
     read_only: bool,
+    /// The domains a sync compares after a parser change right now, so a
+    /// second sync of one does not compare it again beside the first.
+    reparsing: std::sync::Mutex<HashSet<String>>,
     /// The effective `auth.mcp` the daemon resolved from the address its HTTP
     /// endpoint binds, or `None` for an engine with no door (the CLI, tests
     /// that never pin it), which answers from the configured address.
@@ -3018,6 +3021,7 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             digest_memories: std::sync::Mutex::new(HashMap::new()),
+            reparsing: std::sync::Mutex::new(HashSet::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
             share_jobs: std::sync::Mutex::new(HashMap::new()),
             share_wait: share_job::SHARE_WAIT,

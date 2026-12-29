@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crystalline_index::{
     ChunkParams, DomainKind, NoReindexHooks, RebuildKind, SearchOrder, SearchQuery, Store,
     StoreLock, SyncReport, TursoStore, apply_scan, meta_value_union_sql, parse_metadata_filters,
-    reindex_domains, reparse_due, scan_domain,
+    reindex_domains, scan_domain,
 };
 
 /// How many engrams the generated domain holds.
@@ -80,9 +80,9 @@ async fn timed_pass(
                 .await
                 .unwrap();
         }
-        // Forced as `reindex_domains` forces it: a rebuild, or a domain whose
-        // rows an older parser derived (a new domain is at generation 0).
-        let force = rebuild.is_some() || reparse_due(&*locked, domain).await.unwrap();
+        // Forced as `reindex_domains` forces it: a rebuild alone. A new domain
+        // is at the current generation, so no reparse follows.
+        let force = rebuild.is_some();
         (domain, locked.file_stamps(domain).await.unwrap(), force)
     };
     let stamps = started.elapsed();

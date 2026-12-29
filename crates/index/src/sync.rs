@@ -65,6 +65,12 @@
 //! only touches the paths it was given. Virtual domains have no walker, so their
 //! attachments are written through the engine seam alone.
 //!
+//! # After a parser change
+//!
+//! The walk never reads more because the parser changed. A domain whose rows
+//! an older parser derived is compared after the apply, in small steps of its
+//! own: see [`crate::reparse`].
+//!
 //! # Convergence under a concurrent writer
 //!
 //! Between the snapshot and the apply another writer (an MCP edit or a second
@@ -96,18 +102,19 @@ use crystalline_core::reflection::ReflectionFile;
 use crystalline_core::time::{self, Delta, Stamp};
 use crystalline_core::{
     AssetSkip, DomainLayout, MAX_ATTACHMENT_BYTES, PARSE_GENERATION, PathClass, ReflectionMode,
-    asset_mime, indexed_asset_path, parse_engram, slash_rel,
+    asset_mime, indexed_asset_path, slash_rel,
 };
 
 use crate::embed::{ChunkParams, chunk_engram};
 use crate::error::{IndexError, Result};
+use crate::reparse::{Reparse, ReparseStore};
 use crate::store::{
     AssetTable, AttachmentRow, DomainId, DomainKind, EngramRecord, FileStamp, NewChunk,
     RebuildKind, ReflectionRow, Store,
 };
 
 /// Maximum concurrent hashing or parsing tasks.
-const CONCURRENCY: usize = 8;
+pub(crate) const CONCURRENCY: usize = 8;
 
 /// Changed files read, parsed and upserted per slab of the apply phase. The
 /// pipeline holds one slab of contents at most, so this bounds a sync's peak
@@ -258,8 +265,8 @@ pub struct SyncReport {
     /// Files the walk skipped or the scan or the apply could not read: what
     /// `failed` lists for want of the bytes, plus the walk entries that could
     /// not even be stat'd (a file that read but did not parse is not counted).
-    /// A whole-domain reparse is not stamped while it is non-zero, so a file
-    /// unreadable during the reparse is read again by the next one. Not part
+    /// A forced rebuild is not stamped while it is non-zero, so the next sync
+    /// compares the domain again ([`crate::reparse`]). Not part
     /// of the wire shape.
     #[serde(skip)]
     pub unread: usize,
@@ -684,6 +691,10 @@ pub async fn sync_domain<S: Store + ?Sized>(
 /// are reconciled through [`Store::replace_chunks`], which carries over any
 /// embedding whose fingerprint is unchanged. An unchanged file is skipped by the
 /// prefilter before this point, so it produces no chunk work at all.
+///
+/// A domain an older parser derived is compared after the walk, engram by
+/// engram, and the rows that differ are rewritten: see [`crate::reparse`]. The
+/// report counts those as updated.
 pub async fn sync_domain_with<S: Store + ?Sized>(
     store: &S,
     name: &str,
@@ -698,160 +709,21 @@ pub async fn sync_domain_with<S: Store + ?Sized>(
         )
         .await?;
     let stamps = store.file_stamps(domain).await?;
-    let force = reparse_due(store, domain).await?;
-    let scan = scan_domain(name, root, stamps, chunk_params, force).await?;
-    apply_scan(store, domain, scan).await
-}
-
-/// Whether a domain's rows were derived by an older parser than this one, so
-/// its next sync must reparse every engram rather than only the changed ones.
-///
-/// A file domain does that by walking with `force` set, exactly as
-/// `reindex --full` does: every file is re-read and re-parsed and nothing on
-/// disk is written, and the apply that commits the walk stamps the current
-/// [`PARSE_GENERATION`] in the same transaction (see [`apply_scan`]). A
-/// virtual domain does it through [`reparse_stored_domain`]. Either way a run
-/// that dies before its commit leaves the old generation standing, so the
-/// next sync repeats it, and repeating it is harmless: a reparse of unchanged
-/// text writes the rows it already wrote.
-pub async fn reparse_due<S: Store + ?Sized>(store: &S, domain: DomainId) -> Result<bool> {
-    Ok(store.parse_generation(domain).await? < PARSE_GENERATION)
-}
-
-/// Reparse every base engram of a virtual domain from the content the
-/// database stores for it, once after a parser change, and stamp the current
-/// [`PARSE_GENERATION`]. Answers how many engrams were reparsed, `0` when the
-/// domain is already current.
-///
-/// The stored content is the domain's source of truth and stays byte for byte
-/// what it was: each row is rewritten with its own content, the checksum and
-/// size read with that content, and its recorded modification time (so that
-/// does not move), which rebuilds its observations, relations, links and
-/// tags, and its chunks are reconciled through [`Store::replace_chunks`],
-/// which keeps every embedding whose text is unchanged. Each write goes
-/// through [`Store::update_engram_checked`], so it never inserts: a row that
-/// changed since it was read is left to the write that changed it, which
-/// already parsed it with this parser; a row deleted or renamed meanwhile
-/// stays gone; and a row whose content no longer parses keeps the rows it has.
-///
-/// One transaction: the stamp commits with the rows, so an interrupted run
-/// leaves the old generation and the next sync repeats it. Idempotent, which
-/// is what makes it safe on a shared Postgres database: two instances that
-/// both find the domain behind write the same rows and the same stamp.
-/// Drafts (actor rows) are not touched; each is reparsed on its next write.
-pub async fn reparse_stored_domain<S: Store + ?Sized>(
-    store: &S,
-    name: &str,
-    domain: DomainId,
-    chunk_params: &ChunkParams,
-) -> Result<usize> {
-    reparse_stored_domain_with(store, name, domain, chunk_params, &|_| Box::pin(async {})).await
-}
-
-/// Where a [`reparse_stored_domain_with`] seam runs: after the stamp map is
-/// read and before the contents are, and after both reads before the first
-/// write. The two windows another writer can land in.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReparseStep {
-    /// The recorded stamps are read; the contents are not yet.
-    StampsRead,
-    /// Stamps and contents are read; nothing is written yet.
-    ContentsRead,
-}
-
-/// What a [`reparse_stored_domain_with`] seam answers.
-#[doc(hidden)]
-pub type ReparseSeam<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
-
-/// [`reparse_stored_domain`] with a seam awaited at each [`ReparseStep`]: a
-/// test-only way to put another writer's change exactly between two of the
-/// reparse's statements. Production passes a seam that does nothing.
-#[doc(hidden)]
-pub async fn reparse_stored_domain_with<'a, S: Store + ?Sized>(
-    store: &S,
-    name: &str,
-    domain: DomainId,
-    chunk_params: &ChunkParams,
-    seam: &'a (dyn Fn(ReparseStep) -> ReparseSeam<'a> + Sync),
-) -> Result<usize> {
-    if !reparse_due(store, domain).await? {
-        return Ok(0);
+    let scan = scan_domain(name, root, stamps, chunk_params, false).await?;
+    let mut report = apply_scan(store, domain, scan).await?;
+    let mut reparsed = SyncReport::default();
+    Reparse {
+        store: ReparseStore::Held(store),
+        name,
+        domain,
+        root: Some(root),
+        chunk_params,
+        walker: None,
     }
-    let tx = store.begin().await?;
-    let result = async {
-        let stamps = store.file_stamps(domain).await?;
-        seam(ReparseStep::StampsRead).await;
-        let rows = store.all_engram_contents(domain).await?;
-        seam(ReparseStep::ContentsRead).await;
-        // Said before the work, not after it: on a large domain this is the
-        // one slow step of the first start after an upgrade, and the line is
-        // what tells a person why.
-        tracing::info!(
-            domain = name,
-            engrams = rows.len(),
-            "reparsing {} engram(s) of '{name}' after a parser change",
-            rows.len()
-        );
-        let mut reparsed = 0usize;
-        for row in rows {
-            let Ok(engram) = parse_engram(&row.content) else {
-                continue;
-            };
-            // The checksum and size come from the row the content came from,
-            // never from the stamp map: the two are separate statements, and
-            // an edit committed between them would otherwise leave a row
-            // whose checksum describes text it no longer holds, which every
-            // later edit would be refused against. The stamp map gives only
-            // the modification time, which is not compared against anything.
-            let stamp = FileStamp {
-                mtime: stamps.get(&row.path).map(|s| s.mtime).unwrap_or(0),
-                size: row.content.len() as u64,
-                sha256: row.sha256.clone(),
-            };
-            let mut record = EngramRecord::from_engram(&engram, &row.path, stamp);
-            record.content = row.content.clone();
-            let id = match store
-                .update_engram_checked(domain, &record, &row.sha256)
-                .await
-            {
-                Ok(Some(id)) => id,
-                Ok(None) => {
-                    tracing::debug!(
-                        domain = name,
-                        path = row.path.as_str(),
-                        "reparse: skipping an engram deleted or renamed since it was read"
-                    );
-                    continue;
-                }
-                Err(IndexError::StaleEdit { .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            let chunks = chunk_engram(
-                &record.title,
-                record.description.as_deref(),
-                &record.content,
-                chunk_params,
-            );
-            store.replace_chunks(id, &chunks).await?;
-            reparsed += 1;
-        }
-        store.resolve_pending_relations(domain).await?;
-        store.resolve_pending_links(domain).await?;
-        store.set_parse_generation(domain, PARSE_GENERATION).await?;
-        Ok(reparsed)
-    }
-    .await;
-    match result {
-        Ok(n) => {
-            tx.commit().await?;
-            Ok(n)
-        }
-        Err(e) => {
-            let _ = tx.rollback().await;
-            Err(e)
-        }
-    }
+    .run(&mut reparsed)
+    .await?;
+    report.add_reparse(reparsed);
+    Ok(report)
 }
 
 /// The filesystem side of a sync, ready to apply against a store.
@@ -970,7 +842,7 @@ impl DomainScan {
 /// vanished path is still a delete, and a rename is still detected and applied
 /// in place rather than re-parsed and re-embedded. The scan also records that
 /// it is the disk half of a rebuild, so the apply's transaction clears the
-/// domain's rebuild marker as it commits.
+/// domain's rebuild marker and stamps the parser generation as it commits.
 pub async fn scan_domain(
     name: &str,
     root: &Path,
@@ -1690,29 +1562,10 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     } = scan;
 
     let tx = store.begin().await?;
-    // A walker that lost the domain's host lock while it walked writes
-    // nothing: checked inside this transaction, before any row.
-    if let Some(walker) = walker.as_deref()
-        && store.shares_database()
-    {
-        let holder = match store.domain_host_held(domain).await {
-            Ok(holder) => holder,
-            Err(e) => {
-                let _ = tx.rollback().await;
-                return Err(e);
-            }
-        };
-        if holder.as_ref().map(|h| h.instance_id.as_str()) != Some(walker) {
-            let _ = tx.rollback().await;
-            let by = holder.map_or_else(
-                || "no instance holds its lock now".to_string(),
-                |h| format!("instance {} hosts it now", h.label),
-            );
-            return Err(IndexError::NotHost(format!(
-                "the walk of '{}' was not applied: {by}",
-                report.domain
-            )));
-        }
+    // Checked inside this transaction, before any row.
+    if let Err(e) = check_walker(store, domain, &report.domain, walker.as_deref()).await {
+        let _ = tx.rollback().await;
+        return Err(e);
     }
     // A complete walk (only a full walk sees every attachment) of a domain
     // that moved to this instance on a shared database keeps every row it
@@ -1968,6 +1821,32 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     Ok(report)
 }
 
+/// Refuse a walk whose walker lost the domain's host lock while it walked:
+/// on a shared database the rows are the new host's to write. Asked inside the
+/// transaction that is about to write them. A walk that names no walker, or a
+/// store no other instance writes, always passes.
+pub(crate) async fn check_walker<S: Store + ?Sized>(
+    store: &S,
+    domain: DomainId,
+    name: &str,
+    walker: Option<&str>,
+) -> Result<()> {
+    let Some(walker) = walker.filter(|_| store.shares_database()) else {
+        return Ok(());
+    };
+    let holder = store.domain_host_held(domain).await?;
+    if holder.as_ref().map(|h| h.instance_id.as_str()) == Some(walker) {
+        return Ok(());
+    }
+    let by = holder.map_or_else(
+        || "no instance holds its lock now".to_string(),
+        |h| format!("instance {} hosts it now", h.label),
+    );
+    Err(IndexError::NotHost(format!(
+        "the walk of '{name}' was not applied: {by}"
+    )))
+}
+
 /// How old a domain's sync stamp may grow before a sync that changed nothing
 /// writes it again: one hour. A sync that changed nothing writes nothing else,
 /// so this bounds an idle domain to one small write per hour, and keeps the
@@ -2084,7 +1963,8 @@ impl ReindexHooks for NoReindexHooks {}
 /// hash with no lock held, apply transactionally in a second window - so a
 /// large domain's rebuild never blocks concurrent readers behind the mutex.
 /// `rebuild` says which verb is running and whether this is a forced run at
-/// all: `None` is an ordinary incremental pass, `Some` forces every file to be
+/// all: `None` is an ordinary incremental pass (followed, like a sync, by the
+/// [`crate::reparse`] a parser change asks for), `Some` forces every file to be
 /// re-read and also stamps each domain's rebuild marker in the first window,
 /// which the apply's own transaction clears, so a rebuild that never finished
 /// says so afterwards instead of reporting its rows as freshly rebuilt ones.
@@ -2110,7 +1990,7 @@ pub async fn reindex_domains(
     let mut applied: Vec<(DomainId, SyncReport)> = Vec::new();
 
     for (name, root) in targets {
-        let Some((domain, snapshot, force_domain, stamped)) = ({
+        let Some((domain, snapshot, stamped)) = ({
             let store = store.lock().await;
             let claimed = hooks
                 .before_domain(&*store, name, root)
@@ -2140,12 +2020,7 @@ pub async fn reindex_domains(
                     .file_stamps(domain)
                     .await
                     .map_err(|e| in_domain("reindex", name, e))?;
-                // A domain an older parser derived is walked whole even on an
-                // incremental reindex, once, as a sync would walk it.
-                let due = reparse_due(&*store, domain)
-                    .await
-                    .map_err(|e| in_domain("reindex", name, e))?;
-                Some((domain, snapshot, force || due, stamped))
+                Some((domain, snapshot, stamped))
             } else {
                 None
             }
@@ -2161,13 +2036,13 @@ pub async fn reindex_domains(
         }
         #[cfg(test)]
         apply_seam::hold(&format!("reindex:{name}")).await;
-        let mut scan = scan_domain(name, root, snapshot, chunk_params, force_domain)
+        let mut scan = scan_domain(name, root, snapshot, chunk_params, force)
             .await
             .map_err(|e| in_domain("reindex", name, e))?;
         if let Some(walker) = hooks.walker() {
             scan.walked_by(&walker);
         }
-        let report = {
+        let mut report = {
             let store = store.lock().await;
             match apply_scan(&*store, domain, scan).await {
                 Ok(report) => report,
@@ -2191,7 +2066,35 @@ pub async fn reindex_domains(
                 Err(e) => return Err(in_domain("reindex", name, e)),
             }
         };
+        // A forced walk parsed every file. After an incremental one a domain
+        // an older parser derived is compared, as after a sync.
+        let reparse = if force {
+            Ok(())
+        } else {
+            let mut reparsed = SyncReport::default();
+            let walker = hooks.walker();
+            let run = Reparse {
+                store: ReparseStore::locked(store).await,
+                name,
+                domain,
+                root: Some(root),
+                chunk_params,
+                walker: walker.as_deref(),
+            }
+            .run(&mut reparsed)
+            .await;
+            report.add_reparse(reparsed);
+            run.map(|_| ())
+        };
+        // The walk is applied whatever became of the reparse.
         hooks.after_apply(name, &report).await;
+        match reparse {
+            Ok(()) => {}
+            Err(e @ IndexError::NotHost(_)) => {
+                hooks.not_applied(name, &e.to_string(), true).await;
+            }
+            Err(e) => return Err(in_domain("reindex", name, e)),
+        }
         applied.push((domain, report));
     }
 
@@ -2254,6 +2157,31 @@ fn rebuild_hold() -> Option<Duration> {
 pub const FAILED_LINES: usize = 20;
 
 impl SyncReport {
+    /// Fold in what the reparse after this sync's apply did, so one report
+    /// says what became of the domain. An engram the reparse rewrote was
+    /// unchanged for the walk, unless the walk had just written it.
+    pub fn add_reparse(&mut self, reparsed: SyncReport) {
+        let already: HashSet<&str> = self.changes.iter().map(|c| c.path.as_str()).collect();
+        let was_unchanged = reparsed
+            .changes
+            .iter()
+            .filter(|change| !already.contains(change.path.as_str()))
+            .count();
+        self.unchanged = self.unchanged.saturating_sub(was_unchanged);
+        self.updated += reparsed.updated;
+        self.relations_resolved += reparsed.relations_resolved;
+        self.links_resolved += reparsed.links_resolved;
+        // The walk may have failed on the same files already.
+        self.unread = self.unread.max(reparsed.unread);
+        for failure in reparsed.failed {
+            if !self.failed.iter().any(|(path, _)| *path == failure.0) {
+                self.failed.push(failure);
+            }
+        }
+        self.changes.extend(reparsed.changes);
+        self.reflection_changes.extend(reparsed.reflection_changes);
+    }
+
     /// Logs the files this sync could not read, parse or index. Such a file
     /// is left out of the index, so without a line a hand-edited engram with
     /// broken YAML is gone in silence; but a sync runs again on every change
@@ -2971,7 +2899,7 @@ fn read_and_hash(path: &Path) -> std::io::Result<String> {
 }
 
 /// SHA-256 hex of `bytes`, the digest `read_and_hash` computes for a file.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     crate::hex_lower(&hasher.finalize())
@@ -2988,7 +2916,7 @@ fn read_and_measure(path: &Path) -> std::io::Result<(String, u64)> {
 
 /// A file's modification time in whole seconds since the epoch, 0 when the
 /// platform or the filesystem does not report one.
-fn file_mtime(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn file_mtime(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -3098,7 +3026,7 @@ fn warn_unreadable_once(domain: &str, path: Option<&Path>, reason: &str) {
     }
 }
 
-fn duration_ms(d: Duration) -> u64 {
+pub(crate) fn duration_ms(d: Duration) -> u64 {
     d.as_millis().min(u64::MAX as u128) as u64
 }
 
@@ -3150,7 +3078,7 @@ pub(crate) mod upgrade_fixture {
                 crate::hex_lower(&h.finalize())
             },
         };
-        let engram = parse_engram(WRAPPED).unwrap();
+        let engram = crystalline_core::parse_engram(WRAPPED).unwrap();
         let mut record = EngramRecord::from_engram(&engram, "wrapped.md", stamp);
         record.observations[0].content = "the purge runs before every mix swap,".to_string();
         record.observations[0].tags.clear();

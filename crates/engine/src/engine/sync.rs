@@ -1,7 +1,35 @@
 use super::*;
 use crystalline_core::metrics::{self, Backlog};
-use crystalline_index::{ChunkTable, EmbedErrorKind, SnapshotChoice};
+use crystalline_index::{ChunkTable, EmbedErrorKind, Reparse, ReparseStore, SnapshotChoice};
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// One domain's place among the reparses running, given back when dropped.
+struct ReparseRunning<'a> {
+    running: &'a Mutex<HashSet<String>>,
+    name: String,
+}
+
+impl<'a> ReparseRunning<'a> {
+    /// `None` while another sync reparses `name`.
+    fn enter(running: &'a Mutex<HashSet<String>>, name: &str) -> Option<Self> {
+        running
+            .lock()
+            .unwrap()
+            .insert(name.to_string())
+            .then(|| Self {
+                running,
+                name: name.to_string(),
+            })
+    }
+}
+
+impl Drop for ReparseRunning<'_> {
+    fn drop(&mut self) {
+        self.running.lock().unwrap().remove(&self.name);
+    }
+}
 
 impl Engine {
     // --- sync / reindex (ctl + CLI) ------------------------------------------
@@ -203,7 +231,7 @@ impl Engine {
                 skipped.push(json!({ "domain": name, "reason": reason }));
                 continue;
             }
-            let (domain, snapshot, force) = {
+            let (domain, snapshot) = {
                 let store = self.store.lock().await;
                 if collab {
                     match self.claim_file_host(&*store, name, root, take_over).await? {
@@ -231,13 +259,9 @@ impl Engine {
                     .upsert_domain(name, Some(&root.to_string_lossy()), DomainKind::File)
                     .await?;
                 let snapshot = store.file_stamps(domain).await?;
-                // A domain an older parser derived is walked whole, once: every
-                // file is re-read and re-parsed, nothing on disk is written,
-                // and the apply stamps the current generation as it commits.
-                let force = crystalline_index::reparse_due(&*store, domain).await?;
-                (domain, snapshot, force)
+                (domain, snapshot)
             };
-            let scan = match scan_domain(name, root, snapshot, &self.chunk_params, force).await {
+            let scan = match scan_domain(name, root, snapshot, &self.chunk_params, false).await {
                 Ok(mut scan) => {
                     if accept_disk {
                         scan.accept_disk();
@@ -262,7 +286,7 @@ impl Engine {
                 let store = self.store.lock().await;
                 apply_scan(&*store, domain, scan).await
             };
-            let report = match outcome {
+            let mut report = match outcome {
                 Ok(report) => report,
                 // Another instance took the domain over while this walk ran:
                 // nothing was written. A full sweep reports it and goes on, a
@@ -310,6 +334,15 @@ impl Engine {
                 // A plain editor changed the Reflection: an edit, settled
                 // after a minute without another one.
                 self.mark_reflection_dirty(name, crate::reflection_backup::BackupCause::Edit);
+            }
+            // The walk is in and everybody can work with it; now the rows an
+            // older parser derived, in steps that leave room between them. A
+            // reparse that fails keeps what it wrote and is tried again by
+            // the next sync, so it is reported beside the walk's own report.
+            let (reparsed, failure) = self.reparse_domain(name, domain, Some(root)).await;
+            report.add_reparse(reparsed);
+            if let Some(why) = failure {
+                failed.push(json!({ "domain": name, "error": why }));
             }
             applied.push((domain, report));
         }
@@ -790,8 +823,8 @@ impl Engine {
 
     /// Reparse every virtual domain in scope whose rows an older parser
     /// derived, from the content the database stores for it, which stays
-    /// byte for byte what it was (see
-    /// [`crystalline_index::reparse_stored_domain`]). A domain already at the
+    /// byte for byte what it was (see [`crystalline_index::reparse`]). A
+    /// domain already at the
     /// current generation costs one read of its stamp, and a domain the index
     /// holds no row for yet has nothing to reparse.
     ///
@@ -800,10 +833,11 @@ impl Engine {
     /// database (or a `crystalline sync`) does it. A read-only instance on
     /// its own index reparses as any other.
     ///
-    /// A reparse that fails rolls back and leaves the domain's generation
-    /// where it was, so the next sync tries again; it is logged and answered
-    /// as a `failed` entry of the sync, never as the sync's error, so one
-    /// virtual domain that cannot be reparsed never stops the rest.
+    /// A reparse that fails keeps the batches it committed and leaves the
+    /// domain's generation where it was, so the next sync goes on; it is
+    /// logged and answered as a `failed` entry of the sync, never as the
+    /// sync's error, so one virtual domain that cannot be reparsed never
+    /// stops the rest.
     async fn reparse_virtual_domains(&self, only: Option<&str>) -> Result<Vec<Value>> {
         let names: Vec<String> = match only {
             Some(name) => match self.content_source(name)? {
@@ -831,8 +865,8 @@ impl Engine {
         }
         let mut failed = Vec::new();
         for name in names {
-            let store = self.store.lock().await;
-            let domain = match store.domain_id(&name).await {
+            let domain = self.store.lock().await.domain_id(&name).await;
+            let domain = match domain {
                 Ok(Some(domain)) => domain,
                 Ok(None) => continue,
                 Err(e) => {
@@ -841,36 +875,89 @@ impl Engine {
                     continue;
                 }
             };
-            let outcome = crystalline_index::reparse_stored_domain(
-                &*store,
-                &name,
-                domain,
-                &self.chunk_params,
-            )
-            .await;
-            drop(store);
-            let reparsed = match outcome {
-                Ok(n) => n,
-                Err(e) => {
-                    tracing::warn!(
-                        domain = name.as_str(),
-                        error = %e,
-                        "reparse of '{name}' after a parser change failed; the next sync tries again: {e}"
-                    );
-                    failed.push(json!({ "domain": name, "error": e.to_string() }));
-                    continue;
-                }
-            };
-            if reparsed > 0 {
-                tracing::info!(
-                    domain = name.as_str(),
-                    reparsed,
-                    "reparsed {reparsed} engram(s) of '{name}' after a parser change"
-                );
-                self.announce_domain(&name, None, None);
+            let (report, failure) = self.reparse_domain(&name, domain, None).await;
+            // The walk lists its own failed files; a virtual domain has no
+            // walk, so what kept a row back is said here.
+            let failure = failure.or_else(|| {
+                let (path, why) = report.failed.first()?;
+                Some(format!(
+                    "{} not reparsed after a parser change, first {path}: {why}",
+                    crystalline_core::text::plural(report.failed.len(), "engram", "engrams")
+                ))
+            });
+            if let Some(why) = failure {
+                failed.push(json!({ "domain": name, "error": why }));
             }
         }
         Ok(failed)
+    }
+
+    /// Reparse one domain when an older parser derived its rows, and announce
+    /// the engrams that changed: `root` is the folder of a file domain. The
+    /// report holds what is in the index now, also when the run stopped, which
+    /// the second value says. Never fails: the rows of the engrams it did not
+    /// reach are the ones the domain had before, and the next sync goes on.
+    ///
+    /// The store lock is held for a batch's rewrites and for nothing else, so
+    /// searches, writes and other domains' syncs run beside it.
+    async fn reparse_domain(
+        &self,
+        name: &str,
+        domain: DomainId,
+        root: Option<&Path>,
+    ) -> (SyncReport, Option<String>) {
+        let mut report = SyncReport {
+            domain: name.to_string(),
+            ..SyncReport::default()
+        };
+        // A second sync that arrives while one reparses would compare the
+        // same rows again, and find nothing the first does not.
+        let Some(_running) = ReparseRunning::enter(&self.reparsing, name) else {
+            return (report, None);
+        };
+        let walker =
+            (root.is_some() && !self.instance_id.is_empty()).then_some(self.instance_id.as_str());
+        let outcome = Reparse {
+            store: ReparseStore::Locked {
+                lock: &*self.store,
+                readers: Some(self.reader.clone()),
+            },
+            name,
+            domain,
+            root,
+            chunk_params: &self.chunk_params,
+            walker,
+        }
+        .run(&mut report)
+        .await;
+        if let Some(root) = root {
+            report.log_failed(
+                &self.unreadable_engrams,
+                false,
+                root,
+                std::time::Instant::now(),
+            );
+        }
+        if !report.changes.is_empty() || !report.reflection_changes.is_empty() {
+            self.bump_after_apply(name, &report);
+            if root.is_some() && changed_anything(&report) {
+                self.refresh_index_files(name, touched_by(&report)).await;
+            }
+            self.announce_report(name, &report, None);
+        }
+        let failure = outcome.err().map(|e| {
+            // Another instance took the domain over: the rest is its work.
+            if matches!(e, IndexError::NotHost(_)) {
+                self.lost_host(name);
+            }
+            tracing::warn!(
+                domain = name,
+                error = %e,
+                "reparse of '{name}' after a parser change failed; the next sync tries again: {e}"
+            );
+            e.to_string()
+        });
+        (report, failure)
     }
 
     /// The file domains to sync, as `(name, root)` pairs. Virtual domains have
