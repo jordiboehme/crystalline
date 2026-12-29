@@ -1093,7 +1093,7 @@ async fn a_broken_team_record_is_told_to_the_room_without_its_folder() {
     })
     .await;
     let _auth = with_members(&engine, tmp.path()).await;
-    let dir = tmp.path().join("origins/eng");
+    let dir = tmp.path().join("origins").join("eng");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("state.json"), "{ not json").unwrap();
     let manifest = tmp.path().join("eng/MANIFEST.md");
@@ -1126,7 +1126,9 @@ async fn a_broken_team_record_is_told_to_the_room_without_its_folder() {
         "the server cannot read its record of the team's copy of this domain, so it is unknown whether the team's copy still holds files in reflections/. Ask whoever runs this server to repair or remove that record (the next pull writes it again), then switch Reflection on"
     );
     greets_without_the_folder(&sessions, "manifest", tmp.path()).await;
-    let state = dir.join("state.json").display().to_string();
+    // The log quotes a value, which doubles the backslashes of a Windows path.
+    let state = format!("{:?}", dir.join("state.json").display().to_string());
+    let state = state.trim_matches('"').to_string();
     let warns: Vec<String> = logs
         .lines()
         .into_iter()
