@@ -189,6 +189,73 @@ async fn the_first_sync_goes_on_while_a_domain_is_reparsed() {
     );
 }
 
+/// A walk that ends in an error (here the database refuses what `two` writes)
+/// ends the sync, and what was walked before it is reparsed all the same, the
+/// virtual domains too: a domain that fails at every start would otherwise
+/// keep all others on their old rows for good.
+#[tokio::test]
+async fn a_walk_that_ends_in_an_error_leaves_the_others_their_reparse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("index.db");
+    drop(TursoStore::open(&db).await.unwrap());
+    {
+        let database = turso::Builder::new_local(db.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let conn = database.connect().unwrap();
+        conn.execute(
+            "CREATE TRIGGER refuse_two BEFORE UPDATE OF last_sync ON domain \
+             WHEN NEW.name = 'two' BEGIN SELECT RAISE(ABORT, 'two is refused'); END",
+            (),
+        )
+        .await
+        .unwrap();
+    }
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open(&db).await.unwrap()));
+    let engram = text("staged", "- [fact] what is there");
+    let start = start(
+        store.clone(),
+        &[
+            ("one", &[("staged.md", engram.clone())]),
+            ("two", &[("staged.md", engram.clone())]),
+        ],
+        &["va"],
+    )
+    .await;
+    let engine = start.engine.clone();
+    let behind = async || {
+        let store = store.lock().await;
+        let va = store
+            .upsert_domain("va", None, DomainKind::Virtual)
+            .await
+            .unwrap();
+        let one = store.domain_id("one").await.unwrap().unwrap();
+        for id in [one, va] {
+            store.set_parse_generation(id, 0).await.unwrap();
+        }
+    };
+    engine.sync(None).await.unwrap_err();
+
+    behind().await;
+    let error = engine.sync(None).await.unwrap_err().to_string();
+    assert!(error.contains("sync of 'two' failed"), "{error}");
+    for name in ["one", "va"] {
+        assert_eq!(generation(&engine, name).await, PARSE_GENERATION, "{name}");
+    }
+
+    behind().await;
+    let reparse = engine.first_sync(false).await;
+    tokio::time::timeout(PATIENCE, reparse)
+        .await
+        .expect("the reparse ends")
+        .unwrap();
+    for name in ["one", "va"] {
+        assert_eq!(generation(&engine, name).await, PARSE_GENERATION, "{name}");
+    }
+}
+
 /// The vector of a text: its own, so one on the wrong chunk shows.
 fn vector_of(text: &str) -> Vec<f32> {
     let sum = |step: usize| text.bytes().step_by(step).map(f32::from).sum::<f32>();

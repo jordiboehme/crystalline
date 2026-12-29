@@ -203,11 +203,20 @@ impl Engine {
         accept_disk: bool,
     ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
-        let mut run = self.walk_domains(only, take_over, accept_disk).await?;
+        let mut run = WalkedDomains::default();
+        let walked = self
+            .walk_domains(only, take_over, accept_disk, &mut run)
+            .await;
+        let walked = match walked {
+            Err(e) if only.is_some() => return Err(e),
+            walked => walked,
+        };
         // Every walk is in and everybody can work with it; now the rows an
-        // older parser derived.
-        self.reparse_walked(only, &mut run).await?;
-        self.bind_across_domains(&mut run.applied).await?;
+        // older parser derived. After a walk that ended in an error too: a
+        // domain that fails every time must not keep the others behind.
+        let reparsed = self.reparse_walked(only, &mut run).await;
+        let bound = self.bind_across_domains(&mut run.applied).await;
+        walked.and(reparsed).and(bound)?;
         let reports: Vec<SyncReport> = run.applied.into_iter().map(|(_, report)| report).collect();
         let changed =
             !run.failed.is_empty() || run.reparsed || reports.iter().any(changed_anything);
@@ -233,32 +242,25 @@ impl Engine {
     /// The names are settled before the reparse starts, because a rename
     /// waits for a reparse of its domain.
     pub async fn first_sync(self: &Arc<Self>, take_over: bool) -> tokio::task::JoinHandle<()> {
-        let walked = {
+        let mut run = WalkedDomains::default();
+        {
             let _activity = ActivityState::begin(&self.activity, "sync", None);
-            let walked = async {
-                let mut run = self.walk_domains(None, take_over, false).await?;
-                self.bind_across_domains(&mut run.applied).await?;
-                Ok::<_, EngineError>(run)
-            }
-            .await;
+            let walked = self.walk_domains(None, take_over, false, &mut run).await;
+            let bound = self.bind_across_domains(&mut run.applied).await;
+            let walked = walked.and(bound);
             self.release_taken_hosts().await;
-            let changed = walked.as_ref().map_or(true, |run| {
-                !run.failed.is_empty()
-                    || run
-                        .applied
-                        .iter()
-                        .any(|(_, report)| changed_anything(report))
-            });
+            let changed = walked.is_err()
+                || !run.failed.is_empty()
+                || run
+                    .applied
+                    .iter()
+                    .any(|(_, report)| changed_anything(report));
             self.announce_skills_after(changed).await;
-            walked
-        };
-        let run = match walked {
-            Ok(run) => Some(run),
-            Err(err) => {
+            // The domains walked before the error are in, and reparsed below.
+            if let Err(err) = walked {
                 tracing::warn!("initial sync failed: {err}");
-                None
             }
-        };
+        }
         // The one-time catch-up for a configuration from before 0.20.0, any
         // `domain_name` a MANIFEST gained while nothing ran, and one resolve
         // pass over every domain for what an index upgrade left pending.
@@ -266,11 +268,7 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move { engine.warm_index_files().await });
         let engine = self.clone();
-        tokio::spawn(async move {
-            if let Some(run) = run {
-                engine.reparse_after_walks(run).await;
-            }
-        })
+        tokio::spawn(async move { engine.reparse_after_walks(run).await })
     }
 
     /// The reparse a [`Engine::first_sync`] left for after its walks: the file
@@ -299,15 +297,16 @@ impl Engine {
         }
     }
 
-    /// Walk and apply the file domains in scope, one after another.
+    /// Walk and apply the file domains in scope, one after another. After an
+    /// error `run` holds the ones applied before it.
     async fn walk_domains(
         &self,
         only: Option<&str>,
         take_over: bool,
         accept_disk: bool,
-    ) -> Result<WalkedDomains> {
+        run: &mut WalkedDomains,
+    ) -> Result<()> {
         let targets = self.sync_targets(only)?;
-        let mut run = WalkedDomains::default();
         let collab = !self.instance_id.is_empty();
         let anonymous = self.walks_no_file_domain().await;
         // Two short store-lock windows per domain with the scan in between, so the
@@ -459,7 +458,7 @@ impl Engine {
         if only.is_none() {
             self.file_hosting_claimed();
         }
-        Ok(run)
+        Ok(())
     }
 
     /// Reparse the domains a walk applied, and the virtual domains in scope,
