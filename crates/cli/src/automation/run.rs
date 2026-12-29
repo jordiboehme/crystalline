@@ -7,7 +7,7 @@
 
 use super::*;
 use crystalline_core::automation::{
-    ACCOUNT_NUMBER_DIGITS, ModelUsage, SUMMARY_MAX_BYTES, cap_summary, digit_runs,
+    ACCOUNT_NUMBER_DIGITS, ModelUsage, SUMMARY_MAX_BYTES, cap_summary, digit_runs, has_aws_address,
 };
 use crystalline_core::time;
 
@@ -677,7 +677,7 @@ const REASON_MAX_BYTES: usize = 300;
 /// of [`ACCOUNT_NUMBER_DIGITS`] digits or more, or `sk-` at its start or
 /// after a quote, a bracket, `=` or `:`.
 fn is_private_word(word: &str) -> bool {
-    word.contains("arn:")
+    has_aws_address(word)
         || digit_runs(word).any(|digits| digits >= ACCOUNT_NUMBER_DIGITS)
         || word.match_indices("sk-").any(|(at, _)| {
             at == 0 || word[..at].ends_with(['"', '\'', '`', '(', '[', '{', '<', '=', ':'])
@@ -1780,6 +1780,10 @@ mod tests {
             said("User: arn:aws:sts::123456789012:assumed-role/runner/x is not authorized (403)"),
             "User: [hidden] is not authorized (403)"
         );
+        // The rule of a model id: in any case, and not inside a word.
+        assert_eq!(said("no role ARN:aws:iam::x here"), "no role [hidden] here");
+        assert_eq!(said("no role (arn:aws:iam::x)"), "no role [hidden]");
+        assert_eq!(said("Lessons to learn: none"), "Lessons to learn: none");
         assert_eq!(
             said("Account 123456789012 is over its quota"),
             "Account [hidden] is over its quota"

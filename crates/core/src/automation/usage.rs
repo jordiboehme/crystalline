@@ -139,8 +139,9 @@ pub fn clean_model(raw: &str) -> String {
     if clean { raw } else { OTHER_MODEL }.to_string()
 }
 
-/// `arn:` in any case, not as the end of a word like `learn:`.
-fn has_aws_address(raw: &str) -> bool {
+/// Whether an AWS address starts in `raw`: `arn:` in any case, not as the
+/// end of a word like `learn:`.
+pub fn has_aws_address(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     lower
         .match_indices("arn:")

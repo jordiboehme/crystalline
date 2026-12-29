@@ -11,7 +11,7 @@ mod usage;
 
 pub use usage::{
     ACCOUNT_NUMBER_DIGITS, Billing, MODEL_MAX_CHARS, ModelUsage, OTHER_MODEL, USAGE_MAX_ENTRIES,
-    clean_model, digit_runs, read_usage,
+    clean_model, digit_runs, has_aws_address, read_usage,
 };
 
 /// A lease that was not renewed for this many seconds is stale: its runner
