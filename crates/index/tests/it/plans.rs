@@ -1477,6 +1477,58 @@ pub fn registry() -> Vec<HotStatement> {
             #[cfg(feature = "postgres")]
             postgres_must_seek: &[],
         },
+        // The reparse after a parser change reads every engram of a domain
+        // with its child rows, a batch at a time: a scan here would be one
+        // pass over the table per batch, or per engram on turso.
+        derived_rows_read(
+            "Store::derived_rows (engram)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[0].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[0].to_string(),
+            true,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (observation)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[1].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[1].to_string(),
+            false,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (observation tag)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[2].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[2].to_string(),
+            false,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (relation)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[3].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[3].to_string(),
+            false,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (link)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[4].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[4].to_string(),
+            false,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (tag)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[5].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[5].to_string(),
+            false,
+        ),
+        derived_rows_read(
+            "Store::derived_rows (meta value)",
+            || crystalline_index::turso::DERIVED_ROWS_SQL[6].to_string(),
+            #[cfg(feature = "postgres")]
+            || crystalline_index::postgres::DERIVED_ROWS_SQL[6].to_string(),
+            false,
+        ),
         // The line vectors: every read names the model and one hash (turso)
         // or a hash list (postgres), so the primary key (model, hash) serves
         // it. Turso seeks an `IN` list on `model` alone and filters the list
@@ -1755,6 +1807,47 @@ pub fn registry() -> Vec<HotStatement> {
             postgres_must_seek: &[META_VALUE_INDEX],
         },
     ]
+}
+
+/// One read of a reparse batch: by domain and path for the engram rows, by
+/// engram id for the rest, one key on turso and a list on postgres.
+fn derived_rows_read(
+    issued_by: &'static str,
+    turso: fn() -> String,
+    #[cfg(feature = "postgres")] postgres: fn() -> String,
+    by_path: bool,
+) -> HotStatement {
+    HotStatement {
+        issued_by,
+        turso,
+        #[cfg(feature = "postgres")]
+        postgres,
+        literals: if by_path {
+            &["1", "'notes/e1.md'"]
+        } else {
+            &["1"]
+        },
+        #[cfg(feature = "postgres")]
+        literals_pg: Some(if by_path {
+            &["1", "ARRAY['notes/e1.md','notes/e2.md']"]
+        } else {
+            &["ARRAY[1,2,3]::bigint[]"]
+        }),
+        scan_expected: &[],
+        #[cfg(feature = "postgres")]
+        scan_expected_pg: None,
+        turso_must_seek: if by_path {
+            &["idx_engram_path_actor (domain_id=? AND path=? AND actor=?)"]
+        } else {
+            &[]
+        },
+        #[cfg(feature = "postgres")]
+        postgres_must_seek: if by_path {
+            &["idx_engram_path_actor"]
+        } else {
+            &[]
+        },
+    }
 }
 
 // --- the fixture -------------------------------------------------------------

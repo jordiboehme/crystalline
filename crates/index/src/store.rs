@@ -14,7 +14,7 @@
 //! (see [`CURRENT_STATUS_CLASS`]), so a domain written before the vocabulary
 //! flip and a foreign OKF bundle both stay first-class.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -962,6 +962,266 @@ impl EngramRecord {
             actor: String::new(),
             tombstone: false,
         }
+    }
+}
+
+/// What the index holds for one engram, read back whole: the row's own
+/// columns, the rows [`Store::upsert_engram`] derives from the text beside
+/// it and its frontmatter values. [`ReadStore::derived_rows`] answers it and
+/// the reparse after a parser change holds it against what the parser reads
+/// now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerivedRow {
+    /// The row's id.
+    pub id: EngramId,
+    /// The row as a record. Its `content` is the stored text: the body of a
+    /// file domain's engram, the whole document of a virtual domain's. Its
+    /// child rows are in no particular order.
+    pub record: EngramRecord,
+    /// The engram's `engram_meta_value` rows, in no particular order.
+    pub meta_values: Vec<(String, String)>,
+}
+
+impl DerivedRow {
+    /// Whether a write of `record` would leave this row's columns and child
+    /// rows as they are.
+    ///
+    /// Compared is everything the write derives from the text. Child rows are
+    /// compared without their order, which no reader relies on, and tags as
+    /// the set of lowercase names the tag tables hold. Left out are the file
+    /// stamp (a parser does not derive it), a reference's resolved `to_id`
+    /// (the resolve pass owns it) and the chunks, whose fingerprint also
+    /// moves with the embedding model: a changed title, description or body
+    /// is a difference here already.
+    pub fn agrees_with(&self, record: &EngramRecord) -> bool {
+        let stored = &self.record;
+        // Destructured, so a new field of the record does not compile until
+        // somebody decides whether it is compared.
+        let EngramRecord {
+            path,
+            permalink,
+            title,
+            engram_type,
+            status,
+            recorded_at,
+            valid_from,
+            valid_to,
+            timestamp,
+            description,
+            content,
+            metadata,
+            tags,
+            observations,
+            relations,
+            links,
+            stamp: _,
+            actor,
+            tombstone,
+        } = record;
+        stored.path == *path
+            && stored.permalink == *permalink
+            && stored.title == *title
+            && stored.engram_type == *engram_type
+            && stored.status == *status
+            && stored.recorded_at == *recorded_at
+            && stored.valid_from == *valid_from
+            && stored.valid_to == *valid_to
+            && stored.timestamp == *timestamp
+            && stored.description == *description
+            && stored.content == *content
+            && stored.actor == *actor
+            && stored.tombstone == *tombstone
+            && same_json(&stored.metadata, &reread(metadata))
+            && tag_set(&stored.tags) == tag_set(tags)
+            && same_observations(&stored.observations, observations)
+            && sorted(&stored.relations, relation_key) == sorted(relations, relation_key)
+            && sorted(&stored.links, link_key) == sorted(links, link_key)
+            && self.meta_values.iter().collect::<BTreeSet<_>>()
+                == meta_value_rows(metadata).iter().collect::<BTreeSet<_>>()
+    }
+}
+
+/// `value` as a store reads it back from the text it wrote, so a number that
+/// a print and a parse round differently still equals its stored self.
+fn reread(value: &serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&value.to_string()).unwrap_or_else(|_| value.clone())
+}
+
+/// JSON equality as `jsonb` keeps it: a number is its value and not its
+/// spelling, since Postgres prints `1e16` back as an integer.
+fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x == y || ((x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, x)| y.get(key).is_some_and(|y| same_json(x, y)))
+        }
+        _ => a == b,
+    }
+}
+
+/// The names a list of tags is stored under: folded, each once.
+fn tag_set(tags: &[String]) -> BTreeSet<String> {
+    tags.iter().map(|tag| tag.to_lowercase()).collect()
+}
+
+fn same_observations(stored: &[ObservationRecord], derived: &[ObservationRecord]) -> bool {
+    fn key(o: &ObservationRecord) -> (usize, &str, &str, Option<&str>, BTreeSet<String>) {
+        (
+            o.line,
+            &o.category,
+            &o.content,
+            o.context.as_deref(),
+            tag_set(&o.tags),
+        )
+    }
+    let mut stored: Vec<_> = stored.iter().map(key).collect();
+    let mut derived: Vec<_> = derived.iter().map(key).collect();
+    stored.sort();
+    derived.sort();
+    stored == derived
+}
+
+type RelationKey<'a> = (usize, &'a str, [Option<&'a str>; 5]);
+
+fn relation_key(r: &RelationRecord) -> RelationKey<'_> {
+    (
+        r.line,
+        &r.rel_type,
+        [
+            Some(&r.to_target),
+            r.to_domain.as_deref(),
+            Some(&r.to_raw),
+            r.to_alias.as_deref(),
+            r.to_whole.as_deref(),
+        ],
+    )
+}
+
+fn link_key(l: &LinkRecord) -> RelationKey<'_> {
+    (
+        l.line,
+        "",
+        [
+            Some(&l.to_target),
+            l.to_domain.as_deref(),
+            Some(&l.to_raw),
+            l.to_alias.as_deref(),
+            l.to_whole.as_deref(),
+        ],
+    )
+}
+
+fn sorted<T>(rows: &[T], key: fn(&T) -> RelationKey<'_>) -> Vec<RelationKey<'_>> {
+    let mut keys: Vec<_> = rows.iter().map(key).collect();
+    keys.sort();
+    keys
+}
+
+/// Whether the chunks `held` in the store, each with whether it has a vector,
+/// are the ones a write is about to put there, so the write can leave them.
+///
+/// Not when a held chunk without a vector could take the one of another with
+/// the same fingerprint: the rewrite carries it over, which is what a forced
+/// reindex repairs that way.
+pub(crate) fn already_stored<C: PartialEq>(
+    held: impl ExactSizeIterator<Item = (C, bool)>,
+    chunks: &[C],
+    hash: impl Fn(&C) -> &String,
+) -> bool {
+    if held.len() != chunks.len() {
+        return false;
+    }
+    let (held, embedded): (Vec<C>, Vec<bool>) = held.unzip();
+    let with_vector: HashSet<&String> = held
+        .iter()
+        .zip(&embedded)
+        .filter(|(_, embedded)| **embedded)
+        .map(|(chunk, _)| hash(chunk))
+        .collect();
+    held == chunks
+        && held
+            .iter()
+            .zip(&embedded)
+            .all(|(chunk, embedded)| *embedded || !with_vector.contains(hash(chunk)))
+}
+
+/// The [`DerivedRow`]s of one read, filled table by table: the engram rows
+/// first, then every child row by the id it hangs on. A child of an engram
+/// that is not among them is dropped.
+#[derive(Default)]
+pub(crate) struct DerivedRows {
+    rows: Vec<DerivedRow>,
+    at: HashMap<i64, usize>,
+    /// Each observation's id, to its engram's place and its own.
+    observations: HashMap<i64, (usize, usize)>,
+}
+
+impl DerivedRows {
+    pub(crate) fn push(&mut self, id: i64, record: EngramRecord) {
+        self.at.insert(id, self.rows.len());
+        self.rows.push(DerivedRow {
+            id: EngramId(id),
+            record,
+            meta_values: Vec::new(),
+        });
+    }
+
+    pub(crate) fn ids(&self) -> Vec<i64> {
+        self.rows.iter().map(|row| row.id.0).collect()
+    }
+
+    fn row(&mut self, id: i64) -> Option<&mut DerivedRow> {
+        self.at.get(&id).map(|at| &mut self.rows[*at])
+    }
+
+    pub(crate) fn observation(&mut self, engram: i64, id: i64, row: ObservationRecord) {
+        if let Some(&at) = self.at.get(&engram) {
+            let list = &mut self.rows[at].record.observations;
+            self.observations.insert(id, (at, list.len()));
+            list.push(row);
+        }
+    }
+
+    pub(crate) fn observation_tag(&mut self, observation: i64, tag: String) {
+        if let Some(&(at, n)) = self.observations.get(&observation) {
+            self.rows[at].record.observations[n].tags.push(tag);
+        }
+    }
+
+    pub(crate) fn relation(&mut self, engram: i64, row: RelationRecord) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.relations.push(row);
+        }
+    }
+
+    pub(crate) fn link(&mut self, engram: i64, row: LinkRecord) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.links.push(row);
+        }
+    }
+
+    pub(crate) fn tag(&mut self, engram: i64, tag: String) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.tags.push(tag);
+        }
+    }
+
+    pub(crate) fn meta_value(&mut self, engram: i64, key: String, value: String) {
+        if let Some(derived) = self.row(engram) {
+            derived.meta_values.push((key, value));
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<DerivedRow> {
+        self.rows
     }
 }
 
@@ -3170,6 +3430,20 @@ pub trait ReadStore: Send + Sync {
     /// them. For `domain export` and for the evolve sweep of a virtual domain.
     async fn all_engram_contents(&self, domain: DomainId) -> Result<Vec<StoredEngram>>;
 
+    /// The base engram rows of `domain` at `paths`, each with its text and
+    /// every row a write derives from it: what the reparse after a parser
+    /// change compares. A path without a base row has no answer, and the
+    /// order is unspecified. Index seeks only, so a call costs its paths and
+    /// never the domain; the caller bounds how many texts it holds.
+    async fn derived_rows(&self, domain: DomainId, paths: &[String]) -> Result<Vec<DerivedRow>>;
+
+    /// The chunks stored for one reflection page, by `seq`.
+    async fn reflection_chunks(
+        &self,
+        domain: DomainId,
+        path: &str,
+    ) -> Result<Vec<NewReflectionChunk>>;
+
     // --- lookups -------------------------------------------------------------
     // Repository-level addressing helpers used by the service layer to turn a
     // tool identifier or a `crystalline://` anchor into ids and a file path.
@@ -3598,7 +3872,8 @@ pub trait ReadStore: Send + Sync {
     /// The parser generation ([`crystalline_core::PARSE_GENERATION`]) the
     /// domain's rows were last derived with: 0 for a domain an upgrade found,
     /// the current generation for a row created since. A sync that reads an
-    /// older value than the current one reparses the domain whole once.
+    /// older value than the current one compares every row of the domain with
+    /// what the parser reads now, once.
     async fn parse_generation(&self, domain: DomainId) -> Result<u32>;
 
     /// One actor's draft at a domain-relative path, or `None` when that actor
@@ -4087,7 +4362,8 @@ pub trait Store: ReadStore {
     /// Replace an engram's chunk rows with a freshly computed set, carrying over
     /// the embedding of any chunk whose fingerprint is unchanged so an edit only
     /// re-embeds the paragraphs that actually changed. Called by the sync engine
-    /// after each upsert.
+    /// after each upsert. A set the engram already holds writes nothing, so its
+    /// chunk rows keep their ids and vectors.
     async fn replace_chunks(&self, engram_id: EngramId, chunks: &[NewChunk]) -> Result<()>;
 
     /// Store a batch of embeddings against their chunks in `table` for the
@@ -4282,9 +4558,10 @@ pub trait Store: ReadStore {
     async fn end_rebuild(&self, domain: DomainId) -> Result<()>;
 
     /// Record the parser generation a domain's rows were derived with. Called
-    /// inside the transaction that commits a whole-domain reparse, so the
-    /// stamp moves exactly when that reparse is complete and a run that died
-    /// before it leaves the old value standing for the next one to repeat.
+    /// when a reparse left no row out, in a small transaction of its own, and
+    /// inside the transaction that commits a forced rebuild. Either way the
+    /// stamp moves only when every row is this parser's, and a run that died
+    /// before it leaves the old value standing for the next one to go on.
     async fn set_parse_generation(&self, domain: DomainId, generation: u32) -> Result<()>;
 
     /// The unreadable database this store was opened beside, when it was opened

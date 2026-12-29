@@ -133,6 +133,8 @@ macro_rules! read_store_methods {
             fn cited_engrams(&self, domain: DomainId, permalinks: &[String]) -> Result<Vec<CitedEngram>>;
             fn engram_content(&self, domain: DomainId, path: &str) -> Result<Option<String>>;
             fn all_engram_contents(&self, domain: DomainId) -> Result<Vec<StoredEngram>>;
+            fn derived_rows(&self, domain: DomainId, paths: &[String]) -> Result<Vec<DerivedRow>>;
+            fn reflection_chunks(&self, domain: DomainId, path: &str) -> Result<Vec<NewReflectionChunk>>;
             fn lookup_id(&self, domain: &str, permalink: &str) -> Result<Option<EngramId>>;
             fn find_engram(&self, domain: &str, key: &str) -> Result<Option<EngramDescriptor>>;
             fn find_engram_any(&self, key: &str) -> Result<Vec<EngramDescriptor>>;

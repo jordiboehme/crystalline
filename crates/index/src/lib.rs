@@ -65,7 +65,7 @@ pub use store::DOMAINS_WITH_MANIFEST_SQL;
 pub use store::{
     AssetTable, AttachmentRow, AutomationLease, AutomationRun, BrowseLevel, ChunkJob,
     ChunkModelCount, ChunkTable, CitedEngram, ContentMention, ContradictionRow, CoverageGroup,
-    DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT, DomainHost, DomainId, DomainKind,
+    DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT, DerivedRow, DomainHost, DomainId, DomainKind,
     DomainLookup, DomainStats, DueKey, EdgeKind, EmbeddingCoverage, EmbeddingRow, EngramDescriptor,
     EngramId, EngramRecord, EngramSummary, FileStamp, FilterOp, FtsMode, GraphEdge, GraphNode,
     GraphSlice, HitKind, HostClaim, HostMove, InboundHit, InboundPage, InboundQuery, InboundRef,

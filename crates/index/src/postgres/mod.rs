@@ -135,18 +135,19 @@ use crate::store::ReadStore;
 use crate::store::WorkClaim;
 use crate::store::{
     AssetTable, AttachmentRow, BrowseLevel, ChunkJob, ChunkTable, CitedEngram, ContentMention,
-    ContradictionRow, CoverageGroup, DomainHost, DomainId, DomainKind, DomainStats, EdgeKind,
-    EmbeddingCoverage, EmbeddingRow, EngramDescriptor, EngramId, EngramRecord, EngramSummary,
-    FileStamp, FtsMode, GraphSlice, HostClaim, HostMove, InboundHit, InboundPage, InboundQuery,
-    InboundRef, LINKS_TO, LeadVector, NamedCount, NewChunk, NewReflectionChunk,
-    OBSERVATION_VECTOR_CHUNK, ObservationVector, OutboundRef, Page, RebuildKind, RecentFilter,
-    ReferenceCandidates, ReflectionCovered, ReflectionDismissal, ReflectionReconcile,
-    ReflectionRow, ReflectionStamp, ScoredPair, SearchHit, SearchMode, SearchQuery, SectionVector,
-    SpellingPlan, Store, StoreInfo, StoredEngram, Tx, TxKey, Vocabulary, build_vocabulary,
-    changed_spellings, count_references_to_sql, domain_url_needles, folder_slash, in_transaction,
-    names_a_domain_url, page_window, reference_match, referencing_domains_sql,
-    rename_onto_taken_row, reset_spelled_references_sql, resolve_references_to_sql,
-    resolve_spelled_references_sql, spelled_references_sql, spelling_plan,
+    ContradictionRow, CoverageGroup, DerivedRow, DerivedRows, DomainHost, DomainId, DomainKind,
+    DomainStats, EdgeKind, EmbeddingCoverage, EmbeddingRow, EngramDescriptor, EngramId,
+    EngramRecord, EngramSummary, FileStamp, FtsMode, GraphSlice, HostClaim, HostMove, InboundHit,
+    InboundPage, InboundQuery, InboundRef, LINKS_TO, LeadVector, LinkRecord, NamedCount, NewChunk,
+    NewReflectionChunk, OBSERVATION_VECTOR_CHUNK, ObservationRecord, ObservationVector,
+    OutboundRef, Page, RebuildKind, RecentFilter, ReferenceCandidates, ReflectionCovered,
+    ReflectionDismissal, ReflectionReconcile, ReflectionRow, ReflectionStamp, RelationRecord,
+    ScoredPair, SearchHit, SearchMode, SearchQuery, SectionVector, SpellingPlan, Store, StoreInfo,
+    StoredEngram, Tx, TxKey, Vocabulary, already_stored, build_vocabulary, changed_spellings,
+    count_references_to_sql, domain_url_needles, folder_slash, in_transaction, names_a_domain_url,
+    page_window, reference_match, referencing_domains_sql, rename_onto_taken_row,
+    reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
+    spelled_references_sql, spelling_plan,
 };
 use crate::store::{
     AutomationLease, AutomationRun, LeaseClaim, LeaseHolder, usage_from_cell, usage_to_cell,
@@ -1456,6 +1457,136 @@ fn attachment_from_row(r: &PgRow) -> AttachmentRow {
 
 /// Decode one reflection row: path, title, content, sha256, size, modified.
 /// The column layout is identical across both backends.
+/// The reads behind [`ReadStore::derived_rows`]: the engram rows with their
+/// text, then each table a write derives rows in, in the order the method
+/// takes them. Each names a list of paths or ids, so a batch is seven round
+/// trips whatever its size.
+#[doc(hidden)]
+pub const DERIVED_ROWS_SQL: [&str; 7] = [
+    "SELECT e.id, e.path, e.permalink, e.title, e.engram_type, e.status, e.recorded_at, \
+     e.valid_from, e.valid_to, e.timestamp, e.description, e.metadata::text, e.mtime, e.size, \
+     e.sha256, COALESCE(ec.content, '') FROM engram e \
+     LEFT JOIN engram_content ec ON ec.engram_id=e.id \
+     WHERE e.domain_id=$1 AND e.path= ANY($2) AND e.actor = ''",
+    "SELECT engram_id, id, line, category, content, context FROM observation WHERE engram_id= ANY($1)",
+    "SELECT o.id, t.name FROM observation o \
+     JOIN observation_tag ot ON ot.observation_id=o.id JOIN tag t ON t.id=ot.tag_id \
+     WHERE o.engram_id= ANY($1)",
+    "SELECT engram_id, line, rel_type, to_target, to_domain, to_raw, to_alias, to_whole \
+     FROM relation WHERE engram_id= ANY($1)",
+    "SELECT engram_id, line, to_target, to_domain, to_raw, to_alias, to_whole \
+     FROM link WHERE engram_id= ANY($1)",
+    "SELECT et.engram_id, t.name FROM engram_tag et JOIN tag t ON t.id=et.tag_id \
+     WHERE et.engram_id= ANY($1)",
+    "SELECT engram_id, key, value FROM engram_meta_value WHERE engram_id= ANY($1)",
+];
+
+/// One row of [`DERIVED_ROWS_SQL`]'s first statement: the id and the record
+/// without its child rows.
+fn derived_record(r: &PgRow) -> (i64, EngramRecord) {
+    let text = |idx| cell_text(r, idx).unwrap_or_default();
+    let record = EngramRecord {
+        path: text(1),
+        permalink: text(2),
+        title: text(3),
+        engram_type: text(4),
+        status: text(5),
+        recorded_at: cell_text(r, 6),
+        valid_from: cell_text(r, 7),
+        valid_to: cell_text(r, 8),
+        timestamp: cell_text(r, 9),
+        description: cell_text(r, 10),
+        content: text(15),
+        metadata: serde_json::from_str(&text(11)).unwrap_or_default(),
+        tags: Vec::new(),
+        observations: Vec::new(),
+        relations: Vec::new(),
+        links: Vec::new(),
+        stamp: FileStamp {
+            mtime: cell_i64(r, 12).unwrap_or(0),
+            size: cell_i64(r, 13).unwrap_or(0).max(0) as u64,
+            sha256: text(14),
+        },
+        actor: String::new(),
+        tombstone: false,
+    };
+    (cell_i64(r, 0).unwrap_or(0), record)
+}
+
+/// Put one row of the child statement `n` of [`DERIVED_ROWS_SQL`] where it
+/// belongs.
+fn derived_child(rows: &mut DerivedRows, n: usize, r: &PgRow) {
+    let owner = cell_i64(r, 0).unwrap_or(0);
+    let text = |idx| cell_text(r, idx).unwrap_or_default();
+    let line = |idx| cell_i64(r, idx).unwrap_or(0).max(0) as usize;
+    match n {
+        1 => rows.observation(
+            owner,
+            cell_i64(r, 1).unwrap_or(0),
+            ObservationRecord {
+                line: line(2),
+                category: text(3),
+                content: text(4),
+                tags: Vec::new(),
+                context: cell_text(r, 5),
+            },
+        ),
+        2 => rows.observation_tag(owner, text(1)),
+        3 => rows.relation(
+            owner,
+            RelationRecord {
+                line: line(1),
+                rel_type: text(2),
+                to_target: text(3),
+                to_domain: cell_text(r, 4),
+                to_raw: text(5),
+                to_alias: cell_text(r, 6),
+                to_whole: cell_text(r, 7),
+            },
+        ),
+        4 => rows.link(
+            owner,
+            LinkRecord {
+                line: line(1),
+                to_target: text(2),
+                to_domain: cell_text(r, 3),
+                to_raw: text(4),
+                to_alias: cell_text(r, 5),
+                to_whole: cell_text(r, 6),
+            },
+        ),
+        5 => rows.tag(owner, text(1)),
+        _ => rows.meta_value(owner, text(1), text(2)),
+    }
+}
+
+/// One stored chunk of a reflection page.
+fn reflection_chunk_from_row(r: &PgRow) -> NewReflectionChunk {
+    NewReflectionChunk {
+        section_ord: cell_i64(r, 0).unwrap_or(0),
+        section: cell_text(r, 1),
+        heading: cell_text(r, 2).unwrap_or_default(),
+        chunk: NewChunk {
+            seq: cell_i64(r, 3).unwrap_or(0),
+            text: cell_text(r, 4).unwrap_or_default(),
+            text_hash: cell_text(r, 5).unwrap_or_default(),
+        },
+    }
+}
+
+/// The stored chunks of one reflection page, by `seq`.
+const REFLECTION_CHUNKS_SQL: &str = "SELECT section_ord, section, heading, seq, text, text_hash, \
+     embedding IS NOT NULL FROM reflection_chunk WHERE domain_id=$1 AND path=$2 ORDER BY seq";
+
+/// The stored chunks of one engram, by `seq`, and whether each has a vector.
+const ENGRAM_CHUNKS_SQL: &str = "SELECT seq, text, text_hash, embedding IS NOT NULL \
+     FROM chunk WHERE engram_id=$1 ORDER BY seq";
+
+/// The `embedding IS NOT NULL` column of a chunk row.
+fn has_vector(r: &PgRow, idx: usize) -> bool {
+    r.try_get::<bool, _>(idx).unwrap_or(false)
+}
+
 fn reflection_from_row(r: &PgRow) -> ReflectionRow {
     ReflectionRow {
         path: cell_text(r, 0).unwrap_or_default(),
@@ -2494,6 +2625,54 @@ impl ReadStore for PostgresStore {
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+
+    async fn derived_rows(&self, domain: DomainId, paths: &[String]) -> Result<Vec<DerivedRow>> {
+        let mut rows = DerivedRows::default();
+        let mut conn = self.acquire().await?;
+        let [engram, children @ ..] = DERIVED_ROWS_SQL;
+        // Planned on every call, as the upsert probe is: a generic plan made
+        // while a table was empty would walk it for every later batch.
+        let found = sqlx::query(engram)
+            .persistent(false)
+            .bind(domain.0)
+            .bind(paths)
+            .fetch_all(conn.as_mut())
+            .await
+            .map_err(IndexError::from)?;
+        for r in &found {
+            let (id, record) = derived_record(r);
+            rows.push(id, record);
+        }
+        drop(found);
+        let ids = rows.ids();
+        for (n, sql) in children.into_iter().enumerate() {
+            let found = sqlx::query(sql)
+                .persistent(false)
+                .bind(&ids)
+                .fetch_all(conn.as_mut())
+                .await
+                .map_err(IndexError::from)?;
+            for r in &found {
+                derived_child(&mut rows, n + 1, r);
+            }
+        }
+        Ok(rows.finish())
+    }
+
+    async fn reflection_chunks(
+        &self,
+        domain: DomainId,
+        path: &str,
+    ) -> Result<Vec<NewReflectionChunk>> {
+        let mut conn = self.acquire().await?;
+        let rows = query_all(
+            conn.as_mut(),
+            REFLECTION_CHUNKS_SQL,
+            vec![Param::Int(domain.0), Param::Text(path.to_string())],
+        )
+        .await?;
+        Ok(rows.iter().map(reflection_chunk_from_row).collect())
     }
 
     async fn lookup_id(&self, domain: &str, permalink: &str) -> Result<Option<EngramId>> {
@@ -4816,12 +4995,29 @@ impl Store for PostgresStore {
     }
 
     async fn replace_chunks(&self, engram_id: EngramId, chunks: &[NewChunk]) -> Result<()> {
-        // Deletes and reinserts this engram's chunks, so the coverage snapshot is
-        // now stale.
-        let _coverage = self.invalidate_coverage();
         let eid = engram_id.0;
         let mut conn = self.acquire().await?;
         let c = conn.as_mut();
+        // The set the engram already holds is left alone, vectors and all: a
+        // rewritten row costs the vector index an insert.
+        let held = query_all(&mut *c, ENGRAM_CHUNKS_SQL, vec![Param::Int(eid)]).await?;
+        if already_stored(
+            held.iter().map(|r| {
+                let chunk = NewChunk {
+                    seq: cell_i64(r, 0).unwrap_or(0),
+                    text: cell_text(r, 1).unwrap_or_default(),
+                    text_hash: cell_text(r, 2).unwrap_or_default(),
+                };
+                (chunk, has_vector(r, 3))
+            }),
+            chunks,
+            |chunk| &chunk.text_hash,
+        ) {
+            return Ok(());
+        }
+        // Deletes and reinserts this engram's chunks, so the coverage snapshot is
+        // now stale.
+        let _coverage = self.invalidate_coverage();
         // Carry over the embedding of any chunk whose fingerprint is unchanged so
         // an edit only re-embeds the paragraphs that changed. The fingerprint
         // folds in the model id, so a chunk embedded by a different model does
@@ -6094,11 +6290,26 @@ impl Store for PostgresStore {
         path: &str,
         chunks: &[NewReflectionChunk],
     ) -> Result<()> {
+        let mut conn = self.acquire().await?;
+        let c = conn.as_mut();
+        // The set the page already holds is left alone, vectors and all.
+        let held = query_all(
+            &mut *c,
+            REFLECTION_CHUNKS_SQL,
+            vec![Param::Int(domain.0), Param::Text(path.to_string())],
+        )
+        .await?;
+        if already_stored(
+            held.iter()
+                .map(|r| (reflection_chunk_from_row(r), has_vector(r, 6))),
+            chunks,
+            |chunk| &chunk.chunk.text_hash,
+        ) {
+            return Ok(());
+        }
         // Deletes and reinserts this page's chunks, so the coverage snapshot
         // is now stale.
         let _coverage = self.invalidate_coverage();
-        let mut conn = self.acquire().await?;
-        let c = conn.as_mut();
         // Carry over the vector of any chunk whose fingerprint is unchanged, as
         // `replace_chunks` does within an engram. This selects the raw
         // `embedding` column, so it runs with `.persistent(false)` for the
