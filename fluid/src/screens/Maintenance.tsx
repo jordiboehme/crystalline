@@ -67,6 +67,7 @@
  * is exactly the domain somebody needs to be able to ask about.
  */
 
+import { isMissing } from "../api/client";
 import { usePageTitle } from "../usePageTitle";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -102,7 +103,6 @@ import {
 } from "../api/evolve";
 import { deleteAttachment } from "../api/files";
 import { useAuth } from "../auth/AuthContext";
-import { isMissing } from "../domainRights";
 import { mayWriteIn } from "../domainWritable";
 import { Loading } from "../components/Loading";
 import {
@@ -220,12 +220,16 @@ export default function Maintenance() {
   const scoped = scopedDomains.length > 0 || families.length > 0;
   const sweep = useQuery({
     queryKey: evolveKey(scopedDomains, showAcknowledged, families),
-    queryFn: () =>
-      fetchEvolveQueue({
+    queryFn: async () => {
+      // Before the request: a write that lands while it runs is not in it.
+      const askedAt = Date.now();
+      const queue = await fetchEvolveQueue({
         domains: scopedDomains,
         families,
         includeAcknowledged: showAcknowledged,
-      }),
+      });
+      return { queue, askedAt };
+    },
     staleTime: EVOLVE_STALE_MS,
     refetchOnWindowFocus: false,
     // Asking for the silenced rows is a new question with its own cache entry,
@@ -249,19 +253,20 @@ export default function Maintenance() {
   const noDomain = domain === EVERY_DOMAIN && isMissing(sweep.error);
   // With no domain left, the findings of an earlier sweep are not this
   // account's to see any more.
-  const queue = noDomain ? undefined : sweep.data;
+  const queue = noDomain ? undefined : sweep.data?.queue;
   // Every row that came back, drawn as it came: the sweep was already scoped,
   // so there is nothing left here to filter and nothing a filter here could
   // reach.
   const findings = queue?.queue ?? [];
   // What was settled shows at once, and not only when the sweep after it
   // lands. The time decides, because another filter can bring back an answer
-  // from before the write: only a later read says itself what is waiting. Rows
+  // from before the write, and a read that began before it can land after it:
+  // only a read that was asked for later says itself what is waiting. Rows
   // that stand in for a filter on its way have the time 0.
   const [settled, setSettled] = useState<ReadonlyMap<string, Settlement>>(
     new Map(),
   );
-  const read = sweep.dataUpdatedAt;
+  const read = sweep.isPlaceholderData ? 0 : (sweep.data?.askedAt ?? 0);
   const { rows, gone, silenced } = afterWrites(
     rowsOf(findings),
     settled,
@@ -269,6 +274,8 @@ export default function Maintenance() {
     showAcknowledged,
   );
   const groups = groupByFamily(rows);
+  // The tally and the last runs count the same list.
+  const counted = queue && without(queue, gone);
   // The rules somebody opened, by id: kept here, so they stay open when the
   // list is read again.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -389,7 +396,7 @@ export default function Maintenance() {
         </button>
       </header>
 
-      {queue && (
+      {counted && (
         <div className="flex flex-wrap items-end justify-between gap-3">
           {/* The select is as wide as its longest option unless it may shrink. */}
           <span className="flex max-w-full min-w-0 items-center gap-2">
@@ -425,7 +432,7 @@ export default function Maintenance() {
               );
             }}
           />
-          <Tally queue={without(queue, gone)} busy={stale} />
+          <Tally queue={counted} busy={stale} />
         </div>
       )}
 
@@ -437,10 +444,10 @@ export default function Maintenance() {
         />
       )}
 
-      {queue && (
+      {counted && (
         <LastRuns
           domains={domain === EVERY_DOMAIN ? domains : [domain]}
-          findings={findings}
+          findings={counted.queue}
           partial={partial}
         />
       )}
@@ -959,7 +966,9 @@ function RuleGroup({
   }, []);
   const isShown = (row: Row, index: number) =>
     open || index < SHOWN_PER_RULE || kept.has(row.key);
-  const face = open
+  // Also when the rows that are kept leave none to open.
+  const unfolded = rows.every(isShown);
+  const face = unfolded
     ? `Show the first ${String(SHOWN_PER_RULE)}`
     : `Show all ${String(rows.length)}`;
   return (
@@ -1002,7 +1011,7 @@ function RuleGroup({
       {rows.length > SHOWN_PER_RULE && (
         <button
           type="button"
-          aria-expanded={open}
+          aria-expanded={unfolded}
           aria-controls={listId}
           aria-label={`${face}: ${name}`}
           className={BUTTON.secondary}
@@ -1010,10 +1019,10 @@ function RuleGroup({
             const button = event.currentTarget;
             const folded = rows.findIndex((row, index) => !isShown(row, index));
             flushSync(() => {
-              if (open) setKept(new Set(asking.current));
-              onOpen(rule, !open);
+              if (unfolded) setKept(new Set(asking.current));
+              onOpen(rule, !unfolded);
             });
-            if (open) {
+            if (unfolded) {
               button.scrollIntoView({ block: "nearest" });
               return;
             }
@@ -1188,7 +1197,11 @@ function FindingRow({
     }
   };
 
-  /** Run one write, then ask the queue what it looks like now. */
+  /**
+   * Run one write, then ask the queue what it looks like now. The row waits
+   * for the write alone: a new question can be answered while the queue is
+   * still being read.
+   */
   const run = (what: Settled, work: () => Promise<void>) => {
     if (busy) {
       return;
@@ -1198,14 +1211,15 @@ function FindingRow({
       setFailure(null);
       try {
         await work();
-        setAsking(null);
-        onSettled(what, note);
-        await onChanged();
       } catch (cause) {
         setFailure(cause instanceof Error ? cause : String(cause));
+        return;
       } finally {
         setBusy(false);
       }
+      setAsking(null);
+      onSettled(what, note);
+      await onChanged();
     })();
   };
 
@@ -1543,6 +1557,7 @@ function rowsOf(findings: EvolveFinding[]): Row[] {
 /**
  * The rows as they stand after what was settled since `read`, the findings that
  * went, and by how many more findings are acknowledged than the read says.
+ * `read` is the time the queue was asked for.
  */
 function afterWrites(
   all: Row[],
@@ -1556,7 +1571,7 @@ function afterWrites(
   for (const row of all) {
     const { key, finding } = row;
     const settlement = settled.get(key);
-    if (settlement === undefined || settlement.at < read) {
+    if (settlement === undefined || settlement.at <= read) {
       rows.push(row);
       continue;
     }

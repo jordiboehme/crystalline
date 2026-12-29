@@ -172,6 +172,19 @@ describe("the consent screen", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("does not call a request expired for a 404 the server did not write", async () => {
+    serve({
+      "/oauth/authorizations/r1": () => {
+        throw new ApiProblem(404, "Not Found", "Not Found", {}, false);
+      },
+    });
+
+    renderApp("/authorize?request=r1");
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText(/this request has expired/i)).toBeNull();
+  });
+
   it("says the request expired when the page carries no request id at all", async () => {
     serve();
 

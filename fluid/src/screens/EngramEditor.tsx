@@ -37,7 +37,7 @@ import { heldJoin } from "../api/draftLinks";
 import { ASSETS_PREFIX, attachmentsKey, listAttachments } from "../api/files";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail, SimilarEngram } from "../api/engram";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import { engramDetailKey, fetchEngramDetail } from "../api/engram";
 import { NEIGHBORHOOD_DEPTH, fetchGraph, graphKey } from "../api/graph";
 import type { Vocabulary } from "../api/vocabulary";
@@ -112,7 +112,6 @@ import {
 } from "../editor/wikilinkChips";
 import { useIgnoredEngram } from "../events/ignored";
 import { moveDraft } from "../editor/drafts";
-import { isMissing } from "../domainRights";
 import { editRoute, engramRoute, engramsRoute } from "../paths";
 import { ENGRAM_PREFETCH } from "../prefetch";
 import { marksOnEditLine } from "../editor/marks/mode";

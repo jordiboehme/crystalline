@@ -21,7 +21,7 @@ import {
   fetchSyncStatus,
   syncStatusKey,
 } from "../api/admin";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import { isNoKeptRight, keptQuery } from "../api/kept";
 import type { ManifestSections } from "../api/domain";
@@ -51,7 +51,7 @@ import {
   SIDE,
 } from "../components/primitives";
 import { useDomainWritable } from "../domainWritable";
-import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
+import { mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
 import { ProblemNotice } from "../components/ProblemNotice";

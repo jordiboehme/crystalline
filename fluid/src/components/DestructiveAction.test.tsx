@@ -19,6 +19,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { repeatEnter } from "../test/heldEnter";
 import { DestructiveAction } from "./DestructiveAction";
 
 describe("the destructive action", () => {
@@ -54,6 +55,46 @@ describe("the destructive action", () => {
     expect(confirm).toHaveAttribute("aria-disabled", "false");
     await userEvent.click(confirm);
     expect(onConfirm).toHaveBeenCalledWith("eng");
+  });
+
+  it("is not confirmed by the held key that asked", async () => {
+    const onConfirm = vi.fn();
+    render(
+      <DestructiveAction
+        label="Remove"
+        confirmLabel="Confirm remove"
+        pending={false}
+        onConfirm={onConfirm}
+      />,
+    );
+    screen.getByRole("button", { name: "Remove" }).focus();
+    await userEvent.keyboard("{Enter}");
+    const confirm = screen.getByRole("button", { name: "Confirm remove" });
+    expect(confirm).toHaveFocus();
+    expect(repeatEnter()).toBe(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // A new press is an answer. Held on, it does not ask again.
+    await userEvent.keyboard("{Enter}");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveFocus();
+    expect(repeatEnter()).toBe(false);
+  });
+
+  it("leaves a held Enter to a text field in the question", async () => {
+    render(
+      <DestructiveAction
+        label="Remove"
+        confirmLabel="Confirm remove"
+        pending={false}
+        onConfirm={vi.fn()}
+      >
+        {() => <textarea aria-label="Why" />}
+      </DestructiveAction>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    screen.getByLabelText("Why").focus();
+    expect(repeatEnter()).toBe(true);
   });
 
   it("treats a near miss as a miss, case and all", async () => {

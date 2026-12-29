@@ -2073,6 +2073,82 @@ describe("a settled finding", () => {
     expect(link("Beta 1")).toBeNull();
   });
 
+  it("is not brought back by a read that began before the write", async () => {
+    const all = findingsOf("V102", 2, "Beta");
+    const before = gate();
+    let written = false;
+    await open({
+      "/evolve": async (path) => {
+        const read = written ? all.slice(1) : all;
+        // The read of one domain takes its time.
+        if (path.includes("eng")) await before.wait;
+        return sweepOf(read);
+      },
+      "/domains/eng/evolve/ack": () => {
+        written = true;
+        return undefined;
+      },
+    });
+    await section(/^Structure/);
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await userEvent.selectOptions(domainFilter(), "");
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // Now it lands, with the finding still in it.
+    await act(async () => {
+      before.open();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await waitFor(() => {
+      expect(link("Beta 2")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("is off the count of the last runs too", async () => {
+    const later = gate();
+    let written = false;
+    const all = findingsOf("V102", 2, "Beta", { class: "judgment" });
+    await open({
+      "/evolve": async () => {
+        if (written) await later.wait;
+        return sweepOf(all);
+      },
+      "/domains/eng/evolve/ack": () => {
+        written = true;
+        return undefined;
+      },
+      "/domains/eng/automation": () => ({
+        reflect: null,
+        evolve: {
+          last_run: {
+            started_at: "2026-10-01T10:00:00Z",
+            ended_at: "2026-10-01T10:00:00Z",
+            runner: "n8n",
+            account: null,
+            outcome: "done",
+            done: 2,
+            left: 0,
+            judgment_waiting: 2,
+            summary: "",
+            pr_url: null,
+          },
+        },
+      }),
+    });
+    expect(await screen.findByText(/2 findings wait for/)).toBeVisible();
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText(/1 finding waits for/)).toBeVisible();
+    expect(screen.getByText(/swept, 1 finding\./)).toBeVisible();
+  });
+
   it("is back when a later read still has it", async () => {
     await open({
       // A read takes longer than the clock's smallest step.
@@ -2240,6 +2316,29 @@ describe("a question about a finding", () => {
       );
     });
     expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
+  });
+
+  it("offers no more than there is when a kept finding is the last one", async () => {
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 6, "Beta")) });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Show all 6/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 6" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+    // The question keeps the sixth, so all are drawn already.
+    expect(ruleRows(BROKEN)).toHaveLength(6);
+    expect(screen.queryByRole("button", { name: /^Show all 6/ })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const fold = screen.getByRole("button", { name: /^Show the first 5/ });
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(fold);
+    expect(ruleRows(BROKEN)).toHaveLength(5);
+    expect(screen.getByRole("button", { name: /^Show all 6/ })).toHaveFocus();
   });
 
   it("names the other half of a pair", async () => {
@@ -2534,6 +2633,44 @@ describe("the focus while findings are acknowledged", () => {
       expect(ackButton("Beta 1")).toBeVisible();
     });
     expect(row("Beta 1")).toHaveFocus();
+  });
+
+  it("can be answered again at once after a finding is taken back", async () => {
+    let written = 0;
+    const later = gate();
+    await open({
+      "/evolve": async (path) => {
+        if (written > 0) await later.wait;
+        return path.includes("include_acknowledged=true")
+          ? sweepOf(findingsOf("V102", 2, "Beta", { acknowledged: true }), {
+              acknowledged: { total: 2, by_family: {} },
+            })
+          : cleanPayload({ acknowledged: { total: 2, by_family: {} } });
+      },
+      "/domains/eng/evolve/ack": () => {
+        written += 1;
+        return undefined;
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Unacknowledge: V102 on Beta 1",
+      }),
+    );
+    // The queue is still being read, and the new question works.
+    await waitFor(() => {
+      expect(ackButton("Beta 1")).toBeVisible();
+    });
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText(/why is this intentional/i)).toBeNull();
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("again{Enter}");
+    expect(await screen.findByText("Ruled intentional: again")).toBeVisible();
+    expect(written).toBe(2);
   });
 
   it("opens the group for the next finding while acknowledged ones are shown", async () => {

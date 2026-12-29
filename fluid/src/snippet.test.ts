@@ -80,6 +80,14 @@ describe("a snippet's markup", () => {
     );
   });
 
+  it("keeps the bars of a table that are no edge of a cell", () => {
+    expect(
+      stripSnippetMarkup("| Guard | Text | | --- | --- | | a || b | x \\| y |"),
+    ).toBe("Guard Text a || b x \\| y");
+    // The same row, cut from its line of dashes.
+    expect(stripSnippetMarkup("| a || b | x \\| y |")).toBe("a || b x \\| y");
+  });
+
   it("loses a table written without spaces", () => {
     expect(stripSnippetMarkup("|a|b| |---|---| |c|d|")).toBe("a b c d");
     expect(stripSnippetMarkup("|a|b| |---|---| |x -- y|--all|")).toBe(

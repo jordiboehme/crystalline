@@ -392,6 +392,23 @@ describe("the top bar's share action", () => {
       });
     });
 
+    it("does not take a 404 the server did not write for no origin", async () => {
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync"
+          ? Promise.reject(
+              new ApiProblem(404, "Not Found", "Not Found", {}, false),
+            )
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      await userEvent.hover(await shareAction());
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "The changes in eng could not be read. Press to try again.",
+      );
+    });
+
     it("offers nothing on a domain with no origin", async () => {
       serveViewer({ may_share: true });
       const served = apiMock.getMockImplementation()!;

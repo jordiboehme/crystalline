@@ -831,6 +831,41 @@ describe("the layout", () => {
     leaveGate.ask = null;
   });
 
+  it("says that a log out failed, and takes another try", async () => {
+    let tries = 0;
+    let signedIn = true;
+    serve({
+      "/auth/me": () =>
+        signedIn
+          ? meResponse({ user: userFixture(), csrf: "sess" })
+          : meResponse(),
+      "/auth/logout": () => {
+        tries += 1;
+        if (tries === 1) throw new ApiProblem(0, "network error", "no answer");
+        signedIn = false;
+        return { ok: true };
+      },
+      "/domains": domainsResponse,
+    });
+
+    renderApp("/");
+    const user = userEvent.setup();
+    await openAvatar(user);
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+
+    // The menu is open again, with the words beside the way to try again.
+    const said = "The log out did not work. You may still be logged in.";
+    expect(await screen.findByText(said)).toHaveAttribute("role", "alert");
+    // It is said once: the menu that a person opens later is the plain one.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(said)).toBeNull();
+    await openAvatar(user);
+    expect(screen.queryByText(said)).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+    expect(await screen.findByLabelText("Name")).toBeVisible();
+    expect(tries).toBe(2);
+  });
+
   it("ends the session and asks who you are again", async () => {
     let signedIn = true;
     serve({

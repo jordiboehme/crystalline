@@ -41,9 +41,8 @@ import {
   syncStatusKey,
 } from "../api/admin";
 import type { SyncPullResult } from "../api/admin";
-import { problemDetail } from "../api/client";
+import { problemDetail, isMissing } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { isMissing } from "../domainRights";
 import { formatInstant, plural, relativeTime } from "../format";
 import { ConflictDialog } from "./ConflictDialog";
 import { BUTTON, FOCUS_RING, waiting } from "./primitives";

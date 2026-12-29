@@ -100,6 +100,8 @@ function stripCallouts(text: string, kept: (word?: string) => string): string {
 const DELIMITER = /-{2,}:?\s*\|\s*:?-{2,}|\|\s*:?-{2,}:?\s*\|/;
 /** A bar that stands alone. */
 const BAR = /(?<=^|\s|^\.{3})\|(?=\s|\.{3}$|$)/g;
+/** A bar between cells: `||` and `\|` are words of a cell. */
+const CELL_BAR = /(?<![\\|])\|(?!\|)/g;
 /** A cell of dashes: it touches a bar. */
 const DASHES =
   /(?<=\|\s*):?-{2,}:?(?=[\s|]|\.{3}|$)|(?<=^|[\s|]|\.{3}):?-{2,}:?(?=\s*\|)/g;
@@ -122,7 +124,7 @@ function stripTable(text: string): string {
   return (
     text
       .replace(table ? DASHES : BAR, " ")
-      .replace(table ? /\|/g : BAR, " ")
+      .replace(table ? CELL_BAR : BAR, " ")
       // The rest of a run of dashes that the window cut.
       .replace(/^\.{3}:?-+:?(?=\s)/, "...")
       .replace(/\s:?-+\.{3}$/, " ...")

@@ -27,7 +27,7 @@
 import { UserRoundX } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
-import type { ReactElement, RefObject } from "react";
+import type { ComponentProps, ReactElement, RefObject } from "react";
 
 import { useAuth } from "../auth/AuthContext";
 import type AvatarMenuBodyType from "./AvatarMenuBody";
@@ -69,7 +69,12 @@ export function AvatarMenu({
   /** Open the keyboard shortcut map, handing over the place focus returns to. */
   onShortcuts: (opener: HTMLElement | null) => void;
 }): ReactElement {
-  const { user, capabilities } = useAuth();
+  const { user, capabilities, logout } = useAuth();
+  const [open, setOpen] = useState(false);
+  // A log out that failed opens the menu again, which says so, for as long
+  // as somebody is logged in.
+  const [failed, setFailed] = useState(false);
+  const notOut = failed && user !== null;
   const triggerRef = useRef<HTMLButtonElement>(null);
   // The version the open note names, taken when it opened: a later probe
   // that drops or changes the field leaves an open note alone until the
@@ -87,7 +92,13 @@ export function AvatarMenu({
   const available = capabilities.updateAvailable;
   return (
     <>
-      <DropdownMenu.Root>
+      <DropdownMenu.Root
+        open={open || notOut}
+        onOpenChange={(next) => {
+          setOpen(next);
+          setFailed(false);
+        }}
+      >
         <Tooltip
           label={user ? personLabelWithLogin(user.name, user.display) : label}
         >
@@ -125,6 +136,12 @@ export function AvatarMenu({
             <Body
               triggerRef={triggerRef}
               onShortcuts={onShortcuts}
+              notOut={notOut}
+              onLogout={() => {
+                logout().catch(() => {
+                  setFailed(true);
+                });
+              }}
               onUpdateNote={() => {
                 // A tick later, so the menu has let go of the page (a modal
                 // menu holds the body's pointer events) before the note opens.
@@ -171,12 +188,14 @@ export function AvatarMenu({
 function Body({
   triggerRef,
   onShortcuts,
-  onUpdateNote,
+  ...menu
 }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   onShortcuts: (opener: HTMLElement | null) => void;
-  onUpdateNote: () => void;
-}): ReactElement {
+} & Omit<
+  ComponentProps<typeof AvatarMenuBodyType>,
+  "onShortcuts"
+>): ReactElement {
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(Menu !== undefined);
   // A body that arrives after the menu has opened lands while the focus is on
@@ -217,7 +236,7 @@ function Body({
         onShortcuts={() => {
           onShortcuts(triggerRef.current);
         }}
-        onUpdateNote={onUpdateNote}
+        {...menu}
       />
     );
   }

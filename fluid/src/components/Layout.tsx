@@ -62,7 +62,7 @@ import {
   fetchSyncSummary,
   syncStatusKey,
 } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem, isMissing, problemDetail } from "../api/client";
 import { treeQuery } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import {
@@ -382,8 +382,7 @@ function useShareAction(): ShareAction {
   // in a local domain and pressing Share would have meant anyway. Any other
   // failure widens it too, and is said where the instance has nothing either.
   const statusError = useReadFailure(status, routeDomain);
-  const noOrigin =
-    statusError instanceof ApiProblem && statusError.status === 404;
+  const noOrigin = isMissing(statusError);
   // An earlier answer of nothing says nothing about now, so a failed refresh
   // over it is as unread as a read that never answered. Earlier changes stay.
   const unread =

@@ -168,12 +168,17 @@ function Who(): ReactElement {
 export default function AvatarMenuBody({
   onShortcuts,
   onUpdateNote,
+  onLogout,
+  notOut,
 }: {
   onShortcuts: () => void;
   /** Open the update note; the menu closes first. */
   onUpdateNote: () => void;
+  onLogout: () => void;
+  /** The last log out failed, and nothing was pressed since. */
+  notOut: boolean;
 }): ReactElement {
-  const { user, capabilities, logout } = useAuth();
+  const { user, capabilities } = useAuth();
   const { preference, resolved, choose } = useTheme();
   const { largeText, toggleLargeText } = useLargeText();
   const { fullWidth, toggleFullWidth } = useFullWidth();
@@ -355,10 +360,18 @@ export default function AvatarMenuBody({
       {user && (
         <>
           <DropdownMenu.Separator className={MENU_SEPARATOR} />
+          {notOut && (
+            <p
+              role="alert"
+              className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+            >
+              The log out did not work. You may still be logged in.
+            </p>
+          )}
           <DropdownMenu.Item
             className={ITEM_CLASSES}
             onSelect={() => {
-              leaveThrough(() => void logout());
+              leaveThrough(onLogout);
             }}
           >
             <LogOut {...glyph} className={ICON} />

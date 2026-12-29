@@ -312,6 +312,15 @@ export function DestructiveAction({
           event.stopPropagation();
           abandon();
         }
+        // A held key goes on into the button that gets the focus next, and a
+        // repeat is no press of it.
+        if (
+          event.key === "Enter" &&
+          event.repeat &&
+          event.target instanceof HTMLButtonElement
+        ) {
+          event.preventDefault();
+        }
       }}
       onBlur={(event) => {
         // Only when the focus actually landed somewhere the reader chose. A

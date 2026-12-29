@@ -7,7 +7,6 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiProblem } from "./api/client";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "./api/domains";
 import {
   fetchMembers,
@@ -156,13 +155,4 @@ export function useDomainRights(domain: string) {
     renameDisabledReason,
     writeDisabledReason,
   };
-}
-
-/**
- * Whether this failure is the server saying there is nothing at that address.
- * A 404 it did not describe came from something in front of it, and says
- * nothing about the address.
- */
-export function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404 && error.described;
 }

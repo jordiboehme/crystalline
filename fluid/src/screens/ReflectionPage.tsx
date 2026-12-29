@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import type { AssetResolver } from "../api/files";
 import { changedVersions } from "../api/assetVersions";
 import type {
@@ -288,15 +288,6 @@ export default function ReflectionPage(): ReactElement {
 }
 
 /**
- * Whether a failed read says the page itself is gone: a 404 the server
- * described in a problem body. A bare 404 came from something in front of
- * the server and says nothing about the page.
- */
-function pageIsGone(error: ApiProblem): boolean {
-  return error.status === 404 && error.described;
-}
-
-/**
  * Whether this reader may still read the domain's Reflection, asked afresh:
  * the server answers 404 for a page a reader may not see, so a 404 for the
  * page means "gone" only while the Reflection itself still answers them.
@@ -411,7 +402,7 @@ function PageBody({
   }, [clockNewer, clockChecksum, docChecksum, queryClient, domain, path]);
 
   useHeadingFocusRequest(doc.data !== undefined);
-  const missing = doc.error instanceof ApiProblem && doc.error.status === 404;
+  const missing = isMissing(doc.error);
   usePageTitle(missing ? "Not found" : doc.error ? null : doc.data?.title);
   const remove = useMutation({
     mutationFn: () => deleteReflection(domain, path),
@@ -606,12 +597,12 @@ function PageBody({
   );
   useRegisterCommands(commands);
 
-  // The server says the page is not there: its drafts on this device go,
-  // but only when the page is really gone (the rule is written down in
+  // The server says itself that the page is not there (a bare 404 came from
+  // something in front of it): its drafts on this device go, but only when
+  // the page is really gone (the rule is written down in
   // `reflectionPageDrafts.ts`).
-  const gone = doc.error instanceof ApiProblem && pageIsGone(doc.error);
   useEffect(() => {
-    if (!gone) {
+    if (!missing) {
       return;
     }
     let current = true;
@@ -623,7 +614,7 @@ function PageBody({
     return () => {
       current = false;
     };
-  }, [gone, queryClient, account, domain, path]);
+  }, [missing, queryClient, account, domain, path]);
 
   if (doc.error) {
     return (

@@ -72,7 +72,7 @@ import type {
   SyncStatus,
 } from "../api/admin";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import type { ManifestView } from "../api/domain";
 import { fetchReflectionTree, reflectionTreeKey } from "../api/reflection";
@@ -131,7 +131,7 @@ import {
 } from "../components/primitives";
 import { slugAssigner } from "../anchors";
 import { MissingOrReflection } from "./DomainMissing";
-import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
+import { mayEditManifestIn, useDomainRights } from "../domainRights";
 import {
   DEFAULT_ENGRAMS_ORDER,
   orderQuery,

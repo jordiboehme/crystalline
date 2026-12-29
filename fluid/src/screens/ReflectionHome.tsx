@@ -20,7 +20,7 @@ import {
   runUsageSentence,
   useAutomation,
 } from "../api/automation";
-import { problemDetail } from "../api/client";
+import { problemDetail, isMissing } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { removeMember } from "../api/members";
 import type { LoopState } from "../api/automation";
@@ -56,7 +56,6 @@ import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
 import { Marked } from "../components/Marked";
 import { WritePact } from "../components/WritePact";
 import { Loading } from "../components/Loading";
-import { isMissing } from "../domainRights";
 import { plural, relativeTime } from "../format";
 import { isOpening, useSearchLimit } from "../opened";
 import {

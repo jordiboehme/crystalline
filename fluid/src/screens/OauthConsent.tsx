@@ -29,7 +29,7 @@ import { usePageTitle } from "../usePageTitle";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 
-import { ApiProblem, navigateTo } from "../api/client";
+import { navigateTo, isMissing } from "../api/client";
 import { decideAuthorization, fetchAuthorization } from "../api/oauth";
 import { BUTTON, waiting } from "../components/primitives";
 import { useAuth } from "../auth/AuthContext";
@@ -41,11 +41,6 @@ const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
 const PROBLEM = `rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800
   dark:border-red-900 dark:bg-red-950 dark:text-red-200`;
-
-/** A 404 here is one fact for three causes: unknown, expired, or already decided. */
-function isGone(error: Error): boolean {
-  return error instanceof ApiProblem && error.status === 404;
-}
 
 export default function OauthConsent() {
   const [searchParams] = useSearchParams();
@@ -72,18 +67,19 @@ export default function OauthConsent() {
     },
   });
 
+  // A 404 is one fact for three causes: unknown, expired, or already decided.
   const expired =
     requestId === null ||
-    (authorization.isError && isGone(authorization.error)) ||
-    (decide.isError && isGone(decide.error));
+    (authorization.isError && isMissing(authorization.error)) ||
+    (decide.isError && isMissing(decide.error));
   usePageTitle(expired ? "This request has expired" : "Connect a client");
   if (requestId === null) {
     return <Expired />;
   }
-  if (authorization.isError && isGone(authorization.error)) {
+  if (authorization.isError && isMissing(authorization.error)) {
     return <Expired />;
   }
-  if (decide.isError && isGone(decide.error)) {
+  if (decide.isError && isMissing(decide.error)) {
     return <Expired />;
   }
   if (authorization.isPending) {

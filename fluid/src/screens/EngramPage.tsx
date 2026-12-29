@@ -39,6 +39,7 @@
  * which is nearly every page.
  */
 
+import { isMissing } from "../api/client";
 import { usePageTitle } from "../usePageTitle";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Download, FolderInput, Link2 } from "lucide-react";
@@ -69,7 +70,6 @@ import {
 } from "../api/graph";
 import { useAuth } from "../auth/AuthContext";
 import { DomainLockChip } from "../components/DomainLockChip";
-import { isMissing } from "../domainRights";
 import { CHECKING_LOCK, useDomainWritable } from "../domainWritable";
 import { absoluteUrl } from "../base";
 import { NO_COMMANDS, useRegisterCommands } from "../commands";

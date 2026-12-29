@@ -401,6 +401,21 @@ describe("the reflection page", () => {
     expect(screen.getByText("No page at guides/gone.md in eng.")).toBeVisible();
   });
 
+  it("does not call a page missing for a 404 the server did not write", async () => {
+    serve("edit", false, {
+      "/domains/eng/reflections/guides/here.md": () => {
+        throw new ApiProblem(404, "Not Found", "Not Found", {}, false);
+      },
+    });
+    renderApp("/d/eng/reflection/guides/here.md");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The page could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByText(/^No page at/)).toBeNull();
+  });
+
   it("drops the drafts of a page the server says is not there", async () => {
     const draft = {
       content: "## Gone\n\nText from another tab.\n",

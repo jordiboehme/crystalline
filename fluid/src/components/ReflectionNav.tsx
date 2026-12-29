@@ -35,6 +35,7 @@ import {
 import type { ReactElement } from "react";
 import { Link, useLocation } from "react-router";
 
+import { isMissing } from "../api/client";
 import type { TreeNode } from "../api/reflection";
 import {
   fetchReflectionTree,
@@ -42,7 +43,6 @@ import {
   reflectionTreeKey,
 } from "../api/reflection";
 import { atLeast } from "../api/reflectionDomains";
-import { isMissing } from "../domainRights";
 import { plural } from "../format";
 import {
   reflectionPageRoute,
