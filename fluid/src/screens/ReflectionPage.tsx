@@ -17,7 +17,7 @@
 import { usePageTitle } from "../usePageTitle";
 import type { QueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { KeyboardEvent, ReactElement, ReactNode } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import {
   useCallback,
   useEffect,
@@ -34,7 +34,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 
 import { ApiProblem, isMissing } from "../api/client";
 import type { AssetResolver } from "../api/files";
@@ -134,7 +134,10 @@ import {
 } from "../reflectionText";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { PageUnread } from "../components/PageUnread";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useHoldPlace } from "../events/useScrollKeeper";
+import { endingError } from "../keptRead";
 
 /** What a tick on a page that moved underneath says. */
 const PAGE_CHANGED = "The page changed. Try again.";
@@ -162,9 +165,6 @@ const MoveAssetDialog = lazyChunk(() =>
 function removeFileText(name: string): string {
   return `Remove ${name}? Pages keep their links until edited. The reflect queue names them as missing.`;
 }
-
-const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 
 /**
  * "3 sections · Built from 2 engrams · 3 open threads", from what the page
@@ -203,9 +203,12 @@ export default function ReflectionPage(): ReactElement {
   // The move dialog while it is open: the title it names and the path it is
   // anchored on. A move re-anchors it on the new path (it has to outlive the
   // jump to that address); any other change of route shuts it.
-  const [moving, setMoving] = useState<{ title: string; at: string } | null>(
-    null,
-  );
+  const [moving, setMoving] = useState<{
+    title: string;
+    at: string;
+    /** The button of the menu, which gets the focus back. */
+    opener: RefObject<HTMLButtonElement | null>;
+  } | null>(null);
   // The file move dialog while it is open, by the file's stored path. It
   // belongs to the page it was opened on, so any change of route shuts it.
   const [movingFile, setMovingFile] = useState<string | null>(null);
@@ -218,17 +221,14 @@ export default function ReflectionPage(): ReactElement {
     setMovingFile(null);
   }
   const account = useAuth().user?.name ?? "anonymous";
-  if (status.isPending) {
-    return <Loading label="Loading the page" subject={path} />;
-  }
-  if (status.error) {
+  const ending = endingError(status);
+  if (ending !== null) {
     return (
-      <ProblemNotice
-        error={status.error}
-        alert={false}
-        className="text-sm text-red-800 dark:text-red-200"
-      />
+      <PageUnread domain={domain} path={path} error={ending} asks="domain" />
     );
+  }
+  if (status.data === undefined) {
+    return <Loading label="Loading the page" subject={path} />;
   }
   if (status.data.state !== "on") {
     return <ReflectionStateNotice status={status.data} />;
@@ -246,11 +246,12 @@ export default function ReflectionPage(): ReactElement {
         path={path}
         right={status.data.right}
         engramsVisible={status.data.engramsVisible}
-        onMove={(title) => {
-          setMoving({ title, at: path });
+        onMove={(title, opener) => {
+          setMoving({ title, at: path, opener });
         }}
         onMoveFile={setMovingFile}
         account={account}
+        statusProblem={status.error}
       />
       {/*
         Held here, not in the body: after a move the body shows a skeleton
@@ -263,8 +264,9 @@ export default function ReflectionPage(): ReactElement {
             domain={domain}
             path={path}
             title={moving.title}
+            opener={moving.opener}
             onMoved={(to) => {
-              setMoving({ title: moving.title, at: to });
+              setMoving({ ...moving, at: to });
             }}
             onClose={() => {
               setMoving(null);
@@ -317,15 +319,18 @@ function PageBody({
   onMove,
   onMoveFile,
   account,
+  statusProblem,
 }: {
   domain: string;
   path: string;
   right: ReflectionRight;
   engramsVisible: boolean;
-  onMove: (title: string) => void;
+  onMove: (title: string, opener: RefObject<HTMLButtonElement | null>) => void;
   /** Opens the file move dialog, which the page holds. */
   onMoveFile: (path: string) => void;
   account: string;
+  /** Why the last read of the domain's Reflection failed, if it did. */
+  statusProblem: Error | null;
 }): ReactElement {
   const [deleted, setDeleted] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -403,7 +408,11 @@ function PageBody({
 
   useHeadingFocusRequest(doc.data !== undefined);
   const missing = isMissing(doc.error);
-  usePageTitle(missing ? "Not found" : doc.error ? null : doc.data?.title);
+  // Any other failure of a later read leaves the page, and the comment that
+  // is being written on it, where they are, with the failure above them.
+  const ending = endingError(doc);
+  const readProblem = doc.error ?? statusProblem;
+  usePageTitle(missing ? "Not found" : ending ? null : doc.data?.title);
   const remove = useMutation({
     mutationFn: () => deleteReflection(domain, path),
     onSuccess: () => {
@@ -570,6 +579,12 @@ function PageBody({
     article: articleRef,
   });
 
+  // A notice that comes or goes above the text does not move the text.
+  useHoldPlace(
+    () => articleRef.current,
+    Number(readProblem !== null) + Number(tickProblem !== null),
+  );
+
   // The page as received for this reader, minus the `reflection:` block
   // (Crystalline's own provenance). Id lines and other keys stay as written.
   const text = doc.data?.markdown;
@@ -616,24 +631,9 @@ function PageBody({
     };
   }, [missing, queryClient, account, domain, path]);
 
-  if (doc.error) {
+  if (ending !== null) {
     return (
-      <div className="flex flex-col items-start gap-3">
-        <h1 className="text-display">
-          {missing ? "Page not found" : "The page could not be read"}
-        </h1>
-        {missing ? (
-          <p className="text-sm">{`No page at ${path} in ${domain}.`}</p>
-        ) : (
-          <ProblemNotice
-            error={doc.error}
-            className="text-sm text-red-800 dark:text-red-200"
-          />
-        )}
-        <Link to={reflectionRoute(domain)} className={`text-sm ${LINK}`}>
-          {`See the Reflection of ${domain}`}
-        </Link>
-      </div>
+      <PageUnread domain={domain} path={path} error={ending} asks="page" />
     );
   }
   if (!doc.data) {
@@ -778,7 +778,7 @@ function PageBody({
                     label="Move"
                     icon={FolderInput}
                     onSelect={() => {
-                      onMove(page.title);
+                      onMove(page.title, moreRef);
                     }}
                   />
                 )}
@@ -899,6 +899,12 @@ function PageBody({
             focusRestore={lifecycleFocus === true}
             onRestoreFocused={lifecycleFocused}
             onRestored={restored}
+          />
+        )}
+        {readProblem !== null && (
+          <ProblemNotice
+            error={readProblem}
+            className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 print:hidden dark:bg-red-950 dark:text-red-200"
           />
         )}
         {tickProblem !== null && (

@@ -14,9 +14,12 @@ export interface RowPlace {
   left: number;
 }
 
-/** Decoration over the row's end: it takes no press and is not read out. */
+/**
+ * Decoration over the row's end: it takes no press and is not read out. Wider
+ * than the room between two icons with a divider, so it always lies on one.
+ */
 const FADE =
-  "pointer-events-none absolute inset-y-0 w-6 rounded-[inherit] to-transparent print:hidden";
+  "pointer-events-none absolute inset-y-0 w-14 rounded-[inherit] to-transparent print:hidden";
 
 export function ScrollRow({
   className,
@@ -78,7 +81,7 @@ export function ScrollRow({
           }
           read();
         }}
-        className={`flex scroll-px-7 items-center gap-0.5 ${className}`}
+        className={`flex scroll-px-15 items-center gap-0.5 ${className}`}
       >
         {children}
       </div>

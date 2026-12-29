@@ -1,6 +1,15 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { API_BASE, ApiProblem, api } from "../api/client";
 import {
@@ -796,6 +805,102 @@ describe("the reflection page", () => {
   });
 });
 
+describe("a later read of the page", () => {
+  const PATH = "/domains/eng/reflections/guides/deploying.md";
+  const refresh = () => {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+  };
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+  });
+
+  const writeComment = async () => {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Your comment" }),
+      "Half a thought",
+    );
+  };
+
+  it.each([
+    ["the page", PATH],
+    ["the Reflection", "/domains/eng/reflection"],
+  ])(
+    "that fails for %s keeps the page and the comment in work",
+    async (_what, route) => {
+      let broken = false;
+      serve("curate", true, {
+        [route]: () => {
+          if (broken) {
+            throw new ApiProblem(422, "internal", "the index is locked");
+          }
+          return route === PATH ? doc() : status("curate", true);
+        },
+      });
+      renderApp("/d/eng/reflection/guides/deploying.md");
+      await writeComment();
+      broken = true;
+      refresh();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "the index is locked",
+      );
+      expect(screen.getByRole("textbox", { name: "Your comment" })).toHaveValue(
+        "Half a thought",
+      );
+      expect(
+        screen.getByRole("heading", { name: "Deploying", level: 1 }),
+      ).toBeVisible();
+      broken = false;
+      refresh();
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+    },
+  );
+
+  it("that finds no page any more says so", async () => {
+    let gone = false;
+    serve("curate", true, {
+      [PATH]: () => {
+        if (gone) {
+          throw new ApiProblem(404, "not found", "no such page");
+        }
+        return doc();
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await screen.findByRole("heading", { name: "Deploying", level: 1 });
+    gone = true;
+    refresh();
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible();
+  });
+
+  it("names the page and a way on when the Reflection cannot be asked at all", async () => {
+    serve("curate", true, {
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(422, "internal", "the index is locked");
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The page could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("the index is locked");
+    expect(
+      screen.getByRole("link", { name: "See the Reflection of eng" }),
+    ).toHaveAttribute("href", "/d/eng/reflection");
+  });
+});
+
 describe("the reflection page header", () => {
   const THREAD = (id: string, status: string) => ({
     id,
@@ -1374,6 +1479,27 @@ describe("a reflection's attachments", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       sentence,
     );
+  });
+
+  it("gives the focus back when a move is cancelled, of the page and of a file", async () => {
+    serveFiles("curate");
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "More actions" });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Move" }));
+    await screen.findByRole("dialog", { name: "Move Deploying" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+    const file = await screen.findByRole("button", { name: "Move flow.png" });
+    await user.click(file);
+    await screen.findByRole("dialog", { name: "Move flow.png" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(file).toHaveFocus();
+    });
   });
 });
 

@@ -20,7 +20,7 @@ import { focusPageHeading } from "../focusHeading";
 import { BUTTON, FIELD, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
-import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 import { useMutationOnce } from "../query/useMutationOnce";
 
 /** "Moved. 2 links updated.", with one link said as one. */
@@ -71,7 +71,7 @@ export function MoveAssetDialog({
   path: string;
   onClose: () => void;
 }): ReactElement {
-  useKeyAnswersOnce();
+  const { onCloseAutoFocus } = useReturnFocus();
   const name = path.slice(path.lastIndexOf("/") + 1);
   const from = path.startsWith(ASSETS_PREFIX)
     ? path.slice(ASSETS_PREFIX.length)
@@ -121,6 +121,8 @@ export function MoveAssetDialog({
             if (receipt !== null) {
               event.preventDefault();
               focusPageHeading();
+            } else {
+              onCloseAutoFocus(event);
             }
           }}
           className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"

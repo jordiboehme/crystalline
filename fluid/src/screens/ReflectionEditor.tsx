@@ -114,6 +114,7 @@ import { movePageDrafts } from "../reflectionPageDrafts";
 import { firstTitle, roomText, stripIdLines } from "../reflectionText";
 import { useTheme } from "../theme/context";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { PageUnread } from "../components/PageUnread";
 import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
@@ -184,7 +185,12 @@ function PageEditor({
       return status.isPending ? (
         <Loading label="Loading the page" subject={path} />
       ) : (
-        <ProblemNotice error={status.error} className={ALERT} />
+        <PageUnread
+          domain={domain}
+          path={path}
+          error={status.error}
+          asks="domain"
+        />
       );
     }
     if (data.state !== "on") {

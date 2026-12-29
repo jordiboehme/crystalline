@@ -1071,6 +1071,12 @@ describe("the Reflection home, fix round 1", () => {
     });
   }
 
+  function searches(): number {
+    return apiMock.mock.calls.filter(([path]) =>
+      path.startsWith("/domains/eng/reflection/search"),
+    ).length;
+  }
+
   it("says what a pending Reflection waits for when it may not name the engrams", async () => {
     asContributor({
       "/domains/eng/reflection": () =>
@@ -1158,16 +1164,21 @@ describe("the Reflection home, fix round 1", () => {
     expect(screen.queryByText(/hits?, ranked by/)).toBeNull();
   });
 
-  it("offers no previous page on the first page and no next page on the last", async () => {
+  it("keeps both buttons on the first page, with the way back off", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night");
     expect(
       await screen.findByRole("button", { name: "Next page" }),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
+    const back = screen.getByRole("button", { name: "Previous page" });
+    expect(back).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Page 1 of 2")).toBeVisible();
+    const before = searches();
+    await userEvent.click(back);
+    expect(searches()).toBe(before);
   });
 
-  it("goes back a page and offers no next page on the last one", async () => {
+  it("goes back a page from the last one", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night&page=2");
     await userEvent.click(
@@ -1181,13 +1192,154 @@ describe("the Reflection home, fix round 1", () => {
     });
   });
 
-  it("draws the last page without a next page", async () => {
+  it("keeps both buttons on the last page, with the way on off", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night&page=2");
     expect(
       await screen.findByRole("button", { name: "Previous page" }),
     ).toBeVisible();
+    const next = screen.getByRole("button", { name: "Next page" });
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    const before = searches();
+    await userEvent.click(next);
+    expect(searches()).toBe(before);
+  });
+
+  it("keeps the focus and the hits while the next page loads, and at the end", async () => {
+    let answer: (() => void) | undefined;
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("page=2")
+          ? new Promise((resolve) => {
+              answer = () => {
+                resolve(
+                  longAnswer(25, [
+                    {
+                      path: "b.md",
+                      title: "B",
+                      section: "_top",
+                      heading: "",
+                      snippet: "Second.",
+                    },
+                  ])(),
+                );
+              };
+            })
+          : longAnswer(25)(),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const next = await screen.findByRole("button", { name: "Next page" });
+    next.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(answer).toBeDefined();
+    });
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("link", { name: "A" })).toBeVisible();
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    expect(
+      screen.getByRole("status", { name: "Searching the Reflection" }),
+    ).toBeVisible();
+    answer?.();
+    expect(await screen.findByRole("link", { name: "B" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "A" })).toBeNull();
+    expect(next).toHaveFocus();
+    // Fewer hits draw the buttons higher: they stay in view.
+    expect(scrolled).toHaveBeenCalledWith({ block: "nearest" });
+    scrolled.mockRestore();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("does not show the hits of the search before while another one loads", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("q=day")
+          ? new Promise(() => undefined)
+          : longAnswer(25)(),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    await screen.findByRole("link", { name: "A" });
+    const field = screen.getByRole("searchbox", {
+      name: "Search the Reflection",
+    });
+    await userEvent.clear(field);
+    await userEvent.type(field, "day{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "A" })).toBeNull();
+    });
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
+  });
+
+  it("keeps the way back, and the focus, when the next page cannot be read", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) => {
+        if (path.includes("page=2")) {
+          throw new ApiProblem(422, "refused", "that page is not there");
+        }
+        return longAnswer(45)();
+      },
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const next = await screen.findByRole("button", { name: "Next page" });
+    next.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("that page is not there")).toBeVisible();
+    expect(next).toHaveFocus();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Previous page" }),
+    );
+    expect(await screen.findByRole("link", { name: "A" })).toBeVisible();
+  });
+
+  it("keeps the page when a later read of the status fails, and says so", async () => {
+    let broken = false;
+    asEditor({
+      "/domains/eng/reflection": () => {
+        if (broken) {
+          throw new ApiProblem(422, "internal", "the index is not open");
+        }
+        return status();
+      },
+    });
+    renderApp("/d/eng/reflection");
+    await screen.findByRole("heading", { name: "Pages", level: 2 });
+    broken = true;
+    try {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "the index is not open",
+      );
+      expect(
+        screen.getByRole("searchbox", { name: "Search the Reflection" }),
+      ).toBeVisible();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("says that the pages load, and draws nothing below that they would push down", async () => {
+    let land: (() => void) | undefined;
+    asEditor({
+      "/domains/eng/reflection/tree": () =>
+        new Promise((resolve) => {
+          land = () => {
+            resolve(TREE);
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection");
+    const main = await screen.findByRole("main");
+    expect(
+      await within(main).findByRole("status", { name: "Loading the pages" }),
+    ).toBeVisible();
+    land?.();
+    expect(
+      await within(main).findByRole("heading", { name: "Pages" }),
+    ).toBeVisible();
+    expect(
+      within(main).queryByRole("status", { name: "Loading the pages" }),
+    ).toBeNull();
   });
 
   it("says one thing on a page past the last one, and offers the way back", async () => {
