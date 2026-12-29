@@ -11,7 +11,7 @@
  * a person who takes over from another one starts at the home screen.
  */
 
-import { Fragment, useState } from "react";
+import { Fragment } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 
 import { useAuth } from "./AuthContext";
@@ -31,20 +31,9 @@ export interface FromLocation {
 }
 
 export function RequireAuth() {
-  const { user, lastAccount, capabilities } = useAuth();
+  const { user, lastAccount, leftPage, capabilities } = useAuth();
   const location = useLocation();
   const account = user?.name ?? null;
-  // `left` is the page another person had open when this one took over.
-  const [seen, setSeen] = useState<{
-    account: string | null;
-    left: string | null;
-  }>({ account, left: null });
-  if (seen.account !== account) {
-    setSeen({
-      account,
-      left: seen.account !== null && account !== null ? location.key : null,
-    });
-  }
 
   if (!user && !capabilities.anonymous) {
     // The intended location rides along, so signing in lands where the browser
@@ -60,7 +49,7 @@ export function RequireAuth() {
     return <Navigate to="/login" replace state={state} />;
   }
 
-  if (seen.left === location.key) {
+  if (leftPage === location.key) {
     return <Navigate to="/" replace />;
   }
 

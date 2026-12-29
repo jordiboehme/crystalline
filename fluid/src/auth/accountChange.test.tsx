@@ -10,7 +10,12 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect } from "react";
 import type { NavigateFunction } from "react-router";
-import { MemoryRouter, useLocation, useNavigate } from "react-router";
+import {
+  BrowserRouter,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
@@ -411,6 +416,133 @@ const JOIN: HeldJoin = {
   owner: "olga",
   permalink: "plan",
 };
+
+/** The probe answers with a problem of this status from now on. */
+function probeFails(status: number, detail = "no") {
+  apiMock.mockImplementation(
+    answersFor({
+      ...EVERY,
+      "/auth/me": () => {
+        throw new ApiProblem(status, "problem", detail);
+      },
+    }),
+  );
+  readAgain();
+}
+
+/** The probe answers for this account from now on. */
+function probeAnswers(name: "ada" | "bob") {
+  who = name;
+  apiMock.mockImplementation(answersFor(EVERY));
+  readAgain();
+}
+
+/** Long enough for the two tries a server error gets. */
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  });
+}
+
+describe("a refused probe", () => {
+  beforeEach(async () => {
+    mount("/search?q=plan");
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(ADAS);
+    });
+  });
+
+  it("is not undone by a server that is away", async () => {
+    probeFails(401);
+    await screen.findByLabelText("Name");
+    const seen = watchPage();
+    probeFails(502);
+    await settle();
+    expect(screen.getByLabelText("Name")).toBeVisible();
+    expect(seen()).not.toContain(ADAS);
+  });
+
+  it.each([
+    { status: 403, heading: "This account is disabled" },
+    { status: 409, heading: /no account/i },
+  ])(
+    "takes the page away, with or without a 401 before it: $status",
+    async ({ status, heading }) => {
+      probeFails(status, "ask an administrator");
+      expect(
+        await screen.findByRole("heading", { name: heading }),
+      ).toBeTruthy();
+      expect(document.body.textContent).not.toContain(ADAS);
+      probeFails(401);
+      await screen.findByLabelText("Name");
+      const seen = watchPage();
+      probeFails(status, "ask an administrator");
+      expect(
+        await screen.findByRole("heading", { name: heading }),
+      ).toBeTruthy();
+      expect(seen()).not.toContain(ADAS);
+    },
+  );
+
+  it("costs the same person nothing when they come back", async () => {
+    probeFails(403);
+    await screen.findByRole("heading", { name: "This account is disabled" });
+    const slow = heldAnswer();
+    domains = async () => {
+      await slow.answer;
+      return listOf(ADAS);
+    };
+    probeAnswers("ada");
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(ADAS);
+    });
+    expect(address).toBe("/search?q=plan");
+    slow.release();
+  });
+
+  it("does not leave its page to the next person", async () => {
+    probeFails(403);
+    await screen.findByRole("heading", { name: "This account is disabled" });
+    const seen = watchPage();
+    probeAnswers("bob");
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeVisible();
+    expect(address).toBe("/");
+    expect(seen()).not.toContain(ADAS);
+    expect(cached()).not.toContain(ADAS);
+  });
+
+  it("is not what a server that is away is", async () => {
+    probeFails(502);
+    await settle();
+    expect(document.body.textContent).toContain(ADAS);
+    expect(address).toBe("/search?q=plan");
+  });
+});
+
+it("an address with a hash typed after another person took over stays", async () => {
+  history.replaceState(null, "", "/search?q=plan");
+  render(
+    <BrowserRouter>
+      <App />
+      <Address />
+    </BrowserRouter>,
+  );
+  await waitFor(() => {
+    expect(document.body.textContent).toContain(ADAS);
+  });
+  who = "bob";
+  readAgain();
+  await screen.findByRole("heading", { name: "Home" });
+  // What the browser does for a hash changed by hand: an entry without a
+  // state, which the router gives the same key as the first page.
+  act(() => {
+    history.pushState(null, "", "/search?q=mine#x");
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+  });
+  await screen.findByRole("heading", { name: /search/i });
+  expect(address).toBe("/search?q=mine");
+  history.replaceState(null, "", "/");
+});
 
 describe("a joined draft after a reload", () => {
   it.each([

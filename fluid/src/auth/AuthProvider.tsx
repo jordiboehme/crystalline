@@ -13,6 +13,9 @@
  * - a request that never arrived, or a server error: the server-down banner,
  *   with a way to try again.
  *
+ * A refusal (401, 403 or 409) also ends the identity before it: a later
+ * request that never arrives does not bring it back, only an answer does.
+ *
  * The probe is also where the CSRF token comes from. The session cookie is
  * `HttpOnly`, so a reloaded tab cannot read its token back out; the server
  * reissues it here, and handing it straight to the client on the way past is
@@ -25,6 +28,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useLocation } from "react-router";
 
 import { ApiProblem, api, setCsrfToken } from "../api/client";
 import { heldJoin, rememberJoin } from "../api/draftLinks";
@@ -51,6 +55,17 @@ import { updateAvailableOf, updateCheckOf } from "./updateNote";
 function viewerOf(me: MeResponse): string | null {
   if (me.user) return `account ${me.user.name}`;
   return me.anonymous ? "anonymous" : null;
+}
+
+/**
+ * Whether the probe was told that the person here has no account to work with:
+ * no session, a disabled account, or none made yet. The server sends no 403
+ * or 409 here for an account that is in order. A proxy might, and then nobody
+ * can say who is here, so it counts too. What was read stays in the cache for
+ * the same person.
+ */
+function isRefusal(error: unknown): error is ApiProblem {
+  return error instanceof ApiProblem && [401, 403, 409].includes(error.status);
 }
 
 /** Read what a probe answer means for what this session may do. */
@@ -234,28 +249,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await queryClient.refetchQueries({ queryKey: ME_QUERY_KEY });
   }, [queryClient]);
 
-  const problem = me.error;
-  // A 401 says there is no identity, and it says so about now: a probe that
-  // succeeded before the session expired must not keep the app looking signed
-  // in on the strength of a stale answer.
-  const refused = problem instanceof ApiProblem && problem.status === 401;
+  // A refusal says there is no identity, and it says so about now: a probe
+  // that succeeded before must not keep the app looking signed in on the
+  // strength of a stale answer. `at` is the time of that answer, so the
+  // refusal holds until a newer one, whatever else goes wrong in between.
+  const [refusal, setRefusal] = useState<{
+    error: ApiProblem;
+    at: number;
+  } | null>(null);
+  if (isRefusal(me.error) && me.error !== refusal?.error) {
+    setRefusal({ error: me.error, at: me.dataUpdatedAt });
+  }
+  const refused =
+    refusal !== null && !me.isSuccess && me.dataUpdatedAt === refusal.at
+      ? refusal.error
+      : null;
+  const problem = refused ?? me.error;
   const identity = refused ? undefined : me.data;
-  const [lastAccount, setLastAccount] = useState<string | null>(null);
+
+  // The account drawn last, and the page it had open when another one took
+  // over. That page is forgotten with the first step away from it.
+  const { key: page } = useLocation();
+  const [last, setLast] = useState<{
+    account: string | null;
+    page: string | null;
+  }>({ account: null, page: null });
   const account = identity?.user?.name ?? null;
-  if (account !== null && account !== lastAccount) {
-    setLastAccount(account);
+  if (account !== null && account !== last.account) {
+    setLast({ account, page: last.account === null ? null : page });
+  } else if (last.page !== null && last.page !== page) {
+    setLast({ account: last.account, page: null });
   }
 
   const value = useMemo<AuthValue>(
     () => ({
       user: identity?.user ?? null,
-      lastAccount,
+      lastAccount: last.account,
+      leftPage: last.page,
       capabilities: capabilitiesOf(identity),
       login,
       setup,
       logout,
     }),
-    [identity, lastAccount, login, setup, logout],
+    [identity, last, login, setup, logout],
   );
 
   if (me.isPending) {
@@ -268,7 +304,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // what someone was reading; the screens' own queries say what they hit. A
   // 401 is not a failure to show at all: it means "log in", which the gate
   // below turns into a redirect.
-  if (problem && !refused && me.data === undefined) {
+  if (problem && refused?.status !== 401 && identity === undefined) {
     if (problem instanceof ApiProblem && problem.status === 403) {
       return <AccountDisabled detail={problem.detail} />;
     }

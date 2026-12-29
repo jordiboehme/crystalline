@@ -8,6 +8,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api, setCsrfToken } from "../api/client";
@@ -418,9 +419,11 @@ describe("the word that somebody logged out", () => {
     try {
       render(
         <QueryClientProvider client={new QueryClient()}>
-          <AuthProvider>
-            <LogOut />
-          </AuthProvider>
+          <MemoryRouter>
+            <AuthProvider>
+              <LogOut />
+            </AuthProvider>
+          </MemoryRouter>
         </QueryClientProvider>,
       );
       await userEvent.click(
