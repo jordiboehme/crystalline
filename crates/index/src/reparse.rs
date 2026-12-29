@@ -28,6 +28,16 @@
 //! wherever it moves, and a row that is new since then was written by this
 //! parser.
 //!
+//! # References
+//!
+//! A rewritten engram's references are new rows, and binding them is a pass
+//! over all unresolved references of the domain. The run makes that pass once
+//! at its end, before the stamp, and in between only now and then, so the
+//! engrams of a long run do not go without their references until it is over.
+//! What points to a rewritten engram stays bound, since the engram keeps its
+//! id. After a run that stopped, the walk of the next sync binds what is left,
+//! and so does the end of the next run, whether it rewrote anything or not.
+//!
 //! # The stamp
 //!
 //! The generation is stamped at the end, when every text could be read. A row
@@ -54,7 +64,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinSet;
 
@@ -76,6 +86,31 @@ use crate::sync::{
 /// texts of one batch are what a reparse holds in memory, and one batch's
 /// rewrites are the longest it keeps the store lock.
 const BATCH: usize = 256;
+
+/// How long a run waits at least between two passes over the domain's
+/// unresolved references. A pass reads every one of them, dangling ones
+/// included, while it holds the store lock, so it is not made after each
+/// batch: with 100,000 dangling links one takes seconds, and a run may have
+/// hundreds of batches.
+const BIND_EVERY: Duration = Duration::from_secs(60);
+
+/// How a [`Reparse::run_with`] goes: engrams per batch, and the wait between
+/// two passes over the references.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    pub batch: usize,
+    pub bind_every: Duration,
+}
+
+impl From<usize> for Pace {
+    fn from(batch: usize) -> Pace {
+        Pace {
+            batch,
+            bind_every: BIND_EVERY,
+        }
+    }
+}
 
 /// How often one run lists the domain at most. Each listing after the first
 /// finds only what moved or changed during the one before, so a run comes
@@ -238,20 +273,21 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         self.run_with(report, BATCH, &|_| Box::pin(async {})).await
     }
 
-    /// [`Reparse::run`] in batches of `batch`, with a seam awaited at each
+    /// [`Reparse::run`] at the given pace, with a seam awaited at each
     /// [`ReparseStep`]: a test-only way to put another writer's change
     /// exactly between two steps.
     #[doc(hidden)]
     pub async fn run_with<'s>(
         &self,
         report: &mut SyncReport,
-        batch: usize,
+        pace: impl Into<Pace>,
         seam: &'s (dyn Fn(ReparseStep) -> ReparseSeam<'s> + Sync),
     ) -> Result<Option<Reparsed>> {
         if read!(&self.store, parse_generation(self.domain))? >= PARSE_GENERATION {
             return Ok(None);
         }
         let started = Instant::now();
+        let Pace { batch, bind_every } = pace.into();
         let mut listed = read!(&self.store, engram_paths(self.domain))?;
         seam(ReparseStep::Listed).await;
         tracing::info!(
@@ -270,6 +306,11 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         let mut rows: HashMap<EngramId, Standing> = HashMap::new();
         let mut n = 0;
         let mut listings = 1;
+        // Since when rewritten rows may wait for their references, and how long
+        // the last pass took: the passes get a tenth of the time at most.
+        let mut bound = Instant::now();
+        let mut took = Duration::ZERO;
+        let mut unbound = 0;
         let all_settled = loop {
             let mut paths = left_to_compare(&listed, &mut rows);
             if paths.is_empty() {
@@ -286,11 +327,19 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                     .batch(paths, n, seam, &mut rows, &mut run, report)
                     .await?;
                 n += 1;
+                if run.rewritten > unbound && bound.elapsed() >= bind_every.max(took * 10) {
+                    let pass = Instant::now();
+                    self.bind(report).await?;
+                    took = pass.elapsed();
+                    bound = Instant::now();
+                    unbound = run.rewritten;
+                }
             }
             listed = read!(&self.store, engram_paths(self.domain))?;
             listings += 1;
         };
         run.checked = rows.len();
+        self.bind(report).await?;
         // What the last listing still holds of the rows without new ones.
         let mut refused = 0;
         let mut no_file = 0;
@@ -457,8 +506,6 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 tx.commit().await?;
                 report.updated += written.rewritten;
                 report.changes.append(&mut written.changes);
-                report.relations_resolved += written.relations_resolved;
-                report.links_resolved += written.links_resolved;
                 Ok(written)
             }
             Err(e) => {
@@ -518,17 +565,38 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 checksum: Some(record.stamp.sha256),
             });
         }
-        if written.rewritten > 0 {
-            written.relations_resolved = store.resolve_pending_relations(self.domain).await?;
-            written.links_resolved = store.resolve_pending_links(self.domain).await?;
-        }
         if manifest {
             refresh_tag_aliases(store, self.domain).await?;
         }
         Ok(written)
     }
 
-    /// The same for the Reflection's pages, whose titles and sections the
+    /// Bind the domain's unresolved references, in a transaction of its own.
+    async fn bind(&self, report: &mut SyncReport) -> Result<()> {
+        let store = self.store.take().await;
+        let store = &*store;
+        let tx = store.begin().await?;
+        let result = async {
+            check_walker(store, self.domain, self.name, self.walker).await?;
+            let relations = store.resolve_pending_relations(self.domain).await?;
+            Ok((relations, store.resolve_pending_links(self.domain).await?))
+        }
+        .await;
+        match result {
+            Ok((relations, links)) => {
+                tx.commit().await?;
+                report.relations_resolved += relations;
+                report.links_resolved += links;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Reparse the Reflection's pages as well, whose titles and sections the
     /// parser's rules cut too. A page is compared from its stored text, and
     /// its chunks by what they say: a fingerprint that moved with the
     /// embedding model is no difference.
@@ -655,8 +723,6 @@ struct Written {
     /// How each row of the batch came out.
     rows: Vec<(EngramId, Outcome)>,
     changes: Vec<PathChange>,
-    relations_resolved: u64,
-    links_resolved: u64,
 }
 
 /// Parse one engram's text and hold the result against its rows. Blocking.

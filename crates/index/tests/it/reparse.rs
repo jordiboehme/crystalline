@@ -20,7 +20,7 @@ use crystalline_core::{PARSE_GENERATION, parse_engram};
 use crystalline_index::{
     ChunkParams, ChunkTable, DomainId, DomainKind, EmbeddingRow, EngramRecord, FileStamp, NewChunk,
     Reparse, ReparseStore, Reparsed, Store, StoreLock, SyncReport, TursoStore, apply_scan,
-    reparse::{ReparseSeam, ReparseStep},
+    reparse::{Pace, ReparseSeam, ReparseStep},
     scan_paths, sync_domain_with,
 };
 
@@ -2041,3 +2041,111 @@ async fn b_moves(b: &dyn Store, domain: DomainId) {
         .await
         .unwrap();
 }
+
+// --- the references of a run -------------------------------------------------------------
+
+/// Where the reference of the engram with `permalink` leads, `None` while it
+/// is unresolved.
+async fn leads_to(store: &dyn Store, permalink: &str) -> Option<i64> {
+    let id = store.lookup_id("d", permalink).await.unwrap().unwrap();
+    linked_ids(store, id).await.first().copied()
+}
+
+/// The pass over the unresolved references reads all of the domain's, so a run
+/// makes it once at its end and in between only after a while. Until then a
+/// rewritten engram waits for its references; one that points to it does not.
+/// A run that stops before leaves the pass to the next, which makes it with
+/// nothing left to rewrite.
+async fn references_are_bound_at_the_end(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    std::fs::create_dir_all(&root).unwrap();
+    let points = BEE
+        .replace("title: B\npermalink: b", "title: P\npermalink: points")
+        .replace("The steps.", "See [[is-a]].");
+    std::fs::write(root.join("points.md"), points).unwrap();
+    std::fs::write(root.join("other.md"), OTHER).unwrap();
+    // `a.md`, `b.md`, `c.md`, `other.md`, `points.md`: one batch each.
+    let domain = three_staged(&*store.lock().await, &root).await;
+    let restage = async || {
+        let store = store.lock().await;
+        let stamps = store.file_stamps(domain).await.unwrap();
+        for name in ["a", "b", "c"] {
+            let path = format!("{name}.md");
+            let text = std::fs::read_to_string(root.join(&path)).unwrap();
+            let record = fragment_record(&text, &path, stamps[&path].clone());
+            store.upsert_engram(domain, &record).await.unwrap();
+        }
+        store.set_parse_generation(domain, 0).await.unwrap();
+    };
+    let seconds = std::time::Duration::from_secs;
+    for (bind_every, bound_early) in [(seconds(3600), false), (seconds(0), true)] {
+        restage().await;
+        let lock = &store;
+        let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+            Box::pin(async move {
+                if step == ReparseStep::Read(1) {
+                    let store = lock.lock().await;
+                    assert_eq!(wrapped_counts(&*store, "d").await.0, 1, "a is rewritten");
+                    let a = leads_to(&*store, "is-a").await;
+                    assert_eq!(a.is_some(), bound_early, "{bind_every:?}");
+                    assert!(leads_to(&*store, "points").await.is_some());
+                }
+            })
+        };
+        let mut report = SyncReport::default();
+        let pace = Pace {
+            batch: 1,
+            bind_every,
+        };
+        locked(&store, domain, &root, &params())
+            .await
+            .run_with(&mut report, pace, &seam)
+            .await
+            .unwrap();
+        assert_eq!(report.relations_resolved, 3, "{report:?}");
+        let store = store.lock().await;
+        for name in ["is-a", "is-b", "is-c", "points"] {
+            assert!(leads_to(&*store, name).await.is_some(), "{name}");
+        }
+        assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+    }
+
+    // Stopped after the last rewrite, before the pass.
+    restage().await;
+    let reached = tokio::sync::Notify::new();
+    let reached = &reached;
+    let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+        Box::pin(async move {
+            if step == ReparseStep::Done(2) {
+                reached.notify_one();
+                std::future::pending::<()>().await;
+            }
+        })
+    };
+    {
+        let params = params();
+        let mut report = SyncReport::default();
+        let run = locked(&store, domain, &root, &params).await;
+        tokio::select! {
+            _ = run.run_with(&mut report, 1, &seam) => panic!("it waits at the seam"),
+            () = reached.notified() => {}
+        }
+    }
+    assert_eq!(leads_to(&*store.lock().await, "is-a").await, None);
+    let run = locked(&store, domain, &root, &params())
+        .await
+        .run(&mut SyncReport::default())
+        .await
+        .unwrap();
+    assert_eq!(run, done(5, 0));
+    let store = store.lock().await;
+    for name in ["is-a", "is-b", "is-c", "points"] {
+        assert!(leads_to(&*store, name).await.is_some(), "{name}");
+    }
+}
+
+parity!(
+    references_are_bound_at_the_end_of_a_run,
+    references_are_bound_at_the_end
+);
