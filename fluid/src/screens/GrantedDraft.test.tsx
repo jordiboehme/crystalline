@@ -25,6 +25,11 @@ vi.mock("../api/client", async (importOriginal) => {
   return { ...actual, api: vi.fn() };
 });
 
+// The page asks who is here to keep the join under that name, no more.
+vi.mock("../auth/AuthContext", () => ({
+  useAuth: () => ({ user: { name: "bob" } }),
+}));
+
 const apiMock = vi.mocked(api);
 
 const DRAFT = {

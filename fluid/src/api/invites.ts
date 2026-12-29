@@ -18,6 +18,9 @@ import type {
 /** The cache key of the invite list. */
 export const INVITES_KEY = ["invites"] as const;
 
+/** The cache key of the offer of the one link its page is open on. */
+export const INVITE_OFFER_KEY = ["invite-offer"] as const;
+
 /** Every link the caller may see, newest first, and the way in they offer. */
 export async function fetchInvites(): Promise<InvitesResponse> {
   return api<InvitesResponse>("/invites");

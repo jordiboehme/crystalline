@@ -23,10 +23,11 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ApiProblem, api, setCsrfToken } from "../api/client";
+import { heldJoin, rememberJoin } from "../api/draftLinks";
 import type { LoginResponse, MeResponse, SetupBody } from "../api/model";
 import { AccountDisabled } from "../components/AccountDisabled";
 import { NoAccountYet } from "../components/NoAccountYet";
@@ -34,6 +35,7 @@ import { ServerAnswered, ServerDown } from "../components/ServerDown";
 import { isServerDown } from "../api/problemReport";
 import { AuthContext } from "./AuthContext";
 import type { AuthValue, Capabilities } from "./AuthContext";
+import { forgetAccount } from "./forgetAccount";
 import {
   LOGIN_MUTATION_KEY,
   LOGOUT_EVENT,
@@ -43,16 +45,12 @@ import {
 import { updateAvailableOf, updateCheckOf } from "./updateNote";
 
 /**
- * Run the probe, and hand the token it carries to the client on the way past.
- *
- * The token is fed here rather than in an effect on purpose: it arrives with
- * the data, and a write that fired between the data landing and an effect
- * running would go out without it.
+ * Whom the app is drawn for: an account, the anonymous viewer, or null when
+ * the answer names nobody and only the login screen is drawn.
  */
-async function probe(): Promise<MeResponse> {
-  const me = await api<MeResponse>("/auth/me");
-  setCsrfToken(me.csrf ?? null);
-  return me;
+function viewerOf(me: MeResponse): string | null {
+  if (me.user) return `account ${me.user.name}`;
+  return me.anonymous ? "anonymous" : null;
 }
 
 /** Read what a probe answer means for what this session may do. */
@@ -89,11 +87,47 @@ function capabilitiesOf(me: MeResponse | undefined): Capabilities {
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  // The viewer of the last answer that named one, kept while nobody is signed
+  // in: only another one after it may not see what this tab holds.
+  const lastViewer = useRef<string | null>(null);
+  const probes = useRef(0);
+
+  /**
+   * Run the probe, and act on it before its answer is drawn.
+   *
+   * The token is fed here rather than in an effect on purpose: it arrives with
+   * the data, and a write that fired between the data landing and an effect
+   * running would go out without it. What another account left in this tab is
+   * dropped here for the same reason: an effect would run after the first
+   * draw. An answer a newer probe has overtaken does neither.
+   */
+  const probe = async (): Promise<MeResponse> => {
+    probes.current += 1;
+    const turn = probes.current;
+    const answer = await api<MeResponse>("/auth/me");
+    if (turn !== probes.current) return answer;
+    setCsrfToken(answer.csrf ?? null);
+    const viewer = viewerOf(answer);
+    if (viewer !== null) {
+      if (lastViewer.current !== null && lastViewer.current !== viewer) {
+        forgetAccount(queryClient);
+      }
+      lastViewer.current = viewer;
+      // The join is in the tab's storage and outlives a reload, so it can be
+      // of an account this page never saw.
+      const joinedBy = heldJoin()?.account;
+      if (joinedBy !== undefined && joinedBy !== answer.user?.name) {
+        rememberJoin(null);
+      }
+    }
+    return answer;
+  };
   const me = useQuery({ queryKey: ME_QUERY_KEY, queryFn: probe });
 
   // What the two mutations below send that nobody may read later. Beside them
   // and not in their variables: the mutation cache keeps those after the
-  // answer.
+  // answer. It would keep the token they are answered with too, so neither
+  // returns it.
   const secrets = useRef<Secrets | null>(null);
   const forgetSecrets = () => {
     secrets.current = null;
@@ -111,7 +145,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({ name, password }),
       });
       setCsrfToken(session.csrf);
-      return session;
     },
     onSuccess: async () => {
       // The probe carries more than login answers with (whether the instance
@@ -152,7 +185,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify(body),
       });
       setCsrfToken(session.csrf);
-      return session;
     },
     onSuccess: async () => {
       // Same reasoning as login: the identity is re-read from the probe, which
@@ -183,23 +215,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await api("/auth/logout", { method: "POST" });
-      // Only once the server has ended the session: after a log out that did
-      // not reach it the editor stays open, and goes on keeping its drafts.
-      window.dispatchEvent(new Event(LOGOUT_EVENT));
-    } finally {
-      // Whatever the server said, this browser is done with that session: the
-      // token goes, and so does every cached answer it was allowed to see, so
-      // the next person at this keyboard starts from the server rather than
-      // from someone else's cache.
-      setCsrfToken(null);
-      queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
-      });
-      // The probe is refetched rather than dropped, because its answer is what
-      // decides where the app goes next: the login screen on an instance that
-      // requires an account, the anonymous viewer's app on one that does not.
-      await queryClient.refetchQueries({ queryKey: ME_QUERY_KEY });
+    } catch (error) {
+      // The person may still be signed in, so the token, the page and an open
+      // editor stay. The probe is asked again: the server may have ended the
+      // session and only the answer got lost.
+      void queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      throw error;
     }
+    window.dispatchEvent(new Event(LOGOUT_EVENT));
+    // The session is over: the token goes, and so does everything it was
+    // allowed to see, so the next person at this keyboard starts from the
+    // server rather than from someone else's cache.
+    setCsrfToken(null);
+    forgetAccount(queryClient);
+    // The probe is refetched rather than dropped, because its answer is what
+    // decides where the app goes next: the login screen on an instance that
+    // requires an account, the anonymous viewer's app on one that does not.
+    await queryClient.refetchQueries({ queryKey: ME_QUERY_KEY });
   }, [queryClient]);
 
   const problem = me.error;
@@ -208,16 +240,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // in on the strength of a stale answer.
   const refused = problem instanceof ApiProblem && problem.status === 401;
   const identity = refused ? undefined : me.data;
+  const [lastAccount, setLastAccount] = useState<string | null>(null);
+  const account = identity?.user?.name ?? null;
+  if (account !== null && account !== lastAccount) {
+    setLastAccount(account);
+  }
 
   const value = useMemo<AuthValue>(
     () => ({
       user: identity?.user ?? null,
+      lastAccount,
       capabilities: capabilitiesOf(identity),
       login,
       setup,
       logout,
     }),
-    [identity, login, setup, logout],
+    [identity, lastAccount, login, setup, logout],
   );
 
   if (me.isPending) {

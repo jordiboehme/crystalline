@@ -54,6 +54,7 @@ import type { AcceptedDraft } from "../api/model";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { ApiProblem } from "../api/client";
+import { useAuth } from "../auth/AuthContext";
 import { BUTTON, waiting } from "../components/primitives";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
 import { SaveState } from "../editor/SaveState";
@@ -84,6 +85,7 @@ const UNANSWERED_MS = 10_000;
 
 export default function GrantedDraft(): ReactElement {
   const { token = "" } = useParams();
+  const { user } = useAuth();
   const [draft, setDraft] = useState<AcceptedDraft | null>(null);
   const [buffer, setBuffer] = useState("");
   const [checksum, setChecksum] = useState("");
@@ -170,6 +172,7 @@ export default function GrantedDraft(): ReactElement {
         // set here that could disagree with what storage holds.
         rememberJoin({
           key: opened.join_key,
+          ...(user === null ? {} : { account: user.name }),
           domain: opened.domain,
           path: opened.path,
           owner: opened.owner,

@@ -56,6 +56,7 @@ function auth(readOnly = false): AuthValue {
   };
   return {
     user: userFixture(),
+    lastAccount: "ada",
     capabilities,
     login: vi.fn(),
     setup: vi.fn(),

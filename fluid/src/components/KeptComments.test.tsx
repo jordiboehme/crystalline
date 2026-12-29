@@ -80,6 +80,7 @@ function mount() {
       updateAvailable: null,
       updateCheck: null,
     },
+    lastAccount: "ada",
     login: vi.fn(),
     setup: vi.fn(),
     logout: vi.fn(),
