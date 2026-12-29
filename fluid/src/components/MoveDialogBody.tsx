@@ -27,7 +27,7 @@
  * keeps its own list.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
@@ -48,8 +48,9 @@ import {
 import type { MoveDialogProps, MovedState } from "./MoveDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { useReturnFocus } from "../useReturnFocus";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function MoveDialogBody({
   engram,
@@ -141,7 +142,7 @@ export default function MoveDialogBody({
     void navigate(to, { state, replace: true });
   };
 
-  const move = useMutation({
+  const move = useMutationOnce({
     mutationFn: () =>
       moveEngram(engram.domain, {
         permalink: engram.permalink,
@@ -353,7 +354,8 @@ export default function MoveDialogBody({
                 </button>
                 <button
                   type="submit"
-                  disabled={destFile === "" || changesNothing || move.isPending}
+                  disabled={destFile === "" || changesNothing}
+                  {...waiting(move.isPending)}
                   className={BUTTON.primary}
                 >
                   Move engram

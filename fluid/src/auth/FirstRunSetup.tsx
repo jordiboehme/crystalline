@@ -16,16 +16,16 @@
  * prose is shown, word for word, and decides nothing.
  */
 
-import { useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { ApiProblem } from "../api/client";
-import { BUTTON } from "../components/primitives";
+import { BUTTON, waiting } from "../components/primitives";
 import { useAuth } from "./AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { SETUP_MUTATION_KEY } from "./keys";
 import { PASSWORD_RULE } from "./passwordRule";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** Whether this refusal is one a setup token could answer. */
 function asksForAToken(error: unknown): boolean {
@@ -90,7 +90,7 @@ export function FirstRunSetup({
       ? "the passwords do not match"
       : "type the password again to confirm it";
 
-  const attempt = useMutation({
+  const attempt = useMutationOnce({
     // Under the auth family's key, so the expired-session recovery leaves this
     // alone: there is no session to have expired yet. The mutation that issues
     // the request carries the same key, which is the one that has to.
@@ -141,7 +141,7 @@ export function FirstRunSetup({
           event.preventDefault();
           // Belt as well as braces: the button is disabled on a mismatch, and
           // a form can still be submitted from the keyboard.
-          if (mismatch) {
+          if (mismatch || attempt.isPending) {
             return;
           }
           attempt.mutate();
@@ -271,7 +271,8 @@ export function FirstRunSetup({
 
         <button
           type="submit"
-          disabled={attempt.isPending || blocked !== null}
+          disabled={blocked !== null}
+          {...waiting(attempt.isPending)}
           className={`py-2 ${BUTTON.primary}`}
         >
           Create admin account

@@ -72,7 +72,7 @@
  * them they got.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -120,9 +120,10 @@ import type { ShareDialogProps } from "./ShareDialog";
 import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
 import { preselect, substantive } from "./changes";
-import { BUTTON, FOCUS_RING, Field } from "./primitives";
+import { BUTTON, FOCUS_RING, Field, waiting } from "./primitives";
 import { useShareIdentity } from "./useShareIdentity";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -482,7 +483,7 @@ export default function ShareDialogBody({
     refetchInterval: following ? SHARE_POLL_MS : false,
   });
 
-  const share = useMutation({
+  const share = useMutationOnce({
     // Never retried: the app's default retries an error the server did not
     // decide, a 504 among them, and a second POST of a share that is still
     // running on the server is exactly what this dialog must not send.
@@ -553,7 +554,7 @@ export default function ShareDialogBody({
    * says they are gone, and the refetch the effect below fires is what confirms
    * it against the engine.
    */
-  const discard = useMutation({
+  const discard = useMutationOnce({
     mutationFn: (targets: { path: string; sha: string | null }[]) =>
       discardChanges(domain, targets),
     onSuccess: (result) => {
@@ -827,8 +828,9 @@ export default function ShareDialogBody({
                   <button
                     type="button"
                     autoFocus
-                    disabled={share.isPending}
+                    {...waiting(share.isPending)}
                     onClick={() => {
+                      if (share.isPending) return;
                       setProblem(null);
                       share.mutate(true);
                     }}
@@ -1179,10 +1181,10 @@ export default function ShareDialogBody({
                 {mayDiscard && (
                   <button
                     type="button"
-                    disabled={
-                      nothingPicked || real.length === 0 || discard.isPending
-                    }
+                    disabled={nothingPicked || real.length === 0}
+                    {...waiting(discard.isPending)}
                     onClick={(event) => {
+                      if (discard.isPending) return;
                       setDiscardProblem(null);
                       setArming({
                         targets: real
@@ -1221,10 +1223,10 @@ export default function ShareDialogBody({
                     disabled={
                       !shareable ||
                       nothingPicked ||
-                      share.isPending ||
                       identity.asking ||
                       domainLocked
                     }
+                    {...waiting(share.isPending)}
                     {...(domainLocked
                       ? { "aria-describedby": lockedReasonId }
                       : {})}

@@ -52,6 +52,7 @@ import {
   ThreadCard,
   openingHead,
   useKeptOn,
+  wentOn,
 } from "../components/ReflectionThreads";
 import { LabelIcon } from "../components/CommentLabel";
 import { Chip as FilterChip, ChipRow } from "../components/FilterControls";
@@ -195,9 +196,11 @@ export default function ReflectionReview(): ReactElement {
           return refresh();
         },
         // A resolved thread leaves the list: focus waits on the heading
-        // rather than on a control that is gone.
-        onResolved: () => {
-          threadsHeading.current?.focus();
+        // rather than on a control that is gone, unless the person went on.
+        onResolved: (id) => {
+          if (!wentOn(id)) {
+            threadsHeading.current?.focus();
+          }
           return refresh();
         },
       }
@@ -550,7 +553,7 @@ function OpenThreads({
 /** What a person may do to an open thread from here, and what follows. */
 interface Steps {
   onAnswered: (id: string) => Promise<unknown>;
-  onResolved: () => Promise<unknown>;
+  onResolved: (id: string) => Promise<unknown>;
 }
 
 function Waiting({
@@ -620,7 +623,7 @@ function Waiting({
                       path={thread.path}
                       thread={thread}
                       onAnswered={() => steps.onAnswered(thread.id)}
-                      onResolved={steps.onResolved}
+                      onResolved={() => steps.onResolved(thread.id)}
                       besides={link(group.path, thread.id)}
                     />
                   )

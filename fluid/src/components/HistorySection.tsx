@@ -250,7 +250,7 @@ function Versions({
           type="button"
           // Not `disabled`: that would drop the keyboard's place.
           aria-disabled={loadingOlder}
-          className={`${BUTTON.secondary} mt-2 aria-disabled:opacity-50`}
+          className={`${BUTTON.secondary} mt-2`}
           onClick={showOlder}
         >
           {loadingOlder ? "Loading older versions" : "Show older"}

@@ -22,6 +22,7 @@ import { Link, useSearchParams } from "react-router";
 import { parseCrystallineAddress } from "../api/engram";
 import { GRAPH_DEPTHS, NEIGHBORHOOD_DEPTH, readGraphDepth } from "../api/graph";
 import { NeighborhoodGraph } from "../components/NeighborhoodGraph";
+import { FIELD } from "../components/primitives";
 import { domainRoute } from "../paths";
 
 export default function GraphView() {
@@ -99,7 +100,7 @@ function DepthChoice({
         onChange={(event) => {
           onChange(Number(event.target.value));
         }}
-        className="rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-700 dark:bg-slate-900"
+        className={FIELD}
       >
         {GRAPH_DEPTHS.map((option) => (
           <option key={option} value={String(option)}>

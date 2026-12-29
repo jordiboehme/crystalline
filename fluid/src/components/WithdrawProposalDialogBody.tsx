@@ -20,7 +20,7 @@
  * discovered from the review threads afterwards.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
@@ -31,11 +31,12 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
 import { plural } from "../format";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { useShareIdentity } from "./useShareIdentity";
 import { useReturnFocus } from "../useReturnFocus";
 import type { WithdrawProposalDialogProps } from "./WithdrawProposalDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function WithdrawProposalDialogBody({
   opener,
@@ -55,7 +56,7 @@ export default function WithdrawProposalDialogBody({
   // Read off the status the card behind this dialog already holds.
   const identity = useShareIdentity(domain);
 
-  const withdraw = useMutation({
+  const withdraw = useMutationOnce({
     mutationFn: () => withdrawProposal(domain, proposal.number, revert),
     onSuccess: (receipt) => {
       openerLeaves();
@@ -149,8 +150,10 @@ export default function WithdrawProposalDialogBody({
             ) : (
               <button
                 type="button"
-                disabled={withdraw.isPending || identity.asking}
+                disabled={identity.asking}
+                {...waiting(withdraw.isPending)}
                 onClick={() => {
+                  if (withdraw.isPending) return;
                   withdraw.mutate();
                 }}
                 className={BUTTON.destructive}

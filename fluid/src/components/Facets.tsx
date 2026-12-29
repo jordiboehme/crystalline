@@ -27,14 +27,8 @@ import {
 } from "../api/search";
 import type { TagCount } from "../api/vocabulary";
 import { modeName } from "../searchWords";
-import {
-  Chip,
-  ChipRow,
-  FIELD_CLASSES,
-  FilterFields,
-  TagChips,
-} from "./FilterControls";
-import { FOCUS_RING, SECONDARY_ACTION } from "./primitives";
+import { Chip, ChipRow, FilterFields, TagChips } from "./FilterControls";
+import { FIELD, FOCUS_RING, SECONDARY_ACTION } from "./primitives";
 
 /** How many domain chips are drawn before the rest waits behind a button. */
 const MAX_VISIBLE_DOMAINS = 8;
@@ -239,7 +233,7 @@ function ModeSelect({
         onChange={(event) => {
           onChange(event.target.value as SearchMode);
         }}
-        className={FIELD_CLASSES}
+        className={FIELD}
       >
         {SEARCH_MODES.map((value) => (
           <option key={value} value={value}>

@@ -10,6 +10,7 @@ import {
   TOGGLE,
   Tooltips,
   statusVariant,
+  waiting,
 } from "./primitives";
 
 /**
@@ -20,6 +21,18 @@ import {
 const TOOLTIP_TIMEOUT_MS = 2000;
 
 describe("primitives", () => {
+  test("waiting() sets aria-disabled only while something runs", () => {
+    expect(waiting(true)).toEqual({ "aria-disabled": true });
+    expect(waiting(false)).toEqual({});
+  });
+
+  test("every button tier has a face for waiting", () => {
+    for (const face of Object.values(BUTTON)) {
+      expect(face).toContain("aria-disabled:opacity-50");
+      expect(face).toContain("aria-disabled:cursor-default");
+    }
+  });
+
   test("an icon button is named for the screen reader and the pointer", async () => {
     render(<IconButton label="Copy address" icon={Gem} />, {
       wrapper: Tooltips,

@@ -135,7 +135,7 @@ export function MoveEvolveHomes({
                     setAsked(chosen);
                   }
                 }}
-                className={`${CONTROL_HEIGHT} ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+                className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
               >
                 Move selected
               </button>

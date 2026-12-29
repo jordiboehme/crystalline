@@ -40,7 +40,7 @@
  * shows its kept copy the same way, and offers no merge either.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
@@ -67,9 +67,10 @@ import { domainEngramsRoot } from "../api/engrams";
 import { keptKey } from "../api/kept";
 import { useReturnFocus } from "../useReturnFocus";
 import type { ConflictDialogProps } from "./ConflictDialog";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -242,7 +243,7 @@ export default function ConflictDialogBody({
     enabled: receipt === null && !(draft !== undefined && mergeOpen),
   });
 
-  const resolve = useMutation({
+  const resolve = useMutationOnce({
     mutationFn: async (choice: {
       resolution: string;
       content?: string;
@@ -478,15 +479,14 @@ export default function ConflictDialogBody({
                       screen reader hears the hint that says why. */}
                   <button
                     type="button"
-                    disabled={resolve.isPending}
-                    aria-disabled={addressTaken ? true : undefined}
+                    {...waiting(addressTaken || resolve.isPending)}
                     aria-describedby={mineHintId}
                     onClick={() => {
                       if (!addressTaken) {
                         settle("mine");
                       }
                     }}
-                    className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+                    className={BUTTON.secondary}
                   >
                     Keep mine
                   </button>
@@ -502,7 +502,7 @@ export default function ConflictDialogBody({
                 <li className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={resolve.isPending}
+                    {...waiting(resolve.isPending)}
                     aria-describedby={theirsHintId}
                     onClick={() => {
                       settle("theirs");
@@ -549,7 +549,7 @@ export default function ConflictDialogBody({
                       {mergeOpen && (
                         <button
                           type="button"
-                          disabled={resolve.isPending}
+                          {...waiting(resolve.isPending)}
                           onClick={() => {
                             settle("merged", merged ?? "");
                           }}
@@ -661,7 +661,7 @@ export default function ConflictDialogBody({
                 )}
                 <button
                   type="button"
-                  disabled={resolve.isPending}
+                  {...waiting(resolve.isPending)}
                   onClick={() => {
                     settle("mine");
                   }}
@@ -671,7 +671,7 @@ export default function ConflictDialogBody({
                 </button>
                 <button
                   type="button"
-                  disabled={resolve.isPending}
+                  {...waiting(resolve.isPending)}
                   onClick={() => {
                     settle("theirs");
                   }}
@@ -685,7 +685,7 @@ export default function ConflictDialogBody({
                 {mergeOpen && !isFilePath(conflict.path) && (
                   <button
                     type="button"
-                    disabled={resolve.isPending}
+                    {...waiting(resolve.isPending)}
                     onClick={() => {
                       settle("merged", merged ?? "");
                     }}

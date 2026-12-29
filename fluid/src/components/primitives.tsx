@@ -68,15 +68,28 @@ export const SIDE = {
 export const RAIL_LABEL =
   "text-[11.5px] font-semibold tracking-[0.04em] text-muted uppercase";
 
+/** The face of a button that waits, see `waiting`. */
+const WAITS = "aria-disabled:cursor-default aria-disabled:opacity-50";
+
 // eslint-disable-next-line react-refresh/only-export-components
 export const BUTTON = {
-  primary: `rounded bg-accent-700 px-3 py-1 text-sm font-medium text-white hover:bg-accent-800 disabled:bg-slate-200 disabled:text-slate-500 dark:bg-accent-400 dark:text-accent-950 dark:hover:bg-accent-300 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 ${FOCUS_RING}`,
-  secondary: `rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 ${FOCUS_RING}`,
-  ghost: `rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 ${FOCUS_RING}`,
-  destructive: `rounded border border-red-300 px-3 py-1 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950 ${FOCUS_RING}`,
+  primary: `rounded bg-accent-700 px-3 py-1 text-sm font-medium text-white hover:bg-accent-800 disabled:bg-slate-200 disabled:text-slate-500 dark:bg-accent-400 dark:text-accent-950 dark:hover:bg-accent-300 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 ${WAITS} ${FOCUS_RING}`,
+  secondary: `rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 ${WAITS} ${FOCUS_RING}`,
+  ghost: `rounded px-2 py-1 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 ${WAITS} ${FOCUS_RING}`,
+  destructive: `rounded border border-red-300 px-3 py-1 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950 ${WAITS} ${FOCUS_RING}`,
 } as const;
 
 export type ButtonTier = keyof typeof BUTTON;
+
+/**
+ * For a button whose request runs: it says so and keeps the focus, which
+ * `disabled` would drop on `body`. It stops nothing by itself: the handler,
+ * and the form's `onSubmit`, return early while the request runs.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function waiting(pending: boolean): { "aria-disabled"?: true } {
+  return pending ? { "aria-disabled": true } : {};
+}
 
 /**
  * A two-state toggle's two faces, for a button that carries `aria-pressed`.

@@ -621,18 +621,16 @@ function MemberRow({
             <select
               id={selectId}
               value={member.level}
-              disabled={relevelPending}
-              // `aria-disabled`, not `disabled`: a read-only instance is a
-              // certainty rather than a passing loading state (`relevelPending`
-              // stays native), and a select taken fully out of the tab order
-              // could never announce the reason it carries. See
-              // `Layout.tsx`'s own `ShareChanges` for the same call.
-              aria-disabled={disabledReason !== undefined}
+              // `aria-disabled`, not `disabled`: a select taken fully out of
+              // the tab order could never announce the reason it carries, and
+              // one that waits keeps the focus. See `Layout.tsx`'s own
+              // `ShareChanges` for the same call.
+              aria-disabled={relevelPending || disabledReason !== undefined}
               aria-describedby={
                 disabledReason !== undefined ? reasonId : undefined
               }
               onChange={(event) => {
-                if (disabledReason !== undefined) {
+                if (relevelPending || disabledReason !== undefined) {
                   return;
                 }
                 const level = event.target.value as MemberLevel;
@@ -831,7 +829,7 @@ function InviteForm({
         // button from the tab order and silencing the reason it carries.
         aria-disabled={disabled}
         aria-describedby={disabledReason !== undefined ? reasonId : undefined}
-        className={`${BUTTON.primary} aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:bg-slate-800 dark:aria-disabled:text-slate-500`}
+        className={BUTTON.primary}
       >
         {assigning ? "Assign manager" : "Invite"}
       </button>

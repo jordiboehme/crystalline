@@ -115,7 +115,9 @@ import {
   IconButton,
   PHONE_TARGET,
   RAIL_LABEL,
+  waiting,
 } from "./primitives";
+import { useMutationOnce } from "../query/useMutationOnce";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { hashId } from "../useHashTarget";
 import { personLabel } from "../people";
@@ -125,7 +127,7 @@ import { ProblemNotice } from "./ProblemNotice";
 const ALERT = "text-red-800 dark:text-red-200";
 
 /** The quiet tier (spec 3.1): accent text, no box, for actions in a list. */
-const QUIET = `rounded text-[13px] font-medium text-link hover:underline disabled:opacity-50 ${PHONE_TARGET} ${FOCUS_RING}`;
+const QUIET = `rounded text-[13px] font-medium text-link hover:underline aria-disabled:cursor-default aria-disabled:opacity-50 ${PHONE_TARGET} ${FOCUS_RING}`;
 
 /** The box a comment or an answer is written in, with the ring of `FIELD`. */
 const TEXT_AREA = `min-w-0 rounded border border-hair-strong bg-raised px-2 py-1 text-sm ${FOCUS_RING}`;
@@ -366,6 +368,20 @@ function useSendOnce(
       send();
     }
   };
+}
+
+/**
+ * Whether the focus is outside the card of thread `id`: somebody went on
+ * there, and what lands in this thread leaves them alone.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function wentOn(id: string): boolean {
+  const focus = document.activeElement;
+  return (
+    focus !== null &&
+    focus !== document.body &&
+    document.getElementById(id)?.contains(focus) !== true
+  );
 }
 
 /** The label of a thread's opening comment, or null for a plain one. */
@@ -1548,8 +1564,10 @@ export function ReflectionThreads({
 
   // A thread a resolve or reopen moves is drawn elsewhere: focus waits on
   // the column's heading rather than on a control that is gone.
-  const afterMove = () => {
-    threadsHeading.current?.focus();
+  const afterMove = (id: string) => {
+    if (!wentOn(id)) {
+      threadsHeading.current?.focus();
+    }
     return refresh();
   };
 
@@ -1757,14 +1775,14 @@ export function ReflectionThreads({
                           path={path}
                           thread={thread}
                           onAnswered={refresh}
-                          onResolved={afterMove}
+                          onResolved={() => afterMove(thread.id)}
                         />
                       ) : (
                         <ReopenAction
                           domain={domain}
                           path={path}
                           thread={thread}
-                          onDone={afterMove}
+                          onDone={() => afterMove(thread.id)}
                         />
                       )
                     }
@@ -1902,6 +1920,48 @@ function passageKey(anchor: SelectionAnchor): string {
   ]);
 }
 
+/**
+ * The way out of a form. A send that runs cannot be taken back, and a form
+ * that closed over it would hide its refusal, so Cancel then says why it
+ * waits instead of closing.
+ */
+function CancelForm({
+  pending,
+  onCancel,
+}: {
+  pending: boolean;
+  onCancel: () => void;
+}): ReactElement {
+  const [asked, setAsked] = useState(false);
+  if (asked && !pending) {
+    setAsked(false);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        {...waiting(pending)}
+        onClick={() => {
+          if (pending) {
+            setAsked(true);
+            return;
+          }
+          onCancel();
+        }}
+        className={BUTTON.ghost}
+      >
+        Cancel
+      </button>
+      {/* There before it has words, so that they are heard. */}
+      <span aria-live="polite" className="self-center text-caption text-muted">
+        {asked &&
+          pending &&
+          "This is being sent. The form closes once it has arrived."}
+      </span>
+    </>
+  );
+}
+
 /** Where the comment in progress is kept while the sheet is shut. */
 const COMMENT_KEY = "comment";
 
@@ -1963,7 +2023,7 @@ function CommentForm({
       <label htmlFor={field} className="text-caption">
         Your comment
       </label>
-      <LabelChip head={label.head} onRemove={label.remove} />
+      <LabelChip head={label.head} pending={pending} onRemove={label.remove} />
       <textarea
         ref={box}
         id={field}
@@ -1984,18 +2044,17 @@ function CommentForm({
         className={TEXT_AREA}
       />
       {error && <ProblemNotice error={error} className={ALERT} />}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <LabelMenu
           head={label.head}
+          pending={pending}
           onChange={label.setHead}
           onClosed={() => box.current?.focus()}
         />
-        <button type="submit" disabled={pending} className={BUTTON.primary}>
+        <button type="submit" {...waiting(pending)} className={BUTTON.primary}>
           Comment
         </button>
-        <button type="button" onClick={onCancel} className={BUTTON.ghost}>
-          Cancel
-        </button>
+        <CancelForm pending={pending} onCancel={onCancel} />
       </div>
     </form>
   );
@@ -2088,7 +2147,9 @@ function StepForm({
       <label htmlFor={id} className="text-caption">
         {label}
       </label>
-      {reply && <LabelChip head={head.head} onRemove={head.remove} />}
+      {reply && (
+        <LabelChip head={head.head} pending={pending} onRemove={head.remove} />
+      )}
       {reply ? (
         <textarea
           ref={(box) => {
@@ -2121,20 +2182,23 @@ function StepForm({
         />
       )}
       {error && <ProblemNotice error={error} className={ALERT} />}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {reply && (
           <LabelMenu
             head={head.head}
+            pending={pending}
             onChange={head.setHead}
             onClosed={() => field.current?.focus()}
           />
         )}
-        <button type="submit" disabled={pending} className={BUTTON.secondary}>
+        <button
+          type="submit"
+          {...waiting(pending)}
+          className={BUTTON.secondary}
+        >
           {button}
         </button>
-        <button type="button" onClick={onCancel} className={BUTTON.ghost}>
-          Cancel
-        </button>
+        <CancelForm pending={pending} onCancel={onCancel} />
       </div>
     </form>
   );
@@ -2301,7 +2365,7 @@ function ReopenAction({
   thread: ThreadView;
   onDone: () => Promise<unknown>;
 }): ReactElement {
-  const reopen = useMutation({
+  const reopen = useMutationOnce({
     mutationFn: () => stepThread(domain, thread.id, "reopen", { path }),
     onSuccess: () => {
       void onDone();
@@ -2311,8 +2375,9 @@ function ReopenAction({
     <>
       <button
         type="button"
-        disabled={reopen.isPending}
+        {...waiting(reopen.isPending)}
         onClick={() => {
+          if (reopen.isPending) return;
           reopen.mutate();
         }}
         className={QUIET}

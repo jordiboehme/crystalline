@@ -14,7 +14,7 @@
  * says so rather than letting somebody close it and come looking for it later.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement, RefObject } from "react";
 import { useState } from "react";
@@ -29,8 +29,9 @@ import {
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { useReturnFocus } from "../useReturnFocus";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export interface DraftLinkDialogProps {
   /** The domain the draft lives in. */
@@ -64,7 +65,7 @@ export function DraftLinkDialog({
     });
   };
 
-  const mint = useMutation({
+  const mint = useMutationOnce({
     mutationFn: () => mintDraftLink(domain, path),
     onSuccess: (made) => {
       setProblem(null);
@@ -79,7 +80,7 @@ export function DraftLinkDialog({
     },
   });
 
-  const revoke = useMutation({
+  const revoke = useMutationOnce({
     mutationFn: (id: number) => revokeDraftLink(id),
     onSuccess: refresh,
     onError: (error: Error) => {
@@ -162,8 +163,9 @@ export function DraftLinkDialog({
                   </span>
                   <button
                     type="button"
-                    disabled={revoke.isPending}
+                    {...waiting(revoke.isPending)}
                     onClick={() => {
+                      if (revoke.isPending) return;
                       revoke.mutate(link.id);
                     }}
                     className={BUTTON.secondary}
@@ -185,8 +187,9 @@ export function DraftLinkDialog({
             </button>
             <button
               type="button"
-              disabled={mint.isPending}
+              {...waiting(mint.isPending)}
               onClick={() => {
+                if (mint.isPending) return;
                 mint.mutate();
               }}
               className={BUTTON.primary}

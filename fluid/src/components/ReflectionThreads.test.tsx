@@ -1234,6 +1234,118 @@ describe("comments on a reflection", () => {
     expect(field).toHaveValue("One.");
   });
 
+  it("Answer stays focused while it runs, sends once, and Cancel says why it waits", async () => {
+    let refuse: () => void = () => undefined;
+    let sent = 0;
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads/t-00000001/answer": () => {
+        sent += 1;
+        return new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(409, "Conflict", "The thread is closed."));
+          };
+        });
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    const field = within(card).getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "question: Why at night?");
+    const send = within(card).getByRole("button", { name: "Answer" });
+    send.focus();
+    act(() => {
+      send.click();
+      send.click();
+    });
+    await waitFor(() => {
+      expect(send).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(send).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(sent).toBe(1);
+
+    // What is being sent stays as it is, and every control can be reached.
+    const remove = within(card).getByRole("button", {
+      name: "Remove the label",
+    });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(remove);
+    expect(remove).toBeVisible();
+    const menu = within(card).getByRole("button", { name: "Label" });
+    expect(menu).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(menu);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const sending = "This is being sent. The form closes once it has arrived.";
+    expect(within(card).queryByText(sending)).toBeNull();
+    const cancel = within(card).getByRole("button", { name: "Cancel" });
+    await userEvent.click(cancel);
+    expect(field).toBeVisible();
+    expect(within(card).getByText(sending)).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
+
+    await act(async () => {
+      refuse();
+      await Promise.resolve();
+    });
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "The thread is closed.",
+    );
+    expect(within(card).queryByText(sending)).toBeNull();
+    await userEvent.click(cancel);
+    expect(field).not.toBeInTheDocument();
+  });
+
+  it("a comment that is being sent is not cancelled, and Cancel says why", async () => {
+    let refuse: () => void = () => undefined;
+    let sent = 0;
+    serve([], {
+      "/domains/eng/reflection/threads": () => {
+        sent += 1;
+        return new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(409, "Conflict", "The page is gone."));
+          };
+        });
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    const form = screen.getByRole("form", { name: "New comment" });
+    const field = within(form).getByRole("textbox", { name: "Your comment" });
+    await userEvent.type(field, "One.");
+    const send = within(form).getByRole("button", { name: "Comment" });
+    await userEvent.click(send);
+    await waitFor(() => {
+      expect(send).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(send).toHaveFocus();
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(field).toHaveValue("One.");
+    expect(
+      within(form).getByText(
+        "This is being sent. The form closes once it has arrived.",
+      ),
+    ).toBeVisible();
+    expect(sent).toBe(1);
+    await act(async () => {
+      refuse();
+      await Promise.resolve();
+    });
+    // The refusal is seen, and the words are still there.
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "The page is gone.",
+    );
+    expect(field).toHaveValue("One.");
+  });
+
   it("does not close an answer whose label is all it has", async () => {
     serve([thread("t-00000001")]);
     renderApp("/d/eng/reflection/guides/deploying.md");

@@ -5,7 +5,7 @@
  * sentence is shown as the server wrote it.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -18,9 +18,10 @@ import { FOCUS_HEADING } from "../focusHeading";
 import { FOLLOWS_MOVE } from "../opened";
 import { reflectionPageRoute } from "../paths";
 import { movePageDrafts } from "../reflectionPageDrafts";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export function MoveReflectionDialog({
   domain,
@@ -59,7 +60,7 @@ export function MoveReflectionDialog({
     closedByPerson.current = true;
     onClose();
   };
-  const move = useMutation({
+  const move = useMutationOnce({
     mutationFn: () => moveReflection(domain, path, to.trim()),
     onSuccess: (receipt) => {
       moved.current = true;
@@ -182,9 +183,8 @@ export function MoveReflectionDialog({
                   </button>
                   <button
                     type="submit"
-                    disabled={
-                      move.isPending || target === "" || target === path
-                    }
+                    disabled={target === "" || target === path}
+                    {...waiting(move.isPending)}
                     className={BUTTON.primary}
                   >
                     Move page

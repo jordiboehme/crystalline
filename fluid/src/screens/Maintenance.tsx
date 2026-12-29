@@ -112,6 +112,7 @@ import {
   FIELD,
   FOCUS_RING,
   TOGGLE,
+  waiting,
 } from "../components/primitives";
 import type { ChipVariant } from "../components/primitives";
 import { focusPageHeading } from "../focusHeading";
@@ -172,9 +173,6 @@ interface Trail {
   to: string[];
   read: number;
 }
-
-/** A button that waits for its answer. It keeps the focus, so not `disabled`. */
-const WAITING = "aria-disabled:cursor-default aria-disabled:opacity-50";
 
 export default function Maintenance() {
   const sidebarAnnounces = useSidebarAnnounces();
@@ -1368,8 +1366,8 @@ function FindingRow({
           <button
             type="button"
             aria-label={`Unacknowledge: ${about}`}
-            className={`${BUTTON.ghost} ${WAITING}`}
-            aria-disabled={busy}
+            className={BUTTON.ghost}
+            {...waiting(busy)}
             onClick={() => {
               run("taken back", () =>
                 unacknowledgeFinding(
@@ -1466,15 +1464,15 @@ function FindingRow({
           <button
             type="submit"
             aria-label={`${ackLabel}: ${about}`}
-            className={`${BUTTON.secondary} ${WAITING}`}
-            aria-disabled={busy}
+            className={BUTTON.secondary}
+            {...waiting(busy)}
           >
             {ackLabel}
           </button>
           <button
             type="button"
-            className={`${BUTTON.ghost} ${WAITING}`}
-            aria-disabled={busy}
+            className={BUTTON.ghost}
+            {...waiting(busy)}
             onClick={giveUp}
           >
             Cancel
@@ -1490,8 +1488,8 @@ function FindingRow({
             <button
               type="button"
               autoFocus
-              className={`${BUTTON.destructive} ${WAITING}`}
-              aria-disabled={busy}
+              className={BUTTON.destructive}
+              {...waiting(busy)}
               onClick={() => {
                 run("deleted", () =>
                   deleteAttachment(finding.domain, attachmentPath),
@@ -1502,8 +1500,8 @@ function FindingRow({
             </button>
             <button
               type="button"
-              className={`${BUTTON.ghost} ${WAITING}`}
-              aria-disabled={busy}
+              className={BUTTON.ghost}
+              {...waiting(busy)}
               onClick={giveUp}
             >
               Cancel

@@ -61,7 +61,13 @@ import { CopyAddress } from "../components/DetailsPanel";
 import { DraftLinkDialog } from "../components/DraftLinkDialog";
 import { EngramNotFound } from "../components/EngramNotFound";
 import { Loading } from "../components/Loading";
-import { BUTTON, FOCUS_RING, TOGGLE, Tooltip } from "../components/primitives";
+import {
+  BUTTON,
+  FOCUS_RING,
+  TOGGLE,
+  Tooltip,
+  waiting,
+} from "../components/primitives";
 import { SimilarEngramsPanel } from "../components/SimilarEngramsPanel";
 import { domainSpellings } from "../domainNames";
 import type { DocumentAdapter } from "../editor/adapter";
@@ -1252,7 +1258,8 @@ function Surface({
                     onBlur={() => {
                       saveFocused.current = false;
                     }}
-                    disabled={session.saving || session.hardErrors > 0}
+                    disabled={session.hardErrors > 0}
+                    {...waiting(session.saving)}
                     className={BUTTON.secondary}
                   >
                     Save

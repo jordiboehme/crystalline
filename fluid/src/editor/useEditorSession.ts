@@ -12,7 +12,13 @@ import type { EditorView } from "@codemirror/view";
 import { keymap } from "@codemirror/view";
 import { useMutation } from "@tanstack/react-query";
 import type { RefObject } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { problemDetail } from "../api/client";
 import type { ValidateResponse } from "../api/model";
@@ -430,6 +436,13 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
     }
   }, [live, flush]);
 
+  // `isPending` is drawn a moment after the send: a second request in that
+  // moment would carry the same checksum and be refused.
+  const sent = useRef(false);
+  useLayoutEffect(() => {
+    sent.current = save.isPending;
+  });
+
   const requestSave = () => {
     if (transport === "collab") {
       // The server owns saving in a session; Mod-S and the Save button both
@@ -446,7 +459,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
     // Hard errors gate both paths a save can start from, the button and the
     // keyboard, because both call this function rather than dispatching a
     // mutation of their own: a check here is a check for either.
-    if (view && !save.isPending && hardErrors === 0) {
+    if (view && !save.isPending && !sent.current && hardErrors === 0) {
       // `docText` rather than `doc.toString()`: what goes on the wire is the
       // file's own bytes, line endings included.
       const content = docText(view.state);
@@ -454,6 +467,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
         return;
       }
       setNotice(null);
+      sent.current = true;
       save.mutate({ content, token: checksum });
     }
   };

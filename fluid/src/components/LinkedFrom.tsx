@@ -35,7 +35,7 @@ import type { InboundRefHit } from "../api/inbound";
 import { inboundTitlesQuery } from "../api/inboundTitles";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramRoute } from "../paths";
-import { BUTTON, FOCUS_RING, RAIL_LABEL } from "./primitives";
+import { BUTTON, FOCUS_RING, RAIL_LABEL, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 /** How many rows show before "Show all N". */
@@ -187,8 +187,9 @@ export function LinkedFrom({
             <button
               type="button"
               className={`${BUTTON.ghost} -ml-2 mt-1`}
-              disabled={inbound.isFetchingNextPage}
+              {...waiting(inbound.isFetchingNextPage)}
               onClick={() => {
+                if (inbound.isFetchingNextPage) return;
                 if (capped && rows.length > LINKED_FROM_SHOWN) {
                   setAll(true);
                 } else {

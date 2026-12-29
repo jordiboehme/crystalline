@@ -32,7 +32,7 @@ import { stripSnippetMarkup } from "../snippet";
 import EndOfLine from "./EndOfLine";
 import { Loading } from "./Loading";
 import { Marked } from "./Marked";
-import { BUTTON, Chip, statusVariant } from "./primitives";
+import { BUTTON, Chip, statusVariant, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 /**
@@ -347,9 +347,10 @@ export function EngramList({
           </div>
           <button
             type="button"
-            disabled={isFetchingNextPage}
+            {...waiting(isFetchingNextPage)}
             className={BUTTON.secondary}
             onClick={() => {
+              if (isFetchingNextPage) return;
               scroller.current?.focus();
               void fetchNextPage();
             }}

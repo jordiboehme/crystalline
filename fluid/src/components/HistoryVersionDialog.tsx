@@ -8,7 +8,7 @@
  * opened: a page that changed since is not written.
  */
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement, ReactNode, RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -29,6 +29,7 @@ import type { MergeViewProps } from "./MergeView";
 import { BUTTON, CHROME_LINK, FOCUS_RING, TOGGLE } from "./primitives";
 import { PROBLEM_BOX, ProblemNotice } from "./ProblemNotice";
 import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const MergeView = lazyPart<MergeViewProps>(() =>
   import("./MergeView").then((module) => ({ default: module.MergeView })),
@@ -98,7 +99,7 @@ export default function HistoryVersionDialog({
     null,
   );
   const dialog = useRef<HTMLDivElement>(null);
-  const restore = useMutation({
+  const restore = useMutationOnce({
     mutationFn: () =>
       restoreVersion(domain, page, row.commit, row.page, checksum),
     onSuccess: onDone,
@@ -432,7 +433,7 @@ function Question({
           type="button"
           // Not `disabled`: that would drop the keyboard's place.
           aria-disabled={pending}
-          className={`${BUTTON.secondary} aria-disabled:opacity-50`}
+          className={BUTTON.secondary}
           onClick={() => {
             if (!pending) onNo();
           }}
@@ -443,7 +444,7 @@ function Question({
           ref={yes}
           type="button"
           aria-disabled={pending}
-          className={`${BUTTON.primary} aria-disabled:opacity-50`}
+          className={BUTTON.primary}
           // This button lies where the one that asked was and has the focus,
           // so the rest of a double click, a double tap or a held key lands
           // here. None of them is an answer.

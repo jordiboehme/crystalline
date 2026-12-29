@@ -28,7 +28,7 @@
  * by keyboard, so its reason is heard. The way out never needs a repository.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
 
@@ -36,10 +36,11 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import type { FoldChoice, PlannedActor, ReviewPlan } from "../api/review";
 import { enableReview, fetchReviewPlan, leaveReview } from "../api/review";
 import { useAuth } from "../auth/AuthContext";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { displayFrom, personLabel } from "../people";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** Why a control is disabled on an instance that serves reads only. */
 const READ_ONLY_REASON =
@@ -109,13 +110,13 @@ export function ReviewModeCard({
     void refreshAfterWrite(queryClient, { queryKey: DOMAINS_QUERY_KEY });
   }
 
-  const enable = useMutation({
+  const enable = useMutationOnce({
     mutationFn: () => enableReview(domain),
     onSuccess: settled,
     onError: (error: Error) => setProblem(error),
   });
 
-  const ask = useMutation({
+  const ask = useMutationOnce({
     mutationFn: () => fetchReviewPlan(domain),
     onSuccess: (answer) => {
       setProblem(null);
@@ -129,7 +130,7 @@ export function ReviewModeCard({
     onError: (error: Error) => setProblem(error),
   });
 
-  const leave = useMutation({
+  const leave = useMutationOnce({
     mutationFn: () => leaveReview(domain, choices),
     onSuccess: settled,
     onError: (error: Error) => setProblem(error),
@@ -150,9 +151,9 @@ export function ReviewModeCard({
         {!reviewing && (
           <button
             type="button"
-            className={`${BUTTON.secondary} mt-3 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
-            disabled={readOnly || enable.isPending}
-            aria-disabled={unconnected || undefined}
+            className={`${BUTTON.secondary} mt-3 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+            disabled={readOnly}
+            {...waiting(unconnected || enable.isPending)}
             aria-describedby={
               readOnly
                 ? `${headingId}-read-only`
@@ -161,7 +162,7 @@ export function ReviewModeCard({
                   : undefined
             }
             onClick={() => {
-              if (!unconnected) {
+              if (!unconnected && !enable.isPending) {
                 enable.mutate();
               }
             }}
@@ -174,9 +175,13 @@ export function ReviewModeCard({
           <button
             type="button"
             className={`${BUTTON.secondary} mt-3`}
-            disabled={readOnly || ask.isPending}
+            disabled={readOnly}
+            {...waiting(ask.isPending)}
             aria-describedby={readOnly ? `${headingId}-read-only` : undefined}
-            onClick={() => ask.mutate()}
+            onClick={() => {
+              if (ask.isPending) return;
+              ask.mutate();
+            }}
           >
             Take review mode off
           </button>
@@ -302,11 +307,15 @@ export function ReviewModeCard({
               <button
                 type="button"
                 className={BUTTON.destructive}
-                disabled={readOnly || leave.isPending}
+                disabled={readOnly}
+                {...waiting(leave.isPending)}
                 aria-describedby={
                   readOnly ? `${headingId}-read-only` : undefined
                 }
-                onClick={() => leave.mutate()}
+                onClick={() => {
+                  if (leave.isPending) return;
+                  leave.mutate();
+                }}
               >
                 Take review mode off
               </button>

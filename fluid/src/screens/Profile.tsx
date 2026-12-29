@@ -102,6 +102,7 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
+  waiting,
 } from "../components/primitives";
 import { DestructiveAction } from "../components/DestructiveAction";
 import { formatDay } from "../format";
@@ -120,6 +121,7 @@ import { grantEndedText } from "./grantEnded";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** How often the identity is asked again while a device flow is running. */
 const POLL_MS = 3000;
@@ -130,9 +132,6 @@ const CONNECT_BUTTON = `${CONTROL_HEIGHT} ${BUTTON.primary}`;
 const SECONDARY_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 
 const DANGER_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
-
-/** The face of a button that keeps the focus while its request runs. */
-const HELD = "aria-disabled:cursor-default aria-disabled:opacity-50";
 
 /** A cell on the line of its row's buttons, higher when its text wraps. */
 const CELL = "flex min-h-8 items-center";
@@ -201,7 +200,7 @@ function DisplayNameForm({ user }: { user: User }) {
   const [display, setDisplay] = useState(user.display);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const save = useMutation({
+  const save = useMutationOnce({
     mutationFn: (next: string) => patchMyProfile({ display: next }),
     onSuccess: (saved) => {
       queryClient.setQueryData<MeResponse>(ME_QUERY_KEY, (me) =>
@@ -223,6 +222,7 @@ function DisplayNameForm({ user }: { user: User }) {
         className="flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (save.isPending || display === user.display) return;
           setNotice(null);
           save.mutate(display);
         }}
@@ -248,7 +248,8 @@ function DisplayNameForm({ user }: { user: User }) {
         <button
           type="submit"
           aria-label="Save display name"
-          disabled={save.isPending || display === user.display}
+          disabled={display === user.display}
+          {...waiting(save.isPending)}
           className={SECONDARY_BUTTON}
         >
           Save
@@ -471,7 +472,7 @@ function GithubLinkPanel({
     enabled: sharer && !link.linked,
     retry: false,
   });
-  const forget = useMutation({
+  const forget = useMutationOnce({
     retry: false,
     mutationFn: disconnectMyGithubIdentity,
     onMutate: () => {
@@ -497,7 +498,7 @@ function GithubLinkPanel({
   const olderSignIn = sharer && !link.linked && older.data?.connected === true;
   const olderLogin = older.data?.login ?? null;
 
-  const connect = useMutation({
+  const connect = useMutationOnce({
     // Never retried: each start mints a state, and a second one would leave
     // a link nobody finishes taking up a slot.
     retry: false,
@@ -529,7 +530,7 @@ function GithubLinkPanel({
     },
   });
 
-  const unlink = useMutation({
+  const unlink = useMutationOnce({
     retry: false,
     mutationFn: unlinkMyGithubLink,
     onMutate: () => {
@@ -607,8 +608,9 @@ function GithubLinkPanel({
               stale === null && (
                 <button
                   type="button"
-                  disabled={connect.isPending}
+                  {...waiting(connect.isPending)}
                   onClick={() => {
+                    if (connect.isPending) return;
                     connect.mutate();
                   }}
                   className={CONNECT_BUTTON}
@@ -703,7 +705,7 @@ function SsoIdentityCard({ user }: { user: User }) {
     queryFn: fetchIdentityLinks,
   });
 
-  const unlink = useMutation({
+  const unlink = useMutationOnce({
     mutationFn: (issuer: string) => unlinkIdentity(issuer),
     onMutate: () => {
       setNotice(null);
@@ -724,7 +726,7 @@ function SsoIdentityCard({ user }: { user: User }) {
     },
   });
 
-  const link = useMutation({
+  const link = useMutationOnce({
     // Never retried: the POST records a pending link server side, and a second
     // one would leave a journey nobody finishes taking up a slot.
     retry: false,
@@ -846,8 +848,9 @@ function SsoIdentityCard({ user }: { user: User }) {
         <div>
           <button
             type="button"
-            disabled={link.isPending}
+            {...waiting(link.isPending)}
             onClick={() => {
+              if (link.isPending) return;
               link.mutate();
             }}
             className={CONNECT_BUTTON}
@@ -919,7 +922,7 @@ function IdentityPanel() {
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_IDENTITY_KEY });
 
-  const connect = useMutation({
+  const connect = useMutationOnce({
     mutationFn: startMyGithubIdentityDevice,
     onSuccess: () => {
       setNotice(null);
@@ -933,7 +936,7 @@ function IdentityPanel() {
     },
   });
 
-  const withToken = useMutation({
+  const withToken = useMutationOnce({
     /*
       A closure over the field rather than the token passed to `mutate`, for
       the reason the settings screen spells out: what is passed to `mutate`
@@ -955,7 +958,7 @@ function IdentityPanel() {
     },
   });
 
-  const forget = useMutation({
+  const forget = useMutationOnce({
     mutationFn: disconnectMyGithubIdentity,
     onSuccess: (gone) => {
       // A warning means the disconnect unlinked through the GitHub App and
@@ -1037,8 +1040,9 @@ function IdentityPanel() {
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={connect.isPending}
+                {...waiting(connect.isPending)}
                 onClick={() => {
+                  if (connect.isPending) return;
                   connect.mutate();
                 }}
                 className={CONNECT_BUTTON}
@@ -1065,6 +1069,7 @@ function IdentityPanel() {
               className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
               onSubmit={(event) => {
                 event.preventDefault();
+                if (withToken.isPending) return;
                 // No argument: the mutation reads the field itself, so the token
                 // never becomes a variable anything keeps.
                 withToken.mutate();
@@ -1091,7 +1096,7 @@ function IdentityPanel() {
               </div>
               <button
                 type="submit"
-                disabled={withToken.isPending}
+                {...waiting(withToken.isPending)}
                 className={SECONDARY_BUTTON}
               >
                 Connect with token
@@ -1210,8 +1215,9 @@ function Disconnect({
         ref={trigger}
         type="button"
         aria-expanded={confirming}
-        disabled={pending}
+        {...waiting(pending)}
         onClick={() => {
+          if (pending) return;
           setConfirming(true);
         }}
         className={DANGER_BUTTON}
@@ -1316,7 +1322,7 @@ export function AgentAccessCard() {
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: MCP_TOKENS_KEY });
 
-  const issue = useMutation({
+  const issue = useMutationOnce({
     // Never retried: the client default inherits `retry: 1` for anything but
     // a 4xx, which is right for a query and wrong here - a POST that reached
     // the server and committed, then failed on the way back (a dropped
@@ -1533,7 +1539,7 @@ export function AgentAccessCard() {
         <button
           type="submit"
           aria-disabled={issue.isPending}
-          className={`${CONNECT_BUTTON} ${HELD}`}
+          className={CONNECT_BUTTON}
         >
           Issue token
         </button>
@@ -1640,7 +1646,7 @@ function TokenRow({
                 if (busy) return;
                 question.ask("rotate", event);
               }}
-              className={`${SECONDARY_BUTTON} ${HELD}`}
+              className={SECONDARY_BUTTON}
             >
               Rotate
             </button>
@@ -1653,7 +1659,7 @@ function TokenRow({
                 if (busy) return;
                 question.ask("revoke", event);
               }}
-              className={`${DANGER_BUTTON} ${HELD}`}
+              className={DANGER_BUTTON}
             >
               Revoke
             </button>
@@ -1971,7 +1977,7 @@ function GrantRow({
               }
               setConfirming(true);
             }}
-            className={`${DANGER_BUTTON} aria-disabled:cursor-default aria-disabled:opacity-50`}
+            className={DANGER_BUTTON}
           >
             Revoke
           </button>
@@ -1989,7 +1995,7 @@ function GrantRow({
                   setConfirming(false);
                   onRevoke();
                 }}
-                className={`${DANGER_BUTTON} aria-disabled:cursor-default aria-disabled:opacity-50`}
+                className={DANGER_BUTTON}
               >
                 Confirm revoke
               </button>

@@ -8,7 +8,7 @@
 
 import type { ReactElement } from "react";
 
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
 const ALERT_CLASSES =
@@ -60,8 +60,11 @@ export function DiscardConfirm({
         <button
           type="button"
           autoFocus
-          disabled={pending}
-          onClick={onConfirm}
+          {...waiting(pending)}
+          onClick={() => {
+            if (pending) return;
+            onConfirm();
+          }}
           className={BUTTON.destructive}
         >
           Confirm discard

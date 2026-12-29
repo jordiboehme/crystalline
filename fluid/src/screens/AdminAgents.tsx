@@ -50,6 +50,7 @@ import {
   ShownOnce,
   TableInstant,
 } from "./AdminParts";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** What the create button says while `auth.mcp` is off. */
 const NEEDS_AUTH_MCP =
@@ -74,8 +75,8 @@ const LOOPS: readonly { value: AgentLoops; label: string }[] = [
   { value: "evolve", label: "Evolve" },
 ];
 
-const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
-const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary}`;
+const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
 
 /**
@@ -280,7 +281,7 @@ function CreateAgent({
   const nameInput = useRef<HTMLInputElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const [problem, setProblem] = useState<Notice | null>(null);
-  const create = useMutation({
+  const create = useMutationOnce({
     // Never retried: a POST that committed and then lost its answer would
     // make a second token nobody ever sees.
     retry: false,
@@ -528,7 +529,7 @@ function AgentCard({
     answer?.at === at ? answer.notice : null;
   const [issued, setIssued] = useState<ShownToken[]>([]);
   const issueButton = useRef<HTMLButtonElement>(null);
-  const issue = useMutation({
+  const issue = useMutationOnce({
     retry: false,
     onMutate: () => {
       setAnswer(null);

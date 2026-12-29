@@ -34,6 +34,7 @@ import { ShownOnce } from "../screens/AdminParts";
 import { DestructiveAction } from "./DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The levels a link may give here. */
 const LEVELS: readonly { value: MemberLevel; label: string }[] = [
@@ -43,7 +44,7 @@ const LEVELS: readonly { value: MemberLevel; label: string }[] = [
 ];
 
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
-const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary}`;
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 
 /** The name a link goes by: its label, or its number. */
@@ -77,7 +78,7 @@ export function DomainInvites({
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: INVITES_KEY });
 
-  const create = useMutation({
+  const create = useMutationOnce({
     // Never retried: a POST that committed and lost its answer would hold a
     // pending place with a link nobody sees.
     retry: false,

@@ -11,7 +11,7 @@
  * visit's first paint for a feature most loads never touch.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
@@ -28,11 +28,12 @@ import {
   withHouseCounts,
 } from "../suggestions";
 import type { CreateEngramDialogProps } from "./CreateEngramDialog";
-import { BUTTON, Field } from "./primitives";
+import { BUTTON, Field, waiting } from "./primitives";
 import { SuggestInput, suggestionsAreOpen } from "./SuggestInput";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -76,7 +77,7 @@ export default function CreateEngramDialogBody({
     queryFn: () => fetchVocabulary(domain),
   });
 
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () => {
       const tagList = tags
         .split(",")
@@ -272,7 +273,8 @@ export default function CreateEngramDialogBody({
               */}
               <button
                 type="submit"
-                disabled={title.trim() === "" || create.isPending}
+                disabled={title.trim() === ""}
+                {...waiting(create.isPending)}
                 className={BUTTON.primary}
               >
                 Create

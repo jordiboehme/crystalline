@@ -30,12 +30,8 @@ import type { ReactNode } from "react";
 
 import type { TagCount } from "../api/vocabulary";
 import { SUGGESTED_STATUSES, SUGGESTED_TYPES } from "../filters";
-import { BUTTON, FOCUS_RING } from "./primitives";
+import { BUTTON, FIELD, FOCUS_RING } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
-
-/** The classes every text-ish input and select in a filter bar shares. */
-export const FIELD_CLASSES =
-  "h-8 rounded border border-slate-300 bg-white px-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 
 /** The classes every chip shares, on or off. */
 const CHIP_CLASSES =
@@ -108,7 +104,7 @@ export function FilterFields({
           onChange={(event) => {
             setType(event.target.value);
           }}
-          className={`w-40 ${FIELD_CLASSES}`}
+          className={`w-40 ${FIELD}`}
         />
         <datalist id="filter-types">
           {SUGGESTED_TYPES.map((value) => (
@@ -124,7 +120,7 @@ export function FilterFields({
           onChange={(event) => {
             setStatus(event.target.value);
           }}
-          className={`w-40 ${FIELD_CLASSES}`}
+          className={`w-40 ${FIELD}`}
         />
         <datalist id="filter-statuses">
           {SUGGESTED_STATUSES.map((value) => (
@@ -141,7 +137,7 @@ export function FilterFields({
             onChange={(event) => {
               setAfter(event.target.value);
             }}
-            className={`w-40 ${FIELD_CLASSES}`}
+            className={`w-40 ${FIELD}`}
           />
         </Field>
       )}
@@ -330,7 +326,7 @@ export function TagChips({
                   onChange={(event) => {
                     setFilter(event.target.value);
                   }}
-                  className="h-6 w-36 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  className={`h-6 w-36 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-900 ${FOCUS_RING}`}
                 />
                 {!narrowing && hidden > 0 && (
                   <button

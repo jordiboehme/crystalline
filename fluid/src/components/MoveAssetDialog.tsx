@@ -7,7 +7,7 @@
  * Lazy: the reading page loads it the first time a curator presses Move.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -17,10 +17,11 @@ import type { AssetMoveReceipt } from "../api/reflection";
 import { moveReflectionAsset, reflectionAssetsKey } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { focusPageHeading } from "../focusHeading";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** "Moved. 2 links updated.", with one link said as one. */
 function movedText(links: number): string {
@@ -80,7 +81,7 @@ export function MoveAssetDialog({
   const field = useId();
   const queryClient = useQueryClient();
   const closeButton = useRef<HTMLButtonElement | null>(null);
-  const move = useMutation({
+  const move = useMutationOnce({
     mutationFn: () =>
       moveReflectionAsset(domain, path, ASSETS_PREFIX + to.trim()),
     onSuccess: (answer) => {
@@ -147,7 +148,8 @@ export function MoveAssetDialog({
               <input
                 id={field}
                 value={to}
-                readOnly={receipt !== null}
+                // The path that is being sent stays: a change drops the answer.
+                readOnly={receipt !== null || move.isPending}
                 onChange={(e) => {
                   setTo(e.target.value);
                   // The last refusal was about another path.
@@ -205,7 +207,8 @@ export function MoveAssetDialog({
                   </button>
                   <button
                     type="submit"
-                    disabled={move.isPending || !sendable}
+                    disabled={!sendable}
+                    {...waiting(move.isPending)}
                     className={BUTTON.primary}
                   >
                     Move file

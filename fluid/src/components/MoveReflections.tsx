@@ -108,7 +108,7 @@ export function MoveReflections({
                     dispatch({ type: "check", order: domains });
                   }
                 }}
-                className={`${CONTROL_HEIGHT} ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+                className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
               >
                 Check selected
               </button>

@@ -6,7 +6,7 @@
  * deliberate yes. Cancel, Escape and a click outside share nothing.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement, RefObject } from "react";
 import { useRef } from "react";
@@ -16,11 +16,12 @@ import {
   reflectionReviewKey,
 } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { focusSection } from "../useHashTarget";
 import { useReturnFocus } from "../useReturnFocus";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export function DiscloseDialog({
   domain,
@@ -45,7 +46,7 @@ export function DiscloseDialog({
   // goes away with the next read, and the focus goes to its section instead.
   const shared = useRef(false);
   const queryClient = useQueryClient();
-  const share = useMutation({
+  const share = useMutationOnce({
     mutationFn: () => discloseReflectionSection(domain, path, section, basis),
     onSuccess: () => {
       void refreshAfterWrite(queryClient, {
@@ -107,8 +108,9 @@ export function DiscloseDialog({
             </button>
             <button
               type="button"
-              disabled={share.isPending}
+              {...waiting(share.isPending)}
               onClick={() => {
+                if (share.isPending) return;
                 share.mutate();
               }}
               className={BUTTON.destructive}

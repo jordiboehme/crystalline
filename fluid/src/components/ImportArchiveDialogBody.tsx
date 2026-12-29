@@ -22,7 +22,7 @@
  * never imports anything - which is nearly all of them.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
@@ -38,10 +38,11 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
 import { useReturnFocus } from "../useReturnFocus";
 import type { ImportArchiveDialogProps } from "./ImportArchiveDialog";
-import { BUTTON, Chip, FIELD } from "./primitives";
+import { BUTTON, Chip, FIELD, waiting } from "./primitives";
 import type { ChipVariant } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** What happens to an entry whose path or permalink is already taken. */
 type Policy = "skip" | "overwrite";
@@ -119,7 +120,7 @@ export default function ImportArchiveDialogBody({
   const step: "pick" | "previewed" | "done" =
     result !== null ? "done" : preview !== null ? "previewed" : "pick";
 
-  const dryRun = useMutation({
+  const dryRun = useMutationOnce({
     mutationFn: async (chosen: File) =>
       previewArchive(domain, await chosen.arrayBuffer()),
     // Both callbacks take the file the call was made with and drop the answer
@@ -143,7 +144,7 @@ export default function ImportArchiveDialogBody({
     },
   });
 
-  const write = useMutation({
+  const write = useMutationOnce({
     mutationFn: async (chosen: File) =>
       importArchive(domain, await chosen.arrayBuffer(), policy),
     onSuccess: (report) => {
@@ -296,9 +297,10 @@ export default function ImportArchiveDialogBody({
                 <>
                   <button
                     type="button"
-                    disabled={file === null || busy}
+                    disabled={file === null}
+                    {...waiting(busy)}
                     onClick={() => {
-                      if (file !== null) {
+                      if (file !== null && !busy) {
                         setProblem(null);
                         dryRun.mutate(file);
                       }
@@ -314,9 +316,10 @@ export default function ImportArchiveDialogBody({
                   */}
                   <button
                     type="button"
-                    disabled={file === null || preview === null || busy}
+                    disabled={file === null || preview === null}
+                    {...waiting(busy)}
                     onClick={() => {
-                      if (file !== null) {
+                      if (file !== null && !busy) {
                         setProblem(null);
                         write.mutate(file);
                       }

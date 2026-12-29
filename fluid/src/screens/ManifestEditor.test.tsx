@@ -871,26 +871,34 @@ describe("the MANIFEST editor and a changed domain name", () => {
     });
   });
 
-  it("gives the focus to the text while Save cannot take it", async () => {
+  it("Save has the focus again while it saves, and sends once", async () => {
     let answer: (value: unknown) => void = () => undefined;
+    let sent = 0;
     const waits = new Promise((resolve) => {
       answer = resolve;
     });
     serveNamed({
       "/domains/eng/manifest": (_path, init) =>
-        init?.method === "PUT" ? waits : manifestResponse({ markdown: NAMED }),
+        init?.method === "PUT"
+          ? ((sent += 1), waits)
+          : manifestResponse({ markdown: NAMED }),
     });
     const { dialog } = await openDialog();
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Save without renaming" }),
     );
+    const save = await screen.findByRole("button", { name: "Save" });
     await waitFor(() => {
-      expect(screen.getByLabelText("MANIFEST source")).toHaveFocus();
+      expect(save).toHaveFocus();
+      expect(save).toHaveAttribute("aria-disabled", "true");
     });
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(sent).toBe(1);
     answer(manifestResponse({ markdown: NAMED, checksum: "m2" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+      expect(save).not.toHaveAttribute("aria-disabled");
     });
+    expect(save).toHaveFocus();
   });
 
   it("a second press on Save without renaming does not stop Save and leave", async () => {

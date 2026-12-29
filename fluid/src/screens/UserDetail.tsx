@@ -44,6 +44,7 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
+  waiting,
 } from "../components/primitives";
 import { ReflectionLevelSelect } from "../components/ReflectionLevelSelect";
 import { raiseForNone } from "../components/reflectionLevels";
@@ -60,8 +61,6 @@ import { DestructiveAction } from "../components/DestructiveAction";
 import { useQuestion } from "../useQuestion";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
-/** A button that keeps the focus while it is held back. */
-const HELD = `${SECONDARY} aria-disabled:cursor-default aria-disabled:opacity-50`;
 const DANGER = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
 const TERM = "text-xs text-slate-500 dark:text-slate-400";
 
@@ -697,7 +696,7 @@ function AccountFields({
                   question.ask("deactivate", event);
                 }
               }}
-              className={HELD}
+              className={SECONDARY}
             >
               {account.disabled ? "Reactivate" : "Deactivate"}
             </button>
@@ -762,7 +761,7 @@ function AccountFields({
               type="submit"
               aria-label={`Set password for ${account.name}`}
               aria-disabled={resettingNow}
-              className={HELD}
+              className={SECONDARY}
             >
               Set
             </button>
@@ -777,7 +776,7 @@ function AccountFields({
                 closeReset();
                 onResetToggled();
               }}
-              className={HELD}
+              className={SECONDARY}
             >
               Cancel
             </button>
@@ -946,10 +945,18 @@ function WriteList({
   onSave: (list: string[] | null) => Promise<unknown>;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const sent = useRef(false);
   function save(list: string[] | null) {
-    onSave(list).catch((error: Error) => {
-      focusRefused(input.current, error, 422);
-    });
+    // `saving` is drawn a moment after the send.
+    if (saving || sent.current) return;
+    sent.current = true;
+    onSave(list)
+      .catch((error: Error) => {
+        focusRefused(input.current, error, 422);
+      })
+      .finally(() => {
+        sent.current = false;
+      });
   }
   const storedText = (stored ?? []).join(", ");
   const [text, setText] = useState(storedText);
@@ -973,6 +980,7 @@ function WriteList({
       className="flex flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
+        if (saving || unchanged) return;
         save(entries.length === 0 ? null : entries);
       }}
     >
@@ -1001,7 +1009,8 @@ function WriteList({
             <button
               type="submit"
               aria-label={`Save write list for ${name}`}
-              disabled={saving || unchanged}
+              disabled={unchanged}
+              {...waiting(saving)}
               className={SECONDARY}
             >
               Save
@@ -1010,7 +1019,7 @@ function WriteList({
               <button
                 type="button"
                 aria-label={`Remove the write list of ${name}`}
-                disabled={saving}
+                {...waiting(saving)}
                 onClick={() => {
                   save(null);
                 }}

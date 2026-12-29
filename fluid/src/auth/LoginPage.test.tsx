@@ -20,6 +20,7 @@ import {
   renderApp,
   userFixture,
 } from "../test/harness";
+import { defined } from "../test/assert";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -347,7 +348,7 @@ describe("the login screen", () => {
     expect(probeCount()).toBe(1);
   });
 
-  it("disables the submit button while the attempt is in flight", async () => {
+  it("Log in stays focused while it runs and sends once", async () => {
     let release = () => {};
     const pending = new Promise<never>((_resolve, reject) => {
       release = () => {
@@ -360,18 +361,42 @@ describe("the login screen", () => {
       "/auth/me": () => meResponse(),
       "/auth/login": () => pending,
     });
+    const sent = () =>
+      apiMock.mock.calls.filter(([path]) => path === "/auth/login").length;
 
     renderApp("/login");
-    await signIn();
-
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Name"), "ada");
+    const password = screen.getByLabelText("Password");
+    await user.type(password, "hunter2");
     const submit = screen.getByRole("button", { name: "Log in" });
-    await waitFor(() => {
-      expect(submit).toBeDisabled();
+    submit.focus();
+    // Twice before the page is drawn again, then twice while it waits.
+    const form = defined(submit.closest("form") ?? undefined, "form");
+    act(() => {
+      form.requestSubmit();
+      form.requestSubmit();
     });
+    await waitFor(() => {
+      expect(submit).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(submit).toHaveFocus();
+    await user.keyboard("{Enter}{Enter}");
+    // Enter in a field sends the form too.
+    await user.type(password, "{Enter}");
+    expect(sent()).toBe(1);
 
+    submit.focus();
     release();
     await waitFor(() => {
-      expect(submit).toBeEnabled();
+      expect(submit).not.toHaveAttribute("aria-disabled");
+    });
+    expect(submit).toHaveFocus();
+    expect(submit).toBeEnabled();
+    // And it sends again.
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(sent()).toBe(2);
     });
   });
 

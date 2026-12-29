@@ -19,7 +19,6 @@
 
 import {
   keepPreviousData,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -57,6 +56,7 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
+  waiting,
 } from "../components/primitives";
 import { ReflectionLevelSelect } from "../components/ReflectionLevelSelect";
 import { reflectionAfter } from "../components/reflectionLevels";
@@ -79,6 +79,7 @@ import {
 } from "./usersQuery";
 import { personLabelWithLogin } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const DANGER_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
@@ -229,7 +230,7 @@ function UsersScreen() {
     rows: BulkResult[];
   } | null>(null);
 
-  const bulk = useMutation({
+  const bulk = useMutationOnce({
     mutationFn: bulkUsers,
     onMutate: () => {
       setBulkProblem(null);
@@ -1025,8 +1026,9 @@ function BulkBar({
         <span className="font-medium">{accountsWord(count)} selected</span>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("deactivate");
           }}
           className={SECONDARY}
@@ -1035,8 +1037,9 @@ function BulkBar({
         </button>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("reactivate");
           }}
           className={SECONDARY}
@@ -1063,8 +1066,9 @@ function BulkBar({
         </select>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("role");
           }}
           className={SECONDARY}
@@ -1092,8 +1096,9 @@ function BulkBar({
           <button
             type="button"
             autoFocus
-            disabled={pending}
+            {...waiting(pending)}
             onClick={() => {
+              if (pending) return;
               // The confirm goes away: the focus waits on the bar's first
               // button until the results take it.
               firstStep.current?.querySelector("button")?.focus();
@@ -1212,7 +1217,7 @@ function EndDraftsForm({
   const ready = name.trim() !== "" && confirmation === name;
   const nameInput = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const end = useMutation({
+  const end = useMutationOnce({
     mutationFn: discardUserDrafts,
     onMutate: () => {
       setNotice(null);
@@ -1258,7 +1263,7 @@ function EndDraftsForm({
         className="mt-4 flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!ready) {
+          if (!ready || end.isPending) {
             return;
           }
           end.mutate(name);
@@ -1296,7 +1301,8 @@ function EndDraftsForm({
         <Answer notice={notice} />
         <button
           type="submit"
-          disabled={end.isPending || !ready}
+          disabled={!ready}
+          {...waiting(end.isPending)}
           className={DANGER_BUTTON}
         >
           End these drafts
@@ -1341,7 +1347,7 @@ function CreateForm({
   // Beside the mutation and not in its variables: the mutation cache keeps
   // those after the answer.
   const sentPassword = useRef("");
-  const add = useMutation({
+  const add = useMutationOnce({
     mutationFn: (body: Omit<CreateUserBody, "password">) =>
       createUser({ ...body, password: sentPassword.current }),
     onMutate: () => {
@@ -1507,7 +1513,7 @@ function CreateForm({
         */}
         <button
           type="submit"
-          disabled={add.isPending}
+          {...waiting(add.isPending)}
           className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
         >
           Add user

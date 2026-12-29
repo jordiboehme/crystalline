@@ -29,7 +29,7 @@
  * next: the server pulls every team domain on its own schedule.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X } from "lucide-react";
 import type { ReactElement } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -46,10 +46,11 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { isMissing } from "../domainRights";
 import { formatInstant, plural, relativeTime } from "../format";
 import { ConflictDialog } from "./ConflictDialog";
-import { BUTTON, FOCUS_RING } from "./primitives";
+import { BUTTON, FOCUS_RING, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /**
  * The warning face, for the one thing here that is neither fine nor a failure:
@@ -118,7 +119,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
     retry: false,
   });
 
-  const pull = useMutation({
+  const pull = useMutationOnce({
     mutationKey: syncPullKey(domain),
     mutationFn: () => syncDomain(domain),
     onSuccess: () => {
@@ -170,8 +171,9 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
         {sync?.maySync === true && (
           <button
             type="button"
-            disabled={pull.isPending}
+            {...waiting(pull.isPending)}
             onClick={() => {
+              if (pull.isPending) return;
               setProblem(null);
               pull.mutate();
             }}

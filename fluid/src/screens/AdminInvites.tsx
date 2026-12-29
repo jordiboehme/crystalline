@@ -53,6 +53,7 @@ import {
 } from "./AdminParts";
 import { PersonName } from "../components/PersonName";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The roles a link may give an account it makes: every one below admin. */
 const ROLES: readonly { value: Role; label: string }[] = [
@@ -71,7 +72,7 @@ const LEVELS: readonly { value: MemberLevel; label: string }[] = [
 /** Which links the list shows. */
 type Show = "current" | "revoked" | "expired";
 
-const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary}`;
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
 
 /** A link shown once, and the invite it belongs to. */
@@ -268,7 +269,7 @@ function CreateInvite({
   );
   const [problem, setProblem] = useState<Notice | null>(null);
   const makeButton = useRef<HTMLButtonElement>(null);
-  const create = useMutation({
+  const create = useMutationOnce({
     // Never retried: a POST that committed and then lost its answer would
     // hold a pending place with a link nobody ever sees.
     retry: false,

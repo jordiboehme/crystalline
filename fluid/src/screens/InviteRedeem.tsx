@@ -22,7 +22,7 @@
  *   first case; without one there is nothing to offer but to sign in.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -46,6 +46,7 @@ import { formatInstant } from "../format";
 import { domainRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** What every bad link reads, whatever made it bad. */
 export const INVALID_LINK = "This invite link is not valid any more.";
@@ -69,7 +70,7 @@ const LEVEL_WORDS: Record<MemberLevel, string> = {
 
 const ALERT =
   "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200";
-const SUBMIT = `py-2 text-center ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const SUBMIT = `py-2 text-center ${BUTTON.primary}`;
 
 /**
  * Whether the server says the link itself is bad: unknown, used or over. An
@@ -251,7 +252,7 @@ function WayIn({
   onRedeemed: (answer: RedeemResponse) => void;
   onProblem: (problem: Error | string | null) => void;
 }) {
-  const accept = useMutation({
+  const accept = useMutationOnce({
     // Never retried: a redemption is single use.
     retry: false,
     mutationFn: () => redeemInvite({ token }),
@@ -353,7 +354,7 @@ function NewAccount({
   const [login, setLogin] = useState("");
   const [display, setDisplay] = useState("");
   const [password, setPassword] = useState("");
-  const create = useMutation({
+  const create = useMutationOnce({
     retry: false,
     mutationFn: () =>
       redeemInvite({
@@ -460,7 +461,7 @@ function ExistingAccount({
   const { login } = useAuth();
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const join = useMutation({
+  const join = useMutationOnce({
     retry: false,
     mutationFn: async () => {
       onJoining(true);

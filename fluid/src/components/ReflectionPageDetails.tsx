@@ -33,7 +33,7 @@
  * ({@link RetiredBanner}) with Restore and Delete.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -62,9 +62,11 @@ import {
   FOCUS_RING,
   PHONE_TARGET,
   RAIL_LABEL,
+  waiting,
 } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useGithubHistory } from "./useGithubHistory";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The freshness presets the panel offers, as the server reads them. */
 const PRESETS: readonly { value: string; label: string }[] = [
@@ -362,7 +364,7 @@ function SettingsForm({
   };
   const pending = settingsChanges(base, wanted);
   const dirty = Object.keys(pending).length > 0;
-  const save = useMutation({
+  const save = useMutationOnce({
     mutationFn: () => setReflectionSettings(domain, path, pending),
     onSuccess: (receipt) => {
       // The view shows the stored settings at once; the refetch below
@@ -486,14 +488,15 @@ function SettingsForm({
         <button
           type="submit"
           aria-disabled={!dirty || save.isPending}
-          className={`${BUTTON.primary} aria-disabled:cursor-default aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:bg-slate-800 dark:aria-disabled:text-slate-500`}
+          className={BUTTON.primary}
         >
           Save
         </button>
         <button
           type="button"
-          disabled={save.isPending}
+          {...waiting(save.isPending)}
           onClick={() => {
+            if (save.isPending) return;
             onDone(false);
           }}
           className={BUTTON.ghost}
@@ -545,7 +548,7 @@ function PactValue({
 }): ReactElement {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () =>
       saveReflection(domain, page.pact.path, `# Pact for ${title}\n`, {
         create: true,
@@ -570,8 +573,9 @@ function PactValue({
           <button
             type="button"
             aria-label="Create the page pact"
-            disabled={create.isPending}
+            {...waiting(create.isPending)}
             onClick={() => {
+              if (create.isPending) return;
               create.mutate();
             }}
             className={SMALL_ACTION}
@@ -625,7 +629,7 @@ function PageLifecycle({
     restoreRef.current?.focus();
     onRestoreFocused?.();
   }, [focusRestore, onRestoreFocused]);
-  const restore = useMutation({
+  const restore = useMutationOnce({
     mutationFn: (owner: string | undefined) =>
       restoreReflection(domain, path, owner),
     onSuccess: () => {
@@ -640,8 +644,9 @@ function PageLifecycle({
         <button
           ref={restoreRef}
           type="button"
-          disabled={restore.isPending}
+          {...waiting(restore.isPending)}
           onClick={() => {
+            if (restore.isPending) return;
             restore.mutate(undefined);
           }}
           className={BUTTON.secondary}
@@ -651,8 +656,9 @@ function PageLifecycle({
         {owner?.exists === true && (
           <button
             type="button"
-            disabled={restore.isPending}
+            {...waiting(restore.isPending)}
             onClick={() => {
+              if (restore.isPending) return;
               restore.mutate(owner.path);
             }}
             className={BUTTON.secondary}

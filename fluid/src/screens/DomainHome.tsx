@@ -32,7 +32,6 @@ import { usePageTitle } from "../usePageTitle";
 import {
   infiniteQueryOptions,
   useInfiniteQuery,
-  useMutation,
   useMutationState,
   useQuery,
   useQueryClient,
@@ -163,6 +162,7 @@ import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
 import { useSidebarAnnounces } from "../components/sidebarState";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function DomainHome() {
   const { domain = "" } = useParams();
@@ -733,7 +733,7 @@ function DomainPage({
                     renameOpener.current = event.currentTarget;
                     setRenamingOpen(true);
                   }}
-                  className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+                  className={`${BUTTON.secondary} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
                 >
                   Rename
                 </button>
@@ -1086,7 +1086,7 @@ function PendingRenameBanner({
 }) {
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState<Error | string | null>(null);
-  const answer = useMutation({
+  const answer = useMutationOnce({
     mutationFn: async (finish: boolean) => {
       if (finish) {
         onFinished(await finishManifestRename(domain));
@@ -1105,7 +1105,7 @@ function PendingRenameBanner({
       ),
   });
   const blocked = disabledReason !== undefined || answer.isPending;
-  const button = `${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`;
+  const button = `${BUTTON.secondary} aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`;
   return (
     <div
       role="status"

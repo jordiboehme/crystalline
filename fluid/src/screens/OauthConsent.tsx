@@ -26,15 +26,16 @@
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 
 import { ApiProblem, navigateTo } from "../api/client";
 import { decideAuthorization, fetchAuthorization } from "../api/oauth";
-import { BUTTON } from "../components/primitives";
+import { BUTTON, waiting } from "../components/primitives";
 import { useAuth } from "../auth/AuthContext";
 import { PersonName } from "../components/PersonName";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
@@ -58,7 +59,7 @@ export default function OauthConsent() {
     retry: false,
   });
 
-  const decide = useMutation({
+  const decide = useMutationOnce({
     // Never retried: a decision that reached the server and committed, then
     // failed on the way back, must not be sent a second time - the record is
     // single use, so a retry would only ever answer 404 for a request the
@@ -143,8 +144,9 @@ export default function OauthConsent() {
       <div className="flex gap-3">
         <button
           type="button"
-          disabled={decide.isPending}
+          {...waiting(decide.isPending)}
           onClick={() => {
+            if (decide.isPending) return;
             decide.mutate("allow");
           }}
           className={BUTTON.primary}
@@ -153,8 +155,9 @@ export default function OauthConsent() {
         </button>
         <button
           type="button"
-          disabled={decide.isPending}
+          {...waiting(decide.isPending)}
           onClick={() => {
+            if (decide.isPending) return;
             decide.mutate("deny");
           }}
           className={BUTTON.secondary}

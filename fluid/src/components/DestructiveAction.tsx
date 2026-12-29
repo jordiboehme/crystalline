@@ -416,9 +416,7 @@ export function DestructiveAction({
               onConfirm(confirmed);
             }}
             className={
-              harmless
-                ? `${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`
-                : `${BUTTON.destructive} ${SHUT}`
+              harmless ? `${BUTTON.primary}` : `${BUTTON.destructive} ${SHUT}`
             }
           >
             {confirmLabel}

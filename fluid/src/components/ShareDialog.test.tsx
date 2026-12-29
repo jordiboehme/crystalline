@@ -2346,10 +2346,12 @@ describe("the share dialog", () => {
     await userEvent.click(offer);
 
     // One proposal per press: while the first is on its way the button is
-    // grey, so a second press cannot open a second proposal.
+    // grey, and a second press does not open a second proposal.
     await waitFor(() => {
-      expect(offer).toBeDisabled();
+      expect(offer).toHaveAttribute("aria-disabled", "true");
     });
+    expect(offer).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     expect(shareRequests()).toBe(2);
 
     await act(async () => {

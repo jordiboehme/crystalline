@@ -46,7 +46,7 @@
  * sometimes say something untrue.
  */
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
 
@@ -58,13 +58,14 @@ import {
   ssoSignInUrlTo,
 } from "../api/sso";
 import { GemTrio } from "../components/GemGlyph";
-import { BUTTON, FOCUS_RING } from "../components/primitives";
+import { BUTTON, FOCUS_RING, waiting } from "../components/primitives";
 import { useAuth } from "./AuthContext";
 import { FirstRunSetup } from "./FirstRunSetup";
 import type { FromLocation } from "./RequireAuth";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { LOGIN_MUTATION_KEY } from "./keys";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /**
  * The single-use GitHub link the server sent this browser here from, when it
@@ -115,7 +116,7 @@ export default function LoginPage() {
     ? { name: providers.data.oidc.name ?? "single sign-on" }
     : null;
 
-  const attempt = useMutation({
+  const attempt = useMutationOnce({
     // Named so the expired-session recovery in the query layer leaves it
     // alone: a refused login is not an expired session.
     mutationKey: LOGIN_MUTATION_KEY,
@@ -245,6 +246,7 @@ export default function LoginPage() {
             className="mt-8 flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
+              if (attempt.isPending) return;
               attempt.mutate();
             }}
           >
@@ -299,7 +301,7 @@ export default function LoginPage() {
             */}
             <button
               type="submit"
-              disabled={attempt.isPending}
+              {...waiting(attempt.isPending)}
               className={`py-2 ${BUTTON.primary}`}
             >
               Log in

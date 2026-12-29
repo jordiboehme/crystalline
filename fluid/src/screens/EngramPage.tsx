@@ -141,6 +141,7 @@ import { buildWikilinkResolver, innerOf, referenceState } from "../wikilinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** Where the neighborhood section writes down whether it was left open. */
 const GRAPH_SECTION_KEY = "fluid.section.graph";
@@ -492,7 +493,7 @@ export default function EngramPage() {
    * a discarded draft - there is no page left to return to, so the reader
    * lands on the domain and the landing says what happened.
    */
-  const discard = useMutation({
+  const discard = useMutationOnce({
     mutationFn: () =>
       discardChanges(domain, [
         { path: changePath, sha: loaded?.checksum ?? null },

@@ -1879,15 +1879,59 @@ describe("the answer stands where the person asked", () => {
     // Any other refusal names no field: the focus stays in the form.
     status = 422;
     await waitFor(() => {
-      expect(add).toBeEnabled();
+      expect(add).not.toHaveAttribute("aria-disabled");
     });
     await userEvent.click(add);
     await waitFor(() => {
       expect(within(form).getByRole("alert")).toBeVisible();
-      expect(add).toBeEnabled();
+      expect(add).not.toHaveAttribute("aria-disabled");
     });
     expect(nameField).not.toHaveFocus();
     expect(form).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("Add user stays focused while it runs and sends once", async () => {
+    let refuseNow = () => {};
+    let sent = 0;
+    serveAs("admin", {
+      "/users": (path, init) => {
+        if (init?.method !== "POST") {
+          return listingFor(path);
+        }
+        sent += 1;
+        return new Promise((_resolve, reject) => {
+          refuseNow = () => {
+            reject(new ApiProblem(422, "refused", "that password is short"));
+          };
+        });
+      },
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    const password = within(form).getByLabelText("Password");
+    const add = within(form).getByRole("button", { name: "Add user" });
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(password, "hunter2");
+    add.focus();
+    // Twice before the page is drawn again.
+    act(() => {
+      add.click();
+      add.click();
+    });
+    await waitFor(() => {
+      expect(add).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(add).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.type(password, "{Enter}");
+    expect(sent).toBe(1);
+
+    act(refuseNow);
+    await within(form).findByRole("alert");
+    expect(add).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(add);
+    expect(sent).toBe(2);
   });
 
   it("a refused end of drafts says so in its form", async () => {
@@ -1960,7 +2004,7 @@ describe("the answer stands where the person asked", () => {
     await within(drafts).findByRole("alert");
     refused = false;
     await waitFor(() => {
-      expect(end).toBeEnabled();
+      expect(end).not.toHaveAttribute("aria-disabled");
     });
     await userEvent.click(end);
 

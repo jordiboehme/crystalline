@@ -510,9 +510,9 @@ describe("importing an archive", () => {
     );
     gate.release();
     // The superseded dry run has landed and settled by the time the button it
-    // was disabling comes back.
+    // was holding back is free again.
     await waitFor(() => {
-      expect(preview).toBeEnabled();
+      expect(preview).not.toHaveAttribute("aria-disabled");
     });
 
     // Nothing of the first archive reaches the screen, and nothing arms the

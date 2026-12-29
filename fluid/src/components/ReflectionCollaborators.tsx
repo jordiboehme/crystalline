@@ -22,7 +22,7 @@ import {
 import type { ReflectionGrant } from "../api/model";
 import { formatDay } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
-import { BUTTON, FIELD, Field } from "./primitives";
+import { BUTTON, FIELD, Field, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
@@ -177,11 +177,13 @@ function GrantRow({
         <select
           id={selectId}
           value={row.level}
-          disabled={pending || disabledReason !== undefined}
+          disabled={disabledReason !== undefined}
+          {...waiting(pending)}
           onChange={(event) => {
+            if (pending) return;
             onLevel(event.target.value as GrantLevel);
           }}
-          className={FIELD}
+          className={`${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
         >
           {GRANT_LEVELS.map((level) => (
             <option key={level} value={level}>
@@ -273,7 +275,7 @@ function AddCollaborator({
       <button
         type="submit"
         aria-disabled={disabled}
-        className={`${BUTTON.secondary} aria-disabled:opacity-50`}
+        className={BUTTON.secondary}
       >
         Add collaborator
       </button>

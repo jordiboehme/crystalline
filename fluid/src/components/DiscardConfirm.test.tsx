@@ -61,21 +61,24 @@ describe("the discard strip", () => {
     expect(onCancel).toHaveBeenCalledTimes(2);
   });
 
-  it("shows a refusal and holds the confirm while the discard is in flight", () => {
+  it("shows a refusal and holds the confirm while the discard is in flight", async () => {
+    const onConfirm = vi.fn();
     render(
       <DiscardConfirm
         question="Discard notes/a.md?"
         pending
         problem="Changed since you looked."
-        onConfirm={() => undefined}
+        onConfirm={onConfirm}
         onCancel={() => undefined}
       />,
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Changed since you looked.",
     );
-    expect(
-      screen.getByRole("button", { name: "Confirm discard" }),
-    ).toBeDisabled();
+    const confirm = screen.getByRole("button", { name: "Confirm discard" });
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });

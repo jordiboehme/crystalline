@@ -8,7 +8,7 @@
  * server in its own words.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
@@ -18,9 +18,10 @@ import { saveReflection } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
 import { pathPermalink } from "../permalink";
-import { BUTTON, FIELD, Field } from "./primitives";
+import { BUTTON, FIELD, Field, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function newPagePath(folder: string, title: string): string {
@@ -53,7 +54,7 @@ export function NewReflectionDialog({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const path = newPagePath(where, title);
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () =>
       saveReflection(domain, path, `# ${title.trim()}\n`, { create: true }),
     onSuccess: () => {
@@ -135,7 +136,8 @@ export function NewReflectionDialog({
               </button>
               <button
                 type="submit"
-                disabled={path === "" || create.isPending}
+                disabled={path === ""}
+                {...waiting(create.isPending)}
                 className={BUTTON.primary}
               >
                 Create page

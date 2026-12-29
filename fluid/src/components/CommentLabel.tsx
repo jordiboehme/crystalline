@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import type { ReactElement } from "react";
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import type { ConventionalHead, Label } from "../markdown/conventionalComment";
 import {
@@ -42,7 +42,7 @@ import {
   toggleDecoration,
 } from "../markdown/conventionalComment";
 import { ITEM_CLASSES, MENU_CLASSES, MENU_LABEL, MENU_SEPARATOR } from "./menu";
-import { BUTTON, FOCUS_RING } from "./primitives";
+import { BUTTON, FOCUS_RING, waiting } from "./primitives";
 
 /** Each label's icon and the one line the menu explains it with. */
 const LABEL_FACES: Record<Label, { icon: LucideIcon; hint: string }> = {
@@ -151,9 +151,12 @@ function spoken(head: ConventionalHead): string {
  */
 export function LabelChip({
   head,
+  pending,
   onRemove,
 }: {
   head: ConventionalHead | null;
+  /** The comment is being sent: the label stays as it goes out. */
+  pending: boolean;
   onRemove: () => void;
 }): ReactElement {
   return (
@@ -171,8 +174,11 @@ export function LabelChip({
             <button
               type="button"
               aria-label="Remove the label"
-              onClick={onRemove}
-              className={`inline-grid size-5 place-items-center rounded-full text-muted hover:bg-hair hover:text-ink ${FOCUS_RING}`}
+              {...waiting(pending)}
+              onClick={() => {
+                if (!pending) onRemove();
+              }}
+              className={`inline-grid size-5 place-items-center rounded-full text-muted hover:bg-hair hover:text-ink aria-disabled:cursor-default aria-disabled:opacity-50 ${FOCUS_RING}`}
             >
               <X aria-hidden size={12} />
             </button>
@@ -195,19 +201,28 @@ const TRIGGER = `${BUTTON.ghost} inline-flex items-center gap-1 data-[state=open
  */
 export function LabelMenu({
   head,
+  pending,
   onChange,
   onClosed,
 }: {
   head: ConventionalHead | null;
+  /** The comment is being sent: the menu stays shut. */
+  pending: boolean;
   onChange: (head: ConventionalHead) => void;
   /** Where the keyboard goes when the menu closes: the comment box. */
   onClosed: () => void;
 }): ReactElement {
   const stem = useId();
+  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root
+      open={open && !pending}
+      onOpenChange={(next) => {
+        if (!pending) setOpen(next);
+      }}
+    >
       <DropdownMenu.Trigger asChild>
-        <button type="button" className={TRIGGER}>
+        <button type="button" {...waiting(pending)} className={TRIGGER}>
           Label
           <ChevronDown aria-hidden size={14} strokeWidth={1.75} />
         </button>

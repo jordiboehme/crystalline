@@ -61,7 +61,7 @@
  * that an owner or an admin is already looking at.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement, RefObject } from "react";
 import { useId, useState } from "react";
@@ -71,8 +71,9 @@ import type { RenameReport } from "../api/admin";
 import { renameDomain } from "../api/admin";
 import { useReturnFocus } from "../useReturnFocus";
 import { followRename, landOnRenamed } from "./followRename";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export interface RenameDomainDialogProps {
   domain: string;
@@ -95,7 +96,7 @@ export function RenameDomainDialog({
   const [localOnly, setLocalOnly] = useState(false);
   const [problem, setProblem] = useState<Error | string | null>(null);
 
-  const rename = useMutation({
+  const rename = useMutationOnce({
     mutationFn: () => renameDomain(domain, name.trim(), localOnly),
     onSuccess: (report: RenameReport) => {
       followRename(queryClient, domain, report);
@@ -202,7 +203,8 @@ export function RenameDomainDialog({
               </button>
               <button
                 type="submit"
-                disabled={!ready || rename.isPending}
+                disabled={!ready}
+                {...waiting(rename.isPending)}
                 className={BUTTON.primary}
               >
                 Rename

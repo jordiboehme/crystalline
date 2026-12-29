@@ -109,6 +109,7 @@
     --ink-3: #334155;
     --muted: #64748b;
     --faint: #94a3b8;
+    --focus-ring: var(--color-accent-600);
     --link: var(--color-accent-700);
     --link-line: var(--color-accent-300);
     --accent-tint: var(--color-accent-100);
@@ -193,6 +194,7 @@
       --ink-3: #c3c8d4;
       --muted: #8b93a7;
       --faint: #636b80;
+      --focus-ring: var(--color-accent-400);
       --link: var(--color-accent-300);
       --link-line: color-mix(
         in srgb,
@@ -671,6 +673,21 @@
 }
 
 @layer base {
+  /*
+   * The focus ring of everything that has none of its own: links in text,
+   * folds, boxes. `FOCUS_RING` and the fields draw theirs as a shadow and
+   * switch this one off. The editor's text has no ring, its caret shows the
+   * place.
+   */
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  input:is([type="checkbox"], [type="radio"]) {
+    accent-color: var(--focus-ring);
+  }
+
   /*
    * Print-only blocks carry `hidden`, which keeps them off the screen and out
    * of the accessibility tree there. Here and in this layer, because the

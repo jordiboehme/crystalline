@@ -32,7 +32,13 @@
 import { usePageTitle } from "../usePageTitle";
 import { useMutation } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useParams } from "react-router";
 
 import type { HeldJoin } from "../api/draftLinks";
@@ -48,11 +54,12 @@ import type { AcceptedDraft } from "../api/model";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
 import { ApiProblem } from "../api/client";
-import { BUTTON } from "../components/primitives";
+import { BUTTON, waiting } from "../components/primitives";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
 import { SaveState } from "../editor/SaveState";
 import { focusStayedText } from "../useReturnFocus";
 import { useLeaveGuard } from "./useLeaveGuard";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /**
  * Whether a held join is a join to THIS draft.
@@ -145,7 +152,7 @@ export default function GrantedDraft(): ReactElement {
     if (token) present();
   }, [token, present]);
 
-  const join = useMutation({
+  const join = useMutationOnce({
     mutationFn: () => joinDraft(token),
     onSuccess: (opened) => {
       // A join never replaces text that is not saved. The old checksum stays
@@ -222,26 +229,34 @@ export default function GrantedDraft(): ReactElement {
   const unsent = save.isPending ? buffer !== save.variables.text : dirty;
   const asked = guard.leaving !== null && guard.leaving !== chosen && unsent;
   // A way out that the save will take once it lands.
-  const waiting = guard.leaving !== null && !asked;
-  if (guard.leaving === null ? overdue : !waiting && overdue === "waiting") {
+  const leaves = guard.leaving !== null && !asked;
+  if (guard.leaving === null ? overdue : !leaves && overdue === "waiting") {
     setOverdue(false);
   }
   useEffect(() => {
-    if (!waiting) return undefined;
+    if (!leaves) return undefined;
     const timer = window.setTimeout(() => {
       setOverdue("waiting");
     }, UNANSWERED_MS);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [waiting]);
+  }, [leaves]);
 
   /** Forget the way out, and stay. */
   const stay = () => {
     guard.stay();
     setChosen(null);
   };
+  // `isPending` is drawn a moment after the send, and a second one with the
+  // same checksum would be refused.
+  const sent = useRef(false);
+  useLayoutEffect(() => {
+    sent.current = save.isPending;
+  });
   const saveNow = () => {
+    if (save.isPending || sent.current) return;
+    sent.current = true;
     save.mutate({ text: buffer, checksum });
   };
   const saveAndLeave = (go: () => void) => {
@@ -290,7 +305,7 @@ export default function GrantedDraft(): ReactElement {
             aria-live="polite"
             className="text-sm text-slate-600 dark:text-slate-300"
           >
-            {waiting && !overdue ? "Leaving when the save is done." : null}
+            {leaves && !overdue ? "Leaving when the save is done." : null}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -302,8 +317,9 @@ export default function GrantedDraft(): ReactElement {
           {draft.editable && !joined && (
             <button
               type="button"
-              disabled={join.isPending}
+              {...waiting(join.isPending)}
               onClick={() => {
+                if (join.isPending) return;
                 join.mutate();
               }}
               className={BUTTON.secondary}
@@ -314,7 +330,7 @@ export default function GrantedDraft(): ReactElement {
           {joined && (
             <button
               type="button"
-              disabled={save.isPending}
+              {...waiting(save.isPending)}
               onClick={saveNow}
               className={BUTTON.primary}
             >

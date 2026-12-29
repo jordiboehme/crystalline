@@ -1537,6 +1537,43 @@ describe("the review screen", () => {
     ).toHaveFocus();
   });
 
+  it("a resolve that lands leaves the focus of somebody who writes elsewhere", async () => {
+    let land: () => void = () => undefined;
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection/threads/t-00000001/resolve": () =>
+        new Promise((resolve) => {
+          land = () => {
+            resolve(null);
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection/review");
+    const agent = await screen.findByRole("region", {
+      name: "Waiting for the agent",
+    });
+    const card = within(agent)
+      .getAllByRole("article")
+      .find((article) => article.id === "t-00000001") as HTMLElement;
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    await userEvent.type(
+      within(card).getByRole("textbox", { name: "Outcome" }),
+      "Still true.{Enter}",
+    );
+    // Meanwhile they go on with another thread.
+    const field = await openAnswer();
+    await userEvent.type(field, "Half a thought");
+    await act(async () => {
+      land();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(within(card).queryByRole("textbox")).toBeNull();
+    });
+    expect(field).toHaveFocus();
+  });
+
   it("offers no Answer or Resolve on a server that serves read-only, and keeps the link to the page", async () => {
     serve(REVIEW, {}, [], {
       "/auth/me": () => meResponse({ user: userFixture(), read_only: true }),

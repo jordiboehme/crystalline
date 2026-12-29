@@ -708,3 +708,18 @@ describe("text on rows and in menus", () => {
     });
   });
 });
+
+describe("the focus ring and the boxes", () => {
+  it("one base rule draws the ring where a part has none of its own", () => {
+    const base = css.slice(css.indexOf("@layer base {"));
+    expect(base).toMatch(
+      /:focus-visible\s*\{\s*outline: 2px solid var\(--focus-ring\);\s*outline-offset: 2px;/,
+    );
+  });
+
+  it("radios and boxes take the accent in both schemes", () => {
+    expect(css).toMatch(
+      /input:is\(\[type="checkbox"\], \[type="radio"\]\)\s*\{\s*accent-color: var\(--focus-ring\);/,
+    );
+  });
+});

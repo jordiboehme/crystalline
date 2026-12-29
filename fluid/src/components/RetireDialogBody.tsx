@@ -20,7 +20,7 @@
  * it, and conflict resolution belongs to the editor, not to a delete.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
@@ -46,8 +46,9 @@ import { RETIREMENT_STATUSES } from "../retirement";
 import type { RetireDialogProps } from "./RetireDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { useReturnFocus } from "../useReturnFocus";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** A successor as the picker holds it: enough to submit and enough to show. */
 interface Successor {
@@ -107,7 +108,7 @@ export default function RetireDialogBody({
     (hit) => hit.permalink !== engram.permalink,
   );
 
-  const retire = useMutation({
+  const retire = useMutationOnce({
     mutationFn: () =>
       retireEngram(engram.domain, {
         permalink: engram.permalink,
@@ -170,7 +171,7 @@ export default function RetireDialogBody({
     },
   });
 
-  const remove = useMutation({
+  const remove = useMutationOnce({
     mutationFn: () =>
       deleteEngram(engram.domain, engram.permalink, engram.checksum ?? ""),
     onSuccess: () => {
@@ -240,6 +241,7 @@ export default function RetireDialogBody({
                 setConfirmingDelete(false);
               }}
               onDelete={() => {
+                if (remove.isPending) return;
                 remove.mutate();
               }}
             />
@@ -384,7 +386,8 @@ export default function RetireDialogBody({
                   </button>
                   <button
                     type="submit"
-                    disabled={blocked || retire.isPending}
+                    disabled={blocked}
+                    {...waiting(retire.isPending)}
                     className={BUTTON.primary}
                   >
                     Retire engram
@@ -459,7 +462,7 @@ function DeleteWarning({
         </button>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={onDelete}
           className={BUTTON.destructive}
         >

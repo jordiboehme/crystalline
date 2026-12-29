@@ -14,7 +14,7 @@
  * Nobody owns a governed domain, so nothing here hands it on.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
 
@@ -25,6 +25,8 @@ import { reflectionWords } from "./reflectionLevels";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
+import { waiting } from "./primitives";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const CAPTION = "text-caption font-semibold text-slate-500 dark:text-slate-400";
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
@@ -115,7 +117,7 @@ function WhoMayRead({
   const name = useId();
   const noteId = useId();
   const [problem, setProblem] = useState<Error | string | null>(null);
-  const change = useMutation({
+  const change = useMutationOnce({
     mutationFn: (makePrivate: boolean) => setVisibility(domain, makePrivate),
     onSuccess: () => {
       setProblem(null);
@@ -125,11 +127,10 @@ function WhoMayRead({
       setProblem(error);
     },
   });
-  const disabled =
-    !mayChoose || disabledReason !== undefined || change.isPending;
+  const disabled = !mayChoose || disabledReason !== undefined;
   const note = fixedBy ?? disabledReason ?? null;
   const choose = (makePrivate: boolean) => {
-    if (disabled || makePrivate === isPrivate) {
+    if (disabled || change.isPending || makePrivate === isPrivate) {
       return;
     }
     setProblem(null);
@@ -147,6 +148,7 @@ function WhoMayRead({
           name={name}
           checked={!isPrivate}
           disabled={disabled}
+          {...waiting(change.isPending)}
           onChange={() => {
             choose(false);
           }}
@@ -159,6 +161,7 @@ function WhoMayRead({
           name={name}
           checked={isPrivate}
           disabled={disabled}
+          {...waiting(change.isPending)}
           onChange={() => {
             choose(true);
           }}

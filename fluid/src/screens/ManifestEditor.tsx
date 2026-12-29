@@ -43,7 +43,7 @@ import { useDomainWritable } from "../domainWritable";
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { followRename, landOnRenamed } from "../components/followRename";
 import { ManifestRenameDialog } from "../components/ManifestRenameDialog";
-import { BUTTON, Tooltip } from "../components/primitives";
+import { BUTTON, Tooltip, waiting } from "../components/primitives";
 import { Loading } from "../components/Loading";
 import CmEditor from "../editor/CmEditor";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
@@ -571,7 +571,8 @@ function EditorSurface({
                 session.requestSave();
                 pressed.current = null;
               }}
-              disabled={session.saving || session.hardErrors > 0}
+              disabled={session.hardErrors > 0}
+              {...waiting(session.saving)}
               className={BUTTON.secondary}
             >
               Save
