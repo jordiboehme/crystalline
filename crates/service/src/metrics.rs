@@ -127,7 +127,9 @@ pub fn decide(var: impl Fn(&str) -> Option<String>) -> (Decision, Vec<String>) {
     }
     let (name, address) = address(var);
     let Some(address) = address else {
-        let warning = format!("{name} is not an http or https address. Metrics stay off.");
+        let warning = format!(
+            "{name} is not an http or https address, or it has an @ after the host. Metrics stay off."
+        );
         return (off, vec![warning]);
     };
 
@@ -233,7 +235,15 @@ fn address(var: impl Fn(&str) -> Option<String>) -> (&'static str, Option<Addres
     (name, without_credentials(&endpoint))
 }
 
+/// `None` too for an address with an `@` after its host: `http://user:12/34@host`
+/// is a password with a `/` in it, and the part before the `/` would be taken
+/// for the host and shown.
 fn without_credentials(endpoint: &str) -> Option<Address> {
+    let (_, rest) = endpoint.split_once("://")?;
+    let after_host = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
+    if after_host.contains('@') {
+        return None;
+    }
     let uri: http::Uri = endpoint.parse().ok()?;
     let authority = uri.authority()?.as_str();
     let (signs_in, host) = match authority.rsplit_once('@') {
@@ -786,8 +796,8 @@ mod tests {
                 true,
             ),
             (
-                &[(ALL, "http://user:p%40w@a.example:4318/x@y")],
-                "http://a.example:4318/x@y/v1/metrics",
+                &[(ALL, "http://user:p%40w@a.example:4318/x%40y")],
+                "http://a.example:4318/x%40y/v1/metrics",
                 "a.example:4318",
                 true,
             ),
@@ -810,6 +820,28 @@ mod tests {
                 true,
             ),
         ];
+        // A password with a `/`, a `?` or a `#` in it looks like this.
+        for refused in [
+            "http://kb-agent:12/34@a.example:4318",
+            "http://kb-agent:12?34@a.example:4318",
+            "http://kb-agent:12#34@a.example:4318",
+            "http://a.example:4318/x@y",
+            "http://user:pw@a.example:4318/x?k=a@b",
+        ] {
+            for name in [ALL, METRICS] {
+                let vars = [(name, refused)];
+                assert_eq!(address(env(&vars)), (name, None), "{refused}");
+                let vars = [("CRYSTALLINE_METRICS", "otlp"), (name, refused)];
+                let (decision, warnings) = decide(env(&vars));
+                assert_eq!(decision, off());
+                assert_eq!(
+                    warnings,
+                    [format!(
+                        "{name} is not an http or https address, or it has an @ after the host. Metrics stay off."
+                    )]
+                );
+            }
+        }
         for (vars, uri, shown, signs_in) in cases {
             let expected = Address {
                 uri: uri.to_string(),

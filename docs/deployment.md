@@ -1377,7 +1377,7 @@ Everything else uses the standard OpenTelemetry variables:
 
 The endpoint, the headers, the timeout and the protocol also have a form for metrics only, for example `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. It wins over the general one. That address is used as it is, so write the whole path. An interval or a time limit that cannot be used, such as `0` or `10s`, is replaced by the default, with a warning. Metrics are always sent without compression.
 
-A user or a password in the address is not sent. The start logs a warning about it. Use `OTEL_EXPORTER_OTLP_HEADERS` to sign in to a receiver.
+A user or a password in the address is not sent. The start logs a warning about it. Use `OTEL_EXPORTER_OTLP_HEADERS` to sign in to a receiver. An address with `@` in its path or query keeps metrics off, with a warning, because a password with a `/` in it looks the same. Write `%40` there instead.
 
 #### Datadog
 
