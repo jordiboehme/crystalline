@@ -191,7 +191,7 @@ pub struct Reparse<'a, S: Store + ?Sized> {
 }
 
 /// What a finished reparse did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reparsed {
     /// Engrams compared.
     pub checked: usize,
@@ -201,6 +201,9 @@ pub struct Reparsed {
     /// could not be read or a file is not where its row says: the next sync
     /// tries again.
     pub stamped: bool,
+    /// The paths of the engrams that held the stamp back: a text that could
+    /// not be read, a file that is not where its row says.
+    pub left_out: Vec<String>,
 }
 
 /// Where a [`Reparse::run_with`] seam runs: the windows another writer can
@@ -250,6 +253,8 @@ enum Standing {
     Settled,
     /// It moved or changed between its read and its write: compare it again.
     MovedOn,
+    /// Its text could not be read.
+    Unread,
     /// No file at this path. Compared again at another one.
     NoFile(String),
     /// The index refused its rows: why, and whether it was tried again.
@@ -301,8 +306,8 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             checked: 0,
             rewritten: 0,
             stamped: false,
+            left_out: Vec::new(),
         };
-        let mut unread = 0;
         let mut rows: HashMap<EngramId, Standing> = HashMap::new();
         let mut n = 0;
         let mut listings = 1;
@@ -323,8 +328,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             // virtual domain take their row locks the same way round.
             paths.sort_unstable();
             for paths in paths.chunks(batch.max(1)) {
-                unread += self
-                    .batch(paths, n, seam, &mut rows, &mut run, report)
+                self.batch(paths, n, seam, &mut rows, &mut run, report)
                     .await?;
                 n += 1;
                 if run.rewritten > unbound && bound.elapsed() >= bind_every.max(took * 10) {
@@ -342,6 +346,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         self.bind(report).await?;
         // What the last listing still holds of the rows without new ones.
         let mut refused = 0;
+        let mut unread = 0;
         let mut no_file = 0;
         listed.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         for (id, path) in listed {
@@ -350,7 +355,14 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                     refused += 1;
                     report.failed.push((path, why));
                 }
-                Some(Standing::NoFile(_)) => no_file += 1,
+                Some(Standing::Unread) => {
+                    unread += 1;
+                    run.left_out.push(path);
+                }
+                Some(Standing::NoFile(_)) => {
+                    no_file += 1;
+                    run.left_out.push(path);
+                }
                 _ => {}
             }
         }
@@ -363,7 +375,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 source,
             })?;
         }
-        if all_settled && unread == 0 && no_file == 0 {
+        if all_settled && run.left_out.is_empty() {
             self.stamp().await?;
             run.stamped = true;
         }
@@ -384,8 +396,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
     }
 
     /// Read, compare and, where they differ, rewrite the rows at `paths`, the
-    /// batch `n` of the run, and note in `rows` how each stands. Answers how
-    /// many texts could not be read.
+    /// batch `n` of the run, and note in `rows` how each stands.
     async fn batch<'s>(
         &self,
         paths: &[String],
@@ -394,10 +405,9 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         rows: &mut HashMap<EngramId, Standing>,
         run: &mut Reparsed,
         report: &mut SyncReport,
-    ) -> Result<usize> {
+    ) -> Result<()> {
         let read = read!(&self.store, derived_rows(self.domain, paths))?;
         seam(ReparseStep::Read(n)).await;
-        let mut unread = 0;
         let mut rewrites = Vec::new();
         for (id, path, compared) in self.compare(read).await? {
             let standing = match compared {
@@ -438,8 +448,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 Compared::Unread(error) => {
                     report.failed.push((path, error));
                     report.unread += 1;
-                    unread += 1;
-                    Standing::Settled
+                    Standing::Unread
                 }
             };
             rows.insert(id, standing);
@@ -461,7 +470,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             }
         }
         seam(ReparseStep::Done(n)).await;
-        Ok(unread)
+        Ok(())
     }
 
     /// Parse and compare one batch off-thread.
@@ -690,7 +699,7 @@ fn left_to_compare(
         .filter(|(id, path)| match rows.get(id) {
             None | Some(Standing::MovedOn) => true,
             Some(Standing::NoFile(at)) => at != path,
-            Some(Standing::Settled | Standing::Refused { .. }) => false,
+            Some(Standing::Settled | Standing::Unread | Standing::Refused { .. }) => false,
         })
         .map(|(_, path)| path.clone())
         .collect();

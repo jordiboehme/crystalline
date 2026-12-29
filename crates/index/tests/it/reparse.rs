@@ -69,6 +69,7 @@ fn done(checked: usize, rewritten: usize) -> Option<Reparsed> {
         checked,
         rewritten,
         stamped: true,
+        left_out: Vec::new(),
     })
 }
 
@@ -1594,6 +1595,7 @@ async fn files_that_moved_on_are_settled(store: Arc<StoreLock<dyn Store>>) {
         .unwrap();
     let left = Reparsed {
         stamped: false,
+        left_out: vec!["a.md".to_string()],
         ..done(3, 2).unwrap()
     };
     assert_eq!(run, Some(left), "{report:?}");

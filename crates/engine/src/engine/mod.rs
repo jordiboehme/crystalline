@@ -1206,6 +1206,9 @@ pub struct Engine {
     /// The domains a sync compares after a parser change right now, so a
     /// second sync of one does not compare it again beside the first.
     reparsing: std::sync::Mutex<HashSet<String>>,
+    /// The domains whose last reparse left engrams out and so no stamp, by
+    /// name, in memory: a restart compares them again.
+    reparse_waits: std::sync::Mutex<HashMap<String, sync::ReparseWait>>,
     /// The effective `auth.mcp` the daemon resolved from the address its HTTP
     /// endpoint binds, or `None` for an engine with no door (the CLI, tests
     /// that never pin it), which answers from the configured address.
@@ -3030,6 +3033,7 @@ impl Engine {
             index_memos: std::sync::Mutex::new(HashMap::new()),
             digest_memories: std::sync::Mutex::new(HashMap::new()),
             reparsing: std::sync::Mutex::new(HashSet::new()),
+            reparse_waits: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
             share_jobs: std::sync::Mutex::new(HashMap::new()),
             share_wait: share_job::SHARE_WAIT,
@@ -3508,6 +3512,15 @@ impl Engine {
         let handles = (gate.entered.clone(), gate.release.clone());
         *self.hold_next_apply.lock().unwrap() = Some(gate);
         handles
+    }
+
+    /// End every wait of [`Engine::sync`] before it compares a domain again
+    /// that a reparse left without a stamp, as if the hour were over.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn end_reparse_waits(&self) {
+        for wait in self.reparse_waits.lock().unwrap().values_mut() {
+            wait.until = std::time::Instant::now();
+        }
     }
 
     /// Hold the reparse of the next file domain a sync compares after a
@@ -9862,6 +9875,7 @@ impl Engine {
         self.coedit_save_failures.forget(name);
         self.team_record_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
+        self.reparse_waits.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.digest_memories.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);

@@ -31,6 +31,21 @@ impl Drop for ReparseRunning<'_> {
     }
 }
 
+/// How long the syncs nobody asked for leave a domain alone whose reparse left
+/// engrams out: each comparison reads the whole domain again.
+const REPARSE_WAIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How many of the engrams left out a wait remembers. After a host move they
+/// can be most of a domain.
+const REPARSE_WAIT_PATHS: usize = 100;
+
+/// A domain whose last reparse left engrams out.
+pub(super) struct ReparseWait {
+    domain: DomainId,
+    pub(super) until: std::time::Instant,
+    left_out: Vec<String>,
+}
+
 /// What the walks of one sync did, and what the reparse after them needs.
 #[derive(Default)]
 struct WalkedDomains {
@@ -45,6 +60,8 @@ struct WalkedDomains {
     failed: Vec<Value>,
     /// Whether a reparse rewrote a row.
     reparsed: bool,
+    /// Whether somebody asked for this sync, so no domain waits.
+    asked: bool,
 }
 
 impl Engine {
@@ -139,9 +156,12 @@ impl Engine {
         }
     }
 
-    /// Sync one or all registered domains, returning per-domain reports.
+    /// Sync one or all registered domains, returning per-domain reports. The
+    /// sync that runs on its own (the watcher's, the one inside an update or a
+    /// share): a domain whose last reparse left engrams out is not compared
+    /// again for a while, where the ones below compare it at once.
     pub async fn sync(&self, only: Option<&str>) -> Result<Value> {
-        boxed(|| self.sync_take_over(only, false)).await
+        boxed(|| self.sync_as(only, false, false, false)).await
     }
 
     /// Sync like [`Engine::sync`], but with an explicit host-takeover flag for the
@@ -172,7 +192,18 @@ impl Engine {
                 crystalline_index::ACCEPT_DISK_NEEDS_DOMAIN.to_string(),
             ));
         }
-        let walked = self.sync_walk(only, take_over, accept_disk).await;
+        self.sync_as(only, take_over, accept_disk, true).await
+    }
+
+    /// The body of the syncs above; `asked` when a person asked for it.
+    async fn sync_as(
+        &self,
+        only: Option<&str>,
+        take_over: bool,
+        accept_disk: bool,
+        asked: bool,
+    ) -> Result<Value> {
+        let walked = self.sync_walk(only, take_over, accept_disk, asked).await;
         // A one-shot command gives back the locks it took, success or not.
         self.release_taken_hosts().await;
         self.announce_skills_after(walked.as_ref().map_or(true, |(_, changed)| *changed))
@@ -195,15 +226,20 @@ impl Engine {
         }
     }
 
-    /// The body of [`Engine::sync_with`], and whether it changed a row.
+    /// The walks and reparses of [`Engine::sync_as`], and whether they changed
+    /// a row.
     async fn sync_walk(
         &self,
         only: Option<&str>,
         take_over: bool,
         accept_disk: bool,
+        asked: bool,
     ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
-        let mut run = WalkedDomains::default();
+        let mut run = WalkedDomains {
+            asked,
+            ..WalkedDomains::default()
+        };
         let walked = self
             .walk_domains(only, take_over, accept_disk, &mut run)
             .await;
@@ -482,7 +518,9 @@ impl Engine {
                 continue;
             }
             self.take_reparse_hold().await;
-            let (reparsed, failure) = self.reparse_domain(name, *domain, Some(root)).await;
+            let (reparsed, failure) = self
+                .reparse_domain(name, *domain, Some(root), run.asked)
+                .await;
             run.reparsed |= changed_anything(&reparsed);
             report.add_reparse(reparsed);
             if let Some(why) = failure {
@@ -1012,7 +1050,7 @@ impl Engine {
                     continue;
                 }
             };
-            let (report, failure) = self.reparse_domain(&name, domain, None).await;
+            let (report, failure) = self.reparse_domain(&name, domain, None, run.asked).await;
             run.reparsed |= changed_anything(&report);
             // The walk lists its own failed files; a virtual domain has no
             // walk, so what kept a row back is said here, in the log too: the
@@ -1057,11 +1095,15 @@ impl Engine {
     ///
     /// The store lock is held for a batch's rewrites and for nothing else, so
     /// searches, writes and other domains' syncs run beside it.
+    ///
+    /// Unless somebody `asked` for the sync, a domain whose last run left
+    /// engrams out waits (`Engine::reparse_waits`).
     async fn reparse_domain(
         &self,
         name: &str,
         domain: DomainId,
         root: Option<&Path>,
+        asked: bool,
     ) -> (SyncReport, Option<String>) {
         let mut report = SyncReport {
             domain: name.to_string(),
@@ -1072,6 +1114,13 @@ impl Engine {
         let Some(_running) = ReparseRunning::enter(&self.reparsing, name) else {
             return (report, None);
         };
+        if !asked && self.reparse_can_wait(name, domain).await {
+            tracing::debug!(
+                domain = name,
+                "reparse of '{name}' waits: the last one left engrams out, and they are still where they were"
+            );
+            return (report, None);
+        }
         let walker =
             (root.is_some() && !self.instance_id.is_empty()).then_some(self.instance_id.as_str());
         let outcome = Reparse {
@@ -1087,6 +1136,23 @@ impl Engine {
         }
         .run(&mut report)
         .await;
+        {
+            let mut waits = self.reparse_waits.lock().unwrap();
+            waits.remove(name);
+            if let Ok(Some(run)) = &outcome
+                && !run.left_out.is_empty()
+            {
+                let left_out = run.left_out.iter().take(REPARSE_WAIT_PATHS);
+                waits.insert(
+                    name.to_string(),
+                    ReparseWait {
+                        domain,
+                        until: std::time::Instant::now() + REPARSE_WAIT,
+                        left_out: left_out.cloned().collect(),
+                    },
+                );
+            }
+        }
         if let Some(root) = root {
             report.log_failed(
                 &self.unreadable_engrams,
@@ -1115,6 +1181,21 @@ impl Engine {
             e.to_string()
         });
         (report, failure)
+    }
+
+    /// Whether a domain is left alone after a reparse that left engrams out:
+    /// for an hour, and only while each of them still has a row at its path.
+    /// A walk that moved or removed one, after a rename on disk for example,
+    /// has settled what held the stamp back, so nothing is waited for then.
+    async fn reparse_can_wait(&self, name: &str, domain: DomainId) -> bool {
+        let left_out = match self.reparse_waits.lock().unwrap().get(name) {
+            Some(wait) if wait.domain == domain && std::time::Instant::now() < wait.until => {
+                wait.left_out.clone()
+            }
+            _ => return false,
+        };
+        let there = self.reader.base_paths(domain, &left_out).await;
+        there.is_ok_and(|there| left_out.iter().all(|path| there.contains(path)))
     }
 
     /// The file domains to sync, as `(name, root)` pairs. Virtual domains have

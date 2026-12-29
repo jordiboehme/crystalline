@@ -416,3 +416,129 @@ async fn an_embed_pass_beside_a_reparse_loses_no_vector_on_postgres() {
         .unwrap();
     an_embed_pass_beside_a_reparse(Arc::new(StoreLock::new(store))).await;
 }
+
+/// How many observations `staged.md` of domain `one` has in the index: none as
+/// [`stage_behind`] leaves it, one after a reparse.
+async fn observations(engine: &Engine) -> usize {
+    let id = engine.reader().domain_id("one").await.unwrap().unwrap();
+    let paths = ["staged.md".to_string()];
+    let rows = engine.reader().derived_rows(id, &paths).await.unwrap();
+    rows[0].record.observations.len()
+}
+
+async fn stage_behind(store: &StoreLock<dyn Store>, content: &str) {
+    let store = store.lock().await;
+    let id = store.domain_id("one").await.unwrap().unwrap();
+    let stamp = store.file_stamps(id).await.unwrap()["staged.md"].clone();
+    let record = old_record("staged.md", content, stamp, None);
+    store.upsert_engram(id, &record).await.unwrap();
+    store.set_parse_generation(id, 0).await.unwrap();
+}
+
+/// A file that cannot be read keeps the domain from its stamp, and the syncs
+/// that run on their own do not compare the whole domain again for it: for an
+/// hour, or until the row of that file is gone from its path. A sync somebody
+/// asks for compares.
+#[cfg(unix)]
+async fn a_domain_left_without_a_stamp_waits(store: Arc<StoreLock<dyn Store>>) {
+    use std::os::unix::fs::PermissionsExt;
+    let staged = text("staged", "- [fact] what is there");
+    let start = start(
+        store.clone(),
+        &[(
+            "one",
+            &[
+                ("staged.md", staged.clone()),
+                ("locked.md", text("locked", "Nobody reads this.")),
+            ],
+        )],
+        &[],
+    )
+    .await;
+    let engine = &start.engine;
+    engine.sync(None).await.unwrap();
+    let locked = start.tmp.path().join("one/locked.md");
+    let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+
+    stage_behind(&store, &staged).await;
+    engine.sync(None).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "the first one compares");
+    assert_eq!(generation(engine, "one").await, 0);
+
+    stage_behind(&store, &staged).await;
+    engine.sync(None).await.unwrap();
+    engine.sync(Some("one")).await.unwrap();
+    assert_eq!(observations(engine).await, 0, "the next ones wait");
+
+    engine.sync_with(Some("one"), false, false).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "somebody asked for it");
+    assert_eq!(generation(engine, "one").await, 0);
+
+    stage_behind(&store, &staged).await;
+    engine.sync(None).await.unwrap();
+    assert_eq!(observations(engine).await, 0, "and wait again");
+    engine.end_reparse_waits();
+    engine.sync(None).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "the hour is over");
+
+    stage_behind(&store, &staged).await;
+    mode(0o644).unwrap();
+    std::fs::rename(&locked, start.tmp.path().join("one/moved.md")).unwrap();
+    engine.sync(None).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "nothing is left at its path");
+    assert_eq!(generation(engine, "one").await, PARSE_GENERATION);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_domain_left_without_a_stamp_waits_on_turso() {
+    let store = TursoStore::open_in_memory().await.unwrap();
+    a_domain_left_without_a_stamp_waits(Arc::new(StoreLock::new(store))).await;
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[tokio::test]
+async fn a_domain_left_without_a_stamp_waits_on_postgres() {
+    let Some(scratch) = crate::support::scratch_schema("fs") else {
+        return;
+    };
+    let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    a_domain_left_without_a_stamp_waits(Arc::new(StoreLock::new(store))).await;
+}
+
+/// A file renamed on disk between the walk and the comparison holds the stamp.
+/// The sync that moves its row compares at once and stamps.
+#[tokio::test]
+async fn a_rename_beside_a_reparse_is_compared_by_the_next_sync() {
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+    let staged = text("staged", "- [fact] what is there");
+    let start = start(
+        store.clone(),
+        &[("one", &[("staged.md", staged.clone())])],
+        &[],
+    )
+    .await;
+    let engine = start.engine.clone();
+    engine.sync(None).await.unwrap();
+    stage_behind(&store, &staged).await;
+    let (entered, release) = engine.hold_next_reparse_until();
+    let sync = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.sync(None).await.unwrap() })
+    };
+    tokio::time::timeout(PATIENCE, entered.notified())
+        .await
+        .expect("the reparse started");
+    let one = start.tmp.path().join("one");
+    std::fs::rename(one.join("staged.md"), one.join("moved.md")).unwrap();
+    release.notify_one();
+    sync.await.unwrap();
+    assert_eq!(generation(&engine, "one").await, 0);
+
+    engine.sync(None).await.unwrap();
+    assert_eq!(generation(&engine, "one").await, PARSE_GENERATION);
+}
