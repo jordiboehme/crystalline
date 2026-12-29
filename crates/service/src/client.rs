@@ -2487,9 +2487,8 @@ pub async fn origin_update(
 /// one owns the index, else against a directly opened store.
 ///
 /// `detail` asks for each domain's unshared files to be named and grouped by
-/// kind rather than only counted, at the cost of a second walk of the working
-/// tree per domain. `diff` adds both sides of every one of those files, needs
-/// a domain and implies `detail`.
+/// kind rather than only counted. `diff` adds both sides of every one of those
+/// files, needs a domain and implies `detail`.
 pub async fn origin_status(
     domain: Option<&str>,
     detail: bool,
