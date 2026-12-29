@@ -42,7 +42,7 @@ export default function App() {
               the version notice and never over it, on narrow screens too.
             */}
                 <div
-                  data-notices=""
+                  id="notices"
                   className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2 px-4"
                 >
                   <UploadNotices />

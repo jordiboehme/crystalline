@@ -205,7 +205,7 @@ export function Field({
   children: ReactNode;
 }): ReactElement {
   return (
-    <div className="flex flex-col gap-1 text-sm">
+    <div className="flex max-w-full flex-col gap-1 text-sm [&_input]:max-w-full">
       <label htmlFor={id}>{label}</label>
       {helper !== undefined && (
         <p

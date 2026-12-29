@@ -429,7 +429,7 @@ export function NotOutNote({
   // Where the keyboard came from, to go back there.
   const from = useRef<HTMLElement | null>(null);
   // Above the notices at the foot of the window (`App.tsx`), if there are any.
-  const notices = document.querySelector("[data-notices]")?.clientHeight ?? 0;
+  const notices = document.getElementById("notices")?.clientHeight ?? 0;
   // The update note closes on a press or a focus outside it. One in this note
   // must not count, or the note would move away from under the pointer.
   const keepLow = (event: SyntheticEvent) => {
