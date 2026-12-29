@@ -158,6 +158,7 @@ import {
   HomeElsewhere,
   useReflectionStatus,
 } from "../components/ReflectionModeSwitch";
+import { focusPageHeading } from "../focusHeading";
 import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
@@ -176,6 +177,16 @@ export default function DomainHome() {
   usePageTitle(
     isMissing(tree.error) ? null : path === "" ? domain : `${domain} / ${path}`,
   );
+  // A step into a folder or out of it takes the pressed control away.
+  const shown = useRef(path);
+  useEffect(() => {
+    if (shown.current !== path) {
+      shown.current = path;
+      if (document.activeElement === document.body) {
+        focusPageHeading();
+      }
+    }
+  }, [path]);
   if (isMissing(tree.error)) {
     return <MissingOrReflection domain={domain} />;
   }
@@ -565,7 +576,7 @@ function DomainPage({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="min-w-0 text-display">{domain}</h1>
+                <h1 className="min-w-0 text-display wrap-anywhere">{domain}</h1>
                 {/*
                   Siblings of the heading rather than inside it: the
                   heading's accessible name stays exactly the domain's name.
@@ -578,7 +589,7 @@ function DomainPage({
                 {domainLocked && <DomainLockChip />}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 self-end sm:self-auto">
               {mayEditManifest && (
                 <EditLink
                   to={manifestEditRoute(domain)}

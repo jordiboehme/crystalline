@@ -1256,7 +1256,7 @@ function TopBar({
         controls keep aligning with the content's edge at either width.
       */}
       <div
-        className={`mx-auto flex h-14 w-full items-center gap-0.5 px-1 md:gap-2.5 md:pr-4 md:pl-5 ${
+        className={`mx-auto flex h-14 w-full items-center gap-0.5 pr-[12px] pl-1 md:gap-2.5 md:pr-4 md:pl-5 ${
           fullWidth ? "" : "max-w-350"
         }`}
       >
@@ -1695,7 +1695,7 @@ function DomainSidebar({
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 print:hidden" />
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 print:hidden" />
           <Dialog.Content
             ref={drawerRef}
             aria-describedby={undefined}

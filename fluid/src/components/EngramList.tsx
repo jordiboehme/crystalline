@@ -423,10 +423,11 @@ function Row({
         // the row run together, which is what a screen reader would read out
         // for each of a hundred rows.
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
+        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
       >
         <span className="flex items-baseline gap-2">
-          <span className="truncate font-medium">
+          {/* The title takes what it needs, the address what is left. */}
+          <span className="max-w-7/10 shrink-0 truncate font-medium">
             <Marked text={row.title} highlight={highlight} />
           </span>
           <span className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
@@ -481,8 +482,15 @@ function Row({
  * and the tags, with the type and a status worth naming on the right. The
  * link's name is the boxed row's, so a reader hears the same thing in both.
  *
- * On a phone the title has the first line to itself, and the date and the
- * chips stand on the second. The height is the same at every width.
+ * In a narrow list, as on a phone, the title has the first line to itself, and
+ * the date and the chips stand on the second. The height is the same at every
+ * width. It goes by the list and not by the window, because the sidebar and
+ * the rail take their share.
+ *
+ * The title goes before the folder: a folder that does not fit beside it
+ * wraps out of the line's own height, so it is there whole or not at all.
+ * In a list of middle width the date stands under the chips, which leaves the
+ * title more room.
  */
 function PlainRow({
   row,
@@ -505,7 +513,7 @@ function PlainRow({
   const folder = cut === -1 ? null : row.permalink.slice(0, cut);
   return (
     <li
-      className={`absolute top-0 left-0 w-full border-b border-hair ${retired ? RETIRED_CLASS : ""}`}
+      className={`@container absolute top-0 left-0 w-full border-b border-hair ${retired ? RETIRED_CLASS : ""}`}
       style={{
         height: `${String(height)}px`,
         transform: `translateY(${String(offset)}px)`,
@@ -515,23 +523,23 @@ function PlainRow({
         to={engramRoute(row.domain, row.permalink)}
         {...ENGRAM_PREFETCH}
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 sm:flex-row sm:items-center sm:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
+        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 @md:flex-row @md:items-center @md:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
       >
-        <span className="flex min-w-0 flex-col gap-0.5 sm:flex-1">
-          <span className="flex min-w-0 items-baseline gap-2">
+        <span className="flex min-w-0 flex-col gap-0.5 @md:flex-1">
+          <span className="flex h-6 min-w-0 flex-wrap content-start items-baseline gap-x-2 overflow-hidden">
             <span
               title={row.title}
-              className={`truncate font-semibold ${retired ? "" : "text-ink"}`}
+              className={`max-w-full truncate font-semibold ${retired ? "" : "text-ink"}`}
             >
               {row.title}
             </span>
             {folder !== null && (
-              <span className="hidden truncate font-mono text-xs text-slate-600 sm:inline dark:text-muted">
+              <span className="hidden font-mono text-xs text-slate-600 @md:inline dark:text-muted">
                 {folder}
               </span>
             )}
           </span>
-          <span className="hidden min-w-0 items-baseline gap-1.5 overflow-hidden text-sm text-slate-600 sm:flex dark:text-muted">
+          <span className="hidden min-w-0 items-baseline gap-1.5 overflow-hidden text-sm text-slate-600 @md:flex dark:text-muted">
             {row.snippet !== null && (
               <span className="min-w-0 truncate">
                 {stripSnippetMarkup(row.snippet)}
@@ -555,16 +563,19 @@ function PlainRow({
             )}
           </span>
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap sm:shrink-0">
-          {row.type !== null && <Chip>{row.type}</Chip>}
-          {row.status !== null && (
-            <span {...(retired ? { title: "A retired status" } : {})}>
-              <Chip variant={statusVariant(row.status)}>{row.status}</Chip>
-            </span>
-          )}
+        {/* Large text wraps the chips instead of cutting them. */}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 overflow-hidden text-xs whitespace-nowrap @md:shrink-0 @md:flex-col @md:items-end @xl:flex-row @xl:items-center">
+          <span className="flex items-center gap-1.5">
+            {row.type !== null && <Chip>{row.type}</Chip>}
+            {row.status !== null && (
+              <span {...(retired ? { title: "A retired status" } : {})}>
+                <Chip variant={statusVariant(row.status)}>{row.status}</Chip>
+              </span>
+            )}
+          </span>
           {row.recordedAt !== null && (
             <span
-              className="order-first mr-1 text-slate-600 tabular-nums sm:order-none sm:mr-0 sm:ml-1 dark:text-muted"
+              className="order-first mr-1 text-slate-600 tabular-nums @md:order-none @md:mr-0 @xl:ml-1 dark:text-muted"
               title={row.recordedAt}
             >
               {formatDayLong(row.recordedAt)}

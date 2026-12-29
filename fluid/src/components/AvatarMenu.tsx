@@ -174,6 +174,7 @@ export function AvatarMenu({
       {notOut === "note" && loaded !== undefined && (
         <loaded.NotOutNote
           avatar={triggerRef}
+          low={noteFor !== null}
           onLogout={onLogout}
           onClose={() => {
             setFailed(null);

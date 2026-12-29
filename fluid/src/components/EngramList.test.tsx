@@ -652,22 +652,25 @@ describe("a front page row on a phone", () => {
     const link = await screen.findByRole("link", {
       name: `${title}, cranes/procedure-1`,
     });
-    // One link is the whole row, and it stacks its two lines below `sm`.
-    expect(link).toHaveClass("h-full", "flex-col", "sm:flex-row");
+    // One link is the whole row, and it stacks its two lines in a narrow list.
+    expect(link).toHaveClass("h-full", "flex-col", "@md:flex-row");
     expect(link.parentElement?.style.height).toBe(
       `${String(ENGRAM_ROW_HEIGHT)}px`,
     );
     expect(within(link).getByText(title)).toHaveClass("truncate");
     expect(within(link).getByText(title)).toHaveAttribute("title", title);
-    // The folder and the description wait for a wider screen.
-    expect(within(link).getByText("cranes")).toHaveClass("hidden", "sm:inline");
+    // The folder and the description wait for a wider list.
+    expect(within(link).getByText("cranes")).toHaveClass(
+      "hidden",
+      "@md:inline",
+    );
     expect(
       within(link).getByText("About the basin.").parentElement,
-    ).toHaveClass("hidden", "sm:flex");
+    ).toHaveClass("hidden", "@md:flex");
     // The date leads the second line; type and status follow it.
     expect(within(link).getByTitle("2026-11-01")).toHaveClass(
       "order-first",
-      "sm:order-none",
+      "@md:order-none",
     );
     expect(within(link).getByText("stable")).toBeVisible();
     expect(within(link).getByText("engram")).toBeVisible();

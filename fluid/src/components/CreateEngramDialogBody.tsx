@@ -32,7 +32,7 @@ import { BUTTON, Field, waiting } from "./primitives";
 import { SuggestInput, suggestionsAreOpen } from "./SuggestInput";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
-import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 import { useMutationOnce } from "../query/useMutationOnce";
 
 const FIELD_CLASSES =
@@ -44,10 +44,10 @@ export default function CreateEngramDialogBody({
   onClose,
   returnFocusTo,
 }: CreateEngramDialogProps): ReactElement {
-  useKeyAnswersOnce();
   // A create moves on to the editor, which takes the keyboard itself; only a
   // dismissal hands it back to the launcher.
-  const wasCreated = useRef(false);
+  const opener = useRef(returnFocusTo ?? null);
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const titleField = useId();
   const tagsField = useId();
@@ -108,7 +108,7 @@ export default function CreateEngramDialogBody({
       void refreshAfterWrite(queryClient, {
         queryKey: domainTreeKey(created.domain),
       });
-      wasCreated.current = true;
+      skip();
       onClose();
       void navigate(editRoute(created.domain, created.permalink));
     },
@@ -129,13 +129,8 @@ export default function CreateEngramDialogBody({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
-          onCloseAutoFocus={(event) => {
-            if (!wasCreated.current && returnFocusTo?.isConnected === true) {
-              event.preventDefault();
-              returnFocusTo.focus();
-            }
-          }}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={(event) => {
             // Escape belongs to the innermost thing it can close. A suggestion
             // list is open inside this form often enough that closing the
@@ -258,7 +253,7 @@ export default function CreateEngramDialogBody({
                 placeholder="stable"
               />
             </Field>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={onClose}

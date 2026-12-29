@@ -41,7 +41,7 @@ import { CARD_FIELD, CARD_LABEL } from "../auth/card";
 import { ME_QUERY_KEY } from "../auth/keys";
 import { PASSWORD_RULE } from "../auth/passwordRule";
 import { GemTrio } from "../components/GemGlyph";
-import { BUTTON, CHROME_LINK } from "../components/primitives";
+import { BUTTON } from "../components/primitives";
 import { formatInstant } from "../format";
 import { domainRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
@@ -199,7 +199,7 @@ function DeadLink({ signedIn, why }: { signedIn: boolean; why: string }) {
       <p className="text-sm">Ask the person who sent it for a new link.</p>
       <Link
         to={signedIn ? "/" : "/login"}
-        className={`self-start text-sm ${CHROME_LINK}`}
+        className="self-start text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
       >
         {signedIn ? "All domains" : "Log in"}
       </Link>

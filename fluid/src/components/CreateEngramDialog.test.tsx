@@ -584,6 +584,32 @@ describe("a folder picker that could not be read", () => {
   });
 });
 
+describe("closing the dialog without an engram", () => {
+  it("gives the focus back to the button that opened it", async () => {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": domainsResponse,
+        "/domains/eng/manifest": () => ({ domain: "eng", markdown: "# eng" }),
+        "/domains/eng/tree": tree,
+        "/domains/eng/engrams": () => ({ total: 0, hits: [] }),
+        "/vocabulary": () => ({ tags: [] }),
+      }),
+    );
+    renderApp("/d/eng");
+    const user = userEvent.setup();
+    const opener = await screen.findByRole("button", { name: "New engram" });
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /new engram/i });
+    expect(within(dialog).getByLabelText("Title")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+});
+
 describe("a folder picker whose root could not be read", () => {
   it("says so and keeps the root selectable", async () => {
     apiMock.mockImplementation(

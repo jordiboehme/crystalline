@@ -943,6 +943,46 @@ describe("the layout", () => {
     }
   });
 
+  it("a log out that fails stands clear of the open update note", async () => {
+    let refuse = () => {};
+    serve({
+      "/auth/me": () =>
+        meResponse({
+          user: userFixture({ role: "admin" }),
+          csrf: "sess",
+          update_available: "99.0.0",
+        }),
+      "/auth/logout": () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(0, "network error", "no answer"));
+          };
+        }),
+      "/domains": domainsResponse,
+      "/activity": () => new Promise<never>(() => {}),
+    });
+    renderApp("/");
+    const user = userEvent.setup();
+    await openAvatar(user);
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    await openAvatar(user);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /available/ }),
+    );
+    const update = await screen.findByRole("dialog", { name: /available/ });
+    act(() => {
+      refuse();
+    });
+
+    // Both hang at the avatar: the second one goes to the foot of the window.
+    const note = (await screen.findByRole("alert")).parentElement;
+    expect(note).not.toHaveClass("top-16");
+    expect(update).toBeVisible();
+  });
+
   it("ends the session and asks who you are again", async () => {
     let signedIn = true;
     serve({

@@ -2371,6 +2371,34 @@ describe("the domain screen", () => {
     expect(within(body).getByText("This folder has no engrams.")).toBeVisible();
   });
 
+  it("moves the focus to the heading when the pressed folder goes away", async () => {
+    serve();
+
+    renderApp("/d/eng");
+    const user = userEvent.setup();
+    const body = await screenBody();
+    const folders = await within(body).findByRole("navigation", {
+      name: "Folders",
+    });
+    within(folders).getByRole("button", { name: "notes" }).focus();
+    await user.keyboard("{Enter}");
+
+    const heading = await within(body).findByRole("heading", {
+      level: 1,
+      name: "eng / notes",
+    });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+    within(heading).getByRole("link", { name: "eng" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(
+        within(body).getByRole("heading", { level: 1, name: "eng" }),
+      ).toHaveFocus();
+    });
+  });
+
   it("orders the listing the way the reader chose, and remembers it", async () => {
     serve();
 

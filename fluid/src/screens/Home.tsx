@@ -34,7 +34,7 @@ import { formatDayLong, plural } from "../format";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, reflectionRoute } from "../paths";
 import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
-import { ProblemNotice } from "../components/ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
 import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function Home() {
@@ -135,7 +135,7 @@ export default function Home() {
             <ProblemNotice
               error={listing.error}
               alert={!sidebarAnnounces}
-              className="text-sm text-red-800 dark:text-red-200"
+              className={PROBLEM_BOX}
             />
           )}
           {nothing && (
@@ -165,7 +165,7 @@ export default function Home() {
             <ProblemNotice
               error={reflections.error}
               alert={false}
-              className="mb-3 text-sm text-red-800 dark:text-red-200"
+              className={`mb-3 ${PROBLEM_BOX}`}
             />
           )}
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -372,12 +372,7 @@ function ActivityFeed({
     );
   }
   if (error) {
-    return (
-      <ProblemNotice
-        error={error}
-        className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      />
-    );
+    return <ProblemNotice error={error} className={PROBLEM_BOX} />;
   }
   // The window is the engine's choice, so it is said as it came, with the
   // unit as a word.

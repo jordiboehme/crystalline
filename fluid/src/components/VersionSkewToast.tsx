@@ -39,9 +39,9 @@ export function VersionSkewToast() {
             setDismissed(true);
           }
         }}
-        className="flex items-start gap-3 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm shadow-lg dark:border-amber-800 dark:bg-amber-950"
+        className="flex flex-wrap items-start gap-3 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm shadow-lg dark:border-amber-800 dark:bg-amber-950"
       >
-        <div className="flex flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
           <Toast.Title className="font-medium text-amber-900 dark:text-amber-100">
             Fluid {BUILD_VERSION} is talking to Crystalline {serverVersion}
           </Toast.Title>

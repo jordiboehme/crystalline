@@ -68,7 +68,7 @@ export default function HelpOverlayBody({
               target.focus();
             }
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <Dialog.Title className="text-lg font-semibold">
             Keyboard shortcuts
@@ -78,13 +78,16 @@ export default function HelpOverlayBody({
           </Dialog.Description>
           <dl className="mt-3 flex flex-col gap-2 text-sm">
             {SHORTCUTS.map((shortcut) => (
-              <div key={shortcut.keys} className="flex items-baseline gap-3">
+              <div
+                key={shortcut.keys}
+                className="flex flex-wrap items-baseline gap-x-3"
+              >
                 <dt className="w-40 shrink-0">
                   <kbd className="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-xs dark:border-slate-700">
                     {shortcut.keys}
                   </kbd>
                 </dt>
-                <dd className="min-w-0">{shortcut.does}</dd>
+                <dd className="min-w-32 flex-1">{shortcut.does}</dd>
               </div>
             ))}
           </dl>
@@ -96,7 +99,7 @@ export default function HelpOverlayBody({
               rel="noreferrer"
               className="text-accent-700 underline hover:no-underline dark:text-accent-300"
             >
-              Handbook <span className="sr-only">(opens in a new tab)</span>
+              Handbook<span className="sr-only"> (opens in a new tab)</span>
             </a>
             .
           </p>

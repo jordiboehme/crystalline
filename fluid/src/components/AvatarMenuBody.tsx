@@ -403,14 +403,18 @@ export default function AvatarMenuBody({
 /**
  * A log out that failed while the person went on with something else. It
  * stands under the avatar, takes no focus and no key, and stays until it is
- * closed. The header it stands in is under every dialog.
+ * closed. The header it stands in is under every dialog, and is what `fixed`
+ * measures from (its blur makes it so), hence no `bottom`.
  */
 export function NotOutNote({
   avatar,
+  low,
   onLogout,
   onClose,
 }: {
   avatar: RefObject<HTMLButtonElement | null>;
+  /** The update note hangs at the avatar: stand at the foot of the window. */
+  low: boolean;
   onLogout: () => void;
   onClose: () => void;
 }): ReactElement {
@@ -420,7 +424,7 @@ export function NotOutNote({
   return (
     <div
       ref={box}
-      className="menu-face fixed top-16 right-3 w-72"
+      className={`menu-face fixed right-3 w-72 ${low ? "top-[calc(100dvh-8rem)]" : "top-16"}`}
       onMouseDown={(event) => {
         // A press here leaves the caret where it is.
         event.preventDefault();

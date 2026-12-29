@@ -12,8 +12,7 @@ import {
   fetchReflectionDomains,
 } from "../api/reflectionDomains";
 import { Loading } from "../components/Loading";
-import { CHROME_LINK } from "../components/primitives";
-import { ProblemNotice } from "../components/ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
 import { reflectionRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
 
@@ -55,6 +54,7 @@ export function MissingOrReflection({ domain }: { domain: string }) {
       <ProblemNotice
         error={listing.error}
         message="The domain could not be read."
+        className={PROBLEM_BOX}
       />
     );
   }
@@ -70,7 +70,10 @@ function DomainNotFound({ domain }: { domain: string }) {
       <p className="text-sm">
         No domain named {`"${domain}"`} is registered on this instance.
       </p>
-      <Link to="/" className={`text-sm ${CHROME_LINK}`}>
+      <Link
+        to="/"
+        className="text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+      >
         All domains
       </Link>
     </div>
