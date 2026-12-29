@@ -517,7 +517,7 @@ jobs:
           shared-key: test
           save-if: false
 
-      # Formatting does not depend on the OS, so one leg checks it.
+      # Formatting does not depend on the OS, so one job checks it.
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
@@ -531,8 +531,8 @@ jobs:
 
       # The feature-gated code paths: without the default features candle,
       # sqlx and the embedded Fluid bundle are gone, and a test or helper that
-      # only the gated legs use must carry its own cfg. One Linux leg is
-      # enough, the cfg does not depend on the OS. Only the four workspace
+      # only the gated legs use must carry its own cfg. Linux is enough,
+      # the cfg does not depend on the OS. Only the four workspace
       # crates that have features of their own are checked.
       - name: cargo clippy (no default features)
         run: |

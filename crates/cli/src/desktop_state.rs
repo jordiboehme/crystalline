@@ -71,7 +71,7 @@ pub fn unserved_line(state: &DesktopState) -> Option<String> {
 /// what is wrong. An override names an exact file, so it is never compared.
 ///
 /// The names come from `routing_config`, which knows a domain registered
-/// after the daemon started; the `registered` list of `status` does not.
+/// after the daemon started.
 /// `added` is the name `domain add` just registered: the daemon may have
 /// taken it in under the name its MANIFEST declares, and it is not missing.
 pub async fn print_private_copy_note(

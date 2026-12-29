@@ -758,8 +758,7 @@ pub(crate) async fn resolve_quiet(
 /// overlap (a root instance beside a prefixed one, or `/team` beside `/team/kb`)
 /// both put a cookie of that name on the same request, and the browser lists the
 /// longest path first, which is this instance's. So every reader tries each
-/// value in this order and takes the first one that resolves. At the root one
-/// value arrives and nothing changes.
+/// value in this order and takes the first one that resolves.
 pub(crate) fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(header::COOKIE)
