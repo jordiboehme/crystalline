@@ -1450,12 +1450,17 @@ impl Engine {
                     // save, which is a miss rather than a server fault - the
                     // same reading `save_manifest` takes of its own file.
                     // (`Swap::Expect` never answers `Exists`.)
+                    // A web client and an agent read this text as it is, so
+                    // it names the path in the domain; the log has the file.
                     Err(SwapRefused::Missing | SwapRefused::Exists) => {
+                        tracing::debug!(
+                            domain = %desc.domain,
+                            file = %abs.display(),
+                            "a save found no file"
+                        );
                         return Err(EngineError::NotFound(format!(
                             "engram '{}' in domain '{}' has no file at {}",
-                            desc.permalink,
-                            desc.domain,
-                            abs.display()
+                            desc.permalink, desc.domain, desc.path
                         )));
                     }
                 };

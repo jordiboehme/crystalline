@@ -643,6 +643,8 @@ async fn accepting_an_external_delete_closes_the_session() {
 /// What a room reads when the disk refuses the server's write.
 const NO_PERMISSION: &str =
     "The server could not write this file: it has no permission. Your text is not saved yet.";
+/// What a room reads when its page is not there to save any more.
+const GONE: &str = "'alpha' is not there any more: it was deleted or moved outside this session.";
 const LOCKED_ENG: &str =
     "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
 const ROOM_SWITCH_ON: &str =
@@ -650,7 +652,10 @@ const ROOM_SWITCH_ON: &str =
 
 /// `eng` made private to `keeper`, with `ed` an editor member and `mgr` a
 /// manager who is only an instance viewer.
-async fn with_members(engine: &Engine, root: &std::path::Path) {
+async fn with_members(
+    engine: &Engine,
+    root: &std::path::Path,
+) -> Arc<crystalline_service::rest::AuthStore> {
     use crystalline_service::rest::{AuthStore, MemberLevel, Role};
     let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
     for (name, role) in [
@@ -670,7 +675,10 @@ async fn with_members(engine: &Engine, root: &std::path::Path) {
             .await
             .unwrap();
     }
-    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(auth)));
+    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
+        auth.clone(),
+    )));
+    auth
 }
 
 fn user(account: &str) -> crystalline_service::Scope {
@@ -800,6 +808,17 @@ async fn deleted_room(root: &std::path::Path, sessions: &Arc<CollabSessions>) ->
         .await;
     joined.session.tick_save(Instant::now()).await;
     let detail = next_deleted(&mut joined.rx).await;
+    assert_eq!(detail, GONE);
+    // Nor does the greeting of a person who joins now name the server's folder.
+    let folder = root.display().to_string();
+    let late = sessions.join("eng", "alpha", None).await.unwrap();
+    for message in messages_of(&late.greeting) {
+        if let Message::Custom(_, payload) = message {
+            let text = String::from_utf8(payload).unwrap();
+            assert!(!text.contains(&folder), "{text}");
+        }
+    }
+    late.session.remove_conn(late.conn).await;
     (joined, detail)
 }
 
@@ -892,7 +911,7 @@ async fn a_restore_into_a_domain_that_is_gone_keeps_the_question_open() {
     };
     assert_eq!(
         detail,
-        "The domain 'eng' is not on this server any more. Your text is not saved yet."
+        "The domain 'eng' cannot be opened any more. Your text is not saved yet."
     );
     choose(&joined, "theirs").await;
     assert!(matches!(
@@ -961,6 +980,150 @@ async fn a_new_conflict_takes_the_owed_receipt_away() {
     while let Ok(frame) = joined.rx.try_recv() {
         assert!(control_of(&frame).is_none(), "no receipt is owed any more");
     }
+}
+
+/// The same for the receipt of a "mine" that meets a deletion: the restore
+/// says "Saved" once, and nothing after it.
+#[tokio::test]
+async fn a_deletion_takes_the_owed_receipt_away() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let path = tmp.path().join("eng/alpha.md");
+    replace_all(&joined, &doc, &ALPHA.replace("A rule about alpha.", "MINE")).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    std::fs::write(&path, ALPHA.replace("A rule about alpha.", "THEIRS")).unwrap();
+    joined.session.tick_save(Instant::now()).await;
+    let next = next_control(&mut joined.rx).await;
+    let Control::Conflict { detail, .. } = next else {
+        panic!("a conflict, not {next:?}");
+    };
+    assert_eq!(
+        detail,
+        "'alpha' was changed outside this session while you were typing"
+    );
+    std::fs::remove_file(&path).unwrap();
+    choose(&joined, "mine").await;
+    joined.session.tick_save(Instant::now()).await;
+    next_deleted(&mut joined.rx).await;
+    choose(&joined, "mine").await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+    sync_nothing(&joined).await;
+    joined.session.tick_save(Instant::now()).await;
+    while let Ok(frame) = joined.rx.try_recv() {
+        assert!(control_of(&frame).is_none(), "no receipt is owed any more");
+    }
+}
+
+/// Somebody types a policy key and loses the domain before the save. The
+/// others in the room read the rule, and not which domains that person sees.
+#[tokio::test]
+async fn a_policy_change_of_somebody_who_lost_the_domain_lists_no_domains() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let auth = with_members(&engine, tmp.path()).await;
+    let manifest = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &reflection_on(&before)).await;
+    assert!(auth.remove_domain_member("eng", "ed").await.unwrap());
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let next = next_control(&mut joined.rx).await;
+    let Control::SaveFailed { detail } = next else {
+        panic!("the change is refused, not {next:?}");
+    };
+    assert_eq!(
+        detail,
+        "only a manager of 'eng', its owner or an instance admin may change `reflection`"
+    );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
+/// The room's text does not name the cause of a fault, so the log has to: a
+/// second page that fails for another reason gets its own WARN, once.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_cause_of_failing_saves_is_warned_about_too() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let dir = tmp.path().join("eng");
+    std::fs::write(
+        dir.join("beta.md"),
+        ALPHA.replace("Alpha", "Beta").replace("alpha", "beta"),
+    )
+    .unwrap();
+    engine.sync(None).await.unwrap();
+    let sessions = CollabSessions::new(engine);
+    let alpha = sessions.join("eng", "alpha", None).await.unwrap();
+    let beta = sessions.join("eng", "beta", None).await.unwrap();
+    let (alpha_doc, beta_doc) = (sync_client(&alpha).await, sync_client(&beta).await);
+    append_line(&alpha, &alpha_doc, "Unsaved.").await;
+    append_line(&beta, &beta_doc, "Unsaved.").await;
+    // A folder stands where beta's file was, and nothing can be written.
+    std::fs::remove_file(dir.join("beta.md")).unwrap();
+    std::fs::create_dir(dir.join("beta.md")).unwrap();
+    let (logs, _guard) = support::capture_logs();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let t0 = Instant::now();
+    for n in 0..3 {
+        for room in [&alpha, &beta] {
+            room.session
+                .handle_frame(room.conn, &control::encode(&Control::Flush))
+                .await;
+            room.session
+                .tick_save(t0 + Duration::from_secs(10 * n))
+                .await;
+        }
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let warns: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("WARN") && l.contains("co-editing save"))
+        .collect();
+    assert_eq!(warns.len(), 2, "{:?}", logs.lines());
+    assert!(warns[0].contains("alpha.md"), "{warns:?}");
+    assert!(warns[1].contains("beta.md"), "{warns:?}");
+    assert!(warns[1].contains("for another reason"), "{warns:?}");
+}
+
+/// The engine's own answer to a save of a page that is gone names the page's
+/// path in the domain: a web client or an agent reads it as it is.
+#[tokio::test]
+async fn a_save_of_a_page_that_is_gone_names_no_folder_of_the_server() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    std::fs::remove_file(tmp.path().join("eng/alpha.md")).unwrap();
+    let err = engine
+        .save_engram(
+            &crystalline_service::params::SaveParams {
+                domain: "eng".into(),
+                identifier: "alpha".into(),
+                content: ALPHA.into(),
+                expected_checksum: "0".into(),
+            },
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "engram 'alpha' in domain 'eng' has no file at alpha.md"
+    );
 }
 
 /// "Restore mine" in a room over the folder writes as the machine owner

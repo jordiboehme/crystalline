@@ -12,6 +12,7 @@
 
 pub mod control;
 pub mod merge;
+mod room_text;
 pub mod session;
 
 pub use session::{IDLE_CHECK_MS, SAVE_DEBOUNCE_MS, SAVE_MAX_LAG_MS};
