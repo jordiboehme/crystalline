@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_remote::digests::Digests;
 
 /// The domain names a sweep reads, built once per sweep by
 /// [`Engine::sweep_domain_names`].
@@ -1531,7 +1532,7 @@ impl Engine {
     /// What a domain owes its team origin, for `V009`, or `None` for a domain
     /// with no origin, no recorded origin state or no readable working tree.
     ///
-    /// Offline by construction: [`crate::origin::unshared_work`] walks the tree
+    /// Offline by construction: [`crate::origin::unshared_work_by`] walks the tree
     /// against the base snapshot and never probes the forge, so a sweep costs
     /// the same whether the machine is connected or on a train. The rule reads
     /// substantive changes only, which is the filter that helper applies.
@@ -1542,7 +1543,8 @@ impl Engine {
     /// one of them from before the write and the other from after, and answers
     /// a count for a delta that never existed.
     ///
-    /// The walk hashes every file of the domain, so it runs on the blocking
+    /// The walk stats every file of the domain and hashes the ones that changed
+    /// since the last one, all of them at first, so it runs on the blocking
     /// pool and the owned guard goes with it: a request that is dropped
     /// meanwhile leaves the lock taken until the walk ended. Never called with
     /// the sweep permit in hand, since this waits for the lock. A walk that
@@ -1552,12 +1554,15 @@ impl Engine {
         let Ok((_spec, root, state_dir)) = self.origin_spec_for_domain(name) else {
             return Ok(None);
         };
+        let walks = self.walks_of(name, &root, None);
         self.sweep_gate
             .run("walk", name, guard, move || {
-                origin::unshared_work(&root, &state_dir).map(|work| ShareFacts {
-                    unshared: work.count(),
-                    oldest_change: work.oldest_change_date(),
-                })
+                walks
+                    .run(|| origin::unshared_work_by(&root, &state_dir, Digests::Remembered))
+                    .map(|work| ShareFacts {
+                        unshared: work.count(),
+                        oldest_change: work.oldest_change_date(),
+                    })
             })
             .await
     }
@@ -1568,7 +1573,7 @@ impl Engine {
     ///
     /// [`Engine::share_facts`] narrowed to its count, which is what keeps the
     /// receipt's answer and the sweep's `V009` one reading: the same offline
-    /// walk ([`crate::origin::unshared_work`]) and the same
+    /// walk ([`crate::origin::unshared_work_by`]) and the same
     /// substantive-changes-only filter.
     ///
     /// Two things separate it from the sweep's version, and both are about
@@ -1583,9 +1588,10 @@ impl Engine {
     /// is no reason to speak. Taking the lock at all is what keeps the walk off
     /// a half-written pair (see [`Engine::share_facts`]).
     ///
-    /// **And it never runs on a runtime thread.** The walk reads and hashes
-    /// every file in the domain root, which is blocking I/O measured in
-    /// hundreds of milliseconds on a large or networked tree; run inline it
+    /// **And it never runs on a runtime thread.** The walk lists
+    /// every file in the domain root and hashes what changed, which is blocking
+    /// I/O measured in hundreds of milliseconds on a large or networked tree,
+    /// and far more the first time; run inline it
     /// would occupy a tokio worker and, with the guard held across it, queue a
     /// real share or the poller's pull behind a question about one sentence.
     /// The owned guard travels into the blocking task and is released with it,
@@ -1602,9 +1608,12 @@ impl Engine {
     pub(crate) async fn unshared_change_count(&self, name: &str) -> Option<u64> {
         let guard = self.origin_lock(name).try_lock_owned().ok()?;
         let (_spec, root, state_dir) = self.origin_spec_for_domain(name).ok()?;
+        let walks = self.walks_of(name, &root, None);
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            origin::unshared_work(&root, &state_dir).map(|work| work.count() as u64)
+            walks
+                .run(|| origin::unshared_work_by(&root, &state_dir, Digests::Remembered))
+                .map(|work| work.count() as u64)
         })
         .await
         .ok()?

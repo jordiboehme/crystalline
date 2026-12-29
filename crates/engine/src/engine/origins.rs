@@ -4,6 +4,7 @@ use crate::params::Readers;
 use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
 use crystalline_remote::changes::LocalChanges;
+use crystalline_remote::digests::{DigestMemory, Digests};
 use crystalline_remote::walk::WalkContext;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
@@ -32,11 +33,6 @@ const READERS_IGNORED: &str = "this instance has no GitHub App, so readers was i
 /// the operation is over and the last walk has ended, also when the request
 /// was dropped in between.
 pub(super) type OriginGuard = Arc<tokio::sync::OwnedMutexGuard<()>>;
-
-/// The context of the walks an operation makes while it holds `held`.
-pub(super) fn walks_under(held: &OriginGuard) -> WalkContext {
-    WalkContext::default().holding(held.clone())
-}
 
 /// What a connect does about who may read the domain; see
 /// [`Engine::connect_readers`].
@@ -538,7 +534,8 @@ impl Engine {
             &state_dir,
             subscribed_reflection_mode,
         );
-        let report = walks_under(&held)
+        let report = self
+            .walks_of(&domain_name, &root, Some(&held))
             .scope(subscribed)
             .await
             .inspect_err(|e| self.drop_github_credential_on_auth(e))?;
@@ -896,14 +893,13 @@ impl Engine {
                 let Some(state) = crystalline_remote::state::OriginState::load(&state_dir)? else {
                     return Ok(None);
                 };
-                Ok(Some(
-                    crystalline_remote::changes::detect_local_changes_against(
-                        &tree,
-                        &ops::unshared_base(&state),
-                        &state_dir,
-                        reflection,
-                    )?,
-                ))
+                Ok(Some(crystalline_remote::changes::detect_local_changes_by(
+                    &tree,
+                    &ops::unshared_base(&state),
+                    &state_dir,
+                    reflection,
+                    Digests::Exact,
+                )?))
             })
             .await??;
         let Some(local) = detected else {
@@ -1474,11 +1470,15 @@ impl Engine {
                 .is_none()
         {
             let bootstrap = self.bootstrap_env_origin(name, &spec, &root, &state_dir);
-            return walks_under(held).scope(bootstrap).await;
+            return self
+                .walks_of(name, &root, Some(held))
+                .scope(bootstrap)
+                .await;
         }
 
         let provider = self.resolve_origin_provider()?;
-        let report = walks_under(held)
+        let report = self
+            .walks_of(name, &root, Some(held))
             .scope(ops::pull(provider.as_ref(), &spec, &root, &state_dir))
             .await
             .inspect_err(|e| self.drop_github_credential_on_auth(e))?;
@@ -1795,8 +1795,8 @@ impl Engine {
     ///
     /// `detail` names the unshared work instead of only counting it: each
     /// domain entry then carries a `detail` block grouping the changed paths
-    /// by kind (see `origin::local_change_detail`). It is opt-in because it
-    /// costs a second walk of every domain's working tree, so `local_changes`
+    /// by kind (see `origin::local_change_detail`), from the walk that counted
+    /// them. It is opt-in because the list can be long, so `local_changes`
     /// stays the bare count for every caller that only wants to know whether
     /// there is anything to share.
     ///
@@ -2101,8 +2101,8 @@ impl Engine {
             Err(_) => (Some(lock.lock_owned().await), false),
         };
         let held: Option<OriginGuard> = held.map(Arc::new);
-        let walks = held.as_ref().map(walks_under).unwrap_or_default();
         let (spec, root, state_dir) = self.origin_spec_for(name, entry)?;
+        let walks = self.walks_of(name, &root, held.as_ref());
         // The mode in effect, as share changes use it: the count and the
         // detail below agree with the change list while a switch is pending.
         let reflection = self.reflection_mode(name).await?;
@@ -2167,7 +2167,9 @@ impl Engine {
             Some(
                 walks
                     .clone()
-                    .off_runtime(move || origin::unshared_work(&root, &state_dir))
+                    .off_runtime(move || {
+                        origin::unshared_work_by(&root, &state_dir, Digests::Remembered)
+                    })
                     .await
                     .ok()
                     .flatten()
@@ -2589,8 +2591,8 @@ impl Engine {
             // No provider, so nothing here could settle an owed stack link
             // anyway; withholding the permission says so at the call rather
             // than leaving it to be inferred from the `None` beside it.
-            let Ok(report) = ops::status(&spec, &root, &state_dir, None, false, reflection).await
-            else {
+            let status = ops::status(&spec, &root, &state_dir, None, false, reflection);
+            let Ok(report) = self.walks_of(&name, &root, None).scope(status).await else {
                 continue;
             };
             let next_due = self.origin_poller.next_due_at(&name);
@@ -2839,8 +2841,8 @@ impl Engine {
             .await?;
         let lock = self.origin_lock_registered(domain)?;
         let held = Arc::new(lock.lock_owned().await);
-        let walks = walks_under(&held);
         let (spec, root, state_dir) = self.origin_spec_for_domain(domain)?;
+        let walks = self.walks_of(domain, &root, Some(&held));
         // The policy, read off the REAL folder and never off the tree the
         // share detects in: in review mode that tree holds the actor's own
         // draft of the MANIFEST, and a draft must not switch the review step
@@ -3867,8 +3869,8 @@ impl Engine {
             .await?;
         let lock = self.origin_lock_registered(domain)?;
         let held = Arc::new(lock.lock_owned().await);
-        let walks = walks_under(&held);
         let (spec, root, state_dir) = self.origin_spec_for_domain(domain)?;
+        let walks = self.walks_of(domain, &root, Some(&held));
         // Read exactly where the share reads it, and for the same reason: off
         // the folder the team reviewed, never off the tree the preview detects
         // in (see `Engine::origin_share`).
@@ -4096,7 +4098,8 @@ impl Engine {
             // files under `reflections/` alone.
             self.reflection_mode(domain).await?,
         );
-        let mut report = walks_under(&held)
+        let mut report = self
+            .walks_of(domain, &root, Some(&held))
             .scope(withdrawn)
             .await
             .inspect_err(|e| self.drop_github_credential_on_auth(e))
@@ -4305,11 +4308,13 @@ impl Engine {
     /// base it detects against and the detected delta, read on the blocking
     /// pool. `held` is the domain's origin lock where the caller took it: it
     /// stays taken until the walk has ended. A listing takes none; a read a
-    /// beat stale is the promise every offline read here makes.
+    /// beat stale is the promise every offline read here makes. `digests` says
+    /// whether the caller reports or decides.
     pub(super) async fn team_local_changes(
         &self,
         domain: &str,
         held: Option<&OriginGuard>,
+        digests: Digests,
     ) -> Result<TeamChanges> {
         #[cfg(any(test, feature = "testing"))]
         self.detection_walks
@@ -4317,19 +4322,19 @@ impl Engine {
         let reflection = self.reflection_mode(domain).await?;
         let (_, root, state_dir) = self.origin_spec_for_domain(domain)?;
         let name = domain.to_string();
-        held.map(walks_under)
-            .unwrap_or_default()
+        self.walks_of(domain, &root, held)
             .off_runtime(move || -> Result<TeamChanges> {
                 let state =
                     crystalline_remote::state::OriginState::load(&state_dir)?.ok_or_else(|| {
                         EngineError::Invalid(format!("domain '{name}' has no origin state"))
                     })?;
                 let sources = ops::unshared_sources(&state);
-                let local = crystalline_remote::changes::detect_local_changes_against(
+                let local = crystalline_remote::changes::detect_local_changes_by(
                     &root,
                     &ops::tip_stamps(&sources),
                     &state_dir,
                     reflection,
+                    digests,
                 )?;
                 Ok((root, state_dir, sources, local))
             })
@@ -4411,7 +4416,9 @@ impl Engine {
                 json!({ "domain": domain, "mode": "review", "changes": changes, "skipped_large": [] }),
             );
         }
-        let (root, state_dir, sources, local) = self.team_local_changes(domain, None).await?;
+        let (root, state_dir, sources, local) = self
+            .team_local_changes(domain, None, Digests::Remembered)
+            .await?;
         let mut changes = Vec::new();
         for change in local.substantive() {
             let Some(found) =
@@ -4481,7 +4488,9 @@ impl Engine {
             value["domain"] = json!(domain);
             return Ok(value);
         }
-        let (root, state_dir, sources, local) = self.team_local_changes(domain, None).await?;
+        let (root, state_dir, sources, local) = self
+            .team_local_changes(domain, None, Digests::Remembered)
+            .await?;
         let sides = ops::local_change_sides(&root, &state_dir, &sources, &local, path)?
             .ok_or_else(not_a_change)?;
         let mut value = origin::change_detail_json(
@@ -4530,8 +4539,9 @@ impl Engine {
         if let Some(who) = drafting {
             return self.discard_into_overlay(domain, &who, targets).await;
         }
-        let (root, state_dir, sources, local) =
-            self.team_local_changes(domain, Some(&held)).await?;
+        let (root, state_dir, sources, local) = self
+            .team_local_changes(domain, Some(&held), Digests::Exact)
+            .await?;
         let targets = fill_unguarded(targets, &local);
         // A path whose content an open proposal carries is restored from the
         // local copy a share keeps. Only a proposal shared by an older
@@ -5128,7 +5138,8 @@ impl Engine {
         if !self.config.read().unwrap().github_enabled() {
             return Err(RemoteError::NotEnabled.into());
         }
-        let report = walks_under(&held)
+        let report = self
+            .walks_of(domain, &root, Some(&held))
             .scope(ops::resolve(&root, &state_dir, path, resolution))
             .await?;
         self.index_after_folder_resolve(domain).await?;
@@ -5186,7 +5197,8 @@ impl Engine {
         let theirs = matches!(resolution, ops::Resolution::Theirs);
         let mut kept_file: Option<String> = None;
         if theirs {
-            let sides = walks_under(held)
+            let sides = self
+                .walks_of(domain, &root, Some(held))
                 .scope(ops::conflict_sides(&root, &state_dir, path))
                 .await?;
             if let Some(bytes) = sides
@@ -5210,7 +5222,8 @@ impl Engine {
                 kept_file = Some(file.display().to_string());
             }
         }
-        let report = walks_under(held)
+        let report = self
+            .walks_of(domain, &root, Some(held))
             .scope(ops::resolve(&root, &state_dir, path, resolution))
             .await?;
         drop(guard);
@@ -6127,6 +6140,43 @@ impl Engine {
         self.domain_entry(domain)?;
         self.refuse_shadowed(domain)?;
         Ok(self.origin_lock(domain))
+    }
+
+    /// The context for walks of `domain`'s tree at `root`: the digests this
+    /// engine remembers of it, and `held` where the operation holds the
+    /// domain's origin lock.
+    ///
+    /// A memory describes one folder, so a domain that now lies elsewhere
+    /// starts with an empty one.
+    pub(super) fn walks_of(
+        &self,
+        domain: &str,
+        root: &Path,
+        held: Option<&OriginGuard>,
+    ) -> WalkContext {
+        let memory = {
+            let mut memories = self.digest_memories.lock().unwrap();
+            match memories.get(domain) {
+                Some(memory) if memory.is_of(root) => memory.clone(),
+                _ => {
+                    let memory = Arc::new(DigestMemory::new(root));
+                    memories.insert(domain.to_string(), memory.clone());
+                    memory
+                }
+            }
+        };
+        let walks = WalkContext::remembering(memory);
+        match held {
+            Some(held) => walks.holding(held.clone()),
+            None => walks,
+        }
+    }
+
+    /// Test seam: the digests remembered of `domain`'s tree, if any walk made
+    /// a memory of it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn digest_memory(&self, domain: &str) -> Option<Arc<DigestMemory>> {
+        self.digest_memories.lock().unwrap().get(domain).cloned()
     }
 
     /// The per-domain lock serializing origin operations for one domain

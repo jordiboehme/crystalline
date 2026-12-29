@@ -224,3 +224,125 @@ async fn a_dropped_request_keeps_the_lock_until_its_walk_ended() {
         assert_eq!(counted, 1, "{what}: the dropped request changed nothing");
     }
 }
+
+/// Ages the domain's files past the moment a report will remember them.
+fn settle(root: &Path, files: &[&str]) {
+    let then = std::time::SystemTime::now() - Duration::from_secs(60);
+    for rel in files {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+}
+
+const FILES: [&str; 3] = ["MANIFEST.md", "notes/a.md", "notes/b.md"];
+
+/// What makes a large domain's status fast: after the first, only the files
+/// that moved are read again, and the answer is still right. The other reports
+/// answer from the same memory, a preview reads every file.
+#[tokio::test]
+async fn a_later_report_reads_only_the_files_that_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    settle(&root, &FILES);
+    let status = async || {
+        walk_log::take_reads(&root);
+        (local_changes(&eng).await, walk_log::take_reads(&root))
+    };
+
+    assert_eq!(status().await, (0, FILES.map(String::from).to_vec()));
+    assert_eq!(status().await, (0, vec![]));
+
+    edit(&root, "notes/a.md", "edited here");
+    let edited = vec!["notes/a.md".to_string()];
+    assert_eq!(status().await, (1, edited.clone()));
+    let owner = ShareActor::Owner;
+    eng.local_changes("brand", &owner).await.unwrap();
+    assert_eq!(walk_log::take_reads(&root), edited);
+    eng.local_change("brand", "notes/a.md", &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(walk_log::take_reads(&root), edited);
+
+    preview(&eng).await;
+    let read = walk_log::take_reads(&root);
+    assert!(
+        FILES.iter().all(|rel| read.iter().any(|r| r == rel)),
+        "{read:?}"
+    );
+}
+
+/// Makes the engine remember that the edited `notes/a.md` is still the team's
+/// copy, and shows that a report falls for it. The edit has to keep the size,
+/// or the size alone gives it away.
+async fn remember_no_edit(eng: &Engine, root: &Path) {
+    let team = crate::support::sha256_hex(&engram("A", "a", "the team's copy"));
+    settle(root, &["notes/a.md"]);
+    eng.digest_memory("brand")
+        .expect("a walk made the memory")
+        .plant("notes/a.md", &team);
+    assert_eq!(local_changes(eng).await, 0, "the report believes it");
+}
+
+/// The memory can be wrong where a stat misses a rewrite. That may make a
+/// count stale and nothing else: whatever sends, puts back or decides reads
+/// the files, and the next report is right again.
+#[tokio::test]
+async fn a_wrong_digest_reaches_no_share_discard_or_review_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, mock, root) = connected(tmp.path()).await;
+    edit(&root, "notes/a.md", "our own version");
+    assert_eq!(local_changes(&eng).await, 1);
+
+    remember_no_edit(&eng, &root).await;
+    let refused = review(&eng).await.unwrap_err();
+    assert!(refused.contains("notes/a.md"), "{refused}");
+    assert_eq!(local_changes(&eng).await, 1, "the switch corrected it");
+
+    remember_no_edit(&eng, &root).await;
+    let plan = preview(&eng).await;
+    assert_eq!(plan["changes"][0]["path"], "notes/a.md", "{plan}");
+    assert_eq!(local_changes(&eng).await, 1, "the preview corrected it");
+
+    remember_no_edit(&eng, &root).await;
+    let gone = eng
+        .discard_local_changes("brand", &target("notes/a.md"), &ShareActor::Owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        gone["restored"],
+        serde_json::json!(["notes/a.md"]),
+        "{gone}"
+    );
+    assert_eq!(local_changes(&eng).await, 0);
+
+    edit(&root, "notes/a.md", "another version");
+    remember_no_edit(&eng, &root).await;
+    let shared = eng
+        .origin_share("brand", None, None, None, None, ShareActor::Owner)
+        .await
+        .unwrap();
+    assert_eq!(shared["outcome"], "proposed", "{shared}");
+    let commit = mock
+        .branch_commit(shared["branch"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        mock.commit_file(&commit, "notes/a.md").unwrap(),
+        engram("A", "a", "another version")
+    );
+}
+
+/// The memory goes with the domain: a folder connected again under the name is
+/// read from the start.
+#[tokio::test]
+async fn a_removed_domain_leaves_no_memory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, _root) = connected(tmp.path()).await;
+    local_changes(&eng).await;
+    assert!(eng.digest_memory("brand").is_some());
+    eng.domain_remove("brand").await.unwrap();
+    assert!(eng.digest_memory("brand").is_none());
+}

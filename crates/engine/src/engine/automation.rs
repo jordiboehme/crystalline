@@ -2022,7 +2022,9 @@ impl Engine {
                 })
                 .collect());
         }
-        let (_, _, _, local) = self.team_local_changes(domain, None).await?;
+        let (_, _, _, local) = self
+            .team_local_changes(domain, None, crystalline_remote::digests::Digests::Exact)
+            .await?;
         Ok(local
             .substantive()
             .map(|change| PathChecksum {

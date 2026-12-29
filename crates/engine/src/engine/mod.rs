@@ -1397,6 +1397,11 @@ pub struct Engine {
     // finish last and write an older listing. See `refresh_index_files`.
     index_memos:
         std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<crate::index_files::ListingMemo>>>>,
+    // The digests of each team domain's files by domain name, so a status
+    // reads only what changed since the last walk. In memory only: the first
+    // walk after a start reads every file. See `walks_of`.
+    digest_memories:
+        std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
     // `origin_status` against each other for one domain, so a connect and a
     // pull racing on the same domain never interleave. Created lazily, one
@@ -3012,6 +3017,7 @@ impl Engine {
             stale_secs: crystalline_index::stale_secs(),
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
+            digest_memories: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
             share_jobs: std::sync::Mutex::new(HashMap::new()),
             share_wait: share_job::SHARE_WAIT,
@@ -4546,6 +4552,14 @@ impl Engine {
         let mut memos = self.index_memos.lock().unwrap();
         if let Some(memo) = memos.remove(old) {
             memos.insert(new.to_string(), memo);
+        }
+    }
+
+    /// The same for the digests of `old`'s files, which know their root too.
+    pub(crate) fn rekey_digest_memory(&self, old: &str, new: &str) {
+        let mut memories = self.digest_memories.lock().unwrap();
+        if let Some(memory) = memories.remove(old) {
+            memories.insert(new.to_string(), memory);
         }
     }
 
@@ -9803,6 +9817,7 @@ impl Engine {
         self.team_record_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
+        self.digest_memories.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
         self.discovered_domains.write().unwrap().remove(name);
         self.mark_names_stale();

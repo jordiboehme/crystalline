@@ -9,21 +9,25 @@
 //! on, and whatever the request held is free again while the tree is still
 //! being read. [`WalkContext`] closes that gap: it carries the guard of the
 //! domain's lock, and every walk keeps a share of it until it has ended. The
-//! context rides the operation's own task as a task local, as
+//! context also hands the walks the domain's [`DigestMemory`]. It rides the
+//! operation's own task as a task local, as
 //! [`crate::progress`] does, so it reaches the walks deep inside
 //! [`crate::ops`] without a parameter on every function between. Outside a
-//! context a walk holds nothing, which is right for a process of its own such
-//! as the CLI.
+//! context a walk holds nothing and remembers nothing, which is right for a
+//! process of its own such as the CLI.
 
 use std::any::Any;
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 
+use crate::digests::DigestMemory;
 use crate::error::RemoteError;
 
 /// What the walks of one operation on one domain share.
 #[derive(Clone, Default)]
 pub struct WalkContext {
+    memory: Option<Arc<DigestMemory>>,
     /// Never read: it is here to be dropped last.
     hold: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -33,6 +37,14 @@ tokio::task_local! {
 }
 
 impl WalkContext {
+    /// The context of walks that read from and add to `memory`.
+    pub fn remembering(memory: Arc<DigestMemory>) -> WalkContext {
+        WalkContext {
+            memory: Some(memory),
+            hold: None,
+        }
+    }
+
     /// This context, with a share of `hold` kept by every walk until it ended.
     pub fn holding<H: Any + Send + Sync>(mut self, hold: Arc<H>) -> WalkContext {
         self.hold = Some(hold);
@@ -46,6 +58,12 @@ impl WalkContext {
         Box::pin(CONTEXT.scope(self, operation)).await
     }
 
+    /// Runs `work` in place under this context, for a caller that is on a
+    /// blocking thread already.
+    pub fn run<T>(self, work: impl FnOnce() -> T) -> T {
+        CONTEXT.sync_scope(self, work)
+    }
+
     /// Runs `work` on the blocking pool under this context. A panic in it goes
     /// on in the caller, as if the work had run in place.
     ///
@@ -56,7 +74,7 @@ impl WalkContext {
         T: Send + 'static,
         W: FnOnce() -> T + Send + 'static,
     {
-        tokio::task::spawn_blocking(move || CONTEXT.sync_scope(self, work))
+        tokio::task::spawn_blocking(move || self.run(work))
             .await
             .map_err(|e| match e.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
@@ -67,6 +85,13 @@ impl WalkContext {
     /// The context this task or blocking piece runs under.
     fn current() -> WalkContext {
         CONTEXT.try_with(Clone::clone).unwrap_or_default()
+    }
+
+    /// The digests remembered of the tree at `root`, in the current context.
+    pub(crate) fn memory_of(root: &Path) -> Option<Arc<DigestMemory>> {
+        WalkContext::current()
+            .memory
+            .filter(|memory| memory.is_of(root))
     }
 }
 

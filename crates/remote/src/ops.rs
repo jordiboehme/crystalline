@@ -15,7 +15,7 @@
 //!
 //! Every function is a plain async library function over a [`Provider`] trait
 //! object and filesystem paths. There is no service, engine or CLI knowledge
-//! here. Every walk of the working tree reads all of its files, so it runs on
+//! here. A walk of the working tree can read all of its files, so it runs on
 //! the blocking pool ([`crate::walk`]); the other filesystem work touches single
 //! files and the origin state and is synchronous `std::fs`.
 //!
@@ -51,6 +51,7 @@ use crate::changes::{
     LocalChange, LocalChanges, MAX_SHARED_FILE_BYTES, local_changes_off_runtime,
     plain_changes_off_runtime,
 };
+use crate::digests::Digests;
 use crate::error::RemoteError;
 use crate::merge::{FileMerge, merge_file};
 use crate::provider::{
@@ -534,6 +535,7 @@ async fn subscribe_inner(
             files.clone(),
             state_dir,
             reflection(domain_root),
+            Digests::Exact,
         )
         .await?
         .substantive_count()
@@ -566,7 +568,7 @@ async fn files_on_disk(
     base: &BTreeMap<String, BaseStamp>,
 ) -> Result<LocalChanges, RemoteError> {
     let reflection = declared_reflection_mode(domain_root);
-    plain_changes_off_runtime(domain_root, base.clone(), reflection).await
+    plain_changes_off_runtime(domain_root, base.clone(), reflection, Digests::Exact).await
 }
 
 /// The Reflection mode the MANIFEST at `root` declares, read without the
@@ -1695,9 +1697,14 @@ pub async fn status_with_changes(
 
     // After the probe, not before: a layer the forge just reported declined
     // hands its files back to this count.
-    let local =
-        local_changes_off_runtime(domain_root, unshared_base(&state), state_dir, reflection)
-            .await?;
+    let local = local_changes_off_runtime(
+        domain_root,
+        unshared_base(&state),
+        state_dir,
+        reflection,
+        Digests::Remembered,
+    )
+    .await?;
 
     let open_proposals = state
         .proposals
@@ -2699,7 +2706,14 @@ async fn propose_inner(
             None => state.files.clone(),
         };
         let local = select_share_files(
-            local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
+            local_changes_off_runtime(
+                domain_root,
+                base,
+                state_dir,
+                options.reflection,
+                Digests::Exact,
+            )
+            .await?,
             options.files,
         )?;
         if local.changes.is_empty() {
@@ -3043,6 +3057,7 @@ pub async fn propose_preview(
                         effective_tip_files(&state),
                         state_dir,
                         options.reflection,
+                        Digests::Exact,
                     )
                     .await?,
                     options.files,
@@ -3123,7 +3138,14 @@ async fn preview_as_proposal(
             state.files.clone()
         };
         let local = select_share_files(
-            local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
+            local_changes_off_runtime(
+                domain_root,
+                base,
+                state_dir,
+                options.reflection,
+                Digests::Exact,
+            )
+            .await?,
             options.files,
         )?;
         if !state.conflicts.is_empty() {
@@ -3245,7 +3267,14 @@ async fn preview_as_proposal(
         state.files.clone()
     };
     let local = select_share_files(
-        local_changes_off_runtime(domain_root, base, state_dir, options.reflection).await?,
+        local_changes_off_runtime(
+            domain_root,
+            base,
+            state_dir,
+            options.reflection,
+            Digests::Exact,
+        )
+        .await?,
         options.files,
     )?;
 
@@ -3486,6 +3515,7 @@ async fn preview_direct(
             effective_tip_files(state),
             state_dir,
             options.reflection,
+            Digests::Exact,
         )
         .await?,
         options.files,
@@ -3661,6 +3691,7 @@ async fn commit_direct(
             effective_tip_files(&state),
             state_dir,
             options.reflection,
+            Digests::Exact,
         )
         .await?,
         options.files,
@@ -3762,6 +3793,7 @@ async fn commit_direct(
                         effective_tip_files(&state),
                         state_dir,
                         options.reflection,
+                        Digests::Exact,
                     )
                     .await?,
                     options.files,
@@ -4755,6 +4787,7 @@ async fn amend_layer(
             effective_tip_files(&state),
             state_dir,
             options.reflection,
+            Digests::Exact,
         )
         .await?,
         files,
@@ -6330,7 +6363,7 @@ async fn revert_layer_files(
     // The detection a share made, with the Reflection mode in effect: while a
     // switch is pending, the engrams still under `reflections/` were shared
     // and are reverted like any other file.
-    let local = plain_changes_off_runtime(domain_root, stamps, reflection).await?;
+    let local = plain_changes_off_runtime(domain_root, stamps, reflection, Digests::Exact).await?;
     let targets: Vec<DiscardTarget> = proposal
         .files
         .iter()
@@ -6405,9 +6438,9 @@ async fn revert_layer_files(
 /// [`ResolveReport::resolved`] keep naming the recorded spelling, which is the
 /// one the conflict, the forge and every other surface know.
 ///
-/// The map is [`crate::changes::detect_local_changes`] over the base snapshot, which the pull
-/// that recorded the conflict advanced past it, so the recorded spelling is
-/// still a base entry there and the fold adopts whatever the disk spells it.
+/// The map is a detection over the base snapshot, which the pull that recorded
+/// the conflict advanced past it, so the recorded spelling is still a base
+/// entry there and the fold adopts whatever the disk spells it.
 /// That detection walks and hashes the domain, so it is paid only by the arms
 /// that write: [`Resolution::Mine`] keeps the local file untouched and needs
 /// neither the path nor the walk's failure mode.

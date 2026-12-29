@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_remote::digests::Digests;
 
 impl Engine {
     /// What `account` holds in drafts, per domain, counted by name and never
@@ -594,7 +595,7 @@ impl Engine {
     /// 3. **Nothing unshared in the folder already.** Work already sitting in
     ///    the tree went round no review at all, and turning the mode on over it
     ///    would bless it silently. The refusal names the paths and says to share
-    ///    or revert them first. When [`crate::origin::unshared_work`] answers
+    ///    or revert them first. When [`crate::origin::unshared_work_by`] answers
     ///    `None` (no origin state recorded yet, or a tree that cannot be
     ///    walked) that is "nothing KNOWN to be unshared" rather than "clean",
     ///    and it is read as permission: a domain connected but never pulled has
@@ -747,8 +748,9 @@ impl Engine {
             )));
         };
         let state_dir = self.origin_state_dir(domain)?;
-        let unshared = crystalline_remote::walk::WalkContext::default()
-            .off_runtime(move || crate::origin::unshared_work(&root, &state_dir))
+        let unshared = self
+            .walks_of(domain, &root, None)
+            .off_runtime(move || crate::origin::unshared_work_by(&root, &state_dir, Digests::Exact))
             .await?;
         if let Some(unshared) = unshared
             && !unshared.paths.is_empty()

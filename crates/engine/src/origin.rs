@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use crystalline_core::time::{self, Day, Stamp};
 use crystalline_remote::RemoteError;
 use crystalline_remote::changes::{LocalChange, LocalChanges};
+use crystalline_remote::digests::Digests;
 use crystalline_remote::ops::{self, OriginStatusReport, ProposeOutcome, PullReport};
 use crystalline_remote::state::{DirectRefusal, OriginState, ProposalStatus};
 use serde_json::{Value, json};
@@ -290,18 +291,16 @@ pub(crate) fn status_report_json(
 /// `generated_indexes` and named in no array, the one quiet line every surface
 /// draws for the files that ride along with a share.
 ///
-/// The sum holds because both walks count against the same base,
+/// The sum holds because it and the count use the same base,
 /// [`crystalline_remote::ops::unshared_base`] - the chain tip on the stacked
 /// path, the trunk everywhere else. Detecting against the trunk here would
 /// name files an open layer already carries beside a count that leaves them
 /// out.
 ///
-/// That sum holds for a tree nobody is writing to. This is a second walk,
-/// moments after the one the status itself made, and the origin lock excludes
-/// other origin operations but not an engram written between the two - so a
-/// report can name three files beside a count of two. The answer is a beat
-/// stale rather than wrong, which is the same thing every other offline read
-/// here promises.
+/// `changes` are the ones the status itself counted: both come from one walk,
+/// so an engram written meanwhile cannot make a report name three files beside
+/// a count of two. The answer is a beat stale rather than wrong, which is the
+/// same thing every other offline read here promises.
 ///
 /// Deletions are why this exists. A caller holding only a count goes to the
 /// filesystem to find out what actually changed, and a deleted file is not on
@@ -871,13 +870,27 @@ impl UnsharedWork {
 /// `origin status` performs. A status does not pay it twice: it takes its own
 /// list from the walk behind its count, and walks again only while a
 /// Reflection switch is pending and the two readings would differ.
+///
+/// For a process of its own, such as the CLI's hook: every file is read. The
+/// engine goes through [`unshared_work_by`].
 pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
+    unshared_work_by(domain_root, state_dir, Digests::Exact)
+}
+
+/// [`unshared_work`], with the caller saying whether it reports or decides
+/// (see [`Digests`]).
+pub(crate) fn unshared_work_by(
+    domain_root: &Path,
+    state_dir: &Path,
+    digests: Digests,
+) -> Option<UnsharedWork> {
     let state = OriginState::load(state_dir).ok().flatten()?;
-    let detected = crystalline_remote::changes::detect_local_changes_against(
+    let detected = crystalline_remote::changes::detect_local_changes_by(
         domain_root,
         &crystalline_remote::ops::unshared_base(&state),
         state_dir,
         crystalline_core::ReflectionMode::declared(crystalline_core::reflection_at(domain_root)),
+        digests,
     )
     .ok()?;
     Some(UnsharedWork::of(domain_root, detected))

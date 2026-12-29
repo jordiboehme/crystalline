@@ -19,6 +19,7 @@
 pub mod archive;
 pub mod backup_message;
 pub mod changes;
+pub mod digests;
 pub mod error;
 pub mod fanout;
 pub mod github;
