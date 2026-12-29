@@ -404,8 +404,10 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
             // While an edit conflict stands the server saves nothing, so a
             // refused save says that somebody resolved it. A deletion is
             // different: its restore was refused, and the room still has to
-            // choose. A joiner that could not read the other text (no
-            // `theirs`) does not know which of the two it is, so it stays.
+            // choose. The server repeats the deletion right before such a
+            // refusal, so every tab holds the right kind by now. A server
+            // from before that does not, and a joiner that could not read
+            // the other text (no `theirs`) only guessed "edit": that stays.
             if (
               conflictRef.current?.kind === "edit" &&
               conflictRef.current.theirs !== null

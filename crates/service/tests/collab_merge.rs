@@ -368,7 +368,7 @@ async fn resolving_mine_with_nothing_to_write_still_says_the_conflict_is_over() 
             "nothing was written"
         );
         // Said once: a later tick with nothing new stays quiet.
-        replace_all(&joined, &doc, &theirs).await;
+        sync_nothing(&joined).await;
         joined
             .session
             .tick_save(Instant::now() + Duration::from_secs(60))
@@ -640,6 +640,9 @@ async fn accepting_an_external_delete_closes_the_session() {
     assert_eq!(sessions.session_count().await, 0);
 }
 
+/// What a room reads when the disk refuses the server's write.
+const NO_PERMISSION: &str =
+    "The server could not write this file: it has no permission. Your text is not saved yet.";
 const LOCKED_ENG: &str =
     "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
 const ROOM_SWITCH_ON: &str =
@@ -725,18 +728,32 @@ async fn a_failing_room_save_warns_once_and_recovers_at_info() {
     assert_eq!(warns.len(), 1, "{:?}", logs.lines());
     assert!(warns[0].contains("co-editing save failing"), "{warns:?}");
     assert!(warns[0].contains("key=\"eng\""), "{warns:?}");
-    // The person reads the page's own file and the reason, not the temporary
-    // file of one try, whose name is new each time.
+    // The log names the page's own file and the reason; the room reads the
+    // reason only, because anybody who may edit here reads it.
     let page = dir.join("alpha.md").display().to_string();
     assert!(warns[0].contains(&page), "{warns:?}");
     let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
         panic!("the room hears the failure");
     };
-    assert!(
-        detail.starts_with(&format!("io error at {page}: ")),
-        "{detail}"
-    );
-    assert!(!detail.contains(".tmp."), "{detail}");
+    assert_eq!(detail, NO_PERMISSION);
+    let folder = tmp.path().display().to_string();
+    assert!(!detail.contains(&folder), "{detail}");
+    // A person who joins now reads the same words in the greeting.
+    let late = sessions.join("eng", "alpha", None).await.unwrap();
+    let greeted = messages_of(&late.greeting)
+        .into_iter()
+        .find_map(|message| match message {
+            Message::Custom(control::CONTROL_TAG, payload) => control::decode(&payload),
+            _ => None,
+        });
+    let Some(Control::Hello {
+        save_state, detail, ..
+    }) = greeted
+    else {
+        panic!("the greeting opens with the hello");
+    };
+    assert_eq!(save_state, "failed");
+    assert_eq!(detail.as_deref(), Some(NO_PERMISSION));
     // And hears it once: the second try failed for the same reason.
     while let Ok(frame) = joined.rx.try_recv() {
         assert!(control_of(&frame).is_none(), "the refusal is not repeated");
@@ -770,6 +787,182 @@ async fn a_failing_room_save_warns_once_and_recovers_at_info() {
     );
 }
 
+/// A room with an unsaved line whose engram somebody deleted outside: the
+/// deletion conflict stands, and its words come back with the room.
+async fn deleted_room(root: &std::path::Path, sessions: &Arc<CollabSessions>) -> (Joined, String) {
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &ALPHA.replace("A rule", "An unsaved rule")).await;
+    std::fs::remove_file(root.join("eng/alpha.md")).unwrap();
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let detail = next_deleted(&mut joined.rx).await;
+    (joined, detail)
+}
+
+/// The words of the deletion conflict that has to come next.
+async fn next_deleted(rx: &mut tokio::sync::broadcast::Receiver<Frame>) -> String {
+    let next = next_control(rx).await;
+    let Control::Conflict {
+        conflict_kind,
+        theirs: None,
+        detail,
+    } = next
+    else {
+        panic!("a deletion conflict, not {next:?}");
+    };
+    assert_eq!(conflict_kind, "deleted");
+    detail
+}
+
+/// An update that carries nothing, as a joining client answers the greeting.
+async fn sync_nothing(joined: &Joined) {
+    let empty = Doc::new()
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    joined
+        .session
+        .handle_frame(joined.conn, &frame_update(empty))
+        .await;
+}
+
+async fn choose(joined: &Joined, choice: &str) {
+    let resolve = Control::Resolve {
+        choice: choice.into(),
+    };
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&resolve))
+        .await;
+}
+
+/// A restore the disk refuses: the room reads the reason without a path, the
+/// question about the deletion is asked again right before it, and the log
+/// keeps the file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restore_the_disk_refuses_asks_again_and_names_no_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let (mut joined, asked) = deleted_room(tmp.path(), &sessions).await;
+    let (logs, _guard) = support::capture_logs();
+    let dir = tmp.path().join("eng");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    choose(&joined, "mine").await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(next_deleted(&mut joined.rx).await, asked);
+    let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
+        panic!("the restore is refused");
+    };
+    assert_eq!(detail, NO_PERMISSION);
+    let page = dir.join("alpha.md").display().to_string();
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains(&page)),
+        "{:?}",
+        logs.lines()
+    );
+    // And the question is still open: the next try lands.
+    choose(&joined, "mine").await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+}
+
+/// "Mine" while the domain is not registered any more: the room is told and
+/// can still choose, where it used to ignore every choice after this one.
+#[tokio::test]
+async fn a_restore_into_a_domain_that_is_gone_keeps_the_question_open() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine.clone());
+    let (mut joined, asked) = deleted_room(tmp.path(), &sessions).await;
+    engine.domain_remove("eng").await.unwrap();
+
+    choose(&joined, "mine").await;
+    assert_eq!(next_deleted(&mut joined.rx).await, asked);
+    let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
+        panic!("the restore is refused");
+    };
+    assert_eq!(
+        detail,
+        "The domain 'eng' is not on this server any more. Your text is not saved yet."
+    );
+    choose(&joined, "theirs").await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Closed { .. }
+    ));
+}
+
+/// Somebody types and takes it back before the save: nothing is written, and
+/// the receipt says that nothing is pending. A client that only syncs gets
+/// none.
+#[tokio::test]
+async fn typing_taken_back_before_the_save_gets_a_receipt() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let path = tmp.path().join("eng/alpha.md");
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    joined.session.tick_save(Instant::now()).await;
+    assert!(joined.rx.try_recv().is_err(), "a sync alone says nothing");
+
+    append_line(&joined, &doc, "Typed and taken back.").await;
+    replace_all(&joined, &doc, ALPHA).await;
+    joined.session.tick_save(Instant::now()).await;
+    let receipt = next_control(&mut joined.rx).await;
+    assert!(matches!(receipt, Control::Saved { .. }), "{receipt:?}");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before,
+        "nothing was written"
+    );
+    joined.session.tick_save(Instant::now()).await;
+    assert!(joined.rx.try_recv().is_err(), "said once");
+}
+
+/// The receipt "mine" is owed goes with the next conflict: after "theirs"
+/// ends that one, a client that only syncs hears nothing.
+#[tokio::test]
+async fn a_new_conflict_takes_the_owed_receipt_away() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let path = tmp.path().join("eng/alpha.md");
+    replace_all(&joined, &doc, &ALPHA.replace("A rule about alpha.", "MINE")).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    for (theirs, choice) in [("THEIRS", "mine"), ("THEIRS AGAIN", "theirs")] {
+        std::fs::write(&path, ALPHA.replace("A rule about alpha.", theirs)).unwrap();
+        joined.session.tick_save(Instant::now()).await;
+        assert!(matches!(
+            next_control(&mut joined.rx).await,
+            Control::Conflict { .. }
+        ));
+        choose(&joined, choice).await;
+    }
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Merged
+    ));
+    sync_nothing(&joined).await;
+    joined.session.tick_save(Instant::now()).await;
+    while let Ok(frame) = joined.rx.try_recv() {
+        assert!(control_of(&frame).is_none(), "no receipt is owed any more");
+    }
+}
+
 /// "Restore mine" in a room over the folder writes as the machine owner
 /// through `restore_engram`, whose write view refuses a read-only domain: the
 /// conflict stands, the room hears the sentence, and nothing comes back.
@@ -801,6 +994,7 @@ async fn restoring_into_a_read_only_domain_is_refused_and_the_file_stays_gone() 
             }),
         )
         .await;
+    next_deleted(&mut joined.rx).await;
     let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
         panic!("the restore is refused");
     };
@@ -891,6 +1085,7 @@ async fn a_room_does_not_restore_a_switch_on() {
             }),
         )
         .await;
+    next_deleted(&mut joined.rx).await;
     let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
         panic!("the restore of a switch-on is refused");
     };

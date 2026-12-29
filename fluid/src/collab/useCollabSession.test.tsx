@@ -616,6 +616,31 @@ describe("useCollabSession", () => {
     expect(session().saveState).toBe("failed");
   });
 
+  it("learns the deletion, and the reason, when a restore is refused", async () => {
+    // This tab joined during the deletion and read a text, so it took the
+    // conflict for an edit. The server repeats the question, then refuses.
+    detailMock.mockResolvedValue(detailOf("THEIR text"));
+    const { socket } = joinRoom({ save_state: "conflict" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(session().conflict?.kind).toBe("edit");
+    act(() => {
+      socket.receive(
+        controlFrame({
+          kind: "conflict",
+          conflict_kind: "deleted",
+          theirs: null,
+          detail: "gone",
+        }),
+      );
+      socket.receive(REFUSED);
+    });
+    expect(session().conflict?.kind).toBe("deleted");
+    expect(session().saveState).toBe("failed");
+    expect(session().saveDetail).toBe("the file is read only");
+  });
+
   it("keeps a conflict it could only guess at when a save is refused", async () => {
     // The read failed, so this may be a deletion whose restore was refused:
     // the server still waits for a choice then.

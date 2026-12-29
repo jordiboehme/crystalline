@@ -40,7 +40,7 @@ use yrs::{ClientID, Doc, GetString, Options, ReadTxn, Text, Transact, Update};
 use super::control::{self, Control};
 use super::merge::{self, MergeOutcome};
 use crate::domain_view::DomainView;
-use crate::engine::{Engine, EngineError, EngramText, SectionAuthors};
+use crate::engine::{ContentSource, Engine, EngineError, EngramText, SectionAuthors};
 use crate::scope::Scope;
 use crystalline_core::metrics::Action;
 use crystalline_core::to_lf;
@@ -1618,8 +1618,9 @@ struct SessionState {
     /// included, and the socket loop disconnects everyone.
     closed: bool,
     save_state: SaveStateTag,
-    /// The room chose "mine" and has not heard yet that the conflict is over.
-    /// The save that follows says it, also when it finds nothing to write.
+    /// The room has not heard yet that nothing stands against its text: it
+    /// chose "mine", or somebody typed and took it back before the save. The
+    /// save that follows says it, also when it finds nothing to write.
     receipt_owed: bool,
 }
 
@@ -1632,7 +1633,9 @@ enum PendingConflict {
         theirs_checksum: String,
     },
     /// The file is gone; "mine" restores it, "theirs" closes the room.
-    Deleted,
+    /// `detail` is what the room was told, for asking again after a restore
+    /// that was refused.
+    Deleted { detail: String },
 }
 
 /// The wire label in hello/save_state controls ("ok" | "failed" | "conflict").
@@ -1651,6 +1654,54 @@ impl SaveStateTag {
             SaveStateTag::Conflict => "conflict",
         }
     }
+}
+
+/// What a room is told when `err` stopped its save or its restore.
+///
+/// Everybody in the room reads it, guests of a shared draft too, so it names
+/// nothing of the server itself: no path, no library's text, no SQL and no
+/// list of domains. A fault of the server ([`is_fault`]) becomes a sentence
+/// of its own, the same one at each try, so a repeat is not announced again.
+/// A refusal a person can act on keeps its words, with the path of a file
+/// shortened to the one inside the domain (`root` is its folder). The caller
+/// logs the whole error.
+///
+/// [`is_fault`]: crate::engine::share_job::is_fault
+fn room_refusal(err: &EngineError, root: Option<&std::path::Path>) -> String {
+    use std::io::ErrorKind;
+    let what = match err {
+        EngineError::Io { source, .. } => match source.kind() {
+            ErrorKind::PermissionDenied => {
+                "The server could not write this file: it has no permission.".to_string()
+            }
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                "The server could not write this file: it has no space left.".to_string()
+            }
+            ErrorKind::ReadOnlyFilesystem => {
+                "The server could not write this file: its file system is read-only.".to_string()
+            }
+            _ => "The server could not write this file.".to_string(),
+        },
+        // Its message is one of our own plain sentences.
+        EngineError::Busy(text) => text.clone(),
+        EngineError::UnknownDomain { domain, .. } => {
+            format!("The domain '{domain}' is not on this server any more.")
+        }
+        err if crate::engine::share_job::is_fault(err) => {
+            "The server has a problem on its side.".to_string()
+        }
+        err => {
+            let text = err.to_string();
+            return match root {
+                Some(root) => text.replace(
+                    &format!("{}{}", root.display(), std::path::MAIN_SEPARATOR),
+                    "",
+                ),
+                None => text,
+            };
+        }
+    };
+    format!("{what} Your text is not saved yet.")
 }
 
 /// The view a room over `overlay` reads and writes through.
@@ -2360,16 +2411,20 @@ impl CollabSession {
             // Nothing effective is pending: disarm what a no-op update set, so
             // the next real edit starts both timers from scratch.
             state.dirty = false;
+            // Somebody typed and took it back: their tab still waits for a
+            // receipt. A client that only synced waits for none.
+            state.receipt_owed |= !state.edited_by.is_empty();
             // The document is the saved text again: nobody's change is pending.
             state.editors.clear();
             state.edited_by.clear();
             state.last_edit = None;
             state.oldest_unsaved = None;
-            if matches!(state.save_state, SaveStateTag::Ok) {
+            if matches!(state.save_state, SaveStateTag::Ok) && !state.receipt_owed {
                 return self.maybe_probe(&mut state, now).await;
             }
             // A save-blocked session whose text matches the file again has
-            // nothing left to warn about: fall through so the state heals.
+            // nothing left to warn about: fall through so the state heals and
+            // the room hears it.
         } else if !state.flush_requested
             && matches!(state.save_state, SaveStateTag::Failed)
             && !elapsed(state.last_attempt, SAVE_DEBOUNCE_MS)
@@ -2705,14 +2760,16 @@ impl CollabSession {
         if file == state.last_saved_text && !closing_reflection {
             // Nothing effective changed: never write, never touch the mtime.
             state.dirty = false;
+            state.receipt_owed |= !state.edited_by.is_empty();
             // The document is the saved text again: nobody's change is pending.
             state.editors.clear();
             state.edited_by.clear();
             state.oldest_unsaved = None;
             if !matches!(state.save_state, SaveStateTag::Ok) || state.receipt_owed {
                 // The document matches the file again, so the standing save
-                // failure, or the conflict the room resolved as "mine", is
-                // over; the room is told so its alert clears.
+                // failure, the conflict the room resolved as "mine" or the
+                // typing somebody took back is over; the room is told so its
+                // alert, or its "Saving", clears.
                 state.receipt_owed = false;
                 state.save_state = SaveStateTag::Ok;
                 state.failure_detail = None;
@@ -2756,9 +2813,16 @@ impl CollabSession {
                 return SaveOutcome::Done(None);
             }
         };
-        if let Some(refusal) = self.doc_policy_refusal(state, &file).await {
-            self.fail_save(state, refusal);
-            return SaveOutcome::Done(None);
+        match self.doc_policy_refusal(state, &file).await {
+            Ok(None) => {}
+            Ok(Some(refusal)) => {
+                self.fail_save(state, refusal);
+                return SaveOutcome::Done(None);
+            }
+            Err(err) => {
+                self.fail_save_with(state, &err, now);
+                return SaveOutcome::Done(None);
+            }
         }
         let receipt = self.write_doc(state, &file).await;
         match receipt {
@@ -2826,24 +2890,21 @@ impl CollabSession {
     /// compare the engine's other MANIFEST writers make, and each person who
     /// typed must pass `Engine::require_policy_writer` for each of them. A
     /// change nobody typed in this room came in through an engine write that
-    /// met the gate already.
+    /// met the gate already. An error means that the check itself could not
+    /// run, so the save may not land either.
     async fn room_policy_refusal(
         &self,
         state: &SessionState,
         path: &str,
         text: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, EngineError> {
         if !crate::engine::is_manifest_path(path) || state.edited_by.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let keys = match self
+        let keys = self
             .engine
             .manifest_policy_changes(&self.domain, text)
-            .await
-        {
-            Ok(keys) => keys,
-            Err(err) => return Some(err.to_string()),
-        };
+            .await?;
         for key in keys {
             let mut refusal = None;
             let mut someone_may = false;
@@ -2864,25 +2925,29 @@ impl CollabSession {
                 }
             }
             if let Some(err) = refusal {
+                if crate::engine::share_job::is_fault(&err) {
+                    return Err(err);
+                }
                 // Somebody here may change the key and somebody else who
                 // typed may not: say that the other person's unsaved edits
                 // are why the save waits, or the one who may reads a rule
                 // that seems to speak about them.
-                return Some(if someone_may {
+                return Ok(Some(if someone_may {
                     format!("{err}. {ROOM_HELD_BACK}")
                 } else {
                     err.to_string()
-                });
+                }));
             }
         }
-        None
+        Ok(None)
     }
 
     /// [`CollabSession::fail_save`] for an engine error: a fault of the
     /// server (the disk, the store) is also counted by the engine's co-editing
     /// save watch, which logs WARN when the domain's saves start failing,
     /// once an hour while they do and INFO when they land again. A refusal
-    /// the room can act on stays at debug.
+    /// the room can act on stays at debug. The room reads [`room_refusal`],
+    /// the log the whole error.
     fn fail_save_with(&self, state: &mut SessionState, err: &EngineError, now: Instant) {
         if crate::engine::share_job::is_fault(err) {
             state.save_fault = true;
@@ -2892,7 +2957,17 @@ impl CollabSession {
                 now,
             );
         }
-        self.fail_save(state, err.to_string());
+        tracing::debug!(domain = %self.domain, permalink = %state.permalink, error = %crate::failure_watch::job_error(err), "a session save failed with an error");
+        self.fail_save(state, self.refusal_text(err));
+    }
+
+    /// What this room is told about `err` ([`room_refusal`]).
+    fn refusal_text(&self, err: &EngineError) -> String {
+        let root = match self.engine.content_source(&self.domain) {
+            Ok(ContentSource::File { root }) => Some(root),
+            _ => None,
+        };
+        room_refusal(err, root.as_deref())
     }
 
     /// A save of this room landed: when its saves failed through a fault,
@@ -2910,11 +2985,12 @@ impl CollabSession {
     /// conflict) has to reach the room, or its alert keeps naming a reason
     /// that no longer applies.
     ///
-    /// `detail` comes from the caller: the engine's own refusal of the save
-    /// (`err.to_string()`), so a move-blocked author's room says the exact
-    /// sentence [`crate::engine::joined_write_is_elsewhere`] gives the request
-    /// path, or a policy refusal (`CollabSession::doc_policy_refusal`) when
-    /// the room itself refuses. It is never composed here.
+    /// `detail` comes from the caller: what [`room_refusal`] makes of the
+    /// engine's error, which keeps the engine's own refusal of the save, so a
+    /// move-blocked author's room says the exact sentence
+    /// [`crate::engine::joined_write_is_elsewhere`] gives the request path,
+    /// or a policy refusal (`CollabSession::doc_policy_refusal`) when the
+    /// room itself refuses. It is never composed here.
     fn fail_save(&self, state: &mut SessionState, detail: String) {
         let repeat = matches!(state.save_state, SaveStateTag::Failed)
             && state.failure_detail.as_deref() == Some(detail.as_str());
@@ -2932,10 +3008,30 @@ impl CollabSession {
         state.failure_detail = Some(detail);
     }
 
+    /// [`CollabSession::refuse_restore`] for an engine error. A fault of the
+    /// server is logged in full, since the room does not read it: a restore
+    /// is one press of a button, so this line does not repeat by itself.
+    fn refuse_restore_with(&self, state: &mut SessionState, asked: String, err: &EngineError) {
+        if crate::engine::share_job::is_fault(err) {
+            tracing::warn!(
+                domain = %self.domain,
+                permalink = %state.permalink,
+                error = %crate::failure_watch::job_error(err),
+                "a co-editing restore failed"
+            );
+        }
+        self.refuse_restore(state, asked, self.refusal_text(err));
+    }
+
     /// A restore of the room's text that cannot run: the deletion stays the
     /// open question, and the room is told why its "mine" did not land.
-    fn refuse_restore(&self, state: &mut SessionState, detail: String) {
-        state.pending = Some(PendingConflict::Deleted);
+    ///
+    /// The question goes out again (`asked`, its own words) right before the
+    /// refusal, so a tab that joined meanwhile and took the conflict for an
+    /// edit holds the right one. In this order, because the later message is
+    /// the one a tab shows as its save state.
+    fn refuse_restore(&self, state: &mut SessionState, asked: String, detail: String) {
+        self.raise_deleted(state, asked);
         let _ = self.tx.send(Frame {
             from: None,
             to: None,
@@ -2948,7 +3044,10 @@ impl CollabSession {
     fn raise_deleted(&self, state: &mut SessionState, detail: String) {
         state.save_state = SaveStateTag::Conflict;
         state.failure_detail = None;
-        state.pending = Some(PendingConflict::Deleted);
+        state.receipt_owed = false;
+        state.pending = Some(PendingConflict::Deleted {
+            detail: detail.clone(),
+        });
         let _ = self.tx.send(Frame {
             from: None,
             to: None,
@@ -3090,7 +3189,7 @@ impl CollabSession {
                 state.receipt_owed = true;
                 None
             }
-            ("mine", PendingConflict::Deleted) => self.restore_mine(state).await,
+            ("mine", PendingConflict::Deleted { detail }) => self.restore_mine(state, detail).await,
             (
                 "theirs",
                 PendingConflict::Edit {
@@ -3104,6 +3203,9 @@ impl CollabSession {
                 state.last_saved_text = theirs;
                 state.checksum = theirs_checksum;
                 state.dirty = false;
+                // What they typed is given up: nobody's change is pending.
+                state.editors.clear();
+                state.edited_by.clear();
                 state.last_edit = None;
                 state.oldest_unsaved = None;
                 state.flush_requested = false;
@@ -3111,7 +3213,7 @@ impl CollabSession {
                 state.failure_detail = None;
                 None
             }
-            ("theirs", PendingConflict::Deleted) => {
+            ("theirs", PendingConflict::Deleted { .. }) => {
                 // The deletion stands: nothing is written back, the room is
                 // told, and the socket loop closes every connection.
                 state.closed = true;
@@ -3140,9 +3242,17 @@ impl CollabSession {
     /// read first and anything that is not the text this room last saved
     /// re-opens as an edit conflict instead. A session never silently
     /// overwrites external work.
-    async fn restore_mine(&self, state: &mut SessionState) -> Option<String> {
-        let Ok(view) = self.view() else {
-            return None;
+    ///
+    /// `asked` is what the room was told about the deletion. Every way out
+    /// that restores nothing puts a question back: `resolve_conflict` took
+    /// the standing one, and without one the room ignores every later choice.
+    async fn restore_mine(&self, state: &mut SessionState, asked: String) -> Option<String> {
+        let view = match self.view() {
+            Ok(view) => view,
+            Err(err) => {
+                self.refuse_restore_with(state, asked, &err);
+                return None;
+            }
         };
         match self.peek_doc(&view, state).await {
             Ok(Some(theirs)) if to_lf(&theirs.content) != state.last_saved_text => {
@@ -3161,7 +3271,7 @@ impl CollabSession {
                 // The path could not be read, so nothing is known about what
                 // is there: the conflict stands rather than risking a blind
                 // overwrite.
-                self.refuse_restore(state, err.to_string());
+                self.refuse_restore_with(state, asked, &err);
                 return None;
             }
         }
@@ -3184,16 +3294,23 @@ impl CollabSession {
                 normalized
             }
             Err(err) => {
-                self.refuse_restore(state, err.to_string());
+                self.refuse_restore_with(state, asked, &err);
                 return None;
             }
         };
         // The restore writes as the machine owner too (base arm) or through
         // the room's view (draft arm), so the room is the only place that can
         // refuse a policy change here.
-        if let Some(refusal) = self.doc_policy_refusal(state, &file).await {
-            self.refuse_restore(state, refusal);
-            return None;
+        match self.doc_policy_refusal(state, &file).await {
+            Ok(None) => {}
+            Ok(Some(refusal)) => {
+                self.refuse_restore(state, asked, refusal);
+                return None;
+            }
+            Err(err) => {
+                self.refuse_restore_with(state, asked, &err);
+                return None;
+            }
         }
         let restored = self.restore_doc(&view, state, &file).await;
         match restored {
@@ -3229,7 +3346,7 @@ impl CollabSession {
                 // The restore was refused (a document that is not an engram, a
                 // read-only daemon): the conflict stands so the room can try
                 // the other resolution.
-                self.refuse_restore(state, err.to_string());
+                self.refuse_restore_with(state, asked, &err);
                 None
             }
         }
@@ -3239,6 +3356,7 @@ impl CollabSession {
     fn raise_edit(&self, state: &mut SessionState, theirs: EngramText, detail: String) {
         state.save_state = SaveStateTag::Conflict;
         state.failure_detail = None;
+        state.receipt_owed = false;
         // Their text as LF, the only form a room shows or keeps; the checksum
         // stays the one of the bytes they wrote.
         let theirs_text = to_lf(&theirs.content).into_owned();
@@ -3573,11 +3691,15 @@ impl CollabSession {
     }
 
     /// Why the save would change a policy key it may not, or `None`.
-    async fn doc_policy_refusal(&self, state: &SessionState, file: &str) -> Option<String> {
+    async fn doc_policy_refusal(
+        &self,
+        state: &SessionState,
+        file: &str,
+    ) -> Result<Option<String>, EngineError> {
         match self.doc() {
             RoomDoc::Engram(_) => self.room_policy_refusal(state, &state.path, file).await,
             // A reflection is never the MANIFEST.
-            RoomDoc::Reflection(_) => None,
+            RoomDoc::Reflection(_) => Ok(None),
         }
     }
 
@@ -3818,6 +3940,65 @@ pub(crate) const ROOM_HELD_BACK: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_reads_a_fault_of_the_server_without_its_details() {
+        use std::io::{Error, ErrorKind};
+        let io = |kind| EngineError::Io {
+            path: "/srv/kb/eng/alpha.md".into(),
+            source: Error::from(kind),
+        };
+        for (err, sentence) in [
+            (
+                io(ErrorKind::PermissionDenied),
+                "The server could not write this file: it has no permission.",
+            ),
+            (
+                io(ErrorKind::StorageFull),
+                "The server could not write this file: it has no space left.",
+            ),
+            (
+                io(ErrorKind::ReadOnlyFilesystem),
+                "The server could not write this file: its file system is read-only.",
+            ),
+            (
+                io(ErrorKind::Other),
+                "The server could not write this file.",
+            ),
+            (
+                EngineError::Internal("SELECT * FROM engrams: no such table".into()),
+                "The server has a problem on its side.",
+            ),
+            (
+                EngineError::UnknownDomain {
+                    domain: "eng".into(),
+                    registered: vec!["secret".into()],
+                    config: None,
+                },
+                "The domain 'eng' is not on this server any more.",
+            ),
+        ] {
+            assert_eq!(
+                room_refusal(&err, None),
+                format!("{sentence} Your text is not saved yet.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_room_reads_a_refusal_it_can_act_on_in_its_own_words() {
+        let root = std::path::Path::new("/srv/kb/eng");
+        let policy = EngineError::Forbidden("only a manager may change `read_only`".into());
+        assert_eq!(
+            room_refusal(&policy, Some(root)),
+            "only a manager may change `read_only`"
+        );
+        let file = root.join("notes").join("alpha.md");
+        let text = EngineError::Invalid(crate::engine::not_utf8_message(&file));
+        let shown = room_refusal(&text, Some(root));
+        assert!(!shown.contains("/srv/kb"), "{shown}");
+        assert!(shown.contains("alpha.md is not valid UTF-8"), "{shown}");
+    }
 
     #[test]
     fn an_engram_room_is_keyed_by_its_permalink_as_a_room_doc() {
