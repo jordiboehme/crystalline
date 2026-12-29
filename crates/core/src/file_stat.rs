@@ -40,6 +40,11 @@ impl StatKey {
         }
     }
 
+    /// The length of the file in bytes.
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+
     /// When the file was last modified, where the platform says so.
     pub fn modified(&self) -> Option<SystemTime> {
         self.modified
