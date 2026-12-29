@@ -37,7 +37,7 @@
  * case it found, each with its line and caret.
  */
 
-import { ensureSyntaxTree } from "@codemirror/language";
+import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { EditorSelection, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -391,9 +391,11 @@ function isLink(state: EditorState, node: SyntaxNodeRef): boolean {
 }
 
 /** The pair nodes overlapping `from`..`to`, read off a finished parse. */
-function pairsIn(state: EditorState, from: number, to: number): Pair[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 10_000);
-  if (!tree) throw new Error("the parse did not finish");
+function pairsIn(unread: EditorState, from: number, to: number): Pair[] {
+  // Published, not only finished: `isLink` looks a label's definition up in
+  // the tree the state holds.
+  const state = parsedState(unread);
+  const tree = syntaxTree(state);
   const pairs: Pair[] = [];
   tree.iterate({
     from,
