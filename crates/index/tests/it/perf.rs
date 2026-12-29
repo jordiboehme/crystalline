@@ -157,3 +157,73 @@ async fn targeted_one_file_versus_full_warm_sync_at_5k() {
         full_us as f64 / targeted_us.max(1) as f64
     );
 }
+
+/// Engram `i` of a generated domain of `count`: observations with tags, a
+/// relation by permalink, and links by permalink, by title, with a `#` in the
+/// title and to targets that exist nowhere, so every arm of the resolve pass
+/// has work. Every tenth title holds a `#`, which adds an unbind to its write.
+#[cfg(feature = "postgres")]
+pub fn linked_engram(i: usize, count: usize) -> String {
+    let title = |i: usize| {
+        if i.is_multiple_of(10) {
+            format!("Part {i}#Two")
+        } else {
+            format!("Engram {i}")
+        }
+    };
+    let at = |step: usize| (i * 7 + step) % count;
+    format!(
+        "---\ntype: engram\ntitle: {}\npermalink: engram-{i}\ntags:\n  - synthetic\n\
+         status: current\nrecorded_at: 2026-01-01\n---\n\n# Engram {i}\n\n\
+         - [fact] the first fact of {i} #synthetic #group{}\n\
+         - [idea] the second fact of {i}\n\n\
+         - relates_to [[engram-{}]]\n\n\
+         See [[engram-{}]], [[{}]], [[{}]], [[{}]] and [[Nowhere {i}]].\n",
+        title(i),
+        i % 50,
+        at(1),
+        at(2),
+        title(at(3)),
+        title(at(4)),
+        title(at(5)),
+    )
+}
+
+/// The first load of one domain into a fresh Postgres schema, and of a second
+/// domain of the same size beside it once the first one's statistics are in.
+/// The time per engram must not grow with the count. Run by hand at two sizes,
+/// `CRYSTALLINE_TEST_PERF_ENGRAMS=5000` and `=20000` (the default is 5000).
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "perf evidence: run by hand with --ignored --nocapture"]
+async fn first_load_cost_postgres() {
+    let Some(scratch) = crate::pg::scratch("perf_first_load") else {
+        return;
+    };
+    let count: usize = std::env::var("CRYSTALLINE_TEST_PERF_ENGRAMS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(5000);
+    let corpus = tempfile::tempdir().unwrap();
+    for i in 0..count {
+        write(corpus.path(), &corpus_rel(i), &linked_engram(i, count));
+    }
+    let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    for name in ["first", "second"] {
+        let started = std::time::Instant::now();
+        let report = sync_domain(&store, name, corpus.path()).await.unwrap();
+        let took = started.elapsed();
+        assert_eq!(report.added, count);
+        eprintln!(
+            "PERF first load postgres, {name} domain, {count} engrams: {} ms, {:.2} ms per \
+             engram ({} relations and {} links resolved)",
+            took.as_millis(),
+            took.as_secs_f64() * 1000.0 / count as f64,
+            report.relations_resolved,
+            report.links_resolved,
+        );
+        store.analyze().await.unwrap();
+    }
+}

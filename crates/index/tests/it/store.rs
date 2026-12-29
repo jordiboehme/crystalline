@@ -13284,6 +13284,8 @@ const ACTOR_PREDICATES: &[&str] = &[
     "actor = $",
     "actor=$",
     "actor=excluded",
+    // The postgres upsert probe, which keeps the actor from the index choice.
+    "actor || '' = $",
     // The overlay counts ask for every actor but the base one, which is as
     // much a statement about whose rows it means as the base predicate is.
     "actor <> ''",

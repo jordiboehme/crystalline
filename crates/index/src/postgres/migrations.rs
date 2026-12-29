@@ -1879,7 +1879,9 @@ mod tests {
         sqlx::raw_sql(SCHEMA_V30).execute(&mut conn).await.unwrap();
         for table in ["relation", "link"] {
             sqlx::raw_sql(sqlx::AssertSqlSafe(crate::store::resolve_pending_sql(
-                table, "1",
+                table,
+                "1",
+                crate::postgres::REFERENCE_BASE_SCREEN,
             )))
             .execute(&mut conn)
             .await

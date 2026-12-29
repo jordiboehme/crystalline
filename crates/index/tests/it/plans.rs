@@ -869,9 +869,21 @@ pub fn registry() -> Vec<HotStatement> {
         },
         HotStatement {
             issued_by: "Store::resolve_pending_relations",
-            turso: || crystalline_index::resolve_pending_sql("relation", "?1"),
+            turso: || {
+                crystalline_index::resolve_pending_sql(
+                    "relation",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_pending_sql("relation", "$1"),
+            postgres: || {
+                crystalline_index::resolve_pending_sql(
+                    "relation",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["1"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -894,9 +906,21 @@ pub fn registry() -> Vec<HotStatement> {
         },
         HotStatement {
             issued_by: "Store::resolve_pending_links",
-            turso: || crystalline_index::resolve_pending_sql("link", "?1"),
+            turso: || {
+                crystalline_index::resolve_pending_sql(
+                    "link",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_pending_sql("link", "$1"),
+            postgres: || {
+                crystalline_index::resolve_pending_sql(
+                    "link",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["1"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -910,9 +934,21 @@ pub fn registry() -> Vec<HotStatement> {
         HotStatement {
             // The read turso runs before the relation resolve pass, on every sync.
             issued_by: "TursoStore::resolve_pending_due (relation)",
-            turso: || crystalline_index::resolve_pending_probe_sql("relation", "?1"),
+            turso: || {
+                crystalline_index::resolve_pending_probe_sql(
+                    "relation",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_pending_probe_sql("relation", "$1"),
+            postgres: || {
+                crystalline_index::resolve_pending_probe_sql(
+                    "relation",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["1"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -926,9 +962,21 @@ pub fn registry() -> Vec<HotStatement> {
         HotStatement {
             // The read turso runs before the link resolve pass, on every sync.
             issued_by: "TursoStore::resolve_pending_due (link)",
-            turso: || crystalline_index::resolve_pending_probe_sql("link", "?1"),
+            turso: || {
+                crystalline_index::resolve_pending_probe_sql(
+                    "link",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_pending_probe_sql("link", "$1"),
+            postgres: || {
+                crystalline_index::resolve_pending_probe_sql(
+                    "link",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["1"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -1100,9 +1148,21 @@ pub fn registry() -> Vec<HotStatement> {
             // The pass after a registration: only the pending rows spelled with
             // the new domain's names, reached through the partial index.
             issued_by: "Store::resolve_references_to_spellings (relation)",
-            turso: || crystalline_index::resolve_spelled_references_sql("relation", "?1"),
+            turso: || {
+                crystalline_index::resolve_spelled_references_sql(
+                    "relation",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_spelled_references_sql("relation", "$1"),
+            postgres: || {
+                crystalline_index::resolve_spelled_references_sql(
+                    "relation",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["'d'"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -1115,9 +1175,21 @@ pub fn registry() -> Vec<HotStatement> {
         },
         HotStatement {
             issued_by: "Store::resolve_references_to_spellings (link)",
-            turso: || crystalline_index::resolve_spelled_references_sql("link", "?1"),
+            turso: || {
+                crystalline_index::resolve_spelled_references_sql(
+                    "link",
+                    "?1",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
-            postgres: || crystalline_index::resolve_spelled_references_sql("link", "$1"),
+            postgres: || {
+                crystalline_index::resolve_spelled_references_sql(
+                    "link",
+                    "$1",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
+            },
             literals: &["'d'"],
             #[cfg(feature = "postgres")]
             literals_pg: None,
@@ -1133,11 +1205,23 @@ pub fn registry() -> Vec<HotStatement> {
             // spelled with the written domain's names and naming its engram.
             issued_by: "Store::resolve_references_to (relation)",
             turso: || {
-                crystalline_index::resolve_references_to_sql("relation", "?1", "?2", "lower(?3)")
+                crystalline_index::resolve_references_to_sql(
+                    "relation",
+                    "?1",
+                    "?2",
+                    "lower(?3)",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
             },
             #[cfg(feature = "postgres")]
             postgres: || {
-                crystalline_index::resolve_references_to_sql("relation", "$1", "$2", "lower($3)")
+                crystalline_index::resolve_references_to_sql(
+                    "relation",
+                    "$1",
+                    "$2",
+                    "lower($3)",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
             },
             literals: &["1", "'d'", "'runbook'"],
             #[cfg(feature = "postgres")]
@@ -1151,10 +1235,24 @@ pub fn registry() -> Vec<HotStatement> {
         },
         HotStatement {
             issued_by: "Store::resolve_references_to (link)",
-            turso: || crystalline_index::resolve_references_to_sql("link", "?1", "?2", "lower(?3)"),
+            turso: || {
+                crystalline_index::resolve_references_to_sql(
+                    "link",
+                    "?1",
+                    "?2",
+                    "lower(?3)",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
             postgres: || {
-                crystalline_index::resolve_references_to_sql("link", "$1", "$2", "lower($3)")
+                crystalline_index::resolve_references_to_sql(
+                    "link",
+                    "$1",
+                    "$2",
+                    "lower($3)",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
             },
             literals: &["1", "'d'", "'runbook'"],
             #[cfg(feature = "postgres")]
@@ -1170,11 +1268,23 @@ pub fn registry() -> Vec<HotStatement> {
             // The count that goes with it, over the same rows.
             issued_by: "Store::resolve_references_to (relation count)",
             turso: || {
-                crystalline_index::count_references_to_sql("relation", "?1", "?2", "lower(?3)")
+                crystalline_index::count_references_to_sql(
+                    "relation",
+                    "?1",
+                    "?2",
+                    "lower(?3)",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
             },
             #[cfg(feature = "postgres")]
             postgres: || {
-                crystalline_index::count_references_to_sql("relation", "$1", "$2", "lower($3)")
+                crystalline_index::count_references_to_sql(
+                    "relation",
+                    "$1",
+                    "$2",
+                    "lower($3)",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
             },
             literals: &["1", "'d'", "'runbook'"],
             #[cfg(feature = "postgres")]
@@ -1188,10 +1298,24 @@ pub fn registry() -> Vec<HotStatement> {
         },
         HotStatement {
             issued_by: "Store::resolve_references_to (link count)",
-            turso: || crystalline_index::count_references_to_sql("link", "?1", "?2", "lower(?3)"),
+            turso: || {
+                crystalline_index::count_references_to_sql(
+                    "link",
+                    "?1",
+                    "?2",
+                    "lower(?3)",
+                    crystalline_index::turso::REFERENCE_BASE_SCREEN,
+                )
+            },
             #[cfg(feature = "postgres")]
             postgres: || {
-                crystalline_index::count_references_to_sql("link", "$1", "$2", "lower($3)")
+                crystalline_index::count_references_to_sql(
+                    "link",
+                    "$1",
+                    "$2",
+                    "lower($3)",
+                    crystalline_index::postgres::REFERENCE_BASE_SCREEN,
+                )
             },
             literals: &["1", "'d'", "'runbook'"],
             #[cfg(feature = "postgres")]
@@ -2889,6 +3013,205 @@ mod postgres_plans {
                     );
                 }
             }
+        }
+    }
+
+    /// How many engrams the first-load tests write in one transaction: enough
+    /// that a walk of the domain and a seek no longer cost the same by the
+    /// planner's estimate.
+    const FIRST_LOAD: usize = 1_500;
+
+    /// Write [`FIRST_LOAD`] engrams with their references into `domain`, in
+    /// the transaction the caller holds open.
+    async fn load_uncommitted(store: &PostgresStore, domain: DomainId) {
+        for i in 0..FIRST_LOAD {
+            let text = crate::perf::linked_engram(i, FIRST_LOAD);
+            let engram = crystalline_core::parse_engram(&text).unwrap();
+            let record = crystalline_index::EngramRecord::from_engram(
+                &engram,
+                &format!("dir{}/e{i}.md", i % 20),
+                crystalline_index::FileStamp {
+                    mtime: 0,
+                    size: 0,
+                    sha256: format!("{i}"),
+                },
+            );
+            store.upsert_engram(domain, &record).await.unwrap();
+        }
+    }
+
+    /// Every statement a load runs per engram or per reference that looks up
+    /// an `engram` row by address seeks that address. A read bounded by the
+    /// domain alone names an index too, and reads every row loaded so far.
+    async fn assert_a_load_seeks_addresses(store: &PostgresStore, domain: DomainId, when: &str) {
+        let id = domain.0.to_string();
+        for issued_by in [
+            "Store::upsert_engram (probe)",
+            "Store::resolve_pending_relations",
+            "Store::resolve_pending_links",
+        ] {
+            let entry = registry()
+                .into_iter()
+                .find(|e| e.issued_by == issued_by)
+                .expect("the statement is in the registry");
+            let mut literals = entry.literals.to_vec();
+            literals[0] = &id;
+            let sql = bind_literals(&(entry.postgres)(), &literals);
+            let plan = store.explain_json(&sql).await.unwrap();
+            let mut all = Vec::new();
+            nodes(&plan, &mut all);
+            let mut reads = 0;
+            for node in &all {
+                // A bitmap scan names its index on the node below the heap's.
+                let on_engram = node["Relation Name"] == "engram"
+                    || node["Index Name"]
+                        .as_str()
+                        .is_some_and(|n| n.starts_with("idx_engram_"));
+                if !on_engram || node["Node Type"] == "Bitmap Heap Scan" {
+                    continue;
+                }
+                reads += 1;
+                let cond = node["Index Cond"].as_str().unwrap_or_default();
+                assert!(
+                    ["(path = ", "(permalink = ", "(lower(title) = "]
+                        .iter()
+                        .any(|address| cond.contains(address)),
+                    "{issued_by}, {when}, walks the domain instead of seeking an address: {node}"
+                );
+            }
+            assert!(reads >= 2, "{issued_by} reads engram: {plan}");
+        }
+    }
+
+    /// The first load of a new database is one transaction, so `engram` has no
+    /// statistics until it is over. Without them an index looks as cheap on the
+    /// domain and the actor alone as on the address, and the partial
+    /// `idx_engram_base_path_c` won: every upsert read every row loaded before
+    /// it, and every reference in the resolve pass read them all.
+    #[tokio::test]
+    async fn a_first_load_seeks_addresses_without_statistics() {
+        let Some(scratch) = crate::pg::scratch("cp") else {
+            return;
+        };
+        let store = PostgresStore::open_in_schema(scratch.url(), scratch.name())
+            .await
+            .unwrap();
+        let domain = store
+            .upsert_domain("d", None, DomainKind::Virtual)
+            .await
+            .unwrap();
+        let tx = store.begin().await.unwrap();
+        load_uncommitted(&store, domain).await;
+        assert_a_load_seeks_addresses(&store, domain, "without statistics").await;
+        tx.rollback().await.unwrap();
+    }
+
+    /// The same for a second domain beside one whose statistics are in: they
+    /// do not know the new domain's id, so a lookup by that id is estimated at
+    /// one row and any index that starts with `domain_id` looks like a seek.
+    #[tokio::test]
+    async fn a_load_beside_old_statistics_seeks_addresses() {
+        let Some(scratch) = crate::pg::scratch("cp") else {
+            return;
+        };
+        let store = PostgresStore::open_in_schema(scratch.url(), scratch.name())
+            .await
+            .unwrap();
+        let mut domains = Vec::new();
+        for name in ["d", "other"] {
+            domains.push(
+                store
+                    .upsert_domain(name, None, DomainKind::Virtual)
+                    .await
+                    .unwrap(),
+            );
+        }
+        let tx = store.begin().await.unwrap();
+        load_uncommitted(&store, domains[0]).await;
+        tx.commit().await.unwrap();
+        store.analyze().await.unwrap();
+        let tx = store.begin().await.unwrap();
+        load_uncommitted(&store, domains[1]).await;
+        assert_a_load_seeks_addresses(&store, domains[1], "beside old statistics").await;
+        tx.rollback().await.unwrap();
+    }
+
+    /// What a load reads grows with what it loads, over every statement it
+    /// runs: the rows postgres read from each table and index for a first and
+    /// for a second domain, counted by the server, stay under a fixed number
+    /// per engram. A walk per engram of what is loaded so far reads half the
+    /// domain each time.
+    #[tokio::test]
+    async fn a_load_reads_a_fixed_number_of_rows_per_engram() {
+        use sqlx::Connection;
+        /// Rows one table or index may give per engram. While a domain holds a
+        /// few hundred engrams a walk of it costs what a seek does, and the
+        /// planner takes either: about 370,000 rows in all, however large the
+        /// domain grows, so 250 per engram here. A probe that walks the domain
+        /// all the way reads 1,500 per engram at this size.
+        const PER_ENGRAM: i64 = 500;
+        let Some(scratch) = crate::pg::scratch("cp") else {
+            return;
+        };
+        let corpus = tempfile::tempdir().unwrap();
+        for i in 0..FIRST_LOAD {
+            let dir = corpus.path().join(format!("dir{}", i % 20));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(format!("e{i}.md")),
+                crate::perf::linked_engram(i, FIRST_LOAD),
+            )
+            .unwrap();
+        }
+        let mut raw = sqlx::PgConnection::connect(scratch.url()).await.unwrap();
+        let mut before: std::collections::HashMap<String, i64> = Default::default();
+        for name in ["first", "second"] {
+            let store = PostgresStore::open_in_schema(scratch.url(), scratch.name())
+                .await
+                .unwrap();
+            let report = sync_domain(&store, name, corpus.path()).await.unwrap();
+            assert_eq!(report.added, FIRST_LOAD);
+            store.analyze().await.unwrap();
+            // A session's reads are in the server's counts once it has ended.
+            drop(store);
+            let mut now: Vec<(String, i64)> = Vec::new();
+            for _ in 0..100 {
+                now = sqlx::query_as(
+                    "SELECT relname::text, coalesce(seq_tup_read, 0)::int8 \
+                     FROM pg_stat_user_tables WHERE schemaname=$1 \
+                     UNION ALL SELECT indexrelname::text, idx_tup_read::int8 \
+                     FROM pg_stat_user_indexes WHERE schemaname=$1",
+                )
+                .bind(scratch.name())
+                .fetch_all(&mut raw)
+                .await
+                .unwrap();
+                let read = |rel: &str| {
+                    now.iter().find(|(n, _)| n == rel).map_or(0, |(_, n)| *n)
+                        - before.get(rel).copied().unwrap_or(0)
+                };
+                if read("engram_pkey") >= FIRST_LOAD as i64 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let mut reads: Vec<(i64, String)> = now
+                .iter()
+                .map(|(rel, n)| {
+                    let read = n - before.get(rel).copied().unwrap_or(0);
+                    (read / FIRST_LOAD as i64, rel.clone())
+                })
+                .collect();
+            reads.sort_by(|a, b| b.cmp(a));
+            eprintln!("{name} domain, rows read per engram: {:?}", &reads[..4]);
+            assert!(reads.iter().any(|(n, _)| *n > 0), "the counts arrived");
+            for (per_engram, rel) in &reads {
+                assert!(
+                    *per_engram <= PER_ENGRAM,
+                    "the load of the {name} domain read {per_engram} rows of {rel} per engram"
+                );
+            }
+            before = now.into_iter().collect();
         }
     }
 

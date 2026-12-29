@@ -528,7 +528,7 @@ impl TursoStore {
     async fn resolve_pending_due(&self, table: &str, domain: DomainId) -> Result<bool> {
         Ok(query_first(
             &self.conn,
-            &crate::store::resolve_pending_probe_sql(table, "?1"),
+            &crate::store::resolve_pending_probe_sql(table, "?1", REFERENCE_BASE_SCREEN),
             vec![Value::Integer(domain.0)],
         )
         .await?
@@ -1527,11 +1527,16 @@ fn observation_insert_sql(count: usize) -> String {
     )
 }
 
+/// The base screen of every statement that resolves a base reference
+/// ([`crate::store::reference_match`]).
+#[doc(hidden)]
+pub const REFERENCE_BASE_SCREEN: &str = "e.actor = ''";
+
 /// This store's spelling of the shared resolve-pass statement: turso binds the
 /// domain id as `?1`. The statement itself lives in [`crate::store`], one copy
 /// for both backends.
 fn resolve_pending_sql(table: &str) -> String {
-    crate::store::resolve_pending_sql(table, "?1")
+    crate::store::resolve_pending_sql(table, "?1", REFERENCE_BASE_SCREEN)
 }
 
 // --- the hot statements ------------------------------------------------------
@@ -4122,7 +4127,7 @@ impl Store for TursoStore {
                 bound += self
                     .conn
                     .execute(
-                        &resolve_spelled_references_sql(table, &list),
+                        &resolve_spelled_references_sql(table, &list, REFERENCE_BASE_SCREEN),
                         params.clone(),
                     )
                     .await?;
@@ -4155,7 +4160,13 @@ impl Store for TursoStore {
             for table in ["relation", "link"] {
                 let rows = query_all(
                     &self.conn,
-                    &count_references_to_sql(table, "?1", &spelled, &targeted),
+                    &count_references_to_sql(
+                        table,
+                        "?1",
+                        &spelled,
+                        &targeted,
+                        REFERENCE_BASE_SCREEN,
+                    ),
                     params.clone(),
                 )
                 .await?;
@@ -4166,7 +4177,13 @@ impl Store for TursoStore {
                 }
                 self.conn
                     .execute(
-                        &resolve_references_to_sql(table, "?1", &spelled, &targeted),
+                        &resolve_references_to_sql(
+                            table,
+                            "?1",
+                            &spelled,
+                            &targeted,
+                            REFERENCE_BASE_SCREEN,
+                        ),
                         params.clone(),
                     )
                     .await?;

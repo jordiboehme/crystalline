@@ -89,10 +89,9 @@ pub struct ObservationRecord {
 /// by the primary key costs no sorter at all, on either arm.
 ///
 /// `candidates` says whose rows may answer. [`ReferenceCandidates::Base`]
-/// emits the text this expression has always emitted plus the new tie-break,
-/// so a base row's references and a direct domain's index pass are otherwise
-/// byte for byte what they were; the other two read one actor's view, with
-/// that actor's own row preferred at an address the base also answers.
+/// reads the base rows alone, through the screen the backend spells; the other
+/// two read one actor's view, with that actor's own row preferred at an
+/// address the base also answers.
 ///
 /// Five readings. The first three and the last are the order
 /// [`crystalline_core::address::resolve`] tries them: the whole target text
@@ -167,10 +166,10 @@ pub(crate) fn reference_match(table: &str, candidates: ReferenceCandidates<'_>) 
     // path ordering costs this one, so they are two answers on purpose.
     let id_order = "e.id";
     // Which rows may answer, and - when more than one may - which of them wins
-    // at the same address. `Base` is the literal base predicate and no
+    // at the same address. `Base` is the backend's base predicate and no
     // preference beyond the id tie-break.
     let (actor_screen, prefer) = match candidates {
-        ReferenceCandidates::Base => ("e.actor = ''", format!(" ORDER BY {id_order}")),
+        ReferenceCandidates::Base { screen } => (screen, format!(" ORDER BY {id_order}")),
         ReferenceCandidates::View { screen } | ReferenceCandidates::DraftsOnly { screen } => (
             screen,
             // The author's own row first, said as an ordering rather than as
@@ -209,8 +208,9 @@ pub(crate) enum ReferenceCandidates<'a> {
     /// The base rows alone: what the domain's files say, which is what a base
     /// row's own references resolve against and what every reader who names no
     /// actor reads. There is one base and many readers, so a base row's edges
-    /// are never resolved in anybody's view.
-    Base,
+    /// are never resolved in anybody's view. `screen` is the backend's own
+    /// `REFERENCE_BASE_SCREEN`.
+    Base { screen: &'a str },
     /// One actor's view - their own live drafts laid over the base - with their
     /// own row preferred wherever both answer at the same address. `screen` is
     /// that actor's composed screen, built by the caller's own backend so the
@@ -240,21 +240,21 @@ pub const DOMAINS_WITH_MANIFEST_SQL: &str = "SELECT d.name FROM domain d WHERE E
 /// no domain - the whole bracket text at home; see [`reference_match`].
 ///
 /// Shared by both backends because the text is the same in both dialects down
-/// to the bind placeholder, which is the one argument: `?1` for turso, `$1` for
-/// postgres. Built here rather than inline in the four trait methods so the
-/// plan guards - `the_reference_resolve_pass_seeks_the_title_index` in
+/// to the bind placeholder (`?1` for turso, `$1` for postgres) and `base`, the
+/// base screen, each backend's own `REFERENCE_BASE_SCREEN`. Built here rather
+/// than inline in the four trait methods so the plan guards - `the_reference_resolve_pass_seeks_the_title_index` in
 /// `turso/mod.rs` and the registry in `tests/it/plans.rs` - explain the statement
 /// the stores actually issue. The pass runs on every sync of every domain and
 /// is O(dangling references), so each of its six arms has to be an index seek;
 /// a hand-copied literal in a test is what let the title arm lose its index
 /// once already.
 #[doc(hidden)]
-pub fn resolve_pending_sql(table: &str, placeholder: &str) -> String {
+pub fn resolve_pending_sql(table: &str, placeholder: &str, base: &str) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} \
          WHERE {table}.to_id IS NULL AND {table}.domain_id = {placeholder} \
          AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -268,12 +268,12 @@ pub fn resolve_pending_sql(table: &str, placeholder: &str) -> String {
 /// binds nothing. This read needs no ephemeral table, so a pass with nothing
 /// to bind touches neither the database nor the temporary folder.
 #[doc(hidden)]
-pub fn resolve_pending_probe_sql(table: &str, placeholder: &str) -> String {
+pub fn resolve_pending_probe_sql(table: &str, placeholder: &str, base: &str) -> String {
     format!(
         "SELECT 1 FROM {table} \
          WHERE {table}.to_id IS NULL AND {table}.domain_id = {placeholder} \
          AND {resolved} IS NOT NULL LIMIT 1",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -389,12 +389,12 @@ pub fn reset_spelled_references_sql(table: &str, list: &str) -> String {
 /// rule every resolve pass uses. The `to_domain IS NOT NULL` term repeats the
 /// partial index's own condition, as in [`reset_spelled_references_sql`].
 #[doc(hidden)]
-pub fn resolve_spelled_references_sql(table: &str, list: &str) -> String {
+pub fn resolve_spelled_references_sql(table: &str, list: &str, base: &str) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} \
          WHERE {table}.to_domain IS NOT NULL AND {table}.to_domain IN ({list}) \
          AND {table}.to_id IS NULL AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -406,13 +406,19 @@ pub fn resolve_spelled_references_sql(table: &str, list: &str) -> String {
 /// that the base candidates now answer. The `to_domain IS NOT NULL` term
 /// repeats the partial index's own condition, as in
 /// [`reset_spelled_references_sql`].
-fn references_to_where(table: &str, domain: &str, spellings: &str, targets: &str) -> String {
+fn references_to_where(
+    table: &str,
+    domain: &str,
+    spellings: &str,
+    targets: &str,
+    base: &str,
+) -> String {
     format!(
         "{table}.to_domain IS NOT NULL AND {table}.to_domain IN ({spellings}) \
          AND {table}.to_id IS NULL AND {table}.domain_id <> {domain} \
          AND (lower({table}.to_target) IN ({targets}) OR lower({table}.to_whole) IN ({targets})) \
          AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -425,10 +431,11 @@ pub fn count_references_to_sql(
     domain: &str,
     spellings: &str,
     targets: &str,
+    base: &str,
 ) -> String {
     format!(
         "SELECT {table}.domain_id, count(*) FROM {table} WHERE {} GROUP BY {table}.domain_id",
-        references_to_where(table, domain, spellings, targets)
+        references_to_where(table, domain, spellings, targets, base)
     )
 }
 
@@ -439,11 +446,12 @@ pub fn resolve_references_to_sql(
     domain: &str,
     spellings: &str,
     targets: &str,
+    base: &str,
 ) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} WHERE {}",
-        references_to_where(table, domain, spellings, targets),
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        references_to_where(table, domain, spellings, targets, base),
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 

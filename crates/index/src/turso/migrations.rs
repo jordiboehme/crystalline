@@ -1730,9 +1730,12 @@ mod tests {
         // The next resolve pass binds what the current rule binds, and nothing
         // it unbound comes back to the bare target.
         for table in ["relation", "link"] {
-            conn.execute(&crate::store::resolve_pending_sql(table, "1"), ())
-                .await
-                .unwrap();
+            conn.execute(
+                &crate::store::resolve_pending_sql(table, "1", crate::turso::REFERENCE_BASE_SCREEN),
+                (),
+            )
+            .await
+            .unwrap();
         }
         assert_eq!(
             bound(1, "link").await,
@@ -1808,8 +1811,12 @@ mod tests {
 
         let sql = format!(
             "UPDATE relation SET to_id = {resolved} WHERE relation.to_id IS NULL AND {resolved} IS NOT NULL",
-            resolved =
-                crate::store::reference_match("relation", crate::store::ReferenceCandidates::Base,)
+            resolved = crate::store::reference_match(
+                "relation",
+                crate::store::ReferenceCandidates::Base {
+                    screen: crate::turso::REFERENCE_BASE_SCREEN
+                },
+            )
         );
         conn.execute(&sql, ()).await.unwrap();
 

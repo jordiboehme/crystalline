@@ -2031,12 +2031,40 @@ pub const HAS_REFLECTION_PAGE_SQL: &str = "SELECT 1 FROM reflection WHERE domain
 pub const HAS_REFLECTION_ASSET_SQL: &str =
     "SELECT 1 FROM reflection_asset WHERE domain_id=$1 LIMIT 1";
 
-/// The probe behind every upsert, the twin of the turso one: two arms, each a
-/// full-key seek of its own unique index. Run with `persistent(false)` (see
-/// `upsert_row`).
+/// The base screen of every statement that resolves a base reference
+/// ([`crate::store::reference_match`]): `e.actor = ''`, spelled so that no
+/// index can serve it and only the address decides the index.
+///
+/// On a table without statistics each equality is estimated at one row in
+/// 200, two of them at one in 40,000. The plain screen is one such equality,
+/// so `domain_id` and the actor alone looked as good as the address itself:
+/// through the partial `idx_engram_base_path_c`, whose condition the constant
+/// proves, or through a unique index with the address skipped. Either reads
+/// the whole domain. A first load is one transaction and has no statistics
+/// until it commits, so each reference read every engram, once per arm. As an
+/// expression the screen is only a filter: an address has one row per actor
+/// that holds it, so there is next to nothing to filter.
 #[doc(hidden)]
-pub const UPSERT_PROBE_SQL: &str = "SELECT id, path FROM engram WHERE domain_id=$1 AND path=$2 AND actor=$4 \
-     UNION ALL SELECT id, path FROM engram WHERE domain_id=$1 AND permalink=$3 AND actor=$4";
+pub const REFERENCE_BASE_SCREEN: &str = "e.actor || '' = ''";
+
+/// The probe behind every upsert, the twin of the turso one: two arms, each a
+/// seek of its own unique index on the domain and the address. Run with
+/// `persistent(false)` (see `upsert_row`), so it is planned for the table as
+/// it is and for the values it is given. Two of them are kept from the index
+/// choice:
+///
+/// - the actor, spelled as an expression for the reason
+///   [`REFERENCE_BASE_SCREEN`] gives: a first load read every row loaded so
+///   far per upsert (4 to 50 ms each at 15,000 engrams, 2026-12-29).
+/// - the domain, behind a subselect the planner does not look into. Beside
+///   older statistics a new domain's id is a value they have never seen,
+///   estimated at one row, so `idx_engram_domain` looked as cheap as the
+///   address. Unseen, the domain is estimated as an average one.
+#[doc(hidden)]
+pub const UPSERT_PROBE_SQL: &str = "SELECT id, path FROM engram \
+     WHERE domain_id=(SELECT $1::bigint) AND path=$2 AND actor || '' = $4 \
+     UNION ALL SELECT id, path FROM engram \
+     WHERE domain_id=(SELECT $1::bigint) AND permalink=$3 AND actor || '' = $4";
 
 /// The probe behind [`ReadStore::folder_holds_other`]: one base row under a folder
 /// other than the write's own path, at any depth, never a reserved name. The
@@ -4532,7 +4560,7 @@ impl Store for PostgresStore {
             let mut bound = 0;
             for table in ["relation", "link"] {
                 let params = spellings.iter().map(|s| Param::Text(s.clone())).collect();
-                let sql = resolve_spelled_references_sql(table, &list);
+                let sql = resolve_spelled_references_sql(table, &list, REFERENCE_BASE_SCREEN);
                 bound += bind_all(sqlx::query(AssertSqlSafe(sql.as_str())), params)
                     .execute(&mut *c)
                     .await
@@ -4570,7 +4598,13 @@ impl Store for PostgresStore {
             let c = conn.as_mut();
             let mut counts: BTreeMap<i64, u64> = BTreeMap::new();
             for table in ["relation", "link"] {
-                let sql = count_references_to_sql(table, "$1", &spelled, &targeted);
+                let sql = count_references_to_sql(
+                    table,
+                    "$1",
+                    &spelled,
+                    &targeted,
+                    REFERENCE_BASE_SCREEN,
+                );
                 let rows = bind_all(sqlx::query(AssertSqlSafe(sql.as_str())), params())
                     .fetch_all(&mut *c)
                     .await
@@ -4580,7 +4614,13 @@ impl Store for PostgresStore {
                     let n: i64 = row.try_get(1).map_err(IndexError::from)?;
                     *counts.entry(id).or_default() += n as u64;
                 }
-                let sql = resolve_references_to_sql(table, "$1", &spelled, &targeted);
+                let sql = resolve_references_to_sql(
+                    table,
+                    "$1",
+                    &spelled,
+                    &targeted,
+                    REFERENCE_BASE_SCREEN,
+                );
                 bind_all(sqlx::query(AssertSqlSafe(sql.as_str())), params())
                     .execute(&mut *c)
                     .await
@@ -4897,7 +4937,7 @@ impl Store for PostgresStore {
     async fn resolve_pending_relations(&self, domain: DomainId) -> Result<u64> {
         // The statement lives in `crate::store`, one copy for both backends;
         // postgres binds the domain id as `$1`.
-        let sql = crate::store::resolve_pending_sql("relation", "$1");
+        let sql = crate::store::resolve_pending_sql("relation", "$1", REFERENCE_BASE_SCREEN);
         let mut conn = self.acquire().await?;
         let done = sqlx::query(AssertSqlSafe(sql))
             .bind(domain.0)
@@ -4910,7 +4950,7 @@ impl Store for PostgresStore {
     async fn resolve_pending_links(&self, domain: DomainId) -> Result<u64> {
         // The wikilink twin of resolve_pending_relations over the `link` table,
         // matching by the same rule. Links carry no rel_type.
-        let sql = crate::store::resolve_pending_sql("link", "$1");
+        let sql = crate::store::resolve_pending_sql("link", "$1", REFERENCE_BASE_SCREEN);
         let mut conn = self.acquire().await?;
         let done = sqlx::query(AssertSqlSafe(sql))
             .bind(domain.0)
@@ -7213,7 +7253,12 @@ mod tests {
     #[test]
     fn reference_match_ties_break_on_a_collation_free_key() {
         for (label, candidates) in [
-            ("Base", crate::store::ReferenceCandidates::Base),
+            (
+                "Base",
+                crate::store::ReferenceCandidates::Base {
+                    screen: crate::postgres::REFERENCE_BASE_SCREEN,
+                },
+            ),
             (
                 "View",
                 crate::store::ReferenceCandidates::View {
