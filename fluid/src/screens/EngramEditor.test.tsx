@@ -271,6 +271,33 @@ function joinedSession(overrides: Partial<CollabSession> = {}) {
   return { session, doc, ytext, flush };
 }
 
+/** A live room session the test can change while the editor is mounted. */
+function liveRoom() {
+  const first = joinedSession({ live: true });
+  let current: CollabSession = first.session;
+  const listeners = new Set<() => void>();
+  collabMock.mockImplementation(() =>
+    useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => current,
+    ),
+  );
+  return {
+    ytext: first.ytext,
+    set: (next: Partial<CollabSession>) => {
+      act(() => {
+        current = { ...current, ...next };
+        for (const listener of listeners) {
+          listener();
+        }
+      });
+    },
+  };
+}
+
 /** The mounted buffer's own view - `view.dom` is where SAVE_EVENT travels. */
 function mountedView(content: HTMLElement): EditorView {
   const host = content.closest(".cm-editor");
@@ -3507,6 +3534,31 @@ describe("the engram editor resolving a session conflict", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
+  it("does not carry an old refusal into the next conflict", async () => {
+    const room = liveRoom();
+    room.set({
+      saveState: "conflict",
+      conflict: EDIT_CONFLICT,
+      resolve: vi.fn(() => false),
+    });
+    serveEditor();
+    renderApp("/d/eng/edit/alpha");
+    await openBuffer();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep the session text" }),
+    );
+    expect(screen.getByText(/^Not connected yet/)).toBeVisible();
+    // Somebody else settles it, and the next one is asked about.
+    room.set({ saveState: "ok", conflict: null });
+    room.set({ saveState: "conflict", conflict: { ...EDIT_CONFLICT } });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resolve" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(screen.queryByText(/^Not connected yet/)).toBeNull();
+  });
+
   it("pauses saving behind a banner that opens both sides", async () => {
     await openConflict(EDIT_CONFLICT);
     const banner = await screen.findByText(
@@ -3902,34 +3954,6 @@ describe("the engram editor's kept text notice", () => {
       ...routes,
     });
     return dropped;
-  }
-
-  /** A room session the test can change while the editor is mounted. */
-  /** A live room session the test can change while the editor is mounted. */
-  function liveRoom() {
-    const first = joinedSession({ live: true });
-    let current: CollabSession = first.session;
-    const listeners = new Set<() => void>();
-    collabMock.mockImplementation(() =>
-      useSyncExternalStore(
-        (listener) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-        () => current,
-      ),
-    );
-    return {
-      ytext: first.ytext,
-      set: (next: Partial<CollabSession>) => {
-        act(() => {
-          current = { ...current, ...next };
-          for (const listener of listeners) {
-            listener();
-          }
-        });
-      },
-    };
   }
 
   async function replace(): Promise<HTMLElement> {

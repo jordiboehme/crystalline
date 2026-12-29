@@ -32,6 +32,7 @@ import { BUTTON, Field } from "./primitives";
 import { SuggestInput, suggestionsAreOpen } from "./SuggestInput";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -298,6 +299,7 @@ function FolderPicker({
   chosen: string;
   onChoose: (folder: string) => void;
 }) {
+  useKeyAnswersOnce();
   return (
     <fieldset className="flex flex-col gap-1 text-sm">
       <legend className="pb-1">Folder</legend>

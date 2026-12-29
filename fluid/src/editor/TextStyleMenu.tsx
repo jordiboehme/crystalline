@@ -25,6 +25,7 @@ import { stepOffIdLines } from "./hiddenIdLines";
 import { TRIGGER } from "./InsertMenu";
 import { judgeBeforeCommand } from "./marks/commandJudge";
 import { setHeadingLevel } from "./toolbar";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 /** The number of `#` a style writes. */
 export type StyleLevel = 0 | 1 | 2 | 3 | 4;
@@ -84,6 +85,7 @@ function ConfirmHeadingDialog({
   /** Where focus goes once the dialog has closed: back to the buffer. */
   onClosed: () => void;
 }): ReactElement {
+  useKeyAnswersOnce();
   return (
     <AlertDialog.Root
       open

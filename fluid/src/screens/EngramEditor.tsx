@@ -1450,6 +1450,9 @@ function Surface({
                 type="button"
                 className="rounded underline underline-offset-2 hover:no-underline focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none"
                 onClick={() => {
+                  // An answer refused for an earlier conflict is not about
+                  // this one.
+                  setResolveProblem(null);
                   setResolving(conflict);
                 }}
               >

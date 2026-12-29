@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api/client";
+import { repeatEnter } from "../test/heldEnter";
 import { MoveAssetDialog } from "./MoveAssetDialog";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -50,6 +51,11 @@ describe("moving a Reflection file", () => {
     await user.clear(field);
     await user.type(field, "diagrams/flow.png");
     expect(submit).toBeEnabled();
+  });
+
+  it("an Enter held since before it opened presses nothing in it", () => {
+    open();
+    expect(repeatEnter()).toBe(false);
   });
 
   it("keeps the file's extension and says so before any request", async () => {

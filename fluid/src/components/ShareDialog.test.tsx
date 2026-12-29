@@ -28,6 +28,7 @@ import { Tooltips } from "./primitives";
 import ShareDialogBody from "./ShareDialogBody";
 import { acrossElements } from "../test/assert";
 import type { Answer } from "../test/harness";
+import { repeatEnter } from "../test/heldEnter";
 import {
   answersFor,
   defaultPolicyRows,
@@ -3042,6 +3043,28 @@ describe("the share dialog with draft conflicts", () => {
     expect(
       screen.getByRole("dialog", { name: "Share changes" }),
     ).toBeInTheDocument();
+  });
+
+  it("an Enter held on Share does not close the answer", async () => {
+    serve({
+      "/domains/eng/sync/changes": () => createPlan(),
+      "/domains/eng/sync/share": () => ({
+        outcome: "proposed",
+        number: 7,
+        url: "https://example.com/7",
+      }),
+    });
+    renderApp("/d/eng");
+    const dialog = await openShareDialog();
+    await within(dialog).findByRole("checkbox", { name: "notes/a.md" });
+    within(dialog).getByRole("button", { name: "Share" }).focus();
+    await userEvent.setup().keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "Close" }),
+      ).toHaveFocus();
+    });
+    expect(repeatEnter()).toBe(false);
   });
 
   it("gives the focus back to the card's button", async () => {

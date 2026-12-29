@@ -1142,6 +1142,8 @@ function Surface({
             type="button"
             className={`rounded ${BANNER_BUTTON} focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none`}
             onClick={() => {
+              // An answer refused for an earlier conflict is not about this one.
+              setResolveProblem(null);
               setResolving(collab.conflict);
             }}
           >

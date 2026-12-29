@@ -65,16 +65,24 @@ export function focusStayedText(text: FocusTarget | null): void {
 }
 
 /**
- * A key that answered the dialog does nothing more until it is let go. Held, it
- * would go on into whatever gets the focus: a line break in the text, or an
- * answer to the next question. A new press is a press again.
+ * One press of a key answers one question. Held, a key would go on into
+ * whatever gets the focus: a button of the dialog it opened, the next question,
+ * or the text as line breaks. So its repeats do nothing
+ *
+ * - in a dialog that was opened while the key was down,
+ * - once Enter has moved the focus on inside the dialog, as a finished share
+ *   does with its Close,
+ * - after the key has answered the dialog, until it is let go.
+ *
+ * A key pressed in a field repeats there, and a new press is a press again.
  */
-function useKeyAnswersOnce(): void {
+export function useKeyAnswersOnce(): void {
   // A layout effect, so that it knows of the close before the next key event.
   useLayoutEffect(() => {
     let closed = false;
-    // The key that is down since a press in this dialog.
+    // The key that is down since a press in this dialog, and where it went.
     let held: string | null = null;
+    let pressedOn: EventTarget | null = null;
     const stop = () => {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
@@ -86,17 +94,29 @@ function useKeyAnswersOnce(): void {
       }
     };
     const down = (event: KeyboardEvent) => {
-      if (event.isComposing) {
+      // A modifier stops no other key from repeating.
+      if (
+        event.isComposing ||
+        ["Shift", "Control", "Alt", "Meta"].includes(event.key)
+      ) {
         return;
       }
       if (!event.repeat) {
         if (!closed) {
           held = event.code;
+          pressedOn = event.target;
         } else if (event.code === held) {
           // macOS does not report every release, such as one under Cmd.
           release();
         }
-      } else if (closed && event.code === held) {
+        return;
+      }
+      const spent = closed
+        ? event.code === held
+        : held === null ||
+          // Only Enter: Tab and the arrows move the focus themselves.
+          (event.key === "Enter" && event.target !== pressedOn);
+      if (spent) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -128,7 +148,7 @@ function useKeyAnswersOnce(): void {
  * page change or a press in the outline: these come after `otherwise`, as in
  * Safari they only stand for a clicked button. Nothing of this scrolls.
  *
- * It also holds back the key that answered the dialog (`useKeyAnswersOnce`).
+ * It also holds back the repeats of a held key (`useKeyAnswersOnce`).
  *
  * `skip` is for an action that leaves the page: the new one takes the focus.
  * `openerLeaves` is for an action after which the opener goes away with the

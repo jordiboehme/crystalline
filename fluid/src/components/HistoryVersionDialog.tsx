@@ -28,6 +28,7 @@ import { Loading } from "./Loading";
 import type { MergeViewProps } from "./MergeView";
 import { BUTTON, CHROME_LINK, FOCUS_RING, TOGGLE } from "./primitives";
 import { PROBLEM_BOX, ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 const MergeView = lazyPart<MergeViewProps>(() =>
   import("./MergeView").then((module) => ({ default: module.MergeView })),
@@ -284,6 +285,7 @@ function VersionText({
   /** The class with the least height of the text. */
   room: string;
 }): ReactElement {
+  useKeyAnswersOnce();
   const { text, before, added, removed, writer, note } = version;
   const [full, setFull] = useState(false);
   const compared = before !== null && text !== null;

@@ -27,6 +27,7 @@ import { Loading } from "./Loading";
 import { useSaid } from "./useSaid";
 import { BUTTON } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 export function KeptTextDialog({
   domain,
@@ -37,6 +38,7 @@ export function KeptTextDialog({
   entry: KeptTextEntry;
   onClose: () => void;
 }): ReactElement {
+  useKeyAnswersOnce();
   const queryClient = useQueryClient();
   const key = keptTextKey(domain, entry.id);
   const text = useQuery({

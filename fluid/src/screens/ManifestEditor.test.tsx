@@ -24,6 +24,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
+import { repeatEnter } from "../test/heldEnter";
 import {
   STARTER_DOCUMENT,
   answersFor,
@@ -938,6 +939,93 @@ describe("the MANIFEST editor and a changed domain name", () => {
     ).toBeInTheDocument();
   });
 
+  for (const from of ["Done", "Save"]) {
+    it(`an Enter held on ${from} answers no question`, async () => {
+      const put = serveNamed();
+      renderApp("/d/eng/manifest/edit");
+      const editor = await screen.findByLabelText("MANIFEST source");
+      await waitFor(() => {
+        expect(editor.textContent).toContain("domain_name: eng");
+      });
+      const view = setName(editor, "ops");
+      await screen.findByText("Unsaved changes");
+      const user = userEvent.setup();
+      screen.getByRole("button", { name: from }).focus();
+      await user.keyboard("{Enter>}");
+      const dialog = await screen.findByRole("dialog", {
+        name:
+          from === "Done" ? "Leave the editor?" : "You changed the domain name",
+      });
+      expect([repeatEnter(), repeatEnter()]).toEqual([false, false]);
+      expect(dialog).toBeVisible();
+      expect(view.state.doc.toString()).toContain("domain_name: ops");
+      expect(put).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a leave that hard errors refuse does not ride on the next save", async () => {
+    let errors = 0;
+    let checked = 0;
+    const put = serveNamed({
+      "/validate": () => {
+        checked += 1;
+        return { findings: [], errors };
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    const view = setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+    const keep = await screen.findByRole("button", {
+      name: "Save without renaming",
+    });
+    // The findings come in late, while the question is open.
+    errors = 1;
+    act(() => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "More.\n" },
+      });
+    });
+    await screen.findByText(/hard error block saving/);
+    await userEvent.click(keep);
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+    expect(put).not.toHaveBeenCalled();
+
+    // Put right and saved, the person stays.
+    errors = 0;
+    const before = checked;
+    act(() => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "Right.\n" },
+      });
+    });
+    await waitFor(() => {
+      expect(checked).toBeGreaterThan(before);
+    });
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    await userEvent.click(save);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save without renaming" }),
+    );
+    await waitFor(() => {
+      expect(put).toHaveBeenCalledTimes(1);
+    });
+    await settled();
+    expect(screen.getByLabelText("MANIFEST source")).toBeVisible();
+  });
+
   it("the key that answered Save and leave does not undo the name", async () => {
     const put = serveNamed();
     renderApp("/d/eng/manifest/edit");
@@ -955,13 +1043,7 @@ describe("the MANIFEST editor and a changed domain name", () => {
       await screen.findByRole("button", { name: "Undo the name change" }),
     ).toHaveFocus();
     // A repeat, which would press the button if nothing held it back.
-    expect(
-      fireEvent.keyDown(document.activeElement as HTMLElement, {
-        key: "Enter",
-        code: "Enter",
-        repeat: true,
-      }),
-    ).toBe(false);
+    expect(repeatEnter()).toBe(false);
     expect(screen.getByRole("dialog")).toBeVisible();
     expect(view.state.doc.toString()).toContain("domain_name: ops");
     // Let go and pressed again, it answers.

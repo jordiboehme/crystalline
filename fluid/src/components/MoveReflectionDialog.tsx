@@ -20,6 +20,7 @@ import { reflectionPageRoute } from "../paths";
 import { movePageDrafts } from "../reflectionPageDrafts";
 import { BUTTON, FIELD } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 export function MoveReflectionDialog({
   domain,
@@ -35,6 +36,7 @@ export function MoveReflectionDialog({
   onMoved: (to: string) => void;
   onClose: () => void;
 }): ReactElement {
+  useKeyAnswersOnce();
   const [to, setTo] = useState(path);
   const [unlinked, setUnlinked] = useState<{ path: string; reason: string }[]>(
     [],

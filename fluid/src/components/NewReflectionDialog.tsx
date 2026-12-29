@@ -20,6 +20,7 @@ import { reflectionEditRoute } from "../paths";
 import { pathPermalink } from "../permalink";
 import { BUTTON, FIELD, Field } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function newPagePath(folder: string, title: string): string {
@@ -42,6 +43,7 @@ export function NewReflectionDialog({
   /** Where the keyboard goes back to when the dialog is dismissed. */
   returnFocusTo?: HTMLElement | null;
 }): ReactElement {
+  useKeyAnswersOnce();
   // A create moves on to the editor; only a dismissal returns the keyboard.
   const wasCreated = useRef(false);
   const [where, setWhere] = useState(folder);

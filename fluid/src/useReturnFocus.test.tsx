@@ -10,6 +10,7 @@ import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { repeatEnter } from "./test/heldEnter";
 import type { FocusTarget } from "./useReturnFocus";
 import { useReturnFocus } from "./useReturnFocus";
 
@@ -242,14 +243,6 @@ describe("a key that answered a dialog", () => {
     return keys;
   }
 
-  /** One repeat of a held Enter. Whether the browser would act on it. */
-  const again = () =>
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Enter",
-      code: "Enter",
-      repeat: true,
-    });
-
   it("does nothing more while it is held", async () => {
     const user = await open(<Page named />);
     button("Go away").focus();
@@ -259,13 +252,13 @@ describe("a key that answered a dialog", () => {
     // Wherever the focus is: the repeats would write into the text.
     const text = screen.getByLabelText("Text");
     text.focus();
-    expect([again(), again()]).toEqual([false, false]);
+    expect([repeatEnter(), repeatEnter()]).toEqual([false, false]);
     expect(keys).toEqual(["Enter"]);
 
     // Let go, the key is a key again, and holding it is too.
     await user.keyboard("{/Enter}{Enter>}");
     expect(text).toHaveValue("\n");
-    expect(again()).toBe(true);
+    expect(repeatEnter()).toBe(true);
     expect(keys).toEqual(["Enter", "Enter", "Enter again"]);
   });
 
@@ -293,6 +286,50 @@ describe("a key that answered a dialog", () => {
     fireEvent.keyDown(document.body, press);
     fireEvent.keyDown(document.body, { ...press, repeat: true });
     expect(keys).toEqual(["Enter", "Enter again"]);
+  });
+
+  it("answers nothing when it was down before the dialog opened", async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    button("Open").focus();
+    await user.keyboard("{Enter>}");
+    button("Go away").focus();
+    const keys = heard();
+    expect([repeatEnter(), repeatEnter()]).toEqual([false, false]);
+    expect(keys).toEqual([]);
+    // Let go and pressed in the dialog it is a press, and repeats there.
+    await user.keyboard("{/Enter}");
+    screen.getByLabelText("Name").focus();
+    await user.keyboard("{Enter>}");
+    expect([repeatEnter(), repeatEnter()]).toEqual([true, true]);
+  });
+
+  it("repeats in a field of the dialog", async () => {
+    const user = await open(<Page />);
+    const name = screen.getByLabelText("Name");
+    const repeat = () =>
+      fireEvent.keyDown(name, { key: "a", code: "KeyA", repeat: true });
+    await user.keyboard("{Shift>}{a>}");
+    expect(repeat()).toBe(true);
+    // A modifier pressed or let go meanwhile changes nothing.
+    await user.keyboard("{/Shift}{Shift}");
+    expect(repeat()).toBe(true);
+  });
+
+  it("does not press what a step in the dialog gave the focus to", async () => {
+    const user = await open(<Page />);
+    await user.keyboard("{Enter>}");
+    button("Go away").focus();
+    expect(repeatEnter()).toBe(false);
+    // Tab moves the focus itself, and goes on while it is held.
+    await user.keyboard("{/Enter}{Tab>}");
+    expect(
+      fireEvent.keyDown(document.activeElement as HTMLElement, {
+        key: "Tab",
+        code: "Tab",
+        repeat: true,
+      }),
+    ).toBe(true);
   });
 
   it("leaves no listener behind", async () => {

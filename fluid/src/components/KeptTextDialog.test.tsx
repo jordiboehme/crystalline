@@ -15,6 +15,7 @@ import { ApiProblem, api } from "../api/client";
 import type { KeptTextEntry } from "../api/kept";
 import { openedFlags } from "../test/harness";
 import { KeptTextDialog } from "./KeptTextDialog";
+import { repeatEnter } from "../test/heldEnter";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -67,6 +68,18 @@ describe("KeptTextDialog", () => {
     await waitFor(() => {
       expect(openedFlags(apiMock.mock.calls, path)).toEqual([true, false]);
     });
+  });
+
+  it("an Enter held since before it opened presses nothing in it", async () => {
+    apiMock.mockReset();
+    apiMock.mockResolvedValue({ domain: "team", ...entry(), text: "Words." });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <KeptTextDialog domain="team" entry={entry()} onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("dialog");
+    expect(repeatEnter()).toBe(false);
   });
 
   it("says a kept file is a file and where it is", async () => {

@@ -803,6 +803,31 @@ describe("the reflection editor taking the file version", () => {
     }
   });
 
+  it("does not carry an old refusal into the next conflict", async () => {
+    serve("edit");
+    const raised = () => ({
+      saveState: "conflict" as const,
+      conflict: { kind: "edit" as const, theirs: PAGE, detail: "d" },
+    });
+    const session = live({
+      ...room(`${PAGE}mine\n`),
+      ...raised(),
+      resolve: vi.fn(() => false),
+    });
+    await openEditor();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Keep the session text" }),
+    );
+    expect(screen.getByText(/^Not connected yet/)).toBeVisible();
+    // Somebody else settles it, and the next one is asked about.
+    session.set({ saveState: "ok", conflict: null });
+    session.set(raised());
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.queryByText(/^Not connected yet/)).toBeNull();
+  });
+
   it("does not open for a later conflict that nobody asked about", async () => {
     serve("edit");
     const raised = () => ({

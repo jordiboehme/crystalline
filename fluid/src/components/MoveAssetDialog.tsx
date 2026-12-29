@@ -20,6 +20,7 @@ import { focusPageHeading } from "../focusHeading";
 import { BUTTON, FIELD } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 /** "Moved. 2 links updated.", with one link said as one. */
 function movedText(links: number): string {
@@ -69,6 +70,7 @@ export function MoveAssetDialog({
   path: string;
   onClose: () => void;
 }): ReactElement {
+  useKeyAnswersOnce();
   const name = path.slice(path.lastIndexOf("/") + 1);
   const from = path.startsWith(ASSETS_PREFIX)
     ? path.slice(ASSETS_PREFIX.length)

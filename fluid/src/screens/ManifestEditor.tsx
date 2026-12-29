@@ -458,9 +458,11 @@ function EditorSurface({
     setAsked(null);
     session.requestSave();
     // A save that did not start (hard errors, one already running) must not
-    // leave the answer armed to skip the next question.
+    // leave the answer armed to skip the next question, nor a leave to ride on
+    // the next save.
     if (!saveStarted.current) {
       answer.current = null;
+      exit.disarm();
     }
   };
   /** Put the old name back into the buffer; nothing is saved. */
