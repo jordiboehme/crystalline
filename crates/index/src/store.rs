@@ -3844,7 +3844,7 @@ pub trait Store: ReadStore {
     /// no row, is [`crate::IndexError::Invalid`] and changes nothing.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn replace_domain_spellings(
         &self,
         spellings: &[(String, DomainId)],
@@ -3856,7 +3856,7 @@ pub trait Store: ReadStore {
     /// were bound and are not any more.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`]. The resolve passes that follow it are the caller's
+    /// [`Tx::commit`]. The resolve passes that follow it are the caller's
     /// to wrap, as [`crate::resolve_forward_refs`] does.
     async fn reset_references_to_spellings(&self, spellings: &[String]) -> Result<u64>;
 
@@ -3870,7 +3870,7 @@ pub trait Store: ReadStore {
     /// just registered, which holds no drafts and no tombstones yet.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn resolve_references_to_spellings(&self, spellings: &[String]) -> Result<u64>;
 
     /// Bind the pending relation and link rows in every domain but `domain`
@@ -3883,7 +3883,7 @@ pub trait Store: ReadStore {
     /// answers to.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn resolve_references_to(
         &self,
         domain: DomainId,
@@ -3913,7 +3913,7 @@ pub trait Store: ReadStore {
     /// [`crate::IndexError::Constraint`] naming both.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn rename_domain_row(&self, old: &str, new: &str) -> Result<()>;
 
     /// Drop the domain row named `name` when it holds nothing: no engram row
@@ -3930,7 +3930,7 @@ pub trait Store: ReadStore {
     /// guarantees that nothing with content is ever dropped.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn drop_empty_domain_row(&self, name: &str) -> Result<bool>;
 
     /// Insert or update one engram, replacing its observations, relations, links
