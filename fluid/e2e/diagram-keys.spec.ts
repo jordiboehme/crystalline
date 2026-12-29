@@ -448,17 +448,10 @@ test("Ctrl+End racing the first draw of a fence above: the end stays in the wind
         requestAnimationFrame(() => requestAnimationFrame(resolve));
       }),
   );
-  // The line's place in the editor less the page's scroll: what a person sees
-  // of the text, whatever moves the editor itself (the findings line above it
-  // comes in at no fixed time). The box growing above the line adds to the
-  // first part; only a scroll by the same amount keeps the sum.
-  const seen = () =>
-    here.evaluate(
-      (el) =>
-        el.getBoundingClientRect().top -
-        (el.closest(".cm-editor")?.getBoundingClientRect().top ?? Number.NaN) -
-        (document.scrollingElement?.scrollTop ?? Number.NaN),
-    );
+  // The line's place in the window: what a person sees. The box growing above
+  // the line, and anything that comes in above the editor, moves the text down
+  // unless the page scrolls by the same amount.
+  const seen = () => here.evaluate((el) => el.getBoundingClientRect().top);
   const was = await seen();
   // Something above the editor grows after CodeMirror's last pass and before
   // the pass that measures the new box (as the findings line can, coming in),
