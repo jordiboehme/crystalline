@@ -344,7 +344,7 @@ You need Docker 28 or newer and a Crystalline server that answers with https on 
 **The tokens.** Both tokens end. After you wrote a new one into its file, run `docker compose restart reflect evolve`, so that both runners read it. Name only the runners you use, because `restart` also starts one that you stopped.
 
 - The `cag_` token of Crystalline is valid for 90 days, or for the days you give with `--expires`, up to 365. Make a new one on the server with `crystalline agents token home-runner` and write it into `secrets/crystalline-token`. Then take the old one back with `crystalline agents revoke home-runner <id>`; `crystalline agents list` shows the id.
-- From 14 days before the end of the `cag_` token, the log of each runner has a warning once a day. When the log says that the server `refused the token from CRYSTALLINE_REMOTE_TOKEN`, the token is wrong, expired or revoked: make a new one as above and restart the runners. `crystalline connect` does not help, because it does not work with an agent token.
+- From 14 days before the end of the `cag_` token, the log of each runner has a warning at each start and then once a day. When the log says that the server `refused the token from CRYSTALLINE_REMOTE_TOKEN`, the token is wrong, expired or revoked: make a new one as above and restart the runners. `crystalline connect` does not help, because it does not work with an agent token.
 - The token from `claude setup-token` is valid for one year. Make a new one the same way and write it into `secrets/claude-token`.
 
 Anthropic documents no command to take a token of `claude setup-token` back (checked on 2026-12-28, see [Generate a long-lived token](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)). So keep the file as safe as a password.
@@ -366,7 +366,7 @@ docker compose run --rm evolve sh -c \
 
 **What was refused.** `docker compose logs proxy | grep TCP_DENIED` shows each connection the proxy refused, with the host and the port. An allowed one has `TCP_TUNNEL`.
 
-**Updates.** To update the runners to a new release, get its files in your clone with `git fetch --depth 1 origin tag v<version>` and `git checkout v<version>`. Then run `docker compose down` and `docker compose up -d --build` in `examples/docker-claude/`, or `docker compose up -d --build reflect` when you use only that one. Your `.env` and `secrets/` stay. Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
+**Updates.** To update the runners to a new release, get its files in your clone with `git fetch --depth 1 origin tag v<version>` and `git checkout v<version>`. Then run `docker compose down` and `docker compose up -d --build` in `examples/docker-claude/`, or `docker compose up -d --build reflect` when you use only that one. Your `.env` and `secrets/` stay. If you changed `compose.yaml`, run `git stash` before the checkout and `git stash pop` after it. Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
 
 For a Docker Swarm use `stack.yaml` in the same folder. Its first lines have the steps. What the containers can reach, and what the proxy does not stop, is in [A runner at home](security.md#a-runner-at-home).
 
