@@ -321,7 +321,7 @@ insta = { version = "1.49.0", features = ["yaml"] }
 assert_cmd = "2.2.2"
 # Dev-only, for the fake OpenID Connect provider the relying-party tests run
 # against (crates/service). `rust_crypto` rather than `aws_lc_rs`: every crate
-# it names - rsa, sha2 0.10, p256, p384, ed25519-dalek - is already in the
+# it names - rsa, sha2, p256, p384, ed25519-dalek - is already in the
 # graph through openidconnect, so the backend adds no new C or assembly build.
 jsonwebtoken = { version = "12.0.0", default-features = false, features = [
     "use_pem",

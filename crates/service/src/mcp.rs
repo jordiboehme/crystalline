@@ -185,9 +185,9 @@
 //! The resource shape follows the converging skills-over-MCP proposal
 //! without advertising its extension id, which is not ratified yet. The
 //! prompts are declared with rmcp's `#[prompt_router]`/`#[prompt]` macros but
-//! `list_prompts` and `get_prompt` are hand-written, since
-//! `#[prompt_handler]` replaces any `list_prompts` in its impl block and the
-//! gate needs one it can empty.
+//! `list_prompts` and `get_prompt` are hand-written, since the gate needs a
+//! list it can empty and `#[prompt_handler]` replaced any `list_prompts` in its
+//! impl block until rmcp 3.17.1, which keeps a hand-written one.
 //!
 //! # Two lists can change, and they are announced to subscribers only
 //!

@@ -17,9 +17,7 @@ all-features = true
 unmaintained = "workspace"
 # An ignored advisory needs a reason and the date of the decision, in the
 # reason text: { id = "RUSTSEC-YYYY-NNNN", reason = "YYYY-MM-DD: why" }.
-ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "2026-09-30, re-checked 2026-12-07: rsa (Marvin attack) comes in through openidconnect, which uses it only to verify identity provider signatures with public keys; the timing leak needs private-key decryption or signing with rsa on a server, which Crystalline never does (the GitHub App token is signed with aws-lc-rs, not rsa); openidconnect 4.1.0, the newest release, still requires rsa 0.9 (its main branch is on rsa 0.10), so we move when an openidconnect release moves to rsa 0.10 and drop this ignore then; the test identity provider (dev dependency) already uses the fixed rsa 0.10" },
-]
+ignore = []
 
 [licenses]
 # Exactly the licenses the lockfile uses today (2026-09-30). A dependency

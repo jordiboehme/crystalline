@@ -3084,8 +3084,8 @@ type GatedMcpService = crate::mcp_gate::McpGate<McpService>;
 /// # Why it also releases session claims and draft joins
 ///
 /// This is the one seam rmcp calls on *every* end of a session:
-/// `close_session` runs from the DELETE handler (rmcp 3.14.0 `tower.rs:2614`)
-/// and from `spawn_session_worker` (`tower.rs:1848` and `:1856`), which is
+/// `close_session` runs from the DELETE handler (rmcp 3.17.1 `tower.rs:2764`)
+/// and from `spawn_session_worker` (`tower.rs:1912` and `:1920`), which is
 /// where a session ended by the 300 second idle keep-alive or by a worker
 /// error lands. Since 3.14.0 that worker path calls it as soon as the
 /// session's input ends, before the serve loop has waited for running
@@ -3160,6 +3160,13 @@ impl<M: rmcp::transport::streamable_http_server::session::SessionManager>
         id: &SessionId,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         self.inner.has_session(id)
+    }
+
+    /// Passed on like the rest, and easy to miss: the trait has a default, and
+    /// it says no error is a closed session (rmcp 3.17.1). With the default, a
+    /// message that races the end of its session is answered 500, not 404.
+    fn is_session_gone(&self, error: &Self::Error) -> bool {
+        self.inner.is_session_gone(error)
     }
 
     fn close_session(
@@ -6399,8 +6406,8 @@ mod tests {
     /// `spawn_session_worker`, with no seam a test can drive without standing up
     /// a real session and waiting out a timer that is not on a pausable clock
     /// from out here. So this drives `close_session` itself, which is the single
-    /// point all three arrive at (rmcp 3.14.0 `tower.rs:1848`, `:1856` and
-    /// `:2614`).
+    /// point all three arrive at (rmcp 3.17.1 `tower.rs:1912`, `:1920` and
+    /// `:2764`).
     #[tokio::test]
     async fn closing_a_session_releases_the_identity_that_claimed_it() {
         use rmcp::transport::streamable_http_server::session::SessionManager;
@@ -6423,6 +6430,32 @@ mod tests {
             None,
             "a session rmcp has given up on leaves no claim behind"
         );
+    }
+
+    /// A message for a session that has just closed is "session gone", which
+    /// rmcp answers with a 404 so the client starts a new session. The trait's
+    /// default for [`is_session_gone`] is `false`, so a wrapper that does not
+    /// pass the question on turns that 404 back into a 500.
+    ///
+    /// [`is_session_gone`]: rmcp::transport::streamable_http_server::session::SessionManager::is_session_gone
+    #[tokio::test]
+    async fn a_message_for_a_closed_session_reads_as_session_gone() {
+        use rmcp::transport::streamable_http_server::session::SessionManager;
+        use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+
+        let manager = CountingSessions::new(
+            LocalSessionManager::default(),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(crate::mcp_gate::SessionOwners::default()),
+            Arc::new(crate::join::Joins::default()),
+        );
+        let (id, _transport) = manager.create_session().await.unwrap();
+        manager.close_session(&id).await.unwrap();
+
+        let Err(error) = manager.create_standalone_stream(&id).await else {
+            panic!("a closed session opens no stream");
+        };
+        assert!(manager.is_session_gone(&error), "{error}");
     }
 
     /// A legacy session's draft join ends WITH THE SESSION, on every path rmcp
