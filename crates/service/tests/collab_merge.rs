@@ -9,7 +9,9 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
+use crystalline_core::config::{
+    DomainEntry, GlobalConfig, OriginConfig, ResponseFormat, ServiceConfig,
+};
 use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::control::{self, Control};
@@ -25,6 +27,14 @@ const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n 
 /// store. Mirrors `collab_saves.rs::engine_fixture`; integration test crates
 /// share no helpers, so it is copied rather than imported.
 async fn engine_fixture() -> (tempfile::TempDir, Arc<Engine>, support::ScratchStateDir) {
+    engine_fixture_with(|_| {}).await
+}
+
+/// [`engine_fixture`] with `change` made to the config before it is read.
+/// The records of the domains' origins are in `origins/`.
+async fn engine_fixture_with(
+    change: impl FnOnce(&mut GlobalConfig),
+) -> (tempfile::TempDir, Arc<Engine>, support::ScratchStateDir) {
     let scratch = support::ScratchStateDir::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -43,15 +53,19 @@ async fn engine_fixture() -> (tempfile::TempDir, Arc<Engine>, support::ScratchSt
         response_format: Some(ResponseFormat::Json),
         ..ServiceConfig::default()
     });
+    change(&mut cfg);
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(
-        Arc::new(StoreLock::new(store)),
-        cfg,
-        None,
-        Some(config_path),
-    ));
+    let engine = Arc::new(
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_origins_dir(root.join("origins")),
+    );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)
 }
@@ -809,9 +823,18 @@ async fn deleted_room(root: &std::path::Path, sessions: &Arc<CollabSessions>) ->
     joined.session.tick_save(Instant::now()).await;
     let detail = next_deleted(&mut joined.rx).await;
     assert_eq!(detail, GONE);
-    // Nor does the greeting of a person who joins now name the server's folder.
+    greets_without_the_folder(sessions, "alpha", root).await;
+    (joined, detail)
+}
+
+/// A person who joins the room of `page` now is not told the server's folder.
+async fn greets_without_the_folder(
+    sessions: &Arc<CollabSessions>,
+    page: &str,
+    root: &std::path::Path,
+) {
     let folder = root.display().to_string();
-    let late = sessions.join("eng", "alpha", None).await.unwrap();
+    let late = sessions.join("eng", page, None).await.unwrap();
     for message in messages_of(&late.greeting) {
         if let Message::Custom(_, payload) = message {
             let text = String::from_utf8(payload).unwrap();
@@ -819,7 +842,6 @@ async fn deleted_room(root: &std::path::Path, sessions: &Arc<CollabSessions>) ->
         }
     }
     late.session.remove_conn(late.conn).await;
-    (joined, detail)
 }
 
 /// The words of the deletion conflict that has to come next.
@@ -1051,6 +1073,65 @@ async fn a_policy_change_of_somebody_who_lost_the_domain_lists_no_domains() {
         detail,
         "only a manager of 'eng', its owner or an instance admin may change `reflection`"
     );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
+/// A manager switches Reflection on in the MANIFEST room of a domain whose
+/// record of the team's copy is broken. The room reads what is wrong and what
+/// helps; the log has the file and the cause, as one WARN however often the
+/// room tries.
+#[tokio::test]
+async fn a_broken_team_record_is_told_to_the_room_without_its_folder() {
+    let (tmp, engine, _scratch) = engine_fixture_with(|cfg| {
+        cfg.domains.get_mut("eng").unwrap().origin = Some(OriginConfig {
+            repo: "acme/eng".into(),
+            path: None,
+            branch: None,
+            poll_secs: None,
+        });
+    })
+    .await;
+    let _auth = with_members(&engine, tmp.path()).await;
+    let dir = tmp.path().join("origins/eng");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.json"), "{ not json").unwrap();
+    let manifest = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions
+        .join_as("eng", "manifest", None, user("mgr"))
+        .await
+        .unwrap();
+    let doc = sync_client(&joined).await;
+    let (logs, _guard) = support::capture_logs();
+    replace_all(&joined, &doc, &reflection_on(&before)).await;
+    let t0 = Instant::now();
+    for n in 0..2 {
+        joined
+            .session
+            .handle_frame(joined.conn, &control::encode(&Control::Flush))
+            .await;
+        joined
+            .session
+            .tick_save(t0 + Duration::from_secs(10 * n))
+            .await;
+    }
+    let next = next_control(&mut joined.rx).await;
+    let Control::SaveFailed { detail } = next else {
+        panic!("the switch is refused, not {next:?}");
+    };
+    assert_eq!(
+        detail,
+        "the server cannot read its record of the team's copy of this domain, so it is unknown whether the team's copy still holds files in reflections/. Ask whoever runs this server to repair or remove that record (the next pull writes it again), then switch Reflection on"
+    );
+    greets_without_the_folder(&sessions, "manifest", tmp.path()).await;
+    let state = dir.join("state.json").display().to_string();
+    let warns: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("WARN") && l.contains(&state))
+        .collect();
+    assert_eq!(warns.len(), 1, "{:?}", logs.lines());
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
 }
 

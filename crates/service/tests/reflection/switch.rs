@@ -708,7 +708,7 @@ async fn a_move_onto_a_missing_manifest_that_switches_on_is_screened() {
 
 /// R14 fails closed: a record of the team's copy that exists and cannot be
 /// read may hold files under reflections/, so the switch-on is refused and
-/// the record is named.
+/// the record is named, without the folder it is in.
 #[tokio::test]
 async fn an_unreadable_team_copy_record_refuses_the_switch() {
     let fx = fixture_with(&[], |cfg, _| {
@@ -725,7 +725,8 @@ async fn an_unreadable_team_copy_record_refuses_the_switch() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("cannot be read") && err.contains(&dir.display().to_string()),
+        err.contains("cannot read its record of the team's copy")
+            && !err.contains(&fx.tmp.path().display().to_string()),
         "{err}"
     );
     assert_eq!(

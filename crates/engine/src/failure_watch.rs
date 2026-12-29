@@ -37,16 +37,30 @@ fn reason_key(key: &str, reason: &str) -> String {
 
 /// What tells one reason of a failure from another, the same at each try and
 /// for each file: an io error's kind and code, else the error's text without
-/// its digits, so a counter or a duration in it is no new reason.
+/// the path of an io error in it ([`without_io_path`]) and without its digits,
+/// so a counter or a duration in it is no new reason.
 fn reason_of(error: &EngineError) -> String {
     match error {
         EngineError::Io { source, .. } => {
             format!("{:?} {:?}", source.kind(), source.raw_os_error())
         }
-        other => job_error(other)
+        other => without_io_path(&job_error(other))
             .chars()
             .filter(|c| !c.is_ascii_digit())
             .collect(),
+    }
+}
+
+/// `text` without the path in its "io error at <path>: <cause>", the shape an
+/// io error of the index arrives in once it is an [`EngineError::Internal`].
+/// The cause follows the last ": ", since a file's name can hold one too.
+fn without_io_path(text: &str) -> String {
+    const MARK: &str = "io error at ";
+    match (text.find(MARK), text.rfind(": ")) {
+        (Some(at), Some(end)) if end > at => {
+            format!("{}{}", &text[..at + MARK.len()], &text[end..])
+        }
+        _ => text.to_string(),
     }
 }
 
@@ -82,7 +96,9 @@ impl FailureWatch {
 
     /// [`FailureWatch::failed`] for a key that covers many things (a domain
     /// and its open pages): each reason gets its own WARN, at most once an
-    /// hour, where `failed` names only the first one within the hour.
+    /// hour, where `failed` names only the first one within the hour. In the
+    /// "still failing" line `since` and `failures` are those of the reason;
+    /// the whole run of the key is in the "recovered" line.
     pub fn failed_for(&self, key: &str, error: &EngineError, now: Instant) {
         let job = self.job;
         let reason = self
@@ -92,17 +108,8 @@ impl FailureWatch {
         let run = self.track.failed(key, now, time::now());
         match (reason, run) {
             (_, Failure::First) => tracing::warn!(job, key, error, "{job} failing"),
-            (
-                Failure::First,
-                Failure::StillFailing { failures, .. } | Failure::Quiet { failures },
-            ) => {
-                tracing::warn!(
-                    job,
-                    key,
-                    error,
-                    failures,
-                    "{job} failing for another reason"
-                )
+            (Failure::First, _) => {
+                tracing::warn!(job, key, error, "{job} failing for another reason")
             }
             (Failure::StillFailing { since, failures }, _) => tracing::warn!(
                 job,
@@ -226,6 +233,12 @@ pub(crate) mod tests {
             source: std::io::ErrorKind::PermissionDenied.into(),
         };
         let store = |n: u8| EngineError::Internal(format!("the store gave up after {n} s"));
+        // As the index answers it, with the page's path in the text.
+        let index = |page: &str| {
+            EngineError::Internal(format!(
+                "io error at /kb/{page}: Is a directory (os error 21)"
+            ))
+        };
         let level = |line: &str| {
             if line.contains("WARN") {
                 "WARN"
@@ -241,7 +254,11 @@ pub(crate) mod tests {
             (59, denied("a.md"), "DEBUG", "failing again"),
             (60, store(3), "DEBUG", "failing again"),
             (61, denied("a.md"), "WARN", "still failing"),
-            (90, store(4), "WARN", "still failing"),
+            // `since` and `failures` are those of the reason, not of the key.
+            (62, denied("a.md"), "DEBUG", "failures=5"),
+            (90, store(4), "WARN", "failures=4"),
+            (91, index("a.md"), "WARN", "failing for another reason"),
+            (92, index("my notes/b: c.md"), "DEBUG", "failing again"),
         ] {
             watch.failed_for("eng", &error, at(minute));
             let wrote = lines.take();
@@ -252,9 +269,9 @@ pub(crate) mod tests {
         // The end of the run ends its reasons too.
         watch.succeeded("eng");
         assert!(lines.take()[0].contains("co-editing save recovered"));
-        watch.failed_for("eng", &denied("a.md"), at(91));
+        watch.failed_for("eng", &denied("a.md"), at(93));
         assert!(lines.take()[0].contains("co-editing save failing"));
-        watch.failed_for("eng", &store(1), at(92));
+        watch.failed_for("eng", &store(1), at(94));
         assert!(lines.take()[0].contains("for another reason"));
     }
 

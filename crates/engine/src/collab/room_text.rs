@@ -1,11 +1,19 @@
 //! What a co-editing room is told in words.
 //!
 //! Everybody in a room reads these, a guest of a shared draft too, so none
-//! of them names anything of the server itself: no folder, no text of a
-//! library, no SQL and no list of domains. [`RoomText`] can only be made
-//! here, and the room keeps and sends nothing else as a `detail`: a new
-//! message needs a function in this file, and an [`EngineError`] has one way
-//! into a room, [`RoomText::refusal`].
+//! of them may name anything of the server itself: no folder, no SQL and no
+//! list of domains. [`RoomText`] can only be made here, and the room keeps
+//! and sends nothing else as a `detail`: a new message needs a function in
+//! this file, and an [`EngineError`] has one way into a room,
+//! [`RoomText::refusal`].
+//!
+//! That way does not make every text safe. A fault gets a fixed sentence, but
+//! a refusal a person can act on keeps the engine's words, and only the
+//! domain's own folder is cut out of them. So a refusal must not be built
+//! with another path of the server or a library's error in the first place:
+//! that belongs in the log. The one exception is a page whose frontmatter
+//! does not parse, where the YAML reader's words speak about the text the
+//! person typed.
 
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path};

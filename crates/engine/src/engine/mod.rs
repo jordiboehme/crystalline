@@ -1488,6 +1488,7 @@ pub struct Engine {
     move_failures: FailureWatch,
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
+    team_record_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
     // broken file warns once while it stays broken, not on every sync
     // (`SyncReport::log_failed`).
@@ -3039,6 +3040,7 @@ impl Engine {
             move_failures: FailureWatch::new("evolve home move"),
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
+            team_record_failures: FailureWatch::new("team record read"),
             unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
@@ -9798,6 +9800,7 @@ impl Engine {
         self.backup_failures.forget(name);
         self.host_renew_failures.forget(name);
         self.coedit_save_failures.forget(name);
+        self.team_record_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
