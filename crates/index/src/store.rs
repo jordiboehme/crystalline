@@ -3381,6 +3381,10 @@ pub trait ReadStore: Send + Sync {
     /// The recorded file stamps for a domain, keyed by domain-relative path.
     async fn file_stamps(&self, domain: DomainId) -> Result<HashMap<String, FileStamp>>;
 
+    /// The id and the path of every base engram row of a domain, in no
+    /// particular order: what the reparse after a parser change goes through.
+    async fn engram_paths(&self, domain: DomainId) -> Result<Vec<(EngramId, String)>>;
+
     /// Up to `limit` paths of the domain's base engram rows whose first path
     /// segment is the Reflection's folder in any ASCII letter case, in no
     /// particular order. The Reflection gate's fast path (R82): a domain that

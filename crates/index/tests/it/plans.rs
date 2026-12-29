@@ -360,6 +360,21 @@ pub fn registry() -> Vec<HotStatement> {
             postgres_must_seek: &[],
         },
         HotStatement {
+            issued_by: "Store::engram_paths",
+            turso: || crystalline_index::turso::ENGRAM_PATHS_SQL.to_string(),
+            #[cfg(feature = "postgres")]
+            postgres: || crystalline_index::postgres::ENGRAM_PATHS_SQL.to_string(),
+            literals: &["1"],
+            #[cfg(feature = "postgres")]
+            literals_pg: None,
+            scan_expected: &[],
+            #[cfg(feature = "postgres")]
+            scan_expected_pg: None,
+            turso_must_seek: &[],
+            #[cfg(feature = "postgres")]
+            postgres_must_seek: &[],
+        },
+        HotStatement {
             // Every Reflection gate asks this (R82): the base rows under the
             // folder in any letter case, within one domain.
             issued_by: "Store::engram_rows_under_reflections",

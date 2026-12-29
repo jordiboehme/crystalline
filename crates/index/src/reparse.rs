@@ -10,22 +10,36 @@
 //!
 //! # Small steps, so nobody waits
 //!
-//! The paths are listed once and worked through in batches of 256. A batch's rows are read on a read connection, its texts are
-//! parsed off-thread, and no lock is held for either. Only a batch with
-//! something to write takes the store lock, for one transaction. A write of
-//! anybody else lands between two batches, or inside one: each row is
-//! rewritten through [`Store::update_engram_checked`], so a row that changed
-//! since it was read is left to the write that changed it (which used this
-//! parser), and one deleted or renamed meanwhile stays gone.
+//! The engrams are listed and worked through in batches of 256. A batch's rows
+//! are read on a read connection, its texts are parsed off-thread, and no lock
+//! is held for either. Only a batch with something to write takes the store
+//! lock, for one transaction. A write of anybody else lands between two
+//! batches, or inside one: each row is rewritten through
+//! [`Store::update_engram_checked`], so a row that changed since it was read
+//! keeps what the other write gave it, and a deleted one stays gone.
+//!
+//! # Rows that move
+//!
+//! A rename or a move gives a row another path and parses nothing, so a row
+//! that is not at the path it was listed under still holds what the older
+//! parser read. The run therefore keeps by row id what it has settled, and
+//! lists the domain again until every row there is settled. That last listing
+//! needs no lock it shares with the stamp: a row that is settled stays right
+//! wherever it moves, and a row that is new since then was written by this
+//! parser.
+//!
+//! # The stamp
 //!
 //! The generation is stamped at the end, when every text could be read. A row
 //! the index refuses, because another engram owns the permalink its text
-//! claims, is tried once more after the last batch: the owner may have given
+//! claims, is tried once more after everything else: the owner may have given
 //! the permalink up in a batch of its own. One refused again keeps its rows
 //! and is reported, and does not hold the stamp back, since comparing the
-//! domain again would refuse it again. A run that
-//! stops before leaves the old generation and what it has written; the next
-//! one compares again, finds those rows right and writes only the rest.
+//! domain again would refuse it again. A row whose file is not there does hold
+//! it back: the file may have been renamed, and the walk that moves the row
+//! after it parses nothing. A run that stops before the stamp leaves the old
+//! generation and what it has written; the next one compares again, finds
+//! those rows right and writes only the rest.
 //!
 //! # Where the text comes from
 //!
@@ -36,7 +50,7 @@
 //! compared with its files, each read once and none written. Reflection pages
 //! are stored whole in both kinds, and are compared from the store.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,8 +63,8 @@ use crystalline_core::{PARSE_GENERATION, parse_engram};
 use crate::embed::{ChunkParams, chunk_engram, chunk_reflection};
 use crate::error::{IndexError, Result};
 use crate::store::{
-    DerivedRow, DomainId, EngramRecord, FileStamp, NewChunk, NewReflectionChunk, ReadStore,
-    ReflectionRow, Store,
+    DerivedRow, DomainId, EngramId, EngramRecord, FileStamp, NewChunk, NewReflectionChunk,
+    ReadStore, ReflectionRow, Store,
 };
 use crate::store_lock::{StoreGuard, StoreLock};
 use crate::sync::{
@@ -62,6 +76,11 @@ use crate::sync::{
 /// texts of one batch are what a reparse holds in memory, and one batch's
 /// rewrites are the longest it keeps the store lock.
 const BATCH: usize = 256;
+
+/// How often one run lists the domain at most. Each listing after the first
+/// finds only what moved or changed during the one before, so a run comes
+/// nowhere near it; one that does leaves the rest to the next sync.
+const LISTINGS: usize = 20;
 
 /// How a reparse reaches the store.
 pub enum ReparseStore<'a, S: Store + ?Sized> {
@@ -144,7 +163,8 @@ pub struct Reparsed {
     /// Engrams whose rows differed and were written.
     pub rewritten: usize,
     /// Whether the domain is at the current generation now. Not when a text
-    /// could not be read: the next sync tries again.
+    /// could not be read or a file is not where its row says: the next sync
+    /// tries again.
     pub stamped: bool,
 }
 
@@ -153,7 +173,7 @@ pub struct Reparsed {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReparseStep {
-    /// The paths are listed; no text is read yet.
+    /// The engrams are listed for the first time; no text is read yet.
     Listed,
     /// The rows of batch `n` (from 0) are read; nothing of it is written yet.
     Read(usize),
@@ -171,7 +191,7 @@ enum Compared {
     Same,
     Differs(Box<Rewrite>),
     /// There is no text to parse: the file is not there, or the store lost
-    /// the document. The rows stay, for the walk that settles the file.
+    /// the document. The rows stay; a file's are for the next walk to settle.
     NoText,
     /// The text no longer parses. The rows of its last good version stay.
     Unparsed(String),
@@ -181,10 +201,24 @@ enum Compared {
 
 /// One engram to rewrite.
 struct Rewrite {
+    /// The row it was compared with.
+    id: EngramId,
     record: EngramRecord,
     chunks: Vec<NewChunk>,
     /// The stored checksum its row was compared under.
     expected: String,
+}
+
+/// What a run knows of one row it has read.
+enum Standing {
+    /// Its rows are this parser's, or its text gives none.
+    Settled,
+    /// It moved or changed between its read and its write: compare it again.
+    MovedOn,
+    /// No file at this path. Compared again at another one.
+    NoFile(String),
+    /// The index refused its rows: why, and whether it was tried again.
+    Refused { why: String, again: bool },
 }
 
 /// One reflection page to rewrite, its text as it was compared.
@@ -218,18 +252,13 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             return Ok(None);
         }
         let started = Instant::now();
-        let mut paths: Vec<String> = read!(&self.store, file_stamps(self.domain))?
-            .into_keys()
-            .collect();
-        // One order for every instance, so two that reparse the same virtual
-        // domain take their row locks the same way round.
-        paths.sort_unstable();
+        let mut listed = read!(&self.store, engram_paths(self.domain))?;
         seam(ReparseStep::Listed).await;
         tracing::info!(
             domain = self.name,
-            engrams = paths.len(),
+            engrams = listed.len(),
             "checking {} engram(s) of '{}' after a parser change",
-            paths.len(),
+            listed.len(),
             self.name
         );
         let mut run = Reparsed {
@@ -238,60 +267,44 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             stamped: false,
         };
         let mut unread = 0;
-        let mut refused = Vec::new();
+        let mut rows: HashMap<EngramId, Standing> = HashMap::new();
         let mut n = 0;
-        // The second round holds the rows the index refused in the first.
-        for again in [false, true] {
-            if again {
-                paths = std::mem::take(&mut refused)
-                    .into_iter()
-                    .map(|(path, _)| path)
-                    .collect();
+        let mut listings = 1;
+        let all_settled = loop {
+            let mut paths = left_to_compare(&listed, &mut rows);
+            if paths.is_empty() {
+                break true;
             }
+            if listings == LISTINGS {
+                break false;
+            }
+            // One order for every instance, so two that reparse the same
+            // virtual domain take their row locks the same way round.
+            paths.sort_unstable();
             for paths in paths.chunks(batch.max(1)) {
-                let rows = read!(&self.store, derived_rows(self.domain, paths))?;
-                seam(ReparseStep::Read(n)).await;
-                if !again {
-                    run.checked += rows.len();
-                }
-                let mut rewrites = Vec::new();
-                for (path, compared) in self.compare(rows).await? {
-                    match compared {
-                        Compared::Same => {}
-                        Compared::Differs(rewrite) => rewrites.push(*rewrite),
-                        Compared::NoText => tracing::debug!(
-                            domain = self.name,
-                            path = path.as_str(),
-                            "reparse: an engram without a text keeps its rows"
-                        ),
-                        Compared::Unparsed(error) if self.root.is_some() => {
-                            report.failed.push((path, error));
-                        }
-                        Compared::Unparsed(error) => tracing::debug!(
-                            domain = self.name,
-                            path = path.as_str(),
-                            error,
-                            "reparse: an engram that no longer parses keeps its rows"
-                        ),
-                        Compared::Unread(error) => {
-                            report.failed.push((path, error));
-                            report.unread += 1;
-                            unread += 1;
-                        }
-                    }
-                }
-                if !rewrites.is_empty() {
-                    rewrites.sort_unstable_by(|a, b| a.record.path.cmp(&b.record.path));
-                    let mut written = self.write(rewrites, report).await?;
-                    run.rewritten += written.rewritten;
-                    refused.append(&mut written.refused);
-                }
-                seam(ReparseStep::Done(n)).await;
+                unread += self
+                    .batch(paths, n, seam, &mut rows, &mut run, report)
+                    .await?;
                 n += 1;
             }
+            listed = read!(&self.store, engram_paths(self.domain))?;
+            listings += 1;
+        };
+        run.checked = rows.len();
+        // What the last listing still holds of the rows without new ones.
+        let mut refused = 0;
+        let mut no_file = 0;
+        listed.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        for (id, path) in listed {
+            match rows.remove(&id) {
+                Some(Standing::Refused { why, .. }) => {
+                    refused += 1;
+                    report.failed.push((path, why));
+                }
+                Some(Standing::NoFile(_)) => no_file += 1,
+                _ => {}
+            }
         }
-        let refused_twice = refused.len();
-        report.failed.append(&mut refused);
         self.reflections(report).await?;
         // A folder that is gone answers for every file as a deleted one does,
         // so nothing was compared.
@@ -301,7 +314,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 source,
             })?;
         }
-        if unread == 0 {
+        if all_settled && unread == 0 && no_file == 0 {
             self.stamp().await?;
             run.stamped = true;
         }
@@ -309,8 +322,9 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             domain = self.name,
             checked = run.checked,
             rewritten = run.rewritten,
-            refused = refused_twice,
+            refused,
             unread,
+            no_file,
             duration_ms = duration_ms(started.elapsed()),
             "checked {} engram(s) of '{}' after a parser change, {} rewritten",
             run.checked,
@@ -320,8 +334,89 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         Ok(Some(run))
     }
 
+    /// Read, compare and, where they differ, rewrite the rows at `paths`, the
+    /// batch `n` of the run, and note in `rows` how each stands. Answers how
+    /// many texts could not be read.
+    async fn batch<'s>(
+        &self,
+        paths: &[String],
+        n: usize,
+        seam: &'s (dyn Fn(ReparseStep) -> ReparseSeam<'s> + Sync),
+        rows: &mut HashMap<EngramId, Standing>,
+        run: &mut Reparsed,
+        report: &mut SyncReport,
+    ) -> Result<usize> {
+        let read = read!(&self.store, derived_rows(self.domain, paths))?;
+        seam(ReparseStep::Read(n)).await;
+        let mut unread = 0;
+        let mut rewrites = Vec::new();
+        for (id, path, compared) in self.compare(read).await? {
+            let standing = match compared {
+                Compared::Same => Standing::Settled,
+                Compared::Differs(rewrite) => {
+                    rewrites.push(*rewrite);
+                    continue;
+                }
+                Compared::NoText if self.root.is_some() => {
+                    tracing::debug!(
+                        domain = self.name,
+                        path = path.as_str(),
+                        "reparse: an engram without a file is left to the next walk"
+                    );
+                    Standing::NoFile(path)
+                }
+                Compared::NoText => {
+                    tracing::debug!(
+                        domain = self.name,
+                        path = path.as_str(),
+                        "reparse: an engram without a text keeps its rows"
+                    );
+                    Standing::Settled
+                }
+                Compared::Unparsed(error) if self.root.is_some() => {
+                    report.failed.push((path, error));
+                    Standing::Settled
+                }
+                Compared::Unparsed(error) => {
+                    tracing::debug!(
+                        domain = self.name,
+                        path = path.as_str(),
+                        error,
+                        "reparse: an engram that no longer parses keeps its rows"
+                    );
+                    Standing::Settled
+                }
+                Compared::Unread(error) => {
+                    report.failed.push((path, error));
+                    report.unread += 1;
+                    unread += 1;
+                    Standing::Settled
+                }
+            };
+            rows.insert(id, standing);
+        }
+        if !rewrites.is_empty() {
+            rewrites.sort_unstable_by(|a, b| a.record.path.cmp(&b.record.path));
+            let written = self.write(rewrites, report).await?;
+            run.rewritten += written.rewritten;
+            for (id, outcome) in written.rows {
+                let standing = match outcome {
+                    Outcome::Written => Standing::Settled,
+                    Outcome::MovedOn => Standing::MovedOn,
+                    Outcome::Refused(why) => Standing::Refused {
+                        why,
+                        again: matches!(rows.get(&id), Some(Standing::Refused { .. })),
+                    },
+                };
+                rows.insert(id, standing);
+            }
+        }
+        seam(ReparseStep::Done(n)).await;
+        Ok(unread)
+    }
+
     /// Parse and compare one batch off-thread.
-    async fn compare(&self, rows: Vec<DerivedRow>) -> Result<Vec<(String, Compared)>> {
+    async fn compare(&self, rows: Vec<DerivedRow>) -> Result<Vec<(EngramId, String, Compared)>> {
         let share = rows.len().div_ceil(CONCURRENCY).max(1);
         let mut rows = VecDeque::from(rows);
         let mut set = JoinSet::new();
@@ -332,7 +427,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             set.spawn_blocking(move || {
                 part.into_iter()
                     .map(|row| {
-                        let path = row.record.path.clone();
+                        let (id, path) = (row.id, row.record.path.clone());
                         // A parser that panics on one text costs that engram
                         // alone, as in the walk.
                         let compared =
@@ -340,7 +435,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                                 compare_row(row, root.as_deref(), &params)
                             }))
                             .unwrap_or_else(|_| Compared::Unread("the parse panicked".to_string()));
-                        (path, compared)
+                        (id, path, compared)
                     })
                     .collect::<Vec<_>>()
             });
@@ -378,6 +473,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
         let mut written = Written::default();
         let mut manifest = false;
         for Rewrite {
+            id: read,
             record,
             chunks,
             expected,
@@ -393,16 +489,23 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                     tracing::debug!(
                         domain = self.name,
                         path = record.path.as_str(),
-                        "reparse: an engram that moved on is left to the write that moved it"
+                        "reparse: an engram moved on between its read and its write"
                     );
+                    written.rows.push((read, Outcome::MovedOn));
                     continue;
                 }
                 Err(IndexError::Constraint(why)) => {
-                    written.refused.push((record.path, why));
+                    written.rows.push((read, Outcome::Refused(why)));
                     continue;
                 }
                 Err(e) => return Err(e),
             };
+            // Another engram with the same text may have taken the path: the
+            // rows are right for it, and the one that was read is elsewhere.
+            if id != read {
+                written.rows.push((read, Outcome::MovedOn));
+            }
+            written.rows.push((id, Outcome::Written));
             store.replace_chunks(id, &chunks).await?;
             manifest |= record.path == "MANIFEST.md";
             written.rewritten += 1;
@@ -508,12 +611,49 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
     }
 }
 
+/// The paths of `listed` a run still has to compare: the rows it has not
+/// settled, and once there are none, those the index refused, a second time.
+fn left_to_compare(
+    listed: &[(EngramId, String)],
+    rows: &mut HashMap<EngramId, Standing>,
+) -> Vec<String> {
+    let mut paths: Vec<String> = listed
+        .iter()
+        .filter(|(id, path)| match rows.get(id) {
+            None | Some(Standing::MovedOn) => true,
+            Some(Standing::NoFile(at)) => at != path,
+            Some(Standing::Settled | Standing::Refused { .. }) => false,
+        })
+        .map(|(_, path)| path.clone())
+        .collect();
+    if paths.is_empty() {
+        for (id, path) in listed {
+            if let Some(Standing::Refused { again, .. }) = rows.get_mut(id)
+                && !*again
+            {
+                *again = true;
+                paths.push(path.clone());
+            }
+        }
+    }
+    paths
+}
+
+/// How the rewrite of one row came out.
+enum Outcome {
+    Written,
+    /// Not at the path it was read at any more, or with another text.
+    MovedOn,
+    /// The index refused it (a permalink another row owns), and why.
+    Refused(String),
+}
+
 /// What one batch's transaction did.
 #[derive(Default)]
 struct Written {
     rewritten: usize,
-    /// The rows the index refused (a permalink another row owns), and why.
-    refused: Vec<(String, String)>,
+    /// How each row of the batch came out.
+    rows: Vec<(EngramId, Outcome)>,
     changes: Vec<PathChange>,
     relations_resolved: u64,
     links_resolved: u64,
@@ -579,6 +719,7 @@ fn compare_row(row: DerivedRow, root: Option<&Path>, params: &ChunkParams) -> Co
         params,
     );
     Compared::Differs(Box::new(Rewrite {
+        id: row.id,
         record,
         chunks,
         expected: row.record.stamp.sha256,

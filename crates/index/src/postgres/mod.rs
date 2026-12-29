@@ -1980,6 +1980,10 @@ pub const RECORD_SYNC_SQL: &str = "UPDATE domain SET last_sync=$1 WHERE id=$2 \
 pub const FILE_STAMPS_SQL: &str =
     "SELECT path, mtime, size, sha256 FROM engram WHERE domain_id=$1 AND actor = ''";
 
+/// The rows behind [`ReadStore::engram_paths`]: the base rows alone.
+#[doc(hidden)]
+pub const ENGRAM_PATHS_SQL: &str = "SELECT id, path FROM engram WHERE domain_id=$1 AND actor = ''";
+
 /// The gate's fast path: base engram rows whose first path segment is the
 /// Reflection folder in any ASCII letter case (R82). A seek on the full key of
 /// `idx_engram_reflection_head` (v24), whose expression is this one byte for
@@ -2537,6 +2541,19 @@ impl ReadStore for PostgresStore {
             );
         }
         Ok(out)
+    }
+
+    async fn engram_paths(&self, domain: DomainId) -> Result<Vec<(EngramId, String)>> {
+        let mut conn = self.acquire().await?;
+        let rows = sqlx::query(ENGRAM_PATHS_SQL)
+            .bind(domain.0)
+            .fetch_all(conn.as_mut())
+            .await
+            .map_err(IndexError::from)?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((EngramId(cell_i64(r, 0)?), cell_text(r, 1)?)))
+            .collect())
     }
 
     async fn engram_rows_under_reflections(

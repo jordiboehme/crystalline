@@ -1437,7 +1437,8 @@ async fn three_staged(store: &dyn Store, root: &Path) -> DomainId {
 
 async fn three_staged_as(store: &dyn Store, domain_name: &str, root: &Path) -> DomainId {
     std::fs::create_dir_all(root).unwrap();
-    let text = |name: &str| WRAPPED.replace("permalink: wrapped", &format!("permalink: {name}"));
+    // Not the path's own slug, which a rename would carry along.
+    let text = |name: &str| WRAPPED.replace("permalink: wrapped", &format!("permalink: is-{name}"));
     for name in ["a", "b", "c"] {
         std::fs::write(root.join(format!("{name}.md")), text(name)).unwrap();
     }
@@ -1573,7 +1574,8 @@ async fn a_run_dropped_half_way_goes_on(store: Arc<StoreLock<dyn Store>>) {
 }
 
 /// A file that is gone, or that changed without its time and size moving: the
-/// first keeps its row for the walk to settle, the second is indexed as it is.
+/// first keeps its row for the walk to settle, and holds the stamp until then,
+/// the second is indexed as it is.
 async fn files_that_moved_on_are_settled(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -1590,11 +1592,27 @@ async fn files_that_moved_on_are_settled(store: Arc<StoreLock<dyn Store>>) {
         .run(&mut report)
         .await
         .unwrap();
-    assert_eq!(run, done(3, 2), "{report:?}");
+    let left = Reparsed {
+        stamped: false,
+        ..done(3, 2).unwrap()
+    };
+    assert_eq!(run, Some(left), "{report:?}");
     let stamps = store.file_stamps(domain).await.unwrap();
     assert!(stamps.contains_key("a.md"), "left to the next walk");
     assert_eq!(stamps["b.md"].sha256, sha256(&changed));
     assert_eq!(report.failed, [], "{report:?}");
+
+    sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .file_stamps(domain)
+            .await
+            .unwrap()
+            .contains_key("a.md")
+    );
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
 }
 
 /// A virtual engram whose stored text no longer parses, or is missing, keeps
@@ -1728,3 +1746,298 @@ parity!(
     reindex_walks_every_domain_first,
     a_reindex_walks_every_domain_first
 );
+
+// --- engrams that move while the reparse runs ------------------------------------------
+
+/// Move files and their rows as a rename on disk and the walk that settles it
+/// do: every file and every row first goes to a name of its own, so a swap is
+/// a list of moves as well.
+async fn rename_all(store: &dyn Store, domain: DomainId, root: &Path, moves: &[(&str, &str)]) {
+    rename_on_disk(root, moves);
+    rename_rows(store, domain, moves).await;
+}
+
+fn rename_on_disk(root: &Path, moves: &[(&str, &str)]) {
+    for (n, (from, _)) in moves.iter().enumerate() {
+        std::fs::rename(root.join(from), root.join(format!("moving-{n}"))).unwrap();
+    }
+    for (n, (_, to)) in moves.iter().enumerate() {
+        std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+        std::fs::rename(root.join(format!("moving-{n}")), root.join(to)).unwrap();
+    }
+}
+
+async fn rename_rows(store: &dyn Store, domain: DomainId, moves: &[(&str, &str)]) {
+    let tx = store.begin().await.unwrap();
+    for (n, (from, _)) in moves.iter().enumerate() {
+        store
+            .rename_engram(domain, from, &format!("moving-{n}"))
+            .await
+            .unwrap();
+    }
+    for (n, (_, to)) in moves.iter().enumerate() {
+        store
+            .rename_engram(domain, &format!("moving-{n}"), to)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+/// What moves, and in which window of a run of one engram a batch.
+struct MoveCase {
+    what: &'static str,
+    at: ReparseStep,
+    moves: &'static [(&'static str, &'static str)],
+    /// Where the three engrams are afterwards.
+    paths: [&'static str; 3],
+}
+
+const MOVE_CASES: &[MoveCase] = &[
+    MoveCase {
+        what: "to a later path",
+        at: ReparseStep::Done(0),
+        moves: &[("b.md", "z.md")],
+        paths: ["a.md", "c.md", "z.md"],
+    },
+    MoveCase {
+        what: "to an earlier path",
+        at: ReparseStep::Done(0),
+        moves: &[("c.md", "0.md")],
+        paths: ["0.md", "a.md", "b.md"],
+    },
+    MoveCase {
+        what: "a swap of one compared and one not",
+        at: ReparseStep::Done(0),
+        moves: &[("a.md", "c.md"), ("c.md", "a.md")],
+        paths: ["a.md", "b.md", "c.md"],
+    },
+    MoveCase {
+        what: "onto the path of one compared, which left it",
+        at: ReparseStep::Done(0),
+        moves: &[("a.md", "z.md"), ("b.md", "a.md")],
+        paths: ["a.md", "c.md", "z.md"],
+    },
+    MoveCase {
+        what: "a folder",
+        at: ReparseStep::Listed,
+        moves: &[
+            ("a.md", "new/a.md"),
+            ("b.md", "new/b.md"),
+            ("c.md", "new/c.md"),
+        ],
+        paths: ["new/a.md", "new/b.md", "new/c.md"],
+    },
+    MoveCase {
+        what: "between read and write",
+        at: ReparseStep::Read(1),
+        moves: &[("b.md", "z.md")],
+        paths: ["a.md", "c.md", "z.md"],
+    },
+    MoveCase {
+        what: "a swap between read and write",
+        at: ReparseStep::Read(1),
+        moves: &[("a.md", "b.md"), ("b.md", "a.md")],
+        paths: ["a.md", "b.md", "c.md"],
+    },
+    MoveCase {
+        what: "in the last batch",
+        at: ReparseStep::Read(2),
+        moves: &[("c.md", "0.md")],
+        paths: ["0.md", "a.md", "b.md"],
+    },
+];
+
+/// Whatever moves in whatever window: every engram has this parser's rows at
+/// the end, wherever it is then, and only then is the domain stamped.
+async fn an_engram_that_moves_is_reparsed(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    for (n, case) in MOVE_CASES.iter().enumerate() {
+        let what = case.what;
+        let name = format!("d{n}");
+        let root = tmp.path().join(&name);
+        let domain = three_staged_as(&*store.lock().await, &name, &root).await;
+        let (lock, folder) = (&store, &root);
+        let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+            Box::pin(async move {
+                if step == case.at {
+                    rename_all(&*lock.lock().await, domain, folder, case.moves).await;
+                }
+            })
+        };
+        let mut report = SyncReport::default();
+        let run = locked(&store, domain, &root, &params())
+            .await
+            .run_with(&mut report, 1, &seam)
+            .await
+            .unwrap();
+        assert_eq!(run, done(3, 3), "{what}: {report:?}");
+        let store = store.lock().await;
+        assert_eq!(wrapped_counts(&*store, &name).await.0, 3, "{what}");
+        let stamps = store.file_stamps(domain).await.unwrap();
+        let mut held: Vec<&str> = stamps.keys().map(String::as_str).collect();
+        held.sort_unstable();
+        assert_eq!(held, case.paths, "{what}");
+        assert_eq!(
+            generation(&*store, domain).await,
+            PARSE_GENERATION,
+            "{what}"
+        );
+    }
+}
+
+/// A file renamed on disk whose row has not followed yet: there is no text at
+/// the row's path, and the walk that moves the row later parses nothing. So
+/// the domain is not stamped, and the sync that settles the rename compares.
+async fn a_rename_the_index_has_not_seen_holds_the_stamp(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = three_staged(&*store.lock().await, &root).await;
+    rename_on_disk(&root, &[("c.md", "z.md")]);
+    let mut report = SyncReport::default();
+    let run = locked(&store, domain, &root, &params())
+        .await
+        .run(&mut report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!run.stamped, "{report:?}");
+    assert_eq!((run.checked, run.rewritten), (3, 2));
+    assert_eq!(report.failed, [], "nothing is wrong with it: {report:?}");
+    let store = store.lock().await;
+    assert_eq!(generation(&*store, domain).await, 0);
+
+    sync_domain_with(&*store, "d", &root, &params())
+        .await
+        .unwrap();
+    assert_eq!(wrapped_counts(&*store, "d").await.0, 3);
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+}
+
+/// The move of a virtual engram gives its row a new path and parses nothing.
+async fn a_virtual_engram_that_moves_is_reparsed(store: Arc<StoreLock<dyn Store>>) {
+    // `other.md` is batch 0 and `wrapped.md` batch 1.
+    for (at, to) in [
+        (ReparseStep::Listed, "zoo/moved.md"),
+        (ReparseStep::Done(0), "a/moved.md"),
+        (ReparseStep::Read(1), "zoo/moved.md"),
+    ] {
+        let domain = {
+            let store = store.lock().await;
+            if let Some(v) = store.domain_id("v").await.unwrap() {
+                store.clear_domain(v).await.unwrap();
+                store
+                    .set_parse_generation(v, PARSE_GENERATION)
+                    .await
+                    .unwrap();
+            }
+            staged_virtual_domain(&*store).await
+        };
+        let lock = &store;
+        let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+            Box::pin(async move {
+                if step == at {
+                    lock.lock()
+                        .await
+                        .readdress_engram(domain, "wrapped.md", to, "wrapped")
+                        .await
+                        .unwrap();
+                }
+            })
+        };
+        let mut report = SyncReport::default();
+        let chunk_params = params();
+        let run = Reparse {
+            store: ReparseStore::locked(&store).await,
+            name: "v",
+            domain,
+            root: None,
+            chunk_params: &chunk_params,
+            walker: None,
+        }
+        .run_with(&mut report, 1, &seam)
+        .await
+        .unwrap();
+        assert_eq!(run, done(2, 1), "{at:?}: {report:?}");
+        let store = store.lock().await;
+        assert_eq!(wrapped_counts(&*store, "v").await, (1, 1), "{at:?}");
+        let found = store.find_engram("v", "wrapped").await.unwrap().unwrap();
+        assert_eq!(found.path, to);
+        assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+    }
+}
+
+parity!(
+    engram_that_moves_is_reparsed,
+    an_engram_that_moves_is_reparsed
+);
+parity!(
+    rename_the_index_has_not_seen_holds_the_stamp,
+    a_rename_the_index_has_not_seen_holds_the_stamp
+);
+parity!(
+    virtual_engram_that_moves_is_reparsed,
+    a_virtual_engram_that_moves_is_reparsed
+);
+
+/// Two instances on one Postgres schema: B moves a virtual engram A was about
+/// to compare, and moves it again while A writes, the second move not
+/// committed yet. A's write waits for it, finds no row at the path it read,
+/// and A goes round again before it stamps.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_move_not_committed_yet_is_waited_for_on_postgres() {
+    use crystalline_index::ReadStore;
+    let Some(scratch) = crate::pg::scratch("rp") else {
+        return;
+    };
+    let a = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let b = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let domain = staged_virtual_domain(&a).await;
+    let moved = tokio::sync::Notify::new();
+    let read = tokio::sync::Notify::new();
+    let (b, moved, read) = (&b, &moved, &read);
+    let seam = |step: ReparseStep| -> ReparseSeam<'_> {
+        Box::pin(async move {
+            match step {
+                ReparseStep::Listed => b_moves(b, domain).await,
+                ReparseStep::Done(1) => {
+                    read.notify_one();
+                    moved.notified().await;
+                }
+                _ => {}
+            }
+        })
+    };
+    let mover = async {
+        read.notified().await;
+        let tx = b.begin().await.unwrap();
+        b.readdress_engram(domain, "away.md", "zoo/moved.md", "wrapped")
+            .await
+            .unwrap();
+        moved.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.unwrap();
+    };
+    let mut report = SyncReport::default();
+    let chunk_params = params();
+    let reparse = reparse(&a, "v", domain, None, &chunk_params);
+    let (run, ()) = tokio::join!(reparse.run_with(&mut report, 1, &seam), mover);
+    assert_eq!(run.unwrap(), done(2, 1), "{report:?}");
+    assert_eq!(wrapped_counts(&a, "v").await, (1, 1));
+    let found = a.find_engram("v", "wrapped").await.unwrap().unwrap();
+    assert_eq!(found.path, "zoo/moved.md");
+    assert_eq!(generation(&a, domain).await, PARSE_GENERATION);
+}
+
+/// B's first move in the test above: the engram leaves the path A listed.
+#[cfg(feature = "postgres")]
+async fn b_moves(b: &dyn Store, domain: DomainId) {
+    b.readdress_engram(domain, "wrapped.md", "away.md", "wrapped")
+        .await
+        .unwrap();
+}

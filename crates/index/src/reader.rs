@@ -125,6 +125,7 @@ macro_rules! read_store_methods {
             fn engrams_referencing_domains(&self, spellings: &[String]) -> Result<Vec<(String, String)>>;
             fn spelled_references(&self, domain: DomainId, spellings: &[String]) -> Result<Vec<SpelledRef>>;
             fn file_stamps(&self, domain: DomainId) -> Result<HashMap<String, FileStamp>>;
+            fn engram_paths(&self, domain: DomainId) -> Result<Vec<(EngramId, String)>>;
             fn engram_rows_under_reflections(&self, domain: DomainId, limit: usize) -> Result<Vec<String>>;
             fn has_engram_rows(&self, domain: DomainId) -> Result<bool>;
             fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool>;
