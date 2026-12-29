@@ -419,6 +419,7 @@ async fn an_embed_pass_beside_a_reparse_loses_no_vector_on_postgres() {
 
 /// How many observations `staged.md` of domain `one` has in the index: none as
 /// [`stage_behind`] leaves it, one after a reparse.
+#[cfg(unix)]
 async fn observations(engine: &Engine) -> usize {
     let id = engine.reader().domain_id("one").await.unwrap().unwrap();
     let paths = ["staged.md".to_string()];
