@@ -278,6 +278,29 @@ fn map_override_replaces_a_default_mapping() {
 }
 
 #[test]
+fn a_map_that_does_not_load_is_refused_without_its_values() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    setup_domain(work.path(), "widgets", &config);
+    let map_file = work.path().join("types.yaml");
+    std::fs::write(&map_file, "mappings: hunter2\n").unwrap();
+    let out = bin()
+        .args(["import"])
+        .arg(fixtures_dir().join("import-source"))
+        .args(["--domain", "widgets", "--config"])
+        .arg(&config)
+        .args(["--map"])
+        .arg(&map_file)
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("mappings: invalid type: string"), "{said}");
+    assert!(!said.contains("hunter2"), "{said}");
+}
+
+#[test]
 fn missing_domain_registration_is_an_error_suggesting_domain_add() {
     let work = tempfile::tempdir().unwrap();
     let config = work.path().join("config.yaml");

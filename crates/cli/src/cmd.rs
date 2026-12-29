@@ -4128,8 +4128,9 @@ pub fn import(
 
     let type_map = match map {
         Some(p) => {
-            let file: crystalline_core::import::TypeMapFile = config::load_yaml(p)
-                .map_err(|e| anyhow!("failed to load --map {}: {e}", p.display()))?;
+            let file: crystalline_core::import::TypeMapFile =
+                crystalline_service::load_yaml_without_values(p)
+                    .map_err(|e| anyhow!("failed to load --map {}: {e}", p.display()))?;
             crystalline_core::import::merge_type_map(&file.mappings)
         }
         None => crystalline_core::import::default_type_map(),

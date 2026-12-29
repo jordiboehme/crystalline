@@ -135,13 +135,16 @@ fn read_file(path: &Path) -> Result<ConfigFile, String> {
     }
 }
 
-/// `error` without a value of the file in its text, for a strict caller that
-/// says it on its own ([`crate::overlay::load_file`]).
-pub(crate) fn without_file_values(error: ConfigError) -> ConfigError {
-    match error {
+/// [`config::load_yaml`] for a caller that says the error on its own
+/// ([`crate::overlay::load_file`], a file a person names on the command
+/// line): the error quotes no value of the file.
+pub fn load_yaml_without_values<T: for<'de> serde::Deserialize<'de>>(
+    path: &Path,
+) -> Result<T, ConfigError> {
+    config::load_yaml(path).map_err(|error| match error {
         ConfigError::Yaml(message) => ConfigError::Yaml(without_values(&message)),
         other => other,
-    }
+    })
 }
 
 /// A YAML error without the value it quotes. The parser puts a value of the

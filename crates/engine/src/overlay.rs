@@ -1472,8 +1472,7 @@ pub fn resolve_config_path(
 /// cannot look at from no file. Neither error quotes a value of the file.
 pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
     if path.is_file() {
-        config::load_yaml(path)
-            .map_err(crate::config_read::without_file_values)
+        crate::config_read::load_yaml_without_values(path)
             .map_err(|e| anyhow::anyhow!("failed to load config {}: {e}", path.display()))
     } else {
         Ok(GlobalConfig::default())

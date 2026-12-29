@@ -6929,7 +6929,7 @@ fn run_verify(
 
     let config_override = match config_path {
         Some(p) => Some(
-            config::load_yaml(&p)
+            crystalline_service::load_yaml_without_values(&p)
                 .map_err(|e| anyhow::anyhow!("failed to load --config {}: {e}", p.display()))?,
         ),
         None => None,
