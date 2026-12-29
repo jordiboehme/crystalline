@@ -40,6 +40,8 @@ export const JOIN_CHANGED_EVENT = "fluid:draft-join-changed";
 export interface HeldJoin {
   /** The key every write sends back. */
   key: string;
+  /** The account that joined. A join from an older version has none. */
+  account?: string;
   domain: string;
   path: string;
   owner: string;

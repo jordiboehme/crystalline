@@ -39,6 +39,7 @@ import {
 } from "../world/footprints";
 import { generateRoom } from "../world/generate";
 import { HERO_CATALOGUE, HERO_KINDS } from "../world/heroes";
+import { escapeFits, escapeFocus, escapeFront } from "../world/escape";
 import { wallFacingSpawn } from "../world/interact";
 import { isFloor } from "../world/layout";
 import {
@@ -1071,5 +1072,52 @@ describe("spotView (decor:<kind>:<n>, 2.7 Task 1)", () => {
     // that falls through to another family's spot instead of null.
     expect(spotView(hall, "decor:shelf-row:99")).toBeNull();
     expect(spotView(hall, "decor:nothing:0")).toBeNull();
+  });
+});
+
+describe("the escape hatch's spot", () => {
+  const halls = [
+    ["the gallery", galleryRoom(), 0],
+    ["the variants hall", variantsHallRoom(), 1],
+  ] as const;
+
+  it("finds a hatch of each variant, on a free wall of a bay", () => {
+    for (const [name, room, variant] of halls) {
+      const e = room.escape;
+      if (e === undefined) throw new Error(`no hatch in ${name}`);
+      expect(e.variant, name).toBe(variant);
+      expect(escapeFits(room)(e.slot), name).toBe(true);
+      const inBay = room.bays.some(
+        (b) => e.slot.x >= b.x0 && e.slot.x < b.x1 && e.slot.y < b.y1,
+      );
+      expect(inBay, name).toBe(true);
+    }
+  });
+
+  it("frames it from the front, near enough for Space, and from the side to see inside the lid", () => {
+    // Mutation caught: a spot out of reach, in a blocker, or one whose view
+    // misses the hatch.
+    for (const [name, room] of halls) {
+      const w = escapeFront(room.escape!);
+      const distances = ["", ":close", ":side"].map((view) => {
+        const at = spotView(room, `escape:0${view}`);
+        if (at === null) throw new Error(`no spot in ${name}`);
+        const player = spawnPlayer({ ...room, spawn: at.spawn });
+        expect(escapeFocus(room, player), `${name}${view}`).toBe(true);
+        expect(at.pitch).toBeLessThan(0);
+        for (const b of blockersFor(room))
+          expect(circleOverlapsBox(player.x, player.z, b)).toBe(false);
+        return Math.hypot(player.x - w.x, player.z - w.z);
+      });
+      expect(distances[0]).toBeGreaterThan(1.6);
+      expect(distances[1]).toBeLessThan(1.2);
+    }
+  });
+
+  it("gives null in a room without one, and for a second one", () => {
+    expect(spotView(heroHallRoom(), "escape:0")).toBeNull();
+    expect(spotView(galleryRoom(), "escape:1")).toBeNull();
+    expect(spotView(galleryRoom(), "escape")).toBeNull();
+    expect(spotView(galleryRoom(), "escape:0:back")).toBeNull();
   });
 });

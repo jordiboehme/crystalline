@@ -9,12 +9,14 @@
  * unmounts it again through `onPick` or `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const SharePickerDialogBody = lazyPart(() => import("./SharePickerDialogBody"));
 
 export interface SharePickerDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   /** The domain that was chosen; the frame opens the share dialog on it. */
   onPick: (domain: string) => void;
   /** Leave without choosing: cancelled or dismissed. */

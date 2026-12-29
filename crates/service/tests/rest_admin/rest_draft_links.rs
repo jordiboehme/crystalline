@@ -14,11 +14,10 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::{Engine, Scope};
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: team\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# team\n\n## Scope\n\n- Everything the team knows\n\n## When to Use\n\n- Route here for team questions\n";
 
@@ -82,8 +81,13 @@ async fn serve() -> Fixture {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 

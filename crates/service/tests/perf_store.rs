@@ -30,10 +30,9 @@ use std::time::{Duration, Instant};
 use crystalline_core::config::{
     DomainEntry, EmbeddingsConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::{EmbeddingProvider, Store};
+use crystalline_index::{EmbeddingProvider, Store, StoreLock};
 use crystalline_service::params::{ReadParams, SearchParams, WriteParams};
 use crystalline_service::{Engine, Scope, SimilarProbe};
-use tokio::sync::Mutex;
 
 const DIMS: usize = 384;
 const MODEL: &str = "perf-model";
@@ -244,7 +243,7 @@ struct Rig {
     engrams: usize,
 }
 
-async fn rig(settings: &Settings, store: Arc<Mutex<dyn Store>>, db: Option<PathBuf>) -> Rig {
+async fn rig(settings: &Settings, store: Arc<StoreLock<dyn Store>>, db: Option<PathBuf>) -> Rig {
     let tmp = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let dir = write_fixture(tmp.path(), settings.seed, settings.engrams);
@@ -580,7 +579,7 @@ async fn perf_store_turso() {
     let dbdir = tempfile::tempdir().unwrap();
     let db = dbdir.path().join("index.db");
     let store = crystalline_index::TursoStore::open(&db).await.unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let rig = Arc::new(rig(&settings, store, Some(db)).await);
     println!(
         "S6 after the fixture: rss={} MiB",
@@ -610,7 +609,7 @@ async fn perf_store_postgres() {
     let store = crystalline_index::PostgresStore::open_in_schema(&url, schema.name())
         .await
         .unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let rig = Arc::new(rig(&settings, store, None).await);
     scenario_idle(&rig, &settings).await;
     scenario_writes_alone(&rig).await;
@@ -707,7 +706,7 @@ async fn perf_store_memory() {
     let store = crystalline_index::TursoStore::open_with_readers(&db, readers)
         .await
         .unwrap();
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     let rig = Arc::new(rig(&settings, store, Some(db.clone())).await);
     let state = |label: &str| {
         let (rss, footprint, wal, threads) = (

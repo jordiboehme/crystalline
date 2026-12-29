@@ -185,9 +185,9 @@
 //! The resource shape follows the converging skills-over-MCP proposal
 //! without advertising its extension id, which is not ratified yet. The
 //! prompts are declared with rmcp's `#[prompt_router]`/`#[prompt]` macros but
-//! `list_prompts` and `get_prompt` are hand-written, since
-//! `#[prompt_handler]` replaces any `list_prompts` in its impl block and the
-//! gate needs one it can empty.
+//! `list_prompts` and `get_prompt` are hand-written, since the gate needs a
+//! list it can empty and `#[prompt_handler]` replaced any `list_prompts` in its
+//! impl block until rmcp 3.17.1, which keeps a hand-written one.
 //!
 //! # Two lists can change, and they are announced to subscribers only
 //!
@@ -266,7 +266,8 @@
 //! `add_domain` through team mode, `share_changes`, `update_domain`,
 //! `origin_status` and `withdraw_proposal`.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -289,7 +290,9 @@ use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, prompt, prompt_router, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
+use crystalline_core::metrics::{self, Action, ToolError};
 use crystalline_core::{ContentKind, CrystallineUrl, SKILL_ASSETS};
+use crystalline_identity::usage::{Door, Usage};
 use crystalline_remote::RemoteError;
 
 /// The tools hidden in read-only mode: the five content-mutating engram tools
@@ -1539,13 +1542,18 @@ impl crate::subscribers::ToolListSink for RmcpListSink {
 ///
 /// The peer is per connection and the request context carries it into every
 /// tool call, so a write records who actually asked for it even when several
-/// HTTP sessions share one engine. `None` when the handshake carried no usable
+/// HTTP sessions share one engine. `None` when the client gave no usable
 /// name; [`Engine::actor`] then falls back. A version of `0.0.0` (rmcp's
 /// stand-in for a client that sent none) is dropped rather than recorded.
+///
+/// `None` too for the name of the linked rmcp in its own version, which rmcp
+/// fills in for a stateless request without `clientInfo`: no client gave it.
+/// The one client this leaves unnamed by mistake is one built with the same
+/// rmcp version that never set its own name.
 fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
     // The modern era first: with no handshake there is no peer info to read.
     // Since rmcp 3.14.0 a stateless HTTP request's synthesized peer info takes
-    // its `clientInfo` from this same `_meta` (an empty name when the request
+    // its `clientInfo` from this same `_meta` (rmcp's own name when the request
     // has none), so the fallback below now answers the same; the order still
     // matters for a server object built outside the HTTP transport, where no
     // peer info is synthesized from `_meta` at all.
@@ -1566,6 +1574,10 @@ fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
         return None;
     }
     let version = info.version.trim();
+    let library = Implementation::from_build_env();
+    if name == library.name && version == library.version {
+        return None;
+    }
     if version.is_empty() || version == "0.0.0" {
         return Some(name.to_string());
     }
@@ -3062,6 +3074,7 @@ impl McpServer {
             confirm: None,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
             run_limit: None,
+            automatic: false,
         }
     }
 
@@ -3090,6 +3103,7 @@ impl McpServer {
             confirm,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
             run_limit: None,
+            automatic: false,
         };
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
@@ -8223,18 +8237,24 @@ impl McpServer {
 impl ServerHandler for McpServer {
     /// Every tool call, read and write verbs alike: the tool router's own
     /// dispatch (what `#[tool_handler]` would generate), then the pending
-    /// rename line (`McpServer::with_rename_guidance`) on the answer.
+    /// rename line (`McpServer::with_rename_guidance`) on the answer. Each
+    /// call is measured once, however it ends (`MeasuredCall`).
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let measured = MeasuredCall::start(&request.name);
         // An agent of the loops works only during a run of its loop, and
         // inside one never calls what a run's prompt forbids. Decided first,
         // before any argument is read.
         let leases = self.leases_of(&context).await;
         match self.agent_tool_call(&request, &context, &leases).await {
-            Err(refusal) => return refuse(refusal).map(rmcp::model::CallToolResponse::from),
+            Err(refusal) => {
+                let refused = refuse(refusal).map(rmcp::model::CallToolResponse::from);
+                MeasuredCall::end(measured, &refused);
+                return refused;
+            }
             Ok(Some(admitted)) => {
                 context.extensions.insert(admitted);
             }
@@ -8251,6 +8271,13 @@ impl ServerHandler for McpServer {
         } else {
             None
         };
+        // A person's own call counts as what the person did. A session that
+        // says it is unattended is nobody at a keyboard.
+        let acting = self
+            .engine
+            .usage()
+            .filter(|_| !marked)
+            .and_then(|_| Acting::of(&request.name, &context));
         // As one MCP request: only then does the open tier act as
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
@@ -8281,7 +8308,21 @@ impl ServerHandler for McpServer {
                         crystalline_engine::read_limit::within(
                             limit,
                             crystalline_engine::run_writes::within(async move {
-                                server.call_tool_limited(request, context).await
+                                // Over stdio the caller is the owner of this
+                                // machine, over HTTP never.
+                                let owner = server.transport == Transport::Stdio;
+                                let response = crystalline_engine::owner_call::within_if(
+                                    owner,
+                                    server.call_tool_limited(request, context),
+                                )
+                                .await;
+                                MeasuredCall::end(measured, &response);
+                                if let (Some(usage), Some(acting)) = (server.engine.usage(), acting)
+                                    && is_done(&response)
+                                {
+                                    acting.tell(usage);
+                                }
+                                response
                             }),
                         ),
                     ),
@@ -10019,7 +10060,8 @@ fn to_error(e: EngineError) -> ErrorData {
         | EngineError::NotFound(_)
         | EngineError::Ambiguous(_)
         | EngineError::Conflict(_)
-        | EngineError::Invalid(_) => ErrorData::invalid_params(
+        | EngineError::Invalid(_)
+        | EngineError::ConfigUnreadable(_) => ErrorData::invalid_params(
             e.to_string(),
             Some(json!({ "kind": crystalline_remote::INVALID_KIND })),
         ),
@@ -10113,6 +10155,104 @@ impl ToolCall {
 tokio::task_local! {
     /// The tool call the current task serves, set around every call.
     static TOOL_CALL: Arc<ToolCall>;
+}
+
+/// The tools that exist. Built once, so measuring a call builds no router.
+static TOOLS: LazyLock<rmcp::handler::server::router::tool::ToolRouter<McpServer>> =
+    LazyLock::new(McpServer::tool_router);
+
+/// The names of the tools that exist.
+#[cfg(test)]
+pub(crate) fn tool_names() -> impl Iterator<Item = &'static str> {
+    TOOLS.map.keys().map(|name| name.as_ref())
+}
+
+/// The error a tool call ended in, or `None`. The one place that decides it,
+/// for the metric of the call and for the count of what people do.
+fn tool_error(response: &Result<rmcp::model::CallToolResponse, ErrorData>) -> Option<ToolError> {
+    match response {
+        Err(error) => Some(ToolError::Code(error.code.0)),
+        Ok(rmcp::model::CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
+            Some(ToolError::Result)
+        }
+        Ok(_) => None,
+    }
+}
+
+/// Whether a tool call did what it was asked: it has a result that is no
+/// error. A question back to the person is not done yet; the call that
+/// answers it is.
+fn is_done(response: &Result<rmcp::model::CallToolResponse, ErrorData>) -> bool {
+    matches!(response, Ok(rmcp::model::CallToolResponse::Complete(_)))
+        && tool_error(response).is_none()
+}
+
+/// A tool call as the thing a person does with it: who, with which program
+/// and what. Counted once the call is done.
+struct Acting {
+    account: String,
+    /// The program as it named itself.
+    client: Option<String>,
+    action: Action,
+}
+
+impl Acting {
+    /// `None` without an account and for a tool that is no action.
+    fn of(tool: &str, context: &RequestContext<RoleServer>) -> Option<Acting> {
+        Some(Acting {
+            action: crate::tool_usage::tool_action(tool)?,
+            account: mcp_account(context)?,
+            client: client_actor(context),
+        })
+    }
+
+    fn tell(&self, usage: &Usage) {
+        let door = Door::Program(self.client.as_deref());
+        usage.acted(&self.account, door, self.action);
+    }
+}
+
+/// One tool call that is being measured. It is recorded once: by
+/// [`MeasuredCall::end`] with the answer, or when it is dropped without one
+/// (the tool panicked, or the call was dropped or the runtime stopped before
+/// it ended) as the internal error [`tool_stopped`] tells the caller. While
+/// the tool runs it lives in the call's own task, so it does not matter
+/// whether the client is still there.
+struct MeasuredCall {
+    /// The tool's own name, never the text the client sent. `None` when no
+    /// tool has that name.
+    tool: Option<&'static str>,
+    started: Instant,
+    error: Option<ToolError>,
+}
+
+impl MeasuredCall {
+    /// Start the clock of a call of `name`. `None`, and nothing done, while
+    /// metrics are off.
+    fn start(name: &str) -> Option<MeasuredCall> {
+        metrics::on().then(|| MeasuredCall {
+            started: Instant::now(),
+            tool: TOOLS.get(name).map(|tool| tool.name.as_ref()),
+            error: Some(ToolError::Code(rmcp::model::ErrorCode::INTERNAL_ERROR.0)),
+        })
+    }
+
+    /// Record the call with the outcome `response` has.
+    fn end(
+        measured: Option<MeasuredCall>,
+        response: &Result<rmcp::model::CallToolResponse, ErrorData>,
+    ) {
+        let Some(mut measured) = measured else {
+            return;
+        };
+        measured.error = tool_error(response);
+    }
+}
+
+impl Drop for MeasuredCall {
+    fn drop(&mut self) {
+        metrics::tool_call(self.tool, self.error, self.started.elapsed());
+    }
 }
 
 /// The HTTP request a call came in, when it came over HTTP: the surface tags
@@ -10311,6 +10451,29 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
+    }
+
+    /// The metric and the count of a person's actions ask the same function
+    /// whether a call failed. A question back is no error, and not finished.
+    #[test]
+    fn usage_takes_a_finished_call_for_done_and_no_other() {
+        use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
+
+        let text = || vec![ContentBlock::text("text")];
+        let answered = Ok(CallToolResponse::Complete(CallToolResult::success(text())));
+        assert_eq!(tool_error(&answered), None);
+        assert!(is_done(&answered));
+        let failed = Ok(CallToolResponse::Complete(CallToolResult::error(text())));
+        assert_eq!(tool_error(&failed), Some(ToolError::Result));
+        assert!(!is_done(&failed));
+        let refused = Err(ErrorData::invalid_params("no", None));
+        assert_eq!(tool_error(&refused), Some(ToolError::Code(-32602)));
+        assert!(!is_done(&refused));
+        let question = Ok(CallToolResponse::InputRequired(
+            InputRequiredResult::from_request_state("state"),
+        ));
+        assert_eq!(tool_error(&question), None);
+        assert!(!is_done(&question));
     }
 
     /// The call a failure line names, as an HTTP request by `ada` gives it.
@@ -12257,7 +12420,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,

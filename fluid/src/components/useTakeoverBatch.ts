@@ -9,17 +9,19 @@
  *
  * A start is sent by its row, when its turn comes. Leaving the page takes the
  * rows away, so nothing more is sent; what was sent goes on in the server.
+ *
+ * The evolve homes (`kind`) go the same way, with their own list and without
+ * checks.
  */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useReducer } from "react";
 import type { Dispatch } from "react";
 
+import { HOME_MOVES } from "../api/homeMoves";
+import type { HomeKind } from "../api/homeMoves";
 import {
-  TAKEOVERS_KEY,
   fetchTakeoverPreview,
-  fetchTakeovers,
-  takeoverKey,
   takeoverOfRow,
   takeoverPreviewKey,
   takeoverRuns,
@@ -32,6 +34,10 @@ export interface TakeoverBatch {
   /** Undefined until the first answer. */
   rows: ReflectionTakeoverRow[] | undefined;
   error: Error | null;
+  /** The domains to draw a row for, sorted. */
+  domains: string[];
+  /** Those that "Select all" selects. */
+  open: string[];
   batch: Batch;
   dispatch: Dispatch<BatchAction>;
 }
@@ -46,17 +52,21 @@ export function isChoosable(row: ReflectionTakeoverRow): boolean {
   return row.refusal === null && !takeoverRuns(row.step) && !isUnreadable(row);
 }
 
-export function useTakeoverBatch(readOnly: boolean): TakeoverBatch {
+export function useTakeoverBatch(
+  readOnly: boolean,
+  kind: HomeKind = "reflection",
+): TakeoverBatch {
+  const { listKey, fetchList, statusKey } = HOME_MOVES[kind];
   const queryClient = useQueryClient();
   const [batch, dispatch] = useReducer(batchReducer, EMPTY_BATCH);
   const list = useQuery({
-    queryKey: TAKEOVERS_KEY,
+    queryKey: listKey,
     queryFn: async () => {
-      const rows = await fetchTakeovers();
+      const rows = await fetchList();
       // Only with the first answer: later on each row knows its own better.
-      if (queryClient.getQueryData(TAKEOVERS_KEY) === undefined) {
+      if (queryClient.getQueryData(listKey) === undefined) {
         for (const row of rows.filter(({ step }) => takeoverRuns(step))) {
-          queryClient.setQueryData(takeoverKey(row.domain), takeoverOfRow(row));
+          queryClient.setQueryData(statusKey(row.domain), takeoverOfRow(row));
         }
       }
       return rows;
@@ -131,5 +141,27 @@ export function useTakeoverBatch(readOnly: boolean): TakeoverBatch {
     };
   }, [sending]);
 
-  return { rows, error: list.error, batch, dispatch };
+  // A row that was confirmed or followed stays when its domain leaves the
+  // list, and in its place: the server sorts by name in the same way.
+  const domains = [
+    ...new Set([
+      ...(rows ?? []).map(({ domain }) => domain),
+      ...batch.followed.keys(),
+      ...batch.starts.map(({ domain }) => domain),
+      ...batch.unsent.keys(),
+    ]),
+  ].toSorted();
+  // One that was started here is offered in its own row, once it has ended.
+  const open = readOnly
+    ? []
+    : (rows ?? [])
+        .filter(
+          (row) =>
+            isChoosable(row) &&
+            !batch.followed.has(row.domain) &&
+            !batch.starts.some(({ domain }) => domain === row.domain),
+        )
+        .map(({ domain }) => domain);
+
+  return { rows, error: list.error, domains, open, batch, dispatch };
 }

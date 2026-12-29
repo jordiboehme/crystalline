@@ -27,7 +27,7 @@ import type { ReactNode } from "react";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { isMissing, problemDetail } from "../api/client";
 import { crystallineAddress } from "../api/engram";
 import type { GraphNode } from "../api/graph";
 import { fetchGraph, graphKey } from "../api/graph";
@@ -86,7 +86,7 @@ export function NeighborhoodGraph({
   if (graph.isPending) {
     return <Quiet>Reading the neighborhood</Quiet>;
   }
-  if (graph.error instanceof ApiProblem && graph.error.status === 404) {
+  if (isMissing(graph.error)) {
     return (
       <Quiet>
         No engram at {crystallineAddress(domain, permalink)}, so there is no
@@ -237,21 +237,21 @@ export function NeighborhoodGraph({
 }
 
 /**
- * One end of a connection: named, linked, and faded when it is retired, the
+ * One end of a connection: named, linked, and set apart when it is retired, the
  * same way every engram this app lists is.
  */
 function EngramName({ node }: { node: GraphNode }) {
   return (
-    <Link
-      to={engramRoute(node.domain, node.permalink)}
-      {...ENGRAM_PREFETCH}
-      aria-label={`${node.title}, ${node.permalink}`}
-      className={`text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline ${
-        isRetired(node.status) ? RETIRED_CLASS : ""
-      }`}
-    >
-      {node.title}
-    </Link>
+    <span className={isRetired(node.status) ? RETIRED_CLASS : undefined}>
+      <Link
+        to={engramRoute(node.domain, node.permalink)}
+        {...ENGRAM_PREFETCH}
+        aria-label={`${node.title}, ${node.permalink}`}
+        className="text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+      >
+        {node.title}
+      </Link>
+    </span>
   );
 }
 

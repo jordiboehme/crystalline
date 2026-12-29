@@ -27,6 +27,15 @@ A daemon can also end up in a third state: alive and holding the index lock, but
 
 Upgrades need no manual restart: attaching is version aware, so the first client built from a newer binary (after a `brew upgrade`, say) asks the older daemon to shut down gracefully and a new daemon starts on the current version. The takeover is one-way - an older client attaches to a newer daemon rather than displacing it back. Agent sessions ride through the swap, because the stdio bridge reconnects when its daemon goes away, replays the MCP handshake and answers any request the restart orphaned with a retryable error instead of silence.
 
+A domain you add to the config file, by hand or with `crystalline domain add`, is served by the running daemon within seconds. No restart is needed. Its folder has to exist: until it does, the daemon looks again every few seconds and writes a warning to its log, at most once an hour. This waiting is only for a domain you add while the daemon runs. A domain whose folder was missing when the daemon started needs a restart once the folder is there. Taking a domain out of the file is not enough to stop it. Use `crystalline domain remove <name>`, or restart the daemon after the edit. Other changes you make in the file, a new path for a domain too, also count from the next start. When the configuration lives in the database (PostgreSQL), the daemon does not look at the file for new domains.
+
+The daemon and your commands should read the same config file. `crystalline status` shows the file the daemon reads as `Config: <path>`. When your command reads another one, `crystalline status` and `crystalline doctor` say so and name both files. This happens when the daemon was started with `crystalline serve --config`, or when `CRYSTALLINE_CONFIG`, or on Linux and macOS `XDG_CONFIG_HOME`, was set where the daemon started and is not set in your shell, or the other way round. The daemon then does not serve a domain that is only in your file, and `crystalline doctor` says that instead of asking you to sync. Decide which file is the right one:
+
+- **The file of your command.** Run `crystalline ctl shutdown` and start the daemon again from this shell.
+- **The file of the daemon.** Set or remove the variable in your shell so that both agree, then add the missing domains with `crystalline domain add`.
+
+A command with `--config` or `--db` reads another file on purpose and gets no such line. Inside Claude Desktop on Windows both sides can show the same path and still read two files, because Windows gives the app its own private copy. `crystalline domain list`, `sync` and `domain add` tell you there which domains only the private copy has. See "A second state inside Claude Desktop's package" under [Claude Desktop extension](#claude-desktop-extension-1).
+
 Unregistering a domain stops it being served the moment it happens, whatever became of its index rows: nothing answers for a domain nobody registered, so the knowledge you deliberately removed cannot outrank what you kept. What is left after that is only disk, and the daemon tidies it in the background rather than leaving it there forever. Once an hour it checks every domain its index knows against the current configuration and stamps each one still registered, so it always has evidence of when a domain was last seen; a domain that has gone seven days without being registered has its engram rows collected, and its domain row goes with them so the name is free again. Seven days give a `config.yaml` typo or a machine left off for a week room to recover before anything is dropped, and since nothing is served from those rows regardless, the only thing the wait costs is disk. A domain the sweep cannot be sure about is left alone rather than guessed at: a virtual domain's engrams are its only copy and are never swept away unattended (end one on purpose with `crystalline domain remove <domain> --purge`, which asks first), a domain another instance still holds the host lock of stays that instance's to keep, and a read-only instance collects nothing at all. `crystalline doctor` reports what the sweep would collect and how long each candidate has gone unregistered, and `crystalline doctor --fix` collects them right away, grace period ignored, and also drops the empty domain rows older versions left behind after a removal (an explicit `domain remove` drops its own row at once) - the immediate path for someone who just removed a domain on purpose and does not want to wait the week out.
 
 ### Install markers
@@ -50,7 +59,7 @@ Every download is verified before it is used, and a failed check stops the updat
 
 Downloads go to `~/.cache/crystalline/updates/<tag>/` on macOS and Linux (`XDG_CACHE_HOME` moves it) and to `%LOCALAPPDATA%\crystalline\updates\<tag>\` on Windows. The folder of the release you install stays until a newer one was downloaded and verified. A lock file in `updates/` keeps two runs apart.
 
-Going back to a version older than 0.35.0 takes a step first, on a workstation too. 0.35.0 raises the index ledger (v32 on Turso, v35 on PostgreSQL), and an older binary refuses that index and its own `crystalline reindex --wipe` refuses it as well. The steps for both backends are under "Going back to an older version" in [Run on PostgreSQL](#run-on-postgresql); on a workstation only the Turso part applies, on `index.db` in the state folder.
+Going back to an older version can take a step first, on a workstation too. 0.42.0, 0.38.1, 0.38.0 and 0.35.0 change the tables of the index. A binary older than one of them refuses an index that it has used, and its own `crystalline reindex --wipe` refuses it as well. The statements for both databases are under "Going back to an older version" in [Run on PostgreSQL](#run-on-postgresql). On a workstation only the part "Going back on Turso" applies, on `index.db` in the state folder.
 
 ### Homebrew
 
@@ -153,7 +162,7 @@ flowchart LR
 
 The standard extension (macOS and Windows) carries no Crystalline. `crystalline install claude-desktop` builds it on your machine, saves it as `crystalline.mcpb` in Crystalline's state folder and opens it in Claude Desktop. The release does not carry it. The command pins the path of the first crystalline on `PATH` (or its own, when `PATH` has none) in `CRYSTALLINE_BINARY`. The extension is a small Node launcher that Claude Desktop runs with its own Node. It tries the pinned binary first and falls back to a search (Homebrew's two folders, then `PATH` on macOS; `Program Files`, then `PATH` on Windows). It checks that it is 0.24.0 or newer and relays stdio to `crystalline mcp`, which lands on the same daemon as the personal workstation shape. So a Desktop user keeps one Crystalline up to date, the same one Claude Code and the CLI use. After an upgrade, the first `crystalline mcp` the older extension starts builds the extension again at its own version and opens it, so Claude Desktop shows an update dialog. It does this once per version and only when `crystalline install claude-desktop` ran once (its record in the state folder), with a lock so that only one offer runs at a time. On Windows the bridge inside Claude Desktop's package writes nothing: it sends `desktop_offer` to the daemon outside the package, which offers it when it runs the same version, and the bridge does not wait for the answer. Declined, or no dialog: run `crystalline install claude-desktop`. Without a usable binary the launcher answers by itself: one `status` tool, and instructions that tell the model (and through it the user) what to install. Someone who uses only Claude Desktop on a Mac, and neither Claude Code nor the `crystalline` command, can take `crystalline-claude-desktop-only-v<version>-macos.mcpb` instead. It carries a universal binary and keeps the 0.18.2 behaviour: its daemon stays attached to Desktop and exits five seconds after Desktop quits. Both bundles take no configuration and start with no domains. The daemon opens the web UI at `http://localhost:7411` by default, so the extension is also how a Desktop user gets the browser half (`service.http: false`, or `CRYSTALLINE_SERVICE_HTTP=false`, turns it off). The agent creates a domain whenever it needs somewhere to capture knowledge, with the `add_domain` tool - a folder of markdown files under the hidden `~/.crystalline` folder (the default domains root, overridable with `domains_root` or `CRYSTALLINE_DOMAINS_ROOT`), a database-backed virtual domain or a GitHub team domain. Onboarding is automatic, and the same command saves the `crystalline-intelligence` skill as a zip in Downloads, which adds capture and collaboration best practices as an uploadable skill (see [Skills](learning-loop.md#skills)).
 
-**On Windows the process inside Desktop is only a bridge.** Claude Desktop is an MSIX app, and a process it starts can run inside its package, where new files under `AppData` are written to a hidden copy that only the app sees and the process ends when the app ends. So `crystalline mcp` inside the package never hosts a daemon, never takes one over and never runs the knowledge stack itself, and it writes nothing under `AppData`. The same holds since 0.30.0 for every `crystalline` command that runs inside Claude Desktop, such as one from Claude Code's shell or a Claude Code hook there: it sends its writes to the daemon (`domain add`, `config set` and every data command among them) or refuses, and it never opens an index of its own, not even for a read. Without a daemon such a command runs the task like the bridge does, and when no daemon comes up it says why and names a terminal outside Claude Desktop. `crystalline serve` does not run inside the package at all, and the terminal setup steps (`connect`, `disconnect`, `install`, `uninstall`, `daemon-task register`, `doctor --fix`, `doctor --discard-rename`, `users`, `kept drop`, `model download`) refuse there and name the terminal. Only the per-session hook files under `hooks\` are still written there; the daemon's own `hooks\maintenance.json` is not, and the Stop hook sends its stamps to the daemon instead. The reason: Windows keeps every new file such a process creates under `AppData` in the package's private copy, and our saves always create a new file, so a write from inside would build a second state the daemon never sees. The bridge finds the daemon by its pipe first (never by `service.json` alone), resolves the state folder from the known folder rather than an `APPDATA` the package may have changed, and when no daemon answers runs the Windows task `\Crystalline\Daemon` and waits up to 15 seconds. The MSI registers that task for the Users group: it starts `crystalline serve --daemon --from-task` at every sign-in, outside any package, with no time limit. A daemon the task starts reads the system environment, not your shell's. So a variable such as `CRYSTALLINE_CONFIG` or `CRYSTALLINE_SERVICE_HTTP` that you set only in a terminal does not reach it. Outside Claude Desktop the task stands in for a daemon only when no such variable is set; otherwise the client starts the daemon itself. When the running daemon serves another config file or HTTP address than your shell would, `crystalline status` and `crystalline doctor` name the variable. On Windows the line reads "The daemon serves <its value>, not <this shell's value> from <VARIABLE>: a daemon the sign-in task started reads the system environment. Set <VARIABLE> as a user environment variable, or stop the daemon (`crystalline ctl shutdown`) and start it from this shell." On macOS and Linux there is no sign-in task, so the line reads "The daemon serves <its value>, not <this shell's value> from <VARIABLE>: the daemon was started without this shell's environment. Stop it (`crystalline ctl shutdown`) and start it from this shell, or set <VARIABLE> where it starts." The daemon stops cleanly on sign-out and on shutdown. When Crystalline is removed, the MSI ends every running Crystalline task, the machine task and each per-user task, with `schtasks /End`. From 0.24.2 on that includes the removal of the old version during an update. The update from 0.24.1 has no such step and relies on Restart Manager. That stops a daemon hard, without its clean shutdown, and it reaches only a daemon a task started. A daemon started another way in another user's session is left to Windows' Restart Manager, which may ask for a restart. After the upgrade, Claude Desktop's next request starts the task again, and so does the next sign-in. `crystalline doctor` checks the task. When it is missing, `crystalline doctor --fix` registers one for the current user, but only for the crystalline the MSI installed in its default folder, `Program Files\Crystalline\bin`. For a copy anywhere else it reports the task and registers none. Install the MSI, or run it again, to get the task. The task `crystalline doctor --fix` registers for the current user is named `\Crystalline Daemon for <name> (<SID>)`, so two accounts with the same user name never share one. A task with the name 0.24.0 gave it, `\Crystalline Daemon for <name>`, still works. `crystalline doctor` points it out, and `crystalline doctor --fix` and `crystalline daemon-task register` move it to the new name. When the machine task `\Crystalline\Daemon` works, `--fix` only removes the old task, because every bridge finds the machine task first. A task under the old name that belongs to another account is left alone. When the machine-wide task is broken, `--fix` asks for an administrator instead of fixing it. For details, run `crystalline doctor`. A daemon older than the installed binary is used as it is. Run `crystalline status` in a terminal outside Claude Desktop to replace it.
+**On Windows the process inside Desktop is only a bridge.** Claude Desktop is an MSIX app, and a process it starts can run inside its package, where new files under `AppData` are written to a hidden copy that only the app sees and the process ends when the app ends. So `crystalline mcp` inside the package never hosts a daemon, never takes one over and never runs the knowledge stack itself, and it writes nothing under `AppData`. The same holds since 0.30.0 for every `crystalline` command that runs inside Claude Desktop, such as one from Claude Code's shell or a Claude Code hook there: it sends its writes to the daemon (`domain add`, `config set` and every data command among them) or refuses, and it never opens an index of its own, not even for a read. Without a daemon such a command runs the task like the bridge does, and when no daemon comes up it says why and names a terminal outside Claude Desktop. `crystalline serve` does not run inside the package at all, and the terminal setup steps (`connect`, `disconnect`, `install`, `uninstall`, `daemon-task register`, `doctor --fix`, `doctor --discard-rename`, `users`, `kept drop`, `model download`) refuse there and name the terminal. Only the per-session hook files under `hooks\` are still written there; the daemon's own `hooks\maintenance.json` is not, and the Stop hook sends its stamps to the daemon instead. The reason: Windows keeps every new file such a process creates under `AppData` in the package's private copy, and our saves always create a new file, so a write from inside would build a second state the daemon never sees. The bridge finds the daemon by its pipe first (never by `service.json` alone), resolves the state folder from the known folder rather than an `APPDATA` the package may have changed, and when no daemon answers runs the Windows task `\Crystalline\Daemon` and waits up to 15 seconds. The MSI registers that task for the Users group: it starts `crystalline serve --daemon --from-task` at every sign-in, outside any package, with no time limit. A daemon the task starts reads the system environment, not your shell's. So a variable such as `CRYSTALLINE_CONFIG` or `CRYSTALLINE_SERVICE_HTTP` that you set only in a terminal does not reach it. Outside Claude Desktop the task stands in for a daemon only when no such variable is set; otherwise the client starts the daemon itself. When the running daemon serves another config file or HTTP address than your shell would, `crystalline status` and `crystalline doctor` name the variable. When no variable explains another config file, they name both files instead (see [Daemon lifecycle](#daemon-lifecycle)). With a variable the line on Windows reads "The daemon serves <its value>, not <this shell's value> from <VARIABLE>: a daemon the sign-in task started reads the system environment. Set <VARIABLE> as a user environment variable, or stop the daemon (`crystalline ctl shutdown`) and start it from this shell." On macOS and Linux there is no sign-in task, so the line reads "The daemon serves <its value>, not <this shell's value> from <VARIABLE>: the daemon was started without this shell's environment. Stop it (`crystalline ctl shutdown`) and start it from this shell, or set <VARIABLE> where it starts." The daemon stops cleanly on sign-out and on shutdown. When Crystalline is removed, the MSI ends every running Crystalline task, the machine task and each per-user task, with `schtasks /End`. From 0.24.2 on that includes the removal of the old version during an update. The update from 0.24.1 has no such step and relies on Restart Manager. That stops a daemon hard, without its clean shutdown, and it reaches only a daemon a task started. A daemon started another way in another user's session is left to Windows' Restart Manager, which may ask for a restart. After the upgrade, Claude Desktop's next request starts the task again, and so does the next sign-in. `crystalline doctor` checks the task. When it is missing, `crystalline doctor --fix` registers one for the current user, but only for the crystalline the MSI installed in its default folder, `Program Files\Crystalline\bin`. For a copy anywhere else it reports the task and registers none. Install the MSI, or run it again, to get the task. The task `crystalline doctor --fix` registers for the current user is named `\Crystalline Daemon for <name> (<SID>)`, so two accounts with the same user name never share one. A task with the name 0.24.0 gave it, `\Crystalline Daemon for <name>`, still works. `crystalline doctor` points it out, and `crystalline doctor --fix` and `crystalline daemon-task register` move it to the new name. When the machine task `\Crystalline\Daemon` works, `--fix` only removes the old task, because every bridge finds the machine task first. A task under the old name that belongs to another account is left alone. When the machine-wide task is broken, `--fix` asks for an administrator instead of fixing it. For details, run `crystalline doctor`. A daemon older than the installed binary is used as it is. Run `crystalline status` in a terminal outside Claude Desktop to replace it.
 
 ```mermaid
 flowchart LR
@@ -666,26 +675,86 @@ These rules follow from that:
 
 **Diagnostics.** The start logs one "durable state" line with the database, the schema, where the accounts live, when the configuration document was last saved, which `config.yaml` is read as the base, the id of the secret key with the number of sealed secrets, and where the GitHub App comes from (`env`, `vault` or `none`). It never names a sealed secret. An earlier info line, written when the vault is installed, names the same key id and row count. When `config.yaml` registers domains, another info line names them. Credential files that an earlier run left in the state folder (`origins/github-token*.json`, `origins/github-app.json`, `origins/github-app.present` and the `credential.json` of each connected server under `remote/`) get one warning: they are not read while Postgres is configured. Only their names are looked at. `crystalline status` and `crystalline doctor` show an "ownership and durable state" block. It says whether a secret key is set for the command and how many sealed secrets the database holds, never a key id or a row name, and a missing key fails neither. It also says where the GitHub App comes from. A command without the vault only knows an App from the environment, so otherwise it says "not checked (a saved App would be sealed in the database)". App variables that do not make a usable App are reported as an error of the environment. The block repeats the warning about leftover credential files. When the database URL names a host other than a Unix socket or a loopback address and its `sslmode` is weaker than `verify-full` (no `sslmode` counts as `prefer`), every start, active or standby, logs one warning, and `status` and `doctor` show it in the block (see "TLS to the database" above). The warning names the host, the port and the mode, never the user or the password. `crystalline doctor --fix` is refused while another machine owns the database.
 
-**Going back to an older version.** The accounts tables have a ledger of their own, `auth_schema_migration`. 0.35.0 raises it to v2 (the tables `agents` and `agent_tokens`) and v3 (the table `invites`). A binary older than 0.35.0 refuses a database that a 0.35.0 binary has used, with a "too new" error, and so does a standby of an older version once a 0.35.0 instance has taken over the database. To go back, stop every instance, then drop the new tables and the two ledger rows. This deletes every agent, agent token and invite link:
+**Going back to an older version.** A newer version can change the tables of the database, and an older binary refuses a database that a newer one has used, with a "too new" error. So does a standby of an older version, and `crystalline reindex --wipe` of an older version. Two ledgers hold the version of the tables: `auth_schema_migration` for the accounts and `schema_migration` for the index.
+
+To go back, make a backup of the database and stop every instance. Then run the blocks below from the top and stop when you have the version you go back to. For example, for 0.40.0 run the blocks "older than 0.42.0" and "older than 0.40.2". Start only the old version after that. The blocks reach back to 0.33.0. For an older version there are no statements here. With `database.schema` set, run `SET search_path TO team_a;` with the name of your schema first, in the same session.
+
+Older than 0.42.0. This deletes when each account was active (see [How is Crystalline used?](#how-is-crystalline-used)) and the tokens and cost of the recorded runs:
+
+```sql
+DROP TABLE account_use;
+DROP TABLE account_day;
+DELETE FROM auth_schema_migration WHERE version = 5;
+ALTER TABLE automation_run DROP COLUMN model_usage;
+DELETE FROM schema_migration WHERE version = 40;
+```
+
+Older than 0.40.2. This deletes only the column of the text search, which is built from the engrams:
+
+```sql
+DROP TRIGGER engram_content_search ON engram_content;
+DROP TRIGGER engram_content_row ON engram;
+DROP TRIGGER engram_search_follow ON engram;
+DROP FUNCTION engram_content_search();
+DROP FUNCTION engram_search_follow();
+ALTER TABLE engram_content DROP COLUMN search;
+DELETE FROM schema_migration WHERE version = 39;
+```
+
+Older than 0.38.1. This deletes which folders an agent left without a Reflection page on purpose, so they come back into the queue once:
+
+```sql
+DROP TABLE reflection_dismissal;
+DELETE FROM schema_migration WHERE version = 38;
+```
+
+Older than 0.38.0. This deletes what each account decided about the skills and tools of a domain, and two facts about the recorded runs:
+
+```sql
+DROP TABLE account_provision;
+DELETE FROM auth_schema_migration WHERE version = 4;
+ALTER TABLE automation_run DROP COLUMN failure_kind;
+ALTER TABLE automation_run DROP COLUMN due_at_start;
+DELETE FROM schema_migration WHERE version IN (36, 37);
+```
+
+Older than 0.35.0. This deletes every agent, agent token and invite link. It also deletes when each Reflection page was last checked and which engrams a page with a freshness cited and later dropped. Each page then counts as checked when it last changed, and an engram no page cites shows as unreflected again:
 
 ```sql
 DROP TABLE invites;
 DROP TABLE agent_tokens;
 DROP TABLE agents;
 DELETE FROM auth_schema_migration WHERE version IN (2, 3);
-```
-
-With `database.schema` set, name each table in that schema, for example `team_a.invites` and `team_a.auth_schema_migration`. On Turso an older binary ignores the new tables in `web-auth.db`.
-
-0.35.0 also raises the index ledger, `schema_migration`, to v35 on PostgreSQL and to v32 on Turso. The new table `reflection_reconcile` keeps when each Reflection page was last checked, and `reflection_covered` keeps the engrams a page with a freshness cited and later dropped, which still count as reflected. A binary older than 0.35.0 refuses this index on both backends with "this index was upgraded by a newer Crystalline", and its `crystalline reindex --wipe` refuses it too. To go back, stop every instance, then drop the tables and their ledger rows. Only the last-checked times and the dropped engrams are lost: each page then counts as checked when it last changed, and an engram no page cites now shows as unreflected again. A `crystalline reindex --wipe` on 0.35.0 empties both tables in the same way.
-
-```sql
 DROP TABLE reflection_covered;
 DROP TABLE reflection_reconcile;
 DELETE FROM schema_migration WHERE version IN (34, 35);
 ```
 
-With `database.schema` set, name every table in that schema. On Turso, run the same statements with `version IN (31, 32)` on `index.db` in the state folder, for example with `sqlite3`, while no Crystalline runs.
+**Going back on Turso.** On Turso an older binary ignores the new tables in `web-auth.db`, but it refuses the index. Stop Crystalline and run the statements on `index.db` in the state folder, for example with `sqlite3`, from the top down to your version. They reach back to 0.31.0:
+
+```sql
+-- older than 0.42.0
+ALTER TABLE automation_run DROP COLUMN model_usage;
+DELETE FROM schema_migration WHERE version = 36;
+-- older than 0.38.1
+DROP TABLE reflection_dismissal;
+DELETE FROM schema_migration WHERE version = 35;
+-- older than 0.38.0
+ALTER TABLE automation_run DROP COLUMN failure_kind;
+ALTER TABLE automation_run DROP COLUMN due_at_start;
+DELETE FROM schema_migration WHERE version IN (33, 34);
+-- older than 0.35.0
+DROP TABLE reflection_covered;
+DROP TABLE reflection_reconcile;
+DELETE FROM schema_migration WHERE version IN (31, 32);
+```
+
+`web-auth.db` in the same folder is the accounts database. A version older than 0.42.0 leaves the data of the [usage metrics](#how-is-crystalline-used) in it and never deletes it. If that option was ever on, delete the data there too:
+
+```sql
+DELETE FROM account_use;
+DELETE FROM account_day;
+```
 
 **Text search.** The text search uses the `pg_trgm` extension when the database has it: a trigram index over the title, the description and the body of every engram finds the matching engrams without reading every body. Crystalline creates the extension at start (`CREATE EXTENSION IF NOT EXISTS pg_trgm`), which needs the CREATE privilege on the database. RDS and Aurora allow it, because `pg_trgm` is a trusted extension there. The first start that finds the extension builds the index, which takes some seconds on a large index and holds back writes to it for that time. Without the extension the search finds the same engrams, only more slowly, and every start logs one warning that names `pg_trgm` and the cause. To fix it, run `CREATE EXTENSION pg_trgm;` in the database as its owner and restart Crystalline: the next start builds the index.
 
@@ -820,7 +889,8 @@ A runner is one of these:
 
 - `crystalline reflect run` or `crystalline evolve run` from cron, a systemd timer or a CI schedule. It needs Claude Code on the same machine.
 - `crystalline reflect watch` as a long-running process: a systemd unit, a login item or one replica in a cluster. It checks the status every minute and runs when something is due.
-- A Kubernetes CronJob or a GitHub Actions job in remote mode: `CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN` point it at the team server, with the `cag_` token of an agent of the loops. [`examples/kubernetes/`](../examples/kubernetes/) has the runner image and the manifests, [`examples/github/`](../examples/github/) the workflow.
+- A Kubernetes CronJob or a GitHub Actions job in remote mode: `CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN` point it at the team server, with the `cag_` token of an agent of the loops. [`examples/runner/`](../examples/runner/) has the runner image, [`examples/kubernetes/`](../examples/kubernetes/) the manifests and [`examples/github/`](../examples/github/) the workflow.
+- Two Docker containers at home, one per loop, with Claude Code on your own subscription ([`examples/docker-claude/`](../examples/docker-claude/)). Their only way out is a proxy that opens tunnels to two host names, Crystalline and `api.anthropic.com`. See [At home: Claude Code on your subscription](automation.md#at-home-claude-code-on-your-subscription).
 - An n8n workflow that calls the same steps through the ctl route and runs its own AI Agent with the MCP Client Tool, with the token of an agent that runs that one loop ([`examples/n8n/`](../examples/n8n/)).
 - Reverie, one pod that runs both loops with Claude on Amazon Bedrock and without Claude Code, from a Helm chart ([`reverie/`](../reverie/README.md)). It is new: it ran against a real Crystalline server with a stand-in for the model, not against Bedrock itself or on a cluster yet. Every release since 0.40.3 publishes its image as `ghcr.io/jordiboehme/crystalline-reverie` for amd64 and arm64. See [On Bedrock: Reverie](automation.md#on-bedrock-reverie).
 
@@ -837,6 +907,25 @@ flowchart LR
     R -->|starts| A[Headless agent]
     A -->|MCP over HTTP with the agent token, during the run| D
     D -->|the run's changes as a pull request| G[(GitHub)]
+```
+
+The Docker containers at home have no way out but the proxy:
+
+```mermaid
+flowchart LR
+    subgraph inside[Network without a way out]
+        R1[Runner: reflect]
+        R2[Runner: evolve]
+    end
+    P[Proxy, in both networks]
+    subgraph outside[Normal network]
+        A[api.anthropic.com]
+        C[Crystalline over https]
+    end
+    R1 -->|port 3128| P
+    R2 -->|port 3128| P
+    P -->|tunnel, port 443| A
+    P -->|tunnel, port 443| C
 ```
 
 ### Agents of the loops
@@ -856,7 +945,7 @@ export ANTHROPIC_API_KEY=sk-ant-...   # or CLAUDE_CODE_OAUTH_TOKEN for a Claude 
 crystalline reflect run --domain eng
 ```
 
-The token ends after 90 days unless `--expires` says otherwise. From 14 days before its end, `crystalline reflect run` and `crystalline reflect status` print a warning line on the runner, and `crystalline doctor` on the server names the token and the agent with no live token. Issue the next token with `crystalline agents token nightly`, put it in the runner's secret, then revoke the old one (see [An agent of the loops](automation.md#an-agent-of-the-loops)).
+The token ends after 90 days unless `--expires` says otherwise. From 14 days before its end, `crystalline reflect run`, `status` and `watch` print a warning line on the runner (`watch` once a day), and `crystalline doctor` on the server names the token and the agent with no live token. Issue the next token with `crystalline agents token nightly`, put it in the runner's secret, then revoke the old one (see [An agent of the loops](automation.md#an-agent-of-the-loops)).
 
 `crystalline <loop> run` sends the run's domain and loop to the server with every MCP request (`X-Crystalline-Run-Domain` and `X-Crystalline-Run-Loop`), so a write is noted only in that loop's lease. An agent works only during a run: outside a live lease of its loop it reaches the handshake, the lists, its skills and the eight automation verbs of the ctl route, and nothing else. Inside the run it may do its loop's work only on the domain it holds the lease of. An agent with both loops may also write, edit and split engrams in its reflect run there; an agent with only the reflect loop may not. It reaches every domain of the instance for its loops, private ones included. A token lives 90 days by default (`--expires`, up to 365), an agent holds at most two live tokens, and `crystalline agents list` shows when each one expires. An agent token does not work with `crystalline connect`; a runner uses the two variables above. The full rules, the commands and how to move a runner from an account to an agent are in [Who may run a loop](automation.md#who-may-run-a-loop).
 
@@ -1058,6 +1147,9 @@ An immutable image with no `config.yaml` to mount or edit configures purely thro
 | `CRYSTALLINE_READ_CONNECTIONS` | n/a, environment only | `0` turns the read connections off. By default a store opens four read connections beside its writer, so a search or a read does not wait for a sync or a write: on Turso four more connections of the index file, on Postgres a second pool of four connections beside the four writer connections. With `0` every read goes through the writer again, as before 0.32.1. Read once when the store opens |
 | `CRYSTALLINE_EMBED_THREADS` | n/a, environment only | A positive whole number: how many threads the embedding model uses. By default the model picks its own count. When the process may use fewer CPUs than the machine has cores, a container CPU limit for example, the count follows that limit. `RAYON_NUM_THREADS`, when set to a positive number, wins and this variable is ignored with a warning. `CANDLE_CPU_MASK` also keeps the default. A value that is not a positive number is ignored with a warning. A value above 4 times the usable CPUs is lowered to that, with a warning. The start-up log says which count is used. Read once at start |
 | `CRYSTALLINE_LOG_FORMAT` | n/a, environment only | `json` writes one JSON object per line, with `timestamp`, `level`, `message` and `target` at the top level. Datadog and similar tools read `level` as the log status. `text` or unset keeps the plain format. Any other value keeps text and logs one warning. The startup lines of a foreground `serve` are JSON too. Applies to the daemon and to every command. Read once at start |
+| `CRYSTALLINE_METRICS` | n/a, environment only | `otlp` sends metrics to an OpenTelemetry receiver. `off` or unset sends nothing. Any other value logs a warning and sends nothing. Read once when the daemon starts. See [Metrics](#metrics) |
+| `CRYSTALLINE_METRICS_DOMAINS` | n/a, environment only | `true` adds the names of domains to the metrics. Default `false`. Works only with `CRYSTALLINE_METRICS=otlp` |
+| `CRYSTALLINE_METRICS_USAGE` | n/a, environment only | `true` adds metrics about how much the server is used, and stores when each account was active. Default `false`. Works only with `CRYSTALLINE_METRICS=otlp`. See [How is Crystalline used?](#how-is-crystalline-used) |
 | `CRYSTALLINE_DOMAIN_<NAME>` | a domain rooted at that path, overlay only | never written to `config.yaml` |
 | `CRYSTALLINE_DOMAIN_<NAME>_ORIGIN` | `owner/repo[/subpath][@branch]` | bootstraps the domain on first start. Without `@branch` the domain tracks `main`, not the repository's default branch: the variable is read at startup with no call to GitHub, so name the branch when it is not `main`. A repository name GitHub cannot have, or a subfolder with a `..`, `.` or empty segment, stops the start with a message naming the variable |
 | `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` | `overlay`, the only value it takes | puts the domain in review mode: every write joins its author's own draft and the folder goes on saying what the team reviewed. Pair it with an origin - the `_ORIGIN` variable here, or an origin in `config.yaml` for a domain the file defines - because a reviewed change is proposed to the team on GitHub, and a reviewing domain with no origin collects drafts nobody can propose. The mode is taken as written: `crystalline domain review` refuses to turn it on without an origin, but a variable and a hand-edited config are believed. Any other value refuses at startup naming the variable, rather than being read as off |
@@ -1116,6 +1208,240 @@ Some `RUST_LOG` examples:
 - `RUST_LOG=info,xet=warn,rmcp=warn,crystalline_engine::timing=debug` adds every job pass with its time.
 - `RUST_LOG=info,xet=warn,rmcp=warn,crystalline_engine=debug` adds the routine lines of the engine.
 - `RUST_LOG=info,xet=warn,rmcp=debug` adds the MCP library's own lines. Its error for an answer to a client that already left (`fail to response message` with `channel closed`) is never written: it is normal and nothing can be done about it.
+
+### Metrics
+
+The daemon can send numbers about itself to a monitoring system: how long requests take, how often they fail, what the scheduled loops cost. It speaks OpenTelemetry (OTLP), a common standard that an OpenTelemetry Collector, a Datadog Agent and many other systems take. Metrics are off by default, and only the daemon (`crystalline serve`) sends them.
+
+```mermaid
+flowchart LR
+    P[People and agents] -->|requests and tool calls| D[Crystalline server]
+    R[Loop runners] -->|status, runs and their cost| D
+    D -->|OTLP over HTTP, once a minute| A[Receiver: OpenTelemetry Collector or Datadog Agent]
+    A --> M[(Your monitoring system)]
+```
+
+#### Turn metrics on
+
+Set two variables and restart the server:
+
+```bash
+CRYSTALLINE_METRICS=otlp
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+The receiver must take OTLP over HTTP with protobuf, which is usually port 4318. gRPC (port 4317) does not work. For Datadog also set the variable under [Datadog](#datadog).
+
+The start then writes the line `metrics on` to the log, with `endpoint` (the host and the port of the receiver), `domains` and `usage` (whether the two options below are on). It only says what is set. When the receiver cannot be reached, the warning `metrics could not be sent` follows.
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` alone turns nothing on, because it is often set for other programs. The start then writes `metrics off` with the reason. With none of these variables set, the log says nothing about metrics.
+
+Two options add more. Both are off by default:
+
+- `CRYSTALLINE_METRICS_DOMAINS=true` adds the names of your domains, so you can see which domain a job or a loop worked for. A domain that is named after a person then sends that name.
+- `CRYSTALLINE_METRICS_USAGE=true` adds how many people use the server. Read [How is Crystalline used?](#how-is-crystalline-used) first, because it stores data about people.
+
+#### Three alarms to start with
+
+Start with these values and change them after a week of your own numbers.
+
+| Alarm | Metric | Start with |
+|---|---|---|
+| A runner no longer asks for work | `crystalline.loop.runner.last_seen` | over 2 hours for a runner that watches all the time (Reverie with `@due`, `crystalline <loop> watch`). For a cron schedule: the time between two runs plus the longest run. The runner needs an agent token, see below |
+| Many calls fail | `http.server.request.duration` and `mcp.server.operation.duration`, one alarm each | over 5 % failed for 10 minutes, with at least 50 calls in that time |
+| The server is late | `crystalline.server.lateness` | 95th percentile over 0.5 seconds for 10 minutes |
+
+- **A runner no longer asks.** The metric counts only a runner with the token of an [agent of the loops](#agents-of-the-loops) (`cag_`). A runner on the server's own machine without a token, or one with a person's token (`cmt_`), does not count as asking. When the loop has no agent, the metric is not there and this alarm stays silent. When the loop has an agent, the value grows although that runner works, so the alarm rings. There is one value per loop: when two runners work on one loop, the one that lives hides the one that is down. A watching runner may not ask while it works or waits for a free slot, so the value must be longer than your longest run. A runner that only a webhook starts asks only when it is told, so set no alarm on it.
+- **No data.** A server that is down sends nothing, so none of these alarms rings. Set one more alarm for the case that no numbers arrive, for example from `crystalline.server.lateness`, which a running server always sends.
+- **Many calls fail.** For HTTP, count the answers with a status of 500 or more and leave out the route `mcp`: a failed tool call is normally a 200 there, and many of them hide an API that fails. For tool calls, count only `error.type` = `-32603`. That is a fault of the server or of something it needs: GitHub is offline or limits the rate, a person's GitHub sign-in has ended, or the database is busy. Leave out `-32600`, `-32601`, `-32602`, `-32700` and `-32002`: those are mistakes of the caller. Leave out `_OTHER` too, because it holds wrong arguments and refusals.
+- **The server is late.** It had no free worker thread or got no CPU, so everything is slow at that moment. Look at the CPU limit first.
+
+#### How to read the numbers
+
+- A **histogram** holds many measured times, always in seconds. Ask it for the number of calls, the average or a percentile. The 95th percentile is the time that 95 of 100 calls stayed under.
+- A **counter** only goes up. Ask it for the increase in a time span.
+- A **gauge** is the value at this moment.
+- A **tag** splits a metric, for example by route. Some systems call it an attribute or a label. `_OTHER` stands for every value that is not in a fixed list, so a caller cannot make up new tags.
+- `domain` is there only with `CRYSTALLINE_METRICS_DOMAINS=true`. It is marked with `*` below.
+- One metric keeps at most 2000 combinations of tags. More of them are put together into one.
+
+#### Is the server slow, and does it fail?
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| How long do requests of the web UI and the API take, and how many fail? | `http.server.request.duration` (histogram) | `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme` | The time ends with the first part of the answer, so a stream that stays open does not look slow. Routes are written without `/api/v1`. All of MCP is the route `mcp`, the route of the runners is `ctl` and an unknown path is `unmatched`. Health checks and the files of the web UI are not measured, and neither is a request whose client left before the answer |
+| Which tool is slow for agents, and which one fails? | `mcp.server.operation.duration` (histogram) | `mcp.method.name` (always `tools/call`), `gen_ai.tool.name`, `error.type` | `error.type` is there only when the call failed. It is the error code, or `_OTHER` when the tool answered with an error, for example for wrong arguments. A mistake of the caller has an `error.type` too. A tool that does not exist is named `_OTHER`. A call that the protocol layer refuses first is not measured, for example one with `"arguments": null`. A call counts also when its client left |
+| Is the server itself late? | `crystalline.server.lateness` (histogram) | none | A small timer should wake every 100 ms. This is how much later it woke. High values mean busy worker threads or no CPU, not a slow database. A gap of more than 60 seconds is left out, because the machine was asleep |
+| Does a background job take too long? | `crystalline.job.duration` (histogram) | `job`, `domain`* | `job` is `origin poll`, `embed pass`, `embed tick`, `reflect count tick`, `evolve tick` or `evolve sweep`. `evolve sweep` also counts when somebody opens the queue and when a runner asks what is due |
+
+#### Is it the database?
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| Do requests wait for a database connection? | `db.client.connection.wait_time` (histogram) | `db.client.connection.pool.name` (`read` or `write`), `db.system.name` (`turso` or `postgresql`) | On Turso, the built-in database, only the `read` pool has it. There the wait for writing is `crystalline.store.lock.wait` |
+| How long does the work on a connection take? | `db.client.connection.use_time` (histogram) | the same | On Turso the `write` pool counts only transactions |
+| Does a request get no connection at all? | `db.client.connection.timeouts` (counter) | the same | Postgres only. It also counts a database that did not answer in time while connecting |
+| How many connections are open, and how many work? | `db.client.connection.count` (up-down counter, read it like a gauge) | the same, and `db.client.connection.state` (`idle` or `used`) | On Turso only the `read` pool has it |
+| Do writes wait for each other inside the server? | `crystalline.store.lock.wait` (histogram) | none | Inside one server only one piece of work uses the write connection at a time. Look at the 95th percentile and not at the average, because most waits are close to 0. With `CRYSTALLINE_READ_CONNECTIONS=0` reads wait here too |
+| What holds the others up? | `crystalline.store.lock.hold` (histogram) | none | How long that work kept the connection. A time is sent only when the work is done, so a store that hangs shows as missing points and not as a high value |
+
+The connections for the accounts and for the ownership of a Postgres database are not in these numbers.
+
+#### Do search vectors keep up?
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| How much text still waits for its vector? | `crystalline.embedding.backlog` (gauge) | `kind` (`engram` or `reflection`) | It may read a little low during a long pass, and it stops 30 minutes after the last count. Servers on one Postgres database all report the same backlog, so do not add them up |
+| Is the embedding service slow, or does it refuse? | `crystalline.embedding.duration` (histogram) | `provider` (`local`, `bedrock`, `openai-compatible` or `_OTHER`), `use` (`query` or `background`), `error.type` (`unavailable`, `refused`, `input` or `timeout`) | `query` is a person or an agent who waits for a search. The time includes the retries of the provider. A query that is given up after 10 seconds counts as `timeout` |
+
+#### Does GitHub answer?
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| Is GitHub slow, or does it refuse? | `http.client.request.duration` (histogram) | `http.request.method`, `server.address` (`github.com` or `enterprise`), `http.response.status_code`, `error.type` (`redirect`, `timeout`, `connect` or `_OTHER`) | Every try counts. The time ends before the body of the answer. The address of your own GitHub server is not sent. A request that was given up in less than 4 seconds is missing. The update check is not in it |
+| How close is GitHub's rate limit? | `crystalline.github.rate_limit.remaining` (gauge) | `resource` (`core`, `graphql`, `search` or `other`) | The lowest number that any of the server's credentials had left since the last sending. It is sent once and then only after the next answer. A request without a token has only 60 per hour, so it can pull the number down |
+
+#### What do the loops do, and what do they cost?
+
+These numbers come from the [loop runners](#loop-runners). The tag `loop` is `reflect` or `evolve`.
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| Does a runner still ask for work? | `crystalline.loop.runner.last_seen` (gauge, seconds) | `loop` | How long ago an agent of the loop asked last. It needs an [agent of the loops](#agents-of-the-loops): a runner with a person's account does not count. When no agent has asked yet, it counts from the start of the server or from the moment the loop got its first agent. After `crystalline agents remove` it stays until the agents are listed or the server restarts. With several servers on one database take the lowest value |
+| How much work waits? | `crystalline.loop.due` (gauge) | `loop`, `domain`* | The number the last caller was told, never a new count. A caller who may read less makes it smaller. It is left out after 60 minutes, so it says nothing while the runner is down |
+| How do runs end, and how long do they take? | `crystalline.loop.run.duration` (histogram) | `loop`, `outcome`, `domain`* | `outcome` is the one of [the run record](automation.md#the-lease-and-the-run-record). A run whose runner died counts as `expired`, and only when the next run takes over |
+| What do the loops cost? | `crystalline.loop.cost` (counter, US dollars) | `loop`, `model`, `billing`, `domain`* | An estimate from list prices and not your bill. `billing` is `api` for calls you pay for and `plan` for a subscription, where the cost is only what the calls would have cost. Never add the two up. A cost without `billing` is not counted here. Only from runs whose runner knows the cost. `crystalline <loop> run` reports the one Claude Code names, see [the run record](automation.md#the-lease-and-the-run-record) |
+| How many tokens do they use? | `crystalline.loop.tokens` (counter) | `loop`, `model`, `kind` (`input`, `output`, `cache_read` or `cache_write`), `domain`* | Only from runners that report them, see [the run record](automation.md#the-lease-and-the-run-record). The model id is sent as the runner reports it. One that could hold an account number or has unusual characters is sent as `other`, and so is every model after the first 20 |
+
+#### How is Crystalline used?
+
+This part is off until you set `CRYSTALLINE_METRICS_USAGE=true` beside `CRYSTALLINE_METRICS=otlp`.
+
+> **Before you turn it on:** the numbers are made to name nobody (for the exception see `access` below), but to count people the server stores when each account was active. Depending on where you are, that may need a check of data protection first, and where there is a works council, its agreement. In a small team a number can also point to one person: "1 active user" is somebody. Talk to the people responsible before you turn it on.
+
+What is stored, in the accounts database (on Turso `web-auth.db` in the state folder):
+
+- per account and program: the time of the last activity and the time of the last visit
+- per account: the days on which it was active, without a time of day and without the program
+
+Both are kept for 30 days. The rows of an account are deleted with the account. When you turn the option off, nothing new is stored. Rows younger than 30 days then stay until a start of the server that finds them older than that. [Security](security.md#what-the-usage-metrics-store) has the same in short form.
+
+| Question | Metric | Tags | Good to know |
+|---|---|---|---|
+| How many people use it? | `crystalline.users.active` (gauge) | `period` (`1h`, `1d`, `7d` or `30d`), `access` | For the number of people take `access` = `any`. Never add up the other values, because one person can use several programs |
+| Do they come back? | `crystalline.users.frequency` (gauge) | `days` (`1`, `2-4`, `5-11` or `12-30`) | People by the number of days they were active in the last 30 days. Days are in UTC. In the first 30 days it shows too few frequent people |
+| How often do they come? | `crystalline.users.visits` (counter) | `access` | A visit begins after a break of 30 minutes |
+| What do they do? | `crystalline.users.actions` (counter) | `action` (`search`, `read`, `write`, `discuss` or `share`), `access` | Only actions that worked |
+| How many could use it? | `crystalline.users.accounts` (gauge) | none | Accounts that are not disabled |
+
+- **`access`** is `web` for the web UI, or the name a program gives itself over MCP. `unknown` gave no name, and `crystalline` is another Crystalline that is connected to this server. A name that holds the login or a part of the display name of its user is sent as `other`. Not every such name is noticed, for example another spelling or the name of a colleague. At most 20 names are sent, and the rest is `other`. `active` chooses the names anew at each count, but `visits` and `actions` keep their first 20 until the server restarts. So after months a program can have its name in `active` and be `other` in the two counters.
+- **A person** is an account. An account that several people share counts as one person.
+- **What counts:** a page or a search that a person opened in the web UI, reloading it included, and every tool call an agent makes for a person. An open tab does not count. Over MCP the listing tools, settings and checks do not count.
+- **What does not count:** runs of the loops, the lookups of the recall hook, visitors without an account, and agents on the server's own machine that connect over stdio.
+- The numbers are counted every 5 minutes.
+- With several servers on one database take the highest value of `active`, `frequency` and `accounts`, and add up `visits` and `actions`.
+
+#### What is never sent
+
+With the default settings: no name of a person, account, agent or domain, no title, address or text of an engram, no search text, no path of an unknown request, no host name of your GitHub server, no token.
+
+Two texts come from outside:
+
+- The model id in the cost and the tokens of a run is sent as the runner reports it, also with the default settings. An id that could hold an account number is sent as `other`.
+- The name of a program is sent only with the usage option. A program that is named after a colleague of its user is sent with that name, see `access` above.
+
+Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. The id is a file in the state folder, so a container without a volume gets a new one each time it is replaced, and a monitoring system that uses it as a tag then starts new series: keep the state folder on a volume, or leave this attribute out in the receiver. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
+
+#### Variables
+
+Three variables belong to Crystalline:
+
+| Variable | What it does |
+|---|---|
+| `CRYSTALLINE_METRICS` | `otlp` turns metrics on. `off` or unset means nothing is sent |
+| `CRYSTALLINE_METRICS_DOMAINS` | `true` adds the names of domains. Default `false` |
+| `CRYSTALLINE_METRICS_USAGE` | `true` adds how much the server is used. Default `false` |
+
+Everything else uses the standard OpenTelemetry variables:
+
+| Variable | What it does |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the address of the receiver. `/v1/metrics` is added to it. Default `http://localhost:4318` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | headers for every request, as `name=value` pairs with commas between them, for example an API key |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | how long one sending may take, in milliseconds. Default `10000` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | only `http/protobuf`, which is the default. Any other value keeps metrics off, with a warning |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` (default) sends totals since the start, `delta` only what is new since the last sending, `lowmemory` a mix of both. Datadog recommends `delta` |
+| `OTEL_METRIC_EXPORT_INTERVAL` | the time between two sendings, in milliseconds. Default `60000` |
+| `OTEL_SERVICE_NAME` | the name of the service. Default `crystalline` |
+| `OTEL_RESOURCE_ATTRIBUTES` | more facts about this server, as `name=value` pairs with commas between them |
+
+The endpoint, the headers, the timeout and the protocol also have a form for metrics only, for example `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. It wins over the general one. That address is used as it is, so write the whole path. An interval or a time limit that cannot be used, such as `0` or `10s`, is replaced by the default, with a warning. Metrics are always sent without compression.
+
+A user or a password in the address is not sent. The start logs a warning about it. Use `OTEL_EXPORTER_OTLP_HEADERS` to sign in to a receiver. An address with `@` in its path or query keeps metrics off, with a warning, because a password with a `/` in it looks the same. Write `%40` there instead.
+
+#### Datadog
+
+Send the metrics to a Datadog Agent on the same host, not to an Agent on another one. For Datadog, `delta` is the right temporality:
+
+```bash
+OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta
+```
+
+Datadog stores a histogram as a distribution. A percentile, as in the third alarm, has to be turned on for each metric first: open the Metrics Catalog and choose Manage Percentile Aggregations.
+
+With two or more servers, Datadog does not keep them apart by itself, because it does not make a tag of `service.instance.id`. The setting `resource_attributes_as_tags` under `otlp_config.metrics` in the configuration of the Agent does that.
+
+**On Docker.** Let the Agent take OTLP, and put both containers into one network. The example shows only the lines for metrics. The rest of the Agent's setup is in [Datadog's own guide](https://docs.datadoghq.com/containers/docker/):
+
+```yaml
+services:
+  datadog-agent:
+    image: registry.datadoghq.com/agent:7
+    environment:
+      DD_API_KEY: ${DD_API_KEY}
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: 0.0.0.0:4318
+  crystalline:
+    environment:
+      CRYSTALLINE_METRICS: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://datadog-agent:4318
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: delta
+```
+
+Do not publish port 4318 to the outside: it takes numbers from anybody.
+
+**On Kubernetes.** With Datadog's Helm chart, turn the receiver on in the values of the chart:
+
+```yaml
+datadog:
+  otlp:
+    receiver:
+      protocols:
+        http:
+          enabled: true
+```
+
+An Agent runs on every node. The pod of Crystalline sends to the Agent of its own node, whose address it gets from `status.hostIP`. Add this to `env` in the Deployment under [Run in a container](#run-in-a-container), with `HOST_IP` first:
+
+```yaml
+- name: HOST_IP
+  valueFrom:
+    fieldRef:
+      fieldPath: status.hostIP
+- name: CRYSTALLINE_METRICS
+  value: otlp
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: "http://$(HOST_IP):4318"
+- name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+  value: delta
+```
+
+These steps follow Datadog's documentation of December 2026 ([OTLP in the Agent](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/), [delta temporality](https://docs.datadoghq.com/opentelemetry/guide/otlp_delta_temporality/)). They were not tried with a Datadog account.
+
+#### When the receiver is down
+
+A receiver that is down, slow or does not answer does not hold up the server or a request. The log has one warning `metrics could not be sent`, at most one every 10 minutes, and one line `metrics are sent again` when it works again. With `delta` the numbers of a failed sending are lost. With `cumulative` the totals of the counters and histograms are right again with the next one. Numbers that the receiver takes only in part are not in the log.
+
+When the daemon stops, it sends the last numbers and waits at most 2 seconds for the receiver, and with the usage option at most 2 more seconds to count the last people. The warning `the last metrics were not sent in time` means that this was not enough. A standby, and a server that is stopped while it still starts, do not send last numbers.
 
 ## Private domains
 

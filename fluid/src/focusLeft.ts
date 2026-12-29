@@ -26,3 +26,25 @@ export function focusLeft(
   if (next.contains(group)) return false;
   return true;
 }
+
+/**
+ * Whether the row with this id holds the focus, or nothing does. False when
+ * the person went on to a control elsewhere, another row included.
+ */
+export function rowHadFocus(rowId: string): boolean {
+  const row = document.getElementById(rowId);
+  const active = document.activeElement;
+  return row ? !focusLeft(row, active) : active === document.body;
+}
+
+/**
+ * A confirmed removal takes its row away, with the control that has the
+ * focus. The focus goes to the heading of the list then, not to the page
+ * body. Call it before the list is read again, while the row is still there.
+ */
+export function focusAfterRemoval(
+  rowId: string,
+  heading: HTMLElement | null,
+): void {
+  if (rowHadFocus(rowId)) heading?.focus();
+}

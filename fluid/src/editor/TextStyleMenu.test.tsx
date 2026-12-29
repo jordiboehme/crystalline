@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { Tooltips } from "../components/primitives";
+import { repeatEnter } from "../test/heldEnter";
 import { reflectionAdapter } from "./adapter";
 import { EditorToolbar } from "./EditorToolbar";
 import { baseExtensions, docText } from "./setup";
@@ -172,6 +173,21 @@ describe("the text style menu on a Reflection page", () => {
     );
     undo(v);
     expect(docText(v.state)).toBe(PAGE);
+  });
+
+  test("an Enter held on the answer does not go on into the text", async () => {
+    const v = mount(PAGE, PAGE.indexOf("## B") + 3, true);
+    await open();
+    await pick("Heading 2");
+    const join = await screen.findByRole("button", { name: "Join sections" });
+    join.focus();
+    await userEvent.setup().keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(v.contentDOM).toHaveFocus();
+    });
+    const joined = docText(v.state);
+    expect(repeatEnter()).toBe(false);
+    expect(docText(v.state)).toBe(joined);
   });
 
   test("Heading 1 on a non-section line writes ## and asks nothing", async () => {

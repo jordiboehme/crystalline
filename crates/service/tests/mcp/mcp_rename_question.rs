@@ -11,14 +11,13 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GlobalConfig, NameOrigin, RenameQuestion, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::mcp::McpServer;
 use rmcp::RoleClient;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 const LINE: &str = "This domain was renamed from eng to platform in its MANIFEST. Tell the person they can finish the rename in Fluid (the banner on the domain) or with `crystalline doctor --fix`; if nobody is there to ask, leave it.";
 
@@ -71,7 +70,7 @@ impl Harness {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(config_path),

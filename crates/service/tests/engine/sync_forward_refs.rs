@@ -15,10 +15,9 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::ReadStore;
 use crystalline_index::TursoStore;
+use crystalline_index::{ReadStore, StoreLock};
 use crystalline_service::Engine;
-use tokio::sync::Mutex;
 
 fn engram(title: &str, permalink: &str, body: &str) -> String {
     format!(
@@ -53,7 +52,7 @@ async fn one_sweep_resolves_a_reference_into_a_domain_indexed_later() {
     cfg.domains
         .insert("b".to_string(), DomainEntry::file(b_dir.clone()));
 
-    let store = Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store.clone(), cfg, None, None);
 
     let result = engine.sync(None).await.unwrap();
@@ -99,7 +98,7 @@ async fn a_named_sync_of_one_domain_reports_no_late_resolutions() {
     cfg.domains
         .insert("d".to_string(), DomainEntry::file(root.clone()));
     let engine = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         None,
@@ -145,7 +144,7 @@ async fn a_full_reindex_resolves_across_domains_too() {
     cfg.domains
         .insert("b".to_string(), DomainEntry::file(b_dir.clone()));
 
-    let store = Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store.clone(), cfg, None, None);
 
     let result = engine.reindex(true).await.unwrap();

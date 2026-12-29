@@ -16,14 +16,13 @@ use crate::support::{MockProvider, sha256_hex};
 use crystalline_core::config::{
     AuthConfig, GitHubConfig, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::daemon::http_router;
 use crystalline_service::params::WriteParams;
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{Engine, ReviewModeConfirm, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 const PASSWORD: &str = "pw12345678";
 
@@ -130,11 +129,16 @@ async fn team() -> Team {
     let config_path = tmp.path().join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-        .with_origin_provider(mock.clone())
-        .with_origins_dir(tmp.path().join("origins"))
-        .with_token_store_dir(tmp.path().join("tokens"))
-        .with_state_dir(tmp.path().join("state"));
+    let engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    )
+    .with_origin_provider(mock.clone())
+    .with_origins_dir(tmp.path().join("origins"))
+    .with_token_store_dir(tmp.path().join("tokens"))
+    .with_state_dir(tmp.path().join("state"));
     let root = tmp.path().join("team-knowledge");
     engine
         .origin_add(

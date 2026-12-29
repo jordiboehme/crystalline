@@ -98,6 +98,20 @@ describe("the consent screen", () => {
     });
   });
 
+  it("breaks a long client name and a long host inside the page", async () => {
+    const name = "n".repeat(100);
+    const host = `${"h".repeat(60)}.example`;
+    serve({
+      "/oauth/authorizations/req-1": () =>
+        viewPayload({ client_name: name, redirect_host: host }),
+    });
+
+    renderApp("/authorize?request=req-1");
+
+    expect(await screen.findByText(name)).toHaveClass("wrap-anywhere");
+    expect(screen.getByText(host)).toHaveClass("wrap-anywhere");
+  });
+
   it("warns on a loopback redirect and navigates on deny", async () => {
     serve({
       "/oauth/authorizations/req-2": (_path, init) => {
@@ -158,6 +172,19 @@ describe("the consent screen", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("does not call a request expired for a 404 the server did not write", async () => {
+    serve({
+      "/oauth/authorizations/r1": () => {
+        throw new ApiProblem(404, "Not Found", "Not Found", {}, false);
+      },
+    });
+
+    renderApp("/authorize?request=r1");
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText(/this request has expired/i)).toBeNull();
+  });
+
   it("says the request expired when the page carries no request id at all", async () => {
     serve();
 
@@ -166,5 +193,25 @@ describe("the consent screen", () => {
     expect(
       await screen.findByText(/this request has expired/i),
     ).toBeInTheDocument();
+  });
+
+  it("keeps the heading and the column around a read that failed", async () => {
+    serve({
+      "/oauth/authorizations/req-9": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/authorize?request=req-9");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the store is not open",
+    );
+    const heading = screen.getByRole("heading", {
+      level: 1,
+      name: "Connect a client",
+    });
+    expect(heading.closest(".max-w-md")).toContainElement(
+      screen.getByRole("alert"),
+    );
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 });

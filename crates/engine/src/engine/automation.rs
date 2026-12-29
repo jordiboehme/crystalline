@@ -10,9 +10,11 @@
 
 use super::*;
 use crystalline_core::automation::{
-    FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT,
-    RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
+    FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, ModelUsage,
+    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, USAGE_MAX_ENTRIES, backoff_reason,
+    backoff_secs, cap_summary, clean_model,
 };
+use crystalline_core::metrics;
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum, WrittenPath,
 };
@@ -261,6 +263,21 @@ fn version_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
+/// Tell the metrics about a run the store accepted, from the take of its
+/// lease to its end. A clock that went back in between gives no time.
+fn measure_run(lp: Loop, domain: &str, outcome: RunOutcome, run: &AutomationRun) {
+    if !metrics::on() {
+        return;
+    }
+    let at = |text: &str| time::parse_rfc3339(text).map(|at| at.stamp());
+    let elapsed = at(&run.started_at)
+        .zip(at(&run.ended_at))
+        .and_then(|(started, ended)| ended.since(started).to_std())
+        .unwrap_or_default();
+    metrics::loop_run(lp, outcome, domain, elapsed);
+    metrics::loop_usage(lp, domain, &run.usage);
+}
+
 /// A run as the answers show it: everything but the items it left and the
 /// items it started with, which are bookkeeping keyed by page paths and
 /// folder names (`left` counts the first).
@@ -361,6 +378,16 @@ impl Engine {
         force: bool,
         counts: bool,
     ) -> Result<Value> {
+        // An agent that asks for work is a runner that lives, also when the
+        // answer fails or takes long. One without this loop is not its runner.
+        if let Scope::Agent { loops, .. } = scope
+            && match lp {
+                Loop::Reflect => loops.reflect(),
+                Loop::Evolve => loops.evolve(),
+            }
+        {
+            metrics::runner_asked(lp);
+        }
         let started = tokio::time::Instant::now();
         let answer = super::visibility_memo::within(async {
             let named: Vec<String> = if domains.is_empty() {
@@ -456,10 +483,11 @@ impl Engine {
     /// right to see any of it is the right to read the domain: a domain the
     /// caller may not see is refused as an unknown one.
     ///
-    /// - Everyone who reads: `last_run` without its `account`, `summary` and
-    ///   `pr_url`, and `running` without its `account`.
+    /// - Everyone who reads: `last_run` without its `account`, `summary`,
+    ///   `pr_url` and `usage`, and `running` without its `account`.
     /// - A caller who may run the loop (curate the Reflection, write the
-    ///   knowledge) also gets `summary`, `pr_url` and `account`, and, when
+    ///   knowledge) also gets `summary`, `pr_url`, `account` and `usage`
+    ///   (`[]` for a run that reported none), and, when
     ///   `counts` is true, `counts` and `left_for_person`. Both are `null`
     ///   for everyone else and with `counts` false, which skips the due
     ///   work (a sweep of the domain) altogether.
@@ -490,10 +518,17 @@ impl Engine {
                 let counted = may_run && counts;
                 let mut entry = self.loop_status(lp, domain, scope, counted, false).await?;
                 if let Some(obj) = entry.as_object_mut() {
+                    // `null` says "not for you", so a run that used nothing
+                    // says so with an empty list to a caller who may know.
+                    if may_run
+                        && let Some(run) = obj.get_mut("last_run").and_then(Value::as_object_mut)
+                    {
+                        run.entry("usage").or_insert_with(|| json!([]));
+                    }
                     if !may_run {
                         for key in ["last_run", "running"] {
                             if let Some(inner) = obj.get_mut(key).and_then(Value::as_object_mut) {
-                                for secret in ["account", "agent", "summary", "pr_url"] {
+                                for secret in ["account", "agent", "summary", "pr_url", "usage"] {
                                     inner.remove(secret);
                                 }
                             }
@@ -664,9 +699,12 @@ impl Engine {
             unshared_at_start,
             due_at_start: due.items.into_iter().map(|(key, _)| key).collect(),
         };
-        let mut taken = self
+        let (mut taken, expired) = self
             .take_lease(lp, id, &holder, &still_left, &now, &stale_before)
             .await?;
+        if let Some(run) = &expired {
+            measure_run(lp, domain, RunOutcome::Expired, run);
+        }
         // An agent account shares on its own GitHub identity. Without one the
         // whole run would end in a refusal, so the runner hears it now. An
         // agent of the loops hears it where `personal` is set by name.
@@ -834,9 +872,9 @@ impl Engine {
     }
 
     /// The store half of [`Engine::automation_lease_take`]: claim the lease
-    /// and record a stale lease it replaced as expired. The expired record
-    /// carries `still_left`, what the newest run left that is still due, so
-    /// it does not break the chain of left items.
+    /// and record a stale lease it replaced as expired, answered beside the
+    /// take. The expired record carries `still_left`, what the newest run
+    /// left that is still due, so it does not break the chain of left items.
     async fn take_lease(
         &self,
         lp: Loop,
@@ -845,7 +883,7 @@ impl Engine {
         still_left: &[DueKey],
         now: &str,
         stale_before: &str,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<AutomationRun>)> {
         let store = self.store.lock().await;
         match store
             .take_automation_lease(id, lp.as_str(), holder, now, stale_before)
@@ -855,6 +893,7 @@ impl Engine {
             LeaseClaim::Acquired { token, replaced } => {
                 // A take that lands over a lease means that lease was stale:
                 // its runner stopped, and the history says so.
+                let mut expired = None;
                 if let Some(old) = replaced {
                     let run = AutomationRun {
                         started_at: old.taken_at.clone(),
@@ -870,12 +909,18 @@ impl Engine {
                         left_items: still_left.to_vec(),
                         due_at_start: old.holder.due_at_start.clone(),
                         failure_kind: None,
+                        // Its runner never said what it used.
+                        usage: Vec::new(),
                     };
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
                         .await?;
+                    expired = Some(run);
                 }
-                Ok(json!({ "token": token, "renew_secs": LEASE_RENEW_SECS }))
+                Ok((
+                    json!({ "token": token, "renew_secs": LEASE_RENEW_SECS }),
+                    expired,
+                ))
             }
         }
     }
@@ -944,7 +989,8 @@ impl Engine {
     /// the copy hides nothing the newest row did not hide already. An evolve
     /// run also counts the judgment findings
     /// waiting. The summary keeps its first 2 KiB, and the pull request the
-    /// run shared in rides along from the lease.
+    /// run shared in rides along from the lease. What the run used is kept
+    /// as reported, with the model ids cleaned.
     pub async fn automation_run_record(
         &self,
         lp: Loop,
@@ -1035,11 +1081,24 @@ impl Engine {
                 .failure_kind
                 .filter(|_| failed)
                 .map(|kind| kind.as_str().to_string()),
+            // A report read from JSON holds clean ids already; one built in
+            // this process may not be either, nor be cut, and the store must
+            // never hold another.
+            usage: report
+                .usage
+                .iter()
+                .take(USAGE_MAX_ENTRIES)
+                .map(|used| ModelUsage {
+                    model: clean_model(&used.model),
+                    ..used.clone()
+                })
+                .collect(),
         };
         store
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
             .await?;
         drop(store);
+        measure_run(lp, domain, report.outcome, &run);
         Ok(json!({ "domain": domain, "loop": lp, "run": run_json(&run) }))
     }
 
@@ -1469,7 +1528,7 @@ impl Engine {
     /// could carry a run's changes to the team with a git push. A local or a
     /// virtual domain ignores the key, and so does a MANIFEST whose value is
     /// not an address (verify's `M013`).
-    fn evolve_home_elsewhere(&self, domain: &str) -> Option<String> {
+    pub(super) fn evolve_home_elsewhere(&self, domain: &str) -> Option<String> {
         let ContentSource::File { root } = self.read_source(domain) else {
             return None;
         };
@@ -1806,6 +1865,7 @@ impl Engine {
             .items
             .into_iter()
             .partition(|(item, _)| left.iter().any(|l| same_item(l, item)));
+        metrics::loop_due(lp, domain, items.len());
         Ok(Due {
             left: still_left.len(),
             held: held_after_failures(&runs, &items),
@@ -1962,8 +2022,9 @@ impl Engine {
                 })
                 .collect());
         }
-        let (_, _, _, local) =
-            self.team_local_changes(domain, self.reflection_mode(domain).await?)?;
+        let (_, _, _, local) = self
+            .team_local_changes(domain, None, crystalline_remote::digests::Digests::Exact)
+            .await?;
         Ok(local
             .substantive()
             .map(|change| PathChecksum {
@@ -2570,7 +2631,7 @@ mod tests {
                     .await
                     .unwrap();
                 let engine = Engine::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(store)),
+                    std::sync::Arc::new(crystalline_index::StoreLock::new(store)),
                     cfg,
                     None,
                     None,
@@ -2628,6 +2689,7 @@ mod tests {
             // A failed run here failed the deterministic way.
             failure_kind: (outcome == RunOutcome::Failed)
                 .then(|| FailureKind::Deterministic.as_str().to_string()),
+            usage: Vec::new(),
         }
     }
 

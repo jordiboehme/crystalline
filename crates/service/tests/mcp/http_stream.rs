@@ -14,18 +14,29 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_core::metrics::testing::{Recording, record_all};
+use crystalline_index::{EmbeddingProvider, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
+use crystalline_service::mcp::McpServer;
+use rmcp::ServerHandler as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 /// Build the same kind of engine the other service integration tests use: a
 /// real temp-directory domain (files are the source of truth) synced into an
 /// in-memory Turso store, response format pinned to plain JSON so assertions
 /// don't have to account for TOON framing.
 async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
+    build_engine_with(|_| {}, None).await
+}
+
+/// [`build_engine`] with a change to its configuration and an embedding
+/// provider.
+async fn build_engine_with(
+    configure: impl FnOnce(&mut GlobalConfig),
+    provider: Option<Arc<dyn EmbeddingProvider>>,
+) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig::default();
@@ -42,13 +53,14 @@ async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
         response_format: Some(ResponseFormat::Json),
         ..ServiceConfig::default()
     });
+    configure(&mut cfg);
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
-        None,
+        provider,
         Some(config_path),
     ));
     engine.sync(None).await.unwrap();
@@ -1158,4 +1170,425 @@ async fn a_tool_call_whose_client_goes_away_still_finishes() {
     let after = post(addr, &call(3, "After"), Some(&session_id)).await;
     assert!(after.contains("\"result\""), "{after}");
     assert!(!after.contains("\"isError\":true"), "{after}");
+}
+
+/// Serve the production router over `engine` for the rest of the test.
+async fn serve(
+    engine: Arc<Engine>,
+    auth: Arc<crystalline_service::rest::AuthStore>,
+) -> std::net::SocketAddr {
+    let router = http_router(engine, Arc::new(AtomicUsize::new(0)), &[], auth, None).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+fn record_metrics() -> Recording {
+    record_all(crystalline_core::metrics::Options { domains: false })
+}
+
+/// The tags of every measured tool call, in order, as `name=value`.
+fn measured_calls(recording: &Recording) -> Vec<Vec<String>> {
+    recording
+        .points("mcp.server.operation.duration")
+        .into_iter()
+        .map(|point| {
+            assert!(point.value > 0.0 && point.value < 60.0, "{}", point.value);
+            point
+                .tags
+                .into_iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect()
+        })
+        .collect()
+}
+
+/// The tags of one call of `tool`, with its `error.type` when it has one.
+fn call_tags(tool: &str, error: Option<&str>) -> Vec<String> {
+    let mut tags = vec![
+        "mcp.method.name=tools/call".to_string(),
+        format!("gen_ai.tool.name={tool}"),
+    ];
+    tags.extend(error.map(|error| format!("error.type={error}")));
+    tags
+}
+
+/// Every tool call is measured once, under the tool's own name and with what
+/// went wrong. A name no tool has never becomes a tag: rmcp's router answers
+/// it `-32602`. `"arguments": null` is refused by rmcp before the handler, so
+/// it is not measured.
+#[tokio::test]
+async fn a_tool_call_is_measured_by_tool_and_error() {
+    let addr = spawn_router().await;
+    let session = extract_session_id(&post(addr, &init_body("2025-06-18"), None).await);
+    let _ = post(
+        addr,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        Some(&session),
+    )
+    .await;
+
+    let recording = record_metrics();
+    let call = async |name: &str, arguments: serde_json::Value| {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        payload(&post_as_run(addr, &body.to_string(), &session, None).await)
+    };
+
+    let good = call("list_domains", serde_json::json!({})).await;
+    assert_eq!(good["result"]["isError"], false, "{good}");
+    let unknown = call("the-salary-of-ada", serde_json::json!({})).await;
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    let missing = serde_json::json!({ "domain": "eng", "identifier": "no-such-engram" });
+    let missing = call("read_engram", missing).await;
+    assert!(missing["error"]["code"].is_i64(), "{missing}");
+    let missing = missing["error"]["code"].to_string();
+    let marked = call("share_changes", serde_json::json!({ "domain": "eng" })).await;
+    assert_eq!(marked["result"]["isError"], true, "{marked}");
+    let null = call("list_domains", serde_json::Value::Null).await;
+    assert_eq!(null["error"]["code"], -32602, "{null}");
+
+    assert_eq!(
+        measured_calls(&recording),
+        [
+            call_tags("list_domains", None),
+            call_tags("_OTHER", Some("-32602")),
+            call_tags("read_engram", Some(&missing)),
+            call_tags("share_changes", Some("_OTHER")),
+        ]
+    );
+}
+
+/// The gate that refuses an agent outside its run answers before the tool is
+/// called; the refusal is measured once, as a result marked as an error.
+#[tokio::test]
+async fn an_agent_refused_outside_its_run_is_measured_once() {
+    let (tmp, engine) = build_engine_with(
+        |cfg| {
+            cfg.auth = Some(crystalline_core::config::AuthConfig {
+                mcp: Some(true),
+                oauth: Some(false),
+                ..Default::default()
+            });
+        },
+        None,
+    )
+    .await;
+    let auth = Arc::new(
+        crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    let (_, agent) = auth
+        .add_agent(
+            "nightly",
+            None,
+            crystalline_service::rest::AgentLoops::Both,
+            "boss",
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+    let addr = serve(engine, auth).await;
+
+    let recording = record_metrics();
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "list_domains",
+            "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    });
+    let raw = crate::support::raw_post(
+        &addr,
+        &body.to_string(),
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "list_domains"),
+        ],
+        Some(&agent.token),
+    )
+    .await;
+    let answer = payload(&raw);
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    assert!(
+        answer.to_string().contains("works only during a run"),
+        "{answer}"
+    );
+    assert_eq!(
+        measured_calls(&recording),
+        [call_tags("list_domains", Some("_OTHER"))]
+    );
+}
+
+/// A provider whose query embedding says that it was reached, waits for its
+/// release and then answers or panics: a tool call held in the middle.
+#[derive(Default)]
+struct HeldQuery {
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    panics: bool,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for HeldQuery {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        crate::support::TopicEmbedder.embed(texts).await
+    }
+
+    async fn embed_queries(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        self.reached.notify_one();
+        self.release.notified().await;
+        assert!(!self.panics, "the model went away");
+        self.embed(texts).await
+    }
+
+    fn model_id(&self) -> &str {
+        "topic-model"
+    }
+
+    fn dims(&self) -> usize {
+        4
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+}
+
+/// Call `search_engrams` on the handler itself and hold it in its query
+/// embedding. With `client_leaves` the future of the call is dropped there,
+/// which rmcp does not do today. Then let the tool go on and answer what was
+/// measured in the end.
+async fn measured_after_a_hold(panics: bool, client_leaves: bool) -> Vec<Vec<String>> {
+    const SOON: Duration = Duration::from_secs(20);
+    let provider = Arc::new(HeldQuery {
+        panics,
+        ..HeldQuery::default()
+    });
+    let (_tmp, engine) = build_engine_with(|_| {}, Some(provider.clone())).await;
+    engine.embed_pending().await.unwrap();
+
+    // A served session, only for the peer a request context needs.
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let mut session = crate::support::mcp_session::ServedSession::spawn(
+        McpServer::new(engine.clone()),
+        server_io,
+    );
+    let _client = rmcp::serve_client((), client_io).await.unwrap();
+    let peer = session.started().await.peer().clone();
+
+    let recording = record_metrics();
+    let arguments = serde_json::json!({ "query": "eng", "search_type": "semantic" });
+    let request = rmcp::model::CallToolRequestParams::new("search_engrams")
+        .with_arguments(arguments.as_object().unwrap().clone());
+    let context = rmcp::service::RequestContext::new(rmcp::model::NumberOrString::Number(1), peer);
+    let server = McpServer::new(engine);
+    let call = tokio::spawn(async move { server.call_tool(request, context).await });
+    tokio::time::timeout(SOON, provider.reached.notified())
+        .await
+        .expect("the tool runs and is held");
+    assert!(measured_calls(&recording).is_empty(), "it still runs");
+
+    if client_leaves {
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        provider.release.notify_one();
+    } else {
+        provider.release.notify_one();
+        let answer = tokio::time::timeout(SOON, call).await.unwrap().unwrap();
+        assert_eq!(answer.is_err(), panics, "{answer:?}");
+    }
+    let deadline = tokio::time::Instant::now() + SOON;
+    while measured_calls(&recording).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call was never measured"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Nothing of the call is left that could count it a second time.
+    drop(session);
+    measured_calls(&recording)
+}
+
+/// The future of the request is gone, the tool finishes on its own task, and
+/// the point still comes, with the tool's real outcome.
+#[tokio::test]
+async fn a_client_that_goes_away_still_counts() {
+    assert_eq!(
+        measured_after_a_hold(false, true).await,
+        [call_tags("search_engrams", None)]
+    );
+}
+
+/// A tool that panics counts once as an internal error, which is what the
+/// caller is told.
+#[tokio::test]
+async fn a_tool_call_that_panics_counts_as_an_internal_error() {
+    assert_eq!(
+        measured_after_a_hold(true, false).await,
+        [call_tags("search_engrams", Some("-32603"))]
+    );
+}
+
+/// The same with nobody left to be told.
+#[tokio::test]
+async fn a_panic_after_the_client_left_still_counts() {
+    assert_eq!(
+        measured_after_a_hold(true, true).await,
+        [call_tags("search_engrams", Some("-32603"))]
+    );
+}
+
+/// One tool call of a client named `client` over HTTP, answered as its body.
+async fn call_as(
+    addr: std::net::SocketAddr,
+    token: Option<&str>,
+    client: Option<&str>,
+    extra: &[(&str, &str)],
+    (tool, arguments): (&str, serde_json::Value),
+) -> serde_json::Value {
+    let mut meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    if let Some(name) = client {
+        meta["io.modelcontextprotocol/clientInfo"] =
+            serde_json::json!({ "name": name, "version": "2.1.0" });
+    }
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments, "_meta": meta },
+    });
+    let mut headers = vec![
+        ("MCP-Protocol-Version", "2026-07-28"),
+        ("Mcp-Method", "tools/call"),
+        ("Mcp-Name", tool),
+    ];
+    headers.extend_from_slice(extra);
+    payload(&crate::support::raw_post(&addr, &body.to_string(), &headers, token).await)
+}
+
+/// A request without a session need not name its client. The library that
+/// serves it then fills in its own name, and that wrote nothing: the engram
+/// names the default writer. A client that names itself keeps its name, also
+/// when it is called like the library.
+#[tokio::test]
+async fn an_engram_never_names_the_library_as_its_writer() {
+    let (tmp, engine) = build_engine().await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let addr = serve(engine, Arc::new(auth.unwrap())).await;
+
+    let mut writers = Vec::new();
+    for (client, title) in [(None, "Unnamed"), (Some("rmcp"), "Named")] {
+        let arguments = serde_json::json!({ "domain": "eng", "title": title, "content": "Text." });
+        let answer = call_as(addr, None, client, &[], ("write_engram", arguments)).await;
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        let file = format!("eng/{}.md", title.to_lowercase());
+        let text = std::fs::read_to_string(tmp.path().join(file)).unwrap();
+        let by = text.split("generated: { by: ").nth(1).expect("a writer");
+        writers.push(by.split(',').next().unwrap().to_string());
+    }
+    assert_eq!(writers, ["crystalline/mcp", "rmcp/2.1.0"]);
+}
+
+/// A finished tool call of a person counts as what the person did, under the
+/// client's name. An error, a tool that is no action, an unattended run and
+/// an agent of the loops do not.
+#[tokio::test]
+async fn usage_counts_the_tool_calls_of_a_person() {
+    let (tmp, engine) = build_engine_with(
+        |cfg| {
+            cfg.auth = Some(crystalline_core::config::AuthConfig {
+                mcp: Some(true),
+                oauth: Some(false),
+                ..Default::default()
+            });
+        },
+        None,
+    )
+    .await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let auth = Arc::new(auth.unwrap());
+    let admin = crystalline_service::rest::Role::Admin;
+    auth.add_user("eddy", "Eddy", None, admin, "s3cret-s3cret")
+        .await
+        .unwrap();
+    let token = auth.issue_mcp_token("eddy", "test").await.unwrap().token;
+    let both = crystalline_service::rest::AgentLoops::Both;
+    let agent = auth.add_agent("nightly", None, both, "eddy", "", 86_400);
+    let agent = agent.await.unwrap().1.token;
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let addr = serve(engine, auth).await;
+
+    let read = || {
+        let arguments = serde_json::json!({ "domain": "eng", "identifier": "manifest" });
+        ("read_engram", arguments)
+    };
+    let search = || {
+        let arguments = serde_json::json!({ "query": "eng", "search_type": "text" });
+        ("search_engrams", arguments)
+    };
+    let claude = Some("claude-code");
+    let token = Some(token.as_str());
+    // What does not count.
+    let miss = serde_json::json!({ "domain": "eng", "identifier": "no-such-engram" });
+    let missed = call_as(addr, token, claude, &[], ("read_engram", miss)).await;
+    assert!(
+        missed.get("error").is_some() || missed["result"]["isError"] == true,
+        "{missed}"
+    );
+    let ok = |answer: serde_json::Value| {
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+    };
+    let listing = ("list_domains", serde_json::json!({}));
+    ok(call_as(addr, token, claude, &[], listing).await);
+    for run in [
+        ("X-Crystalline-Run-Domain", "eng"),
+        ("X-Crystalline-Run-Loop", "reflect"),
+    ] {
+        ok(call_as(addr, token, claude, &[run], read()).await);
+    }
+    call_as(addr, Some(&agent), claude, &[], read()).await;
+    // What does.
+    ok(call_as(addr, token, claude, &[], read()).await);
+    ok(call_as(addr, token, None, &[], search()).await);
+
+    assert_eq!(
+        counted.actions().await,
+        ["read claude-code", "search unknown"]
+    );
+}
+
+/// On the open tier nobody has an account, so nothing counts.
+#[tokio::test]
+async fn usage_leaves_out_an_anonymous_tool_call() {
+    let (tmp, engine) = build_engine().await;
+    let auth = crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let auth = Arc::new(auth.unwrap());
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let addr = serve(engine, auth).await;
+    let read = serde_json::json!({ "domain": "eng", "identifier": "manifest" });
+    let answer = call_as(addr, None, Some("claude-code"), &[], ("read_engram", read)).await;
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert_eq!(counted.actions().await, [""; 0]);
 }

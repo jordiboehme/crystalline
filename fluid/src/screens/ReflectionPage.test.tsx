@@ -1,6 +1,21 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { API_BASE, ApiProblem, api } from "../api/client";
 import {
@@ -401,6 +416,21 @@ describe("the reflection page", () => {
     expect(screen.getByText("No page at guides/gone.md in eng.")).toBeVisible();
   });
 
+  it("does not call a page missing for a 404 the server did not write", async () => {
+    serve("edit", false, {
+      "/domains/eng/reflections/guides/here.md": () => {
+        throw new ApiProblem(404, "Not Found", "Not Found", {}, false);
+      },
+    });
+    renderApp("/d/eng/reflection/guides/here.md");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The page could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByText(/^No page at/)).toBeNull();
+  });
+
   it("drops the drafts of a page the server says is not there", async () => {
     const draft = {
       content: "## Gone\n\nText from another tab.\n",
@@ -778,6 +808,102 @@ describe("the reflection page", () => {
     expect(
       screen.getByRole("link", { name: "See the Reflection of eng" }),
     ).toBeVisible();
+  });
+});
+
+describe("a later read of the page", () => {
+  const PATH = "/domains/eng/reflections/guides/deploying.md";
+  const refresh = () => {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+  };
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+  });
+
+  const writeComment = async () => {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Your comment" }),
+      "Half a thought",
+    );
+  };
+
+  it.each([
+    ["the page", PATH],
+    ["the Reflection", "/domains/eng/reflection"],
+  ])(
+    "that fails for %s keeps the page and the comment in work",
+    async (_what, route) => {
+      let broken = false;
+      serve("curate", true, {
+        [route]: () => {
+          if (broken) {
+            throw new ApiProblem(422, "internal", "the index is locked");
+          }
+          return route === PATH ? doc() : status("curate", true);
+        },
+      });
+      renderApp("/d/eng/reflection/guides/deploying.md");
+      await writeComment();
+      broken = true;
+      refresh();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "the index is locked",
+      );
+      expect(screen.getByRole("textbox", { name: "Your comment" })).toHaveValue(
+        "Half a thought",
+      );
+      expect(
+        screen.getByRole("heading", { name: "Deploying", level: 1 }),
+      ).toBeVisible();
+      broken = false;
+      refresh();
+      await waitFor(() => {
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+    },
+  );
+
+  it("that finds no page any more says so", async () => {
+    let gone = false;
+    serve("curate", true, {
+      [PATH]: () => {
+        if (gone) {
+          throw new ApiProblem(404, "not found", "no such page");
+        }
+        return doc();
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await screen.findByRole("heading", { name: "Deploying", level: 1 });
+    gone = true;
+    refresh();
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible();
+  });
+
+  it("names the page and a way on when the Reflection cannot be asked at all", async () => {
+    serve("curate", true, {
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(422, "internal", "the index is locked");
+      },
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The page could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("the index is locked");
+    expect(
+      screen.getByRole("link", { name: "See the Reflection of eng" }),
+    ).toHaveAttribute("href", "/d/eng/reflection");
   });
 });
 
@@ -1360,6 +1486,29 @@ describe("a reflection's attachments", () => {
       sentence,
     );
   });
+
+  it("gives the focus back when a move is cancelled, of the page and of a file", async () => {
+    serveFiles("curate");
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "More actions" });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Move" }));
+    await screen.findByRole("dialog", { name: "Move Deploying" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+    const file = await screen.findByRole("button", { name: "Move flow.png" });
+    // As in Safari, where a click gives a button no focus.
+    more.focus();
+    fireEvent.click(file);
+    await screen.findByRole("dialog", { name: "Move flow.png" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(file).toHaveFocus();
+    });
+  });
 });
 
 describe("the reflection page while somebody is selecting", () => {
@@ -1529,6 +1678,47 @@ describe("task boxes on a reflection page", () => {
     expect(
       screen.getByRole("img", { name: "Not applicable: not this time" }),
     ).toBeVisible();
+  });
+
+  it("does not go back to the linked section when a box is ticked", async () => {
+    const scrolled: string[] = [];
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+    try {
+      let version = 1;
+      serve("edit", true, {
+        [PAGE_PATH]: (_path, init) => {
+          if (init?.method === "PUT") {
+            version += 1;
+            return { checksum: "c2", landed: "file", present: [] };
+          }
+          return { ...taskDoc(), checksum: `c${String(version)}` };
+        },
+      });
+      renderApp("/d/eng/reflection/guides/deploying.md#s-aaaa1111");
+      const box = await secondBox();
+      expect(scrolled).toEqual(["s-aaaa1111"]);
+      const before = reads();
+      await userEvent.click(box);
+      await waitFor(() => {
+        expect(reads()).toBeGreaterThan(before);
+      });
+      await waitFor(() => {
+        expect(box).toBeEnabled();
+      });
+      expect(scrolled).toEqual(["s-aaaa1111"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("opens with a hash that is not encoded right", async () => {
+    serve("edit", true, { [PAGE_PATH]: () => taskDoc() });
+    renderApp("/d/eng/reflection/guides/deploying.md#%E4");
+    expect(await secondBox()).toBeVisible();
   });
 
   it("reads the page again and says so when it changed underneath", async () => {

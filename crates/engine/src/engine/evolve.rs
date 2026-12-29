@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_remote::digests::Digests;
 
 /// The domain names a sweep reads, built once per sweep by
 /// [`Engine::sweep_domain_names`].
@@ -165,6 +166,8 @@ impl Engine {
         p: &EvolveParams,
         scope: &crate::scope::Scope,
     ) -> Result<SweptFindings> {
+        // The clock is read only when the sweep is measured.
+        let started = crystalline_core::metrics::on().then(tokio::time::Instant::now);
         let hidden = self.hidden_for(scope).await?;
         let p = &self.localized(p, &hidden).await;
         let today = match p.today.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -210,6 +213,17 @@ impl Engine {
             }
             named
         };
+
+        // From here on this is a sweep, measured however it ends. The domain
+        // is named when the caller asked for exactly one, and only now that
+        // the name is known to be one of theirs.
+        let _measured = started.map(|started| {
+            let domain = match (p.domains.is_empty(), named.as_slice()) {
+                (false, [name]) => Some(name.clone()),
+                _ => None,
+            };
+            crate::timing::Measured::new("evolve sweep", domain, started)
+        });
 
         // A read-only domain's findings are findings nobody could act on, so
         // the sweep leaves it out, a named one included, and says which. They
@@ -1518,7 +1532,7 @@ impl Engine {
     /// What a domain owes its team origin, for `V009`, or `None` for a domain
     /// with no origin, no recorded origin state or no readable working tree.
     ///
-    /// Offline by construction: [`crate::origin::unshared_work`] walks the tree
+    /// Offline by construction: [`crate::origin::unshared_work_by`] walks the tree
     /// against the base snapshot and never probes the forge, so a sweep costs
     /// the same whether the machine is connected or on a train. The rule reads
     /// substantive changes only, which is the filter that helper applies.
@@ -1529,7 +1543,8 @@ impl Engine {
     /// one of them from before the write and the other from after, and answers
     /// a count for a delta that never existed.
     ///
-    /// The walk hashes every file of the domain, so it runs on the blocking
+    /// The walk stats every file of the domain and hashes the ones that changed
+    /// since the last one, all of them at first, so it runs on the blocking
     /// pool and the owned guard goes with it: a request that is dropped
     /// meanwhile leaves the lock taken until the walk ended. Never called with
     /// the sweep permit in hand, since this waits for the lock. A walk that
@@ -1539,12 +1554,15 @@ impl Engine {
         let Ok((_spec, root, state_dir)) = self.origin_spec_for_domain(name) else {
             return Ok(None);
         };
+        let walks = self.walks_of(name, &root, None);
         self.sweep_gate
             .run("walk", name, guard, move || {
-                origin::unshared_work(&root, &state_dir).map(|work| ShareFacts {
-                    unshared: work.count(),
-                    oldest_change: work.oldest_change_date(),
-                })
+                walks
+                    .run(|| origin::unshared_work_by(&root, &state_dir, Digests::Remembered))
+                    .map(|work| ShareFacts {
+                        unshared: work.count(),
+                        oldest_change: work.oldest_change_date(),
+                    })
             })
             .await
     }
@@ -1555,7 +1573,7 @@ impl Engine {
     ///
     /// [`Engine::share_facts`] narrowed to its count, which is what keeps the
     /// receipt's answer and the sweep's `V009` one reading: the same offline
-    /// walk ([`crate::origin::unshared_work`]) and the same
+    /// walk ([`crate::origin::unshared_work_by`]) and the same
     /// substantive-changes-only filter.
     ///
     /// Two things separate it from the sweep's version, and both are about
@@ -1570,9 +1588,10 @@ impl Engine {
     /// is no reason to speak. Taking the lock at all is what keeps the walk off
     /// a half-written pair (see [`Engine::share_facts`]).
     ///
-    /// **And it never runs on a runtime thread.** The walk reads and hashes
-    /// every file in the domain root, which is blocking I/O measured in
-    /// hundreds of milliseconds on a large or networked tree; run inline it
+    /// **And it never runs on a runtime thread.** The walk lists
+    /// every file in the domain root and hashes what changed, which is blocking
+    /// I/O measured in hundreds of milliseconds on a large or networked tree,
+    /// and far more the first time; run inline it
     /// would occupy a tokio worker and, with the guard held across it, queue a
     /// real share or the poller's pull behind a question about one sentence.
     /// The owned guard travels into the blocking task and is released with it,
@@ -1589,9 +1608,12 @@ impl Engine {
     pub(crate) async fn unshared_change_count(&self, name: &str) -> Option<u64> {
         let guard = self.origin_lock(name).try_lock_owned().ok()?;
         let (_spec, root, state_dir) = self.origin_spec_for_domain(name).ok()?;
+        let walks = self.walks_of(name, &root, None);
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            origin::unshared_work(&root, &state_dir).map(|work| work.count() as u64)
+            walks
+                .run(|| origin::unshared_work_by(&root, &state_dir, Digests::Remembered))
+                .map(|work| work.count() as u64)
         })
         .await
         .ok()?
@@ -1843,5 +1865,73 @@ fn truncation_in_scope(line: &str, families: &[Family], rules: &[&str]) -> bool 
                 && (rules.is_empty() || rules.contains(&info.id))
         }
         None => true,
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use crystalline_core::config::DomainEntry;
+    use crystalline_core::metrics;
+    use crystalline_index::TursoStore;
+
+    /// Sweep for each list of domains in turn over an engine that knows
+    /// `one` and `two`, and give the tags of every sweep measured.
+    async fn swept(domains: bool, asked: &[&[&str]]) -> Vec<Vec<(&'static str, String)>> {
+        let recording = metrics::testing::record_all(metrics::Options { domains });
+        let root = tempfile::tempdir().unwrap();
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let mut config = GlobalConfig::default();
+        for name in ["one", "two"] {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            config
+                .domains
+                .insert(name.to_string(), DomainEntry::file(dir));
+        }
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None);
+        for names in asked {
+            let params = EvolveParams {
+                domains: names.iter().map(|n| n.to_string()).collect(),
+                ..EvolveParams::default()
+            };
+            // An unknown name is an error, and no sweep.
+            let _ = engine
+                .evolve_findings(&params, &crate::scope::Scope::Unrestricted)
+                .await;
+        }
+        recording
+            .points("crystalline.job.duration")
+            .iter()
+            .map(|point| point.tags.clone())
+            .collect()
+    }
+
+    fn sweep(domain: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut tags = vec![("job", "evolve sweep".to_string())];
+        tags.extend(domain.map(|name| ("domain", name.to_string())));
+        tags
+    }
+
+    #[tokio::test]
+    async fn evolve_findings_names_the_domain_only_when_one_was_asked_for() {
+        assert_eq!(
+            swept(
+                true,
+                &[&["two"], &["two", "two"], &["one", "two"], &[], &["nobody"]]
+            )
+            .await,
+            [
+                sweep(Some("two")),
+                sweep(Some("two")),
+                sweep(None),
+                sweep(None)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn evolve_findings_keeps_the_domain_to_itself_without_the_option() {
+        assert_eq!(swept(false, &[&["two"]]).await, [sweep(None)]);
     }
 }

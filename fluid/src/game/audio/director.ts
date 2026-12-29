@@ -8,23 +8,25 @@
  * on `ambience` and the signature sounds (`audio/signature.ts`) on
  * `signature`:
  *
- * - **One-shots.** A step, a door, a portal's or a hatch's travel, a
- *   fault, a terminal; and on the signature bus the police box's wheeze
- *   (`box`, its take-off or its landing) and the five tones (`jump`, and
- *   `answer`, placed like a door; M4 C24, C25). A placed cue (a door, a
- *   fault, an answer) plays through a stereo panner at its pan into its
- *   bus, its voices scaled by its gain. The tones never overlap: an
+ * - **One-shots.** A step, a door, a portal's or a hatch's travel, a fault, a
+ *   terminal, a prop that was used, the escape hatch's latch or thud; and on
+ *   the signature bus the police box's wheeze (`box`, its take-off or its
+ *   landing) and the five tones (`jump`, and `answer`, placed like a door;
+ *   M4 C24, C25). A placed cue (a door, a
+ *   fault, a prop, an answer) plays through a stereo panner at its pan into
+ *   its bus, its voices scaled by its gain. The tones never overlap: an
  *   answer while they sound is dropped, a jump cuts them short. At most
- *   `VOICE_CAP` patches play at once, the drone and the ride's hum
- *   counted; one more drops the oldest step or fault first (a 30 ms fade),
- *   and only when none is left the oldest other one-shot. The drone and the
- *   hum are never dropped, and starting either makes room the same way. A
- *   placed shot's panner is disconnected as soon as the shot has ended.
- *   Noise plays from one seeded buffer per bus (the synth keeps a buffer
- *   per seed name, and a name per patch would keep fifteen two-second
- *   buffers for the context's life). While the context is not running the
- *   one-shots are dropped: its clock stands still, and everything
- *   scheduled on it would sound at once when it runs again.
+ *   `VOICE_CAP` patches play at once, the drone, the ride's hum, the
+ *   board's and the klaxon counted; one more drops the oldest step or fault
+ *   first (a 30 ms fade), and only when none is left the oldest other
+ *   one-shot. The drone, the hums and the klaxon are never dropped, and
+ *   starting one makes room the same way.
+ *   A placed shot's panner is disconnected as soon as the shot has ended.
+ *   Noise plays from one seeded buffer per bus (the synth keeps a buffer per
+ *   seed name, and a name per patch would keep fifteen two-second buffers for
+ *   the context's life). While the context is not running the one-shots are
+ *   dropped: its clock stands still, and everything scheduled on it would
+ *   sound at once when it runs again.
  * - **The drone.** One looping drone per room: a `room` cue with the
  *   ambience playing keeps it (whatever the seed), another cross-fades,
  *   the old one fading out over `CROSSFADE_S` while the new one fades in
@@ -38,6 +40,24 @@
  *   the same call as the `arrive`, so the chime plays if a `room` cue comes
  *   before the next microtask, and a ride that ends without landing (a
  *   failed stop, a load error, a new place) stops its hum in silence.
+ * - **The hoverboard.** `hover` on plays a swell and starts the board's
+ *   hum (a looping patch) in a slot of its own, `off` plays the swell down
+ *   and fades the hum out over `HOVER_FADE_S`. Asking for what already is
+ *   does nothing, and a room or a lift ride leaves it alone. Like the
+ *   drone it is remembered while there is no context, and starts once an
+ *   unlock makes one.
+ * - **The escape hatch.** `escape` open plays the latch and starts the
+ *   klaxon (a looping patch) in a slot of its own, however often it is asked;
+ *   `escape` shut fades it out over `RIDE_FADE_S` and plays the thud, and
+ *   `klaxon` off fades it out alone. A `room` cue leaves it, since a text
+ *   change sends one while the hatch stays open. Like the board's hum it is
+ *   remembered while there is no context. The thud is scheduled for when the
+ *   lid meets the wall, so opening again and `klaxon` off drop it as well.
+ *   With `tones` the five tones play too, placed, and cut any still
+ *   sounding, so that they start with the light dome's lamps.
+ * - **A terminal's dial.** A `terminal` cue with `dial` plays the dial burst
+ *   on the `modem` bus beside the beep, at most once per
+ *   `DIAL_BURST_QUIET_MS` of the context's time.
  * - **The modem.** `dial` plays the launch's dial-in (`audio/modem.ts`,
  *   M4 C26) on the `modem` bus and answers its stop, which fades it out
  *   over `DIAL_FADE_S`; `carrier` plays the hang-up on a drop and a short
@@ -67,25 +87,45 @@ import type { AudioNodeLike } from "./context";
 import type { Ambience, Cue, SoundSink } from "./cues";
 import {
   doorPatch,
+  escapePatch,
   faultPatch,
   gravityPatch,
   hatchPatch,
+  hoverPatch,
+  hoverStartPatch,
+  klaxonPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
 } from "./effects";
 import type { Bus, Mixer } from "./mixer";
-import { handshakePatch, hangupPatch, reconnectPatch } from "./modem";
+import {
+  DIAL_BURST_QUIET_MS,
+  dialBurstPatch,
+  handshakePatch,
+  hangupPatch,
+  reconnectPatch,
+} from "./modem";
 import type { Patch } from "./patch";
 import { landingPatch, takeoffPatch, tonesPatch } from "./signature";
 import { playPatch, type PlayingPatch } from "./synth";
 
-/** The most patches that play at once, the drone and the ride's hum counted. */
+/**
+ * The most patches that play at once, the drone, the two hums and the klaxon
+ * counted.
+ */
 export const VOICE_CAP = 24;
 
-/** How fast the ride's hum falls silent when the ride arrives. */
+/**
+ * How fast the ride's hum falls silent when the ride arrives, and the klaxon
+ * when the hatch is shut or left.
+ */
 export const RIDE_FADE_S = 0.04;
+
+/** How fast the board's hum falls silent when the player gets off: as they sink. */
+export const HOVER_FADE_S = 0.5;
 
 /** How fast the dial-in falls silent when its screen is skipped or done. */
 export const DIAL_FADE_S = 0.04;
@@ -100,7 +140,10 @@ export interface Director extends SoundSink {
   suspend(): void;
   /** Resumes the context after a suspend. */
   resume(): void;
-  /** From a gesture: unlocks the context, starting the room's drone if owed. */
+  /**
+   * From a gesture: unlocks the context, starting the room's drone, the
+   * board's hum and the klaxon if owed.
+   */
   unlock(): void;
   /** Stops every sound, drops the listeners and closes the mixer. */
   dispose(): void;
@@ -134,7 +177,20 @@ export function createDirector(mixer: Mixer): Director {
   /** The room's ambience and seed, kept when there is no context. */
   let wanted: { ambience: Ambience; seed: number } | null = null;
   let drone: { ambience: Ambience; playing: PlayingPatch } | null = null;
+  /** The lift ride's hum. */
   let hum: PlayingPatch | null = null;
+  /** Whether the player is on the board, kept when there is no context. */
+  let hovering = false;
+  /** The board's hum. */
+  let glide: PlayingPatch | null = null;
+  /** Whether the escape hatch is open, kept when there is no context. */
+  let alarming = false;
+  /** The klaxon. */
+  let klaxon: PlayingPatch | null = null;
+  /** The thud of a lid that was shut, until it has sounded. */
+  let thud: PlayingPatch | null = null;
+  /** When the last terminal's dial played, in context seconds. */
+  let burstAt = -Infinity;
   /** The five tones while they sound (a jump's or an answer's). */
   let tones: PlayingPatch | null = null;
   /** The dial-in while it sounds. */
@@ -144,7 +200,11 @@ export function createDirector(mixer: Mixer): Director {
   /** Whether the host suspended the sound (the pause, a hidden tab). */
   let quiet = false;
 
-  const held = () => (drone === null ? 0 : 1) + (hum === null ? 0 : 1);
+  const held = () =>
+    (drone === null ? 0 : 1) +
+    (hum === null ? 0 : 1) +
+    (glide === null ? 0 : 1) +
+    (klaxon === null ? 0 : 1);
 
   /** Drops the oldest step or fault, else the oldest one-shot. */
   const evict = () => {
@@ -227,15 +287,15 @@ export function createDirector(mixer: Mixer): Director {
   };
 
   /**
-   * The five tones, for a jump or an answer (M4 C24, C25). An answer while
-   * tones still sound is dropped (a console left and come straight back
-   * to, a second console in the room), so the motif never overlaps
-   * itself; a jump cuts sounding tones short (`evict`'s fade) and plays its
-   * own.
+   * The five tones, for a jump, an answer or the light dome (M4 C24, C25).
+   * An answer while tones still sound is dropped (a console left and come
+   * straight back to, a second console in the room), so the motif never
+   * overlaps itself; a jump and the dome, which must be in step with its
+   * lamps, `cut` sounding tones short (`evict`'s fade) and play their own.
    */
-  const playTones = (options: ShotOptions, jump: boolean) => {
+  const playTones = (options: ShotOptions, cut: boolean) => {
     if (tones !== null) {
-      if (!jump) return;
+      if (!cut) return;
       tones.stop();
       tones = null;
     }
@@ -290,6 +350,71 @@ export function createDirector(mixer: Mixer): Director {
     hum = start(ridePatch("depart"), "effects");
   };
 
+  /** Starts the board's hum when it is owed and there is a context. */
+  const startGlide = () => {
+    if (disposed || !hovering || glide !== null || mixer.ctx === null) return;
+    makeRoom();
+    glide = start(hoverPatch(), "effects");
+  };
+
+  const hover = (on: boolean) => {
+    if (on === hovering) return;
+    hovering = on;
+    shot(hoverStartPatch(on));
+    if (on) startGlide();
+    else {
+      glide?.stop(HOVER_FADE_S);
+      glide = null;
+    }
+  };
+
+  /** Starts the klaxon when it is owed and there is a context. */
+  const startKlaxon = () => {
+    if (disposed || !alarming || klaxon !== null || mixer.ctx === null) return;
+    makeRoom();
+    klaxon = start(klaxonPatch(), "effects");
+  };
+
+  const stopKlaxon = () => {
+    alarming = false;
+    klaxon?.stop(RIDE_FADE_S);
+    klaxon = null;
+  };
+
+  /** Drops the thud of a lid that is on its way to the wall. */
+  const dropThud = () => {
+    thud?.stop();
+    thud = null;
+  };
+
+  /** Space at the escape hatch: its lid turned to open or to shut. */
+  const escape = (c: Extract<Cue, { kind: "escape" }>) => {
+    const at = { pan: c.pan, gain: c.gain };
+    dropThud();
+    if (!c.open) {
+      stopKlaxon();
+      const playing: PlayingPatch | null = shot(escapePatch(false), {
+        ...at,
+        onEnd: () => {
+          if (thud === playing) thud = null;
+        },
+      });
+      thud = playing;
+      return;
+    }
+    shot(escapePatch(true), at);
+    alarming = true;
+    startKlaxon();
+    if (c.tones) playTones(at, true);
+  };
+
+  /** A terminal's dial, unless one played a short while ago. */
+  const burst = () => {
+    const now = mixer.ctx?.currentTime ?? 0;
+    if (now - burstAt < DIAL_BURST_QUIET_MS / 1000) return;
+    if (shot(dialBurstPatch(), { bus: "modem" }) !== null) burstAt = now;
+  };
+
   const cue = (c: Cue) => {
     if (disposed) return;
     switch (c.kind) {
@@ -312,9 +437,23 @@ export function createDirector(mixer: Mixer): Director {
         return;
       case "terminal":
         shot(terminalPatch());
+        if (c.dial) burst();
+        return;
+      case "escape":
+        escape(c);
+        return;
+      case "klaxon":
+        stopKlaxon();
+        dropThud();
         return;
       case "gravity":
         shot(gravityPatch(c.on));
+        return;
+      case "hover":
+        hover(c.on);
+        return;
+      case "prop":
+        shot(propPatch(c.sound), { pan: c.pan, gain: c.gain });
         return;
       case "ride":
         ride(c.phase);
@@ -340,6 +479,8 @@ export function createDirector(mixer: Mixer): Director {
     if (disposed) return;
     mixer.unlock();
     startDrone();
+    startGlide();
+    startKlaxon();
   };
 
   // Not while the host keeps it quiet: a click on the pause screen must
@@ -410,11 +551,18 @@ export function createDirector(mixer: Mixer): Director {
       for (const s of shots) s.playing.stop();
       drone?.playing.stop();
       hum?.stop();
+      glide?.stop();
+      klaxon?.stop();
       for (const panner of panners) panner.disconnect();
       panners.clear();
       shots = [];
       drone = null;
       hum = null;
+      hovering = false;
+      glide = null;
+      alarming = false;
+      klaxon = null;
+      thud = null;
       tones = null;
       dialing = null;
       wanted = null;

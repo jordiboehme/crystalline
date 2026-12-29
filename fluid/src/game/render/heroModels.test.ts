@@ -22,14 +22,16 @@ import {
   placeMesh,
   placeParts,
   positions,
+  sameTriangles,
   recordingKitAt,
   upwardFaceAt,
   worstWinding,
   type Part,
 } from "./modelChecks";
-import { buildHero, buildHeroMesh } from "./models/heroes";
+import { poseKey } from "./models/common";
+import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
-import { HERO_BANK } from "./models/heroes/common";
+import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
 import { FLOOR_TOP, WALL_TOP } from "./models/props/common";
 
 const EPS = 1e-4;
@@ -246,6 +248,57 @@ describe("hero models", () => {
     );
     expect(mesh.count).toBeGreaterThan(body.count);
     expect(mesh.count / 3).toBeLessThan(4000);
+  });
+
+  it("draws the hoverboard and the flying cloud once, as a mover, at every turn", () => {
+    // Mutation caught: a hero drawn twice (instanced and as a mover) or
+    // not at all, or a mover built off its anchor or its turn.
+    expect([...WHOLE_MOVERS].sort()).toEqual(["flying-cloud", "hoverboard"]);
+    for (const kind of WHOLE_MOVERS) {
+      const { mesh } = buildRecorded(kind, 0);
+      const instanced = buildHeroMesh(kind, 0, LOOK);
+      expect(instanced.count, kind).toBe(0);
+      for (let t = 0; t < 4; t++) {
+        const { hero, at } = heroAt(kind, 0, t);
+        const movers = buildHeroMovers(hero, 7, LOOK);
+        const label = `${kind} t${String(t)}`;
+        expect(
+          movers.map((m) => m.key),
+          label,
+        ).toEqual([poseKey("heroes", 7)]);
+        const [m] = movers;
+        expect(m, label).toMatchObject({
+          part: "prop",
+          fixture: -1,
+          travel: 0,
+          rest: 1,
+          swing: 0,
+          bank: 0,
+          pivot: [at[0], heroLift(kind), at[2]],
+        });
+        expect(
+          sameTriangles(
+            [placeMesh(instanced, t, at), ...movers.map((x) => x.mesh)],
+            [placeMesh(mesh, t, at)],
+          ),
+          label,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("gives every other hero its whole mesh and no prop mover", () => {
+    // Mutation caught: a third kind emptied, or the police box's leaves
+    // keyed or posed as a prop.
+    for (const kind of HERO_KINDS) {
+      if (WHOLE_MOVERS.has(kind)) continue;
+      const { hero } = heroAt(kind, 0, 0);
+      expect(buildHeroMesh(kind, 0, LOOK).count, kind).toBeGreaterThan(0);
+      const parts = buildHeroMovers(hero, 0, LOOK).map((m) => m.part);
+      expect(parts, kind).toEqual(
+        kind === "police-box" ? ["wing", "wing"] : [],
+      );
+    }
   });
 
   it("refuses a variant the catalogue does not have", () => {

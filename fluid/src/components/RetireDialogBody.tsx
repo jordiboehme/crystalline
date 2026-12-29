@@ -20,7 +20,7 @@
  * it, and conflict resolution belongs to the editor, not to a delete.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
@@ -40,21 +40,15 @@ import {
 } from "../api/search";
 import { deleteEngram, retireEngram } from "../api/writes";
 import { plural } from "../format";
-import { isRetired } from "../lifecycle";
+import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramsRoute } from "../paths";
 import { RETIREMENT_STATUSES } from "../retirement";
 import type { RetireDialogProps } from "./RetireDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useReturnFocus } from "../useReturnFocus";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
-
-const FIELD_CLASSES =
-  "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
-
-const LABEL_CLASSES =
-  "text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400";
-
-const BUTTON_CLASSES =
-  "rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** A successor as the picker holds it: enough to submit and enough to show. */
 interface Successor {
@@ -66,8 +60,10 @@ export default function RetireDialogBody({
   engram,
   backlinks,
   canDelete = true,
+  opener,
   onClose,
 }: RetireDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string>(RETIREMENT_STATUSES[0]);
@@ -101,7 +97,7 @@ export default function RetireDialogBody({
   };
   const titles = useQuery({
     queryKey: titleMatchesKey(term),
-    queryFn: () => fetchSearch(request, 1),
+    queryFn: () => fetchSearch(request, 1, false),
     // Only while a successor is being looked for: no lookup for a status
     // that carries no successor field at all.
     enabled: status === "superseded" && term !== "",
@@ -112,7 +108,7 @@ export default function RetireDialogBody({
     (hit) => hit.permalink !== engram.permalink,
   );
 
-  const retire = useMutation({
+  const retire = useMutationOnce({
     mutationFn: () =>
       retireEngram(engram.domain, {
         permalink: engram.permalink,
@@ -175,10 +171,11 @@ export default function RetireDialogBody({
     },
   });
 
-  const remove = useMutation({
+  const remove = useMutationOnce({
     mutationFn: () =>
       deleteEngram(engram.domain, engram.permalink, engram.checksum ?? ""),
     onSuccess: () => {
+      skip();
       onClose();
       queryClient.removeQueries({
         queryKey: engramDetailKey(engram.domain, engram.permalink),
@@ -217,7 +214,10 @@ export default function RetireDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Retire {engram.title}
           </Dialog.Title>
@@ -241,6 +241,7 @@ export default function RetireDialogBody({
                 setConfirmingDelete(false);
               }}
               onDelete={() => {
+                if (remove.isPending) return;
                 remove.mutate();
               }}
             />
@@ -256,7 +257,7 @@ export default function RetireDialogBody({
               }}
             >
               <fieldset className="flex flex-col gap-1 text-sm">
-                <legend className={LABEL_CLASSES}>Status</legend>
+                <legend className="mb-1">Status</legend>
                 {RETIREMENT_STATUSES.map((value) => (
                   <label key={value} className="flex items-center gap-2">
                     <input
@@ -277,10 +278,16 @@ export default function RetireDialogBody({
               </fieldset>
               {status === "superseded" && (
                 <div className="flex flex-col gap-1 text-sm">
+                  {titles.error && (
+                    <ProblemNotice
+                      error={titles.error}
+                      message="The engrams could not be searched."
+                    />
+                  )}
                   <label className="flex flex-col gap-1">
-                    <span className={LABEL_CLASSES}>Successor</span>
+                    <span>Successor</span>
                     <input
-                      className={FIELD_CLASSES}
+                      className={`w-full ${FIELD}`}
                       value={successorQuery}
                       onChange={(event) => {
                         setSuccessorQuery(event.target.value);
@@ -321,10 +328,10 @@ export default function RetireDialogBody({
               )}
               <div className="flex items-end gap-2">
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className={LABEL_CLASSES}>Valid to</span>
+                  <span>Valid to</span>
                   <input
                     type="date"
-                    className={FIELD_CLASSES}
+                    className={`w-full ${FIELD}`}
                     value={validTo}
                     onChange={(event) => {
                       // Temporal semantics: an empty date IS the unbounded
@@ -369,18 +376,19 @@ export default function RetireDialogBody({
                 ) : (
                   <span />
                 )}
-                <div className="flex gap-2">
+                <div className="ml-auto flex gap-2">
                   <button
                     type="button"
                     onClick={onClose}
-                    className={BUTTON_CLASSES}
+                    className={BUTTON.secondary}
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={blocked || retire.isPending}
-                    className={BUTTON_CLASSES}
+                    disabled={blocked}
+                    {...waiting(retire.isPending)}
+                    className={BUTTON.primary}
                   >
                     Retire engram
                   </button>
@@ -406,7 +414,7 @@ function DeleteWarning({
   onKeepIt,
   onDelete,
 }: {
-  backlinks: Backlink[];
+  backlinks: Backlink[] | Error | null;
   inboundCount: number;
   pending: boolean;
   onKeepIt: () => void;
@@ -414,38 +422,49 @@ function DeleteWarning({
 }) {
   return (
     <div className="mt-3 flex flex-col gap-3">
-      <p className="text-sm">
-        {plural(
-          backlinks.length,
-          "reference into this engram would break",
-          "references into this engram would break",
-        )}
-        :
-      </p>
-      <ul className="flex flex-col gap-1 text-sm">
-        {backlinks.map((backlink) => (
+      {Array.isArray(backlinks) ? (
+        <p className="text-sm">
+          {plural(
+            backlinks.length,
+            "reference into this engram would break",
+            "references into this engram would break",
+          )}
+          :
+        </p>
+      ) : backlinks ? (
+        <ProblemNotice
+          error={backlinks}
+          message="The links into this engram could not be read."
+        />
+      ) : (
+        <p className="text-sm">Reading the links into this engram</p>
+      )}
+      <ul className="flex flex-col gap-1 text-sm break-words">
+        {(Array.isArray(backlinks) ? backlinks : []).map((backlink) => (
           <li
             key={`${backlink.node.domain}/${backlink.node.permalink}`}
-            className={isRetired(backlink.node.status) ? "opacity-60" : ""}
+            className={
+              isRetired(backlink.node.status) ? RETIRED_CLASS : undefined
+            }
           >
             {backlink.node.title}
           </li>
         ))}
       </ul>
-      {inboundCount > backlinks.length && (
+      {Array.isArray(backlinks) && inboundCount > backlinks.length && (
         <p className="text-xs text-slate-500 dark:text-slate-400">
           and more across the index: {inboundCount} inbound references counted
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onKeepIt} className={BUTTON_CLASSES}>
+        <button type="button" onClick={onKeepIt} className={BUTTON.secondary}>
           Keep it
         </button>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={onDelete}
-          className="rounded border border-red-400 bg-red-50 px-3 py-1 text-sm text-red-900 hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+          className={BUTTON.destructive}
         >
           Delete permanently
         </button>

@@ -94,6 +94,9 @@ zip = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# Sends the metrics (metrics.rs); what is measured lives in crystalline-core.
+opentelemetry_sdk = { workspace = true }
+opentelemetry-otlp = { workspace = true }
 futures = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }

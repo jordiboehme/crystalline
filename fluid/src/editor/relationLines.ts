@@ -395,7 +395,8 @@ function continuesBullet(line: string): boolean {
   if (trimmed === "" || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
     return false;
   }
-  if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+  // Why `[^`]*` and not `.*`: see `fenceMarker` in manifestProse.ts.
+  if (/^(?:`{3,}(?![^`]*`)|~{3,})/.test(trimmed)) {
     return false;
   }
   return !(

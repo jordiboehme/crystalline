@@ -12,12 +12,12 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GitHubConfig, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::mcp::McpServer;
 use rmcp::RoleClient;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -95,13 +95,18 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                // `remove_domain` sweeps the overlay journal, and the sweep is a
-                // recursive delete: it belongs inside the temp directory like
-                // everything else this harness writes.
-                .with_state_dir(root.join("state"))
-                .with_read_only(read_only),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            // `remove_domain` sweeps the overlay journal, and the sweep is a
+            // recursive delete: it belongs inside the temp directory like
+            // everything else this harness writes.
+            .with_state_dir(root.join("state"))
+            .with_read_only(read_only),
         );
         engine.sync(None).await.unwrap();
         Harness {
@@ -114,7 +119,7 @@ impl Harness {
     async fn connect(
         &self,
     ) -> (
-        RunningService<RoleClient, ()>,
+        RunningService<RoleClient, ClientConfig>,
         RunningService<rmcp::RoleServer, McpServer>,
     ) {
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
@@ -125,7 +130,7 @@ impl Harness {
             tokio::spawn(
                 async move { rmcp::serve_server(McpServer::new(engine), server_io).await },
             );
-        let client = rmcp::serve_client((), client_io).await.unwrap();
+        let client = rmcp::serve_client(named_client(), client_io).await.unwrap();
         let server = server_task.await.unwrap().unwrap();
         (client, server)
     }
@@ -137,7 +142,7 @@ impl Harness {
     async fn connect_http(
         &self,
     ) -> (
-        RunningService<RoleClient, ()>,
+        RunningService<RoleClient, ClientConfig>,
         RunningService<rmcp::RoleServer, McpServer>,
     ) {
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
@@ -145,10 +150,21 @@ impl Harness {
         let server_task = tokio::spawn(async move {
             rmcp::serve_server(McpServer::new_http(engine), server_io).await
         });
-        let client = rmcp::serve_client((), client_io).await.unwrap();
+        let client = rmcp::serve_client(named_client(), client_io).await.unwrap();
         let server = server_task.await.unwrap().unwrap();
         (client, server)
     }
+}
+
+/// The name and the version of the clients a [`Harness`] connects.
+const CLIENT: [&str; 2] = ["tools-test", "1.2.3"];
+
+/// A client that says who it is. One that does not carries the name of the
+/// MCP library, which is the writer of nothing.
+fn named_client() -> ClientConfig {
+    let mut info = ClientConfig::default();
+    info.client_info = rmcp::model::Implementation::new(CLIENT[0], CLIENT[1]);
+    info
 }
 
 /// Call a tool, returning its JSON body on success.
@@ -1299,6 +1315,8 @@ async fn list_domains_carries_name_fields_as_uniform_toon_columns() {
             "the tabular header names every column, {column} included: {header}"
         );
     }
+    // Only the JSON API says whether a domain has a MANIFEST.
+    assert!(!text.contains("has_manifest"), "{text}");
 }
 
 /// The `configure` tool's `set` and `unset` inputs must advertise the plain
@@ -6604,7 +6622,7 @@ async fn annotation_server(read_only: bool) -> McpServer {
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, None).with_read_only(read_only),
+        Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None).with_read_only(read_only),
     );
     McpServer::new(engine)
 }
@@ -7026,7 +7044,7 @@ async fn provision_allow_then_status_flow() {
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -7112,7 +7130,7 @@ async fn provision_skip_over_mcp_reconciles_and_status_shows_the_artifact_off() 
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -7267,7 +7285,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     let config_path = tmp.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(config_path),
@@ -7559,10 +7577,7 @@ async fn write_engram_records_the_connected_client_as_generated_by() {
     .await
     .unwrap();
 
-    let expected = {
-        let info = rmcp::model::ClientConfig::default().client_info;
-        format!("{}/{}", info.name, info.version)
-    };
+    let expected = CLIENT.join("/");
     let text = std::fs::read_to_string(h.root.join("eng/provenance.md")).unwrap();
     assert!(
         text.contains(&format!("generated: {{ by: {expected}, at: ")),
@@ -7672,10 +7687,7 @@ async fn write_engram_records_the_reported_model() {
     .await
     .unwrap();
 
-    let expected = {
-        let info = rmcp::model::ClientConfig::default().client_info;
-        format!("{}/{}", info.name, info.version)
-    };
+    let expected = CLIENT.join("/");
     let text = std::fs::read_to_string(h.root.join("eng/with-a-model.md")).unwrap();
     assert!(
         text.contains(&format!(
@@ -7820,10 +7832,7 @@ async fn a_write_without_a_model_emits_the_two_key_provenance_block() {
     .await
     .unwrap();
 
-    let expected = {
-        let info = rmcp::model::ClientConfig::default().client_info;
-        format!("{}/{}", info.name, info.version)
-    };
+    let expected = CLIENT.join("/");
     let text = std::fs::read_to_string(h.root.join("eng/silent.md")).unwrap();
     assert!(
         text.contains(&format!("generated: {{ by: {expected}, at: ")),

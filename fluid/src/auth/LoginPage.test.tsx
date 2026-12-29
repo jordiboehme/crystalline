@@ -5,6 +5,7 @@
  * paraphrased into a house message that says less.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,6 +20,7 @@ import {
   renderApp,
   userFixture,
 } from "../test/harness";
+import { defined } from "../test/assert";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -29,6 +31,22 @@ vi.mock("../api/client", async (importOriginal) => {
     setCsrfToken: vi.fn(),
   };
 });
+
+/** The client the app built, for the test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
+});
+
+/** What the app keeps about every change it has sent. */
+function kept(): string {
+  return JSON.stringify(built.client?.getMutationCache().getAll() ?? []);
+}
 
 const apiMock = vi.mocked(api);
 const setCsrfTokenMock = vi.mocked(setCsrfToken);
@@ -275,6 +293,40 @@ describe("the login screen", () => {
     ).toBeVisible();
   });
 
+  it("never lets the password into the mutation cache", async () => {
+    let refuse = true;
+    const whileSent: string[] = [];
+    serve({
+      "/auth/me": () =>
+        refuse ? meResponse() : meResponse({ user: userFixture() }),
+      "/auth/login": (): LoginResponse => {
+        whileSent.push(kept());
+        if (refuse) {
+          throw new ApiProblem(401, "unauthorized", "the password is wrong");
+        }
+        return { csrf: "sess", user: userFixture() };
+      },
+      "/domains": domainsResponse,
+    });
+    renderApp("/login");
+    const user = await signIn();
+    await screen.findByText("the password is wrong");
+    expect(kept()).toContain("the password is wrong");
+    expect(kept()).not.toContain("hunter2");
+
+    refuse = false;
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("heading", { name: "Home" });
+    expect(whileSent).toHaveLength(2);
+    expect(whileSent.join("") + kept()).not.toContain("hunter2");
+    // The second try sent it again.
+    const bodies = apiMock.mock.calls
+      .filter(([path]) => path === "/auth/login")
+      .map(([, init]) => init?.body);
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(bodies[0]).toContain("hunter2");
+  });
+
   it("does not re-probe the identity when login itself is refused", async () => {
     serve({
       "/auth/me": () => meResponse(),
@@ -296,7 +348,7 @@ describe("the login screen", () => {
     expect(probeCount()).toBe(1);
   });
 
-  it("disables the submit button while the attempt is in flight", async () => {
+  it("Log in stays focused while it runs and sends once", async () => {
     let release = () => {};
     const pending = new Promise<never>((_resolve, reject) => {
       release = () => {
@@ -309,18 +361,42 @@ describe("the login screen", () => {
       "/auth/me": () => meResponse(),
       "/auth/login": () => pending,
     });
+    const sent = () =>
+      apiMock.mock.calls.filter(([path]) => path === "/auth/login").length;
 
     renderApp("/login");
-    await signIn();
-
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Name"), "ada");
+    const password = screen.getByLabelText("Password");
+    await user.type(password, "hunter2");
     const submit = screen.getByRole("button", { name: "Log in" });
-    await waitFor(() => {
-      expect(submit).toBeDisabled();
+    submit.focus();
+    // Twice before the page is drawn again, then twice while it waits.
+    const form = defined(submit.closest("form") ?? undefined, "form");
+    act(() => {
+      form.requestSubmit();
+      form.requestSubmit();
     });
+    await waitFor(() => {
+      expect(submit).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(submit).toHaveFocus();
+    await user.keyboard("{Enter}{Enter}");
+    // Enter in a field sends the form too.
+    await user.type(password, "{Enter}");
+    expect(sent()).toBe(1);
 
+    submit.focus();
     release();
     await waitFor(() => {
-      expect(submit).toBeEnabled();
+      expect(submit).not.toHaveAttribute("aria-disabled");
+    });
+    expect(submit).toHaveFocus();
+    expect(submit).toBeEnabled();
+    // And it sends again.
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(sent()).toBe(2);
     });
   });
 

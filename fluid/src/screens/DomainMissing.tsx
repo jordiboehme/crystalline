@@ -12,8 +12,9 @@ import {
   fetchReflectionDomains,
 } from "../api/reflectionDomains";
 import { Loading } from "../components/Loading";
-import { CHROME_LINK } from "../components/primitives";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
 import { reflectionRoute } from "../paths";
+import { usePageTitle } from "../usePageTitle";
 
 /**
  * A domain whose engrams this caller cannot read. For a person with
@@ -46,19 +47,34 @@ export function MissingOrReflection({ domain }: { domain: string }) {
   ) {
     return <Navigate to={reflectionRoute(domain)} replace />;
   }
+  // Without the listing, "not registered" would be a guess: for a person who
+  // reads only the Reflection the domain exists.
+  if (listing.data === undefined && listing.error) {
+    return (
+      <ProblemNotice
+        error={listing.error}
+        message="The domain could not be read."
+        className={PROBLEM_BOX}
+      />
+    );
+  }
   return <DomainNotFound domain={domain} />;
 }
 
 /** The wrong-address screen, which is not the same thing as an empty domain. */
 function DomainNotFound({ domain }: { domain: string }) {
+  usePageTitle("Not found");
   return (
     <div className="flex flex-col items-start gap-3">
       <h1 className="text-display">Domain not found</h1>
       <p className="text-sm">
         No domain named {`"${domain}"`} is registered on this instance.
       </p>
-      <Link to="/" className={`text-sm ${CHROME_LINK}`}>
-        See the domains that are
+      <Link
+        to="/"
+        className="text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+      >
+        All domains
       </Link>
     </div>
   );

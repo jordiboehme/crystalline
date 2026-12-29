@@ -118,6 +118,18 @@ describe("crtLines", () => {
     ]);
   });
 
+  it("reads the section below a line that only looks like a fence", () => {
+    // Mutation caught: a run of three backticks taken for a fence although
+    // the same line closes it, which turns the rest of the page into code.
+    const { lines } = crtLines("```make``` builds it\n\n## Below\n\nText");
+    expect(lines).toContainEqual(l("heading", "Below"));
+    expect(lines.some((x) => x.kind === "code")).toBe(false);
+    // A real fence still opens, with a longer run and with a tag.
+    expect(crtLines("````md\n## not\n````").lines).toEqual([
+      l("code", "## not"),
+    ]);
+  });
+
   it("turns a mermaid or plantuml fence into one diagram note", () => {
     const md = [
       "```mermaid",

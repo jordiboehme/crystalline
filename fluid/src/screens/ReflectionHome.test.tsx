@@ -3,9 +3,11 @@
  * page, the redirect a person with knowledge none gets from every engram address, and the
  * notice that sends a reader to the instance where the Reflection lives.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
@@ -16,6 +18,7 @@ import {
   renderApp,
   userFixture,
 } from "../test/harness";
+import { RETIRED_CLASS } from "../lifecycle";
 
 vi.setConfig({ testTimeout: 15000 });
 
@@ -754,11 +757,77 @@ describe("the Reflection home", () => {
     );
     expect(
       screen.getByText(
-        "Asked for semantic, ran as text: the pages are not embedded yet.",
+        "1 hit. Searched by words only. Search by meaning is not available right now.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/r:0b1c2d3e/)).toBeNull();
     expect(screen.queryByText(/checked in March/)).toBeNull();
+  });
+
+  it("shows a hit's text without its Markdown and marks the searched words", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": () => ({
+        domain: "eng",
+        query: "night",
+        mode: "text",
+        total: 1,
+        page: 1,
+        limit: 20,
+        count: 1,
+        hits: [
+          {
+            path: "a.md",
+            title: "A",
+            section: "_top",
+            heading: "",
+            snippet:
+              "> [!NOTE] > Read this. - [ ] check the pump | Shift | State | | --- | --- | | **Night** | :status[Done]{green} |",
+          },
+        ],
+      }),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const mark = await screen.findByText("Night", { selector: "mark" });
+    expect(mark.closest("p")).toHaveTextContent(
+      /^Read this\. check the pump Shift State Night Done$/,
+    );
+  });
+
+  it("says that a search runs, and its count in a status region that was there before", async () => {
+    let land: (value: unknown) => void = () => undefined;
+    asEditor({
+      "/domains/eng/reflection/search": () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    await screen.findByText("Searching the Reflection");
+    // The empty region that the answer will be said in.
+    const regions = screen.getAllByRole("status");
+    land({
+      domain: "eng",
+      query: "night",
+      mode: "hybrid",
+      total: 1,
+      page: 1,
+      limit: 20,
+      count: 1,
+      hits: [
+        {
+          path: "a.md",
+          title: "A",
+          section: "_top",
+          heading: "",
+          snippet: "Intro.",
+        },
+      ],
+    });
+    const count = await screen.findByText(
+      "1 hit, ranked by words and meaning.",
+    );
+    expect(regions).toContain(count.closest('[role="status"]'));
+    expect(screen.queryByText("Searching the Reflection")).toBeNull();
   });
 
   it("links a hit on the intro to the page's top and pages through a long answer", async () => {
@@ -787,16 +856,19 @@ describe("the Reflection home", () => {
       "href",
       "/d/eng/reflection/a.md#s-_top",
     );
-    expect(screen.getByText("25 hits, ranked by hybrid.")).toBeVisible();
+    expect(
+      screen.getByText("25 hits, ranked by words and meaning."),
+    ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20&page=2",
+        {},
       );
     });
   });
 
-  it("finds a retired page and draws it faded, with the word", async () => {
+  it("finds a retired page and sets it apart, with the word", async () => {
     asEditor({
       "/domains/eng/reflection/search": () => ({
         domain: "eng",
@@ -812,7 +884,7 @@ describe("the Reflection home", () => {
             title: "Old",
             section: "_top",
             heading: "",
-            snippet: "x",
+            snippet: "the old rounds",
             retired: true,
           },
           {
@@ -820,17 +892,22 @@ describe("the Reflection home", () => {
             title: "New",
             section: "_top",
             heading: "",
-            snippet: "y",
+            snippet: "the new rounds",
           },
         ],
       }),
     });
     renderApp("/d/eng/reflection?q=night");
     const old = await screen.findByRole("link", { name: "Old" });
-    expect(old.closest("li")?.className).toContain("opacity-60");
+    expect(old.closest("li")).toHaveClass(RETIRED_CLASS);
+    expect(old.closest("li")?.className).not.toContain("opacity-");
     expect(old.closest("li")).toHaveTextContent("retired");
     const fresh = screen.getByRole("link", { name: "New" });
-    expect(fresh.closest("li")?.className ?? "").not.toContain("opacity-60");
+    expect(fresh.closest("li")).not.toHaveClass("italic");
+    // The text under a retired title has the row's ink, no brighter one.
+    const line = (text: string) => screen.getByText(text).closest("p");
+    expect(line("the old rounds")?.className).not.toMatch(/text-(?:slate|ink)/);
+    expect(line("the new rounds")).toHaveClass("text-slate-600");
   });
 
   it("says once where a Reflection that lives elsewhere is", async () => {
@@ -999,6 +1076,12 @@ describe("the Reflection home, fix round 1", () => {
     });
   }
 
+  function searches(): number {
+    return apiMock.mock.calls.filter(([path]) =>
+      path.startsWith("/domains/eng/reflection/search"),
+    ).length;
+  }
+
   it("says what a pending Reflection waits for when it may not name the engrams", async () => {
     asContributor({
       "/domains/eng/reflection": () =>
@@ -1080,20 +1163,27 @@ describe("the Reflection home, fix round 1", () => {
   it("says no page matches when the answer is empty", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(0, []) });
     renderApp("/d/eng/reflection?q=night");
-    expect(await screen.findByText("No page matches.")).toBeVisible();
+    const none = await screen.findByText("No page matches.");
+    expect(none).toBeVisible();
+    expect(none.closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByText(/hits?, ranked by/)).toBeNull();
   });
 
-  it("offers no previous page on the first page and no next page on the last", async () => {
+  it("keeps both buttons on the first page, with the way back off", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night");
     expect(
       await screen.findByRole("button", { name: "Next page" }),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
+    const back = screen.getByRole("button", { name: "Previous page" });
+    expect(back).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Page 1 of 2")).toBeVisible();
+    const before = searches();
+    await userEvent.click(back);
+    expect(searches()).toBe(before);
   });
 
-  it("goes back a page and offers no next page on the last one", async () => {
+  it("goes back a page from the last one", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night&page=2");
     await userEvent.click(
@@ -1102,30 +1192,335 @@ describe("the Reflection home, fix round 1", () => {
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20",
+        expect.anything(),
       );
     });
   });
 
-  it("draws the last page without a next page", async () => {
+  it("keeps both buttons on the last page, with the way on off", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25) });
     renderApp("/d/eng/reflection?q=night&page=2");
     expect(
       await screen.findByRole("button", { name: "Previous page" }),
     ).toBeVisible();
+    const next = screen.getByRole("button", { name: "Next page" });
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    const before = searches();
+    await userEvent.click(next);
+    expect(searches()).toBe(before);
+  });
+
+  it("keeps the focus and the hits while the next page loads, and at the end", async () => {
+    let answer: (() => void) | undefined;
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("page=2")
+          ? new Promise((resolve) => {
+              answer = () => {
+                resolve(
+                  longAnswer(25, [
+                    {
+                      path: "b.md",
+                      title: "B",
+                      section: "_top",
+                      heading: "",
+                      snippet: "Second.",
+                    },
+                  ])(),
+                );
+              };
+            })
+          : longAnswer(25)(),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const next = await screen.findByRole("button", { name: "Next page" });
+    next.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(answer).toBeDefined();
+    });
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("link", { name: "A" })).toBeVisible();
+    expect(
+      screen.getByRole("status", { name: "Searching the Reflection" }),
+    ).toBeVisible();
+    answer?.();
+    expect(await screen.findByRole("link", { name: "B" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "A" })).toBeNull();
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+  });
+
+  describe("the window and the pager", () => {
+    const named = (title: string) => [
+      { path: "x.md", title, section: "_top", heading: "", snippet: "Text." },
+    ];
+    let scrolled: MockInstance<Element["scrollIntoView"]>;
+    /** Lets the page that was asked for last land. */
+    let land: () => void;
+    /** What page 1 holds at its next read. */
+    let first: string;
+
+    beforeEach(() => {
+      scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+      land = () => {
+        throw new Error("no page was asked for");
+      };
+      first = "First";
+      asEditor({
+        "/domains/eng/reflection/search": (path) =>
+          path.includes("page=2")
+            ? new Promise((resolve) => {
+                land = () => {
+                  resolve({ ...longAnswer(25, named("Second"))(), page: 2 });
+                };
+              })
+            : longAnswer(25, named(first))(),
+      });
+    });
+    afterEach(() => {
+      scrolled.mockRestore();
+      focusManager.setFocused(undefined);
+    });
+
+    /** Opens page 1 and puts its buttons `top` pixels under the window's edge. */
+    async function open(top: number): Promise<HTMLElement> {
+      renderApp("/d/eng/reflection?q=night");
+      const next = await screen.findByRole("button", { name: "Next page" });
+      const nav = screen.getByRole("navigation", {
+        name: "Pages of the search",
+      });
+      nav.getBoundingClientRect = () => new DOMRect(0, top, 300, 30);
+      next.focus();
+      scrolled.mockClear();
+      return next;
+    }
+
+    it("brings the buttons back when a shorter page draws them above the window", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+    });
+
+    it("stays where it is when a longer page draws them below the window", async () => {
+      await open(2000);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("does not pull back a person who scrolled since the press", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      fireEvent.scroll(window);
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("stays where it is when the same page is read again", async () => {
+      const next = await open(-400);
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(next).toHaveFocus();
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("stays where it is when the page is read again after a press", async () => {
+      await open(-400);
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      await userEvent.click(
+        screen.getByRole("button", { name: "Previous page" }),
+      );
+      await screen.findByRole("link", { name: "First" });
+      scrolled.mockClear();
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(scrolled).not.toHaveBeenCalled();
+    });
+
+    it("says each new page once, and nothing for a read with the same text", async () => {
+      await open(100);
+      const said = screen.getByText(/25 hits, ranked by/).closest("div");
+      if (!said) throw new Error("no status");
+      expect(said).toHaveAttribute("role", "status");
+      expect(said).toHaveTextContent(/Page 1 of 2\.$/);
+      const changes: string[] = [];
+      const watch = new MutationObserver(() => {
+        changes.push(said.textContent);
+      });
+      watch.observe(said, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        land();
+      });
+      await screen.findByRole("link", { name: "Second" });
+      await waitFor(() => {
+        expect(changes).toHaveLength(1);
+      });
+      expect(changes[0]).toMatch(/Page 2 of 2\.$/);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Previous page" }),
+      );
+      await screen.findByRole("link", { name: "First" });
+      await waitFor(() => {
+        expect(changes).toHaveLength(2);
+      });
+      first = "First, changed";
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await screen.findByRole("link", { name: "First, changed" });
+      expect(changes).toHaveLength(2);
+      watch.disconnect();
+    });
+  });
+
+  it("does not say that nothing matches while a page with hits loads", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("page=9")
+          ? longAnswer(25, [])()
+          : new Promise(() => undefined),
+    });
+    renderApp("/d/eng/reflection?q=night&page=9");
+    await screen.findByText("No page matches.");
+    const back = screen.getByRole("button", { name: "Previous page" });
+    back.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("status", { name: "Searching the Reflection" }),
+    ).toBeVisible();
+    expect(screen.queryByText("No page matches.")).toBeNull();
+    expect(back).toHaveFocus();
+  });
+
+  it("does not show the hits of the search before while another one loads", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) =>
+        path.includes("q=day")
+          ? new Promise(() => undefined)
+          : longAnswer(25)(),
+    });
+    renderApp("/d/eng/reflection?q=night");
+    await screen.findByRole("link", { name: "A" });
+    const field = screen.getByRole("searchbox", {
+      name: "Search the Reflection",
+    });
+    await userEvent.clear(field);
+    await userEvent.type(field, "day{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "A" })).toBeNull();
+    });
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
+  });
+
+  it("keeps the way back, and the focus, when the next page cannot be read", async () => {
+    asEditor({
+      "/domains/eng/reflection/search": (path) => {
+        if (path.includes("page=2")) {
+          throw new ApiProblem(422, "refused", "that page is not there");
+        }
+        return longAnswer(45)();
+      },
+    });
+    renderApp("/d/eng/reflection?q=night");
+    const next = await screen.findByRole("button", { name: "Next page" });
+    next.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("that page is not there")).toBeVisible();
+    expect(next).toHaveFocus();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Previous page" }),
+    );
+    expect(await screen.findByRole("link", { name: "A" })).toBeVisible();
+  });
+
+  it("keeps the page when a later read of the status fails, and says so", async () => {
+    let broken = false;
+    asEditor({
+      "/domains/eng/reflection": () => {
+        if (broken) {
+          throw new ApiProblem(422, "internal", "the index is not open");
+        }
+        return status();
+      },
+    });
+    renderApp("/d/eng/reflection");
+    await screen.findByRole("heading", { name: "Pages", level: 2 });
+    broken = true;
+    try {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "the index is not open",
+      );
+      expect(
+        screen.getByRole("searchbox", { name: "Search the Reflection" }),
+      ).toBeVisible();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("says that the pages load, and draws nothing below that they would push down", async () => {
+    let land: (() => void) | undefined;
+    asEditor({
+      "/domains/eng/reflection/tree": () =>
+        new Promise((resolve) => {
+          land = () => {
+            resolve(TREE);
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection");
+    const main = await screen.findByRole("main");
+    expect(
+      await within(main).findByRole("status", { name: "Loading the pages" }),
+    ).toBeVisible();
+    land?.();
+    expect(
+      await within(main).findByRole("heading", { name: "Pages" }),
+    ).toBeVisible();
+    expect(
+      within(main).queryByRole("status", { name: "Loading the pages" }),
+    ).toBeNull();
   });
 
   it("says one thing on a page past the last one, and offers the way back", async () => {
     asEditor({ "/domains/eng/reflection/search": longAnswer(25, []) });
     renderApp("/d/eng/reflection?q=night&page=9");
     expect(await screen.findByText("No page matches.")).toBeVisible();
-    expect(screen.queryByText("25 hits, ranked by hybrid.")).toBeNull();
+    expect(
+      screen.queryByText("25 hits, ranked by words and meaning."),
+    ).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Previous page" }),
     );
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith(
         "/domains/eng/reflection/search?q=night&limit=20&page=2",
+        {},
       );
     });
   });
@@ -1401,6 +1796,65 @@ describe("the last reflect run", () => {
     expect(within(card).queryByText(/waiting for a person/)).toBeNull();
   });
 
+  const ranWith = (usage: unknown) => ({
+    "/domains/eng/automation": () => ({
+      reflect: {
+        ...LOOP,
+        left_for_person: null,
+        last_run: {
+          started_at: ago(2),
+          ended_at: ago(2),
+          runner: "n8n",
+          outcome: "done",
+          done: 4,
+          left: 3,
+          usage,
+        },
+      },
+      evolve: null,
+    }),
+  });
+
+  it("says what the run used on a line of its own", async () => {
+    asEditor(
+      ranWith([
+        {
+          model: "claude-sonnet-5-6",
+          input: 100_000,
+          output: 20_000,
+          cost_microusd: 420_000,
+          billing: "plan",
+        },
+      ]),
+    );
+    renderApp("/d/eng/reflection");
+    const card = await within(await screen.findByRole("main")).findByRole(
+      "region",
+      { name: "Review" },
+    );
+    const ran = await within(card).findByText(
+      "Last reflected 2 hours ago by n8n: done.",
+    );
+    const used = within(card).getByText(
+      "The run used 120,000 tokens on a Claude plan (about $0.42 at API prices).",
+    );
+    expect(used.tagName).toBe("P");
+    expect(ran.nextElementSibling).toBe(used);
+  });
+
+  it("draws no line for a run that reported no usage", async () => {
+    asEditor(ranWith([]));
+    renderApp("/d/eng/reflection");
+    const card = await within(await screen.findByRole("main")).findByRole(
+      "region",
+      { name: "Review" },
+    );
+    const ran = await within(card).findByText(
+      "Last reflected 2 hours ago by n8n: done.",
+    );
+    expect(ran.nextElementSibling).toBeNull();
+  });
+
   it("says nothing when the loop never ran", async () => {
     asEditor({
       "/domains/eng/automation": () => ({ reflect: LOOP, evolve: LOOP }),
@@ -1451,5 +1905,53 @@ describe("an account with no GitHub link", () => {
     renderApp("/d/eng/reflection");
     await screen.findByRole("heading", { name: "eng", level: 1 });
     expect(screen.queryByText(UNLINKED_HINT)).toBeNull();
+  });
+});
+
+describe("a Reflection home read that failed", () => {
+  function broken(): never {
+    throw new ApiProblem(500, "internal", "the read failed");
+  }
+
+  it("claims no empty page list once a refresh failed", async () => {
+    let fail = false;
+    asEditor({
+      "/domains/eng/reflection/tree": () =>
+        fail ? broken() : { ...TREE, nodes: [] },
+    });
+    renderApp("/d/eng/reflection");
+    await screen.findByText("No page is written yet.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await waitFor(
+      () => {
+        expect(screen.queryByText("No page is written yet.")).toBeNull();
+      },
+      { timeout: 4000 },
+    );
+    focusManager.setFocused(undefined);
+  }, 15000);
+
+  it("does not call the domain missing after a 404 that is not the server's own", async () => {
+    asEditor({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng/reflection");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText("Domain not found")).toBeNull();
   });
 });

@@ -9,14 +9,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::reflections_backup::{BACKUP_BRANCH, BackupOutcome};
 use crystalline_service::Engine;
 use crystalline_service::engine::{REFUSED_RESTORING, ReflectionSearch};
 use crystalline_service::params::{DiscussParams, ReflectParams};
 use crystalline_service::reflection_backup::BackupCause;
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::docs::{agent, person, write};
 use crate::fixture::{engram, manifest};
@@ -81,10 +80,15 @@ pub(crate) async fn instance(dir: &Path, mock: Arc<MockProvider>, public_url: &s
         }
     };
     let store = TursoStore::open_in_memory().await.unwrap();
-    let eng = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-        .with_origin_provider(mock)
-        .with_origins_dir(dir.join("origins"))
-        .with_state_dir(dir.to_path_buf());
+    let eng = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    )
+    .with_origin_provider(mock)
+    .with_origins_dir(dir.join("origins"))
+    .with_state_dir(dir.to_path_buf());
     eng.sync(None).await.unwrap();
     Instance {
         eng: Arc::new(eng),

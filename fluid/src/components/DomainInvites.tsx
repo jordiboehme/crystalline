@@ -10,14 +10,14 @@
  * the level picked (the server keeps that level within the maker's own). An
  * admin who wants a wider role makes the link in Administration > Invites.
  *
- * The made link is shown once, with a copy button, and lives only in this
- * component's state. The list under it is the caller's own pending links to
+ * A made link is shown once, with a copy button, and lives only in this
+ * component's state, until Done or its revoke. The list under it is the caller's own pending links to
  * this domain, each with a revoke behind the two-step confirm. An admin's
  * other links live in Administration > Invites.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 
 import {
   INVITES_KEY,
@@ -28,12 +28,14 @@ import {
 import { sameAccount } from "../api/members";
 import type { Invite, MemberLevel } from "../api/model";
 import { completeServerLink } from "../base";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatInstant } from "../format";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ShownOnce } from "../screens/AdminParts";
 import { DestructiveAction } from "./DestructiveAction";
-import { BUTTON, CONTROL_HEIGHT, FIELD } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, readiness } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The levels a link may give here. */
 const LEVELS: readonly { value: MemberLevel; label: string }[] = [
@@ -43,12 +45,20 @@ const LEVELS: readonly { value: MemberLevel; label: string }[] = [
 ];
 
 const HINT = "text-xs text-slate-500 dark:text-slate-400";
-const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const PRIMARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.primary}`;
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 
 /** The name a link goes by: its label, or its number. */
 function inviteName(invite: Invite): string {
   return invite.label ? invite.label : `link ${invite.id}`;
+}
+
+/** A link shown once, and the invite it belongs to. */
+interface ShownLink {
+  id: number;
+  /** Says which link it is beside another one: two can have one label. */
+  name: string;
+  link: string;
 }
 
 export function DomainInvites({
@@ -67,17 +77,28 @@ export function DomainInvites({
 }) {
   const ids = useId();
   const queryClient = useQueryClient();
-  const [link, setLink] = useState<string | null>(null);
+  // The links still shown, the newest first.
+  const [links, setLinks] = useState<ShownLink[]>([]);
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [level, setLevel] = useState<MemberLevel>("viewer");
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("7");
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The button is not on the page while the form is, so it takes the focus
+  // back when it is drawn again.
+  const cancelled = useRef(false);
+  const openButton = useCallback((node: HTMLButtonElement | null) => {
+    if (node && cancelled.current) {
+      cancelled.current = false;
+      node.focus();
+    }
+  }, []);
 
   const invites = useQuery({ queryKey: INVITES_KEY, queryFn: fetchInvites });
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: INVITES_KEY });
 
-  const create = useMutation({
+  const create = useMutationOnce({
     // Never retried: a POST that committed and lost its answer would hold a
     // pending place with a link nobody sees.
     retry: false,
@@ -91,7 +112,15 @@ export function DomainInvites({
         label: label.trim() === "" ? null : label.trim(),
         expires_in_days: Number(days),
       });
-      setLink(completeServerLink(made.link, made.relative));
+      const { id } = made.invite;
+      const one: ShownLink = {
+        id,
+        name: made.invite.label
+          ? `${made.invite.label}, link ${String(id)}`
+          : `link ${String(id)}`,
+        link: completeServerLink(made.link, made.relative),
+      };
+      setLinks((old) => [one, ...old]);
       return made.invite.id;
     },
     onSuccess: () => {
@@ -107,8 +136,10 @@ export function DomainInvites({
 
   const revoke = useMutation({
     mutationFn: (invite: Invite) => revokeInvite(invite.id),
-    onSuccess: () => {
+    onSuccess: (_void, invite) => {
       setProblem(null);
+      setLinks((old) => old.filter((one) => one.id !== invite.id));
+      focusAfterRemoval(`${ids}-row-${String(invite.id)}`, heading.current);
       void refresh();
     },
     onError: (error: Error) => {
@@ -130,7 +161,12 @@ export function DomainInvites({
       aria-labelledby={`${ids}-title`}
       className="flex flex-col gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"
     >
-      <h3 id={`${ids}-title`} className="text-base font-semibold">
+      <h3
+        ref={heading}
+        id={`${ids}-title`}
+        tabIndex={-1}
+        className="scroll-mt-20 text-sm font-semibold focus:outline-none"
+      >
         Invite links
       </h3>
       <p className="text-sm text-ink-3">
@@ -143,22 +179,27 @@ export function DomainInvites({
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
-      {link !== null && (
+      {links.map((one) => (
         <ShownOnce
-          key={link}
-          label="Invite link"
-          copyLabel="Copy the invite link"
-          value={link}
+          key={one.id}
+          label={links.length > 1 ? `Invite link (${one.name})` : "Invite link"}
+          copyLabel={
+            links.length > 1
+              ? `Copy the invite link (${one.name})`
+              : "Copy the invite link"
+          }
+          value={one.link}
           note={
             <p className="text-sm">
               Hand it over yourself. Crystalline sends no mail.
             </p>
           }
           onDone={() => {
-            setLink(null);
+            setLinks((old) => old.filter((other) => other !== one));
+            heading.current?.focus();
           }}
         />
-      )}
+      ))}
       {formOpen ? (
         <form
           aria-label="Make an invite link"
@@ -188,20 +229,21 @@ export function DomainInvites({
               ))}
             </select>
           </div>
-          <div className="flex flex-col gap-1 text-sm">
+          <div className="flex max-w-full flex-col gap-1 text-sm">
             <label htmlFor={`${ids}-label`}>Label</label>
             <input
               id={`${ids}-label`}
               autoComplete="off"
               placeholder="Who it is for"
+              readOnly={create.isPending}
               value={label}
               onChange={(event) => {
                 setLabel(event.target.value);
               }}
-              className={`w-40 ${FIELD}`}
+              className={`w-40 max-w-full ${FIELD}`}
             />
           </div>
-          <div className="flex flex-col gap-1 text-sm">
+          <div className="flex max-w-full flex-col gap-1 text-sm">
             <label htmlFor={`${ids}-days`}>Expires in days</label>
             <input
               id={`${ids}-days`}
@@ -209,16 +251,17 @@ export function DomainInvites({
               min={1}
               max={30}
               required
+              readOnly={create.isPending}
               value={days}
               onChange={(event) => {
                 setDays(event.target.value);
               }}
-              className={`w-24 ${FIELD}`}
+              className={`w-24 max-w-full ${FIELD}`}
             />
           </div>
           <button
             type="submit"
-            aria-disabled={disabled}
+            {...readiness(disabledReason !== undefined, create.isPending)}
             aria-describedby={
               disabledReason !== undefined ? `${ids}-reason` : undefined
             }
@@ -229,6 +272,7 @@ export function DomainInvites({
           <button
             type="button"
             onClick={() => {
+              cancelled.current = true;
               onFormOpenChange(false);
             }}
             className={SECONDARY}
@@ -244,6 +288,7 @@ export function DomainInvites({
       ) : (
         <div>
           <button
+            ref={openButton}
             type="button"
             onClick={() => {
               onFormOpenChange(true);
@@ -254,11 +299,18 @@ export function DomainInvites({
           </button>
         </div>
       )}
+      {invites.error && (
+        <ProblemNotice
+          error={invites.error}
+          message="The invite links could not be read."
+        />
+      )}
       {mine.length > 0 && (
         <ul aria-label="Your pending links" className="flex flex-col gap-2">
           {mine.map((invite) => (
             <li
               key={invite.id}
+              id={`${ids}-row-${String(invite.id)}`}
               className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
             >
               <span className="font-medium break-words">

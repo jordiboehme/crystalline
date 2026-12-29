@@ -942,8 +942,8 @@ mod tests {
         let (_eng_tmp, eng) = domain_folder();
         let (_ops_tmp, ops) = domain_folder();
         let (_web_tmp, web) = domain_folder();
-        let store: std::sync::Arc<tokio::sync::Mutex<dyn Store>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(a));
+        let store: std::sync::Arc<crate::StoreLock<dyn Store>> =
+            std::sync::Arc::new(crate::StoreLock::new(a));
         let hooks = std::sync::Arc::new(ClaimsAsAlpha {
             lost: std::sync::Mutex::new(Vec::new()),
         });
@@ -1066,8 +1066,8 @@ mod tests {
             .await
             .unwrap();
         let (_tmp, root) = domain_folder();
-        let store: std::sync::Arc<tokio::sync::Mutex<dyn Store>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(a));
+        let store: std::sync::Arc<crate::StoreLock<dyn Store>> =
+            std::sync::Arc::new(crate::StoreLock::new(a));
         let hooks = std::sync::Arc::new(ClaimsAndRecords {
             id: "alpha-m",
             not_applied: std::sync::Mutex::new(Vec::new()),

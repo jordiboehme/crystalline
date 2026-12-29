@@ -1,9 +1,17 @@
-# A loop runner image: the Crystalline binary plus Claude Code.
+# The loop runner image of all examples: the Crystalline binary plus Claude
+# Code.
 #
-# It runs `crystalline reflect run` or `crystalline evolve run` against a
-# team server in remote mode (CRYSTALLINE_REMOTE_URL and
-# CRYSTALLINE_REMOTE_TOKEN, the cag_ token of an agent of the loops). This is
-# an example, not a published image. See docs/automation.md.
+# It runs the reflect loop or the evolve loop against a Crystalline server in
+# remote mode (CRYSTALLINE_REMOTE_URL and CRYSTALLINE_REMOTE_TOKEN, the cag_
+# token of an agent of the loops). Three examples use it:
+#
+# - Kubernetes (examples/kubernetes): `crystalline-loop` in a CronJob, or
+#   `crystalline reflect watch` in a Deployment
+# - GitHub Actions (examples/github): `crystalline-loop` in a scheduled job
+# - Docker (examples/docker-claude): `crystalline-runner`, which checks the
+#   login first and then watches
+#
+# This is an example, not a published image. See docs/automation.md.
 #
 # The published Crystalline image is distroless and has no shell and no
 # Node, so Claude Code cannot be installed on top of it. The crystalline
@@ -11,12 +19,13 @@
 # image instead.
 #
 # Build:
-#   docker build -t crystalline-runner examples/kubernetes
+#   docker build -t crystalline-runner examples/runner
 #
-# Pin both versions. The loop commands need Crystalline 0.29.0 or newer, and
-# Claude Code 2.1.355 is the version the runner's flags were checked against.
+# Pin both versions. The tags of the Crystalline image have no `v`. A version
+# older than 0.42.0 does not report what a run used. Claude Code 2.1.355 is
+# the version the runner's flags were checked against.
 
-ARG CRYSTALLINE_TAG=v0.29.0
+ARG CRYSTALLINE_TAG=0.42.0
 FROM ghcr.io/jordiboehme/crystalline:${CRYSTALLINE_TAG} AS crystalline
 
 FROM node:24-bookworm-slim
@@ -29,6 +38,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Raise it only when a newer Crystalline names a newer Claude Code version
+# here: `--bare` may become the default for `-p` one day, and `--bare` ignores
+# the subscription token.
 ARG CLAUDE_CODE_VERSION=2.1.355
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
@@ -39,6 +51,7 @@ COPY --from=crystalline /usr/local/bin/crystalline /usr/local/bin/crystalline
 # from this folder, not the image, so a pinned tag older than 0.34.0 builds.
 COPY --chmod=0444 install-source /usr/local/lib/crystalline/install-source
 COPY --chmod=755 crystalline-loop.sh /usr/local/bin/crystalline-loop
+COPY --chmod=755 crystalline-runner.sh /usr/local/bin/crystalline-runner
 
 # The same user and paths as the published image. A run writes its log and
 # the remote client's cache under these paths, and Claude Code writes under

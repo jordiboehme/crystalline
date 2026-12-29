@@ -24,12 +24,11 @@ use std::time::Instant;
 
 use crate::support::MockProvider;
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_remote::{StoredToken, TokenStore};
 use crystalline_service::engine::ConfigureAction;
 use crystalline_service::{Engine, EnvOverlay};
-use tokio::sync::Mutex;
 
 fn config(poll_secs: Option<u64>) -> GlobalConfig {
     GlobalConfig {
@@ -55,7 +54,7 @@ async fn engine_with(
 ) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(poll_secs),
         None,
         Some(config_path.to_path_buf()),
@@ -94,7 +93,7 @@ async fn engine_with_env(
     )
     .unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(None),
         None,
         Some(config_path.to_path_buf()),
@@ -756,7 +755,7 @@ async fn status_report_omits_origins_when_github_is_disabled() {
     let mock = Arc::new(MockProvider::new());
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(tmp.path().join("config.yaml")),

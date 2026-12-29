@@ -390,8 +390,8 @@ async fn the_archive_keeps_the_names_and_search_and_events_carry_none() {
 #[tokio::test]
 async fn a_domain_only_another_instance_registers_is_unavailable_here() {
     use std::sync::Arc;
-    let store: Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-        Arc::new(tokio::sync::Mutex::new(
+    let store: Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+        Arc::new(crystalline_index::StoreLock::new(
             crystalline_index::TursoStore::open_in_memory()
                 .await
                 .unwrap(),

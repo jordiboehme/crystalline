@@ -18,10 +18,13 @@
  * buffer.
  */
 
+import { formatInstant } from "../format";
+import { endingError } from "../keptRead";
 import { usePageTitle } from "../usePageTitle";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
@@ -42,7 +45,7 @@ import { useDomainWritable } from "../domainWritable";
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { followRename, landOnRenamed } from "../components/followRename";
 import { ManifestRenameDialog } from "../components/ManifestRenameDialog";
-import { BUTTON, Tooltip } from "../components/primitives";
+import { BUTTON, Tooltip, waiting } from "../components/primitives";
 import { Loading } from "../components/Loading";
 import CmEditor from "../editor/CmEditor";
 import { ConfirmLeaveDialog } from "../editor/ConfirmLeaveDialog";
@@ -196,7 +199,9 @@ export default function ManifestEditor() {
     enabled: mayEdit,
   });
 
-  usePageTitle(mayEdit && !detail.error ? `${domain} MANIFEST` : null);
+  // A later read that fails leaves the editor and the text in it.
+  const ending = endingError(detail);
+  usePageTitle(mayEdit && !ending ? `${domain} MANIFEST` : null);
   if (!mayEdit) {
     if (members.isPending || listing.isPending || !lockKnown) {
       return (
@@ -214,10 +219,10 @@ export default function ManifestEditor() {
     }
     return <NotFound />;
   }
-  if (detail.error) {
+  if (ending) {
     return (
       <ProblemNotice
-        error={detail.error}
+        error={ending}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
       />
     );
@@ -313,7 +318,14 @@ function EditorSurface({
    */
   const savedName = useRef(domainNameOf(manifest.markdown) ?? domain);
   /** The open question about a changed name: both names, nothing written yet. */
-  const [asked, setAsked] = useState<{ from: string; to: string } | null>(null);
+  const [asked, setAsked] = useState<{
+    from: string;
+    to: string;
+    opener: RefObject<HTMLElement | null>;
+    leaving: boolean;
+  } | null>(null);
+  // Save while its press is handled; a save by Mod-S has no button.
+  const pressed = useRef<HTMLElement | null>(null);
   /**
    * The answer the save that follows it carries. It stays until that save
    * lands or fails for good, so a 412 whose overwrite retries the PUT carries
@@ -353,7 +365,12 @@ function EditorSurface({
         return false;
       }
       setRenameProblem(null);
-      setAsked({ from: savedName.current, to });
+      setAsked({
+        from: savedName.current,
+        to,
+        opener: { current: pressed.current },
+        leaving: exit.rides(),
+      });
       return true;
     },
     save: async (content, token) => {
@@ -445,9 +462,11 @@ function EditorSurface({
     setAsked(null);
     session.requestSave();
     // A save that did not start (hard errors, one already running) must not
-    // leave the answer armed to skip the next question.
+    // leave the answer armed to skip the next question, nor a leave to ride on
+    // the next save.
     if (!saveStarted.current) {
       answer.current = null;
+      exit.disarm();
     }
   };
   /** Put the old name back into the buffer; nothing is saved. */
@@ -473,6 +492,7 @@ function EditorSurface({
   const closing = useCloseFlow(
     exit,
     {
+      text: session.viewRef,
       dirty: session.dirty,
       hardErrors: session.hardErrors,
       requestSave: session.requestSave,
@@ -550,8 +570,13 @@ function EditorSurface({
           <Tooltip label="Save and keep editing">
             <button
               type="button"
-              onClick={session.requestSave}
-              disabled={session.saving || session.hardErrors > 0}
+              onClick={(event) => {
+                pressed.current = event.currentTarget;
+                session.requestSave();
+                pressed.current = null;
+              }}
+              disabled={session.hardErrors > 0}
+              {...waiting(session.saving)}
               className={BUTTON.secondary}
             >
               Save
@@ -603,8 +628,10 @@ function EditorSurface({
         >
           <span>
             An unsaved draft of this MANIFEST from{" "}
-            {session.offeredDraft.savedAt || "an earlier session"} is on this
-            browser.
+            {session.offeredDraft.savedAt
+              ? formatInstant(session.offeredDraft.savedAt)
+              : "an earlier session"}{" "}
+            is on this browser.
           </span>
           <button
             type="button"
@@ -661,7 +688,9 @@ function EditorSurface({
       </div>
       {closing.confirming && (
         <ConfirmLeaveDialog
+          text={session.viewRef}
           hardErrors={session.hardErrors}
+          saving={session.saving}
           onSaveAndClose={closing.saveAndClose}
           onDiscard={closing.discard}
           onKeepEditing={closing.keepEditing}
@@ -671,6 +700,10 @@ function EditorSurface({
         <ManifestRenameDialog
           from={asked.from}
           to={asked.to}
+          opener={asked.opener}
+          text={session.viewRef}
+          // Hard errors found meanwhile refuse the save, and nobody leaves.
+          leaving={asked.leaving && session.hardErrors === 0}
           onUndo={undoNameChange}
           onKeep={() => {
             answerAsk("keep");
@@ -683,6 +716,7 @@ function EditorSurface({
       )}
       {session.conflict && (
         <ConflictDialog
+          text={session.viewRef}
           conflict={session.conflict}
           mine={session.buffer}
           onClose={() => {

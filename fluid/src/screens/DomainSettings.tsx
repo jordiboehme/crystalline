@@ -13,7 +13,7 @@
 import { usePageTitle } from "../usePageTitle";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import {
@@ -21,6 +21,7 @@ import {
   fetchSyncStatus,
   syncStatusKey,
 } from "../api/admin";
+import { ApiProblem, isMissing } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import { isNoKeptRight, keptQuery } from "../api/kept";
 import type { ManifestSections } from "../api/domain";
@@ -50,10 +51,11 @@ import {
   SIDE,
 } from "../components/primitives";
 import { useDomainWritable } from "../domainWritable";
-import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
+import { mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function DomainSettings() {
   const { domain = "" } = useParams();
@@ -79,6 +81,7 @@ function Settings({
   domain: string;
   treeAnswered: boolean;
 }) {
+  const sidebarAnnounces = useSidebarAnnounces();
   const { user, capabilities } = useAuth();
   const { canWrite, canShare, domainLocked } = useDomainWritable(domain);
   const navigate = useNavigate();
@@ -102,8 +105,11 @@ function Settings({
       );
     }
   }, [location.hash, location.pathname, navigate]);
-  const [importing, setImporting] = useState(false);
+  // Set while its dialog is open, with what the focus goes back to.
+  const [importing, setImporting] =
+    useState<RefObject<HTMLElement | null> | null>(null);
   const [renamingOpen, setRenamingOpen] = useState(false);
+  const renameOpener = useRef<HTMLElement | null>(null);
   const manifest = useQuery({
     queryKey: manifestKey(domain),
     queryFn: () => fetchManifest(domain),
@@ -177,7 +183,7 @@ function Settings({
           id: "import-archive",
           title: "Import archive",
           run: () => {
-            setImporting(true);
+            setImporting({ current: null });
           },
         });
       }
@@ -200,7 +206,7 @@ function Settings({
       <p className="mb-1 text-sm font-semibold text-accent-700 dark:text-accent-300">
         Settings
       </p>
-      <h1 className="text-display">{domain}</h1>
+      <h1 className="text-display wrap-anywhere">{domain}</h1>
       {/*
         The engram view rather than the domain's address: settings are
         opened from the engram view's rail, so "back" returns there even when
@@ -256,6 +262,16 @@ function Settings({
       <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[11rem_minmax(0,720px)] lg:gap-14">
         <SectionIndex links={index} hash={hash} />
         <div className="flex min-w-0 flex-col divide-y divide-hair">
+          {/* A refusal is an answer and draws nothing; anything else is
+              said, so a missing card is not read as "no members". */}
+          {members.error !== null && !isRefused(members.error) && (
+            <div className="py-8 first:pt-0 last:pb-0">
+              <ProblemNotice
+                error={members.error}
+                message="The members could not be read."
+              />
+            </div>
+          )}
           {members.data !== undefined && (
             <div
               id="members"
@@ -265,6 +281,15 @@ function Settings({
             </div>
           )}
 
+          {listing.error && (
+            <div className="py-8 first:pt-0 last:pb-0">
+              <ProblemNotice
+                error={listing.error}
+                message="The domains could not be read."
+                alert={!sidebarAnnounces}
+              />
+            </div>
+          )}
           {capabilities.canShare && summary !== undefined && (
             <div
               id="review-mode"
@@ -273,6 +298,12 @@ function Settings({
               <ReviewModeCard
                 domain={domain}
                 reviewing={summary.review !== null}
+                // A 404 says the domain has no repository. A domain in the
+                // database has none either, but cannot connect one: there the
+                // server says what to do.
+                needsOrigin={
+                  isMissing(syncStatus.error) && summary.kind !== "virtual"
+                }
               />
             </div>
           )}
@@ -286,7 +317,8 @@ function Settings({
                 domain={domain}
                 policies={sections.policies}
                 branch={syncStatus.data?.branch ?? null}
-                onRename={() => {
+                onRename={(opener) => {
+                  renameOpener.current = opener;
                   setRenamingOpen(true);
                 }}
                 renaming={isRenaming}
@@ -317,7 +349,11 @@ function Settings({
               className="scroll-mt-20 py-8 first:pt-0 last:pb-0"
             >
               {kept.data !== undefined ? (
-                <KeptTextsCard domain={domain} entries={kept.data} />
+                <KeptTextsCard
+                  domain={domain}
+                  entries={kept.data}
+                  failed={keptFailed ? kept.error : null}
+                />
               ) : (
                 <section
                   aria-labelledby="domain-kept"
@@ -336,8 +372,8 @@ function Settings({
             <div id="backup" className="scroll-mt-20 py-8 first:pt-0 last:pb-0">
               <BackupCard
                 domain={domain}
-                onImport={() => {
-                  setImporting(true);
+                onImport={(opener) => {
+                  setImporting({ current: opener });
                 }}
                 canImport={canWrite}
                 renaming={isRenaming}
@@ -364,14 +400,16 @@ function Settings({
 
       {importing && (
         <ImportArchiveDialog
+          opener={importing}
           domain={domain}
           onClose={() => {
-            setImporting(false);
+            setImporting(null);
           }}
         />
       )}
       {renamingOpen && (
         <RenameDomainDialog
+          opener={renameOpener}
           domain={domain}
           onClose={() => {
             setRenamingOpen(false);
@@ -532,24 +570,27 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
         release();
       }
     };
-    const onScroll = () => {
+    const inView = new Set<string>();
+    // The one place that decides, asked by the scroll and by the observer in
+    // whatever order they come: at the end of the page the last section,
+    // which may be too short to reach the observer's band, otherwise the
+    // first one in view.
+    const mark = () => {
       const root = document.scrollingElement ?? document.documentElement;
-      const last = order[order.length - 1];
-      if (
-        last !== undefined &&
+      const atEnd =
         root.scrollTop > 0 &&
-        root.scrollTop + root.clientHeight >= root.scrollHeight - 2
-      ) {
-        setSeen(last);
+        root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
+      const now = atEnd ? order.at(-1) : order.find((id) => inView.has(id));
+      if (now !== undefined) {
+        setSeen(now);
       }
     };
     window.addEventListener("wheel", release, { passive: true });
     window.addEventListener("touchmove", release, { passive: true });
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", mark, { passive: true });
     let observer: IntersectionObserver | null = null;
     if (typeof IntersectionObserver !== "undefined") {
-      const inView = new Set<string>();
       observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
@@ -559,10 +600,7 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
               inView.delete(entry.target.id);
             }
           }
-          const first = order.find((id) => inView.has(id));
-          if (first !== undefined) {
-            setSeen(first);
-          }
+          mark();
         },
         { rootMargin: "-80px 0px -60% 0px" },
       );
@@ -578,7 +616,7 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
       window.removeEventListener("wheel", release);
       window.removeEventListener("touchmove", release);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", mark);
     };
   }, [ids]);
   const current = picked ?? seen ?? links[0]?.id ?? null;
@@ -646,4 +684,9 @@ function SectionIndex({ links, hash }: { links: SectionLink[]; hash: string }) {
       </nav>
     </>
   );
+}
+
+/** Whether the server said no, rather than failed to say. */
+function isRefused(error: Error): boolean {
+  return error instanceof ApiProblem && [401, 403, 404].includes(error.status);
 }

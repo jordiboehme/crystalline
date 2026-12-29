@@ -21,7 +21,7 @@
 
 import { focusLeft } from "../focusLeft";
 import { usePageTitle } from "../usePageTitle";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -44,10 +44,12 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
+  waiting,
 } from "../components/primitives";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** How often the status is asked again while a device flow is running. */
 const POLL_MS = 3000;
@@ -160,7 +162,7 @@ function GithubPanel() {
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: GITHUB_STATUS_KEY });
 
-  const connect = useMutation({
+  const connect = useMutationOnce({
     mutationFn: startGithubConnect,
     onSuccess: () => {
       setNotice(null);
@@ -171,7 +173,7 @@ function GithubPanel() {
     },
   });
 
-  const withToken = useMutation({
+  const withToken = useMutationOnce({
     /*
       A closure over the field rather than `mutationFn: submitGithubToken` with
       the token passed to `mutate`. What is passed to `mutate` becomes the
@@ -201,7 +203,7 @@ function GithubPanel() {
   const connection = status.data ?? null;
   const route = routeOf(connection);
 
-  const forget = useMutation({
+  const forget = useMutationOnce({
     mutationFn: disconnectGithub,
     onSuccess: () => {
       setNotice({
@@ -232,13 +234,16 @@ function GithubPanel() {
     usable App makes unused, and the server refuses both while the token comes
     from the environment - so they are offered plainly only without an App.
   */
-  const offerConnect = !route.environmentToken && !status.isPending;
+  // Only on an answer that stands: unknown is not "not connected".
+  const known = status.data !== undefined && !status.error;
+  const offerConnect = !route.environmentToken && known;
   const deviceConnect = (primary: boolean) => (
     <div className="flex flex-wrap items-center gap-3">
       <button
         type="button"
-        disabled={connect.isPending}
+        {...waiting(connect.isPending)}
         onClick={() => {
+          if (connect.isPending) return;
           connect.mutate();
         }}
         className={primary ? CONNECT_BUTTON : SECONDARY_BUTTON}
@@ -306,8 +311,10 @@ function GithubPanel() {
 
         {status.isPending ? (
           <p className={HINT}>Reading the connection</p>
-        ) : (
+        ) : known || connection?.connected === true ? (
           <ConnectionLines connection={connection} route={route} />
+        ) : (
+          <p className={HINT}>The connection could not be read.</p>
         )}
 
         {/*
@@ -347,12 +354,14 @@ function GithubPanel() {
         )}
       </section>
 
-      <AppSection
-        app={connection?.app ?? null}
-        loading={status.isPending || connection?.app?.loading === true}
-        shareIdentity={connection?.shareIdentity ?? null}
-        shareIdentityDefault={connection?.shareIdentityDefault === true}
-      />
+      {(status.isPending || known || connection?.app != null) && (
+        <AppSection
+          app={connection?.app ?? null}
+          loading={status.isPending || connection?.app?.loading === true}
+          shareIdentity={connection?.shareIdentity ?? null}
+          shareIdentityDefault={connection?.shareIdentityDefault === true}
+        />
+      )}
 
       {offerConnect && !route.hasApp && (
         <section aria-labelledby="github-token" className={CARD}>
@@ -512,10 +521,11 @@ function TokenForm({
       className="flex flex-wrap items-end gap-3"
       onSubmit={(event) => {
         event.preventDefault();
+        if (pending) return;
         onSubmit();
       }}
     >
-      <div className="flex flex-col gap-1">
+      <div className="flex max-w-full flex-col gap-1">
         <label
           htmlFor={tokenField}
           className="text-xs text-slate-500 dark:text-slate-400"
@@ -527,14 +537,15 @@ function TokenForm({
           type="password"
           required
           autoComplete="off"
+          readOnly={pending}
           value={token}
           onChange={(event) => {
             onToken(event.target.value);
           }}
-          className={`w-72 ${FIELD}`}
+          className={`w-72 max-w-full ${FIELD}`}
         />
       </div>
-      <button type="submit" disabled={pending} className={SECONDARY_BUTTON}>
+      <button type="submit" {...waiting(pending)} className={SECONDARY_BUTTON}>
         Connect with token
       </button>
     </form>
@@ -627,8 +638,9 @@ function Disconnect({
         ref={trigger}
         type="button"
         aria-expanded={confirming}
-        disabled={pending}
+        {...waiting(pending)}
         onClick={() => {
+          if (pending) return;
           setConfirming(true);
         }}
         className={DANGER_BUTTON}
@@ -795,7 +807,7 @@ function AppSection({
     }
   }, [params, setParams]);
 
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () => {
       const named = org.trim();
       return startGithubAppManifest(named === "" ? null : named);
@@ -897,10 +909,11 @@ function AppSection({
           className="flex flex-wrap items-end gap-3"
           onSubmit={(event) => {
             event.preventDefault();
+            if (create.isPending) return;
             create.mutate();
           }}
         >
-          <div className="flex flex-col gap-1">
+          <div className="flex max-w-full flex-col gap-1">
             <label
               htmlFor={orgField}
               className="text-xs text-slate-500 dark:text-slate-400"
@@ -915,12 +928,12 @@ function AppSection({
               onChange={(event) => {
                 setOrg(event.target.value);
               }}
-              className={`w-72 ${FIELD}`}
+              className={`w-72 max-w-full ${FIELD}`}
             />
           </div>
           <button
             type="submit"
-            disabled={create.isPending}
+            {...waiting(create.isPending)}
             className={CONNECT_BUTTON}
           >
             Create GitHub App

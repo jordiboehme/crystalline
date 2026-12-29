@@ -84,20 +84,24 @@ export function lazyPart<P extends object>(
     // starts a new import rather than meeting the old rejection.
     useState(retry);
     const { fallback, overlay = false, ...rest } = all;
-    const { onClose, returnFocusTo } = rest as {
+    const { onClose, returnFocusTo, opener } = rest as {
       onClose?: unknown;
       returnFocusTo?: unknown;
+      opener?: { current: unknown };
     };
     // Where the focus goes when the failure card is closed: the opener the
-    // part names, else whatever had the focus when the part was mounted.
+    // part names (an element, or a ref for the dialogs of `useReturnFocus`),
+    // else whatever had the focus when the part was mounted.
     const [cameFrom] = useState(() => document.activeElement);
-    const goesTo =
-      returnFocusTo instanceof HTMLElement ? returnFocusTo : cameFrom;
     return (
       <PartBoundary
         overlay={overlay}
         onClose={typeof onClose === "function" ? (onClose as () => void) : null}
-        returnTo={goesTo instanceof HTMLElement ? goesTo : null}
+        returnTo={() =>
+          [returnFocusTo, opener?.current, cameFrom].find(
+            (one) => one instanceof HTMLElement,
+          ) ?? null
+        }
         failures={() => failures}
         onRetry={retry}
       >

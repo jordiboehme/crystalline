@@ -8,7 +8,7 @@
  * once "Retire" has been clicked and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { EngramDetail } from "../api/engram";
 import type { Backlink } from "../api/graph";
@@ -25,10 +25,15 @@ const RetireDialogBody = lazyPart(() => import("./RetireDialogBody"));
 export { RETIREMENT_STATUSES } from "../retirement";
 
 export interface RetireDialogProps {
+  /** What the focus goes back to: the menu's button. */
+  opener?: RefObject<HTMLElement | null>;
   /** The engram being retired, checksum included for the delete path. */
   engram: EngramDetail;
-  /** Who points here, for the delete warning. */
-  backlinks: Backlink[];
+  /**
+   * Who points here, for the delete warning: the failure of that read, or
+   * null while it is out.
+   */
+  backlinks: Backlink[] | Error | null;
   /**
    * Whether "Delete permanently instead" is offered. False for a file
    * domain's MANIFEST, which the server refuses to delete. Defaults to true.

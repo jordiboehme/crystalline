@@ -1889,13 +1889,13 @@ fn attach_fix_outcome(report: &mut Value, fixed: Option<Result<u64, String>>) {
 /// nothing to be told.
 ///
 /// Be exact about what that buys, because the notify is not a substitute for
-/// the daemon doing the removal itself. `Engine::forget_domain` drops the
-/// discovered-domain entry and stops the watcher; a domain that was in the
-/// daemon's STARTUP config stays in that daemon's in-memory effective config
-/// until it restarts, because only the daemon's own `unregister_domain` writes
-/// that snapshot. So the ordinary path - no `--db`, no `--config` - is the
-/// daemon branch above, which has none of this residue, and this is the
-/// best-effort tail for the flag combination that bypasses it.
+/// the daemon doing the removal itself.
+/// `Engine::forget_domain_removed_elsewhere` takes the domain out of the
+/// daemon's memory, once the config file does not hold it any more, and stops
+/// the watcher; its rows in the daemon's own index stay, unserved, until the
+/// daemon's sweep collects them. So the ordinary path - no `--db`, no
+/// `--config` - is the daemon branch above, which has none of this residue,
+/// and this is the best-effort tail for the flag combination that bypasses it.
 pub async fn domain_remove(
     name: &str,
     purge: bool,
@@ -1960,11 +1960,24 @@ pub async fn domain_remove(
     }
     // `--local` picked this machine's own domain, also one a mount hides.
     let picked = local.then(|| name.to_string());
-    let work = domain_remove_here(&engine, name, purge, end_drafts, config_path);
+    let work = as_owner(domain_remove_here(
+        &engine,
+        name,
+        purge,
+        end_drafts,
+        config_path,
+    ));
     match picked {
         Some(picked) => crystalline_engine::hidden_pick::reaching(&picked, work).await,
         None => work.await,
     }
+}
+
+/// `work` of a command that opened the index itself. Whoever types it is the
+/// machine owner, as over the control socket, so its refusals name the config
+/// file ([`crystalline_engine::owner_call`]).
+fn as_owner<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    crystalline_engine::owner_call::within(work)
 }
 
 /// The standalone half of [`domain_remove`] for a domain of this machine.
@@ -2069,9 +2082,8 @@ pub async fn domain_rename(
     // holder.
     let ownership = acquire_standalone_ownership("crystalline domain rename").ok();
     engine.set_holds_state_dir(ownership.is_some());
-    let report = engine
-        .rename_domain(domain, new, local_only, &Scope::Unrestricted)
-        .await;
+    let report =
+        as_owner(engine.rename_domain(domain, new, local_only, &Scope::Unrestricted)).await;
     engine.set_holds_state_dir(false);
     drop(ownership);
     Ok(report?)
@@ -2391,7 +2403,7 @@ pub async fn origin_add(
 /// holds the ownership of the state directory. Either way a skipped adoption
 /// says so in a log line and answers an empty list.
 pub async fn adopt_domain_names_direct(
-    store: Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    store: Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
     db: Option<&Path>,
     config_path: Option<&Path>,
 ) -> anyhow::Result<Value> {
@@ -2475,9 +2487,8 @@ pub async fn origin_update(
 /// one owns the index, else against a directly opened store.
 ///
 /// `detail` asks for each domain's unshared files to be named and grouped by
-/// kind rather than only counted, at the cost of a second walk of the working
-/// tree per domain. `diff` adds both sides of every one of those files, needs
-/// a domain and implies `detail`.
+/// kind rather than only counted. `diff` adds both sides of every one of those
+/// files, needs a domain and implies `detail`.
 pub async fn origin_status(
     domain: Option<&str>,
     detail: bool,
@@ -2969,7 +2980,7 @@ async fn configure_document(
     let (engine, _) =
         open_standalone_noting(loaded, &db_path, false, None, config_path, false).await?;
     // A settings change, so a read-only instance takes it from the operator.
-    Ok(engine.configure_as_operator(&action).await?)
+    Ok(as_owner(engine.configure_as_operator(&action)).await?)
 }
 
 /// The configuration document of `loaded`'s database, read on a lock-free
@@ -3953,7 +3964,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(tmp.path().join("config.yaml")),
@@ -5017,7 +5028,7 @@ mod tests {
                     .await
                     .unwrap();
                 Arc::new(Engine::new(
-                    Arc::new(tokio::sync::Mutex::new(store)),
+                    Arc::new(crystalline_index::StoreLock::new(store)),
                     crystalline_core::config::GlobalConfig::default(),
                     None,
                     Some(config_path),
@@ -5553,7 +5564,7 @@ mod tests {
             .await
             .unwrap();
         Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             Some(tmp.join("config.yaml")),

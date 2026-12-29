@@ -76,7 +76,7 @@ pub const THIS_MACHINE: &str = "this-machine";
 /// by several instances (Postgres), else unchanged.
 pub async fn as_this_machine(
     engine: crystalline_service::Engine,
-    store: &Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+    store: &Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
 ) -> crystalline_service::Engine {
     if store.lock().await.shares_database() {
         engine.with_instance_id(THIS_MACHINE.to_string())
@@ -191,6 +191,10 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "GET /api/v1/evolve",
     "POST /api/v1/domains/{domain}/evolve/ack",
     "DELETE /api/v1/domains/{domain}/evolve/ack",
+    "GET /api/v1/evolve-home/moves",
+    "GET /api/v1/domains/{domain}/evolve-home/move",
+    "POST /api/v1/domains/{domain}/evolve-home/move",
+    "DELETE /api/v1/domains/{domain}/evolve-home/move",
     "GET /api/v1/reflection/domains",
     "GET /api/v1/reflection/missed",
     "GET /api/v1/reflection/takeovers",
@@ -278,6 +282,70 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/draft-links/join",
     "POST /api/v1/draft-links/leave",
 ];
+
+/// The actions of people that `engine` counts, as with the usage metrics on.
+pub struct CountedUse {
+    recording: crystalline_core::metrics::testing::Recording,
+    engine: Arc<crystalline_service::Engine>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl CountedUse {
+    pub fn start(
+        engine: &Arc<crystalline_service::Engine>,
+        auth: &Arc<crystalline_service::rest::AuthStore>,
+    ) -> CountedUse {
+        CountedUse::start_at(engine, auth, || {
+            crystalline_core::time::now().unix_seconds()
+        })
+    }
+
+    /// [`CountedUse::start`] with a clock of Unix seconds.
+    pub fn start_at(
+        engine: &Arc<crystalline_service::Engine>,
+        auth: &Arc<crystalline_service::rest::AuthStore>,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> CountedUse {
+        use crystalline_core::metrics;
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        engine.set_usage(crystalline_identity::usage::Usage::start_at(
+            auth.clone(),
+            clock,
+            shutdown,
+        ));
+        CountedUse {
+            recording,
+            engine: engine.clone(),
+            stop,
+        }
+    }
+
+    /// End the counting and answer every action as `action access`, in the
+    /// order they were counted in. What was told before is all in it.
+    pub async fn actions(self) -> Vec<String> {
+        self.counts("crystalline.users.actions").await
+    }
+
+    /// [`CountedUse::actions`], every visit as its `access`.
+    pub async fn visits(self) -> Vec<String> {
+        self.counts("crystalline.users.visits").await
+    }
+
+    async fn counts(self, metric: &str) -> Vec<String> {
+        self.stop.send(true).unwrap();
+        self.engine.usage().unwrap().finished().await;
+        self.recording
+            .points(metric)
+            .into_iter()
+            .map(|point| {
+                assert_eq!(point.value, 1.0);
+                let values: Vec<String> = point.tags.into_iter().map(|(_, v)| v).collect();
+                values.join(" ")
+            })
+            .collect()
+    }
+}
 
 /// Install an accounts store at `db` on `engine` in which each of `accounts`
 /// is an editor holding `decisions` as its own provisioning rows. A member
@@ -679,6 +747,17 @@ pub struct MockProvider {
     inner: Mutex<Inner>,
     /// Set through `MockProvider::before_next`.
     before: Mutex<Option<(&'static str, Hook)>>,
+    /// Set through `MockProvider::hold_next`.
+    held: Mutex<Option<(&'static str, Arc<CallHold>)>>,
+}
+
+/// A call of a `MockProvider` that waits in the middle.
+#[derive(Default)]
+pub struct CallHold {
+    /// The call waits.
+    pub reached: tokio::sync::Notify,
+    /// Let it go on.
+    pub release: tokio::sync::Notify,
 }
 
 type Hook = Box<dyn FnOnce(&MockProvider) + Send>;
@@ -699,6 +778,7 @@ impl MockProvider {
                 ..Inner::default()
             }),
             before: Mutex::new(None),
+            held: Mutex::new(None),
         }
     }
 
@@ -1121,6 +1201,27 @@ impl MockProvider {
         hook: impl FnOnce(&MockProvider) + Send + 'static,
     ) {
         *self.before.lock().unwrap() = Some((call, Box::new(hook)));
+    }
+
+    /// Holds the next `call`: `proposal_state` before it is answered,
+    /// `close_proposal` after the pull request is closed. A test drops its
+    /// caller there, as a crash would, or lets GitHub never answer.
+    pub fn hold_next(&self, call: &'static str) -> Arc<CallHold> {
+        let hold = Arc::new(CallHold::default());
+        *self.held.lock().unwrap() = Some((call, hold.clone()));
+        hold
+    }
+
+    async fn holding(&self, call: &str) {
+        let held = self
+            .held
+            .lock()
+            .unwrap()
+            .take_if(|(wanted, _)| *wanted == call);
+        if let Some((_, hold)) = held {
+            hold.reached.notify_one();
+            hold.release.notified().await;
+        }
     }
 
     fn answering(&self, call: &str) {
@@ -1644,22 +1745,25 @@ impl Provider for MockProvider {
 
     async fn close_proposal(&self, _origin: &OriginSpec, number: u64) -> Result<(), RemoteError> {
         self.answering("close_proposal");
-        let mut inner = self.inner.lock().unwrap();
-        // Logged before the failure check, like every other call here, so an
-        // injected failure still leaves a trace of the attempt.
-        inner.calls.push(format!("close_proposal:{number}"));
-        if inner.close_failures.contains(&number) {
-            return Err(RemoteError::api(
-                500,
-                format!("injected close failure for {number}"),
-            ));
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // Logged before the failure check, like every other call here, so
+            // an injected failure still leaves a trace of the attempt.
+            inner.calls.push(format!("close_proposal:{number}"));
+            if inner.close_failures.contains(&number) {
+                return Err(RemoteError::api(
+                    500,
+                    format!("injected close failure for {number}"),
+                ));
+            }
+            // A merged one stays merged.
+            if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
+                inner
+                    .proposal_states
+                    .insert(number, ProposalState::Declined);
+            }
         }
-        // A merged one stays merged.
-        if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
-            inner
-                .proposal_states
-                .insert(number, ProposalState::Declined);
-        }
+        self.holding("close_proposal").await;
         Ok(())
     }
 
@@ -1744,6 +1848,7 @@ impl Provider for MockProvider {
         number: u64,
     ) -> Result<ProposalState, RemoteError> {
         self.answering("proposal_state");
+        self.holding("proposal_state").await;
         let inner = self.inner.lock().unwrap();
         inner
             .proposal_states

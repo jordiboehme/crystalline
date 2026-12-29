@@ -80,7 +80,11 @@ describe("the graph stylesheet", () => {
     // The classes the mapping assigns are the ones the stylesheet selects on,
     // which is the join between the two halves of this feature.
     expect(cy.nodes(".anchor")).toHaveLength(1);
-    expect(cy.nodes(".retired").style("opacity")).toBe("0.5");
+    // The dot fades, the name does not: a slant and the quiet ink mark it.
+    const retired = cy.nodes(".retired");
+    expect(retired.style("opacity")).toBe("1");
+    expect(retired.style("background-opacity")).toBe("0.5");
+    expect(retired.style("font-style")).toBe("italic");
     // An arrow says nothing until it is pointed at, and then it says the
     // relation it is, read off the element's own data.
     expect(cy.edges().style("label")).toBe("");

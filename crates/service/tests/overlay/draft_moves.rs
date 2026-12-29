@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GitHubConfig, GlobalConfig, OriginConfig, ReviewMode};
 use crystalline_core::parse_engram;
-use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, TursoStore};
+use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, StoreLock, TursoStore};
 use crystalline_remote::ops::DiscardTarget;
 use crystalline_remote::state::{BaseStamp, OriginState, remove_base_file, write_base_file};
 use crystalline_service::draft_start::{self, DraftStart};
@@ -22,7 +22,6 @@ use crystalline_service::params::{
     DeleteParams, EditParams, MoveParams, ReadParams, SaveParams, SplitParams, WriteParams,
 };
 use crystalline_service::{Engine, FoldChoice, ReviewModeConfirm, Scope, ShareActor};
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: team\nteam: github\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# team\n\n## Scope\n\n- The shared domain\n\n## When to Use\n\n- Route here for team work\n";
 const PLAN: &str = "---\ntype: engram\ntitle: Plan\npermalink: plan\ntags:\n  - team\nstatus: stable\nrecorded_at: 2026-01-02\n---\n\n# Plan\n\n- [decision] the plan as the team has it #team\n";
@@ -51,7 +50,7 @@ struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
     engine: Arc<Engine>,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     state: PathBuf,
     origins: PathBuf,
     mock: Option<Arc<crate::support::MockProvider>>,
@@ -108,8 +107,8 @@ async fn build(files: &[(&str, &str)], origin: bool, manifest: &str) -> Fixture 
 
     let state = root.join("state");
     let origins = root.join("origins");
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let mut engine = Engine::new(store.clone(), cfg, None, Some(config_path))
         .with_state_dir(state.clone())
         .with_origins_dir(origins.clone());
@@ -1174,8 +1173,8 @@ async fn the_record_survives_a_rebuild() {
     let before = (f.start("plan.md").unwrap(), f.start("renamed.md").unwrap());
     let config_path = f.root.join("config.yaml");
     let config: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let rebuilt = Arc::new(
         Engine::new(store, config, None, Some(config_path))
             .with_state_dir(f.state.clone())

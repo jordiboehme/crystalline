@@ -63,8 +63,9 @@ export const MARKS = {
     "LOGIN: ACID BURN",
     "MESS WITH THE BEST, DIE LIKE THE REST.",
   ],
-  /** The gravity console's readout. */
+  /** The gravity console's readout while it is on, and at rest. */
   gravity: "300G",
+  gravityRest: "1G",
   /** Both desk computers' badge, in the original's lower-case wordmark. */
   computerBadge: "commodore 64",
   /** The reactor case's plaque line, in capitals. */
@@ -155,6 +156,13 @@ export const MARKS = {
 
   /** The airlock's outer hatch's stencil (M3 C24): the lift's own word for the place. */
   airlockWord: LIFT_WORDS.airlock,
+  /** The escape hatch's warning, red on the yellow band across its lid. */
+  escapeWord: "DO NOT OPEN",
+  /** The word inside a rare hatch's lid, black, over `numbers`. */
+  quarantineWord: "QUARANTINE",
+  /** The small card in the void behind a hatch. */
+  endCard: "THE END?",
+
   /** The airlock's floor stencils inside its hazard ring (M3 C24). */
   cycleWord: "CYCLE",
 } as const;

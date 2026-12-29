@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::mcp::McpServer;
@@ -28,7 +28,6 @@ use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 /// The bind every test in this binary agrees on. `record_serve_intent` is
 /// first-call-wins, so under `cargo test` the first test to run sets it and
@@ -103,9 +102,14 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                .with_state_dir(root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         Harness {

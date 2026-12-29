@@ -3,7 +3,7 @@
  *
  * `status` is free form, so this is a recognition rule rather than an
  * enumeration: a status outside this set is shown as written and treated as
- * live. A retired engram is faded wherever it is listed and never hidden - it
+ * live. A retired engram is set apart wherever it is listed and never hidden - it
  * is part of what the domain holds, and a list that quietly dropped it would
  * misrepresent the domain to the person reading it.
  */
@@ -25,5 +25,11 @@ export function isRetired(status: string | null | undefined): boolean {
   );
 }
 
-/** The class that fades a retired row. One definition, so every list fades alike. */
-export const RETIRED_CLASS = "opacity-60";
+/**
+ * What sets a retired row apart, one definition for every list: slant and a
+ * lighter ink, as `SIDE.retired` has it, and no opacity, which took the small
+ * text under 4.5:1. It goes on the row: the child selector outranks a link's
+ * own color. Slate-600 rather than muted in light, for the sunken hover wash.
+ */
+export const RETIRED_CLASS =
+  "italic text-slate-600 dark:text-muted [&_a]:text-slate-600 dark:[&_a]:text-muted";

@@ -24,6 +24,17 @@
  * - **The lift ride**: `depart` a hum rising over the ride and then held
  *   (a looping patch, stopped by the director on `arrive`, F16), `arrive`
  *   a two-note chime.
+ * - **The hoverboard**: a soft swell up onto it and down off it, and
+ *   between them its hum, two low sines that beat slowly (a looping patch,
+ *   stopped by the director).
+ * - **The escape hatch**: a latch and a rush of air falling away as it opens,
+ *   a heavy thud as it shuts, and while it is open a soft klaxon (a looping
+ *   patch, stopped by the director): two tones that take turns, the second
+ *   above the first.
+ * - **The props**: a blade's hum with a short edge of noise, rising as it
+ *   comes out and falling as it goes in, the flying cloud's whoosh, the big
+ *   gun's shot, and three start-ups: the pack's fall into a rumble, the
+ *   tower's beeps around its count and the handheld's two notes.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -31,7 +42,7 @@
 
 import { seedFor } from "../core/seed";
 import { LIFT_RIDE_MS } from "../timing";
-import type { DoorSound } from "./cues";
+import type { DoorSound, PropSound } from "./cues";
 import { arpeggio, midiHz, type Patch, type Step, type Voice } from "./patch";
 
 /** The ride's length in seconds: the depart hum's rise. */
@@ -258,6 +269,98 @@ export function hatchPatch(): Patch {
   };
 }
 
+/** When the lid meets the wall after the press that shuts it: its travel. */
+const SHUT_S = 0.22;
+
+/**
+ * The escape hatch's lid: opening, the latch and the air rushing out, its
+ * band falling from 3500 to 250 Hz; shutting, a heavy thud as the lid meets
+ * the wall, a low sine under a dull slap of noise.
+ */
+export function escapePatch(open: boolean): Patch {
+  if (open) {
+    return {
+      name: "escape open",
+      voices: [
+        clunk(0, 0.4, 190),
+        voice(
+          "noise",
+          0.5,
+          1.2,
+          { a: 0.05, d: 0.3, s: 0.55, r: 0.45 },
+          {
+            at: 0.08,
+            filter: {
+              type: "bandpass",
+              cutoff: sweep(3500, 250, 0.08, 1.28),
+              q: 1.4,
+            },
+          },
+        ),
+      ],
+    };
+  }
+  return {
+    name: "escape close",
+    voices: [
+      voice(
+        "sine",
+        0.5,
+        0.18,
+        { a: 0.003, d: 0.12, s: 0.35, r: 0.3 },
+        { at: SHUT_S, pitch: sweep(75, 36, SHUT_S, SHUT_S + 0.3) },
+      ),
+      voice(
+        "noise",
+        0.45,
+        0.08,
+        { a: 0.002, d: 0.05, s: 0.3, r: 0.12 },
+        {
+          at: SHUT_S,
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(500, 90, SHUT_S, SHUT_S + 0.15),
+            q: 1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/** How long the klaxon takes to come round. */
+const KLAXON_S = 0.6;
+/** Its voices' gain: it runs as long as the hatch is open. */
+const KLAXON_GAIN = 0.05;
+
+/**
+ * The klaxon of an open hatch: G4 and C5 on soft triangles, each swelling and
+ * fading once in `KLAXON_S` and the upper one half of that behind, so that
+ * they take turns, rising. The swell is the voice's tremolo at its full
+ * depth, so no note has an edge, and the loop is the context's own: it
+ * stands still in a pause.
+ */
+export function klaxonPatch(): Patch {
+  const tone = (hz: number, at: number): Voice =>
+    voice(
+      "triangle",
+      KLAXON_GAIN,
+      KLAXON_S,
+      { a: 0.15, d: 0, s: 1, r: 0.1 },
+      {
+        at,
+        pitch: [{ at, value: hz }],
+        filter: { type: "lowpass", cutoff: [{ at, value: 1500 }], q: 0.7 },
+        tremolo: { rate: 1 / KLAXON_S, depth: 1 },
+      },
+    );
+  return {
+    name: "klaxon",
+    loop: true,
+    voices: [tone(midiHz(67), 0), tone(midiHz(72), KLAXON_S / 2)],
+  };
+}
+
 /**
  * The gravity console (the `gravity` cue). On: a low thud, a sine falling
  * 70 to 38 Hz over 0.25 s with a short dull noise knock on it. Off: a soft
@@ -308,6 +411,359 @@ export function gravityPatch(on: boolean): Patch {
       ),
     ],
   };
+}
+
+/** The pitch of the board's hum, Hz: an octave over the clean room's drone. */
+const HOVER_HZ = 110;
+
+/**
+ * The hoverboard's hum: two low sines 0.35 Hz apart, so the sound swells
+ * and sinks about every three seconds. The second is quieter, so the beat
+ * never falls silent, and its pitch drifts a little, so no two swells are
+ * the same length and the hum does not tire. It has no noise and no late
+ * step: the oscillators run on and there is no seam to hear. It comes in
+ * over the rise onto the board.
+ */
+export function hoverPatch(): Patch {
+  const env = { a: 0.5, d: 0.3, s: 0.9, r: 0.4 } as const;
+  return {
+    name: "hover hum",
+    loop: true,
+    voices: [
+      voice("sine", 0.115, 1, env, { pitch: [{ at: 0, value: HOVER_HZ }] }),
+      voice("sine", 0.045, 1, env, {
+        pitch: [{ at: 0, value: HOVER_HZ + 0.35 }],
+        drift: { rate: 0.09, cents: 2 },
+      }),
+    ],
+  };
+}
+
+/**
+ * Getting on the hoverboard (`on`) or off it: a sine gliding 73 Hz up to
+ * the hum's pitch over 0.5 s, or down again, under a little soft air.
+ */
+export function hoverStartPatch(on: boolean): Patch {
+  const low = HOVER_HZ / 1.5;
+  const [from, to] = on ? [low, HOVER_HZ] : [HOVER_HZ, low];
+  const [dull, open] = on ? [250, 900] : [900, 250];
+  return {
+    name: on ? "hover on" : "hover off",
+    voices: [
+      voice(
+        "sine",
+        0.2,
+        0.5,
+        { a: 0.18, d: 0.2, s: 0.7, r: 0.35 },
+        { pitch: sweep(from, to, 0, 0.5) },
+      ),
+      voice(
+        "noise",
+        0.05,
+        0.4,
+        { a: 0.2, d: 0.15, s: 0.5, r: 0.3 },
+        {
+          filter: { type: "lowpass", cutoff: sweep(dull, open, 0, 0.5), q: 1 },
+        },
+      ),
+    ],
+  };
+}
+
+/**
+ * A blade coming out (`out`) or going in: two detuned low waves that glide
+ * up over the 0.35 s it takes and die away on their note, or down over 0.45
+ * s and out with it, under a short edge of noise that opens or closes.
+ */
+function bladePatch(out: boolean): Patch {
+  const move = out ? 0.35 : 0.45;
+  const hum = (ratio: number, wave: "saw" | "triangle", gain: number) =>
+    voice(
+      wave,
+      gain,
+      move,
+      out
+        ? { a: 0.03, d: 0.2, s: 0.75, r: 0.55 }
+        : { a: 0.02, d: 0.3, s: 0.6, r: 0.15 },
+      {
+        pitch: out
+          ? sweep(62 * ratio, 124 * ratio, 0, move)
+          : sweep(124 * ratio, 48 * ratio, 0, move + 0.1),
+        filter: {
+          type: "lowpass",
+          cutoff: out ? sweep(300, 900, 0, move) : sweep(900, 220, 0, move),
+          q: 1.5,
+        },
+      },
+    );
+  return {
+    name: out ? "blade out" : "blade in",
+    voices: [
+      hum(1, "saw", 0.2),
+      hum(1.006, "triangle", 0.26),
+      voice(
+        "noise",
+        0.16,
+        out ? 0.12 : 0.18,
+        { a: 0.01, d: 0.06, s: 0.35, r: 0.14 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: out ? sweep(900, 3200, 0, 0.2) : sweep(2600, 600, 0, 0.3),
+            q: 1.2,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
+ * The flying cloud as it leaves: a soft whoosh that opens over the first
+ * second, while the cloud rises, then goes dull and fades as it moves off,
+ * with a slow swing in it for the rounds it flies. A second, thinner layer
+ * of air above it goes sooner.
+ */
+function cloudPatch(): Patch {
+  return {
+    name: "cloud",
+    voices: [
+      voice(
+        "noise",
+        0.85,
+        1.2,
+        { a: 0.5, d: 0.6, s: 0.6, r: 3.2 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 260 },
+              { at: 0.9, value: 900, ramp: "exp" },
+              { at: 4.4, value: 240, ramp: "exp" },
+            ],
+            q: 1.4,
+          },
+          tremolo: { rate: 0.7, depth: 0.35 },
+        },
+      ),
+      voice(
+        "noise",
+        0.13,
+        0.7,
+        { a: 0.35, d: 0.4, s: 0.5, r: 1.6 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 1200 },
+              { at: 0.8, value: 2600, ramp: "exp" },
+              { at: 2.4, value: 900, ramp: "exp" },
+            ],
+            q: 1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
+ * The big gun: a short low charge that climbs, a thud as the flash is at
+ * its peak, and a tail that falls away from it.
+ */
+function gunPatch(): Patch {
+  /** When the thud comes, in seconds: the flash's rise is as long. */
+  const shot = 0.12;
+  return {
+    name: "gun",
+    voices: [
+      voice(
+        "saw",
+        0.15,
+        0.11,
+        { a: 0.02, d: 0.03, s: 0.8, r: 0.05 },
+        {
+          pitch: sweep(48, 190, 0, 0.11),
+          filter: { type: "lowpass", cutoff: sweep(250, 1400, 0, 0.11), q: 3 },
+        },
+      ),
+      voice(
+        "sine",
+        0.38,
+        0.12,
+        { a: 0.004, d: 0.12, s: 0.35, r: 0.3 },
+        { at: shot, pitch: sweep(150, 42, shot, shot + 0.2) },
+      ),
+      voice(
+        "noise",
+        0.28,
+        0.08,
+        { a: 0.003, d: 0.08, s: 0.2, r: 0.2 },
+        {
+          at: shot,
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(2200, 200, shot, shot + 0.25),
+            q: 0.8,
+          },
+        },
+      ),
+      voice(
+        "triangle",
+        0.14,
+        0.95,
+        { a: 0.02, d: 0.4, s: 0.45, r: 0.6 },
+        { at: shot, pitch: sweep(520, 70, shot, shot + 1.3) },
+      ),
+    ],
+  };
+}
+
+/**
+ * The field pack powering on: a rush of noise and a whine that both fall
+ * from high up, over two seconds, into a low rumble that shakes and dies
+ * away. The rumble is a saw, so its overtones are still heard where a
+ * speaker cannot give its pitch.
+ */
+function packPatch(): Patch {
+  /** How long the fall takes, in seconds. */
+  const fall = 1.8;
+  return {
+    name: "pack",
+    voices: [
+      voice(
+        "noise",
+        0.3,
+        1.9,
+        { a: 0.01, d: 0.4, s: 0.7, r: 0.7 },
+        {
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(6000, 55, 0, fall),
+            q: 2,
+          },
+        },
+      ),
+      voice(
+        "saw",
+        0.09,
+        1.7,
+        { a: 0.02, d: 0.5, s: 0.6, r: 0.4 },
+        {
+          pitch: sweep(1700, 45, 0, fall),
+          filter: { type: "lowpass", cutoff: sweep(3400, 300, 0, fall), q: 3 },
+        },
+      ),
+      voice(
+        "saw",
+        0.3,
+        2.1,
+        { a: 0.5, d: 0.5, s: 0.8, r: 0.8 },
+        {
+          pitch: sweep(220, 41, 0, fall),
+          filter: { type: "lowpass", cutoff: sweep(900, 180, 0, fall), q: 2 },
+          tremolo: { rate: 13, depth: 0.45 },
+        },
+      ),
+    ],
+  };
+}
+
+/** The memory count of the tower's start-up: how many ticks, and how far apart. */
+const TICKS = 15;
+const TICK_GAP_S = 0.085;
+
+/**
+ * The computer tower starting: one square beep, its memory counted in even
+ * ticks, and a higher beep when the count is through.
+ */
+function towerPatch(): Patch {
+  const beep = (at: number, note: number, length: number): Voice =>
+    voice(
+      "pulse",
+      0.27,
+      length,
+      { a: 0.003, d: 0.02, s: 0.8, r: 0.05 },
+      {
+        at,
+        pitch: [{ at: 0, value: midiHz(note) }],
+        width: [{ at: 0, value: 0.5 }],
+      },
+    );
+  /** When the count starts, in seconds. */
+  const from = 0.45;
+  const tick = (i: number): Voice =>
+    voice(
+      "pulse",
+      0.34,
+      0.012,
+      { a: 0.001, d: 0.008, s: 0.3, r: 0.012 },
+      {
+        at: from + i * TICK_GAP_S,
+        pitch: [{ at: 0, value: 1500 }],
+        width: [{ at: 0, value: 0.12 }],
+      },
+    );
+  return {
+    name: "tower",
+    voices: [
+      beep(0, 81, 0.16),
+      ...Array.from({ length: TICKS }, (_, i) => tick(i)),
+      beep(from + TICKS * TICK_GAP_S + 0.15, 86, 0.11),
+    ],
+  };
+}
+
+/**
+ * The handheld console starting: two soft notes, D5 and then the A sharp a
+ * minor sixth above it, the second left to ring. The leap is no octave and
+ * no fourth, which start-up chimes of small games are known by, and neither
+ * note is one of the five tones.
+ */
+function handheldPatch(): Patch {
+  const note = (at: number, midi: number, length: number, r: number) =>
+    (
+      [
+        ["triangle", 0.22],
+        ["pulse", 0.05],
+      ] as const
+    ).map(([wave, gain]) =>
+      voice(
+        wave,
+        gain,
+        length,
+        { a: 0.005, d: 0.08, s: 0.6, r },
+        {
+          at,
+          pitch: [{ at: 0, value: midiHz(midi) }],
+          ...(wave === "pulse" ? { width: [{ at: 0, value: 0.3 }] } : {}),
+        },
+      ),
+    );
+  return {
+    name: "handheld",
+    voices: [...note(0, 74, 0.12, 0.08), ...note(0.15, 82, 0.35, 0.55)],
+  };
+}
+
+/** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
+export function propPatch(sound: PropSound): Patch {
+  switch (sound) {
+    case "cloud":
+      return cloudPatch();
+    case "blade-out":
+      return bladePatch(true);
+    case "blade-in":
+      return bladePatch(false);
+    case "gun":
+      return gunPatch();
+    case "pack":
+      return packPatch();
+    case "tower":
+      return towerPatch();
+    case "handheld":
+      return handheldPatch();
+  }
 }
 
 /**

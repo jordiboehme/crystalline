@@ -13,6 +13,7 @@
 import { Link, useLocation } from "react-router";
 
 import { BUTTON } from "../components/primitives";
+import { usePageTitle } from "../usePageTitle";
 
 const REPO_URL = "https://github.com/jordiboehme/crystalline";
 
@@ -25,6 +26,7 @@ function fileName(pathname: string): string {
 export default function NotFound() {
   const { pathname } = useLocation();
   const file = fileName(pathname);
+  usePageTitle("Not found");
   return (
     <div className="max-w-xl">
       <h1 className="font-mono text-xl font-semibold">

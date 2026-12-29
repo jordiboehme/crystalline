@@ -12,12 +12,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::*;
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 /// An engram with an explicit permalink, the way the write tools lay one out.
 fn engram(title: &str, permalink: &str, body: &str) -> String {
@@ -60,7 +59,7 @@ impl Fixture {
         cfg.domains
             .insert("vault".to_string(), DomainEntry::virtual_domain());
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None);
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None);
         Fixture { engine, notes, ops }
     }
 

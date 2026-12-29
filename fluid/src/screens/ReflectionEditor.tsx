@@ -52,7 +52,11 @@ import {
   reflectionOfferKey,
   reflectionRoomKey,
 } from "../collab/provider";
-import type { CollabMovedTo, CollabSession } from "../collab/useCollabSession";
+import type {
+  CollabConflict,
+  CollabMovedTo,
+  CollabSession,
+} from "../collab/useCollabSession";
 import { NOT_LIVE, useCollabSession } from "../collab/useCollabSession";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
@@ -98,6 +102,7 @@ import {
   useAttachmentUploads,
   useUploadScreen,
 } from "../editor/useAttachmentUploads";
+import { useLoggedOut } from "../editor/useLoggedOut";
 import { useRoomExit } from "../editor/useRoomExit";
 import { formatInstant } from "../format";
 import {
@@ -109,6 +114,7 @@ import { movePageDrafts } from "../reflectionPageDrafts";
 import { firstTitle, roomText, stripIdLines } from "../reflectionText";
 import { useTheme } from "../theme/context";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { PageUnread } from "../components/PageUnread";
 import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
@@ -179,7 +185,12 @@ function PageEditor({
       return status.isPending ? (
         <Loading label="Loading the page" subject={path} />
       ) : (
-        <ProblemNotice error={status.error} className={ALERT} />
+        <PageUnread
+          domain={domain}
+          path={path}
+          error={status.error}
+          asks="domain"
+        />
       );
     }
     if (data.state !== "on") {
@@ -245,7 +256,9 @@ function Room({
       // the page settings (freshness, follows, status), so the text a
       // conflict is judged against leaves them out too.
       readCurrent: () =>
-        fetchReflection(domain, path).then((doc) => roomText(doc.markdown)),
+        fetchReflection(domain, path, false).then((doc) =>
+          roomText(doc.markdown),
+        ),
     }),
     [domain, path],
   );
@@ -439,9 +452,9 @@ function Surface({
    * What this tab owes the person: text the server has not confirmed while
    * something stands between it and the file (a refusal, a conflict, a lost
    * connection, an ended room). A latch rather than a reading of the current
-   * verdict, because a keystroke after a refusal turns the verdict into
-   * "pending" and the server does not repeat the same refusal; only the next
-   * landed save (or a healthy connection with nothing pending) releases it.
+   * verdict, because a connection that is back leaves the verdict at
+   * "pending" for text that is not saved yet; only the next landed save (or
+   * a healthy connection with nothing pending) releases it.
    * An ended room whose last verdict is "ok" owes nothing, unless the page
    * was deleted or moved somewhere this person cannot open: then the text in
    * this tab is the only copy they have. A page moved where they can follow
@@ -462,8 +475,8 @@ function Surface({
   const latches = troubled && !(ended && collab.saveState === "ok" && !lost);
   const [owed, setOwed] = useState(latches);
   const [wasHealthy, setWasHealthy] = useState(healthy);
-  // The server's refusal, held while the latch holds: a keystroke clears the
-  // hook's `saveDetail`, but the sentence is still true until a save lands.
+  // The server's refusal, held while the latch holds: the greeting of a
+  // reconnect can clear the hook's `saveDetail` before a save lands.
   const [refusal, setRefusal] = useState<string | null>(null);
   if (healthy !== wasHealthy) {
     setWasHealthy(healthy);
@@ -518,7 +531,9 @@ function Surface({
   const [kept, setKept] = useState<Draft[]>(found.offers);
   // Whether the copy under `key` is this mount's own.
   const wrote = useRef(false);
-  const [resolving, setResolving] = useState(false);
+  // The conflict whose dialog is open, and not a flag: when somebody else
+  // settles it, a later one must not open the dialog over a person who types.
+  const [resolving, setResolving] = useState<CollabConflict | null>(null);
   const [resolveProblem, setResolveProblem] = useState<string | null>(null);
   const [mountText] = useState(() => ytext.toJSON());
   const [title] = useState(() => titleOf(mountText, path));
@@ -705,8 +720,12 @@ function Surface({
     });
   }, [view, previews, previewHome]);
 
+  const loggedOut = useLoggedOut();
   const keep = useMemo(
     () => () => {
+      if (loggedOut()) {
+        return;
+      }
       writeDraft(account, domain, key, {
         content: ytext.toJSON(),
         baseChecksum: "",
@@ -714,7 +733,7 @@ function Surface({
       });
       wrote.current = true;
     },
-    [account, domain, key, ytext],
+    [account, domain, key, ytext, loggedOut],
   );
   // What a diagram's open field held when the room ended: kept in the draft, or
   // shown as lost. Null with nothing to say.
@@ -1129,7 +1148,9 @@ function Surface({
             type="button"
             className={`rounded ${BANNER_BUTTON} focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none`}
             onClick={() => {
-              setResolving(true);
+              // An answer refused for an earlier conflict is not about this one.
+              setResolveProblem(null);
+              setResolving(collab.conflict);
             }}
           >
             Resolve
@@ -1187,8 +1208,9 @@ function Surface({
         {/* The element popovers; none once the room has ended (R17). */}
         <ElementPopoverSlot main={view} request={ended ? null : elementEdit} />
       </div>
-      {collab.conflict !== null && resolving && (
+      {collab.conflict !== null && resolving === collab.conflict && (
         <CollabConflictDialog
+          text={uploadView}
           conflict={collab.conflict}
           mine={ytext.toJSON()}
           problem={resolveProblem}
@@ -1209,11 +1231,11 @@ function Surface({
               return;
             }
             setResolveProblem(null);
-            setResolving(false);
+            setResolving(null);
           }}
           onClose={() => {
             setResolveProblem(null);
-            setResolving(false);
+            setResolving(null);
           }}
         />
       )}

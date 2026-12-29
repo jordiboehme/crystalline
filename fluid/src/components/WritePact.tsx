@@ -7,7 +7,7 @@
  * sidebar row ("Write the pact" in place of "How we write") everywhere else.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { BookOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useNavigate } from "react-router";
@@ -15,8 +15,9 @@ import { useNavigate } from "react-router";
 import { saveReflection } from "../api/reflection";
 import { PACT_PATH, invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
-import { BUTTON, SIDE } from "./primitives";
+import { BUTTON, SIDE, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export function WritePact({
   domain,
@@ -27,7 +28,7 @@ export function WritePact({
 }): ReactElement {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const write = useMutation({
+  const write = useMutationOnce({
     mutationFn: () =>
       saveReflection(domain, PACT_PATH, `# How we write about ${domain}\n`, {
         create: true,
@@ -38,6 +39,7 @@ export function WritePact({
     },
   });
   const press = () => {
+    if (write.isPending) return;
     write.mutate();
   };
   if (look === "row") {
@@ -45,9 +47,9 @@ export function WritePact({
       <>
         <button
           type="button"
-          disabled={write.isPending}
+          {...waiting(write.isPending)}
           onClick={press}
-          className={`${SIDE.row} w-full disabled:opacity-60`}
+          className={`${SIDE.row} w-full aria-disabled:cursor-default aria-disabled:opacity-60`}
         >
           <BookOpen
             aria-hidden="true"
@@ -70,7 +72,7 @@ export function WritePact({
     <>
       <button
         type="button"
-        disabled={write.isPending}
+        {...waiting(write.isPending)}
         onClick={press}
         className={BUTTON.secondary}
       >

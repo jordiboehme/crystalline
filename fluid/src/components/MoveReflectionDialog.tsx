@@ -5,9 +5,9 @@
  * sentence is shown as the server wrote it.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -15,25 +15,33 @@ import { moveReflection, reflectionDocKey } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
 import { FOCUS_HEADING } from "../focusHeading";
+import { FOLLOWS_MOVE } from "../opened";
 import { reflectionPageRoute } from "../paths";
 import { movePageDrafts } from "../reflectionPageDrafts";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export function MoveReflectionDialog({
   domain,
   path,
   title,
+  opener,
   onMoved,
   onClose,
 }: {
   domain: string;
   path: string;
   title: string;
+  /** Where the focus goes when nothing was moved. */
+  opener?: RefObject<FocusTarget | null>;
   /** The page has moved: the owner re-anchors the dialog on the new path. */
   onMoved: (to: string) => void;
   onClose: () => void;
 }): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(opener);
   const [to, setTo] = useState(path);
   const [unlinked, setUnlinked] = useState<{ path: string; reason: string }[]>(
     [],
@@ -56,7 +64,7 @@ export function MoveReflectionDialog({
     closedByPerson.current = true;
     onClose();
   };
-  const move = useMutation({
+  const move = useMutationOnce({
     mutationFn: () => moveReflection(domain, path, to.trim()),
     onSuccess: (receipt) => {
       moved.current = true;
@@ -71,7 +79,7 @@ export function MoveReflectionDialog({
       const listed = receipt.linksFailed.length > 0;
       void navigate(reflectionPageRoute(domain, receipt.to), {
         replace: true,
-        state: listed ? null : FOCUS_HEADING,
+        state: listed ? FOLLOWS_MOVE : { ...FOLLOWS_MOVE, ...FOCUS_HEADING },
       });
       if (listed) {
         setUnlinked(receipt.linksFailed);
@@ -108,12 +116,14 @@ export function MoveReflectionDialog({
                 // has drawn it, now or later.
                 void navigate(reflectionPageRoute(domain, movedTo.current), {
                   replace: true,
-                  state: FOCUS_HEADING,
+                  state: { ...FOLLOWS_MOVE, ...FOCUS_HEADING },
                 });
               }
+            } else {
+              onCloseAutoFocus(event);
             }
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <Dialog.Title className="text-lg font-semibold">{`Move ${title}`}</Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -179,9 +189,8 @@ export function MoveReflectionDialog({
                   </button>
                   <button
                     type="submit"
-                    disabled={
-                      move.isPending || target === "" || target === path
-                    }
+                    disabled={target === "" || target === path}
+                    {...waiting(move.isPending)}
                     className={BUTTON.primary}
                   >
                     Move page

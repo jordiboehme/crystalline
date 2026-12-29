@@ -120,7 +120,8 @@ tracing-subscriber = { workspace = true }
 # The cancelled-read regression tests in tests/it/read_connections.rs hold a
 # table lock on a connection of their own.
 sqlx = { workspace = true }
-tokio = { workspace = true }
+# The paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
 # The Bedrock tests hand the SDK's default chain a fake environment and file

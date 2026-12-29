@@ -21,13 +21,12 @@ use std::sync::Arc;
 
 use crate::support::mcp_session::ServedSession;
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::mcp::{HarnessGate, McpServer, newest_legacy_handshake_version};
 use rmcp::RoleClient;
 use rmcp::model::{ClientConfig, Implementation, ProtocolVersion};
 use rmcp::service::RunningService;
-use tokio::sync::Mutex;
 
 /// A MANIFEST.md whose `## When to Use` section carries `bullets`, the routing
 /// bullets `routing_text` reads for a domain. `permalink: manifest` so a virtual
@@ -96,7 +95,7 @@ impl Harness {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(Mutex::new(store)),
+                Arc::new(StoreLock::new(store)),
                 config.clone(),
                 None,
                 Some(config_path.clone()),

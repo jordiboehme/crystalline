@@ -664,6 +664,70 @@ async fn a_thread_on_the_whole_page_comes_before_the_pages_section_threads() {
     );
 }
 
+/// The review names the section of each thread by its heading, which the
+/// review screen shows: found by id, and by heading for a section with no id
+/// yet. The introduction, the whole page and a section that is gone have none.
+#[tokio::test]
+async fn the_review_names_the_section_of_a_thread() {
+    let fx = curated(&[]).await;
+    let path = fx.root.join("reflections/guides/deploying.md");
+    let text = std::fs::read_to_string(&path).unwrap()
+        + "\n## Typed by hand\n\nA person wrote this outside Crystalline.\n";
+    std::fs::write(&path, text).unwrap();
+    fx.engine.sync(None).await.unwrap();
+    for (section, text) in [
+        (Some("Night deploys"), "by id"),
+        (Some("Rollback"), "gone"),
+        (Some("Typed by hand"), "by heading"),
+        (Some("_top"), "introduction"),
+        (None, "page"),
+    ] {
+        fx.engine
+            .discuss(
+                &DiscussParams {
+                    domain: "eng".into(),
+                    path: Some("guides/deploying.md".into()),
+                    section: section.map(str::to_string),
+                    text: Some(text.into()),
+                    ..Default::default()
+                },
+                &person(),
+            )
+            .await
+            .unwrap();
+    }
+    // The Rollback section goes, its thread stays.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let start = text.find("## Rollback").unwrap();
+    let end = text.find("## Typed by hand").unwrap();
+    std::fs::write(&path, format!("{}{}", &text[..start], &text[end..])).unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let review = fx.engine.reflection_review("eng", &agent()).await.unwrap();
+    let threads = review["waiting_for_the_agent"][0]["threads"]
+        .as_array()
+        .unwrap();
+    let anchor = |text: &str| {
+        let thread = threads
+            .iter()
+            .find(|t| t["entries"][0]["text"] == text)
+            .unwrap_or_else(|| panic!("no thread {text}: {review}"));
+        &thread["anchor"]
+    };
+    assert_ne!(anchor("by id")["section"], "Night deploys", "{review}");
+    assert_eq!(anchor("by id")["heading"], "Night deploys", "{review}");
+    assert_eq!(anchor("by heading")["section"], "Typed by hand", "{review}");
+    assert_eq!(anchor("by heading")["heading"], "Typed by hand", "{review}");
+    assert_eq!(anchor("gone")["state"], "section_gone", "{review}");
+    for none in ["introduction", "page", "gone"] {
+        let anchor = anchor(none).as_object().unwrap();
+        assert_eq!(
+            anchor.get("heading"),
+            Some(&serde_json::Value::Null),
+            "{none}: {review}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_answered_feedback_item_waits_while_its_thread_is_open() {
     let fx = curated(&[]).await;

@@ -6,7 +6,13 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -31,8 +37,8 @@ function entry(path: string, id = "d1234567", kind = "EditEdit") {
   };
 }
 
-/** The list route answering `list` until a resolve empties it. */
-function serve(list: () => unknown) {
+/** The list route answering `list` until a resolve leaves `left` of it. */
+function serve(list: () => unknown, left: unknown[] = []) {
   let answer = list;
   apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
     await Promise.resolve();
@@ -53,7 +59,7 @@ function serve(list: () => unknown) {
       path === "/domains/eng/drafts/conflicts/d1234567/resolve" &&
       init?.method === "POST"
     ) {
-      answer = () => ({ conflicts: [], merged: [] });
+      answer = () => ({ conflicts: left, merged: [] });
       return {
         draft: true,
         kept: "mine",
@@ -203,6 +209,30 @@ describe("the draft conflicts notice", () => {
     });
     await Promise.resolve();
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("gives the focus back to the path, and to the notice while others are left", async () => {
+    const other = entry("notes/b.md", "d7654321");
+    serve(
+      () => ({ conflicts: [entry("notes/a.md"), other], merged: [] }),
+      [other],
+    );
+    mount();
+    const notice = await screen.findByRole("region", { name: "Your drafts" });
+    const path = within(notice).getByRole("button", { name: "notes/a.md" });
+    fireEvent.click(path);
+    await screen.findByRole("dialog", { name: "Settle conflict" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(path).toHaveFocus();
+    });
+    await userEvent.click(path);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep mine" }),
+    );
+    await waitFor(() => {
+      expect(notice).toHaveFocus();
+    });
   });
 
   it("empties once the last conflict is settled", async () => {

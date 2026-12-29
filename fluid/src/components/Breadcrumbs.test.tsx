@@ -62,4 +62,22 @@ describe("Breadcrumbs", () => {
       "page",
     );
   });
+
+  test("the middle levels give way below md, and are there on paper", () => {
+    render(
+      <MemoryRouter>
+        <Breadcrumbs
+          crumbs={reflectionCrumbsOf("eng", "guides/deep/a.md", "Alpha")}
+        />
+      </MemoryRouter>,
+    );
+    const level = (text: string) => screen.getByText(text).closest("li");
+    for (const middle of ["guides", "deep"]) {
+      expect(level(middle)).toHaveClass("hidden", "md:flex", "print:flex");
+    }
+    for (const end of ["Reflection", "Alpha"]) {
+      expect(level(end)).toHaveClass("flex");
+      expect(level(end)).not.toHaveClass("hidden");
+    }
+  });
 });

@@ -203,11 +203,46 @@ An instance without `service.public_url` cannot be the home. A run there goes on
 
 `evolve_engrams` and `crystalline evolve` in a session are not refused anywhere. They only read, and they open no pull request. What a person fixes from the findings travels with their own share, like any other edit.
 
-To move the home, remove the key at the instance that should run evolve (`configure` with the domain and `unset: ["evolve_home"]`, or delete the line from the MANIFEST there), then run evolve there. On a domain that takes changes directly the removal is in the folder at once, so that run claims the home and its pull request carries the new address. On a domain that reviews changes the removal is your draft: the folder still names the old home, so the old home keeps running and this instance keeps refusing. Share the draft. Once the team merges the proposal and this instance pulls it, the next run here claims the home through a proposal of its own. A [takeover of the Reflection](reflection.md#move-the-home-to-another-server) moves the evolve home too, when both homes were the same server.
+To move the home, an instance admin works in Fluid on the server that shall be the evolve home. The Reflection stays where it is. Before you start, on that server:
+
+- The domain is connected to GitHub, and its MANIFEST names another server as `evolve_home`.
+- GitHub collaboration is on and the server has a GitHub connection. Where people link their own GitHub account, link yours first.
+- `service.public_url` is set. It becomes the new `evolve_home`.
+- The domain can change: it is not read-only and has no open sync conflicts.
+- No takeover or restore of the domain's Reflection is running.
+
+For one or several domains:
+
+1. Open "Move homes here" in Administration (`/admin/homes`) and choose "Only the evolve home".
+2. Select the domains and press "Move selected". The page names the domains and their old servers.
+3. Press "Move". Keep the page open until every start is sent.
+
+For one domain you can also open its settings and go to the danger zone. Under "Home of the evolve loop", press "Move the evolve home here", then "Move". This part shows only when another server is the evolve home.
+
+The server then changes only `evolve_home` in the MANIFEST on GitHub. When the MANIFEST says `sharing: direct`, this is a commit of its own. Otherwise, or when the branch refuses the commit, it is a pull request of its own. When GitHub names another evolve home than the page showed, nothing starts.
+
+| State on the page | What it means | What you can do |
+|---|---|---|
+| Changing the home | The new evolve home is on its way to GitHub, or is there and not pulled yet. | Wait. "Cancel" shows while the change is not on the connected branch. |
+| Waiting for the merge | The new evolve home is in a pull request. The page links it. The server looks for the merge about every five minutes. | Merge it. Or press "Cancel", which closes it. |
+| Done | This server is the evolve home. | Point your evolve runner at this server. |
+| Ended | The pull request was closed without a merge, you cancelled, or another server became the evolve home. | Start again if you still want to. |
+| Not known | The server cannot read how the last move ended. The domain cannot be selected on "Move homes here". | Start again with the button in the danger zone of the domain. |
+
+Scheduled runners do not move. Point the evolve runner at the new server, with a token from there. The old server refuses scheduled runs once it has pulled the change.
+
+Without Fluid, remove the key at the new server (`configure` with the domain and `unset: ["evolve_home"]`), share that on a domain that reviews changes and wait until it is merged and pulled, then run evolve there. A [takeover of the Reflection](reflection.md#move-the-home-to-another-server) moves the evolve home too, when both homes were the same server.
 
 When two clones claim at the same time, the claim the team merges first wins. The other clone's next pull takes the team's home for that line without a conflict and drops its own claim, and that clone then refuses and names the home. Its other unshared work stays and shares as before.
 
-When the team closes the claim's pull request without merging it, the next run at that instance withdraws the claim: the MANIFEST goes back to the team's copy, the run says so once, and `crystalline doctor` warns that the team declined the claim. The instance does not claim the home again on its own. To claim it again, unset `evolve_home` there with `configure` and run evolve. A local domain and a virtual domain ignore the key. A plain clone that carries `team: github` is a team domain and is refused like any other clone.
+When the team closes the claim's pull request without merging it, the next run at that instance withdraws the claim: the MANIFEST goes back to the team's copy, the run says so once, and `crystalline doctor` warns that the team declined the claim. The instance does not claim the home again on its own. To claim it again, unset `evolve_home` there with `configure` and run evolve. When another server became the evolve home meanwhile, you can move it to that instance in Fluid. A finished move takes the warning away too. A local domain and a virtual domain ignore the key. A plain clone that carries `team: github` is a team domain and is refused like any other clone.
+
+The JSON API can move the evolve home to this server, without an evolve run and without the Reflection. The change of the MANIFEST goes to GitHub as a commit or as a pull request, as the domain shares. The move is done once this server pulled it. All routes are for instance admins.
+
+- `GET /api/v1/domains/{domain}/evolve-home/move` says where a move stands. `home` names the server the evolve home moves away from. It is `null` when there is nothing to move.
+- `POST` on the same route starts it. The body repeats that `home`.
+- `DELETE` on the same route cancels it, while the change is not on the connected branch.
+- `GET /api/v1/evolve-home/moves` lists the domains whose evolve home is another server. The list also holds the domains whose evolve home moves to this server right now.
 
 ### Access that follows GitHub
 
@@ -271,7 +306,7 @@ A domain does not have to be shared with the whole team to exist on a team insta
 
 A domain can go a step further than shared: `review: overlay` turns its folder into reviewed truth, changed only by a merge that lands from GitHub, so the tree everyone reads stops moving the moment somebody saves. Every write in a domain like that (yours or an agent's) joins its author's own private draft instead of the file: search, read, `browse_domain`, `evolve_engrams` and the routing prompt all show your own drafts stitched into what the domain already shares, and nobody else's are visible to you. A `[[link]]` inside a draft still resolves against the shared tree only, never against another author's unshared words, so the graph an outsider walks never dead-ends into somebody's draft by accident. `share_changes` proposes exactly your own drafts, through the same review flow above. A receipt marked `draft` means the tree did not move, and only a merged proposal changes it. A reviewing domain also allows only one open proposal at a time, on every forge and whatever `github.stacks` says: while another author's proposal is open, a share answers `proposal_open` with a sentence that names whose proposal it is, and nothing is shared. Share again once that proposal is merged or closed. A share never stacks beside it and never goes into it. Your own open proposal is updated in place where stacks are off, as on any domain.
 
-Turn review on with `crystalline domain review <name> overlay` (or Fluid's domain card, or the `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` variable in [Configure through environment variables](deployment.md#configure-through-environment-variables)): it needs a GitHub origin, since review with nothing to propose into is a gate with no door, and a clean folder, refusing and naming the paths to share or revert first otherwise. Turn it off with `crystalline domain review <name> direct`, naming what happens to every actor's drafts (`--fold <actor>` writes theirs into the folder, `--discard <actor>` drops them), because disabling review ends every private draft in the domain, and the command prints that plan before it asks anyone to confirm it.
+Turn review on with `crystalline domain review <name> overlay` (or Fluid's domain card, or the `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` variable in [Configure through environment variables](deployment.md#configure-through-environment-variables)). For that, the domain must be connected to a GitHub repository first, because review mode proposes the changes there. Its folder must be clean too: with unshared changes in it the command refuses and names the paths to share or revert first. Turn it off with `crystalline domain review <name> direct`, naming what happens to every actor's drafts (`--fold <actor>` writes theirs into the folder, `--discard <actor>` drops them), because disabling review ends every private draft in the domain, and the command prints that plan before it asks anyone to confirm it.
 
 A skill engram (`type: skill`) and its files under `assets/skills/<name>/` are drafts like any engram in such a domain. A rename or delete of the skill moves or removes its files in the draft too. The skill is served over MCP to its author only, until the proposal is merged.
 

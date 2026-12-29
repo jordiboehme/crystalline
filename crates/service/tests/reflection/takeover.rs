@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{BackupSources, ReflectionConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::provider::ProposalState;
 use crystalline_remote::reflections_backup::{BACKUP_BRANCH, BackupOutcome};
 use crystalline_service::collab::session::{CollabSessions, Joined};
@@ -18,7 +18,6 @@ use crystalline_service::{
     BackupChoice, ConfirmedTakeover, Engine, Scope, ShareActor, TakeoverMode,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use crate::docs::{agent, person, write};
 use crate::fixture::{engram, manifest};
@@ -27,6 +26,8 @@ use crate::restore::{
 };
 use crate::support::MockProvider;
 
+mod evolve_home;
+mod evolve_home_rest;
 mod rest;
 
 /// This server's own older copy of a page the backup has too.
@@ -547,10 +548,15 @@ async fn every_reason_against_a_takeover_is_a_sentence() {
             crystalline_core::config::load_yaml(&config).unwrap();
         edit(&mut cfg);
         let store = TursoStore::open_in_memory().await.unwrap();
-        let eng = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config.clone()))
-            .with_origin_provider(mock.clone())
-            .with_origins_dir(b.dir.join("origins"))
-            .with_state_dir(b.dir.clone());
+        let eng = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config.clone()),
+        )
+        .with_origin_provider(mock.clone())
+        .with_origins_dir(b.dir.join("origins"))
+        .with_state_dir(b.dir.clone());
         eng.sync(None).await.unwrap();
         let eng = if read_only {
             eng.with_read_only(true)
@@ -592,10 +598,15 @@ async fn every_reason_against_a_takeover_is_a_sentence() {
     let unconnected = Instance {
         eng: Arc::new({
             let store = TursoStore::open_in_memory().await.unwrap();
-            let eng = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config.clone()))
-                .with_token_store_dir(tmp.path().join("tokens"))
-                .with_origins_dir(b.dir.join("origins"))
-                .with_state_dir(b.dir.clone());
+            let eng = Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config.clone()),
+            )
+            .with_token_store_dir(tmp.path().join("tokens"))
+            .with_origins_dir(b.dir.join("origins"))
+            .with_state_dir(b.dir.clone());
             eng.sync(None).await.unwrap();
             eng
         }),
@@ -1608,7 +1619,7 @@ async fn an_instance_that_does_not_hold_the_domain_is_refused_on_postgres() {
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .unwrap();
-        let store: Arc<Mutex<dyn crystalline_index::Store>> = Arc::new(Mutex::new(store));
+        let store: Arc<StoreLock<dyn crystalline_index::Store>> = Arc::new(StoreLock::new(store));
         let cfg = crystalline_core::config::load_yaml(&b.dir.join("config.yaml")).unwrap();
         let eng = Engine::new(store, cfg, None, Some(b.dir.join("config.yaml")))
             .with_origin_provider(mock.clone())

@@ -274,6 +274,13 @@ describe("the domain policies card", () => {
     // "Rename domain" opens.
     const dialog = await screen.findByRole("dialog", { name: "Rename domain" });
     expect(within(dialog).getByLabelText("New name")).toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        within(domainName).getByRole("button", { name: "Change name" }),
+      ).toHaveFocus();
+    });
   });
 
   it("renames exactly the domain whose card 'Change name' belongs to", async () => {

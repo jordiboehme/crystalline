@@ -232,7 +232,7 @@ function ChangeRow({
   onOpen: (path: string) => void;
   onDiscard?: ((path: string, from: HTMLElement | null) => void) | undefined;
   /** Set for a draft that does not fit the team's text: opens its dialog. */
-  onSettle?: (() => void) | undefined;
+  onSettle?: ((opener: HTMLElement) => void) | undefined;
   /** The element that says why a conflicted row's box is off. */
   settleReasonId?: string | undefined;
 }): ReactElement {
@@ -273,9 +273,9 @@ function ChangeRow({
             a press on it says what changed. */}
         <button
           type="button"
-          onClick={() => {
+          onClick={(event) => {
             if (onSettle !== undefined) {
-              onSettle();
+              onSettle(event.currentTarget);
             } else {
               onOpen(path);
             }
@@ -357,7 +357,8 @@ function ChangeGroup({
   onOpen: (path: string) => void;
   onDiscard?: ((path: string, from: HTMLElement | null) => void) | undefined;
   refusals: ReadonlyMap<string, string>;
-  onSettle?: ((path: string) => (() => void) | undefined) | undefined;
+  onSettle?:
+    ((path: string) => ((opener: HTMLElement) => void) | undefined) | undefined;
   settleReasonId?: string | undefined;
 }): ReactElement {
   const [expanded, setExpanded] = useState(false);
@@ -465,7 +466,8 @@ export function ChangeList({
    * the dialog that settles it; undefined for every other path. A path with
    * one has its box off.
    */
-  onSettle?: ((path: string) => (() => void) | undefined) | undefined;
+  onSettle?:
+    ((path: string) => ((opener: HTMLElement) => void) | undefined) | undefined;
   /** The element that says why a conflicted row's box is off. */
   settleReasonId?: string | undefined;
 }): ReactElement | null {

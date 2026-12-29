@@ -20,6 +20,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { NavigateFunction } from "react-router";
 import {
@@ -693,6 +694,23 @@ describe("the engram page", () => {
     expect(banner).toHaveTextContent("Superseded by");
   });
 
+  it("says when the successor could not be read from the graph", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({ relations: [], links: [] }),
+      "/graph": () => {
+        throw new ApiProblem(403, "forbidden", "not yours");
+      },
+    });
+
+    renderApp("/d/eng/e/alpha");
+
+    const banner = await screen.findByRole("note");
+    expect(
+      await within(banner).findByText("What replaced it could not be read."),
+    ).toBeVisible();
+  });
+
   it("lists a successor named on both sides only once", async () => {
     serve({
       "/graph": () =>
@@ -1297,6 +1315,88 @@ describe("the engram page", () => {
   });
 });
 
+describe("a later read of the engram", () => {
+  const refresh = () => {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+  };
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+  });
+
+  it("that fails keeps the page and the dialog in work", async () => {
+    let broken = false;
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        if (broken) {
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: "Alpha" });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Move" }));
+    const target = await screen.findByLabelText("Destination path");
+    await user.clear(target);
+    await user.type(target, "half/typed");
+    broken = true;
+    refresh();
+    expect(await screen.findByText("the index is locked")).toBeInTheDocument();
+    expect(screen.getByLabelText("Destination path")).toHaveValue("half/typed");
+    expect(screen.getByText(/Body prose/)).toBeInTheDocument();
+    expect(document.title).toContain("Alpha");
+    broken = false;
+    refresh();
+    await waitFor(() => {
+      expect(screen.queryByText("the index is locked")).toBeNull();
+    });
+  });
+
+  it.each([
+    [401, "The engram could not be read"],
+    [403, "The engram could not be read"],
+    [404, "Engram not found"],
+  ])("that is refused with %i ends the page", async (code, heading) => {
+    let refused = false;
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        if (refused) throw new ApiProblem(code, "refused", "not for you");
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    await screen.findByRole("heading", { name: "Alpha" });
+    refused = true;
+    refresh();
+    expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
+    expect(screen.queryByText(/Body prose/)).toBeNull();
+    expect(document.title).not.toContain("Alpha");
+  });
+
+  it("names a first read that fails and links to the domain", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(422, "internal", "the index is locked");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    expect(
+      await screen.findByRole("heading", {
+        name: "The engram could not be read",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("the index is locked");
+    expect(
+      screen.getByRole("link", { name: "See what eng does hold" }),
+    ).toHaveAttribute("href", "/d/eng/engrams");
+  });
+});
+
 /**
  * The same screen with the frame's full width turned on.
  *
@@ -1745,6 +1845,9 @@ describe("what changed on this page", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Changed" })).toHaveFocus();
+    });
   });
 
   it("opens the share dialog with only this path ticked", async () => {
@@ -1791,6 +1894,62 @@ describe("what changed on this page", () => {
     expect(
       within(dialog).getByRole("checkbox", { name: "beta.md" }),
     ).not.toBeChecked();
+  });
+
+  it("a finished share of this change goes to the title, not to its chip", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains/eng/sync": () => ({
+        domain: "eng",
+        mode: "github",
+        repo: "acme/kb",
+        branch: "main",
+        local_changes: 1,
+        open_proposals: [],
+        declined_proposals: [],
+        conflicts: [],
+        connection: { connected: true },
+      }),
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({ local_change: "modified" }),
+      "/domains/eng/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 1 engram from eng",
+        changes: [{ path: "alpha.md", kind: "modified", sha: "9f2c" }],
+      }),
+      "/domains/eng/sync/share": () => ({
+        outcome: "proposed",
+        number: 7,
+        url: "https://example.com/7",
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const chip = await screen.findByRole("button", { name: "Changed" });
+    const open = async () => {
+      await userEvent.click(chip);
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Share this change" }),
+      );
+      return screen.findByRole("dialog", { name: "Share changes" });
+    };
+    // Nothing shared: the chip is still there and takes the focus.
+    await open();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(chip).toHaveFocus();
+    });
+    const dialog = await open();
+    await within(dialog).findByRole("checkbox", { name: "alpha.md" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Share" }),
+    );
+    await within(dialog).findByText(/opened proposal/i);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Alpha", level: 1 }),
+      ).toHaveFocus();
+    });
   });
 
   it("discarding a modification reloads the page without the chip", async () => {
@@ -3238,4 +3397,27 @@ describe("the history section", () => {
       expected_checksum: "3f8a1c05e2",
     });
   });
+});
+
+describe("the agent's eye without the domain list", () => {
+  it("says the routing lines could not be read", async () => {
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Show what an agent is taught",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "The routing lines could not be read.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toHaveAttribute("role", "alert");
+  }, 15000);
 });

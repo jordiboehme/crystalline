@@ -227,19 +227,18 @@ describe("the neighborhood graph", () => {
     ).toHaveAttribute("href", "/d/eng/e/alpha");
   });
 
-  it("fades a retired end of a connection, and never leaves it out", async () => {
+  it("sets a retired end of a connection apart, and never leaves it out", async () => {
     mount();
 
     const list = await openEdges();
-    // Beta is deprecated: it is named, linked, and faded like every other
-    // retired thing in this app. Faded per end rather than per line, because
+    // Beta is deprecated: it is named, linked, and set apart like every other
+    // retired thing in this app. Marked per end rather than per line, because
     // the other end of this arrow is live.
-    expect(within(list).getByRole("link", { name: /Beta/ })).toHaveClass(
-      RETIRED_CLASS,
-    );
-    expect(within(list).getByRole("link", { name: /Alpha/ })).not.toHaveClass(
-      RETIRED_CLASS,
-    );
+    const beta = within(list).getByRole("link", { name: /Beta/ });
+    expect(beta.parentElement).toHaveClass(RETIRED_CLASS);
+    expect(beta.parentElement?.className).not.toContain("opacity-");
+    const alpha = within(list).getByRole("link", { name: /Alpha/ });
+    expect(alpha.closest(".italic")).toBeNull();
   });
 
   it("names a connection between two engrams that are not the anchor", async () => {
@@ -385,6 +384,19 @@ describe("the neighborhood graph", () => {
     // whole screen, so a house sentence in place of the detail would leave a
     // reader with nothing to act on and nothing to report.
     expect(alert).toHaveTextContent("the index is rebuilding");
+  });
+
+  it("does not call an engram missing for a proxy's 404", async () => {
+    apiMock.mockImplementation(() => {
+      throw new ApiProblem(404, "not found", "from the proxy", {}, false);
+    });
+
+    mount();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "from the proxy",
+    );
+    expect(screen.queryByText(/no engram at/i)).toBeNull();
   });
 
   it("says an anchor nobody wrote is a wrong address rather than a failure", async () => {

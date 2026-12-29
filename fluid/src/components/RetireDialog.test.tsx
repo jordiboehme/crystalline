@@ -16,13 +16,15 @@ import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { RetireDialog } from "./RetireDialog";
 import { domainEngramsRoot, singlePage } from "../api/engrams";
+import { RETIRED_CLASS } from "../lifecycle";
 import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -106,6 +108,34 @@ beforeEach(() => {
 });
 
 describe("the retire dialog", () => {
+  it("sets a retired engram apart among those that point here", async () => {
+    const graph = graphResponse();
+    serve({
+      "/graph": () => ({
+        ...graph,
+        nodes: graph.nodes.map((node) =>
+          node.permalink === "citer" ? { ...node, status: "archived" } : node,
+        ),
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Retire" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /retire/i });
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    const citer = await within(dialog).findByText("Citer");
+    expect(citer).toHaveClass(RETIRED_CLASS);
+    expect(citer.className).not.toContain("opacity-");
+  });
+
   it("retires with successor and valid_to, optimistically", async () => {
     const retired = vi.fn(() => ({
       domain: "eng",
@@ -172,9 +202,58 @@ describe("the retire dialog", () => {
       successor: "beta",
       valid_to: "2026-08-09",
     });
+    // Looking for a successor is no search of its own.
+    expect(openedFlags(apiMock.mock.calls, "/search")).not.toContain(true);
     // Optimistic: the lifecycle banner is up without a refetch round trip.
     const banner = await screen.findByRole("note");
     expect(within(banner).getByText(/superseded/i)).toBeInTheDocument();
+  });
+
+  async function openWithKeys() {
+    const more = await screen.findByRole("button", { name: "More actions" });
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Retire" })).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /retire/i });
+    await waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+    return { more, dialog };
+  }
+
+  it("Escape gives the focus back to the menu that opened it", async () => {
+    serve();
+    renderApp("/d/eng/e/alpha");
+    const { more } = await openWithKeys();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+  });
+
+  it("a delete leaves the focus to the page it lands on", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": (_path, init) =>
+        init?.method === "DELETE" ? null : detailResponse(),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { dialog } = await openWithKeys();
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Delete permanently" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("a dialog that may not delete draws no permanent delete", async () => {
@@ -353,3 +432,54 @@ function trees(): string[] {
     .map(([path]) => path)
     .filter((path) => path.startsWith("/domains/eng/tree"));
 }
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a retire dialog whose reads failed", () => {
+  async function openRetire(): Promise<HTMLElement> {
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Retire" }),
+    );
+    return screen.findByRole("dialog", { name: /retire/i });
+  }
+
+  it("says the engrams could not be searched", async () => {
+    serve({ "/search": broken });
+    const dialog = await openRetire();
+    await userEvent.click(
+      within(dialog).getByRole("radio", { name: "superseded" }),
+    );
+    await userEvent.type(within(dialog).getByLabelText("Successor"), "Beta");
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The engrams could not be searched.");
+  });
+
+  it("does not count no links when the links could not be read", async () => {
+    serve({ "/graph": broken });
+    const dialog = await openRetire();
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Delete permanently instead",
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "The links into this engram could not be read.",
+        {},
+        LATE,
+      ),
+    ).toHaveAttribute("role", "alert");
+    expect(within(dialog).queryByText(/would break/)).toBeNull();
+  });
+});

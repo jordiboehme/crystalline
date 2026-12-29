@@ -6,6 +6,9 @@
 //! the record answers.
 
 use super::*;
+use crystalline_core::automation::{
+    ACCOUNT_NUMBER_DIGITS, ModelUsage, SUMMARY_MAX_BYTES, cap_summary, digit_runs, has_aws_address,
+};
 use crystalline_core::time;
 
 /// How long one renew may take. Well under the five minutes after which a
@@ -253,13 +256,24 @@ pub(super) async fn run_one(
     };
     let renewer = keep_renewed(&lease, period);
     tokio::pin!(renewer);
-    let (ended, last, session) = run_agent(lp, &run, log, renewer.as_mut(), stop.clone()).await;
+    let (ended, seen) = run_agent(lp, &run, log, renewer.as_mut(), stop.clone()).await;
     drop(config);
     let renewing = !matches!(ended, Ended::LeaseLost(_));
 
-    let summary = last.as_deref().and_then(parse_run_summary);
-    let (outcome, text, failure_kind) = judge(&ended, summary.as_ref(), args.max_items, session);
+    let summary = seen.last.as_deref().and_then(parse_run_summary);
+    let (outcome, text, failure_kind) =
+        judge(&ended, summary.as_ref(), args.max_items, seen.session);
     let done = summary.as_ref().map_or(0, |s| s.done);
+    if let Some(said) = claude_said(outcome, &ended, seen.error.as_deref()) {
+        eprintln!("{said}");
+    }
+    let mut used = seen.usage;
+    let paid = usage::billing(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    });
+    for model in &mut used {
+        model.billing = paid;
+    }
     let share_it = !args.no_share && matches!(ended, Ended::Exited(_));
 
     // The share and the record, with the lease kept fresh beside them until
@@ -279,6 +293,8 @@ pub(super) async fn run_one(
             Some(_) => format!("{RUN_NOT_SHARED}\n\n{text}"),
             None => text.clone(),
         };
+        let recorded_summary =
+            with_reason(recorded_summary, outcome, &ended, seen.error.as_deref());
         let mut report = json!({
             "started_at": started.rfc3339(),
             "outcome": outcome,
@@ -287,6 +303,9 @@ pub(super) async fn run_one(
         });
         if let Some(kind) = failure_kind {
             report["failure_kind"] = json!(kind);
+        }
+        if !used.is_empty() {
+            report["usage"] = json!(used);
         }
         (
             share,
@@ -651,6 +670,61 @@ pub(super) fn judge(
     }
 }
 
+/// The most of Claude Code's reason that goes into a run record.
+const REASON_MAX_BYTES: usize = 300;
+
+/// Whether `word` may name an account or be a key: an AWS address, a number
+/// of [`ACCOUNT_NUMBER_DIGITS`] digits or more, or `sk-` at its start or
+/// after a quote, a bracket, `=` or `:`.
+fn is_private_word(word: &str) -> bool {
+    has_aws_address(word)
+        || digit_runs(word).any(|digits| digits >= ACCOUNT_NUMBER_DIGITS)
+        || word.match_indices("sk-").any(|(at, _)| {
+            at == 0 || word[..at].ends_with(['"', '\'', '`', '(', '[', '{', '<', '=', ':'])
+        })
+}
+
+/// `line` with every private word ([`is_private_word`]) as `[hidden]`.
+fn masked(line: &str) -> String {
+    line.split_inclusive(char::is_whitespace)
+        .map(|piece| {
+            let word = piece.trim_end();
+            if is_private_word(word) {
+                format!("[hidden]{}", &piece[word.len()..])
+            } else {
+                piece.to_string()
+            }
+        })
+        .collect()
+}
+
+/// The sentence that says why Claude Code failed, when the run failed and no
+/// stop or lost lease of ours ended it: on one line, private words hidden,
+/// cut to [`REASON_MAX_BYTES`].
+fn claude_said(outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> Option<String> {
+    if outcome != RunOutcome::Failed || matches!(ended, Ended::Stopped | Ended::LeaseLost(_)) {
+        return None;
+    }
+    let line = error?.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    // Masked before the cut, which could leave half of a word readable.
+    let line = masked(line.trim());
+    let reason = cap_summary(&line, REASON_MAX_BYTES);
+    (!reason.is_empty()).then(|| format!("Claude Code said: {reason}"))
+}
+
+/// `text` with [`claude_said`] after it. `text` is cut where the server's cap
+/// on the summary would otherwise cut the reason off.
+fn with_reason(text: String, outcome: RunOutcome, ended: &Ended, error: Option<&str>) -> String {
+    let Some(said) = claude_said(outcome, ended, error) else {
+        return text;
+    };
+    let said = format!("\n\n{said}");
+    format!(
+        "{}{said}",
+        cap_summary(&text, SUMMARY_MAX_BYTES - said.len())
+    )
+}
+
 /// The lease a run holds.
 pub(super) struct Lease<'a> {
     client: &'a AutomationClient,
@@ -834,7 +908,7 @@ fn prune_logs(dir: &Path, prefix: &str) {
 
 /// The text of the session's final answer: the `result` event's `result`,
 /// else the last assistant message's text; whether the agent called a tool
-/// that writes, and which Crystalline tools it called.
+/// that writes, which Crystalline tools it called, and what the run used.
 #[derive(Default)]
 pub(super) struct Scan {
     result: Option<String>,
@@ -846,6 +920,11 @@ pub(super) struct Scan {
     max_turns: bool,
     /// The Crystalline tools the agent called, without their prefix.
     called: std::collections::BTreeSet<String>,
+    /// What the last `result` event that names any usage says the run used.
+    usage: Vec<ModelUsage>,
+    /// Why the last `result` event says the session failed
+    /// ([`error_of_result`]).
+    error: Option<String>,
 }
 
 /// What a run's stream shows about the agent's session, for [`judge`].
@@ -859,6 +938,19 @@ pub(super) struct Session {
     read_queue: bool,
     /// The session ended at its turn limit (`error_max_turns`).
     max_turns: bool,
+}
+
+/// What [`run_agent`] read from the agent's stream.
+#[derive(Default)]
+struct Seen {
+    /// The text of the final answer.
+    last: Option<String>,
+    session: Session,
+    /// What the run used, per model, still without `billing`. Empty when the
+    /// stream named none.
+    usage: Vec<ModelUsage>,
+    /// The reason Claude Code gave for a session that failed.
+    error: Option<String>,
 }
 
 /// The Crystalline tool that hands the `lp` loop its queue.
@@ -888,6 +980,19 @@ fn writes(name: &str) -> bool {
     }
 }
 
+/// Why a `result` event says the session failed, in Claude Code's words. An
+/// API error, a plan limit among them, has `subtype: "success"`, `is_error`
+/// and its message in `result`; every other error has a list in `errors`.
+/// `None` for a success and for the turn limit, which [`judge`] names itself.
+fn error_of_result(event: &Value) -> Option<String> {
+    let message = match event["subtype"].as_str() {
+        Some("success") if event["is_error"] == true => &event["result"],
+        Some("success" | "error_max_turns") => return None,
+        _ => &event["errors"][0],
+    };
+    message.as_str().map(str::to_string)
+}
+
 impl Scan {
     pub(super) fn read(&mut self, line: &str) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
@@ -897,6 +1002,13 @@ impl Scan {
             Some("result") => {
                 self.succeeded = event["subtype"] == "success" && event["is_error"] == false;
                 self.max_turns = event["subtype"] == "error_max_turns";
+                self.error = error_of_result(&event);
+                // Each result holds the running total of the session, and the
+                // last one after a crash may hold zeros.
+                let used = usage::of_result(&event);
+                if !used.is_empty() {
+                    self.usage = used;
+                }
                 if let Some(text) = event["result"].as_str() {
                     self.result = Some(text.to_string());
                 }
@@ -960,20 +1072,20 @@ pub(super) fn is_credential_var(name: &str) -> bool {
 }
 
 /// Run the agent of the `lp` loop to its end, writing its stream to `log`,
-/// while `renewer` keeps the lease. Returns how it ended, the text of its
-/// final answer and what the stream showed about its session.
+/// while `renewer` keeps the lease. Returns how it ended and what its stream
+/// showed.
 async fn run_agent<R>(
     lp: Loop,
     run: &ClaudeRun,
     log: std::fs::File,
     mut renewer: std::pin::Pin<&mut R>,
     mut stop: watch::Receiver<bool>,
-) -> (Ended, Option<String>, Session)
+) -> (Ended, Seen)
 where
     R: std::future::Future<Output = String>,
 {
     if *stop.borrow() {
-        return (Ended::Stopped, None, Session::default());
+        return (Ended::Stopped, Seen::default());
     }
     let mut command = tokio::process::Command::from(claude_command(run));
     command
@@ -990,7 +1102,7 @@ where
     command.process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return (Ended::Broken(e.to_string()), None, Session::default()),
+        Err(e) => return (Ended::Broken(e.to_string()), Seen::default()),
     };
     let scan = Arc::new(Mutex::new(Scan::default()));
     let reader = child.stdout.take().map(|stdout| {
@@ -1029,9 +1141,14 @@ where
             abort.abort();
         }
     }
-    let scan = std::mem::take(&mut *scan.lock().unwrap());
-    let session = scan.session(lp);
-    (ended, scan.last(), session)
+    let mut scan = std::mem::take(&mut *scan.lock().unwrap());
+    let seen = Seen {
+        session: scan.session(lp),
+        usage: std::mem::take(&mut scan.usage),
+        error: scan.error.take(),
+        last: scan.last(),
+    };
+    (ended, seen)
 }
 
 /// Stop the agent and everything it started: SIGTERM to its process group,
@@ -1060,6 +1177,29 @@ async fn stop_child(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+/// [`token_warning`] for a process that asks every minute: at most one line
+/// a day.
+#[derive(Default)]
+pub(super) struct DailyTokenWarning {
+    said: Option<Instant>,
+}
+
+impl DailyTokenWarning {
+    /// The line to print for `answer` at `now`, when one is due.
+    pub(super) fn line(&mut self, answer: &Value, now: Instant) -> Option<String> {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        if self
+            .said
+            .is_some_and(|said| now.saturating_duration_since(said) < DAY)
+        {
+            return None;
+        }
+        let line = token_warning(answer)?;
+        self.said = Some(now);
+        Some(line)
+    }
+}
+
 /// Poll every `interval` seconds and run each due domain, until a stop
 /// signal. An error is printed and the next poll tries again, so a daemon
 /// restart or a network gap does not end a sidecar.
@@ -1072,6 +1212,7 @@ pub(super) async fn watch_loop(
     opts: &RunOptions,
     mut stop: watch::Receiver<bool>,
 ) {
+    let mut token = DailyTokenWarning::default();
     loop {
         if *stop.borrow() {
             return;
@@ -1082,6 +1223,9 @@ pub(super) async fn watch_loop(
         };
         match status {
             Ok(answer) => {
+                if let Some(line) = token.line(&answer, Instant::now()) {
+                    eprintln!("{line}");
+                }
                 let due: Vec<String> = domains_of(&answer)
                     .iter()
                     .filter(|d| d["due"] == true)
@@ -1506,6 +1650,50 @@ mod tests {
         assert!(scan.session(Loop::Evolve).read_queue);
     }
 
+    /// A `result` event of a session that used `input` tokens so far.
+    fn result_with_input(subtype: &str, input: u64) -> String {
+        json!({
+            "type": "result", "subtype": subtype, "is_error": subtype != "success",
+            "modelUsage": { "claude-haiku-5-5": { "inputTokens": input } },
+        })
+        .to_string()
+    }
+
+    /// The input tokens of each entry a scan read.
+    fn inputs(scan: &Scan) -> Vec<Option<u64>> {
+        scan.usage.iter().map(|u| u.input).collect()
+    }
+
+    /// Each result holds the running total; the last one after a crash may
+    /// hold zeros.
+    #[test]
+    fn the_last_usage_that_says_something_counts() {
+        let mut scan = Scan::default();
+        scan.read(&result_with_input("success", 100));
+        assert_eq!(inputs(&scan), [Some(100)]);
+        scan.read(&result_with_input("success", 250));
+        assert_eq!(inputs(&scan), [Some(250)]);
+        scan.read(&result_with_input("success", 0));
+        scan.read(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        assert_eq!(inputs(&scan), [Some(250)]);
+    }
+
+    #[test]
+    fn an_error_result_has_usage_too() {
+        let mut scan = Scan::default();
+        scan.read(&result_with_input("error_max_turns", 100));
+        assert_eq!(inputs(&scan), [Some(100)]);
+    }
+
+    #[test]
+    fn a_stream_without_a_result_has_no_usage() {
+        let mut scan = Scan::default();
+        scan.read(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"}],"usage":{"input_tokens":5}}}"#,
+        );
+        assert_eq!(scan.usage, []);
+    }
+
     #[test]
     fn the_final_answer_is_the_result_else_the_last_assistant_text() {
         let mut scan = Scan::default();
@@ -1517,6 +1705,146 @@ mod tests {
         scan.read(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"}]}}"#);
         scan.read(r#"{"type":"result","result":"the end","is_error":false}"#);
         assert_eq!(scan.last().as_deref(), Some("the end"));
+    }
+
+    #[test]
+    fn an_error_result_gives_its_reason() {
+        let limit = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}"#;
+        let success = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        let reason = |line: &str| {
+            let mut scan = Scan::default();
+            scan.read(line);
+            scan.error
+        };
+        assert_eq!(
+            reason(limit).as_deref(),
+            Some("You've hit your session limit · resets 3:45pm")
+        );
+        assert_eq!(
+            reason(
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["a","b"]}"#
+            )
+            .as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            reason(
+                r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["a"]}"#
+            ),
+            None,
+            "the turn limit has its own text"
+        );
+        assert_eq!(reason(success), None);
+        let mut scan = Scan::default();
+        scan.read(limit);
+        scan.read(success);
+        assert_eq!(scan.error, None, "a later success clears it");
+    }
+
+    #[test]
+    fn the_reason_stands_after_the_failure() {
+        let exited = Ended::Exited(Some(1));
+        let said = |outcome, ended: &Ended, error| {
+            with_reason(
+                "The agent exited with code 1.".into(),
+                outcome,
+                ended,
+                error,
+            )
+        };
+        let plain = "The agent exited with code 1.";
+        let limit = Some("You've hit your session limit");
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, limit),
+            "The agent exited with code 1.\n\nClaude Code said: You've hit your session limit"
+        );
+        assert_eq!(said(RunOutcome::Done, &exited, limit), plain);
+        assert_eq!(said(RunOutcome::Failed, &Ended::Stopped, limit), plain);
+        let lost = Ended::LeaseLost("gone".into());
+        assert_eq!(said(RunOutcome::Failed, &lost, limit), plain);
+        assert_eq!(said(RunOutcome::Failed, &exited, None), plain);
+        assert_eq!(said(RunOutcome::Failed, &exited, Some(" \n")), plain);
+
+        // One line, at most 300 bytes, cut between two characters.
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, Some("a\r\nb\nc\rd")),
+            format!("{plain}\n\nClaude Code said: a b c d")
+        );
+        let long = format!("a{}", "·".repeat(500));
+        assert_eq!(long.len(), 1001);
+        assert_eq!(
+            said(RunOutcome::Failed, &exited, Some(&long)),
+            format!("{plain}\n\nClaude Code said: a{}", "·".repeat(149))
+        );
+    }
+
+    #[test]
+    fn a_long_text_does_not_push_the_reason_past_the_cap() {
+        let text = with_reason(
+            "x".repeat(SUMMARY_MAX_BYTES),
+            RunOutcome::Failed,
+            &Ended::Exited(Some(1)),
+            Some("You've hit your session limit"),
+        );
+        assert_eq!(text.len(), SUMMARY_MAX_BYTES);
+        assert!(text.ends_with("x\n\nClaude Code said: You've hit your session limit"));
+    }
+
+    #[test]
+    fn the_reason_hides_account_numbers_and_keys() {
+        let said = |error: &str| {
+            let text = with_reason(
+                "x".to_string(),
+                RunOutcome::Failed,
+                &Ended::Exited(Some(1)),
+                Some(error),
+            );
+            text.strip_prefix("x\n\nClaude Code said: ")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            said("User: arn:aws:sts::123456789012:assumed-role/runner/x is not authorized (403)"),
+            "User: [hidden] is not authorized (403)"
+        );
+        // The rule of a model id: in any case, and not inside a word.
+        assert_eq!(said("no role ARN:aws:iam::x here"), "no role [hidden] here");
+        assert_eq!(said("no role (arn:aws:iam::x)"), "no role [hidden]");
+        assert_eq!(said("Lessons to learn: none"), "Lessons to learn: none");
+        assert_eq!(
+            said("Account 123456789012 is over its quota"),
+            "Account [hidden] is over its quota"
+        );
+        assert_eq!(said("id=1234567890123, ok"), "[hidden] ok");
+        assert_eq!(
+            said("Request 12345678901 failed"),
+            "Request 12345678901 failed"
+        );
+        for key in [
+            "sk-ant-api03-abc",
+            "'sk-ant-api03-abc'",
+            "\"sk-ant-api03-abc\"",
+            "(sk-ant-api03-abc)",
+            "key=sk-ant-api03-abc",
+            "key:sk-ant-api03-abc",
+        ] {
+            assert_eq!(
+                said(&format!("Bad key {key} given")),
+                "Bad key [hidden] given"
+            );
+        }
+        for plain in [
+            "You've hit your session limit · resets 3:45pm",
+            "The task-runner is at risk-level 3",
+        ] {
+            assert_eq!(said(plain), plain);
+        }
+        // Masked before the cut: a cut first would leave half of the number.
+        let start = "a ".repeat(146);
+        assert_eq!(
+            said(&format!("{start}123456789012 end")),
+            format!("{start}[hidden]")
+        );
     }
 
     #[test]

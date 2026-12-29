@@ -15,10 +15,9 @@ use std::sync::Arc;
 use crate::support::ScratchStateDir;
 use crystalline_core::config::root_pin::{PinRecord, config_key};
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::engine::{ConfigureAction, EngineError, PinCause};
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: kb\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-11-25\n---\n\n# kb\n\n## Scope\n\n- old notes\n\n## When to Use\n\n- route here\n";
 
@@ -66,7 +65,7 @@ impl Fixture {
     async fn engine(&self, cfg: GlobalConfig) -> Engine {
         let store = TursoStore::open_in_memory().await.unwrap();
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(self.config_path()),
@@ -234,7 +233,7 @@ async fn a_read_only_or_configless_engine_is_skipped() {
     // No configuration of its own: the shape of a test or one-shot engine.
     let store = TursoStore::open_in_memory().await.unwrap();
     let configless =
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, None).with_state_dir(f.state_dir());
+        Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None).with_state_dir(f.state_dir());
     assert_eq!(
         configless.pin_legacy_domains_root(PinCause::Start).unwrap(),
         None
@@ -544,7 +543,7 @@ async fn a_document_install_is_pinned_in_the_document() {
     let doc = Arc::new(MemoryDocument::default());
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(f.config_path()),

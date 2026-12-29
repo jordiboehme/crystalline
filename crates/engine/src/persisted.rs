@@ -229,11 +229,21 @@ fn merge_maps(
 pub fn refuse_base_domain(base: &GlobalConfig, name: &str, base_path: &Path) -> Result<()> {
     if base.domains.contains_key(name) {
         return Err(EngineError::Refused(format!(
-            "domain '{name}' comes from config.yaml at {}; edit that file",
-            base_path.display()
+            "domain '{name}' comes from {}; edit that file",
+            base_file_words(base_path)
         )));
     }
     Ok(())
+}
+
+/// The base file in an answer: with its path for the machine owner only
+/// ([`crate::owner_call`]).
+pub(crate) fn base_file_words(path: &Path) -> String {
+    if crate::owner_call::may_name_files() {
+        format!("config.yaml at {}", path.display())
+    } else {
+        "the server's config.yaml".to_string()
+    }
 }
 
 /// What a failed side-channel save means to the engine: the unknown outcome
@@ -422,8 +432,8 @@ mod tests {
         assert_eq!(m.domains_root, Some(PathBuf::from("/doc")));
     }
 
-    #[test]
-    fn removing_base_only_domain_is_refused_with_path() {
+    #[tokio::test]
+    async fn removing_base_only_domain_is_refused_with_path() {
         let mut base = GlobalConfig::default();
         base.domains.insert("x".into(), domain("/base/x"));
         base.domains.insert("y".into(), domain("/base/y"));
@@ -431,7 +441,9 @@ mod tests {
         doc.domains.insert("y".into(), domain("/doc/y"));
         doc.domains.insert("z".into(), domain("/doc/z"));
         let path = Path::new("/etc/crystalline/config.yaml");
-        let err = refuse_base_domain(&base, "x", path).unwrap_err();
+        let err = crate::owner_call::within(async { refuse_base_domain(&base, "x", path) })
+            .await
+            .unwrap_err();
         assert!(matches!(err, EngineError::Refused(_)));
         assert_eq!(
             err.to_string(),

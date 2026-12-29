@@ -1,5 +1,5 @@
 /**
- * A new page of a domain's Reflection: a folder, a title, and the path they
+ * A new page of a domain's Reflection: a title, a folder, and the path they
  * make, said before anything is written. The page is created with its title
  * as its heading and opens in the live editor.
  *
@@ -8,7 +8,7 @@
  * server in its own words.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
@@ -18,8 +18,10 @@ import { saveReflection } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
 import { pathPermalink } from "../permalink";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, Field, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function newPagePath(folder: string, title: string): string {
@@ -42,6 +44,7 @@ export function NewReflectionDialog({
   /** Where the keyboard goes back to when the dialog is dismissed. */
   returnFocusTo?: HTMLElement | null;
 }): ReactElement {
+  useKeyAnswersOnce();
   // A create moves on to the editor; only a dismissal returns the keyboard.
   const wasCreated = useRef(false);
   const [where, setWhere] = useState(folder);
@@ -51,7 +54,7 @@ export function NewReflectionDialog({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const path = newPagePath(where, title);
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () =>
       saveReflection(domain, path, `# ${title.trim()}\n`, { create: true }),
     onSuccess: () => {
@@ -79,7 +82,7 @@ export function NewReflectionDialog({
               returnFocusTo.focus();
             }
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
           <Dialog.Title className="text-lg font-semibold">
             New page
@@ -100,28 +103,30 @@ export function NewReflectionDialog({
               }
             }}
           >
-            <label htmlFor={folderId} className="text-sm">
-              Folder
-            </label>
-            <input
-              id={folderId}
-              value={where}
-              onChange={(e) => {
-                setWhere(e.target.value);
-              }}
-              className={FIELD}
-            />
-            <label htmlFor={titleId} className="text-sm">
-              Title
-            </label>
-            <input
-              id={titleId}
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-              }}
-              className={FIELD}
-            />
+            <Field id={titleId} label="Title">
+              <input
+                id={titleId}
+                // The page opens at the address these two name.
+                readOnly={create.isPending}
+                value={title}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                }}
+                className={FIELD}
+              />
+            </Field>
+            <Field id={folderId} label="Folder" helper="Optional">
+              <input
+                id={folderId}
+                aria-describedby={`${folderId}-help`}
+                readOnly={create.isPending}
+                value={where}
+                onChange={(e) => {
+                  setWhere(e.target.value);
+                }}
+                className={FIELD}
+              />
+            </Field>
             {create.error && (
               <ProblemNotice
                 error={create.error}
@@ -134,7 +139,8 @@ export function NewReflectionDialog({
               </button>
               <button
                 type="submit"
-                disabled={path === "" || create.isPending}
+                disabled={path === ""}
+                {...waiting(create.isPending)}
                 className={BUTTON.primary}
               >
                 Create page

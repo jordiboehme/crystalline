@@ -481,6 +481,200 @@ fn doctor_names_the_variable_a_task_started_daemon_did_not_get() {
     );
 }
 
+/// A folder with a MANIFEST for a domain under `parent`.
+fn domain_folder(parent: &Path, name: &str) -> PathBuf {
+    let dir = parent.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        format!("---\ntitle: {name}\ntype: manifest\nstatus: stable\n---\n# {name}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// A config file at `path`, HTTP off, that registers `name` at `folder`.
+fn write_config(path: &Path, name: &str, folder: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(
+            "service:\n  http: false\ndomains:\n  {name}:\n    path: {}\n",
+            folder.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+}
+
+/// `crystalline` in `home` from a shell that sets no shaping variable, with
+/// `extra` set last.
+fn from_a_plain_shell(home: &Path, extra: &[(&str, &Path)], args: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+    for (name, value) in crate::common::isolation_env(home) {
+        cmd.env(name, value);
+    }
+    cmd.env_remove("RUST_LOG")
+        .env_remove("CRYSTALLINE_SERVICE_HTTP");
+    for name in crystalline_service::shaping::shaping_set_here() {
+        cmd.env_remove(name);
+    }
+    for (name, value) in extra {
+        cmd.env(name, value);
+    }
+    cmd.args(args).output().unwrap()
+}
+
+/// Stops the daemon under its home when a test ends, failed or not.
+struct StopsDaemon<'a>(&'a Path);
+
+impl Drop for StopsDaemon<'_> {
+    fn drop(&mut self) {
+        stop_daemon(self.0);
+    }
+}
+
+/// `path` as both sides show it: canonical, without Windows' verbatim
+/// prefix.
+fn shown(path: &Path) -> String {
+    let text = std::fs::canonicalize(path).unwrap().display().to_string();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+const ANOTHER_FILE: &str = "The daemon uses another config file than this command.";
+
+/// A daemon that reads another config file than this shell's commands:
+/// `status` and `doctor` name both files with no variable set here, and
+/// doctor says that the daemon does not serve the domain instead of sending
+/// the person to a sync that cannot help. The domain is in a file the daemon
+/// never reads, so nothing here waits for the daemon to stay behind.
+#[test]
+fn status_and_doctor_name_a_daemon_on_another_config_file() {
+    let home = short_home();
+    let work = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(home.path());
+    let own = isolated_config_path(home.path());
+    write_config(&own, "notes", &domain_folder(work.path(), "notes"));
+    let other = work.path().join("other.yaml");
+    write_config(&other, "work", &domain_folder(work.path(), "work"));
+    let mut bridge = Bridge::start_with(
+        home.path(),
+        "serve",
+        &[("CRYSTALLINE_CONFIG", other.to_str().unwrap())],
+    );
+    let opened = bridge.open();
+    assert_eq!(
+        opened["result"]["serverInfo"]["name"], "crystalline",
+        "{opened}"
+    );
+    let run = |args: &[&str]| from_a_plain_shell(home.path(), &[], args);
+    let status = run(&["status"]);
+    let status_json = run(&["status", "--json"]);
+    let doctor = run(&["doctor"]);
+    let doctor_json = run(&["--json", "doctor"]);
+    let one_domain = run(&["--json", "doctor", "--domain", "notes"]);
+    let bypassed = run(&["status", "--config", own.to_str().unwrap()]);
+    let bypassed_doctor = run(&["doctor", "--config", own.to_str().unwrap()]);
+    bridge.finish();
+
+    let line = format!(
+        "{ANOTHER_FILE} The daemon reads {} and this command reads {},",
+        shown(&other),
+        shown(&own)
+    );
+    let stderr = String::from_utf8_lossy(&status.stderr);
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(stderr.contains(&format!("note: {line}")), "{stderr}");
+    assert!(
+        stdout.contains(&format!("Config: {}\n", shown(&other))),
+        "{stdout}"
+    );
+    let json: Value = serde_json::from_slice(&status_json.stdout).unwrap();
+    assert_eq!(
+        json["config_path"],
+        json!(crystalline_service::shaping::canonical_config_path(&other)),
+        "{json}"
+    );
+    assert_eq!(
+        json["config_mismatch"],
+        json!([{ "variable": null, "daemon": shown(&other), "here": shown(&own) }]),
+        "{json}"
+    );
+
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert_eq!(said.matches(ANOTHER_FILE).count(), 1, "{said}");
+    let at = said
+        .find(&format!("  [warning] {line}"))
+        .unwrap_or_else(|| panic!("{said}"));
+    let domain = said.find("\nnotes (").unwrap_or_else(|| panic!("{said}"));
+    assert!(at < domain, "above the domains it explains: {said}");
+    assert!(
+        said.contains("  [problem] the running daemon does not serve this domain"),
+        "{said}"
+    );
+    assert!(!said.contains("crystalline sync"), "{said}");
+    assert_eq!(doctor.status.code(), Some(1), "{said}");
+    let json: Value = serde_json::from_slice(&doctor_json.stdout).unwrap();
+    assert_eq!(
+        json["service"]["config_mismatch"][0]["variable"],
+        Value::Null,
+        "{json}"
+    );
+    assert_eq!(json["domains"][0]["unknown_to_daemon"], true, "{json}");
+
+    // The daemon refuses a name it does not know. That is an answer, not a
+    // daemon that did not answer.
+    let json: Value = serde_json::from_slice(&one_domain.stdout).unwrap();
+    assert_eq!(json["index"]["source"], "daemon", "{json}");
+    assert_eq!(json["domains"][0]["name"], "notes", "{json}");
+    assert_eq!(json["domains"][0]["unknown_to_daemon"], true, "{json}");
+
+    for out in [&bypassed, &bypassed_doctor] {
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!all.contains(ANOTHER_FILE), "--config is meant: {all}");
+        assert!(!all.contains("does not serve this domain"), "{all}");
+    }
+}
+
+/// One file reached through a symlinked folder is one file.
+#[cfg(unix)]
+#[test]
+fn the_same_config_file_through_a_symlinked_folder_says_nothing() {
+    let home = short_home();
+    let work = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(home.path());
+    let own = isolated_config_path(home.path());
+    write_config(&own, "notes", &domain_folder(work.path(), "notes"));
+    let link = work.path().join("link");
+    std::os::unix::fs::symlink(own.parent().unwrap().parent().unwrap(), &link).unwrap();
+    let mut bridge = Bridge::start(home.path(), "serve");
+    bridge.open();
+    let through_link = [("XDG_CONFIG_HOME", link.as_path())];
+    let status = from_a_plain_shell(home.path(), &through_link, &["status"]);
+    let json = from_a_plain_shell(home.path(), &through_link, &["status", "--json"]);
+    let doctor = from_a_plain_shell(home.path(), &through_link, &["doctor"]);
+    bridge.finish();
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        stdout.contains(&format!("Config: {}\n", shown(&own))),
+        "{stdout}"
+    );
+    let json: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(json.get("config_mismatch").is_none(), "{json}");
+    for out in [&status, &doctor] {
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!all.contains(ANOTHER_FILE), "{all}");
+        assert!(!all.contains("does not serve this domain"), "{all}");
+    }
+}
+
 /// The note a too old Claude Desktop extension launcher gets in the
 /// onboarding instructions (`LAUNCHER_NOTE` in the service crate's bridge).
 const LAUNCHER_NOTE: &str = "The Claude Desktop extension that starts Crystalline is older than this Crystalline supports. Ask the user to run `crystalline install claude-desktop` in a terminal, then confirm the install dialog in Claude Desktop.";

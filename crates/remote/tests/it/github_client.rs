@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use crystalline_core::metrics;
 use crystalline_remote::github::GitHubProvider;
 use crystalline_remote::{
     ChangeKind, CommitIdentities, CommitIdentity, FileCommit, HeadProbe, OriginSpec,
@@ -2209,4 +2210,323 @@ async fn file_commits_reports_errors_as_the_other_reads_do() {
         .unwrap_err();
     assert!(matches!(err, RemoteError::RateLimited { .. }), "{err:?}");
     assert_eq!(seen.lock().unwrap().requests, 1);
+}
+
+// --- metrics -------------------------------------------------------------
+
+fn record_metrics() -> metrics::testing::Recording {
+    metrics::testing::record_all(metrics::Options { domains: false })
+}
+
+/// Every measured request, as in `GET enterprise 200`: the values of its tags,
+/// with the name in front of the one that is an error.
+fn measured(recording: &metrics::testing::Recording) -> Vec<String> {
+    let points = recording.points("http.client.request.duration");
+    let told = points.iter().map(|point| {
+        let tags = point.tags.iter().map(|(name, value)| match *name {
+            "error.type" => format!("error.type={value}"),
+            _ => value.clone(),
+        });
+        tags.collect::<Vec<_>>().join(" ")
+    });
+    told.collect()
+}
+
+/// The remaining requests as a sending would read them now.
+fn rate_limits(recording: &metrics::testing::Recording) -> Vec<(String, f64)> {
+    let points = recording.points("crystalline.github.rate_limit.remaining");
+    let told = points.into_iter().map(|point| {
+        let [(_, resource)] = &point.tags[..] else {
+            panic!("one tag: {point:?}");
+        };
+        (resource.clone(), point.value)
+    });
+    told.collect()
+}
+
+/// A server whose `GET /user` answers `answers` in turn: a status and headers.
+async fn user_fake(answers: Vec<(u16, Vec<(&'static str, &'static str)>)>) -> String {
+    let answers = Arc::new(Mutex::new(answers.into_iter()));
+    let app = Router::new().route(
+        "/user",
+        get(move || {
+            let (status, headers) = answers.lock().unwrap().next().expect("one more answer");
+            async move {
+                let mut response = Json(serde_json::json!({"login": "ada"})).into_response();
+                *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                for (name, value) in headers {
+                    response.headers_mut().insert(name, value.parse().unwrap());
+                }
+                response
+            }
+        }),
+    );
+    spawn(app).await
+}
+
+/// A 404 is an answer and no error. The time ends with the headers, and
+/// nothing in any metric says which server, repository or branch was asked.
+#[tokio::test]
+async fn a_request_is_measured_without_where_it_went() {
+    let recording = record_metrics();
+    let slow = std::time::Duration::from_millis(50);
+    let app = Router::new()
+        .route(
+            "/repos/acme/brand-knowledge/git/ref/heads/share",
+            get(move || async move {
+                tokio::time::sleep(slow).await;
+                StatusCode::NOT_FOUND
+            }),
+        )
+        .route(
+            "/repos/acme/brand-knowledge/git/refs/heads/share",
+            delete(|| async { StatusCode::NO_CONTENT }),
+        );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base.clone()), None);
+    assert_eq!(provider.branch_ref(&origin(), "share").await.unwrap(), None);
+    provider.delete_branch(&origin(), "share").await.unwrap();
+
+    assert_eq!(
+        measured(&recording),
+        ["GET enterprise 404", "DELETE enterprise 204"]
+    );
+    let took = recording.points("http.client.request.duration")[0].value;
+    assert!((slow.as_secs_f64()..60.0).contains(&took), "{took}");
+
+    let port = base.rsplit(':').next().unwrap();
+    for spec in metrics::SPECS {
+        for point in recording.points(spec.name) {
+            for (name, value) in &point.tags {
+                for secret in ["127.0.0.1", port, "acme", "brand", "share"] {
+                    assert!(!value.contains(secret), "{}: {name}={value}", spec.name);
+                }
+            }
+        }
+    }
+}
+
+/// The host comes from the URL and not from the address behind it. The names
+/// of GitHub lead to this machine here, and no proxy is asked.
+#[tokio::test]
+async fn a_request_to_github_is_told_apart_from_one_to_another_host() {
+    let recording = record_metrics();
+    let base = user_fake(vec![(200, vec![]), (200, vec![])]).await;
+    let address: std::net::SocketAddr = base.strip_prefix("http://").unwrap().parse().unwrap();
+    let hosts = ["api.github.com", "api.github.com.example.org"];
+    for host in hosts {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve(host, address)
+            .build()
+            .unwrap();
+        let url = format!("http://{host}:{}", address.port());
+        let provider = GitHubProvider::with_client(client, Some(url), None);
+        assert_eq!(provider.current_user().await.unwrap(), "ada");
+    }
+    assert_eq!(
+        measured(&recording),
+        ["GET github.com 200", "GET enterprise 200"]
+    );
+}
+
+#[tokio::test]
+async fn a_request_without_an_answer_names_why() {
+    let recording = record_metrics();
+    let app = Router::new()
+        .route(
+            "/silent/user",
+            get(|| async { std::future::pending::<StatusCode>().await }),
+        )
+        .route(
+            "/round/user",
+            get(|| async { axum::response::Redirect::temporary("/round/user") }),
+        );
+    let base = spawn(app).await;
+    // Takes the request and hangs up.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rude = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut some = [0u8; 16];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut some).await;
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    // Only the silent server may run into its limit. Windows tries a refused
+    // connection on this machine again for about two seconds.
+    let short = std::time::Duration::from_millis(500);
+    let long = std::time::Duration::from_secs(30);
+    for (url, limit) in [
+        (format!("{base}/silent"), short),
+        (closed, long),
+        (rude, long),
+    ] {
+        let client = reqwest::Client::builder().timeout(limit).build().unwrap();
+        let provider = GitHubProvider::with_client(client, Some(url), None);
+        let error = provider.current_user().await.unwrap_err();
+        assert!(matches!(error, RemoteError::Offline { .. }), "{error:?}");
+    }
+    let provider = GitHubProvider::new(Some(format!("{base}/round")), None);
+    let error = provider.current_user().await.unwrap_err();
+    assert!(
+        matches!(error, RemoteError::Api { status: 301, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        measured(&recording),
+        [
+            "GET enterprise error.type=timeout",
+            "GET enterprise error.type=connect",
+            "GET enterprise error.type=_OTHER",
+            "GET enterprise error.type=redirect",
+        ]
+    );
+    assert_eq!(rate_limits(&recording), []);
+}
+
+/// A limit that is waited out makes two requests out of one call.
+#[tokio::test]
+async fn each_try_is_one_measured_request() {
+    let recording = record_metrics();
+    let base = user_fake(vec![(429, vec![("retry-after", "0")]), (200, vec![])]).await;
+    let provider = GitHubProvider::new(Some(base), None);
+    assert_eq!(provider.current_user().await.unwrap(), "ada");
+    assert_eq!(
+        measured(&recording),
+        ["GET enterprise 429", "GET enterprise 200"]
+    );
+}
+
+/// A server that says when `GET /user` came and answers it once it may.
+async fn held_user_fake() -> (
+    GitHubProvider,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    Arc<tokio::sync::Semaphore>,
+) {
+    let (asked, arrived) = tokio::sync::mpsc::unbounded_channel();
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    let may = answer.clone();
+    let app = Router::new().route(
+        "/user",
+        get(move || {
+            asked.send(()).unwrap();
+            let may = may.clone();
+            async move {
+                may.acquire().await.unwrap().forget();
+                Json(serde_json::json!({"login": "ada"}))
+            }
+        }),
+    );
+    let provider = GitHubProvider::new(Some(spawn(app).await), None);
+    (provider, arrived, answer)
+}
+
+/// Lets `time` pass on tokio's clock without waiting for it.
+async fn let_pass(time: std::time::Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+/// A caller that leaves early says nothing about GitHub. One that waited for
+/// four seconds left because GitHub was slow.
+#[tokio::test]
+async fn a_request_its_caller_gives_up_is_a_timeout_once_it_was_slow() {
+    let recording = record_metrics();
+    let (provider, mut arrived, _answer) = held_user_fake().await;
+    // The real time until the request arrived counts too, so the early ones
+    // stay well under the four seconds.
+    for (seconds, expected) in [
+        (0, vec![]),
+        (2, vec![]),
+        (4, vec!["GET enterprise error.type=timeout"]),
+    ] {
+        let mut call = provider.current_user();
+        tokio::select! {
+            answer = &mut call => panic!("nobody answers: {answer:?}"),
+            arrived = arrived.recv() => arrived.unwrap(),
+        }
+        let_pass(std::time::Duration::from_secs(seconds)).await;
+        drop(call);
+        assert_eq!(measured(&recording), expected, "after {seconds} s");
+    }
+    let took = recording.points("http.client.request.duration")[0].value;
+    assert!((4.0..60.0).contains(&took), "{took}");
+}
+
+#[tokio::test]
+async fn a_slow_answer_is_measured_once() {
+    let recording = record_metrics();
+    let (provider, mut arrived, answer) = held_user_fake().await;
+    let mut call = provider.current_user();
+    tokio::select! {
+        answer = &mut call => panic!("not yet: {answer:?}"),
+        arrived = arrived.recv() => arrived.unwrap(),
+    }
+    let_pass(std::time::Duration::from_secs(5)).await;
+    answer.add_permits(1);
+    assert_eq!(call.await.unwrap(), "ada");
+    assert_eq!(measured(&recording), ["GET enterprise 200"]);
+}
+
+/// The panic drops the request, and that is not GitHub's doing.
+#[tokio::test]
+async fn a_request_dropped_by_a_panic_is_not_measured() {
+    let recording = record_metrics();
+    let (provider, mut arrived, _answer) = held_user_fake().await;
+    let task = tokio::spawn(async move {
+        let mut call = provider.current_user();
+        tokio::select! {
+            answer = &mut call => panic!("nobody answers: {answer:?}"),
+            arrived = arrived.recv() => arrived.unwrap(),
+        }
+        let_pass(std::time::Duration::from_secs(5)).await;
+        std::panic::panic_any("the caller panics");
+    });
+    let panic = task.await.unwrap_err().into_panic();
+    assert_eq!(panic.downcast_ref(), Some(&"the caller panics"));
+    assert_eq!(measured(&recording), Vec::<String>::new());
+}
+
+/// Every answer tells what is left, also one that went well. The lowest number
+/// is told once, and headers that say nothing change nothing.
+#[tokio::test]
+async fn an_answer_tells_what_is_left_of_the_rate_limit() {
+    const LEFT: &str = "x-ratelimit-remaining";
+    const OF: &str = "x-ratelimit-resource";
+    let recording = record_metrics();
+    let base = user_fake(vec![
+        (200, vec![(LEFT, "40"), (OF, "core")]),
+        (404, vec![(LEFT, "12"), (OF, "core")]),
+        (200, vec![(LEFT, "30"), (OF, "core")]),
+        (200, vec![(LEFT, "9"), (OF, "integration_manifest")]),
+        (200, vec![]),
+        (200, vec![(OF, "core")]),
+        (200, vec![(LEFT, "3")]),
+        (200, vec![(LEFT, "many"), (OF, "core")]),
+        (200, vec![(LEFT, "-1"), (OF, "core")]),
+        (200, vec![(LEFT, "30"), (OF, "core")]),
+    ])
+    .await;
+    let provider = GitHubProvider::new(Some(base), None);
+    let left = |resource: &str, left: f64| (resource.to_string(), left);
+
+    for _ in 0..4 {
+        let _ = provider.current_user().await;
+    }
+    assert_eq!(
+        rate_limits(&recording),
+        [left("core", 12.0), left("other", 9.0)]
+    );
+    for _ in 0..5 {
+        provider.current_user().await.unwrap();
+    }
+    assert_eq!(rate_limits(&recording), []);
+    provider.current_user().await.unwrap();
+    assert_eq!(rate_limits(&recording), [left("core", 30.0)]);
 }

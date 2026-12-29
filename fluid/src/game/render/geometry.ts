@@ -7,10 +7,12 @@
  * array in world space, so the whole room is one draw call; the moving
  * parts of every way come back as movers, each its own small mesh, for the
  * renderer to slide, blink, scale or turn, and after them every hero's
- * moving parts (`buildHeroMovers`: a police box's two door leaves, keyed
- * by the hero's index in `room.heroes`), and last the console room
+ * moving parts (`buildHeroMovers`: a police box's two door leaves, the whole
+ * hoverboard and the whole flying cloud, keyed by the hero's index in
+ * `room.heroes`), every curio's (`buildCurioMovers`: a lit sword's blade, by
+ * the curio's index in `room.curios`) and last the console room
  * fittings' (`buildInteriorMovers`, by the piece's index in
- * `room.interior`). The heroes and the fittings themselves are drawn
+ * `room.interior`). The heroes, the curios and the fittings are drawn
  * instanced, without those parts. Per vertex: position, normal, a uv in
  * metres (so panel seams fall on whole numbers and the shader can draw
  * edge lines there), the texture array layer, a tint from the look, and a
@@ -94,7 +96,9 @@ import {
   type Mover,
 } from "./models";
 import { buildDecals } from "./models/decals";
+import { buildEscape } from "./models/escape";
 import { buildHangar, hangarEdges } from "./models/hangar";
+import { buildCurioMovers } from "./models/curios";
 import { buildHeroMovers } from "./models/heroes";
 import { buildInteriorMovers } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
@@ -499,7 +503,8 @@ const TOP_RAIL = 2.2;
  * of shell, lamps, scaffolding and every model's fixed parts; `movers` are
  * the moving parts of every way at rest, by `Mover.key`: each door's
  * leaves (`door:<i>`), lamp (`lamp:<i>`) and sparks (`spark:<i>`), each
- * hatch's lid (`lid:<i>`) and each portal's disc (`disc:<i>`).
+ * hatch's lid (`lid:<i>`) and each portal's disc (`disc:<i>`), then the
+ * heroes', the curios' and the fittings' own.
  */
 export interface RoomMesh {
   static: MeshData;
@@ -640,7 +645,8 @@ function scaffold(b: Builder, box: Box, ceiling: number, s: Surface) {
 /**
  * The whole room: the shell built on the grid, a lamp panel per light zone,
  * the hazard baseboards and scaffold frames of a room under construction,
- * every fixture and piece of furniture as its detailed model, and last
+ * every fixture and piece of furniture as its detailed model, the escape
+ * hatch if the room has one, and last
  * the room's decals (`buildDecals`, 2.7 C21). Text
  * quads take their layer and row from `layerPlan(room)`. Pure and
  * deterministic: the same room and look give the same floats.
@@ -831,10 +837,21 @@ export function buildRoomMesh(room: RoomSpec, look: Look): RoomMesh {
     movers.push(...own);
   });
   room.heroes.forEach((h, i) => movers.push(...buildHeroMovers(h, i, look)));
+  room.curios.forEach((c, i) => movers.push(...buildCurioMovers(c, i, look)));
   (room.interior ?? []).forEach((piece, i) =>
     movers.push(...buildInteriorMovers(piece, i, look)),
   );
   for (const d of room.decor) buildDecor(kitAt, d, propCtx);
+  if (room.escape !== undefined)
+    movers.push(
+      ...buildEscape(
+        kitAt,
+        room.escape,
+        look,
+        plan.lookup("outside").layer,
+        room.condition === "derelict",
+      ),
+    );
   buildDecals(kitAt, b, room);
   return { static: b.build(), movers };
 }

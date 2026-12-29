@@ -1,6 +1,7 @@
 /**
- * The selection bar's key, said on a Mac: Alt+F10 is Option+F10 there, and a
- * screen reader says the word (R111). The platform is read once, when the
+ * The threads' keys on a Mac. The selection bar's Alt+F10 is Option+F10
+ * there, and a screen reader says the word (R111). Cmd+Enter sends an answer,
+ * and Ctrl+Enter does not. The platform is read once, when the
  * modules load, so it is set before any import.
  */
 
@@ -13,7 +14,14 @@ vi.hoisted(() => {
   });
 });
 
-import { act, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { api } from "../api/client";
 import type { Answer } from "../test/harness";
@@ -147,4 +155,47 @@ it("says the bar is there with Option+F10, and no Alt", async () => {
   select(textNode("Deploys run "), textNode(" night."), 6);
   expect(status).toHaveTextContent("Comment on the selection with Option+F10");
   expect(status.textContent).not.toContain("Alt");
+});
+
+it("sends an answer with Cmd+Enter, not with Ctrl+Enter", async () => {
+  const thread = {
+    id: "t-00000001",
+    path: "guides/deploying.md",
+    anchor: {
+      section: "7f3a9c2e",
+      quote: null,
+      occurrence: 1,
+      state: "found",
+    },
+    status: "open",
+    waiting_on: "agent",
+    opened_at: "2026-09-30T10:00:00Z",
+    age_secs: 3600,
+    entries: [
+      {
+        at: "2026-09-30T10:00:00Z",
+        kind: "comment",
+        author: { name: "ada", agent: false },
+        text: "Still true?",
+      },
+    ],
+  };
+  const answered = vi.fn((_init?: RequestInit) => thread);
+  serve([thread], {
+    "/domains/eng/reflection/threads/t-00000001/answer": (_path, init) =>
+      answered(init),
+  });
+  renderApp("/d/eng/reflection/guides/deploying.md");
+  const card = await screen.findByRole("article", {
+    name: "Thread on Night deploys",
+  });
+  await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+  const field = within(card).getByRole("textbox", { name: "Your answer" });
+  await userEvent.type(field, "Yes.");
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  expect(answered).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter", metaKey: true });
+  await waitFor(() => {
+    expect(answered).toHaveBeenCalledTimes(1);
+  });
 });

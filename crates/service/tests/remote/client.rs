@@ -163,6 +163,38 @@ async fn a_revoked_pasted_token_says_sign_in_again() {
     );
 }
 
+/// `crystalline connect` is no way out for a token from the environment, and
+/// an agent token does not even work with it.
+#[tokio::test]
+async fn a_refused_environment_token_says_to_make_a_new_one() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = source(&server.origin(), "acme", CredentialKind::Token, None);
+    record.from_env = true;
+    let connection = Connection::open_with(record, dir.path(), |name| {
+        (name == "CRYSTALLINE_REMOTE_TOKEN").then(|| "cag_revoked".to_string())
+    })
+    .unwrap();
+    let request = json!({ "v": 1, "cmd": "status" });
+    let said = format!(
+        "{} refused the token from CRYSTALLINE_REMOTE_TOKEN: it is wrong, expired or revoked. Make a new one on the server (for an agent: crystalline agents token <agent>), put it into that variable or into the file CRYSTALLINE_REMOTE_TOKEN_FILE names, and start this program again",
+        server.origin()
+    );
+    for failure in [
+        connection.ctl(request.clone()).await.unwrap_err(),
+        connection.ctl_without_refresh(request).await.unwrap_err(),
+    ] {
+        assert_eq!(failure.to_string(), said);
+        assert!(!said.contains("cag_"), "{said}");
+    }
+    let stale = stale_line("acme", &server.origin(), time::now(), Some(&said));
+    assert!(
+        stale.contains("refused the token from CRYSTALLINE_REMOTE_TOKEN"),
+        "{stale}"
+    );
+    assert!(!stale.contains("crystalline connect"), "{stale}");
+}
+
 #[tokio::test]
 async fn a_server_that_is_down_is_unreachable_not_a_sign_in_problem() {
     let server = RemoteServer::start(Options::TOKENS).await;

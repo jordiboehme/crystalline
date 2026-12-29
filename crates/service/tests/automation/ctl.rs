@@ -409,3 +409,146 @@ async fn reflect_mark_stale_marks_as_the_machine_owner() {
     .await;
     assert_eq!(gone["ok"], false, "{gone}");
 }
+
+/// Take the evolve lease on `eng` and record a run with `usage` over the
+/// socket: the record's answer.
+async fn record_with_usage(fx: &Fx, usage: Value) -> Value {
+    let take = ask(
+        fx,
+        "automation_lease_take",
+        json!({ "loop": "evolve", "domain": "eng", "runner": "cron" }),
+    )
+    .await;
+    ask(
+        fx,
+        "automation_run_record",
+        json!({ "loop": "evolve", "domain": "eng", "token": take["data"]["token"],
+                "report": { "started_at": "", "outcome": "done", "done": 1, "summary": "ok",
+                            "usage": usage } }),
+    )
+    .await
+}
+
+/// What `automation_status` and `automation_runs` say the last run used.
+async fn last_usage(fx: &Fx) -> [Value; 2] {
+    let status = ask(
+        fx,
+        "automation_status",
+        json!({ "loop": "evolve", "domains": ["eng"] }),
+    )
+    .await;
+    let runs = ask(
+        fx,
+        "automation_runs",
+        json!({ "loop": "evolve", "domain": "eng" }),
+    )
+    .await;
+    [
+        status["data"]["domains"][0]["last_run"]["usage"].clone(),
+        runs["data"]["runs"][0]["usage"].clone(),
+    ]
+}
+
+/// The warnings about a run's usage, among everything the libraries trace.
+fn usage_warnings(logs: &crate::support::CapturedLogs) -> Vec<String> {
+    logs.lines()
+        .into_iter()
+        .filter(|line| line.starts_with("WARN ") && line.contains("usage"))
+        .collect()
+}
+
+/// The record, the status and the list of runs show what the run used, the
+/// same everywhere, and leave the key out for a run that reported none.
+#[tokio::test]
+async fn a_run_shows_what_it_used_at_every_verb() {
+    let fx = fixture(&[("MANIFEST.md", &manifest(""))]).await;
+    let (logs, _guard) = crate::support::capture_logs();
+    let usage = json!([
+        { "model": "us.anthropic.claude-sonnet-5-6", "input": 300, "output": 50,
+          "cache_read": 600, "cache_write": 100, "cost_microusd": 12346, "billing": "api" },
+        { "model": "local", "input": 7, "output": 0 },
+    ]);
+    let record = record_with_usage(&fx, usage.clone()).await;
+    assert_eq!(record["ok"], true, "{record}");
+    assert_eq!(record["data"]["run"]["usage"], usage, "{record}");
+    assert_eq!(last_usage(&fx).await, [usage.clone(), usage]);
+
+    for none in [Value::Null, json!([])] {
+        let record = record_with_usage(&fx, none).await;
+        assert_eq!(record["ok"], true, "{record}");
+        assert!(record["data"]["run"].get("usage").is_none(), "{record}");
+        assert_eq!(last_usage(&fx).await, [Value::Null, Value::Null]);
+    }
+    assert_eq!(usage_warnings(&logs), Vec::<String>::new());
+}
+
+/// Values that are wrong cost only themselves: the run is recorded with the
+/// rest, and one WARN names every field that was left out and no value.
+#[tokio::test]
+async fn a_broken_usage_value_records_the_run_with_one_warning() {
+    let fx = fixture(&[("MANIFEST.md", &manifest(""))]).await;
+    let (logs, _guard) = crate::support::capture_logs();
+    let record = record_with_usage(
+        &fx,
+        json!([
+            { "model": "m", "input": "secret-input", "output": -4711, "cache_read": 5,
+              "billing": "secret-card" },
+            { "model": { "id": "secret-model" }, "input": 1 },
+        ]),
+    )
+    .await;
+    assert_eq!(record["ok"], true, "{record}");
+    let kept = json!([{ "model": "m", "cache_read": 5 }]);
+    assert_eq!(record["data"]["run"]["usage"], kept, "{record}");
+    assert_eq!(last_usage(&fx).await, [kept.clone(), kept]);
+    let about = usage_warnings(&logs);
+    assert_eq!(about.len(), 1, "{about:?}");
+    for field in [
+        "usage[0].input",
+        "usage[0].output",
+        "usage[0].billing",
+        "usage[1].model",
+    ] {
+        assert!(about[0].contains(field), "{field}: {about:?}");
+    }
+    // The number is looked for in the warning only: a random token in a
+    // traced line may hold its digits.
+    assert!(!about[0].contains("4711"), "{about:?}");
+    assert!(!logs.any_contains("secret"), "{:?}", logs.lines());
+
+    // No list at all: the run is still recorded, with nothing.
+    let record = record_with_usage(&fx, json!("secret-text")).await;
+    assert_eq!(record["ok"], true, "{record}");
+    assert!(record["data"]["run"].get("usage").is_none(), "{record}");
+
+    // A refused record left nothing out of a run, so it warns about nothing.
+    assert_eq!(usage_warnings(&logs).len(), 2);
+    let refused = ask(
+        &fx,
+        "automation_run_record",
+        json!({ "loop": "evolve", "domain": "eng", "token": "not-the-token",
+                "report": { "started_at": "", "outcome": "done", "done": 1, "summary": "ok",
+                            "usage": 5 } }),
+    )
+    .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(usage_warnings(&logs).len(), 2);
+}
+
+/// An AWS address holds an account number, so it is neither shown nor kept
+/// nor logged; what the model used stays.
+#[tokio::test]
+async fn a_model_id_with_an_account_number_is_other_everywhere() {
+    let fx = fixture(&[("MANIFEST.md", &manifest(""))]).await;
+    let (logs, _guard) = crate::support::capture_logs();
+    let record = record_with_usage(
+        &fx,
+        json!([{ "model": "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/x",
+                 "input": 9, "output": "x" }]),
+    )
+    .await;
+    let kept = json!([{ "model": "other", "input": 9 }]);
+    assert_eq!(record["data"]["run"]["usage"], kept, "{record}");
+    assert_eq!(last_usage(&fx).await, [kept.clone(), kept]);
+    assert!(!logs.any_contains("123456789012"), "{:?}", logs.lines());
+}

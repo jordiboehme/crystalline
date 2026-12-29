@@ -47,6 +47,14 @@ export type Ambience =
   | "dark";
 
 /**
+ * What a prop sounds as when Space is pressed at it: the cloud as it leaves,
+ * a sword's blade, the big gun's shot, and the start-ups of the field pack,
+ * the computer tower and the handheld.
+ */
+export type PropSound =
+  "cloud" | "blade-out" | "blade-in" | "gun" | "pack" | "tower" | "handheld";
+
+/**
  * One moment that makes a sound.
  *
  * - `step`: one footstep; `foot` alternates, `run` while the run key is
@@ -55,12 +63,21 @@ export type Ambience =
  * - `travel`: a way taken, by what it went through.
  * - `fault`: a broken way started a run, which one it is (`run`), placed.
  * - `terminal`: a screen came up (the reader, the level select, the lift's
- *   stops) or a room's text changed under the player.
+ *   stops) or a room's text changed under the player; with `dial` the screen
+ *   is a terminal's that shows a handle, which may dial.
+ * - `escape`: Space turned the escape hatch's lid to open or to shut,
+ *   placed; `tones` when the light dome's picture starts anew with it. An
+ *   open lid starts a klaxon that runs until it is shut or `klaxon` off.
+ * - `klaxon`: the room was left and its hatch had been used: a klaxon that
+ *   sounds ends, with no thud of a lid, one just shut included.
  * - `ride`: a lift ride left (`depart`) or ended (`arrive`).
  * - `box`: the police box took off (the cut into the console room) or
  *   landed (the step out onto a bridge).
  * - `gravity`: the gravity console switched heavy gravity on (a low
  *   thud) or off (a soft lift).
+ * - `hover`: the player got on the hoverboard or off it. The hum it starts
+ *   runs until the `on: false`, through every room between them.
+ * - `prop`: a prop was used, by its sound, placed.
  * - `jump`: the level select's jump.
  * - `answer`: a terminal answered (Task 9), placed.
  * - `room`: a room was entered, with its ambience and seed.
@@ -82,10 +99,20 @@ export type Cue =
       pan: number;
       gain: number;
     }
-  | { kind: "terminal" }
+  | { kind: "terminal"; dial?: true }
+  | {
+      kind: "escape";
+      open: boolean;
+      tones: boolean;
+      pan: number;
+      gain: number;
+    }
+  | { kind: "klaxon"; on: false }
   | { kind: "ride"; phase: "depart" | "arrive" }
   | { kind: "box"; phase: "takeoff" | "landing" }
   | { kind: "gravity"; on: boolean }
+  | { kind: "hover"; on: boolean }
+  | { kind: "prop"; sound: PropSound; pan: number; gain: number }
   | { kind: "jump" }
   | { kind: "answer"; pan: number; gain: number }
   | { kind: "room"; ambience: Ambience; seed: number };

@@ -2226,6 +2226,7 @@ export function boxLeafMovers(hero: Hero, index: number, look: Look): Mover[] {
       pivot: [p.x, 0, p.z],
       rest: 1,
       swing: leaf === "left" ? BOX_SWING : -BOX_SWING,
+      bank: 0,
     };
   });
 }

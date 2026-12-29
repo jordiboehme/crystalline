@@ -34,7 +34,10 @@
  * home screen in mind - the OAuth consent screen, most of all - the button
  * carries it as `return_to`, so the callback lands back where the sign-in
  * started. A destination of `/` carries nothing: that is already where the
- * server's own default lands a plain sign-in, so a direct visit to this
+ * server's own default lands a plain sign-in. A page that belongs to the
+ * account signed in before is no `return_to` either, because the provider may
+ * bring back somebody else: it waits in this tab (`signInReturn.ts`) and the
+ * sign-in comes back to this screen. A direct visit to this
  * screen (no interrupted journey at all, `from` unset) and one interrupted
  * right at the home screen produce the identical bare link.
  *
@@ -46,7 +49,7 @@
  * sometimes say something untrue.
  */
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
 
@@ -58,13 +61,24 @@ import {
   ssoSignInUrlTo,
 } from "../api/sso";
 import { GemTrio } from "../components/GemGlyph";
-import { BUTTON, FOCUS_RING } from "../components/primitives";
+import { BUTTON, FOCUS_RING, waiting } from "../components/primitives";
 import { useAuth } from "./AuthContext";
-import { FirstRunSetup } from "./FirstRunSetup";
 import type { FromLocation } from "./RequireAuth";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { LOGIN_MUTATION_KEY } from "./keys";
+import { forgetReturn, rememberReturn, rememberedReturn } from "./signInReturn";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
+import { LazyBoundary } from "../components/LazyBoundary";
+import { lazyChunk } from "../lazyChunk";
+
+/**
+ * The first-run form, in a chunk of its own: one person sees it once in the
+ * life of an instance, and the login screen is paid for by everybody.
+ */
+const FirstRunSetup = lazyChunk(() =>
+  import("./FirstRunSetup").then((m) => ({ default: m.FirstRunSetup })),
+);
 
 /**
  * The single-use GitHub link the server sent this browser here from, when it
@@ -94,9 +108,15 @@ export default function LoginPage() {
   const [setupClosed, setSetupClosed] = useState<string | null>(null);
 
   // Where to go once this works: back to whatever `RequireAuth` interrupted,
-  // or the home screen for someone who came here directly.
-  const from = (location.state as FromLocation | null)?.from;
-  const destination = from ? `${from.pathname}${from.search}${from.hash}` : "/";
+  // or the home screen for someone who came here directly. A page that another
+  // account had open is not for this one.
+  const [kept] = useState(rememberedReturn);
+  const from = (location.state as FromLocation | null)?.from ?? kept;
+  const owner = from?.account ?? null;
+  const destination =
+    from && (owner === null || user === null || owner === user.name)
+      ? `${from.pathname}${from.search}${from.hash}`
+      : "/";
   const linkTarget = githubLinkTarget(location.search);
 
   // Which ways in this instance offers. Read on this screen only, and never
@@ -115,7 +135,7 @@ export default function LoginPage() {
     ? { name: providers.data.oidc.name ?? "single sign-on" }
     : null;
 
-  const attempt = useMutation({
+  const attempt = useMutationOnce({
     // Named so the expired-session recovery in the query layer leaves it
     // alone: a refused login is not an expired session.
     mutationKey: LOGIN_MUTATION_KEY,
@@ -158,6 +178,13 @@ export default function LoginPage() {
       navigateTo(linkTarget);
     }
   }, [signedIn, linkTarget]);
+
+  // The page kept over single sign-on is for this one sign-in.
+  useEffect(() => {
+    if (signedIn) {
+      forgetReturn();
+    }
+  }, [signedIn]);
 
   if (signedIn && linkTarget !== null) {
     return (
@@ -239,12 +266,15 @@ export default function LoginPage() {
         )}
 
         {firstRun ? (
-          <FirstRunSetup onGone={setSetupClosed} />
+          <LazyBoundary fallback={null}>
+            <FirstRunSetup onGone={setSetupClosed} />
+          </LazyBoundary>
         ) : (
           <form
             className="mt-8 flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
+              if (attempt.isPending) return;
               attempt.mutate();
             }}
           >
@@ -299,7 +329,7 @@ export default function LoginPage() {
             */}
             <button
               type="submit"
-              disabled={attempt.isPending}
+              {...waiting(attempt.isPending)}
               className={`py-2 ${BUTTON.primary}`}
             >
               Log in
@@ -326,8 +356,19 @@ export default function LoginPage() {
               href={
                 linkTarget !== null
                   ? ssoSignInUrlTo(linkTarget)
-                  : ssoSignInUrl(destination === "/" ? undefined : destination)
+                  : ssoSignInUrl(
+                      destination === "/"
+                        ? undefined
+                        : owner === null
+                          ? destination
+                          : "/login",
+                    )
               }
+              onClick={() => {
+                if (from && owner !== null) {
+                  rememberReturn(from);
+                }
+              }}
               className={`py-2 text-center ${BUTTON.secondary}`}
             >
               Sign in with {sso.name}

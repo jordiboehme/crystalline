@@ -135,6 +135,20 @@ describe("the slash menu", () => {
     expect(names.lastIndexOf("Inline")).toBeLessThan(names.indexOf("Diagram"));
   });
 
+  test("the slash menu has no library icons", async () => {
+    const v = open("Intro.\n\n", 8);
+    type(v, "/");
+    await opened(v);
+    await waitFor(() => {
+      expect(v.dom.querySelector('[role="listbox"]')).not.toBeNull();
+    });
+    const rows = [
+      ...v.dom.querySelectorAll('[role="listbox"] [role="option"]'),
+    ];
+    expect(rows.map((row) => row.textContent)).toContain("Warning");
+    expect(v.dom.querySelector(".cm-completionIcon")).toBeNull();
+  });
+
   test("offers the whole list on a bare slash", async () => {
     const v = open("Intro.\n\n", 8);
     type(v, "/");

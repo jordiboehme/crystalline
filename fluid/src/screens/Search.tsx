@@ -21,7 +21,7 @@
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
@@ -43,10 +43,16 @@ import { Facets } from "../components/Facets";
 import type { FacetChange } from "../components/Facets";
 import { BUTTON } from "../components/primitives";
 import { plural } from "../format";
+import { isOpening, useSearchLimit } from "../opened";
+import { rankedBy, searchedAs } from "../searchWords";
 import { searchTerms } from "../snippet";
+import { ProblemNotice } from "../components/ProblemNotice";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function Search() {
+  const sidebarAnnounces = useSidebarAnnounces();
   const [params, setParams] = useSearchParams();
+  const queryClient = useQueryClient();
   usePageTitle("Search");
 
   const request = useMemo<SearchRequest>(
@@ -64,6 +70,7 @@ export default function Search() {
   const terms = useMemo(() => searchTerms(request.q), [request.q]);
 
   const [text, setText] = useState(request.q);
+  const countsAsSearch = useSearchLimit();
   // What the URL last agreed with, which is how a change made here is told
   // apart from one the URL made on its own.
   const settled = useRef(request.q);
@@ -178,17 +185,31 @@ export default function Search() {
         />
       </form>
 
+      {listing.error && (
+        <ProblemNotice
+          error={listing.error}
+          message="The domains could not be read."
+          alert={!sidebarAnnounces}
+        />
+      )}
       <Facets
         request={request}
         domains={listing.data?.domains.map((domain) => domain.name) ?? []}
-        tags={tags.data ?? []}
+        tags={tags.data ?? tags.error ?? []}
         onChange={apply}
       />
 
       {searchable ? (
         <EngramList
           queryKey={searchKey(request)}
-          loadPage={(page) => fetchSearch(request, page)}
+          loadPage={(page) =>
+            fetchSearch(
+              request,
+              page,
+              isOpening(queryClient, searchKey(request)) &&
+                countsAsSearch(searchKey(request)),
+            )
+          }
           label="Search results"
           emptyMessage={
             filtering
@@ -200,7 +221,12 @@ export default function Search() {
           // search already scoped to one would repeat its name on every row.
           showDomain={scope === null}
           summary={(page, shown) => (
-            <StatusLine page={page} shown={shown} asked={request.mode} />
+            <StatusLine
+              page={page}
+              shown={shown}
+              asked={request.mode}
+              words={request.q !== ""}
+            />
           )}
           emptyActions={
             filtering ? (
@@ -239,7 +265,7 @@ export default function Search() {
       ) : (
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Nothing has been searched for yet. Type a query, or turn on a filter
-          to sweep every domain by frontmatter alone.
+          to see every engram that matches it.
         </p>
       )}
     </div>
@@ -253,7 +279,7 @@ export default function Search() {
  * both facts about the page, and a reader scanning for "did this find
  * anything" should not have to read two sentences to learn it. The mode is
  * always on it rather than only on a fallback, because "this was ranked by
- * text" is what explains the order of the results, and a reader who only ever
+ * words" is what explains the order of the results, and a reader who only ever
  * sees the note when something went wrong learns to read it as an error.
  *
  * An empty page counts nothing - the empty message below it already says there
@@ -266,12 +292,16 @@ function StatusLine({
   page,
   shown,
   asked,
+  words,
 }: {
   page: EngramPage;
   shown: number;
   asked: SearchMode;
+  /** Whether words were searched for, or only a filter is on. */
+  words: boolean;
 }) {
-  const ran = page.mode;
+  // Without words there is nothing to rank by, whatever mode the page names.
+  const ran = words ? page.mode : null;
   // The total survives the merge: a page of fifty out of two hundred is a fact
   // about this search that nothing else on the screen says.
   const counted =
@@ -305,13 +335,12 @@ function statusText(
   if (ran === null) {
     return counted === null ? null : `${counted}.`;
   }
-  if (ran !== asked) {
-    const explained = `Asked for ${asked}, ran as ${ran}: ${asked} needs embeddings and a query to embed them against, so the engine fell back.`;
+  const explained = searchedAs(asked, ran);
+  if (explained !== null) {
     return counted === null ? explained : `${counted}. ${explained}`;
   }
-  return counted === null
-    ? `Ranked by ${ran}.`
-    : `${counted}, ranked by ${ran}.`;
+  const ranked = rankedBy(ran);
+  return counted === null ? `R${ranked.slice(1)}.` : `${counted}, ${ranked}.`;
 }
 
 /** A comma list from the URL, without the empties. */

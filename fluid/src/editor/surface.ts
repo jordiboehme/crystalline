@@ -11,11 +11,13 @@
 
 import { autocompletion } from "@codemirror/autocomplete";
 import type { Compartment, Extension } from "@codemirror/state";
+import { tooltips } from "@codemirror/view";
 import type { EditorView } from "@codemirror/view";
 
 import type { DocumentAdapter } from "./adapter";
 import type { ElementFace } from "./elementContext";
 import { codeBlocks } from "./codeBlocks";
+import { completionTheme } from "./completionTheme";
 import { copyAsHtml } from "./copyHtml";
 import { diagramAnchors } from "./diagramAnchors";
 import { elementContextListener } from "./elementContext";
@@ -47,6 +49,7 @@ import { RAW_MONO, baseExtensions } from "./setup";
 import { slashCompletions } from "./slashMenu";
 import type { TableUiContext } from "./tableVerbs";
 import { tableContextListener } from "./tableVerbs";
+import { visibleWindow } from "./visibleWindow";
 
 /** Everything one buffer on either editor is built from. */
 export interface SurfaceOptions {
@@ -273,7 +276,21 @@ export function surfaceExtensions(options: SurfaceOptions): Extension[] {
     // source, because two would fight over the override. The `/` menu comes
     // first and is on both kinds of document; it answers only a slash that
     // starts a line, where no other source does.
-    autocompletion({ override: [slashCompletions, ...adapter.completions] }),
+    autocompletion({
+      override: [slashCompletions, ...adapter.completions],
+      // The app's menus have no mark for a kind of text either.
+      icons: false,
+    }),
+    completionTheme,
+    // The list keeps off the window's sides, as the other menus do, and
+    // above an on-screen keyboard.
+    tooltips({
+      tooltipSpace: (view) => ({
+        ...visibleWindow(),
+        left: 8,
+        right: view.dom.ownerDocument.documentElement.clientWidth - 8,
+      }),
+    }),
     ...adapter.extensions,
     // The marks setting. Outside the preview compartment: a flip dispatches
     // `marks.reconfigure(...)` alone and never rebuilds Raw or the previews.

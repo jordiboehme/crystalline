@@ -13,7 +13,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { KeptTextEntry } from "../api/kept";
 import {
@@ -30,24 +30,30 @@ import { formatInstant } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
 import { BUTTON } from "./primitives";
+import { focusAfterRemoval } from "../focusLeft";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 
 export function KeptTextsCard({
   domain,
   entries,
+  failed,
 }: {
   domain: string;
   entries: readonly KeptTextEntry[];
+  /** Why the last read failed, or null: the entries are then from before. */
+  failed: Error | null;
 }): ReactElement {
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const drop = useMutation({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
       setProblem(null);
+      focusAfterRemoval(`kept-row-${id}`, heading.current);
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
@@ -63,7 +69,12 @@ export function KeptTextsCard({
 
   return (
     <section aria-labelledby="domain-kept" className="flex flex-col gap-4">
-      <h2 id="domain-kept" className="text-section">
+      <h2
+        ref={heading}
+        id="domain-kept"
+        tabIndex={-1}
+        className="scroll-mt-20 text-section focus:outline-none"
+      >
         Kept texts
       </h2>
       <p className="text-sm text-ink-3">
@@ -76,8 +87,14 @@ export function KeptTextsCard({
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
+      {failed !== null && (
+        <ProblemNotice
+          error={failed}
+          message="The kept texts could not be read."
+        />
+      )}
       {rows.length === 0 ? (
-        <p className="text-sm text-ink-3">No kept texts.</p>
+        failed === null && <p className="text-sm text-ink-3">No kept texts.</p>
       ) : (
         <ul
           aria-label="Kept texts"
@@ -96,6 +113,7 @@ export function KeptTextsCard({
             return (
               <li
                 key={entry.id}
+                id={`kept-row-${entry.id}`}
                 className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
               >
                 <div className="flex min-w-0 flex-col gap-0.5">

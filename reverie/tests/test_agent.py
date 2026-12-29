@@ -842,7 +842,7 @@ async def test_bedrock_request_caches_verbatim_prompt_and_tools(
     """What Bedrock would receive, read from a real boto3 client before it sends.
 
     Without `max_tokens` Pydantic AI streams behind the scenes (`ConverseStream`,
-    pydantic_ai/models/bedrock.py:1450); the stub refuses the call after its parameters are kept.
+    pydantic_ai/models/bedrock.py:1493); the stub refuses the call after its parameters are kept.
     """
     import boto3
     from botocore.stub import Stubber

@@ -12,6 +12,7 @@
  * import cycle through the dispatcher.
  */
 
+import { propKey } from "../../world/propKey";
 import type { Rect } from "../../world/types";
 import {
   FLAG,
@@ -22,7 +23,7 @@ import {
   type Surface,
   type V3,
 } from "../geometry";
-import { DECAL_LIFT, type Frame, type Kit } from "../kit";
+import { DECAL_LIFT, turnPoint, type Frame, type Kit } from "../kit";
 import { ASPECT, LAYER } from "../layers";
 import type { Look, Rgb } from "../looks";
 
@@ -62,14 +63,35 @@ export interface ModelContext {
 }
 
 /**
- * The seven kinds of moving part: a way's door `leaf`, a door's `spark`
+ * The nine kinds of moving part: a way's door `leaf`, a door's `spark`
  * cluster and hazard `lamp` lens, a hatch's `lid` and a portal's swirl
  * `disc`, a police box's door `wing` (a leaf that swings on its hinge
- * instead of sliding) and the console room's `rotor` (the mechanism that
- * rises and falls on the clock).
+ * instead of sliding) and the escape hatch's lid, which hangs the same
+ * way, the hatch's `beacon` (a light that flashes while it is open), the
+ * console room's `rotor` (the mechanism that
+ * rises and falls on the clock) and a `prop` (a hero, a curio or a part of
+ * one that the session may move: the hoverboard, the flying cloud, a lit
+ * sword's blade).
  */
 export type MoverPart =
-  "leaf" | "spark" | "lamp" | "lid" | "disc" | "wing" | "rotor";
+  | "leaf"
+  | "spark"
+  | "lamp"
+  | "lid"
+  | "disc"
+  | "wing"
+  | "beacon"
+  | "rotor"
+  | "prop";
+
+/**
+ * The key of a `prop` mover: the room's list the prop is in and its index
+ * there (`heroes:3`). The session names a prop's pose by the same key
+ * (`Poses` in `render/parts.ts`).
+ */
+export function poseKey(list: "heroes" | "curios", index: number): string {
+  return propKey(list, index);
+}
 
 /**
  * A part that moves, blinks or collapses: its own mesh in world space at
@@ -79,10 +101,12 @@ export type MoverPart =
  * - `key` names the part and its fixture: `door:<i>` for a leaf (both
  *   leaves of a door share it, as they open together, and it is the key
  *   the door's open fraction comes under), `spark:<i>`, `lamp:<i>`,
- *   `lid:<i>` and `disc:<i>`.
- * - `part` says which of the seven it is, `fixture` the index `i` in
+ *   `lid:<i>` and `disc:<i>`; a prop's is `poseKey`, the escape hatch's
+ *   lid and beacon share `ESCAPE_KEY`.
+ * - `part` says which of the nine it is, `fixture` the index `i` in
  *   `room.fixtures` (the key the fault frames come under), -1 for a
- *   hero's mover, which no fault frame names.
+ *   hero's, a curio's or the escape hatch's mover, which no fault frame
+ *   names.
  * - A leaf or lid is drawn offset by `axis * travel * open`: `axis` the
  *   world unit direction it slides, `travel` how many metres it slides
  *   when fully open. A spark, lamp or disc has travel 0 and axis the
@@ -91,7 +115,9 @@ export type MoverPart =
  *   wing is drawn turned about the vertical through `pivot`, its hinge in
  *   world metres, by `swing * open`: `swing` the radians it turns when
  *   fully open (the sign picks the way it turns), 0 for every part but a
- *   wing. Every other part has pivot null and is never scaled or turned.
+ *   wing. A prop is moved, turned, scaled and stretched about its pivot by
+ *   the pose the session gives it, and is drawn as built without one.
+ *   Every other part has pivot null and is never scaled or turned.
  * - A rotor is drawn offset by `axis * travel` times its phase on the
  *   clock (`rotorPhase` in `render/parts.ts`), at rest at phase 0.
  * - Every part has a rest gain, `rest`: the gain it is drawn with while no
@@ -100,6 +126,9 @@ export type MoverPart =
  *   all) and the dim glow of a sealed disc. A fault frame blinks the lamp,
  *   lights the sparks and flickers a disc, whose frame gain is scaled by
  *   its rest gain.
+ * - `bank` is the slot of the blink bank its blinking lights pulse with
+ *   (`bankSlot`), as an instance's slot is: 0, the steady one, for every
+ *   part but a lit blade.
  */
 export interface Mover {
   key: string;
@@ -111,6 +140,7 @@ export interface Mover {
   pivot: V3 | null;
   rest: number;
   swing: number;
+  bank: number;
 }
 
 /**
@@ -153,6 +183,20 @@ export function offset(f: Frame, a: number, d: number): Frame {
     ],
     along: [...f.along],
     inward: [...f.inward],
+  };
+}
+
+/**
+ * The frame `f` of a recipe built at the origin, turned by `turn` quarter
+ * turns and moved to `at`, as the vertex shader places an instance: what the
+ * recipe builds in it stands in the world. For a prop built as a mover.
+ */
+export function placedFrame(f: Frame, turn: number, at: V3): Frame {
+  const o = turnPoint(f.origin, turn);
+  return {
+    origin: [o[0] + at[0], o[1] + at[1], o[2] + at[2]],
+    along: turnPoint(f.along, turn),
+    inward: turnPoint(f.inward, turn),
   };
 }
 

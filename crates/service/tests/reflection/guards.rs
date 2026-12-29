@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::ShareActor;
 use crystalline_service::params::EditParams;
 use crystalline_service::{Engine, Scope};
-use tokio::sync::Mutex;
 
 use crate::fixture::{delete_params, engram, fixture, manifest, move_params, page, write_params};
 use crate::support::MockProvider;
@@ -358,7 +357,7 @@ async fn pending_team_domain(tmp: &std::path::Path) -> (Engine, std::path::PathB
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.join("config.yaml")),
@@ -535,7 +534,7 @@ async fn adopting_a_folder_counts_a_pending_engram_as_a_change() {
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.path().join("config.yaml")),

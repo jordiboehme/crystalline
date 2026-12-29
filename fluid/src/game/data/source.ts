@@ -120,7 +120,7 @@ export function inboundKey(
 function detailQuery(domain: string, permalink: string) {
   return {
     queryKey: engramDetailKey(domain, permalink),
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryFn: () => fetchEngramDetail(domain, permalink, false),
     staleTime: GAME_STALE_MS,
   };
 }

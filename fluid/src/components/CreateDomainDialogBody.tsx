@@ -45,7 +45,7 @@
  * all, and every visit would pay for a form only an admin ever opens.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useState } from "react";
@@ -64,9 +64,11 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { useAuth } from "../auth/AuthContext";
 import { domainRoute, githubSettingsRoute } from "../paths";
 import type { CreateDomainDialogProps } from "./CreateDomainDialog";
-import { BUTTON, FIELD, FOCUS_RING, Field } from "./primitives";
+import { BUTTON, FIELD, FOCUS_RING, Field, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useReturnFocus } from "../useReturnFocus";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** How long a repository, branch or folder edit waits before it is peeked. */
 const PEEK_DEBOUNCE_MS = 400;
@@ -116,8 +118,10 @@ const MODES: { mode: DomainMode; label: string; helper: string }[] = [
 ];
 
 export default function CreateDomainDialogBody({
+  opener,
   onClose,
 }: CreateDomainDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { capabilities } = useAuth();
@@ -222,7 +226,7 @@ export default function CreateDomainDialogBody({
   const linkPending = mode === "github" && link.isPending;
   const asksReaders = mode === "github" && link.data?.appConfigured === true;
 
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () => createDomain(requestBody()),
     onSuccess: (created) => {
       // The listing is the sidebar, the home screen and the switcher, all
@@ -237,6 +241,7 @@ export default function CreateDomainDialogBody({
       // while `domainRoute("")` is a route with an empty segment, which is
       // certainly wrong. Staying put beats navigating to it.
       if (created.domain !== "") {
+        skip();
         void navigate(domainRoute(created.domain));
       }
     },
@@ -300,7 +305,10 @@ export default function CreateDomainDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             New domain
           </Dialog.Title>
@@ -507,7 +515,7 @@ export default function CreateDomainDialogBody({
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={onClose}
@@ -522,7 +530,8 @@ export default function CreateDomainDialogBody({
               */}
               <button
                 type="submit"
-                disabled={!ready || disconnected || create.isPending}
+                disabled={!ready || disconnected}
+                {...waiting(create.isPending)}
                 className={BUTTON.primary}
               >
                 Create domain

@@ -26,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::provider::{
     ChangeKind, OriginSpec, ProposalRequest, ProposalState, Provider, TreeContent, TreeWrite,
 };
@@ -41,7 +41,6 @@ use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EnvOverlay, Scope};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 
 use crate::support::MockProvider;
 
@@ -1015,7 +1014,7 @@ pub(crate) async fn engine(tmp: &Path, api_url: &str, env: &[(&str, &str)]) -> E
     )
     .unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.join("config.yaml")),

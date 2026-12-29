@@ -40,7 +40,7 @@
  * shows its kept copy the same way, and offers no merge either.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
@@ -65,10 +65,12 @@ import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
 import { keptKey } from "../api/kept";
+import { useReturnFocus } from "../useReturnFocus";
 import type { ConflictDialogProps } from "./ConflictDialog";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -178,12 +180,15 @@ function theirsHint(
 }
 
 export default function ConflictDialogBody({
+  opener,
+  otherwise,
   domain,
   conflictId,
   onClose,
   draft,
   onSettled,
 }: ConflictDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener, otherwise);
   const queryClient = useQueryClient();
   const mergedField = useId();
   const mineHintId = useId();
@@ -238,7 +243,7 @@ export default function ConflictDialogBody({
     enabled: receipt === null && !(draft !== undefined && mergeOpen),
   });
 
-  const resolve = useMutation({
+  const resolve = useMutationOnce({
     mutationFn: async (choice: {
       resolution: string;
       content?: string;
@@ -254,6 +259,7 @@ export default function ConflictDialogBody({
             choice.expectedUpstream,
           ),
     onSuccess: (settled) => {
+      openerLeaves();
       onSettled?.();
       // A receipt with a sentence of its own stays up until it is read; any
       // other settle leaves at once.
@@ -355,7 +361,10 @@ export default function ConflictDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Settle conflict
           </Dialog.Title>
@@ -470,15 +479,14 @@ export default function ConflictDialogBody({
                       screen reader hears the hint that says why. */}
                   <button
                     type="button"
-                    disabled={resolve.isPending}
-                    aria-disabled={addressTaken ? true : undefined}
+                    {...waiting(addressTaken || resolve.isPending)}
                     aria-describedby={mineHintId}
                     onClick={() => {
                       if (!addressTaken) {
                         settle("mine");
                       }
                     }}
-                    className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+                    className={BUTTON.secondary}
                   >
                     Keep mine
                   </button>
@@ -494,7 +502,7 @@ export default function ConflictDialogBody({
                 <li className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={resolve.isPending}
+                    {...waiting(resolve.isPending)}
                     aria-describedby={theirsHintId}
                     onClick={() => {
                       settle("theirs");
@@ -541,7 +549,7 @@ export default function ConflictDialogBody({
                       {mergeOpen && (
                         <button
                           type="button"
-                          disabled={resolve.isPending}
+                          {...waiting(resolve.isPending)}
                           onClick={() => {
                             settle("merged", merged ?? "");
                           }}
@@ -653,7 +661,7 @@ export default function ConflictDialogBody({
                 )}
                 <button
                   type="button"
-                  disabled={resolve.isPending}
+                  {...waiting(resolve.isPending)}
                   onClick={() => {
                     settle("mine");
                   }}
@@ -663,7 +671,7 @@ export default function ConflictDialogBody({
                 </button>
                 <button
                   type="button"
-                  disabled={resolve.isPending}
+                  {...waiting(resolve.isPending)}
                   onClick={() => {
                     settle("theirs");
                   }}
@@ -677,7 +685,7 @@ export default function ConflictDialogBody({
                 {mergeOpen && !isFilePath(conflict.path) && (
                   <button
                     type="button"
-                    disabled={resolve.isPending}
+                    {...waiting(resolve.isPending)}
                     onClick={() => {
                       settle("merged", merged ?? "");
                     }}

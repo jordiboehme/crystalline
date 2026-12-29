@@ -87,7 +87,7 @@ impl Engine {
             return Ok(None);
         };
         if self.restore_is_a_takeover(&dir) {
-            self.takeover_may_work(domain).await?;
+            self.takeover_may_work(domain, HomeKey::Reflection).await?;
         }
         match record.step {
             Step::BackupHeld { .. } => {
@@ -138,7 +138,7 @@ impl Engine {
                 "the restore of the Reflection of '{domain}' is being stopped"
             )));
         }
-        self.takeover_may_work(domain).await?;
+        self.takeover_may_work(domain, HomeKey::Reflection).await?;
         record.step = Step::Restoring;
         record.commit = fetched.commit().map(str::to_string);
         takeover::save(&dir, &record)?;
@@ -364,11 +364,12 @@ impl Engine {
         Ok(self.held_from_backup(domain, spec, &files).await?.1)
     }
 
-    /// `domain`, whose folder is `root`, was unregistered: its record goes
-    /// with the names noted for its next backup,
-    /// and the copies of its old folders stay on disk. After a restore that
-    /// runs, which still writes the record. A folder that may be half replaced
-    /// gets its old files back first, because nobody will be told about it.
+    /// `domain`, whose folder is `root`, was unregistered: its records, the
+    /// one of a takeover and the one of a move of the evolve home, go with the
+    /// names noted for its next backup, and the copies of its old folders stay
+    /// on disk. After a restore that runs, which still writes the record. A
+    /// folder that may be half replaced gets its old files back first, because
+    /// nobody will be told about it.
     pub(in crate::engine) async fn drop_reflection_takeover(
         &self,
         domain: &str,
@@ -376,7 +377,11 @@ impl Engine {
     ) {
         let lock = self.origin_lock(domain);
         let _guard = lock.lock().await;
-        self.takeovers.forget(domain);
+        for key in HomeKey::ALL {
+            self.takeovers.forget(domain, key);
+        }
+        self.note_move_error(domain, HomeKey::Evolve, None);
+        self.move_failures.forget(domain);
         let Ok(dir) = self.origin_state_dir(domain) else {
             return;
         };
@@ -407,11 +412,17 @@ impl Engine {
             }
         }
         self.remove_backup_editors(&dir);
-        if let Err(e) = takeover::remove(&dir) {
-            tracing::warn!(
-                domain = %domain,
-                "the record of the Reflection takeover of the removed domain {domain} could not be removed: {e}"
-            );
+        for key in HomeKey::ALL {
+            if let Err(e) = takeover::remove_move(&dir, key) {
+                let of = match key {
+                    HomeKey::Reflection => "Reflection takeover",
+                    HomeKey::Evolve => "move of the evolve home",
+                };
+                tracing::warn!(
+                    domain = %domain,
+                    "the record of the {of} of the removed domain {domain} could not be removed: {e}"
+                );
+            }
         }
     }
 

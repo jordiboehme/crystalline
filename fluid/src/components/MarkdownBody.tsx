@@ -71,6 +71,7 @@ import { printUrl } from "../printUrl";
 import { SOURCE_ATTR, spanPieces } from "../reflectionQuotes";
 import { WIKILINK, referenceState, wikilinkWords } from "../wikilinks";
 import type { WikilinkResolution, WikilinkResolver } from "../wikilinks";
+import { hashId, useHashTarget } from "../useHashTarget";
 import Callout from "./Callout";
 import CopyCode from "./CopyCode";
 import DiagramOverlay from "./DiagramOverlay";
@@ -411,6 +412,24 @@ function stampFence(code: HastNode, source: string): void {
   };
   wrap(code);
 }
+
+/**
+ * The way back from a footnote: the arrow asks to be drawn as text, because
+ * some systems draw it as a coloured emoji. A second way back has its number.
+ */
+const footnoteBackContent = (_note: number, nth: number) => [
+  { type: "text" as const, value: "\u21a9\ufe0e" },
+  ...(nth > 1
+    ? [
+        {
+          type: "element" as const,
+          tagName: "sup",
+          properties: {},
+          children: [{ type: "text" as const, value: String(nth) }],
+        },
+      ]
+    : []),
+];
 
 /**
  * The line under the first title, handed to the heading through context and
@@ -890,8 +909,9 @@ const components: Components = {
   hr: () => <hr className="my-6 border-slate-200 dark:border-slate-800" />,
   table: ({ children, node }) => (
     // Wide tables scroll inside themselves rather than widening the page, and
-    // keep the full column rather than the reading measure.
-    <div className="breakout my-4 overflow-x-auto">
+    // keep the full column rather than the reading measure. Whole words here:
+    // with the prose's `wrap-anywhere` a column shrinks to single letters.
+    <div className="breakout my-4 overflow-x-auto wrap-break-word">
       <table
         // Short enough to keep on one page in print (`keepWithNext`).
         data-short={
@@ -995,7 +1015,8 @@ function preFor(
       return (
         <figure
           aria-label="Diagram"
-          className="breakout my-4 rounded border border-slate-200 p-3 dark:border-slate-800"
+          // A label's box has the width its words were measured at.
+          className="breakout my-4 rounded border border-slate-200 p-3 wrap-normal dark:border-slate-800"
         >
           <MermaidDiagram
             fallback={<DiagramSource source={source} />}
@@ -1007,7 +1028,8 @@ function preFor(
     }
     return (
       <div className="group breakout relative my-4">
-        <pre className="overflow-x-auto rounded bg-slate-100 p-3 text-sm dark:bg-slate-900">
+        {/* Without a pointer "Copy" always shows, so it gets its own line. */}
+        <pre className="overflow-x-auto rounded bg-slate-100 p-3 text-sm dark:bg-slate-900 [@media(hover:none)]:pt-8 print:pt-3">
           {children}
         </pre>
         <CopyCode text={source.replace(/\n$/, "")} />
@@ -1711,18 +1733,28 @@ function revealFragment(root: HTMLElement | null, fragment: string): boolean {
   if (root === null || fragment.length < 2) {
     return false;
   }
-  let id = fragment.slice(1);
-  try {
-    id = decodeURIComponent(id);
-  } catch {
-    // A hash that is not encoded stays as it is.
-  }
-  const target = document.getElementById(id);
+  const target = document.getElementById(hashId(fragment));
   if (target === null || !root.contains(target)) {
     return false;
   }
   revealIn(root, target);
   return true;
+}
+
+/**
+ * Wash a heading for a moment. What it returns takes the wash off: under
+ * reduced motion the class is a static background rather than a fade, so a
+ * heading left within that time would otherwise stay highlighted for as long
+ * as the page is open.
+ */
+function flashSection(target: HTMLElement): () => void {
+  target.classList.add(SECTION_FLASH_CLASS);
+  const clear = () => {
+    clearTimeout(timer);
+    target.classList.remove(SECTION_FLASH_CLASS);
+  };
+  const timer = setTimeout(clear, SECTION_FLASH_MS);
+  return clear;
 }
 
 /** A diagram's source, which is what shows while the renderer is on its way. */
@@ -1941,58 +1973,30 @@ export default function MarkdownBody({
       root?.removeEventListener(REVEAL_EVENT, onReveal);
     };
   }, []);
-  // Arriving at a section: scroll it into view and point it out for a moment.
-  // It runs on the hash rather than on a navigation, which is what makes a
-  // click on a link symbol behave exactly like opening the URL it copied, and
-  // on the source too, because a document that just changed underneath a
-  // reader has different headings.
-  useEffect(() => {
-    if (!anchored || hash.length < 2) {
-      return;
-    }
-    let id = hash.slice(1);
-    try {
-      id = decodeURIComponent(id);
-    } catch {
-      // A hash that is not encoded stays as it is.
-    }
-    // `getElementById` rather than a selector: a slug keeps the letters the
-    // heading was written with, and a selector would need those escaped
-    // through a `CSS.escape` this app cannot assume.
-    const target = document.getElementById(id);
-    if (!target || !rootRef.current?.contains(target)) {
-      // A fragment naming nothing in this document does nothing at all: no
-      // scroll, no message, the page opens where it always did.
-      return;
-    }
-    target.scrollIntoView({ block: "start" });
-    target.classList.remove(SECTION_FLASH_CLASS);
-    // Reading a layout value between the two is what restarts the animation
-    // when this effect points the same heading out twice, which happens when
-    // the same fragment arrives again from outside. A second click on the
-    // same link symbol leaves the hash where it already was, so it copies and
-    // announces again without re-flashing what the reader is already at.
-    void target.offsetWidth;
-    target.classList.add(SECTION_FLASH_CLASS);
-    const timer = setTimeout(() => {
-      target.classList.remove(SECTION_FLASH_CLASS);
-    }, SECTION_FLASH_MS);
-    return () => {
-      clearTimeout(timer);
-      // And take the wash off the heading being left. Under reduced motion the
-      // class IS a static background rather than a fade, so a second fragment
-      // arriving inside the window would otherwise leave the first heading
-      // highlighted for as long as the page stays open.
-      target.classList.remove(SECTION_FLASH_CLASS);
-    };
-  }, [anchored, hash, source]);
+  // Arriving at a section: go to it and point it out for a moment. A press
+  // on a link symbol changes the location, so it behaves exactly like opening
+  // the URL it copied. A text that changes underneath the reader has other
+  // headings, so the section is looked up again, but only until the reader
+  // moves. A fragment naming nothing in this document does nothing at all: no
+  // scroll, no message, the page opens where it always did.
+  useHashTarget({
+    hash: anchored ? hash : "",
+    page: shownPage,
+    ready: true,
+    article: rootRef,
+    inside: true,
+    landed: flashSection,
+  });
   const rendered = (
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
       components={componentMap}
       urlTransform={urlTransform}
-      remarkRehypeOptions={{ clobberPrefix: `user-content-${noteScope}-` }}
+      remarkRehypeOptions={{
+        clobberPrefix: `user-content-${noteScope}-`,
+        footnoteBackContent,
+      }}
     >
       {shown}
     </ReactMarkdown>
@@ -2004,7 +2008,9 @@ export default function MarkdownBody({
     // this renderer would see a single child - this div - and cap the tables
     // and diagrams inside it along with the prose. Hardcoded rather than a
     // prop, because every markdown surface is a reading surface.
-    <div ref={rootRef} className="measured text-body">
+    // `wrap-anywhere`: a long address or word breaks instead of widening the
+    // page.
+    <div ref={rootRef} className="measured text-body wrap-anywhere">
       <TitleNoteContext.Provider value={titleNote}>
         <HeadingAsideContext.Provider value={headingAside}>
           <TaskTickContext.Provider value={taskTick}>

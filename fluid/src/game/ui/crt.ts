@@ -55,7 +55,12 @@ export type CrtLine = {
   text: string;
 };
 
-const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
+/**
+ * The start of a fence: its marker's first three characters and its tag. A
+ * backtick run opens one only when no backtick follows it on the line, as
+ * in `world/sections.ts`.
+ */
+const FENCE = /^\s*(?=`{3,}(?![^`]*`)|~~~)(```|~~~)\s*([^\s`]*)/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const SECTION = /^##\s+(.+?)\s*#*\s*$/;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;

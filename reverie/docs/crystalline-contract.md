@@ -25,6 +25,13 @@ What moved for the runner are the two rows marked "Read at 0.41.0" under [The MC
 also decides anew which files a run holds back from its share, and the prompt has the rule about the capture skill. Both
 reach the runner as they are. Every other fact below is the same, and the line numbers are still those of v0.40.2.
 
+Read against v0.42.0 on 2026-12-29: of the files named below only core and its two prompts, `run.rs`, the engine's
+`automation.rs`, `automation_ctl.rs`, `remote_ctl.rs`, `mcp.rs`, `crates/remote/src/lib.rs` and `server_client.rs`
+changed since v0.41.0. What moved for the runner is the optional `usage` of the report, marked "Read at 0.42.0" under
+[The verbs](#the-verbs). A second 401 with a token from the environment is `TokenRefused` now and no longer
+`SignInAgain`; `is_refusal` counts neither, so the choice about a 401 stays as it is. The prompts say more about names of
+people, and the server sends them. Every other fact below is the same, and the line numbers are still those of v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
@@ -79,7 +86,8 @@ marked below.
 | A busy take is refused with `already running` or a text that starts `runs on `. | engine `:32`, `:619`; run.rs `:530` (`is_busy`) | `ctl.py` (`is_busy`) |
 | The renew answers `{renewed: true, renew_secs}`. | engine `:812` | `ctl.py` |
 | Renew, release, record and share each name `domain` and the lease `token`; the record also carries `report`, the share `summary`. | `crates/service/src/automation_ctl.rs:153-175` | `ctl.py` |
-| The report is `{started_at, outcome, done, summary, failure_kind?}`. | core `:179` (`RunReport`) | `run.py` |
+| The report is `{started_at, outcome, done, summary, failure_kind?, usage?}`. (Read at 0.42.0.) | core `:179` (`RunReport`) | `run.py` |
+| `usage?` is a list with one entry per model: `model` and, each optional, `input` (without the cached tokens), `output`, `cache_read`, `cache_write`, `cost_microusd` (millionths of a US dollar) and `billing` (`api` or `plan`). The server leaves out a wrong value and keeps the record. A number of which one part is unknown is left out, because a part of a sum would look like the whole one. A server before 0.42.0 ignores the field. (Read at 0.42.0.) | core `usage.rs` (`ModelUsage`, `read_usage`); `crates/cli/src/automation/usage.rs` (`add`) | `pricing.py` (`Meter.report`), `run.py` |
 | Outcomes are `done`, `stopped_at_cap`, `failed`, `nothing_due`, `expired`; failure kinds `deterministic`, `transient`. | core `:150-170` (`RunOutcome`), `:74` (`FailureKind`) | `judge.py` |
 | A share answers with the outcome `shared`, `no_origin` or `nothing_to_share`. | engine `:1137`, `:1027`, `:1055` (`automation_share` at `:1013`) | `run.py` |
 | The record releases the lease. | engine `:856` (`automation_run_record`) | `run.py` |

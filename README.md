@@ -162,13 +162,14 @@ Crystalline runs the same way in every scenario: a daemon in the middle keeps on
 | [Team knowledge on GitHub](docs/deployment.md#team-knowledge-on-github) | A domain tracks a GitHub repository; sharing goes through reviewed proposals, or straight to the branch where the domain says so |
 | [Team server with a GitHub App](docs/deployment.md#team-server-with-a-github-app) | An App of your own reads, pulls and shares; access to each domain follows the repository on GitHub |
 | [Reflection on a team server](docs/deployment.md#reflection-on-a-team-server) | People and agents work on a domain's Reflection on one home instance, backed up to its own branch |
-| [Loop runners](docs/deployment.md#loop-runners) | A CronJob, a `watch` process, an n8n workflow or [Reverie](reverie/README.md) (Claude on Amazon Bedrock) runs the reflect and evolve loops when work is due, as an agent of the loops with a token that works only during a run, and shares the changes as a pull request |
+| [Loop runners](docs/deployment.md#loop-runners) | A CronJob, a `watch` process, [Docker containers at home](examples/docker-claude/) with Claude Code on your own subscription, an n8n workflow or [Reverie](reverie/README.md) (Claude on Amazon Bedrock) runs the reflect and evolve loops when work is due, as an agent of the loops with a token that works only during a run, and shares the changes as a pull request |
 | [Authenticated agents](docs/deployment.md#authenticated-agents) | HTTP MCP requires a personal token per agent, issued in Fluid or from the CLI; agents of the loops get `cag_` tokens from `crystalline agents` |
 | [MCP clients over OAuth](docs/deployment.md#mcp-clients-over-oauth) | A hosted client such as Claude.ai signs the person in and consents once; no token is pasted |
 | [A local Crystalline with domains from shared servers](docs/deployment.md#a-local-crystalline-with-domains-from-shared-servers) | `crystalline connect` adds a server as a source; your agent sees your local domains and every server's at once, through one registration |
 | [Under a path](docs/deployment.md#under-a-path) | Share a host name: `https://example.com/crystalline` behind nginx or Caddy, with the proxy stripping the path or passing it through |
 | [Enterprise SSO](docs/deployment.md#enterprise-sso) | Sign in through an OpenID Connect provider; an account is provisioned on first sign-in, and an invite link is taken by signing in |
 | [Proxy forward auth](docs/deployment.md#proxy-forward-auth) | A forward-auth proxy (Authelia, oauth2-proxy) names the signed-in person in a header quartet; an invite link gives that person the membership it offers |
+| [Metrics](docs/deployment.md#metrics) | Response times, errors, background work and the cost of the loops, sent to an OpenTelemetry receiver such as a Datadog Agent; off by default |
 | [What to look for when Crystalline goes wrong](docs/operations.md) | The log lines that matter, how a request id leads to them, filters for your log platform and what to send in a report |
 
 ## Go deeper
@@ -208,6 +209,7 @@ Every other connection exists only after you turn it on:
 - **A remote embedding service**, when you set `embeddings.provider: openai-compatible` or `embeddings.provider: bedrock` in `config.yaml` or through `CRYSTALLINE_EMBEDDINGS_PROVIDER`. The text of your engrams is then sent to the endpoint you configure, or to Amazon Bedrock in your AWS Regions, to compute its embeddings. The default provider is local and sends nothing.
 - **A PostgreSQL server**, when you set `database.backend: postgres` and `database.url` to keep the accounts and the search index in the database, with one active instance and a standby that takes over. The index holds the text of your engrams.
 - **A Crystalline server you connect to**, after `crystalline connect <url>` (or with `CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN` set). Searches and engram reads and writes for its domains go to that server, under your account there. A search over all domains also sends the search text to it. Your local engrams stay on your machine. Its domains can also install skills and tools into your harnesses, and an agent session can change domains and settings there; see [what a connection means](docs/deployment.md#a-local-crystalline-with-domains-from-shared-servers).
+- **A metrics receiver**, when you set `CRYSTALLINE_METRICS=otlp`. The server then sends numbers about itself to the address you name, for example how long requests take. With the default settings they hold no engram text, no search text and no name of a person. See [Metrics](docs/deployment.md#metrics).
 
 Nothing else leaves the machine.
 

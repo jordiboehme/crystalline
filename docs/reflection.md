@@ -25,7 +25,7 @@ Switching it on is refused in these cases, and the refusal says why:
 - The domain is connected to GitHub and this instance has no `service.public_url`. A shared domain's Reflection has one home, and the home needs an address (see [One home, one backup](#one-home-one-backup)).
 - The domain is connected to GitHub and the team's copy still holds files in `reflections/`. Share the change that moves them out first.
 - The domain has two folders that differ only in letter case, for example `reflections/` and `Reflections/`.
-- The domain is connected to GitHub and the record of the team's copy cannot be read. Repair or remove that record; the next pull writes it again.
+- The domain is connected to GitHub and the record of the team's copy cannot be read. Repair or remove that record; the next pull writes it again. The server's log names the file (`team record read failing`).
 - This instance's `service.public_url` cannot be a Reflection's home, for example because it is not a valid address for that.
 
 A plain editor or a pull can still write `reflection: on` into the MANIFEST. If engrams still live in `reflections/` then, the switch is pending: the folder stays engram content until the last engram has left it, and the Reflection tools answer that they wait for that. A `reflect` call over all domains names such a domain under `scope.pending`. A page written by hand with no hidden section id counts as such an engram too (see the next sections). Two folders that differ only in letter case keep the switch pending the same way, until one of them is gone. So does an engram whose frontmatter no longer parses, or that an editor saved in another encoding than UTF-8: Crystalline still holds its last good version, so fix the file, then move it out. A file in the folder that never was an engram does not hold the switch. When the switch takes effect, however it got there (the domain policies, a plain editor, a pull, or the last engram leaving the folder), Crystalline reads the whole domain again at once: every page in `reflections/` leaves the engram index, and the Reflection lists all pages, their threads and files. Switching it off works the same way the other direction.
@@ -162,9 +162,11 @@ A personal domain is a local domain that only its owner reads: it has no GitHub 
 
 A thread is a discussion about a page. It is on the whole page, on a section, or on an exact quoted passage in a section. A thread can be opened, answered, resolved and reopened. A resolve may carry a short outcome, but it does not need one. The threads of a page are stored in `<name>.threads.md` beside the page. The history of a thread is only ever added to: a resolved thread does not change, and a reopen is a new entry.
 
-In Fluid you comment on the whole page with "Comment on the page" in the threads column. You do not need to select anything. To comment on a passage, select it on the page and press "Comment". A thread on the whole page shows "On the page" and comes first in the list. It never goes stale, because it is not tied to any text. Over MCP (`discuss`) and the API, a thread is on the whole page when you leave `section` out. It is stored with the section `_page`. Such a thread takes no quote and cannot answer a feedback item, because a feedback item belongs to a section. In the `reflect` queue it has the section `_page` and no heading. A thread on the whole page comes before the other threads of its page.
+In Fluid you comment on the whole page with "Comment on the page" in the threads column. You do not need to select anything. To comment on a passage, select it on the page and press "Comment". Every thread says where it is: "On the page", "On the introduction" or "On" and the heading of its section, with the quoted passage below. A thread whose section is gone stands under "Not on the page any more". A thread on the whole page comes first in the list. It never goes stale, because it is not tied to any text. Over MCP (`discuss`) and the API, a thread is on the whole page when you leave `section` out. It is stored with the section `_page`. Such a thread takes no quote and cannot answer a feedback item, because a feedback item belongs to a section. In the `reflect` queue it has the section `_page` and no heading. A thread on the whole page comes before the other threads of its page.
 
 Answer a person's thread and leave it open. The person who opened it resolves it. An agent that tries to resolve a person's thread right after its own answer is refused. Putting the answer into the resolve outcome is refused too. It may resolve it once the person wrote back, for example "thanks, you can close it". An agent may resolve a thread an agent opened. In Fluid a person's thread with an agent's answer as its last entry shows "Answered, waiting for you" to the person who opened it. A thread an agent opened never shows it.
+
+In Fluid a comment and an answer can have several lines. Enter starts a new line. Cmd+Enter on a Mac, or Ctrl+Enter elsewhere, sends, and so does the button. Escape closes the form while it is empty. The outcome of a resolve is one line, and Enter sends it. The Review page lists the open threads of all pages. You can answer and resolve them there, and "Open on the page" leads to the thread on its page.
 
 Agents write each comment as a conventional comment: a first line `<label> [decorations]: <subject>`, for example `question (non-blocking): is this still true after the migration?`. An agent never puts engram links into a thread, because some readers cannot see engrams.
 
@@ -497,7 +499,7 @@ When the domain is not connected or its Reflection is off, the button is not the
 
 Then the server does this, in this order:
 
-1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. When the MANIFEST says `sharing: direct`, this is a commit of its own. Otherwise, or when the branch refuses the commit, it is a pull request of its own.
+1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. When the MANIFEST says `sharing: direct`, this is a commit of its own. Otherwise, or when the branch refuses the commit, it is a pull request of its own. While a move of only the evolve home waits for this domain, a takeover is refused, and the other way round.
 2. A pull request must be merged. The server looks for the merge about every five minutes.
 3. It closes the open editors, which save first. It copies the old `reflections/` folder aside and puts the backup in its place.
 
@@ -528,13 +530,15 @@ After a stopped restore, the pages here are the old folder of this server, which
 
 ### Take over several domains
 
-Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
+Open "Move homes here" in Administration (`/admin/homes`) and keep the choice "Reflections". It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
 
 1. Select the domains and press "Check selected". The server downloads each backup and shows what would change. Nothing is changed yet.
 2. Under "Confirm the takeover", type the address of the old server and press the button for its domains. You confirm once for each old server.
 3. The page starts the domains one after another. Keep it open until every start is sent. When you leave it, the rest is not started.
 
 A domain that fails does not stop the others. Each row shows how its domain goes on.
+
+To move only the evolve home, see [One evolve runner per team domain](teams.md#one-evolve-runner-per-team-domain).
 
 ### Restore on the home itself
 

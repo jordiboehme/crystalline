@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  AccountChanged,
   ApiProblem,
   api,
+  dropLateAnswers,
   encodePermalink,
   encodeSegment,
   engramPath,
@@ -570,5 +572,49 @@ describe("Retry-After on a failure", () => {
     const failure = await api("/x").catch((e: unknown) => e);
     expect((failure as ApiProblem).retryAfter).toBe(seconds);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("an answer that comes after the account changed", () => {
+  /** A fetch that waits for the test. */
+  function heldFetch() {
+    let answer: (response: Response) => void = () => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    );
+    return (response: Response) => {
+      answer(response);
+    };
+  }
+
+  it.each([
+    ["an answer", () => jsonResponse({ text: "of the earlier account" })],
+    ["a refusal", () => problemResponse(401, "unauthorized", "log in first")],
+  ])("reaches nobody: %s", async (_what, response) => {
+    const release = heldFetch();
+    const late = api("/domains/eng/engrams/alpha?x=1");
+    dropLateAnswers();
+    release(response());
+    const error: unknown = await late.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AccountChanged);
+    expect(error).toMatchObject({
+      status: 0,
+      method: "GET",
+      path: "/domains/eng/engrams/alpha",
+    });
+  });
+
+  it("is still the sign-in's own", async () => {
+    const release = heldFetch();
+    const login = api("/auth/login", { method: "POST" });
+    dropLateAnswers();
+    release(jsonResponse({ csrf: "new" }));
+    await expect(login).resolves.toEqual({ csrf: "new" });
   });
 });

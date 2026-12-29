@@ -58,7 +58,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { DOMAINS_QUERY_KEY } from "../api/domains";
@@ -73,12 +73,13 @@ import {
 } from "../api/members";
 import type { DomainMember, MemberLevel, ReflectionLevel } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatDay } from "../format";
 import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { DomainInvites } from "./DomainInvites";
 import { GovernedMembers } from "./GovernedMembers";
 import { PeoplePicker } from "./PeoplePicker";
-import { BUTTON, FIELD, Field } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, Field, readiness } from "./primitives";
 import { ReflectionCollaborators } from "./ReflectionCollaborators";
 import { ReflectionLevelSelect } from "./ReflectionLevelSelect";
 import {
@@ -87,6 +88,7 @@ import {
   reflectionWords,
 } from "./reflectionLevels";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -130,6 +132,7 @@ export function MembersCard({ domain }: { domain: string }) {
   const queryClient = useQueryClient();
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [inviteFormOpen, setInviteFormOpen] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const query = useQuery({
     queryKey: membersKey(domain),
@@ -145,7 +148,7 @@ export function MembersCard({ domain }: { domain: string }) {
     void navigate("/");
   }
 
-  const invite = useMutation({
+  const invite = useMutationOnce({
     mutationFn: ({
       principal,
       level,
@@ -200,6 +203,7 @@ export function MembersCard({ domain }: { domain: string }) {
         leftTheDomain();
         return;
       }
+      focusAfterRemoval(memberRowId(principal), heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -280,7 +284,12 @@ export function MembersCard({ domain }: { domain: string }) {
   return (
     <section aria-labelledby="domain-members" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h2 id="domain-members" className="text-section">
+        <h2
+          ref={heading}
+          id="domain-members"
+          tabIndex={-1}
+          className="scroll-mt-20 text-section focus:outline-none"
+        >
           Members
         </h2>
         <span className="text-caption text-slate-500 dark:text-slate-400">
@@ -354,9 +363,12 @@ export function MembersCard({ domain }: { domain: string }) {
               isAdmin={capabilities.canAdminister}
               pending={invite.isPending}
               disabledReason={disabledReason}
-              onInvite={(principal, level, reflection) => {
+              onInvite={(principal, level, reflection, onDone) => {
                 setProblem(null);
-                return invite.mutateAsync({ principal, level, reflection });
+                invite.mutate(
+                  { principal, level, reflection },
+                  { onSuccess: onDone },
+                );
               }}
             />
           )}
@@ -519,7 +531,8 @@ function MemberTable({
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
+      {/* Tighter on a phone, so that Remove is in view beside the selects. */}
+      <table className="w-full text-left text-sm max-sm:[&_:is(td,th)]:px-1 max-sm:[&_:is(td,th):first-child]:pl-0 max-sm:[&_:is(td,th):last-child]:pr-0 max-sm:[&_select]:px-1">
         <caption className="sr-only">Members</caption>
         <thead className="text-caption font-semibold text-slate-500 dark:text-slate-400">
           <tr>
@@ -532,7 +545,7 @@ function MemberTable({
             <th scope="col" className="px-2 py-2">
               Reflection
             </th>
-            <th scope="col" className="px-2 py-2">
+            <th scope="col" className="px-2 py-2 max-sm:hidden">
               Added
             </th>
             <th scope="col" className="px-2 py-2">
@@ -574,6 +587,11 @@ function MemberTable({
   );
 }
 
+/** The row, for the focus when it goes. */
+function memberRowId(principal: string): string {
+  return `member-row-${principal}`;
+}
+
 function MemberRow({
   member,
   isSelf,
@@ -599,8 +617,11 @@ function MemberRow({
   const reasonId = useId();
   const removeLabel = isSelf ? "Leave" : "Remove";
   return (
-    <tr className="align-top">
-      <th scope="row" className="px-2 py-2 font-normal">
+    <tr id={memberRowId(member.principal)} className="align-top">
+      <th
+        scope="row"
+        className="px-2 py-2 font-normal max-sm:min-w-14 max-sm:wrap-anywhere"
+      >
         <PersonName
           login={member.principal}
           display={member.principal_display}
@@ -621,24 +642,22 @@ function MemberRow({
             <select
               id={selectId}
               value={member.level}
-              disabled={relevelPending}
-              // `aria-disabled`, not `disabled`: a read-only instance is a
-              // certainty rather than a passing loading state (`relevelPending`
-              // stays native), and a select taken fully out of the tab order
-              // could never announce the reason it carries. See
-              // `Layout.tsx`'s own `ShareChanges` for the same call.
-              aria-disabled={disabledReason !== undefined}
+              // `aria-disabled`, not `disabled`: a select taken fully out of
+              // the tab order could never announce the reason it carries, and
+              // one that waits keeps the focus. See `Layout.tsx`'s own
+              // `ShareChanges` for the same call.
+              aria-disabled={relevelPending || disabledReason !== undefined}
               aria-describedby={
                 disabledReason !== undefined ? reasonId : undefined
               }
               onChange={(event) => {
-                if (disabledReason !== undefined) {
+                if (relevelPending || disabledReason !== undefined) {
                   return;
                 }
                 const level = event.target.value as MemberLevel;
                 onRelevel(level, raiseForNone(level, member.reflection));
               }}
-              className={`${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
+              className={`max-sm:w-21 ${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
             >
               {LEVELS.map((level) => (
                 <option key={level} value={level}>
@@ -656,7 +675,7 @@ function MemberRow({
           member.level
         )}
       </td>
-      <td className="px-2 py-2">
+      <td className="px-2 py-2 max-sm:[&_select]:w-30">
         {mayRelevel ? (
           <ReflectionLevelSelect
             label={`Reflection for ${member.principal}`}
@@ -671,7 +690,9 @@ function MemberRow({
           reflectionWords(member.level, member.reflection)
         )}
       </td>
-      <td className="px-2 py-2 tabular-nums">{formatDay(member.added_at)}</td>
+      <td className="px-2 py-2 tabular-nums max-sm:hidden">
+        {formatDay(member.added_at)}
+      </td>
       <td className="px-2 py-2">
         {mayRemove && (
           <DestructiveAction
@@ -711,16 +732,16 @@ function InviteForm({
   pending: boolean;
   disabledReason?: string | undefined;
   /**
-   * Returns the request's own promise rather than firing and forgetting: the
-   * field below clears once this resolves, not once it is merely sent, so a
-   * refusal leaves the typed name on screen to be fixed instead of thrown
-   * away.
+   * `onDone` runs once the server has taken it: the field below clears then,
+   * not once it is merely sent, so a refusal leaves the typed name on screen
+   * to be fixed instead of thrown away.
    */
   onInvite: (
     principal: string,
     level: MemberLevel,
     reflection: ReflectionLevel,
-  ) => Promise<unknown>;
+    onDone: () => void,
+  ) => void;
 }) {
   const assigning = ownerless && isAdmin;
   const [principal, setPrincipal] = useState("");
@@ -743,16 +764,10 @@ function InviteForm({
         if (trimmed === "" || disabled) {
           return;
         }
-        onInvite(trimmed, level, raiseForNone(level, reflection))
-          .then(() => {
-            setPrincipal("");
-            setReflection("default");
-          })
-          .catch(() => {
-            // Refused: the card above already shows the server's own words,
-            // and the typed name stays so it can be fixed rather than
-            // retyped from scratch.
-          });
+        onInvite(trimmed, level, raiseForNone(level, reflection), () => {
+          setPrincipal("");
+          setReflection("default");
+        });
       }}
     >
       {assigning && (
@@ -774,7 +789,8 @@ function InviteForm({
           // staying in the tab order and announcing the reason - unlike
           // `disabled`, which would also take it out of the tab order for no
           // reason this field needs. A read-only picker does not search.
-          readOnly={disabledReason !== undefined}
+          // It is the same while the request runs, which clears the field.
+          readOnly={disabled}
           describedBy={disabledReason !== undefined ? reasonId : undefined}
           noMatchAction={
             canInvite ? (
@@ -829,9 +845,12 @@ function InviteForm({
         // the press (`if (trimmed === "" || disabled) return`), so the only
         // thing a native `disabled` attribute would add here is removing the
         // button from the tab order and silencing the reason it carries.
-        aria-disabled={disabled}
+        {...readiness(
+          disabledReason !== undefined || principal.trim() === "",
+          pending,
+        )}
         aria-describedby={disabledReason !== undefined ? reasonId : undefined}
-        className={`${BUTTON.primary} aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:bg-slate-800 dark:aria-disabled:text-slate-500`}
+        className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
       >
         {assigning ? "Assign manager" : "Invite"}
       </button>

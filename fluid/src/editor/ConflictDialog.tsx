@@ -9,11 +9,15 @@
  */
 
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { SaveConflict } from "../api/writes";
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 
 export interface ConflictDialogProps {
+  /** The text that is edited, which takes the focus when it closes. */
+  text: RefObject<FocusTarget | null>;
   conflict: SaveConflict;
   mine: string;
   onOverwrite: () => void;
@@ -25,12 +29,14 @@ const PANE_CLASSES =
   "max-h-64 overflow-auto rounded border border-slate-200 bg-slate-50 p-2 font-mono text-xs whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-900";
 
 export function ConflictDialog({
+  text,
   conflict,
   mine,
   onOverwrite,
   onTakeServer,
   onClose,
 }: ConflictDialogProps): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(text);
   return (
     <Dialog.Root
       open
@@ -42,12 +48,15 @@ export function ConflictDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(56rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(56rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Someone else saved this engram first
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            {conflict.detail}
+            Nothing is lost yet. Pick the version to keep.
           </Dialog.Description>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>

@@ -12,14 +12,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crystalline_core::config::save_yaml;
 use crystalline_core::config::{AuthConfig, GitHubConfig, GlobalConfig, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::{AppCredentials, AppLookup, AppStore, RemoteError, UserTokenGrant};
 use crystalline_service::daemon::http_router;
 use crystalline_service::engine::{ConfigureAction, EngineError, Invalidate, ShareActor};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EnvOverlay, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use super::github_app::{
     Forge, INSTANCE_TOKEN, PEM, bearer, connect, engram, files, manifest, repo_with_manifest,
@@ -146,7 +145,7 @@ async fn case_full(
     )])
     .unwrap();
     let mut eng = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         Some(config_path),
@@ -487,7 +486,7 @@ async fn base_engine(tmp: &Path, url: &str) -> Engine {
     let config_path = tmp.join("config.yaml");
     save_yaml(&config_path, &cfg).unwrap();
     Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         Some(config_path),
@@ -1199,7 +1198,7 @@ async fn the_other_ways_to_make_an_account_sweep_too() {
     save_yaml(&config_path, &cfg).unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(config_path),
@@ -2377,7 +2376,7 @@ async fn agent_identity_instance() -> (tempfile::TempDir, std::net::SocketAddr, 
     save_yaml(&config_path, &cfg).unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(config_path),

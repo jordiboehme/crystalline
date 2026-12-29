@@ -34,8 +34,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
+use crystalline_core::file_stat::StatKey;
 use crystalline_core::{
     DomainLayout, IndexEntry, PathClass, ReflectionMode, render_index, slash_rel,
 };
@@ -281,35 +281,6 @@ struct MemoEntry {
     key: StatKey,
     title: String,
     description: Option<String>,
-}
-
-/// What tells one version of a file from the next without reading it: the
-/// length and the full-precision modification time, and on Unix the inode
-/// (a write through a temp file and a rename gets a new one) and the change
-/// time (any write or `touch` moves it, and it cannot be set back).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StatKey {
-    len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    ctime: (i64, i64),
-}
-
-impl StatKey {
-    fn of(meta: &std::fs::Metadata) -> StatKey {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        StatKey {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            ino: meta.ino(),
-            #[cfg(unix)]
-            ctime: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
 }
 
 /// Walk the domain, taking each concept's title and description from the

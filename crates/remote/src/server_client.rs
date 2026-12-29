@@ -230,6 +230,9 @@ pub(crate) const SLOW_WORDS: &str = "took the call but did not answer";
 /// What the failure of a server without the control protocol says, and
 /// what [`crate::stale_line`] recognises it by.
 pub(crate) const TOO_OLD_WORDS: &str = "does not serve the remote control protocol";
+
+/// The words every refused token from the environment carries.
+pub(crate) const TOKEN_REFUSED_WORDS: &str = "refused the token from CRYSTALLINE_REMOTE_TOKEN";
 /// The end of every refusal a server gives a command or tool off its remote
 /// allow-list: how a client tells a server that is too old for a command
 /// from one that answered with an error.
@@ -301,6 +304,13 @@ pub enum RemoteFailure {
     /// saved. That source is marked; nothing falls back anywhere.
     SignInAgain {
         /// The server to sign in to again.
+        url: String,
+    },
+    /// The server refused the token from the environment, or the variable
+    /// is empty. A new sign-in does not help there: the variable or its file
+    /// needs another token.
+    TokenRefused {
+        /// The server.
         url: String,
     },
     /// The access token has expired and this call may not refresh it (the
@@ -453,6 +463,10 @@ impl std::fmt::Display for RemoteFailure {
             RemoteFailure::SignInAgain { url } => write!(
                 f,
                 "the sign-in to {url} is no longer valid; sign in again: crystalline connect {url}"
+            ),
+            RemoteFailure::TokenRefused { url } => write!(
+                f,
+                "{url} {TOKEN_REFUSED_WORDS}: it is wrong, expired or revoked. Make a new one on the server (for an agent: crystalline agents token <agent>), put it into that variable or into the file {REMOTE_TOKEN_ENV}_FILE names, and start this program again"
             ),
             RemoteFailure::Expired { url } => write!(
                 f,
@@ -609,7 +623,15 @@ pub struct ForwardedAgent {
     /// ([`RUN_LIMIT_NOT_APPLIED`]): a server older than 0.39.0 ignores the
     /// member and would answer from every domain the account may read.
     pub run_limit: Option<Vec<String>>,
+    /// Nobody asked for this call: a hook made it by itself. Sent as the
+    /// request's [`AUTOMATIC_KEY`] member.
+    pub automatic: bool,
 }
+
+/// The request member (`true`) of a call a machine makes by itself (0.42.0):
+/// the recall lookup of a prompt hook. The server answers it like any other
+/// and leaves it out of the usage metrics. An older server ignores it.
+pub const AUTOMATIC_KEY: &str = "automatic";
 
 /// The request member a forwarded call of a run carries its read limit in
 /// (0.39.0): `{ "v": 1, "domains": [...] }`, the server's names of the
@@ -1130,6 +1152,16 @@ pub struct Connection {
     current: Held,
 }
 
+/// [`Connection::sign_in_again`] for `source`.
+fn sign_in_again(source: &SourceRecord) -> RemoteFailure {
+    let url = source.url.clone();
+    if source.from_env {
+        RemoteFailure::TokenRefused { url }
+    } else {
+        RemoteFailure::SignInAgain { url }
+    }
+}
+
 impl Connection {
     /// Open `source` over this process's environment.
     pub fn open(source: SourceRecord, remote_dir: &Path) -> Result<Connection, RemoteFailure> {
@@ -1161,7 +1193,7 @@ impl Connection {
             ServerCredentialStore::resolve_and_load(&source.key(), &host_dir).map_err(failed)?
         };
         let Some(credential) = credential else {
-            return Err(RemoteFailure::SignInAgain { url: source.url });
+            return Err(sign_in_again(&source));
         };
         let connects = ConnectLog::default();
         Ok(Connection {
@@ -1262,11 +1294,10 @@ impl Connection {
         self.health.down(&self.source.key())
     }
 
-    /// The failure that says to sign in again.
+    /// The failure that says how to get a credential that works again: to
+    /// sign in, or to put a new token into the environment.
     pub fn sign_in_again(&self) -> RemoteFailure {
-        RemoteFailure::SignInAgain {
-            url: self.source.url.clone(),
-        }
+        sign_in_again(&self.source)
     }
 
     fn peer(&self) -> Peer {
@@ -1565,6 +1596,9 @@ impl Connection {
         }
         if let Some(domains) = &agent.run_limit {
             request[RUN_LIMIT_KEY] = run_limit_member(domains);
+        }
+        if agent.automatic {
+            request[AUTOMATIC_KEY] = json!(true);
         }
         self.ctl_data_within(request, limit, budget).await
     }

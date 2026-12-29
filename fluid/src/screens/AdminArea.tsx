@@ -27,13 +27,19 @@ import {
 import type { UpdateCheckOff, UpdateCheckState } from "../auth/updateNote";
 import { absoluteUrl } from "../base";
 import { relativeTime } from "../format";
-import { FIELD, FOCUS_RING, RAIL_LABEL, SIDE } from "../components/primitives";
+import {
+  BUTTON,
+  FIELD,
+  FOCUS_RING,
+  RAIL_LABEL,
+  SIDE,
+} from "../components/primitives";
 import { copyText, useSaid } from "../components/useSaid";
 import {
   adminAgentsRoute,
   adminGeneralRoute,
+  adminHomesRoute,
   adminInvitesRoute,
-  adminReflectionsRoute,
   githubSettingsRoute,
   maintenanceRoute,
   usersRoute,
@@ -60,7 +66,7 @@ const PAGES: readonly AdminPage[] = [
     label: "GitHub connection",
     warm: PREFETCH.github,
   },
-  { to: adminReflectionsRoute(), label: "Take over Reflections" },
+  { to: adminHomesRoute(), label: "Move homes here" },
 ];
 
 export default function AdminArea() {
@@ -208,7 +214,7 @@ function UpdateCheckText({
       <div className="flex flex-col gap-1">
         <p>Update check off.</p>
         <div className="flex flex-wrap items-center gap-2">
-          <span>Turn it on on the server:</span>
+          <span>To turn it on, run this on the server:</span>
           <Command>{UPDATE_AUTO_ON_COMMAND}</Command>
           <button
             type="button"
@@ -216,7 +222,7 @@ function UpdateCheckText({
             onClick={() => {
               copyText(UPDATE_AUTO_ON_COMMAND, say);
             }}
-            className={`rounded px-1 text-caption text-ink-3 hover:text-ink ${FOCUS_RING}`}
+            className={BUTTON.ghost}
           >
             Copy
           </button>
@@ -331,7 +337,7 @@ export function AdminGeneral() {
               onClick={() => {
                 copyText(address, say);
               }}
-              className={`rounded px-1 text-caption text-ink-3 hover:text-ink ${FOCUS_RING}`}
+              className={BUTTON.ghost}
             >
               Copy
             </button>

@@ -1415,6 +1415,123 @@ async def test_a_price_that_fails_is_named_in_the_line(
     assert line["cost_error"] == "pricing failed (RuntimeError)"
 
 
+# --- what a run reports to the server ------------------------------------------
+
+
+def used(answers: int, **more: Any) -> list[Json]:
+    """The `usage` a run sends after `answers` answers of `USAGE` from `KNOWN`."""
+    entry: Json = {
+        "model": KNOWN,
+        "input": 100_000 * answers,
+        "output": 1_000 * answers,
+        "cache_read": 0,
+        "cache_write": 0,
+        "billing": "api",
+        "cost_microusd": 231_000 * answers,
+    }
+    return [{**entry, **more}]
+
+
+def answers_then_fails(count: int) -> FunctionModel:
+    calls = 0
+
+    def answer(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls > count:
+            raise RuntimeError("throttled")
+        return ModelResponse(parts=[call("reflect", domain="eng")], usage=USAGE)
+
+    return FunctionModel(answer)
+
+
+async def test_a_done_run_reports_what_it_used(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    due(fake)
+    script = Script([[call("reflect", domain="eng")], [TextPart(SUMMARY)]], usage=USAGE)
+    assert await go(fake, http, script, model_id=KNOWN) is RunResult.RECORDED_OK
+    assert only_report(fake)["usage"] == used(2)
+
+
+async def test_a_failed_run_reports_what_it_used(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    due(fake)
+    result = await run_one(
+        Loop.REFLECT,
+        "eng",
+        CtlClient(fake.url, Secret(TOKEN), http),
+        settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+        lambda _s: answers_then_fails(2),
+        asyncio.Event(),
+    )
+    assert result is RunResult.RECORDED_FAILED
+    assert only_report(fake)["usage"] == used(2)
+
+
+async def test_a_stopped_run_reports_what_it_used_so_far(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    due(fake)
+    stopping = asyncio.Event()
+    script = Script(
+        [[call("reflect", domain="eng")], None], on_block=stopping.set, usage=USAGE
+    )
+    await asyncio.wait_for(
+        go(fake, http, script, stopping=stopping, model_id=KNOWN), 20
+    )
+    assert only_report(fake)["usage"] == used(1)
+
+
+async def test_a_run_without_a_known_price_reports_tokens_and_no_cost(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    due(fake)
+    script = Script([[TextPart(SUMMARY)]], usage=USAGE)
+    await go(fake, http, script)
+    expected = used(1, model="eu.example.unknown-model-1")
+    del expected[0]["cost_microusd"]
+    assert only_report(fake)["usage"] == expected
+
+
+async def test_a_refused_record_was_sent_with_the_usage(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    due(fake)
+    inject(fake, "automation_run_record", "the report is malformed")
+    script = Script([[TextPart(SUMMARY)]], usage=USAGE)
+    result = await go(fake, http, script, model_id=KNOWN)
+    assert result is RunResult.NOT_RECORDED
+    (body,) = record_bodies(fake)
+    assert body["report"]["usage"] == used(1)
+
+
+@pytest.mark.parametrize("why", ["no_answer", "share_refused", "no_model"])
+async def test_a_run_without_an_answer_reports_no_usage(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, why: str
+):
+    due(fake)
+    if why == "share_refused":
+        fake.domain(Loop.REFLECT, "eng").share_refused = "no sharing identity"
+
+    def model(_s: LoopSettings) -> Model:
+        if why == "no_model":
+            raise RuntimeError("no model")
+        return answers_then_fails(0)
+
+    result = await run_one(
+        Loop.REFLECT,
+        "eng",
+        CtlClient(fake.url, Secret(TOKEN), http),
+        settings_for(fake.url, Loop.REFLECT, model_id=KNOWN),
+        model,
+        asyncio.Event(),
+    )
+    assert result is RunResult.RECORDED_FAILED
+    assert "usage" not in only_report(fake)
+
+
 # --- a run that crashed or was cancelled ---------------------------------------
 
 

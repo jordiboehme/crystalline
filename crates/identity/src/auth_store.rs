@@ -86,6 +86,7 @@ mod pg_migrations;
 mod provision;
 #[cfg(test)]
 mod tests;
+mod uses;
 
 pub use agents::{
     AGENT_LIVE_TOKENS_MAX, AGENT_TOKEN_DEFAULT_TTL_SECS, AGENT_TOKEN_MAX_TTL_SECS,
@@ -94,6 +95,8 @@ pub use agents::{
     agent_token_secs_left, check_agent_token_ttl,
 };
 use db::{AuthDb, AuthRow};
+#[cfg(test)]
+pub(crate) use db::{TestGuard, test_backend, test_store};
 pub use invites::{
     INVITE_DEFAULT_TTL_SECS, INVITE_LABEL_MAX_CHARS, INVITE_MAX_TTL_SECS, INVITE_MIN_TTL_SECS,
     INVITE_PENDING_MAX_ADMIN, INVITE_PENDING_MAX_MANAGER, INVITE_TOKEN_PREFIX, Invite,
@@ -104,6 +107,8 @@ pub use invites::{
 pub use pg::auth_write_lock;
 #[cfg(feature = "postgres")]
 pub use pg_migrations::{AUTH_MIGRATIONS, AUTH_TABLES};
+pub use uses::AccountUse;
+pub(crate) use uses::DAY;
 
 /// Why an accounts store did not open.
 #[derive(Debug)]
@@ -184,6 +189,16 @@ const SWEEP_ORPHANS_OF: [&str; 6] = [
     "DELETE FROM agent_tokens WHERE agent = ?1
      AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.name = ?1)",
     "DELETE FROM invites WHERE created_by = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
+];
+
+/// The uses and the days of one name, swept at the same moment on both
+/// backends: no lookup on Turso prunes them, and an older binary that removes
+/// an account does not know the tables and leaves them behind.
+const SWEEP_USES_OF: [&str; 2] = [
+    "DELETE FROM account_use WHERE account = ?1
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
+    "DELETE FROM account_day WHERE account = ?1
      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = ?1)",
 ];
 
@@ -1514,6 +1529,9 @@ pub struct AuthStore {
 /// (see the `agents` module); an older binary never reads them.
 /// `account_provision` (0.38.0) holds each account's provisioning decision per
 /// domain (see the `provision` module); an older binary never reads it.
+/// `account_use` (0.42.0) holds when each account was last active, per program,
+/// and `account_day` on which days it was active at all (see the `uses`
+/// module); an older binary never reads them.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS users (
     name TEXT PRIMARY KEY,
@@ -1689,6 +1707,18 @@ CREATE TABLE IF NOT EXISTS account_provision (
     domain TEXT NOT NULL,
     decision TEXT NOT NULL,
     PRIMARY KEY (account, domain)
+);
+CREATE TABLE IF NOT EXISTS account_use (
+    account TEXT NOT NULL,
+    program TEXT NOT NULL,
+    last_active_at INTEGER NOT NULL,
+    last_visit_at INTEGER NOT NULL,
+    PRIMARY KEY (account, program)
+);
+CREATE TABLE IF NOT EXISTS account_day (
+    account TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    PRIMARY KEY (account, day)
 );
 ";
 
@@ -2766,6 +2796,7 @@ impl AuthStore {
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
             self.delete_account_provisions_of(&name).await?;
+            self.delete_account_uses_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2818,6 +2849,7 @@ impl AuthStore {
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
             self.delete_account_provisions_of(&name).await?;
+            self.delete_account_uses_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -4159,11 +4191,36 @@ impl AuthStore {
             .unwrap();
     }
 
-    /// On Postgres, drop the credentials an account of `name` left behind
-    /// when it vanished other than through [`AuthStore::remove_user`], right
-    /// before an account of that name is created ([`SWEEP_ORPHANS_OF`]).
-    /// Nothing on Turso, whose lookups prune every time.
+    /// Keep every other store from writing a use until
+    /// [`AuthStore::let_uses_go`], as a database that hangs does.
+    #[cfg(test)]
+    pub(crate) async fn hold_uses(&self) {
+        self.db.begin_immediate().await.unwrap();
+        if self.db.is_postgres() {
+            self.db
+                .execute("LOCK TABLE account_use IN ACCESS EXCLUSIVE MODE", vec![])
+                .await
+                .unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn let_uses_go(&self) {
+        self.db.finish(Ok(())).await.unwrap();
+    }
+
+    /// Drop what an account of `name` left behind when it vanished other
+    /// than through [`AuthStore::remove_user`], right before an account of
+    /// that name is created: its uses ([`SWEEP_USES_OF`]) and, on Postgres,
+    /// its credentials ([`SWEEP_ORPHANS_OF`]), which every lookup on Turso
+    /// prunes.
     async fn sweep_orphans_of(&self, name: &str) -> Result<()> {
+        for sql in SWEEP_USES_OF {
+            self.db
+                .execute(sql, vec![Value::Text(name.to_string())])
+                .await
+                .with_context(|| format!("sweeping the uses '{name}' left behind"))?;
+        }
         if !self.db.is_postgres() {
             return Ok(());
         }

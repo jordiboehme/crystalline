@@ -10,13 +10,12 @@ use std::sync::Arc;
 use crystalline_core::automation::Loop;
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
 use crystalline_core::time::{self, OffsetStamp};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::provider::ProposalState;
 use crystalline_service::engine::{PolicyEdit, ShareActor};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EngineError, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::fixture::{engram, fixture, manifest};
 use crate::support::MockProvider;
@@ -73,7 +72,7 @@ async fn clone_at(
     };
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.path().join("config.yaml")),
@@ -551,7 +550,7 @@ async fn on_postgres_the_home_comes_first_and_the_host_lock_decides_among_the_ho
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     };
     let marked = manifest("team: github\nevolve_home: https://a.example\n");
     let files = [("MANIFEST.md", marked.as_str())];

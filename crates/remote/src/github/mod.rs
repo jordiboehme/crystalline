@@ -30,10 +30,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use crystalline_core::metrics;
 use crystalline_core::time::{self, Stamp};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 use crate::error::{GitHubAnswer, RemoteError};
 use crate::github::app::{CommitIdentities, CommitIdentity};
@@ -1370,13 +1372,22 @@ impl AnswerFacts {
 /// failure with no answer at all is [`RemoteError::Offline`] with its
 /// cause (see [`unreachable`]); a redirect that was refused (more than one
 /// hop) did get an answer, so it is a [`RemoteError::Api`] instead.
+///
+/// Each call is one measured request. Its time ends when the headers of the
+/// answer are here, after any redirect: the body is read later or never. For a
+/// request whose caller stopped waiting see [`SLOW_WHEN_DROPPED`].
 pub(crate) async fn execute(
     client: &reqwest::Client,
     request: reqwest::Request,
     api_url: &str,
 ) -> Result<Response, RemoteError> {
     let method = request.method().clone();
-    let mut response = client.execute(request).await.map_err(|e| {
+    let measured = metrics::on().then(|| Measured::from_now(&request));
+    let answer = client.execute(request).await;
+    if let Some(measured) = measured {
+        measured.end(&answer);
+    }
+    let mut response = answer.map_err(|e| {
         if e.is_redirect() {
             // A refused redirect did get an answer, so it is no transport
             // failure.
@@ -1387,6 +1398,80 @@ pub(crate) async fn execute(
     })?;
     response.extensions_mut().insert(SentMethod(method));
     Ok(response)
+}
+
+/// A request that is dropped before its answer counts as a timeout from this
+/// time on. The callers that limit their wait give up after 5 or 10 seconds,
+/// and their limit may start a little before the request itself: whoever
+/// leaves after 4 seconds, GitHub was slow. One dropped earlier says nothing
+/// about GitHub and is not measured.
+const SLOW_WHEN_DROPPED: Duration = Duration::from_secs(4);
+
+/// A request on its way, recorded once: when it ends, or when it is dropped
+/// before that.
+struct Measured {
+    method: Method,
+    host: String,
+    started: Instant,
+    ended: bool,
+}
+
+impl Measured {
+    fn from_now(request: &reqwest::Request) -> Self {
+        Measured {
+            method: request.method().clone(),
+            host: request.url().host_str().unwrap_or_default().to_string(),
+            started: Instant::now(),
+            ended: false,
+        }
+    }
+
+    fn record(&self, outcome: Result<u16, &'static str>) {
+        let elapsed = self.started.elapsed();
+        metrics::github_request(self.method.as_str(), &self.host, outcome, elapsed);
+    }
+
+    /// Records the request and, when it was answered, what the answer says is
+    /// left of the rate limit.
+    fn end(mut self, answer: &Result<Response, reqwest::Error>) {
+        self.ended = true;
+        let outcome = answer
+            .as_ref()
+            .map(|response| response.status().as_u16())
+            .map_err(failure_kind);
+        self.record(outcome);
+        if let Ok(response) = answer
+            && let Some(resource) = header(response, "x-ratelimit-resource")
+            && let Some(remaining) = header(response, "x-ratelimit-remaining")
+            && let Ok(remaining) = remaining.parse()
+        {
+            metrics::github_rate_limit(&resource, remaining);
+        }
+    }
+}
+
+impl Drop for Measured {
+    fn drop(&mut self) {
+        // A panic is no timeout, however long the request took.
+        let gave_up = !self.ended && !std::thread::panicking();
+        if gave_up && self.started.elapsed() >= SLOW_WHEN_DROPPED {
+            self.record(Err("timeout"));
+        }
+    }
+}
+
+/// How a request failed, for the metrics. A connection that timed out is a
+/// timeout.
+fn failure_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_redirect() {
+        "redirect"
+    } else if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "_OTHER"
+    }
 }
 
 /// Builds and sends `builder` the way [`execute`] does. `fallback_url`

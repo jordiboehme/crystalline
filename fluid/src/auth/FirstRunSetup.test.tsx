@@ -9,6 +9,7 @@
  * looking at the ordinary login form because somebody else got there first.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,22 @@ vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
   return { ...actual, api: vi.fn(), setCsrfToken: vi.fn() };
 });
+
+/** The client the app built, for the test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
+});
+
+/** What the app keeps about every change it has sent. */
+function kept(): string {
+  return JSON.stringify(built.client?.getMutationCache().getAll() ?? []);
+}
 
 const apiMock = vi.mocked(api);
 const setCsrfTokenMock = vi.mocked(setCsrfToken);
@@ -184,12 +201,14 @@ describe("an instance with no accounts yet", () => {
 
   it("asks for the setup token only once the server says it holds one", async () => {
     let created = false;
+    const whileSent: string[] = [];
     serve({
       "/auth/me": () =>
         created
           ? meResponse({ user: userFixture({ role: "admin" }) })
           : firstRun(),
       "/auth/setup": (_path, init): LoginResponse => {
+        whileSent.push(kept());
         const body = sentBody(init) as { token?: string };
         if (body.token !== "cafe1234") {
           throw new ApiProblem(
@@ -228,6 +247,13 @@ describe("an instance with no accounts yet", () => {
       { name: "ada", password: "hunter2" },
       { name: "ada", password: "hunter2", token: "cafe1234" },
     ]);
+    // Neither secret is in the mutation cache, not while it is sent and not
+    // after the answer.
+    expect(whileSent).toHaveLength(2);
+    const everKept = whileSent.join("") + kept();
+    expect(everKept).toContain('"status":"pending"');
+    expect(everKept).not.toContain("hunter2");
+    expect(everKept).not.toContain("cafe1234");
   });
 
   it("offers no token field when the refusal carries no token to offer", async () => {

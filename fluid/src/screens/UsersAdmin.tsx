@@ -19,7 +19,6 @@
 
 import {
   keepPreviousData,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -28,10 +27,10 @@ import type { RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type {
   BulkAction,
   BulkResult,
+  CreateUserBody,
   KindFilter,
   ReflectionLevel,
   Role,
@@ -57,6 +56,7 @@ import {
   CONTROL_HEIGHT,
   FIELD,
   FOCUS_RING,
+  waiting,
 } from "../components/primitives";
 import { ReflectionLevelSelect } from "../components/ReflectionLevelSelect";
 import { reflectionAfter } from "../components/reflectionLevels";
@@ -66,8 +66,10 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { usePageTitle } from "../usePageTitle";
 import NotFound from "./NotFound";
 import type { Notice } from "./accounts";
-import { ROLES, signInWords } from "./accounts";
+import { ROLES, problemOf, focusRefused, signInWords } from "./accounts";
+import { Answer } from "./AdminParts";
 import { UserDetail } from "./UserDetail";
+import { useIsHere } from "../useIsHere";
 import {
   PAGE_SIZES,
   isFiltered,
@@ -77,6 +79,7 @@ import {
 } from "./usersQuery";
 import { personLabelWithLogin } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const DANGER_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
@@ -88,15 +91,27 @@ type FocusTarget = { kind: "panel" } | { kind: "row"; name: string };
 /** How long typing in the search waits before the list follows it. */
 export const SEARCH_DELAY_MS = 300;
 
-/** The table's columns, in order, with the sort each one asks for. */
-const COLUMNS: readonly { sort: SortColumn; label: string }[] = [
+/**
+ * The table's columns, in order, with the sort each one asks for. `wide`
+ * ones are left out on a phone, where the account's own page has them: login,
+ * role and state then fit without scrolling sideways.
+ */
+const COLUMNS: readonly { sort: SortColumn; label: string; wide?: true }[] = [
   { sort: "name", label: "Name" },
-  { sort: "display", label: "Display name" },
+  { sort: "display", label: "Display name", wide: true },
   { sort: "role", label: "Role" },
   { sort: "state", label: "State" },
-  { sort: "kind", label: "Sign-in" },
-  { sort: "last_seen", label: "Last seen" },
+  { sort: "kind", label: "Sign-in", wide: true },
+  { sort: "last_seen", label: "Last seen", wide: true },
 ];
+
+/** A column that is not drawn on a phone. */
+const WIDE = "max-sm:hidden";
+
+/** The direction of the sort, in a word. */
+function direction(request: UsersPageRequest): string {
+  return request.dir === "asc" ? "ascending" : "descending";
+}
 
 const KIND_OPTIONS: readonly { value: KindFilter; label: string }[] = [
   { value: "password", label: "Password" },
@@ -107,7 +122,10 @@ const KIND_OPTIONS: readonly { value: KindFilter; label: string }[] = [
 
 export default function UsersAdmin() {
   const { capabilities } = useAuth();
-  usePageTitle(capabilities.canAdminister ? "Users" : null);
+  const { name } = useParams();
+  usePageTitle(
+    !capabilities.canAdminister ? null : name ? `${name} - Users` : "Users",
+  );
   if (!capabilities.canAdminister) {
     return <NotFound />;
   }
@@ -132,7 +150,12 @@ function UsersScreen() {
   const [searchParams, setSearchParams] = useSearchParams();
   const request = readUsersSearch(searchParams);
   const requestKey = JSON.stringify(request);
+  // What is said about an account that has no panel here: it was deleted, or
+  // the person went on before the answer came. Every other answer stands in
+  // the form or the part that asked.
   const [notice, setNotice] = useState<Notice | null>(null);
+  // The account just added, said once in the panel that opens for it.
+  const [added, setAdded] = useState<User | null>(null);
 
   /** Change what is listed; typing replaces the history entry, the rest push. */
   function setRequest(
@@ -151,6 +174,9 @@ function UsersScreen() {
     placeholderData: keepPreviousData,
   });
   const accounts = listing.data?.users ?? [];
+  const hiddenSort = COLUMNS.find(
+    (column) => column.wide && column.sort === request.sort,
+  );
   const total = listing.data?.total ?? 0;
   const lastPage = Math.max(1, Math.ceil(total / request.size));
 
@@ -184,8 +210,19 @@ function UsersScreen() {
       : [],
   );
 
+  const [bulkProblem, setBulkProblem] = useState<Notice | null>(null);
+
+  // A refusal is about the selection, so it goes with the list it was made in.
+  // One that comes later is still said.
+  const [bulkKey, setBulkKey] = useState(requestKey);
+  if (requestKey !== bulkKey) {
+    setBulkKey(requestKey);
+    setBulkProblem(null);
+  }
+
   function select(names: ReadonlySet<string>) {
     setSelection({ key: requestKey, names });
+    setBulkProblem(null);
   }
 
   const [results, setResults] = useState<{
@@ -193,10 +230,10 @@ function UsersScreen() {
     rows: BulkResult[];
   } | null>(null);
 
-  const bulk = useMutation({
+  const bulk = useMutationOnce({
     mutationFn: bulkUsers,
     onMutate: () => {
-      setNotice(null);
+      setBulkProblem(null);
       setResults(null);
     },
     onSuccess: (rows, body) => {
@@ -204,50 +241,10 @@ function UsersScreen() {
       select(new Set());
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
+      setBulkProblem(problemOf(error));
     },
     onSettled: () =>
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY }),
-  });
-
-  const add = useMutation({
-    mutationFn: createUser,
-    onSuccess: (created) => {
-      setNotice({
-        kind: "done",
-        text: `Added ${personLabelWithLogin(created.name, created.display)}.`,
-      });
-      void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
-      void navigate(usersAddress(searchParams, created.name));
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
-  });
-
-  const endDrafts = useMutation({
-    mutationFn: discardUserDrafts,
-    onSuccess: ({ domains, error }, name) => {
-      setNotice({
-        kind:
-          error ||
-          domains.some((row) => row.error ?? row.not_hosted) ||
-          domains.some((row) => row.left.length > 0)
-            ? "problem"
-            : "done",
-        text: endedDraftsText(
-          personLabelWithLogin(
-            name,
-            accounts.find((row) => row.name === name)?.display,
-          ),
-          domains,
-          error,
-        ),
-      });
-    },
-    onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error), error });
-    },
   });
 
   const listTo = usersAddress(searchParams);
@@ -262,6 +259,8 @@ function UsersScreen() {
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   if (openName !== shownName) {
     setShownName(openName);
+    if (openName !== undefined) setNotice(null);
+    if (openName !== added?.name) setAdded(null);
     setFocusTarget(
       openName !== undefined
         ? { kind: "panel" }
@@ -273,15 +272,24 @@ function UsersScreen() {
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const tableBox = useRef<HTMLDivElement>(null);
   const focused = useRef<FocusTarget | null>(null);
+  function rowLink(name: string): HTMLElement | undefined {
+    return [
+      ...(tableBox.current?.querySelectorAll<HTMLElement>("[data-account]") ??
+        []),
+    ].find((element) => element.dataset.account === name);
+  }
   useEffect(() => {
     if (focusTarget?.kind !== "row" || focused.current === focusTarget) return;
     focused.current = focusTarget;
-    const link = [
-      ...(tableBox.current?.querySelectorAll<HTMLElement>("[data-account]") ??
-        []),
-    ].find((element) => element.dataset.account === focusTarget.name);
-    (link ?? pageHeading.current)?.focus();
+    (rowLink(focusTarget.name) ?? pageHeading.current)?.focus();
   }, [focusTarget]);
+
+  // How often an account was opened or closed, so an answer can tell whether
+  // the person is still where they asked.
+  const moves = useRef(0);
+  useEffect(() => {
+    moves.current += 1;
+  }, [openName]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -300,21 +308,12 @@ function UsersScreen() {
         </p>
       </header>
 
-      {notice &&
-        (notice.kind === "problem" ? (
-          <ProblemNotice
-            error={notice.error ?? notice.text}
-            message={notice.text}
-            className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          />
-        ) : (
-          <p
-            role="status"
-            className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          >
-            {notice.text}
-          </p>
-        ))}
+      {/* In a box of its own, so a late answer does not move the page. */}
+      {notice && (
+        <div>
+          <Answer notice={notice} />
+        </div>
+      )}
 
       <div
         className={
@@ -354,11 +353,19 @@ function UsersScreen() {
               }}
             />
           )}
+          <Answer notice={bulkProblem} />
 
           {request.sort === "last_seen" && (
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Sorted by last seen: an account that signs in while you page can
-              move to another page.
+              Sorted by last seen
+              <span className="sm:hidden">, {direction(request)}</span>: an
+              account that signs in while you page can move to another page.
+            </p>
+          )}
+          {/* The arrow is in a header that a phone does not draw. */}
+          {hiddenSort !== undefined && request.sort !== "last_seen" && (
+            <p className="text-sm text-slate-500 sm:hidden dark:text-slate-400">
+              {`Sorted by ${hiddenSort.label.toLowerCase()}, ${direction(request)}.`}
             </p>
           )}
 
@@ -371,7 +378,7 @@ function UsersScreen() {
             />
           )}
 
-          {listing.data && accounts.length === 0 && (
+          {listing.data && !listing.error && accounts.length === 0 && (
             <p className="rounded border border-dashed border-slate-300 px-3 py-6 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
               {isFiltered(request)
                 ? "No account matches."
@@ -441,13 +448,24 @@ function UsersScreen() {
           )}
 
           <CreateForm
-            pending={add.isPending}
-            onCreate={(body) => add.mutateAsync(body)}
+            moves={moves}
+            onCreated={(created, stayed) => {
+              if (stayed) {
+                setAdded(created);
+                void navigate(usersAddress(searchParams, created.name));
+              } else {
+                setNotice({
+                  kind: "done",
+                  text: `Added ${personLabelWithLogin(created.name, created.display)}.`,
+                });
+              }
+            }}
           />
 
           <EndDraftsForm
-            pending={endDrafts.isPending}
-            onEnd={(name) => endDrafts.mutateAsync(name)}
+            displayOf={(name) =>
+              accounts.find((row) => row.name === name)?.display
+            }
           />
         </div>
 
@@ -459,7 +477,15 @@ function UsersScreen() {
             fromList={accounts.find((account) => account.name === openName)}
             isSelf={openName === user?.name}
             listTo={listTo}
+            added={added?.name === openName ? added : undefined}
             onNotice={setNotice}
+            onDeleted={() => {
+              // The row goes away now, and the focus would go with it.
+              const row = rowLink(openName)?.closest("tr");
+              if (row?.contains(document.activeElement)) {
+                pageHeading.current?.focus();
+              }
+            }}
           />
         )}
       </div>
@@ -755,7 +781,7 @@ function AccountsTable({
                         : "descending"
                       : undefined
                   }
-                  className="px-2 py-2"
+                  className={`px-2 py-2 ${column.wide ? WIDE : ""}`}
                 >
                   {/*
                     Headers may wrap ("Display name", "Last seen"): beside
@@ -767,7 +793,7 @@ function AccountsTable({
                     onClick={() => {
                       onSort(column.sort);
                     }}
-                    className={`inline-flex items-center gap-1 rounded hover:text-slate-900 dark:hover:text-slate-100 ${FOCUS_RING} ${sorted ? "text-slate-900 dark:text-slate-100" : ""}`}
+                    className={`inline-flex min-h-6 items-center gap-1 rounded hover:text-slate-900 dark:hover:text-slate-100 ${FOCUS_RING} ${sorted ? "text-slate-900 dark:text-slate-100" : ""}`}
                   >
                     {column.label}
                     {sorted &&
@@ -817,7 +843,7 @@ function AccountsTable({
                     to={linkTo(account.name)}
                     data-account={account.name}
                     aria-current={here ? "page" : undefined}
-                    className={`rounded font-mono break-all text-link underline-offset-2 hover:underline ${FOCUS_RING}`}
+                    className={`rounded font-mono wrap-anywhere text-link underline-offset-2 hover:underline ${FOCUS_RING}`}
                   >
                     {account.name}
                   </Link>
@@ -827,13 +853,19 @@ function AccountsTable({
                   a table cell's minimum width, so a long display name with
                   no space wraps instead of widening the table.
                 */}
-                <td className="px-2 py-2 wrap-anywhere">{account.display}</td>
+                <td className={`px-2 py-2 wrap-anywhere ${WIDE}`}>
+                  {account.display}
+                </td>
                 <td className="px-2 py-2">{account.role}</td>
                 <td className="px-2 py-2">
                   {account.disabled ? "Disabled" : "Active"}
                 </td>
-                <td className="px-2 py-2">{signInWords(account.sign_in)}</td>
-                <td className="px-2 py-2 whitespace-nowrap tabular-nums">
+                <td className={`px-2 py-2 ${WIDE}`}>
+                  {signInWords(account.sign_in)}
+                </td>
+                <td
+                  className={`px-2 py-2 whitespace-nowrap tabular-nums ${WIDE}`}
+                >
                   {lastSeen === null ? (
                     <span className="text-slate-500 dark:text-slate-400">
                       Never
@@ -885,11 +917,13 @@ function Pager({
           ? `${String(total)} accounts`
           : `${String(first)} to ${String(last)} of ${String(total)}`}
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={request.page <= 1}
+          // Not `disabled`: a press that arrives at the end keeps the focus.
+          aria-disabled={request.page <= 1}
           onClick={() => {
+            if (request.page <= 1) return;
             onPage(request.page - 1);
           }}
           className={SECONDARY}
@@ -901,8 +935,9 @@ function Pager({
         </span>
         <button
           type="button"
-          disabled={request.page >= lastPage}
+          aria-disabled={request.page >= lastPage}
           onClick={() => {
+            if (request.page >= lastPage) return;
             onPage(request.page + 1);
           }}
           className={SECONDARY}
@@ -994,8 +1029,9 @@ function BulkBar({
         <span className="font-medium">{accountsWord(count)} selected</span>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("deactivate");
           }}
           className={SECONDARY}
@@ -1004,8 +1040,9 @@ function BulkBar({
         </button>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("reactivate");
           }}
           className={SECONDARY}
@@ -1032,8 +1069,9 @@ function BulkBar({
         </select>
         <button
           type="button"
-          disabled={pending}
+          {...waiting(pending)}
           onClick={() => {
+            if (pending) return;
             setAsking("role");
           }}
           className={SECONDARY}
@@ -1061,8 +1099,9 @@ function BulkBar({
           <button
             type="button"
             autoFocus
-            disabled={pending}
+            {...waiting(pending)}
             onClick={() => {
+              if (pending) return;
               // The confirm goes away: the focus waits on the bar's first
               // button until the results take it.
               firstStep.current?.querySelector("button")?.focus();
@@ -1169,24 +1208,53 @@ function endedDraftsText(
  * name is typed twice: what goes cannot be brought back.
  */
 function EndDraftsForm({
-  pending,
-  onEnd,
+  displayOf,
 }: {
-  pending: boolean;
-  onEnd: (name: string) => Promise<unknown>;
+  /** The display name the list shows for a login, if it shows one. */
+  displayOf: (name: string) => string | undefined;
 }) {
   const nameField = useId();
   const confirmField = useId();
   const [name, setName] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const ready = name.trim() !== "" && confirmation === name;
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const end = useMutationOnce({
+    mutationFn: discardUserDrafts,
+    onMutate: () => {
+      setNotice(null);
+    },
+    onSuccess: ({ domains, error }, name) => {
+      setNotice({
+        kind:
+          error ||
+          domains.some((row) => row.error ?? row.not_hosted) ||
+          domains.some((row) => row.left.length > 0)
+            ? "problem"
+            : "done",
+        text: endedDraftsText(
+          personLabelWithLogin(name, displayOf(name)),
+          domains,
+          error,
+        ),
+      });
+      setName("");
+      setConfirmation("");
+    },
+    onError: (error: Error) => {
+      setNotice(problemOf(error));
+      // The name has an account.
+      focusRefused(nameInput.current, error, 409);
+    },
+  });
 
   return (
     <section
       aria-labelledby="users-end-drafts"
       className="rounded border border-slate-200 p-4 dark:border-slate-800"
     >
-      <h2 id="users-end-drafts" className="text-lg font-semibold">
+      <h2 id="users-end-drafts" className="text-section">
         End a removed account&apos;s drafts
       </h2>
       <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -1198,25 +1266,24 @@ function EndDraftsForm({
         className="mt-4 flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!ready) {
+          if (!ready || end.isPending) {
             return;
           }
-          void onEnd(name).then(
-            () => {
-              setName("");
-              setConfirmation("");
-            },
-            () => undefined,
-          );
+          end.mutate(name);
         }}
       >
         <div className="flex flex-col gap-1">
-          <label htmlFor={nameField} className="text-sm font-medium">
+          <label
+            htmlFor={nameField}
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
             Removed account&apos;s name
           </label>
           <input
             id={nameField}
-            className={FIELD}
+            ref={nameInput}
+            className={`max-w-full ${FIELD}`}
+            readOnly={end.isPending}
             value={name}
             autoComplete="off"
             onChange={(event) => {
@@ -1225,12 +1292,16 @@ function EndDraftsForm({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label htmlFor={confirmField} className="text-sm font-medium">
+          <label
+            htmlFor={confirmField}
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
             Type the name again
           </label>
           <input
             id={confirmField}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
+            readOnly={end.isPending}
             value={confirmation}
             autoComplete="off"
             onChange={(event) => {
@@ -1238,9 +1309,11 @@ function EndDraftsForm({
             }}
           />
         </div>
+        <Answer notice={notice} />
         <button
           type="submit"
-          disabled={pending || !ready}
+          // Not `disabled`: a success empties the fields, and the focus stays.
+          aria-disabled={!ready || end.isPending}
           className={DANGER_BUTTON}
         >
           End these drafts
@@ -1259,12 +1332,15 @@ function EndDraftsForm({
  * on the way to hearing that would make the fix retyping everything.
  */
 function CreateForm({
-  pending,
-  onCreate,
+  moves,
+  onCreated,
 }: {
-  pending: boolean;
-  onCreate: (body: Parameters<typeof createUser>[0]) => Promise<unknown>;
+  /** Counts up whenever an account is opened or closed. */
+  moves: RefObject<number>;
+  /** `stayed`: no account was opened or closed since the form was sent. */
+  onCreated: (created: User, stayed: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
   const nameField = useId();
   const displayField = useId();
   const roleField = useId();
@@ -1276,13 +1352,45 @@ function CreateForm({
   const [role, setRole] = useState<Role>("viewer");
   const [reflection, setReflection] = useState<ReflectionLevel>("default");
   const [password, setPassword] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState<Notice | null>(null);
+  const here = useIsHere();
+  // Beside the mutation and not in its variables: the mutation cache keeps
+  // those after the answer.
+  const sentPassword = useRef("");
+  const add = useMutationOnce({
+    mutationFn: (body: Omit<CreateUserBody, "password">) =>
+      createUser({ ...body, password: sentPassword.current }),
+    onMutate: () => {
+      setProblem(null);
+      return moves.current;
+    },
+    onSuccess: (created, _body, sentAt) => {
+      setName("");
+      setDisplay("");
+      setRole("viewer");
+      setReflection("default");
+      setPassword("");
+      void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
+      // Somebody who left the page meanwhile is not taken back to it.
+      if (here.current) onCreated(created, moves.current === sentAt);
+    },
+    onError: (error: Error) => {
+      setProblem(problemOf(error));
+      // The name is taken, or still holds drafts.
+      focusRefused(nameInput.current, error, 409);
+    },
+    onSettled: () => {
+      sentPassword.current = "";
+    },
+  });
 
   return (
     <section
       aria-labelledby="users-create"
       className="rounded border border-slate-200 p-4 dark:border-slate-800"
     >
-      <h2 id="users-create" className="text-lg font-semibold">
+      <h2 id="users-create" className="text-section">
         Add an account
       </h2>
       <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -1290,27 +1398,17 @@ function CreateForm({
         the app calls them, and defaults to the login name.
       </p>
       <form
-        className="mt-4 flex flex-wrap items-end gap-3"
+        className="mt-4 flex flex-wrap items-start gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          void onCreate({
+          if (add.isPending) return;
+          sentPassword.current = password;
+          add.mutate({
             name,
-            password,
             role,
             ...(reflection === "default" ? {} : { reflection }),
             ...(display === "" ? {} : { display }),
-          }).then(
-            () => {
-              setName("");
-              setDisplay("");
-              setRole("viewer");
-              setReflection("default");
-              setPassword("");
-            },
-            // The refusal is already on screen, put there by the mutation
-            // that owns it. Here it only means: keep what was typed.
-            () => undefined,
-          );
+          });
         }}
       >
         <div className="flex flex-col gap-1">
@@ -1322,13 +1420,15 @@ function CreateForm({
           </label>
           <input
             id={nameField}
+            ref={nameInput}
             required
             autoComplete="off"
+            readOnly={add.isPending}
             value={name}
             onChange={(event) => {
               setName(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
         </div>
 
@@ -1342,11 +1442,12 @@ function CreateForm({
           <input
             id={displayField}
             autoComplete="off"
+            readOnly={add.isPending}
             value={display}
             onChange={(event) => {
               setDisplay(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
         </div>
 
@@ -1404,11 +1505,12 @@ function CreateForm({
             required
             autoComplete="new-password"
             aria-describedby={passwordHelp}
+            readOnly={add.isPending}
             value={password}
             onChange={(event) => {
               setPassword(event.target.value);
             }}
-            className={FIELD}
+            className={`max-w-full ${FIELD}`}
           />
           <p
             id={passwordHelp}
@@ -1418,17 +1520,20 @@ function CreateForm({
           </p>
         </div>
 
+        <Answer notice={problem} />
         {/*
           The one primary on the screen, in the app's own accent rather than
           the stray blue this was written in before the tiers existed.
         */}
-        <button
-          type="submit"
-          disabled={pending}
-          className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
-        >
-          Add user
-        </button>
+        <div className="w-full">
+          <button
+            type="submit"
+            {...waiting(add.isPending)}
+            className={`${CONTROL_HEIGHT} ${BUTTON.primary}`}
+          >
+            Add user
+          </button>
+        </div>
       </form>
     </section>
   );

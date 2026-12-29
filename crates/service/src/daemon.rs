@@ -11,15 +11,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{self, GlobalConfig, McpAuth, bind_is_loopback};
-use crystalline_index::{HostClaim, Store};
+use crystalline_identity::usage::{Usage, forget_old_uses};
+use crystalline_index::{HostClaim, Store, StoreLock};
 use interprocess::local_socket::tokio::Stream as IpcStream;
 use notify::{RecursiveMode, Watcher};
 use rmcp::transport::streamable_http_server::session::{ServerSseMessage, SessionId};
 use serde_json::Value;
-use tokio::sync::{Mutex as TokioMutex, watch};
+use tokio::sync::watch;
 
 use crate::control::serve_ctl;
-use crate::engine::{Engine, WatchEvent};
+use crate::engine::{ConfigLook, Engine, WatchEvent};
 use crate::instance::{acquire_ownership_after_standalone, read_mode_line};
 use crate::mcp::McpServer;
 use crate::overlay;
@@ -85,7 +86,7 @@ const COPYRIGHT_LINE: &str = concat!(
 /// does, so the two spellings cannot drift apart unnoticed.
 pub const COPYRIGHT_HOLDER: &str = "Copyright (C) 2026 Jordi Böhme";
 
-pub use crate::overlay::{PARK_BLOCKING_ENV, TEST_PARENT_PID_ENV};
+pub use crate::overlay::{PARK_BLOCKING_ENV, TEST_CONFIG_LOOK_ENV, TEST_PARENT_PID_ENV};
 
 /// How long a daemon parks one `spawn_blocking` task at startup, from
 /// [`PARK_BLOCKING_ENV`], or `None`.
@@ -152,6 +153,55 @@ async fn test_parent_gone() -> &'static str {
 #[cfg(not(debug_assertions))]
 async fn test_parent_gone() -> &'static str {
     futures::future::pending().await
+}
+
+/// How often the daemon looks at its config file for a domain it gained.
+const CONFIG_LOOK: Duration = Duration::from_secs(5);
+
+/// [`CONFIG_LOOK`], or what [`TEST_CONFIG_LOOK_ENV`] says: another pace, or
+/// no look at all (`None`) for a test that needs a domain in the file which
+/// the daemon does not serve. Only a debug build has the read.
+fn config_look_every() -> Option<Duration> {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var(TEST_CONFIG_LOOK_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+    {
+        return (ms > 0).then(|| Duration::from_millis(ms));
+    }
+    Some(CONFIG_LOOK)
+}
+
+/// How long a stop waits for the last metrics. A receiver that needs longer
+/// does not get them.
+const LAST_METRICS_WAIT: Duration = Duration::from_secs(2);
+
+/// Run `finish`, which blocks and ends by itself within `wait`, and answer
+/// what it says. A little after `wait` this gives up on it too, because it
+/// may never have started when every blocking thread is busy.
+async fn last_metrics_ended(
+    finish: impl FnOnce() -> bool + Send + 'static,
+    wait: Duration,
+) -> bool {
+    const LONGER: Duration = Duration::from_millis(250);
+    let finish = tokio::task::spawn_blocking(finish);
+    matches!(
+        tokio::time::timeout(wait + LONGER, finish).await,
+        Ok(Ok(true))
+    )
+}
+
+/// Record the number a test asked for, so its daemon has something to send
+/// ([`crystalline_core::metrics::sample`]). Only a debug build has it, and
+/// without the variable it does nothing.
+#[cfg(debug_assertions)]
+fn record_test_sample() {
+    if let Some(visits) = std::env::var("CRYSTALLINE_TEST_METRICS_SAMPLE")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+    {
+        crystalline_core::metrics::sample(visits);
+    }
 }
 
 /// A tracked live session.
@@ -581,6 +631,13 @@ pub async fn run_serve(
     // (see `temp_store::point_at_state_dir`).
     crate::temp_store::sweep_at_startup();
 
+    // Only the daemon that owns this state folder sends metrics, a standby
+    // too. This neither connects nor waits for the receiver.
+    let metrics = crate::metrics::start(&instance_id);
+    let count_usage = metrics.as_ref().is_some_and(|m| m.settings().usage);
+    #[cfg(debug_assertions)]
+    record_test_sample();
+
     // The stop signal, made before anything can listen for it: on Postgres
     // the control socket and the HTTP endpoint answer before the daemon's
     // shared state exists, and a stop they hear must reach the daemon too.
@@ -958,6 +1015,19 @@ pub async fn run_serve(
     if let Some(auth) = &accounts {
         install_display_names(&engine, auth);
     }
+    // The listing tells the metrics which loops have an agent. A later change
+    // in this process tells them by itself.
+    if let Some(auth) = &accounts
+        && crystalline_core::metrics::on()
+        && let Err(e) = auth.agents().await
+    {
+        tracing::warn!("the agents could not be read for the metrics: {e:#}");
+    }
+    // A server without an accounts file yet starts this with its HTTP
+    // surface, which makes the file.
+    if let Some(auth) = &accounts {
+        start_usage(&engine, auth, count_usage, shared.watch());
+    }
     // Who may read each env-defined team domain on an instance with a GitHub
     // App, recorded before anything is served so a private one is closed
     // from its first request on. A private record that cannot be written
@@ -1198,6 +1268,18 @@ pub async fn run_serve(
         });
     }
 
+    // The look at the config file: a domain it gained is served, watched and
+    // synced with nobody naming it. The names this start covers are taken
+    // here, beside the watcher's.
+    if let Some(every) = config_look_every() {
+        let e = engine.clone();
+        let look = engine.start_config_look();
+        let rx = shared.watch();
+        tokio::spawn(async move {
+            run_config_look(e, look, every, rx).await;
+        });
+    }
+
     // The embed self-heal tick: re-fires the event-driven embed worker on a low
     // cadence whenever a backlog is left outstanding, so a transient provider
     // failure that consumed the worker's signal does not strand the backlog
@@ -1295,6 +1377,7 @@ pub async fn run_serve(
                 token,
                 streams_rx,
                 update_facts,
+                count_usage,
             )
             .await
             {
@@ -1399,6 +1482,18 @@ pub async fn run_serve(
     departure.step("waiting for the accept loop");
     let _ = accept.await;
 
+    // No new session from here on, so what is recorded now is nearly
+    // everything. It blocks, and gives up on a receiver that does not answer.
+    if let Some(metrics) = metrics {
+        departure.step("counting the last people");
+        last_people_counted(&engine).await;
+        departure.step("sending the last metrics");
+        let finish = move || metrics.finish(LAST_METRICS_WAIT);
+        if !last_metrics_ended(finish, LAST_METRICS_WAIT).await {
+            tracing::warn!("the last metrics were not sent in time");
+        }
+    }
+
     // Release every host lock this instance holds so a successor daemon acquires
     // immediately instead of waiting out the stale threshold. A no-op when this
     // instance hosts nothing.
@@ -1456,7 +1551,7 @@ async fn open_store_for_start(
     cfg: &GlobalConfig,
     db: Option<&Path>,
     pg: Option<&crate::standby::PgStart>,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     #[cfg(feature = "postgres")]
     if let Some(pg) = pg {
         return Ok(crystalline_index::open_store_with(
@@ -1574,6 +1669,30 @@ impl crate::engine::DisplayNames for AccountNames {
 /// stays, as with the domain access.
 fn install_display_names(engine: &Engine, auth: &Arc<crate::rest::AuthStore>) {
     engine.set_display_names(Arc::new(AccountNames(auth.clone())));
+}
+
+/// Count the people over `auth` when `count` says so. Without it nobody is
+/// counted, and only the rows that are too old go, once and in the
+/// background, so switching the option off keeps nothing for good.
+fn start_usage(
+    engine: &Engine,
+    auth: &Arc<crate::rest::AuthStore>,
+    count: bool,
+    shutdown: watch::Receiver<bool>,
+) {
+    if count {
+        engine.set_usage(Usage::start(auth.clone(), shutdown));
+    } else {
+        tokio::spawn(forget_old_uses(auth.clone()));
+    }
+}
+
+/// Wait until what people did before the stop is counted, so it is among the
+/// last metrics. It takes 2 seconds at most, also when the database hangs.
+async fn last_people_counted(engine: &Engine) {
+    if let Some(usage) = engine.usage() {
+        usage.finished().await;
+    }
 }
 
 /// Open the accounts store the daemon keeps for domain access and the HTTP
@@ -2281,6 +2400,41 @@ fn drain_overflow(
     true
 }
 
+/// The domains the watcher of this instance looks after.
+#[derive(Default)]
+struct Watched {
+    /// Every one of them, armed or not: a full rescan walks them all.
+    domains: Vec<(String, PathBuf)>,
+    /// The names whose watch is live.
+    armed: std::collections::HashSet<String>,
+}
+
+impl Watched {
+    /// Look after `name` at `root`, and try to arm its watch.
+    fn add(&mut self, watcher: &mut impl Watcher, name: &str, root: PathBuf) -> notify::Result<()> {
+        let armed = watcher.watch(&root, RecursiveMode::Recursive);
+        if armed.is_ok() {
+            self.armed.insert(name.to_string());
+        }
+        self.domains.push((name.to_string(), root));
+        armed
+    }
+
+    /// Whether the watch of `name` is live, at `root`.
+    fn is_armed(&self, name: &str, root: &Path) -> bool {
+        self.armed.contains(name) && self.domains.iter().any(|(n, r)| n == name && r == root)
+    }
+
+    fn remove(&mut self, watcher: &mut impl Watcher, name: &str) {
+        if let Some(pos) = self.domains.iter().position(|(n, _)| n == name) {
+            let (_, root) = self.domains.remove(pos);
+            if self.armed.remove(name) {
+                let _ = watcher.unwatch(&root);
+            }
+        }
+    }
+}
+
 /// Watch every domain root, debounce bursts by ~300ms and sync the touched
 /// domains, then schedule an embedding pass on the worker (falling back to an
 /// inline pass only if the worker channel is unwired or its receiver already
@@ -2302,7 +2456,9 @@ fn drain_overflow(
 /// `new_roots` carries domains discovered after startup (see
 /// `Engine::domain_root`'s fresh-config fallback): a `domain add` while this
 /// daemon is running adds a watch here without a restart, and a `domain
-/// remove` drops one the same way.
+/// remove` drops one the same way. A domain whose folder could not be watched
+/// stays in the watcher's list ([`Watched`]): a full rescan covers it, and the
+/// next `Add` for it tries to arm the watch again.
 ///
 /// Ordering invariant: a watch is always armed before the matching sync scans
 /// the same root, never after. On Linux inotify reports only events registered
@@ -2335,17 +2491,14 @@ async fn run_watcher(
     // live instance is skipped and served read-from-database only. Claiming
     // before arming keeps the watch-before-scan ordering the invariant needs.
     let startup = domains;
-    let mut domains: Vec<(String, PathBuf)> = Vec::new();
+    let mut watched = Watched::default();
     for (name, root) in startup {
         match engine.claim_host(&name, take_over).await {
             Ok(HostClaim::Acquired { .. }) => {
-                if let Err(err) = watcher.watch(&root, RecursiveMode::Recursive) {
-                    tracing::warn!(
-                        "could not watch domain '{name}' at {}: {err}",
-                        root.display()
-                    );
+                let shown = root.display().to_string();
+                if let Err(err) = watched.add(&mut watcher, &name, root) {
+                    tracing::warn!("could not watch domain '{name}' at {shown}: {err}");
                 }
-                domains.push((name, root));
             }
             Ok(HostClaim::HeldByOther(host)) => {
                 tracing::info!(
@@ -2370,7 +2523,9 @@ async fn run_watcher(
             _ = wait_true(&mut shutdown) => break,
             event = new_roots.recv() => {
                 match event {
-                    Some(WatchEvent::Add(name, _)) if domains.iter().any(|(n, _)| *n == name) => {
+                    Some(WatchEvent::Add(name, root))
+                        if watched.is_armed(&name, &root) =>
+                    {
                         // A domain this daemon watches already and took back
                         // from another instance: its watch never stopped, but
                         // what changed on disk while another host held it was
@@ -2380,57 +2535,48 @@ async fn run_watcher(
                         }
                     }
                     Some(WatchEvent::Add(name, root)) => {
-                        if !domains.iter().any(|(n, _)| *n == name) {
-                            // Claim the host lock before arming, as at startup: a
-                            // domain another live instance hosts is not watched
-                            // here and is served read-from-database only.
-                            match engine.claim_host(&name, false).await {
-                                Ok(HostClaim::Acquired { .. }) => {
-                                    let armed = match watcher.watch(&root, RecursiveMode::Recursive) {
-                                        Ok(()) => true,
-                                        Err(err) => {
-                                            tracing::warn!("could not watch new domain '{name}' at {}: {err}", root.display());
-                                            false
-                                        }
-                                    };
-                                    domains.push((name.clone(), root));
-                                    // Catch-up sync now that the watch is armed:
-                                    // it closes the window between the ctl sync
-                                    // that discovered this domain and the watch
-                                    // going live, during which an external write
-                                    // would be invisible to inotify. Reuses the
-                                    // engine sync path the debounced arm below
-                                    // uses, so lock discipline and idempotency are
-                                    // unchanged.
-                                    if armed {
-                                        if let Err(err) = engine.sync(Some(name.as_str())).await {
-                                            tracing::warn!("catch-up sync of new domain '{name}' failed: {err}");
-                                        }
-                                        if !engine.request_embed()
-                                            && let Err(err) = engine.embed_pending().await
-                                        {
-                                            tracing::warn!("catch-up embed of new domain '{name}' failed: {err}");
-                                        }
-                                    }
+                        // The name may come back with another folder: the
+                        // watch of the old one goes.
+                        watched.remove(&mut watcher, &name);
+                        // Claim the host lock before arming, as at startup: a
+                        // domain another live instance hosts is not watched
+                        // here and is served read-from-database only.
+                        match engine.claim_host(&name, false).await {
+                            Ok(HostClaim::Acquired { .. }) => {
+                                let shown = root.display().to_string();
+                                if let Err(err) = watched.add(&mut watcher, &name, root) {
+                                    tracing::warn!("could not watch new domain '{name}' at {shown}: {err}");
                                 }
-                                Ok(HostClaim::HeldByOther(host)) => {
-                                    tracing::info!(
-                                        "new domain '{name}' is hosted by {} (instance {}); not watching, serving read-from-database only",
-                                        host.label,
-                                        host.instance_id
-                                    );
+                                // Catch-up sync now that the watch is armed: it
+                                // closes the window between the sync that
+                                // discovered this domain and the watch going
+                                // live, during which an external write would be
+                                // invisible to inotify. It runs without a watch
+                                // too: a domain taken back from another
+                                // instance is walked in any case.
+                                if let Err(err) = engine.sync(Some(name.as_str())).await {
+                                    tracing::warn!("catch-up sync of new domain '{name}' failed: {err}");
                                 }
-                                Err(err) => {
-                                    tracing::warn!("could not claim host for new domain '{name}': {err}; not watching");
+                                if !engine.request_embed()
+                                    && let Err(err) = engine.embed_pending().await
+                                {
+                                    tracing::warn!("catch-up embed of new domain '{name}' failed: {err}");
                                 }
+                            }
+                            Ok(HostClaim::HeldByOther(host)) => {
+                                tracing::info!(
+                                    "new domain '{name}' is hosted by {} (instance {}); not watching, serving read-from-database only",
+                                    host.label,
+                                    host.instance_id
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!("could not claim host for new domain '{name}': {err}; not watching");
                             }
                         }
                     }
                     Some(WatchEvent::Remove(name)) => {
-                        if let Some(pos) = domains.iter().position(|(n, _)| *n == name) {
-                            let (_, root) = domains.remove(pos);
-                            let _ = watcher.unwatch(&root);
-                        }
+                        watched.remove(&mut watcher, &name);
                     }
                     // The engine that owns the sending half is gone, which only
                     // happens alongside the daemon itself going away.
@@ -2443,16 +2589,16 @@ async fn run_watcher(
                 // window, escalating a domain to a full rescan whenever a batch
                 // cannot be reduced to clean markdown paths (see DirtyPaths).
                 let mut dirty: HashMap<String, DirtyPaths> = HashMap::new();
-                accumulate_tick(&mut dirty, first, &domains);
+                accumulate_tick(&mut dirty, first, &watched.domains);
                 while let Ok(Some(tick)) =
                     tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
                 {
-                    accumulate_tick(&mut dirty, tick, &domains);
+                    accumulate_tick(&mut dirty, tick, &watched.domains);
                 }
                 // A burst that outran the channel escalates this flush to a full
                 // rescan of every watched domain, so nothing the callback could
                 // not queue is lost.
-                if drain_overflow(&overflow, &mut dirty, &domains) {
+                if drain_overflow(&overflow, &mut dirty, &watched.domains) {
                     tracing::warn!(
                         "watcher event queue overflowed ({WATCH_TICK_CAPACITY} ticks); falling back to a full rescan"
                     );
@@ -2518,6 +2664,7 @@ async fn run_watcher(
 /// different failures apart: an endpoint that never came up, an address somebody
 /// else already holds, and a served endpoint that stopped. Only the middle one
 /// is about a port, and only it should ever tell an operator to free one.
+#[allow(clippy::too_many_arguments)]
 async fn http_service(
     accounts: Option<Arc<crate::rest::AuthStore>>,
     allowed_hosts: Vec<String>,
@@ -2526,6 +2673,7 @@ async fn http_service(
     setup_token: Option<String>,
     shutdown: watch::Receiver<bool>,
     update: crate::rest::UpdateFactsSource,
+    count_usage: bool,
 ) -> anyhow::Result<axum::Router> {
     // The store the daemon opened at start, so the engine's resolver and the
     // HTTP surface read one handle.
@@ -2558,6 +2706,7 @@ async fn http_service(
         setup_token,
         shutdown,
         Some(update),
+        count_usage,
     )
     .await
 }
@@ -2565,6 +2714,9 @@ async fn http_service(
 /// [`http_service`] over the accounts database at `auth_db`, so a test can
 /// build the router `run_serve` serves, shutdown wiring included, without
 /// this machine's own accounts file.
+///
+/// The accounts were not open before, so counting the people starts here.
+#[allow(clippy::too_many_arguments)]
 async fn http_service_at(
     auth_db: &std::path::Path,
     allowed_hosts: Vec<String>,
@@ -2573,8 +2725,10 @@ async fn http_service_at(
     setup_token: Option<String>,
     shutdown: watch::Receiver<bool>,
     update: Option<crate::rest::UpdateFactsSource>,
+    count_usage: bool,
 ) -> anyhow::Result<axum::Router> {
     let auth = Arc::new(crate::rest::AuthStore::open(auth_db).await?);
+    start_usage(&engine, &auth, count_usage, shutdown.clone());
     http_router_with_shutdown(
         engine,
         http_sessions,
@@ -2930,8 +3084,8 @@ type GatedMcpService = crate::mcp_gate::McpGate<McpService>;
 /// # Why it also releases session claims and draft joins
 ///
 /// This is the one seam rmcp calls on *every* end of a session:
-/// `close_session` runs from the DELETE handler (rmcp 3.14.0 `tower.rs:2614`)
-/// and from `spawn_session_worker` (`tower.rs:1848` and `:1856`), which is
+/// `close_session` runs from the DELETE handler (rmcp 3.17.1 `tower.rs:2764`)
+/// and from `spawn_session_worker` (`tower.rs:1912` and `:1920`), which is
 /// where a session ended by the 300 second idle keep-alive or by a worker
 /// error lands. Since 3.14.0 that worker path calls it as soon as the
 /// session's input ends, before the serve loop has waited for running
@@ -3006,6 +3160,13 @@ impl<M: rmcp::transport::streamable_http_server::session::SessionManager>
         id: &SessionId,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         self.inner.has_session(id)
+    }
+
+    /// Passed on like the rest, and easy to miss: the trait has a default, and
+    /// it says no error is a closed session (rmcp 3.17.1). With the default, a
+    /// message that races the end of its session is answered 500, not 404.
+    fn is_session_gone(&self, error: &Self::Error) -> bool {
+        self.inner.is_session_gone(error)
     }
 
     fn close_session(
@@ -4064,6 +4225,39 @@ pub async fn run_source_poller(
     }
 }
 
+/// Look at the config file every `every` until shutdown
+/// ([`Engine::look_at_config`]). A shutdown ends the wait between two looks
+/// and never drops a look halfway: one that still syncs goes on until it is
+/// done or the process exits, as the watcher's sync does. The next look
+/// starts `every` after the last one ended, so two never overlap.
+async fn run_config_look(
+    engine: Arc<Engine>,
+    mut look: ConfigLook,
+    every: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let adoptions = Arc::new(Coalesced::default());
+    loop {
+        tokio::select! {
+            _ = wait_true(&mut shutdown) => break,
+            _ = tokio::time::sleep(every) => {}
+        }
+        if engine.look_at_config(&mut look).await.is_empty() {
+            continue;
+        }
+        // Off this task, as in `run_watcher`: the adoption waits on
+        // `domain_admin`, which a registration holds across a whole download,
+        // and the next new domain must not wait for that.
+        let engine = engine.clone();
+        adoptions.request(move || {
+            let engine = engine.clone();
+            async move {
+                engine.adopt_domain_names_after("the config look").await;
+            }
+        });
+    }
+}
+
 async fn run_origin_poller(engine: Arc<Engine>, mut shutdown: watch::Receiver<bool>) {
     let mut ticker = tokio::time::interval(POLLER_HEARTBEAT);
     loop {
@@ -4988,7 +5182,7 @@ const STORE_LOCK_POLL: Duration = Duration::from_millis(50);
 async fn open_store_as_owner(
     cfg: &GlobalConfig,
     db: Option<&Path>,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     let database = cfg.database();
     Ok(retry_while_locked(STORE_LOCK_WAIT, STORE_LOCK_POLL, || {
         crystalline_index::open_store(&database, db, false)
@@ -5062,6 +5256,31 @@ mod tests {
 
     use super::*;
 
+    /// The stop may not wait for a free blocking thread: with none left the
+    /// last metrics never start to be sent.
+    #[test]
+    fn the_wait_for_the_last_metrics_ends_when_every_blocking_thread_is_busy() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Long, so a machine under load still starts the thread in time.
+            let wait = Duration::from_secs(60);
+            assert!(last_metrics_ended(|| true, wait).await);
+            assert!(!last_metrics_ended(|| false, wait).await);
+
+            let wait = Duration::from_millis(50);
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+            let ended = last_metrics_ended(|| true, wait);
+            let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            drop(free);
+            assert_eq!(ended, Ok(false));
+        });
+    }
+
     /// A domain the watcher already watches, handed to it again because
     /// this daemon took its lock back from another instance, gets one
     /// catch-up sync: what changed on disk while another host held it was
@@ -5087,7 +5306,7 @@ mod tests {
         let (watch_tx, watch_rx) = tokio::sync::mpsc::unbounded_channel();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(tmp.path().join("config.yaml")),
@@ -5129,6 +5348,162 @@ mod tests {
         let _ = stop.send(true);
         let _ = watcher.await;
         assert!(walked, "the domain taken back is walked once");
+    }
+
+    /// The name adoption waits for `domain_admin`, which a registration holds
+    /// across a whole download. The look goes on meanwhile.
+    #[tokio::test]
+    async fn a_long_registration_holds_up_no_look() {
+        use crystalline_core::config::{self, DomainEntry, GlobalConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        config::save_yaml(&path, &GlobalConfig::default()).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Arc::new(Engine::new(
+            Arc::new(crystalline_index::StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            Some(path.clone()),
+        ));
+        let (stop, stopped) = watch::channel(false);
+        let looking = tokio::spawn(run_config_look(
+            engine.clone(),
+            engine.start_config_look(),
+            Duration::from_millis(20),
+            stopped,
+        ));
+        let registration = engine.domain_admin().await;
+        for name in ["one", "two"] {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("a.md"),
+                "---\ntype: engram\ntitle: A\nstatus: stable\n---\n\n# A\n",
+            )
+            .unwrap();
+            let mut cfg: GlobalConfig = config::load_yaml(&path).unwrap();
+            cfg.domains
+                .insert(name.to_string(), DomainEntry::file(root));
+            config::save_yaml(&path, &cfg).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                {
+                    let store = engine.store();
+                    let store = store.lock().await;
+                    if let Some(id) = store.domain_id(name).await.unwrap()
+                        && store.file_stamps(id).await.unwrap().contains_key("a.md")
+                    {
+                        break;
+                    }
+                }
+                assert!(Instant::now() < deadline, "'{name}' is never served");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        drop(registration);
+        let _ = stop.send(true);
+        looking.await.unwrap();
+    }
+
+    /// A domain whose folder could not be watched is armed by the next `Add`:
+    /// a file written there afterwards is indexed with no one asking.
+    #[tokio::test]
+    async fn a_folder_that_could_not_be_watched_is_armed_by_the_next_add() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Log {
+            fn text(&self) -> String {
+                String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+            }
+        }
+        let log = Log::default();
+        let sink = log.clone();
+        // This thread runs the watcher too, so its lines land here.
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.clone())
+                .finish(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        // Events name the real path, as a registered folder does.
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("eng");
+        let mut cfg = crystalline_core::config::GlobalConfig::default();
+        cfg.domains.insert(
+            "eng".to_string(),
+            crystalline_core::config::DomainEntry::file(root.clone()),
+        );
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let (watch_tx, watch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Arc::new(Engine::new(
+            Arc::new(crystalline_index::StoreLock::new(store)),
+            cfg,
+            None,
+            Some(tmp.path().join("config.yaml")),
+        ));
+        let (stop, stopped) = watch::channel(false);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let watcher = tokio::spawn(run_watcher(
+            engine.clone(),
+            Vec::new(),
+            false,
+            stopped,
+            watch_rx,
+            ready_tx,
+        ));
+        ready_rx.await.unwrap();
+        let indexed = async |file: &str| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline {
+                {
+                    let store = engine.store();
+                    let store = store.lock().await;
+                    if let Some(id) = store.domain_id("eng").await.unwrap()
+                        && store.file_stamps(id).await.unwrap().contains_key(file)
+                    {
+                        return true;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        let engram = |title: &str| {
+            format!("---\ntype: engram\ntitle: {title}\nstatus: stable\n---\n\n# {title}\n")
+        };
+        let add = || {
+            watch_tx
+                .send(WatchEvent::Add("eng".to_string(), root.clone()))
+                .unwrap()
+        };
+        add();
+        // The folder may only appear after the first `Add` was handled.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !log.text().contains("could not watch new domain 'eng'") {
+            assert!(Instant::now() < deadline, "the first add fails to watch");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), engram("A")).unwrap();
+        add();
+        assert!(indexed("a.md").await, "the second add walks the folder");
+        std::fs::write(root.join("b.md"), engram("B")).unwrap();
+        assert!(indexed("b.md").await, "and its watch is live");
+        let _ = stop.send(true);
+        let _ = watcher.await;
     }
 
     /// The default filter quiets the model download library's crates, which
@@ -5604,6 +5979,104 @@ mod tests {
         );
     }
 
+    async fn bare_engine() -> Arc<Engine> {
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            crystalline_core::config::GlobalConfig::default(),
+            None,
+            None,
+        ))
+    }
+
+    /// With usage off nobody is counted and nothing is written. Only what is
+    /// older than 30 days goes, with usage on or off.
+    #[tokio::test]
+    async fn with_the_switch_off_no_row_is_written() {
+        use crystalline_core::metrics::Action;
+        use crystalline_identity::usage::Door;
+        for (count, expected) in [(true, vec!["newer", "web"]), (false, vec!["newer"])] {
+            let (_dir, path) = accounts_db(true).await;
+            let auth = Arc::new(crate::rest::AuthStore::open(&path).await.unwrap());
+            let now = crystalline_core::time::now().unix_seconds();
+            for (program, days) in [("older", 31), ("newer", 29)] {
+                let at = now - days * 86_400;
+                auth.note_account_use("ada", program, at, at).await.unwrap();
+                auth.note_account_day("ada", at / 86_400).await.unwrap();
+            }
+            let engine = bare_engine().await;
+            let (_stop, shutdown) = watch::channel(false);
+            start_usage(&engine, &auth, count, shutdown);
+            assert_eq!(engine.usage().is_some(), count);
+            if let Some(usage) = engine.usage() {
+                usage.acted("ada", Door::Web, Action::Read);
+            }
+            let begin = Instant::now();
+            loop {
+                let uses = auth.account_uses(0).await.unwrap();
+                let left: Vec<&str> = uses.iter().map(|used| used.program.as_str()).collect();
+                let days = auth.account_days(0..=i64::MAX).await.unwrap();
+                if left == expected && days == [expected.len() as u32] {
+                    break;
+                }
+                assert!(
+                    begin.elapsed() < Duration::from_secs(30),
+                    "{left:?} {days:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// What people did before a stop is counted when the last metrics are
+    /// sent. Without usage there is nothing to wait for.
+    #[tokio::test]
+    async fn the_last_people_are_counted_before_the_last_metrics() {
+        use crystalline_core::metrics::{Action, Options, testing::record_all};
+        use crystalline_identity::usage::Door;
+        let recording = record_all(Options { domains: false });
+        let (_dir, path) = accounts_db(true).await;
+        let auth = Arc::new(crate::rest::AuthStore::open(&path).await.unwrap());
+        let engine = bare_engine().await;
+        last_people_counted(&engine).await;
+
+        let (stop, shutdown) = watch::channel(false);
+        start_usage(&engine, &auth, true, shutdown);
+        for _ in 0..50 {
+            let usage = engine.usage().unwrap();
+            usage.acted("ada", Door::Web, Action::Write);
+        }
+        stop.send(true).unwrap();
+        last_people_counted(&engine).await;
+        assert_eq!(recording.points("crystalline.users.actions").len(), 50);
+    }
+
+    /// A new server has no accounts file until its HTTP surface makes one.
+    /// Its people are counted from then on, not from the next start.
+    #[tokio::test]
+    async fn a_new_server_counts_from_its_first_start() {
+        for count in [true, false] {
+            let (_dir, path) = accounts_db(false).await;
+            let engine = bare_engine().await;
+            let (_stop, shutdown) = watch::channel(false);
+            let _router = http_service_at(
+                &path,
+                Vec::new(),
+                engine.clone(),
+                Arc::new(AtomicUsize::new(0)),
+                None,
+                shutdown,
+                None,
+                count,
+            )
+            .await
+            .unwrap();
+            assert_eq!(engine.usage().is_some(), count);
+        }
+    }
+
     /// The router `run_serve` builds ends an open event stream when the
     /// daemon's shutdown watch flips. Catches `http_service`
     /// building the router without the watch, where a stream would hold
@@ -5622,7 +6095,7 @@ mod tests {
             ..crystalline_core::config::GlobalConfig::default()
         };
         let engine = Arc::new(Engine::new(
-            Arc::new(TokioMutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             config,
             None,
             None,
@@ -5636,6 +6109,7 @@ mod tests {
             None,
             rx,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -5932,8 +6406,8 @@ mod tests {
     /// `spawn_session_worker`, with no seam a test can drive without standing up
     /// a real session and waiting out a timer that is not on a pausable clock
     /// from out here. So this drives `close_session` itself, which is the single
-    /// point all three arrive at (rmcp 3.14.0 `tower.rs:1848`, `:1856` and
-    /// `:2614`).
+    /// point all three arrive at (rmcp 3.17.1 `tower.rs:1912`, `:1920` and
+    /// `:2764`).
     #[tokio::test]
     async fn closing_a_session_releases_the_identity_that_claimed_it() {
         use rmcp::transport::streamable_http_server::session::SessionManager;
@@ -5956,6 +6430,32 @@ mod tests {
             None,
             "a session rmcp has given up on leaves no claim behind"
         );
+    }
+
+    /// A message for a session that has just closed is "session gone", which
+    /// rmcp answers with a 404 so the client starts a new session. The trait's
+    /// default for [`is_session_gone`] is `false`, so a wrapper that does not
+    /// pass the question on turns that 404 back into a 500.
+    ///
+    /// [`is_session_gone`]: rmcp::transport::streamable_http_server::session::SessionManager::is_session_gone
+    #[tokio::test]
+    async fn a_message_for_a_closed_session_reads_as_session_gone() {
+        use rmcp::transport::streamable_http_server::session::SessionManager;
+        use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+
+        let manager = CountingSessions::new(
+            LocalSessionManager::default(),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(crate::mcp_gate::SessionOwners::default()),
+            Arc::new(crate::join::Joins::default()),
+        );
+        let (id, _transport) = manager.create_session().await.unwrap();
+        manager.close_session(&id).await.unwrap();
+
+        let Err(error) = manager.create_standalone_stream(&id).await else {
+            panic!("a closed session opens no stream");
+        };
+        assert!(manager.is_session_gone(&error), "{error}");
     }
 
     /// A legacy session's draft join ends WITH THE SESSION, on every path rmcp
@@ -7037,6 +7537,28 @@ mod tests {
         accumulate_tick(&mut dirty, WatchTick::Rescan, &domains);
         assert!(dirty["a"].full);
         assert!(dirty["b"].full);
+    }
+
+    /// A domain whose folder cannot be watched is still walked by a full
+    /// rescan, and counts as not armed until a watch works.
+    #[test]
+    fn a_rescan_covers_a_domain_whose_watch_is_not_armed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("late");
+        let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut watched = Watched::default();
+        assert!(watched.add(&mut watcher, "late", root.clone()).is_err());
+        assert!(!watched.is_armed("late", &root));
+        let mut dirty: HashMap<String, DirtyPaths> = HashMap::new();
+        accumulate_tick(&mut dirty, WatchTick::Rescan, &watched.domains);
+        assert!(dirty.get("late").is_some_and(|work| work.full));
+
+        std::fs::create_dir_all(&root).unwrap();
+        watched.remove(&mut watcher, "late");
+        assert!(watched.add(&mut watcher, "late", root.clone()).is_ok());
+        assert!(watched.is_armed("late", &root));
+        assert!(!watched.is_armed("late", tmp.path()), "another folder");
+        assert_eq!(watched.domains.len(), 1);
     }
 
     // drain_overflow: a set flag escalates the flush to a full rescan of every

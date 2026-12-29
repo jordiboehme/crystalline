@@ -7,11 +7,10 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::{EditParams, ReadParams, SaveParams, SearchParams, WriteParams};
-use tokio::sync::Mutex;
 
 use crate::support::sha256_hex;
 
@@ -43,7 +42,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

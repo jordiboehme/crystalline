@@ -269,6 +269,15 @@ describe("readers", () => {
     expect(queue.items[0]?.changedByDisplay).toEqual({ ann: "Ann Lee" });
   });
 
+  it("reads the section's heading of a thread: named, none, or not told", () => {
+    const heading = (anchor: Record<string, unknown>) =>
+      readThread({ ...THREAD, anchor: { ...THREAD.anchor, ...anchor } })?.anchor
+        .heading;
+    expect(heading({ heading: "Rollout" })).toBe("Rollout");
+    expect(heading({ heading: null })).toBeNull();
+    expect(heading({})).toBeUndefined();
+  });
+
   it("reads an unknown anchor state as text_changed, which never paints", () => {
     expect(
       readThread({ ...THREAD, anchor: { ...THREAD.anchor, state: "odd" } })
@@ -389,13 +398,14 @@ describe("calls", () => {
         },
       ],
     });
-    const found = await searchReflections("eng", {
-      query: "night",
-      mode: "semantic",
-      page: 2,
-    });
+    const found = await searchReflections(
+      "eng",
+      { query: "night", mode: "semantic", page: 2 },
+      false,
+    );
     expect(apiMock).toHaveBeenCalledWith(
       "/domains/eng/reflection/search?q=night&limit=20&search_type=semantic&page=2",
+      {},
     );
     expect(found).toMatchObject({
       mode: "text",
@@ -412,9 +422,10 @@ describe("calls", () => {
       retired: false,
     });
     // The default mode and the first page are left out of the address.
-    await searchReflections("eng", { query: "night" });
+    await searchReflections("eng", { query: "night" }, true);
     expect(apiMock).toHaveBeenLastCalledWith(
       "/domains/eng/reflection/search?q=night&limit=20",
+      { headers: { "X-Crystalline-Opened": "1" } },
     );
   });
 

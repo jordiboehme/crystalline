@@ -1,18 +1,25 @@
 import { describe, expect, it } from "vitest";
 
 import { LIFT_RIDE_MS } from "../timing";
-import type { DoorSound } from "./cues";
+import type { DoorSound, PropSound } from "./cues";
 import {
   doorPatch,
+  escapePatch,
   faultPatch,
   gravityPatch,
   hatchPatch,
+  hoverPatch,
+  hoverStartPatch,
+  klaxonPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
 } from "./effects";
-import { patchLength, valueAt, type Patch, type Voice } from "./patch";
+import { FLASH_RISE_S } from "../render/flash";
+import { midiHz, patchLength, valueAt, type Patch, type Voice } from "./patch";
+import { FIVE_TONES } from "./signature";
 
 const DOORS: readonly DoorSound[] = [
   "sliding",
@@ -21,6 +28,15 @@ const DOORS: readonly DoorSound[] = [
   "exit",
   "box",
 ];
+const PROPS = Object.keys({
+  cloud: true,
+  "blade-out": true,
+  "blade-in": true,
+  gun: true,
+  pack: true,
+  tower: true,
+  handheld: true,
+} satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
 /** Every one-shot and the ride's two phases, as the director plays them. */
@@ -34,11 +50,18 @@ function everyEffect(): Patch[] {
     hatchPatch(),
     gravityPatch(true),
     gravityPatch(false),
+    hoverPatch(),
+    hoverStartPatch(true),
+    hoverStartPatch(false),
+    ...PROPS.map(propPatch),
     portalPatch(),
     terminalPatch(),
     ...WAYS.flatMap((w) => [1, 2, 3].map((run) => faultPatch(w, run))),
     ridePatch("depart"),
     ridePatch("arrive"),
+    escapePatch(true),
+    escapePatch(false),
+    klaxonPatch(),
   ];
 }
 
@@ -129,5 +152,228 @@ describe("effects", () => {
     expect(valueAt(down.pitch, 0)).toBeLessThan(100);
     expect(valueAt(up.pitch, 0.35)).toBeGreaterThan(valueAt(up.pitch, 0));
     expect(down.gain).toBeGreaterThan(up.gain);
+  });
+
+  // Mutation caught: one sound for both ways of a blade, a hum that does not
+  // follow the blade, a loop left running, an edge as long as the hum.
+  it("hums up as a blade comes out and down as it goes in, with a short edge of noise", () => {
+    const [out, back] = [propPatch("blade-out"), propPatch("blade-in")];
+    for (const [patch, rises] of [
+      [out, true],
+      [back, false],
+    ] as const) {
+      expect(patch.loop).not.toBe(true);
+      expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
+      const hums = patch.voices.filter((v) => v.wave !== "noise");
+      expect(hums.length).toBeGreaterThan(0);
+      for (const v of hums) {
+        const [from, to] = [valueAt(v.pitch, 0), valueAt(v.pitch, 0.6)];
+        expect(to > from).toBe(rises);
+        expect(Math.max(from, to)).toBeLessThan(260);
+      }
+      const edge = patch.voices.filter((v) => v.wave === "noise");
+      expect(edge).toHaveLength(1);
+      expect(edge[0]!.length + edge[0]!.env.r).toBeLessThan(0.4);
+    }
+  });
+
+  // Mutation caught: a whoosh that starts with a click, stays as bright as it
+  // began (it does not move off) or is over long before the cloud is.
+  it("lets the cloud's whoosh swell softly, then dull and fade as it moves off", () => {
+    const cloud = propPatch("cloud");
+    expect(cloud.loop).not.toBe(true);
+    expect(patchLength(cloud)).toBeGreaterThan(3);
+    expect(patchLength(cloud)).toBeLessThanOrEqual(5);
+    for (const v of cloud.voices) {
+      expect(v.wave).toBe("noise");
+      expect(v.env.a).toBeGreaterThanOrEqual(0.2);
+      expect(v.env.r).toBeGreaterThan(1);
+      const cutoff = v.filter!.cutoff;
+      const top = Math.max(...cutoff.map((s) => s.value));
+      expect(valueAt(cutoff, 0)).toBeLessThan(top);
+      expect(valueAt(cutoff, 5)).toBeLessThan(top / 2);
+    }
+  });
+
+  // Mutations caught: a shot with no charge before it or no tail after it,
+  // the thud late against the flash, a sound that drags on or loops.
+  it("charges low, thuds with the flash and falls away, in under 2 s", () => {
+    const gun = propPatch("gun");
+    expect(gun.loop).not.toBe(true);
+    expect(patchLength(gun)).toBeGreaterThan(1);
+    expect(patchLength(gun)).toBeLessThan(2);
+    const hz = (v: Voice, t: number) => valueAt(v.pitch, t);
+    const pitched = gun.voices.filter((v) => v.wave !== "noise");
+    const charge = pitched.filter((v) => v.at === 0);
+    const after = pitched.filter((v) => v.at > 0);
+    expect(charge.length).toBeGreaterThan(0);
+    for (const v of charge) {
+      expect(hz(v, v.length)).toBeGreaterThan(hz(v, 0));
+      expect(Math.max(hz(v, 0), hz(v, v.length))).toBeLessThan(300);
+    }
+    // The thud: low, sharp and on the flash's peak.
+    const thud = after.find((v) => v.env.a <= 0.01 && hz(v, v.at) < 200);
+    expect(thud?.at).toBe(FLASH_RISE_S);
+    // The tail: starts no earlier than the thud, falls and outlasts it.
+    const tail = after.find((v) => v.length > 0.5);
+    expect(tail?.at).toBeGreaterThanOrEqual(thud!.at);
+    expect(hz(tail!, tail!.at + tail!.length)).toBeLessThan(
+      hz(tail!, tail!.at) / 2,
+    );
+  });
+
+  // Mutations caught: a power-on that starts low, or never gets down to the
+  // rumble, or has a high voice left at its end.
+  it("powers the pack on from high up down to a rumble", () => {
+    const pack = propPatch("pack");
+    expect(pack.loop).not.toBe(true);
+    const steps = (v: Voice) =>
+      v.wave === "noise" ? v.filter!.cutoff : v.pitch;
+    const first = pack.voices.filter((v) => v.at === 0);
+    expect(Math.max(...first.map((v) => valueAt(steps(v), 0)))).toBeGreaterThan(
+      1000,
+    );
+    for (const v of pack.voices)
+      expect(valueAt(steps(v), patchLength(pack))).toBeLessThan(60);
+    // The fall is heard from the start, and the rumble lasts.
+    expect(patchLength(pack)).toBeGreaterThan(2);
+  });
+
+  // Mutations caught: a count with no beep before or after it, uneven ticks,
+  // too few of them, or a tick as long as a beep.
+  it("beeps the tower once, counts its memory in even ticks and beeps again", () => {
+    const voices = [...propPatch("tower").voices].sort((a, b) => a.at - b.at);
+    const [beep, last] = [voices[0]!, voices.at(-1)!];
+    const ticks = voices.slice(1, -1);
+    expect(ticks.length).toBeGreaterThanOrEqual(12);
+    const gap = ticks[1]!.at - ticks[0]!.at;
+    expect(gap).toBeGreaterThan(0.04);
+    for (const [i, tick] of ticks.entries()) {
+      expect(tick.at).toBeCloseTo(ticks[0]!.at + i * gap, 9);
+      expect({ ...tick, at: 0 }).toEqual({ ...ticks[0]!, at: 0 });
+      expect(tick.length).toBeLessThan(gap);
+    }
+    for (const v of [beep, last]) {
+      expect(v.wave).not.toBe("noise");
+      expect(v.length).toBeGreaterThan(ticks[0]!.length * 3);
+    }
+    expect(ticks[0]!.at).toBeGreaterThan(beep.at + beep.length);
+    expect(last.at).toBeGreaterThan(ticks.at(-1)!.at + gap / 2);
+  });
+
+  // Mutations caught: a third note, the two at once, or notes borrowed from
+  // the five tones.
+  it("starts the handheld with two notes of its own", () => {
+    const patch = propPatch("handheld");
+    const starts = [...new Set(patch.voices.map((v) => v.at))];
+    expect(starts).toHaveLength(2);
+    const notes = starts.map((at) => {
+      const voices = patch.voices.filter((v) => v.at === at);
+      const hz = new Set(voices.map((v) => Math.round(valueAt(v.pitch, at))));
+      expect(hz.size).toBe(1);
+      return [...hz][0]!;
+    });
+    const tones = FIVE_TONES.map((n) => Math.round(midiHz(n)));
+    for (const hz of notes) {
+      expect(tones).not.toContain(hz);
+      for (const v of patch.voices) expect(v.pitch).toHaveLength(1);
+    }
+    expect(notes[0]).not.toBe(notes[1]);
+    // Not the octave leap, and not a fourth, that start-up chimes are known by.
+    const semitones = 12 * Math.log2(notes[1]! / notes[0]!);
+    for (const known of [12, 5])
+      expect(Math.abs(Math.abs(semitones) - known)).toBeGreaterThan(0.5);
+    expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
+  });
+
+  // Mutation caught: a hum that ends, one voice alone or two in tune (a
+  // flat tone that tires), a beat fast enough to hear as a wobble, or a
+  // seam: noise from the looping buffer, a step that comes late.
+  it("holds the board's hum as two low sines that beat slowly, with no seam", () => {
+    const hum = hoverPatch();
+    expect(hum.loop).toBe(true);
+    expect(hum.voices.map((v) => v.wave)).toEqual(["sine", "sine"]);
+    const hz = hum.voices.map((v) => {
+      expect(v.pitch).toHaveLength(1);
+      expect(v.at).toBe(0);
+      return v.pitch[0]!.value;
+    });
+    for (const f of hz) {
+      expect(f).toBeGreaterThan(80);
+      expect(f).toBeLessThan(130);
+    }
+    const beat = Math.abs(hz[0]! - hz[1]!);
+    expect(beat).toBeGreaterThan(0.2);
+    expect(beat).toBeLessThan(0.6);
+    // Unequal, so the beat swells and never falls silent; and softer than
+    // a footstep even where the two add up.
+    const [a, b] = hum.voices.map((v) => v.gain);
+    expect(a!).toBeGreaterThan(b! * 1.4);
+    expect(a! + b!).toBeLessThan(stepPatch(0, false, 0).voices[0]!.gain);
+  });
+
+  // Mutation caught: one swell for both ways, or a sound longer than the
+  // rise it goes with.
+  it("swells up onto the board and down off it, in a short soft sound", () => {
+    const up = hoverStartPatch(true);
+    const down = hoverStartPatch(false);
+    for (const p of [up, down]) {
+      expect(p.loop).not.toBe(true);
+      expect(patchLength(p)).toBeLessThanOrEqual(1);
+      // Soft: no voice starts at once.
+      for (const v of p.voices) expect(v.env.a).toBeGreaterThanOrEqual(0.08);
+    }
+    const end = 0.5;
+    const [rise, fall] = [thump(up).pitch, thump(down).pitch];
+    expect(valueAt(rise, end)).toBeGreaterThan(valueAt(rise, 0));
+    expect(valueAt(fall, end)).toBeLessThan(valueAt(fall, 0));
+    // The rise ends on the hum's pitch and the fall starts from it.
+    const hz = hoverPatch().voices[0]!.pitch[0]!.value;
+    expect(valueAt(rise, end)).toBeCloseTo(hz, 6);
+    expect(valueAt(fall, 0)).toBeCloseTo(hz, 6);
+  });
+});
+
+describe("the escape hatch", () => {
+  // Mutation caught: one patch for both ways, or one that runs on.
+  it("opens with a latch and a rush of air that falls, and shuts with a thud", () => {
+    const open = escapePatch(true);
+    const close = escapePatch(false);
+    for (const p of [open, close]) {
+      expect(p.loop).toBeUndefined();
+      expect(patchLength(p)).toBeLessThanOrEqual(2);
+    }
+    expect(open.voices).not.toEqual(close.voices);
+    const air = open.voices.find(
+      (v) => v.wave === "noise" && v.filter?.type === "bandpass",
+    )!;
+    const band = air.filter!.cutoff;
+    expect(band.at(-1)!.value).toBeLessThan(band[0]!.value / 4);
+    expect(air.length).toBeGreaterThan(0.5);
+    // The thud is low, and lands as the lid meets the wall.
+    const thud = close.voices.find((v) => v.wave === "sine")!;
+    expect(thud.pitch[0]!.value).toBeLessThan(90);
+    // Mutation caught: the thud louder than it was tuned to be.
+    expect(thud.gain).toBe(0.5);
+    expect(thud.at).toBeGreaterThan(0.15);
+    expect(thud.at).toBeLessThan(0.3);
+  });
+
+  // Mutation caught: a klaxon that plays once, a sharp attack, or one as
+  // loud as the steps.
+  it("loops two rising tones every 0.6 s, soft and without a sharp edge", () => {
+    const klaxon = klaxonPatch();
+    expect(klaxon.loop).toBe(true);
+    const [low, high, ...more] = klaxon.voices;
+    expect(more).toEqual([]);
+    expect(high!.pitch[0]!.value).toBeGreaterThan(low!.pitch[0]!.value);
+    expect([low!.at, high!.at]).toEqual([0, 0.3]);
+    const step = Math.max(...stepPatch(0, false, 0).voices.map((v) => v.gain));
+    for (const v of klaxon.voices) {
+      // A swell every 0.6 s: the two take turns.
+      expect(v.tremolo).toEqual({ rate: 1 / 0.6, depth: 1 });
+      expect(v.env.a).toBeGreaterThanOrEqual(0.1);
+      expect(v.gain).toBeLessThan(step / 2);
+    }
   });
 });

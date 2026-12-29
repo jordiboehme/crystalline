@@ -1,6 +1,6 @@
 //! The store factory: open the configured backend as a [`Store`] trait object.
 //!
-//! The engine and the CLI hold `Arc<Mutex<dyn Store>>` rather than a concrete
+//! The engine and the CLI hold `Arc<StoreLock<dyn Store>>` rather than a concrete
 //! type, so which backend they talk to is a runtime decision driven by the
 //! `database` config block. This module is the single place that decision is
 //! made. The Turso arm reproduces the historical open behaviour exactly (the
@@ -12,16 +12,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crystalline_core::config::{self, DatabaseBackend, DatabaseConfig};
-use tokio::sync::Mutex;
 
 use crate::error::{IndexError, Result};
 #[cfg(feature = "postgres")]
 use crate::postgres::PgSessionOptions;
 use crate::store::Store;
+use crate::store_lock::StoreLock;
 use crate::turso::TursoStore;
 
 /// Open (creating if needed) the storage backend named by `cfg` as a boxed
-/// [`Store`], behind the same `tokio::sync::Mutex` the engine serializes all
+/// [`Store`], behind the same [`StoreLock`] the engine serializes all
 /// access through.
 ///
 /// - `db_override` is the `--db` flag: when present it wins for the Turso
@@ -39,7 +39,7 @@ pub async fn open_store(
     cfg: &DatabaseConfig,
     db_override: Option<&Path>,
     resilient: bool,
-) -> Result<Arc<Mutex<dyn Store>>> {
+) -> Result<Arc<StoreLock<dyn Store>>> {
     #[cfg(feature = "postgres")]
     {
         open_store_with(cfg, db_override, resilient, &PgSessionOptions::default()).await
@@ -67,7 +67,7 @@ pub async fn open_store_with(
     db_override: Option<&Path>,
     resilient: bool,
     opts: &PgSessionOptions,
-) -> Result<Arc<Mutex<dyn Store>>> {
+) -> Result<Arc<StoreLock<dyn Store>>> {
     open_store_in(
         cfg,
         db_override,
@@ -90,7 +90,7 @@ async fn open_store_in(
     resilient: bool,
     fence: Option<&config::WriteFence>,
     opts: &PgSessionOptions,
-) -> Result<Arc<Mutex<dyn Store>>> {
+) -> Result<Arc<StoreLock<dyn Store>>> {
     cfg.validate()
         .map_err(|e| IndexError::Invalid(e.to_string()))?;
     match cfg.backend {
@@ -118,7 +118,7 @@ async fn open_store_in(
                 TursoStore::open(&path).await?
             };
             // Unsize the concrete store into the trait object the callers hold.
-            let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+            let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
             Ok(store)
         }
         // Boxed so the caller's future is not sized for the sqlx open and
@@ -138,7 +138,7 @@ async fn open_postgres(
     cfg: &DatabaseConfig,
     resilient: bool,
     opts: &PgSessionOptions,
-) -> Result<Arc<Mutex<dyn Store>>> {
+) -> Result<Arc<StoreLock<dyn Store>>> {
     let _ = resilient;
     let target = crate::postgres::PgTarget::from_config(cfg)?;
     let store = crate::postgres::PostgresStore::build_with(
@@ -147,7 +147,7 @@ async fn open_postgres(
         opts,
     )
     .await?;
-    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
     Ok(store)
 }
 
@@ -159,7 +159,7 @@ async fn open_postgres(
     _cfg: &DatabaseConfig,
     _resilient: bool,
     _opts: &PgSessionOptions,
-) -> Result<Arc<Mutex<dyn Store>>> {
+) -> Result<Arc<StoreLock<dyn Store>>> {
     Err(IndexError::Unsupported(
         "this build has no postgres backend; rebuild with the postgres feature \
          or use backend: turso"

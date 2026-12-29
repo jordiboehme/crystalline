@@ -39,6 +39,7 @@
  * which is nearly every page.
  */
 
+import { isMissing } from "../api/client";
 import { usePageTitle } from "../usePageTitle";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Download, FolderInput, Link2 } from "lucide-react";
@@ -55,7 +56,6 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { discardChanges, refusalSentence } from "../api/admin";
 import { conflictOf, saveEngram } from "../api/writes";
-import { ApiProblem } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail } from "../api/engram";
@@ -81,6 +81,7 @@ import { ChangeDialog } from "../components/ChangeDialog";
 import { CopyAddress, DetailsPanel } from "../components/DetailsPanel";
 import { DiscardConfirm } from "../components/DiscardConfirm";
 import { EngramActions, documentSlug } from "../components/EngramActions";
+import { EngramNotFound } from "../components/EngramNotFound";
 import type { EngramActionHandlers } from "../components/EngramActions";
 import { LifecycleBanner } from "../components/LifecycleBanner";
 import type { LifecycleLink } from "../components/LifecycleBanner";
@@ -123,6 +124,8 @@ import { useRecentChange } from "../events/recent";
 import { useHoldPlace, useScrollKeeper } from "../events/useScrollKeeper";
 import { actorLogin, formatActor, plural } from "../format";
 import { useFullWidth } from "../layoutWidth";
+import { followsMove, isOpening, useFollowsMove } from "../opened";
+import { endingError } from "../keptRead";
 import { useWide } from "../useWide";
 import {
   editRoute,
@@ -138,7 +141,9 @@ import type { WikilinkResolver } from "../wikilinks";
 import { buildWikilinkResolver, innerOf, referenceState } from "../wikilinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { PageUnread } from "../components/PageUnread";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** Where the neighborhood section writes down whether it was left open. */
 const GRAPH_SECTION_KEY = "fluid.section.graph";
@@ -179,6 +184,7 @@ export default function EngramPage() {
   const followedFrom = arrival?.followedFrom ?? null;
   const [retiring, setRetiring] = useState(false);
   const [moving, setMoving] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   // What the chip beside the title opened: the diff, the share dialog about
   // this one file, and the strip asking before anything is put back.
   const [viewingChange, setViewingChange] = useState(false);
@@ -209,9 +215,19 @@ export default function EngramPage() {
     queryFn: fetchDomains,
   });
 
+  const detailKey = engramDetailKey(domain, permalink);
+  // A page that moved is the page the reader had open, not a new one.
+  const following = useFollowsMove(
+    followedFrom !== null || followsMove(arrival),
+  );
   const detail = useQuery({
-    queryKey: engramDetailKey(domain, permalink),
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryKey: detailKey,
+    queryFn: () =>
+      fetchEngramDetail(
+        domain,
+        permalink,
+        !following && isOpening(queryClient, detailKey),
+      ),
     placeholderData: (previous, previousQuery) =>
       followedFrom !== null &&
       previousQuery?.queryKey[1] === domain &&
@@ -479,7 +495,7 @@ export default function EngramPage() {
    * a discarded draft - there is no page left to return to, so the reader
    * lands on the domain and the landing says what happened.
    */
-  const discard = useMutation({
+  const discard = useMutationOnce({
     mutationFn: () =>
       discardChanges(domain, [
         { path: changePath, sha: loaded?.checksum ?? null },
@@ -547,15 +563,22 @@ export default function EngramPage() {
   const inRail = wide && large && !fullWidth;
   const inDisclosure = wide && !inRail && outlineNode !== null;
 
-  usePageTitle(detail.error ? null : detail.data?.title);
-  if (isMissing(detail.error)) {
+  // Any other failure of a later read leaves the page, and what is being
+  // written in a dialog on it, where they are, with the failure above the text.
+  const ending = endingError(detail);
+  usePageTitle(ending ? null : detail.data?.title);
+  // A notice that comes or goes above the text does not move the text.
+  useHoldPlace(() => bodyRef.current, detail.error !== null);
+  if (isMissing(ending)) {
     return <EngramNotFound domain={domain} permalink={permalink} />;
   }
-  if (detail.error) {
+  if (ending) {
     return (
-      <ProblemNotice
-        error={detail.error}
-        className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+      <PageUnread
+        domain={domain}
+        path={permalink}
+        error={ending}
+        asks="engram"
       />
     );
   }
@@ -699,7 +722,7 @@ export default function EngramPage() {
               domain's MANIFEST can be neither moved nor retired, so it gets
               the utilities only.
             */}
-            <MoreActions>
+            <MoreActions triggerRef={moreRef}>
               <ActionItem
                 label="Share link"
                 icon={Link2}
@@ -752,7 +775,7 @@ export default function EngramPage() {
           it back - hangs off the same fact, and that fact is the chip.
         */}
         <div className="flex flex-wrap items-center gap-3">
-          <h1 id="engram-title" className="text-display">
+          <h1 id="engram-title" className="text-display wrap-anywhere">
             {engram.title}
           </h1>
           {domainLocked && <DomainLockChip />}
@@ -819,7 +842,7 @@ export default function EngramPage() {
           description !== null) && (
           <p
             aria-label="About this engram"
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm wrap-anywhere text-ink-3"
           >
             {engram.frontmatter.status !== null && (
               <Chip variant={statusVariant(engram.frontmatter.status)}>
@@ -917,6 +940,7 @@ export default function EngramPage() {
           "supersedes",
           "superseded_by",
         )}
+        successorUnread={graph.data === undefined && graph.error !== null}
       />
 
       {/*
@@ -932,7 +956,7 @@ export default function EngramPage() {
       */}
       <div
         data-print-column=""
-        className={`grid gap-8 ${
+        className={`grid grid-cols-[minmax(0,1fr)] gap-8 ${
           fullWidth ? "" : "lg:grid-cols-[minmax(0,1fr)_18.75rem] lg:gap-14"
         }`}
       >
@@ -948,6 +972,12 @@ export default function EngramPage() {
                 <PageOutline headings={outline} label={false} />
               </div>
             </details>
+          )}
+          {detail.error !== null && (
+            <ProblemNotice
+              error={detail.error}
+              className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 print:hidden dark:bg-red-950 dark:text-red-200"
+            />
           )}
           <article ref={bodyRef} aria-labelledby="engram-title">
             {/*
@@ -1072,8 +1102,9 @@ export default function EngramPage() {
       </div>
       {retiring && (
         <RetireDialog
+          opener={moreRef}
           engram={engram}
-          backlinks={backlinks}
+          backlinks={graph.data ? backlinks : graph.error}
           canDelete={!keepsManifest}
           onClose={() => {
             setRetiring(false);
@@ -1082,7 +1113,9 @@ export default function EngramPage() {
       )}
       {moving && (
         <MoveDialog
+          opener={moreRef}
           engram={engram}
+          domainsError={domains.data ? null : domains.error}
           domains={(domains.data?.domains ?? [])
             .filter(
               (entry) => !entry.writeBlocked || entry.name === engram.domain,
@@ -1100,6 +1133,7 @@ export default function EngramPage() {
       )}
       {viewingChange && (
         <ChangeDialog
+          opener={chip}
           domain={engram.domain}
           path={changePath}
           onClose={() => {
@@ -1109,6 +1143,7 @@ export default function EngramPage() {
       )}
       {sharingThis && (
         <ShareDialog
+          opener={chip}
           domain={engram.domain}
           only={[changePath]}
           onClose={() => {
@@ -1231,30 +1266,6 @@ function GraphSection({
   );
 }
 
-/** The wrong-address screen, which is not the same thing as an empty engram. */
-function EngramNotFound({
-  domain,
-  permalink,
-}: {
-  domain: string;
-  permalink: string;
-}) {
-  return (
-    <div className="flex flex-col items-start gap-3">
-      <h1 className="text-xl font-semibold">Engram not found</h1>
-      <p className="text-sm">
-        No engram at {`"${permalink}"`} in {`"${domain}"`}.
-      </p>
-      <Link
-        to={engramsRoute(domain)}
-        className="text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
-      >
-        See what {domain} does hold
-      </Link>
-    </div>
-  );
-}
-
 /** How long the status line stays after a change. A newer one resets it. */
 export const RECENT_CHANGE_MS = 60_000;
 
@@ -1339,9 +1350,4 @@ function recentChangeText(change: RecentChange): string {
   return change.actor
     ? `${verb} by ${formatActor(change.actor, change.actorDisplay, change.actorAgent)}`
     : verb;
-}
-
-/** Whether this failure is the server saying there is nothing at that address. */
-function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
 }

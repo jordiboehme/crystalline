@@ -310,8 +310,13 @@ describe("the hangar deck (M3 C13 to C18)", () => {
 
   it("hangs nothing on the bay door or a gantry leg's wall edge", () => {
     // Mutation caught: the bay door's span or the leg edges left in the
-    // free edges (a pipe run, a sign or a smear across the bay door).
-    const room = hangarRoom();
+    // free edges (a pipe run, a sign or a smear across the bay door). The
+    // golden hangar's heroes stand free of the walls since GAME_VERSION 5,
+    // so this is the first hangar beside it with a hero on a wall edge.
+    const room = generateDeck(
+      { ...CANNED_HANGAR, folder: `${CANNED_HANGAR.folder}-62` },
+      0,
+    );
     const hangar = room.hangar;
     if (hangar === undefined) throw new Error("no hangar");
     const kept = [

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crystalline_core::config::ReviewMode;
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::ReviewModeConfirm;
 use crystalline_service::engine::PolicyEdit;
 use crystalline_service::engine::read_only_sentence;
@@ -15,7 +15,6 @@ use crystalline_service::params::{
     WriteParams,
 };
 use crystalline_service::{Engine, EngineError, Scope};
-use tokio::sync::Mutex;
 
 pub(crate) const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\n## Part\n\n- [fact] a fact about alpha #eng\n- [fact] a second fact about alpha #eng\n- [fact] a third fact about alpha #eng\n";
 
@@ -49,7 +48,7 @@ pub(crate) async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

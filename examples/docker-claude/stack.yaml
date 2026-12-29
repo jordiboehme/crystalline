@@ -1,0 +1,120 @@
+# The example of compose.yaml for a Docker Swarm. Read the comments there
+# first, they are not repeated here.
+#
+# 1. A Swarm does not build. Build the runner image, push it to your registry
+#    and name it in RUNNER_IMAGE below:
+#      docker build -t registry.example.com/crystalline-runner:0.42.0 ../runner
+#      docker push registry.example.com/crystalline-runner:0.42.0
+# 2. Put the two tokens into the Swarm's secrets. `-` reads the token from the
+#    keyboard: paste it, press Enter and then Ctrl-D.
+#      docker secret create crystalline-token -
+#      docker secret create claude-token -
+# 3. `docker stack deploy` ignores `security_opt`. So set
+#    "no-new-privileges": true in /etc/docker/daemon.json on each node and
+#    restart Docker there.
+# 4. Start it, in this folder. `docker stack` does not read .env, so give the
+#    values here:
+#      CRYSTALLINE_HOST=crystalline.example.com \
+#      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.0 \
+#        docker stack deploy --with-registry-auth -c stack.yaml crystalline-loops
+#
+# A Swarm cannot change a secret or a config. For a new token, remove the stack
+# and the old secret, then create the secret again as in step 2 and deploy again
+# as in step 4:
+#      docker stack rm crystalline-loops
+#      docker secret rm claude-token
+# For a new squid.conf, remove the stack and deploy again.
+
+x-runner: &runner
+  image: ${RUNNER_IMAGE:?set RUNNER_IMAGE to the runner image in your registry}
+  networks: [inside]
+  environment:
+    CRYSTALLINE_REMOTE_URL: https://${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST}${CRYSTALLINE_PATH:-}
+    CRYSTALLINE_PATH: ${CRYSTALLINE_PATH:-}
+    CRYSTALLINE_REMOTE_TOKEN_FILE: /run/secrets/crystalline-token
+    CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/claude-token
+    HTTPS_PROXY: http://proxy:3128
+    CLAUDE_CODE_PROXY_RESOLVES_HOSTS: "1"
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    DISABLE_UPDATES: "1"
+    CLAUDE_CODE_DISABLE_ARTIFACT: "1"
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false"
+    HOME: /tmp
+    XDG_CONFIG_HOME: /tmp/config
+    XDG_STATE_HOME: /tmp/state
+    XDG_CACHE_HOME: /tmp/cache
+  secrets: [crystalline-token, claude-token]
+  init: true
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  # `docker stack deploy` ignores the short form `tmpfs:` and the owner and mode
+  # of a memory folder. So everything the runner writes goes to /tmp, which
+  # every user may write to.
+  volumes:
+    - type: tmpfs
+      target: /tmp
+  stop_grace_period: 30s
+  # One runner per loop, also during an update.
+  deploy: &deploy
+    replicas: 1
+    update_config:
+      order: stop-first
+    resources:
+      limits:
+        memory: 2g
+        pids: 256
+
+services:
+  reflect:
+    <<: *runner
+    command: [crystalline-runner, reflect, --runner, docker, --max-items, "20"]
+
+  evolve:
+    <<: *runner
+    command: [crystalline-runner, evolve, --runner, docker, --max-items, "20"]
+
+  proxy:
+    image: ubuntu/squid:7.2-26.04_stable@sha256:70dc38bde1704c88ec1d8c1e05a915f88ea0530236468b53b19942aafa264698
+    entrypoint: ["/bin/sh", "/proxy-start.sh"]
+    environment:
+      CRYSTALLINE_HOST: ${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST}
+    configs:
+      - source: proxy-start
+        target: /proxy-start.sh
+      - source: squid
+        target: /etc/squid/squid.conf
+    networks: [inside, outside]
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - type: tmpfs
+        target: /tmp
+    deploy:
+      <<: *deploy
+      resources:
+        limits:
+          memory: 256m
+          pids: 64
+
+networks:
+  outside:
+    driver: overlay
+  # No way out. The traffic between two nodes is encrypted.
+  inside:
+    driver: overlay
+    internal: true
+    driver_opts:
+      encrypted: "true"
+
+configs:
+  proxy-start:
+    file: ./proxy-start.sh
+  squid:
+    file: ./squid.conf
+
+secrets:
+  crystalline-token:
+    external: true
+  claude-token:
+    external: true

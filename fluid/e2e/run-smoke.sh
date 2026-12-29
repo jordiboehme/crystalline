@@ -169,7 +169,7 @@ if [ -z "$bin" ]; then
     done
 fi
 if [ -z "$bin" ] || [ ! -x "$bin" ]; then
-    echo "smoke: no crystalline binary; run 'cargo build -p crystalline' or set CRYSTALLINE_BIN" >&2
+    echo "smoke: no crystalline binary; run 'cargo build --workspace' or set CRYSTALLINE_BIN" >&2
     exit 1
 fi
 

@@ -19,7 +19,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { DraftConflict } from "../api/admin";
 import { draftConflictsKey, fetchDraftConflicts } from "../api/admin";
@@ -36,13 +36,13 @@ const SHOWN = 8;
  * amber-100 is 6.41:1 and amber-300 on amber-950 is 10.37:1.
  */
 const NOTICE_CLASSES =
-  "flex flex-col gap-1 rounded-lg bg-amber-100 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300";
+  "flex flex-col gap-1 rounded-lg bg-amber-100 px-4 py-3 text-sm wrap-anywhere text-amber-800 dark:bg-amber-950 dark:text-amber-300";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
   "rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
-const PATH_CLASSES = `font-mono underline ${FOCUS_RING}`;
+const PATH_CLASSES = `text-left font-mono underline ${FOCUS_RING}`;
 
 export function DraftConflictsNotice({
   domain,
@@ -50,6 +50,8 @@ export function DraftConflictsNotice({
   domain: string;
 }): ReactElement | null {
   const [open, setOpen] = useState<DraftConflict | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const notice = useRef<HTMLElement | null>(null);
   // No retry: every refusal here is immediate and final.
   const drafts = useQuery({
     queryKey: draftConflictsKey(domain),
@@ -79,7 +81,8 @@ export function DraftConflictsNotice({
       <button
         key={conflict.id}
         type="button"
-        onClick={() => {
+        onClick={(event) => {
+          opener.current = event.currentTarget;
           setOpen(conflict);
         }}
         className={PATH_CLASSES}
@@ -91,7 +94,7 @@ export function DraftConflictsNotice({
 
   const [only] = conflicts;
   return (
-    <section aria-label="Your drafts" className={NOTICE_CLASSES}>
+    <section ref={notice} aria-label="Your drafts" className={NOTICE_CLASSES}>
       {problem !== null && (
         <ProblemNotice error={problem} className={ALERT_CLASSES} />
       )}
@@ -127,6 +130,13 @@ export function DraftConflictsNotice({
       ))}
       {open !== null && (
         <ConflictDialog
+          opener={opener}
+          // With nothing left to settle the notice goes away as well.
+          otherwise={
+            conflicts.some((conflict) => conflict.id !== open.id)
+              ? notice
+              : undefined
+          }
           domain={domain}
           conflictId={open.id}
           draft={{

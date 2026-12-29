@@ -10,6 +10,7 @@ import {
   TOGGLE,
   Tooltips,
   statusVariant,
+  waiting,
 } from "./primitives";
 
 /**
@@ -20,6 +21,32 @@ import {
 const TOOLTIP_TIMEOUT_MS = 2000;
 
 describe("primitives", () => {
+  test("waiting() sets aria-disabled only while something runs", () => {
+    expect(waiting(true)).toEqual({ "aria-disabled": true });
+    expect(waiting(false)).toEqual({});
+  });
+
+  test("every button tier has a face for waiting", () => {
+    for (const face of Object.values(BUTTON)) {
+      expect(face).toContain("aria-disabled:opacity-50");
+      expect(face).toContain("aria-disabled:cursor-default");
+      expect(face).toMatch(/(^| )aria-disabled:hover:bg-/);
+      expect(face).toMatch(/ dark:aria-disabled:hover:bg-/);
+    }
+  });
+
+  test("a primary that is not ready has one face, however it is off", () => {
+    for (const [off, on] of [
+      ["disabled:bg-slate-200", "data-off:bg-slate-200"],
+      ["disabled:text-slate-500", "data-off:text-slate-500"],
+      ["dark:disabled:bg-slate-800", "dark:data-off:bg-slate-800"],
+    ]) {
+      expect(BUTTON.primary.split(" ")).toContain(off);
+      expect(BUTTON.primary.split(" ")).toContain(on);
+    }
+    expect(BUTTON.primary).toContain("data-off:opacity-100");
+  });
+
   test("an icon button is named for the screen reader and the pointer", async () => {
     render(<IconButton label="Copy address" icon={Gem} />, {
       wrapper: Tooltips,

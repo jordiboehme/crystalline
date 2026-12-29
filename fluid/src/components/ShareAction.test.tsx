@@ -9,12 +9,24 @@
  * nothing on the screen could reach it.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SYNC_SUMMARY_KEY, syncStatusKey } from "../api/admin";
 import { ApiProblem, api } from "../api/client";
 import type { Role } from "../api/model";
+import { createQueryClient } from "../query/client";
+import SharePickerDialogBody from "./SharePickerDialogBody";
 import { acrossElements } from "../test/assert";
 import type { Answer } from "../test/harness";
 import {
@@ -353,6 +365,68 @@ describe("the top bar's share action", () => {
       expect(requested()).not.toContain("/sync");
     });
 
+    it("says a failed read and tries again on a press", async () => {
+      let broken = true;
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync" && broken
+          ? Promise.reject(new ApiProblem(500, "internal", "the read failed"))
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      broken = false;
+      const before = reads("/domains/eng/sync");
+      await userEvent.click(action);
+      expect(reads("/domains/eng/sync")).toBeGreaterThan(before);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(action).toHaveTextContent("2");
+      });
+    });
+
+    it("does not take a 404 the server did not write for no origin", async () => {
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync"
+          ? Promise.reject(
+              new ApiProblem(404, "Not Found", "Not Found", {}, false),
+            )
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      await userEvent.hover(await shareAction());
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "The changes in eng could not be read. Press to try again.",
+      );
+    });
+
+    it("offers nothing on a domain with no origin", async () => {
+      serveViewer({ may_share: true });
+      const served = apiMock.getMockImplementation()!;
+      apiMock.mockImplementation((path, init) =>
+        path === "/domains/eng/sync"
+          ? Promise.reject(new ApiProblem(404, "not found", "no origin"))
+          : served(path, init),
+      );
+      renderApp("/d/eng");
+      await screen.findByRole("heading", { level: 1 });
+      await waitFor(() => {
+        expect(requested()).toContain("/domains/eng/sync");
+        expect(
+          screen.queryByRole("button", { name: "Share changes" }),
+        ).toBeNull();
+      });
+    });
+
     it("offers a GitHub reader nothing", async () => {
       serveViewer({ may_share: false, read_only: true });
       renderApp("/d/eng");
@@ -429,6 +503,45 @@ describe("the top bar's share action", () => {
     expect(
       screen.queryByRole("dialog", { name: "Share from a domain" }),
     ).toBeNull();
+  });
+
+  it("gives the focus back to the button, from the picker and from what it opens", async () => {
+    serve({
+      "/settings/github": () => githubStatus(),
+      "/sync": () => summaryResponse([summaryEntry("ops", 2)]),
+      "/domains/ops/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 2 new engrams from ops",
+        changes: [{ path: "notes/a.md", kind: "added" }],
+      }),
+    });
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const action = await shareAction();
+    await waitFor(() => {
+      expect(action).toHaveAttribute("aria-disabled", "false");
+    });
+    for (const pick of [false, true]) {
+      // As in Safari, which gives a clicked button no focus.
+      screen.getByRole("main").focus();
+      fireEvent.click(action);
+      const picker = await screen.findByRole("dialog", {
+        name: "Share from a domain",
+      });
+      if (pick) {
+        await userEvent.click(
+          within(picker).getByRole("button", {
+            name: "ops - 2 pending changes",
+          }),
+        );
+        await screen.findByRole("dialog", { name: "Share changes" });
+      }
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => {
+        expect(action).toHaveFocus();
+      });
+    }
   });
 
   it("stops reading the picked domain's status once the share has landed", async () => {
@@ -664,6 +777,188 @@ describe("the top bar's share action", () => {
     ).toHaveTextContent("Nothing to share");
   });
 
+  describe("a failed read, for an admin", () => {
+    const failed = () => {
+      throw new ApiProblem(500, "internal", "the read failed");
+    };
+
+    async function open(routes: Record<string, Answer>) {
+      serve({
+        "/settings/github": () => githubStatus(),
+        ...domainScreenRoutes("eng"),
+        ...routes,
+      });
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      return action;
+    }
+
+    const tooltip = (text: string) =>
+      waitFor(
+        () => {
+          expect(screen.getByRole("tooltip")).toHaveTextContent(text);
+        },
+        { timeout: 4000 },
+      );
+
+    it("says so where both reads failed, and reads both again", async () => {
+      const action = await open({
+        "/domains/eng/sync": failed,
+        "/sync": failed,
+      });
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+      const before = [reads("/domains/eng/sync"), reads("/sync")];
+      await userEvent.click(action);
+      await waitFor(() => {
+        expect(reads("/domains/eng/sync")).toBeGreaterThan(before[0]!);
+        expect(reads("/sync")).toBeGreaterThan(before[1]!);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }, 15000);
+
+    it("says so where only the domain failed and nothing else waits", async () => {
+      await open({
+        "/domains/eng/sync": failed,
+        "/sync": () => summaryResponse([summaryEntry("ops", 0)]),
+      });
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+    });
+
+    it("keeps the picker where the summary has changes", async () => {
+      const action = await open({
+        "/domains/eng/sync": failed,
+        "/sync": () => summaryResponse([summaryEntry("ops", 1)]),
+      });
+      await waitFor(() => {
+        expect(action).toHaveTextContent("1");
+      });
+      await userEvent.click(action);
+      expect(
+        await screen.findByRole("button", { name: "ops - 1 pending change" }),
+      ).toBeVisible();
+    });
+
+    it("does not say it is looking while a failed read runs again", async () => {
+      let hang = false;
+      const read = () =>
+        hang ? (new Promise(() => undefined) as never) : failed();
+      const action = await open({
+        "/domains/eng/sync": read,
+        "/sync": read,
+      });
+      await tooltip("The changes in eng could not be read.");
+      hang = true;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("The changes in eng could not be read.");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("Looking");
+    }, 15000);
+
+    it("offers to try again where the summary failed outside a domain", async () => {
+      serve({ "/settings/github": () => githubStatus(), "/sync": failed });
+      renderApp("/");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("the read failed. Press to try again.");
+      const before = reads("/sync");
+      await userEvent.click(action);
+      await waitFor(() => {
+        expect(reads("/sync")).toBeGreaterThan(before);
+      });
+    }, 15000);
+  });
+
+  describe("a refresh that failed over an earlier answer of nothing", () => {
+    /** The answer `ok` gives, until `broken` is set. */
+    function refreshable(ok: () => unknown) {
+      const state = { broken: false };
+      const answer: Answer = () => {
+        if (state.broken) {
+          throw new ApiProblem(500, "internal", "the read failed");
+        }
+        return ok();
+      };
+      return { state, answer };
+    }
+
+    const tooltip = (text: string) =>
+      waitFor(
+        () => {
+          expect(screen.getByRole("tooltip")).toHaveTextContent(text);
+        },
+        { timeout: 4000 },
+      );
+
+    async function refresh(
+      client: QueryClient,
+      queryKey: readonly unknown[],
+    ): Promise<void> {
+      await act(() => client.invalidateQueries({ queryKey }));
+    }
+
+    it("says so for a domain's own changes, until a read answers again", async () => {
+      const mounted = vi.spyOn(QueryClient.prototype, "mount");
+      const eng = refreshable(() => syncResponse({ local_changes: 0 }));
+      serve({
+        "/settings/github": () => githubStatus(),
+        "/domains/eng/sync": eng.answer,
+        "/sync": () => summaryResponse([summaryEntry("ops", 0)]),
+        ...domainScreenRoutes("eng"),
+      });
+      renderApp("/d/eng");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("Nothing to share in eng");
+
+      eng.state.broken = true;
+      const client = mounted.mock.contexts[0] as QueryClient;
+      await refresh(client, syncStatusKey("eng"));
+      await tooltip(
+        "The changes in eng could not be read. Press to try again.",
+      );
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      eng.state.broken = false;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("Nothing to share in eng");
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      mounted.mockRestore();
+    }, 15000);
+
+    it("says so for the instance, until a read answers again", async () => {
+      const mounted = vi.spyOn(QueryClient.prototype, "mount");
+      const all = refreshable(() => summaryResponse([summaryEntry("ops", 0)]));
+      serve({ "/settings/github": () => githubStatus(), "/sync": all.answer });
+      renderApp("/");
+      const action = await shareAction();
+      await userEvent.hover(action);
+      await tooltip("Nothing to share");
+
+      all.state.broken = true;
+      const client = mounted.mock.contexts[0] as QueryClient;
+      await refresh(client, SYNC_SUMMARY_KEY);
+      await tooltip("the read failed. Press to try again.");
+      expect(action).toHaveAttribute("aria-disabled", "false");
+
+      all.state.broken = false;
+      await userEvent.click(action);
+      await userEvent.unhover(action);
+      await userEvent.hover(action);
+      await tooltip("Nothing to share");
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      mounted.mockRestore();
+    }, 15000);
+  });
+
   it("falls back to the whole instance inside a domain with no origin", async () => {
     serve({
       "/settings/github": () => githubStatus(),
@@ -760,5 +1055,55 @@ describe("the top bar's share action", () => {
     // The palette has no disabled state, so an act that would refuse is not
     // offered in it at all - the button carries the reason instead.
     expect(screen.queryByRole("option", { name: "Share changes" })).toBeNull();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a share picker whose read failed", () => {
+  it("does not say there is nothing to share", async () => {
+    let fail = false;
+    const client = createQueryClient();
+    serve({
+      "/settings/github": () => githubStatus(),
+      "/sync": () =>
+        fail
+          ? broken()
+          : summaryResponse([summaryEntry("eng", 2), summaryEntry("ops", 1)]),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SharePickerDialogBody onPick={vi.fn()} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("eng");
+    fail = true;
+    await client.invalidateQueries();
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The changes could not be read.");
+    expect(within(dialog).getByText("eng")).toBeVisible();
+  });
+
+  it("says nothing about the changes before they are read", async () => {
+    serve({ "/sync": broken });
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SharePickerDialogBody onPick={vi.fn()} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText("Nothing to share.")).toBeNull();
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The changes could not be read.");
+    expect(within(dialog).queryByText("Nothing to share.")).toBeNull();
   });
 });

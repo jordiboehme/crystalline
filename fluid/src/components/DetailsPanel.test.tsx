@@ -235,4 +235,15 @@ describe("DetailsPanel", () => {
       screen.getByRole("status", { name: "Copy address result" }),
     ).toBeInTheDocument();
   });
+
+  test("the long address leaves the copy result on one line", () => {
+    draw();
+    // The address is cut short; what the button answers is not.
+    expect(
+      screen.getByText("crystalline://playground/lantern-protocol"),
+    ).toHaveClass("truncate");
+    expect(
+      screen.getByRole("status", { name: "Copy address result" }).parentElement,
+    ).toHaveClass("shrink-0", "whitespace-nowrap");
+  });
 });

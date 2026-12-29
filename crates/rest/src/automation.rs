@@ -63,6 +63,38 @@ pub struct LoopRun {
     /// The pull request the run shared its changes in, when it shared; only
     /// for a caller who may run the loop.
     pub pr_url: Option<String>,
+    /// What the run used, one entry per model; only for a caller who may run
+    /// the loop. `null` for everyone else, `[]` for a run that reported none.
+    #[serde(default)]
+    pub usage: Option<Vec<LoopRunUsage>>,
+}
+
+/// What a run used of one model, as its runner reported it. A number the
+/// runner did not report is `null`, which is not the same as 0.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct LoopRunUsage {
+    /// The model id, or `other` for one that may not be shown.
+    #[schema(example = "claude-sonnet-5-6")]
+    pub model: String,
+    /// Input tokens without the cached ones.
+    #[schema(example = 300)]
+    pub input: Option<u64>,
+    /// Output tokens.
+    #[schema(example = 1200)]
+    pub output: Option<u64>,
+    /// Tokens read from the cache.
+    #[schema(example = 60000)]
+    pub cache_read: Option<u64>,
+    /// Tokens written to the cache.
+    #[schema(example = 8000)]
+    pub cache_write: Option<u64>,
+    /// The cost in millionths of a US dollar.
+    #[schema(example = 12346)]
+    pub cost_microusd: Option<u64>,
+    /// How the cost is paid: `api` for paid per call, `plan` for the list
+    /// price of a run on a subscription.
+    #[schema(example = "api")]
+    pub billing: Option<String>,
 }
 
 /// What a loop's trigger webhook last did on a domain.
@@ -180,7 +212,7 @@ fn state(entry: &Value) -> Result<Option<LoopState>, ApiError> {
                    runner working now. A caller who may run the loop also \
                    gets the run's summary, pull request and account (or, \
                    for a run by an agent of the loops, the agent's name \
-                   and display name), and, \
+                   and display name) and what the run used, and, \
                    with `counts` on, how many items wait for a person. Every \
                    reader gets `next_stale_at` and `next_stale_in_secs` for \
                    reflect, also with `counts` off. Only a \

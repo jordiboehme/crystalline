@@ -10,12 +10,14 @@
  * again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const ChangeDialogBody = lazyPart(() => import("./ChangeDialogBody"));
 
 export interface ChangeDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   /** The domain the file belongs to. */
   domain: string;
   /** The file, as the change routes address it. */

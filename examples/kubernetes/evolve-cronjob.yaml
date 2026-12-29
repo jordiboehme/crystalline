@@ -3,7 +3,7 @@
 # it changed as a pull request. Judgment findings wait for a person. See
 # docs/automation.md.
 #
-# Build the image from examples/kubernetes/Dockerfile and push it where the
+# Build the image from examples/runner/Dockerfile and push it where the
 # cluster pulls from; replace the image below.
 #
 # The runner acts as an agent of the loops. The server needs auth.mcp on
@@ -53,7 +53,7 @@ spec:
             fsGroup: 65532
           containers:
             - name: runner
-              image: registry.example.com/crystalline-runner:0.29.0
+              image: registry.example.com/crystalline-runner:0.42.0
               command: ["crystalline-loop", "evolve"]
               args: ["--domain", "eng", "--runner", "k8s", "--max-items", "20"]
               env:

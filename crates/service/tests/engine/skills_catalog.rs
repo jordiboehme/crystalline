@@ -12,10 +12,9 @@ use crate::support::Recording;
 use crystalline_core::config::{DomainEntry, GlobalConfig, Provision};
 use crystalline_core::served_skill::built_in_skills;
 use crystalline_core::{ServedSkill, SkillOrigin};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::subscribers::ListSubscribers;
 use crystalline_service::{Engine, Scope, read_limit};
-use tokio::sync::Mutex;
 
 /// A skill folder: its name and whether its frontmatter marks it optional.
 type Skill<'a> = (&'a str, bool);
@@ -74,8 +73,13 @@ async fn build(
     let store = TursoStore::open_in_memory().await.unwrap();
     // A state directory, so a rename or a removal reaches its journal.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -896,7 +900,12 @@ async fn an_origin_domains_mirrored_skills_are_served_to_any_reader() {
     let mut cfg = GlobalConfig::default();
     cfg.domains.insert("platform".to_string(), entry);
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        None,
+    ));
     engine.sync(None).await.unwrap();
     crate::support::accounts_deciding(
         &engine,
@@ -965,7 +974,12 @@ async fn a_root_inside_a_nested_domain_is_served_to_a_reader_of_the_outer_one() 
         cfg.domains.insert(name.to_string(), entry);
     }
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        None,
+    ));
     engine.sync(None).await.unwrap();
 
     let hides_inner = || {

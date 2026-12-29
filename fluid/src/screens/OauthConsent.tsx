@@ -26,25 +26,21 @@
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 
-import { ApiProblem, navigateTo } from "../api/client";
+import { navigateTo, isMissing } from "../api/client";
 import { decideAuthorization, fetchAuthorization } from "../api/oauth";
-import { BUTTON } from "../components/primitives";
+import { BUTTON, waiting } from "../components/primitives";
 import { useAuth } from "../auth/AuthContext";
 import { PersonName } from "../components/PersonName";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
 const PROBLEM = `rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800
   dark:border-red-900 dark:bg-red-950 dark:text-red-200`;
-
-/** A 404 here is one fact for three causes: unknown, expired, or already decided. */
-function isGone(error: Error): boolean {
-  return error instanceof ApiProblem && error.status === 404;
-}
 
 export default function OauthConsent() {
   const [searchParams] = useSearchParams();
@@ -58,7 +54,7 @@ export default function OauthConsent() {
     retry: false,
   });
 
-  const decide = useMutation({
+  const decide = useMutationOnce({
     // Never retried: a decision that reached the server and committed, then
     // failed on the way back, must not be sent a second time - the record is
     // single use, so a retry would only ever answer 404 for a request the
@@ -71,25 +67,31 @@ export default function OauthConsent() {
     },
   });
 
+  // A 404 is one fact for three causes: unknown, expired, or already decided.
   const expired =
     requestId === null ||
-    (authorization.isError && isGone(authorization.error)) ||
-    (decide.isError && isGone(decide.error));
+    (authorization.isError && isMissing(authorization.error)) ||
+    (decide.isError && isMissing(decide.error));
   usePageTitle(expired ? "This request has expired" : "Connect a client");
   if (requestId === null) {
     return <Expired />;
   }
-  if (authorization.isError && isGone(authorization.error)) {
+  if (authorization.isError && isMissing(authorization.error)) {
     return <Expired />;
   }
-  if (decide.isError && isGone(decide.error)) {
+  if (decide.isError && isMissing(decide.error)) {
     return <Expired />;
   }
   if (authorization.isPending) {
     return <p className={MUTED}>Reading the request</p>;
   }
   if (authorization.isError) {
-    return <ProblemNotice error={authorization.error} className={PROBLEM} />;
+    return (
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6">
+        <h1 className="text-display">Connect a client</h1>
+        <ProblemNotice error={authorization.error} className={PROBLEM} />
+      </div>
+    );
   }
 
   const view = authorization.data;
@@ -106,10 +108,10 @@ export default function OauthConsent() {
 
       <div className="flex flex-col gap-1 text-sm">
         <p>
-          <span className="font-medium">{view.client_name}</span> wants to sign
-          in as{" "}
+          <span className="font-medium wrap-anywhere">{view.client_name}</span>{" "}
+          wants to sign in as{" "}
           <PersonName
-            className="font-medium"
+            className="font-medium wrap-anywhere"
             login={view.account}
             display={user?.name === view.account ? user.display : null}
             withLogin
@@ -118,7 +120,7 @@ export default function OauthConsent() {
         </p>
         <p className={MUTED}>
           It will be sent to{" "}
-          <span className="font-mono">{view.redirect_host}</span>.
+          <span className="font-mono wrap-anywhere">{view.redirect_host}</span>.
         </p>
       </div>
 
@@ -138,8 +140,9 @@ export default function OauthConsent() {
       <div className="flex gap-3">
         <button
           type="button"
-          disabled={decide.isPending}
+          {...waiting(decide.isPending)}
           onClick={() => {
+            if (decide.isPending) return;
             decide.mutate("allow");
           }}
           className={BUTTON.primary}
@@ -148,8 +151,9 @@ export default function OauthConsent() {
         </button>
         <button
           type="button"
-          disabled={decide.isPending}
+          {...waiting(decide.isPending)}
           onClick={() => {
+            if (decide.isPending) return;
             decide.mutate("deny");
           }}
           className={BUTTON.secondary}

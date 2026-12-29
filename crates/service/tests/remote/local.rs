@@ -123,7 +123,7 @@ impl LocalMachine {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let mut engine = Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             cfg,
             None,
             Some(config_path),
@@ -361,6 +361,24 @@ async fn the_hidden_local_copy_is_unregistered_while_connected_and_back_after_di
             .contains(&"platform".to_string()),
         "back on disconnect"
     );
+}
+
+/// Another process took the hidden copy out of config.yaml and told the
+/// daemon: nothing is hidden behind the mount any more.
+#[tokio::test]
+async fn a_hidden_copy_another_process_removed_hides_nothing_any_more() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(true).await;
+    machine.connect(&server, "acme", "keeper").await;
+    let set = machine.mount();
+    assert!(set.shadowed().contains("platform"), "{:?}", set.shadowed());
+    let config_path = machine.tmp.path().join("config.yaml");
+    let mut cfg: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
+    cfg.domains.shift_remove("platform").unwrap();
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    machine.engine.forget_domain_removed_elsewhere("platform");
+    assert!(set.shadowed().is_empty(), "{:?}", set.shadowed());
+    assert_eq!(set.table().mount("platform").unwrap().source, "acme");
 }
 
 /// Review focus 2: a local domain added after a mount took its name is the
@@ -1125,6 +1143,13 @@ async fn the_rest_listing_lists_mounted_domains_for_an_admin_and_keeps_local_one
             sees,
             "{account}: {listing}"
         );
+        // This machine does not count what a connected server holds, so a
+        // mounted domain says nothing about it rather than a wrong "no".
+        for mounted in listing["mounted"].as_array().into_iter().flatten() {
+            for left_out in ["engrams", "has_manifest"] {
+                assert!(mounted.get(left_out).is_none(), "{account}: {mounted}");
+            }
+        }
     }
 }
 

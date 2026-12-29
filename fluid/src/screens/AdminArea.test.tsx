@@ -82,7 +82,7 @@ describe("the Administration area", () => {
       "Agents",
       "Invites",
       "GitHub connection",
-      "Take over Reflections",
+      "Move homes here",
     ]) {
       expect(
         within(nav).getByRole("link", { name: other }),
@@ -114,7 +114,7 @@ describe("the Administration area", () => {
       Agents: "/admin/agents",
       Invites: "/admin/invites",
       "GitHub connection": "/admin/github",
-      "Take over Reflections": "/admin/reflections",
+      "Move homes here": "/admin/homes",
       Maintenance: "/maintenance",
     });
     // The select that stands in for the navigation at drawer width names
@@ -206,6 +206,7 @@ describe("the Administration area", () => {
     "/admin/general",
     "/admin/users",
     "/admin/github",
+    "/admin/homes",
     "/admin/reflections",
   ])("is not there for a non-admin at %s", async (address) => {
     serveAs("editor");
@@ -219,7 +220,7 @@ describe("the Administration area", () => {
     ).toBeNull();
     expect(callsTo("/users")).toHaveLength(0);
     expect(callsTo("/settings/github")).toHaveLength(0);
-    expect(document.title).toBe("Fluid");
+    expect(document.title).toBe("Not found - Fluid");
   });
 });
 
@@ -361,7 +362,7 @@ describe("the Updates row of the General page", () => {
 
     const row = await updatesRow();
     expect(row).toHaveTextContent(
-      /Update check off\.\s*Turn it on on the server:\s*crystalline update auto on/,
+      /Update check off\.\s*To turn it on, run this on the server:\s*crystalline update auto on/,
     );
     expect(row).not.toHaveTextContent("/etc/default/crystalline");
     // No switch: the check is changed on the server only.

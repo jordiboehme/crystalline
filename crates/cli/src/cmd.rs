@@ -18,11 +18,10 @@ use crystalline_core::names::NameTable;
 use crystalline_core::text::plural;
 use crystalline_core::time;
 use crystalline_index::{
-    ChunkParams, DomainKind, HostClaim, RebuildKind, Store, apply_scan, configured_model_id,
-    download_local_model, provider_from_config, reindex_domains, resolve_forward_refs,
-    run_embedding_pass, scan_domain,
+    ChunkParams, DomainKind, HostClaim, RebuildKind, Store, StoreLock, apply_scan,
+    configured_model_id, download_local_model, provider_from_config, reindex_domains,
+    resolve_forward_refs, run_embedding_pass, scan_domain,
 };
-use tokio::sync::Mutex as TokioMutex;
 
 /// The embeddings config to use: the configured one, or the local default.
 fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
@@ -117,7 +116,7 @@ pub(crate) enum IndexRoute {
     /// request; this is its reply, in the daemon's own JSON.
     Daemon(serde_json::Value),
     /// No daemon was asked, or none answered, and the index opened here.
-    Direct(Arc<TokioMutex<dyn Store>>),
+    Direct(Arc<StoreLock<dyn Store>>),
     /// There is no index on this machine yet, so there is nothing to read.
     /// Only an [`OpenAs::Read`] ever lands here; a write creates the file.
     Absent(PathBuf),
@@ -268,7 +267,7 @@ fn listing_not_reached(what: &str, error: &str) -> String {
 /// `Daemon`, and one whose dispatch already rendered the daemon's reply never
 /// reaches here with it, but a future caller that does gets a sentence rather
 /// than a crash.
-pub(crate) fn local_store(route: IndexRoute, verb: &str) -> Result<Arc<TokioMutex<dyn Store>>> {
+pub(crate) fn local_store(route: IndexRoute, verb: &str) -> Result<Arc<StoreLock<dyn Store>>> {
     match route {
         IndexRoute::Direct(store) => Ok(store),
         IndexRoute::Absent(db) => Err(index_absent(verb, &db)),
@@ -696,7 +695,7 @@ pub(crate) struct DirectHost {
 
 impl DirectHost {
     pub(crate) async fn of(
-        store: &Arc<TokioMutex<dyn Store>>,
+        store: &Arc<StoreLock<dyn Store>>,
         cfg: &GlobalConfig,
     ) -> Result<Option<DirectHost>> {
         if !store.lock().await.shares_database() {
@@ -745,7 +744,7 @@ impl DirectHost {
     /// taken over by the next claim.
     pub(crate) async fn release(
         &self,
-        store: &Arc<TokioMutex<dyn Store>>,
+        store: &Arc<StoreLock<dyn Store>>,
         leases: &[(crystalline_index::DomainId, crystalline_index::HostLease)],
     ) {
         let store = store.lock().await;
@@ -898,7 +897,9 @@ pub(crate) fn print_domain_add_no_sync(
         if let Some(shadowed) = shadowed {
             println!("{}", crystalline_core::names::shadowed_note(shadowed, name));
         }
-        println!("Not synced (--no-sync); run: crystalline sync --domain {name}");
+        println!(
+            "Not synced (--no-sync). A running daemon indexes it soon; without one run: crystalline sync --domain {name}"
+        );
     }
 }
 
@@ -2606,7 +2607,7 @@ fn virtual_names_from_status(
 /// the whole listing: the NAME column falls back to the local name alone,
 /// same as today.
 async fn virtual_names_direct(
-    store: &Arc<TokioMutex<dyn Store>>,
+    store: &Arc<StoreLock<dyn Store>>,
     cfg: &GlobalConfig,
 ) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
@@ -2920,7 +2921,7 @@ pub struct SyncFlags {
 }
 
 pub async fn sync(
-    store: Arc<TokioMutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     cfg: &GlobalConfig,
     only: Option<&str>,
     flags: SyncFlags,
@@ -2992,7 +2993,7 @@ pub async fn sync(
 /// pushed onto `claimed` for the caller to release, error or not.
 #[allow(clippy::too_many_arguments)]
 async fn sync_targets(
-    store: &Arc<TokioMutex<dyn Store>>,
+    store: &Arc<StoreLock<dyn Store>>,
     cfg: &GlobalConfig,
     only: Option<&str>,
     targets: Vec<(String, DomainEntry)>,
@@ -3164,7 +3165,7 @@ pub(crate) fn sync_failure(
 /// daemon's `ctl reindex`, so the two paths cannot drift apart in what they
 /// re-read, in what order they rebuild or in the passes they end with.
 pub async fn reindex(
-    store: Arc<TokioMutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     cfg: &GlobalConfig,
     full: bool,
     wipe: bool,
@@ -3339,7 +3340,7 @@ pub async fn reindex(
 /// path's version of the engine's "never restore into a domain nobody
 /// registers" - the targets came from the configuration.
 async fn restore_overlay_journals(
-    store: &Arc<TokioMutex<dyn Store>>,
+    store: &Arc<StoreLock<dyn Store>>,
     targets: &[(String, PathBuf)],
     chunk_params: &ChunkParams,
 ) -> u64 {
@@ -3793,6 +3794,13 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
     // phrasing says "asked to bind" on purpose: these are the exposure facts
     // the daemon recorded on the way up, not a listener this command probed.
     if let Some(started_by) = data.get("started_by").and_then(Value::as_str) {
+        // An older daemon does not say which config file it reads.
+        if let Some(path) = data.get("config_path").and_then(Value::as_str) {
+            println!(
+                "Config: {}",
+                crystalline_service::shaping::without_verbatim(path)
+            );
+        }
         let bound = data["http"]
             .as_str()
             .map(str::to_string)
@@ -4120,8 +4128,9 @@ pub fn import(
 
     let type_map = match map {
         Some(p) => {
-            let file: crystalline_core::import::TypeMapFile = config::load_yaml(p)
-                .map_err(|e| anyhow!("failed to load --map {}: {e}", p.display()))?;
+            let file: crystalline_core::import::TypeMapFile =
+                crystalline_service::load_yaml_without_values(p)
+                    .map_err(|e| anyhow!("failed to load --map {}: {e}", p.display()))?;
             crystalline_core::import::merge_type_map(&file.mappings)
         }
         None => crystalline_core::import::default_type_map(),

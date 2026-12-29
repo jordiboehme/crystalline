@@ -14,7 +14,7 @@ const LIST: &str = "/api/v1/reflection/takeovers";
 
 /// `b` over HTTP, with `boss` as an instance admin beside the accounts of
 /// [`serve_fx`]. With `private`, `keeper` owns the domain `eng`.
-async fn serve(b: &Instance, private: bool) -> (Served, Session) {
+pub(super) async fn serve(b: &Instance, private: bool) -> (Served, Session) {
     let fx = crate::fixture::Fx {
         tmp: tempfile::tempdir().unwrap(),
         engine: b.eng.clone(),
@@ -36,7 +36,7 @@ fn confirmed(mode: &str, home: &str) -> Option<Value> {
 }
 
 /// What the forge was asked so far, reads and writes.
-fn asked(mock: &MockProvider) -> (usize, usize, usize, usize) {
+pub(super) fn asked(mock: &MockProvider) -> (usize, usize, usize, usize) {
     (
         mock.calls().len(),
         mock.branch_head_calls(),
@@ -46,7 +46,7 @@ fn asked(mock: &MockProvider) -> (usize, usize, usize, usize) {
 }
 
 /// The status once it is no longer at a step that goes on by itself here.
-async fn settled(session: &Session, path: &str) -> Value {
+pub(super) async fn settled(session: &Session, path: &str) -> Value {
     for _ in 0..600 {
         let (status, body) = session.get(path).await;
         assert_eq!(status, 200, "{body}");
@@ -66,7 +66,7 @@ async fn at_once<T>(call: impl Future<Output = T>) -> T {
         .expect("the answer waited for the restore")
 }
 
-fn detail(body: &Value) -> &str {
+pub(super) fn detail(body: &Value) -> &str {
     body["detail"].as_str().unwrap_or_default()
 }
 
@@ -529,6 +529,20 @@ async fn the_list_names_only_what_another_server_is_the_home_of() {
     assert_eq!(row("waits")["url"], "https://github.test/7", "{list}");
 }
 
+/// The schema `schema` names the fields of `answer`, no more and no less.
+pub(super) fn assert_named(schema: &str, answer: &Value) {
+    let doc = serde_json::to_value(crystalline_service::rest::openapi_document()).unwrap();
+    let mut named: Vec<&String> = doc["components"]["schemas"][schema]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("no schema {schema}"))
+        .keys()
+        .collect();
+    named.sort();
+    let mut given: Vec<&String> = answer.as_object().unwrap().keys().collect();
+    given.sort();
+    assert_eq!(named, given, "{schema}");
+}
+
 /// The answers pass through as the engine gives them, and the schemas name
 /// their fields for the generated client.
 #[tokio::test]
@@ -536,18 +550,6 @@ async fn the_api_document_names_every_field_of_the_answers() {
     let tmp = tempfile::tempdir().unwrap();
     let mock = forge_with(HOME, "");
     let b = new_server(tmp.path(), &mock).await;
-    let doc = serde_json::to_value(crystalline_service::rest::openapi_document()).unwrap();
-    let assert_named = |schema: &str, answer: &Value| {
-        let named = doc["components"]["schemas"][schema]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("no schema {schema}"));
-        let named: Vec<&String> = named.keys().collect();
-        let mut given: Vec<&String> = answer.as_object().unwrap().keys().collect();
-        given.sort();
-        let mut sorted = named.clone();
-        sorted.sort();
-        assert_eq!(sorted, given, "{schema}");
-    };
     let preview = b.eng.reflection_takeover_preview("eng").await.unwrap();
     assert_named("ReflectionTakeover", &preview);
     let list = b.eng.reflection_takeovers().await.unwrap();

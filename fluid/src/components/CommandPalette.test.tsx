@@ -15,12 +15,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { RETIRED_CLASS } from "../lifecycle";
 import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -243,6 +244,9 @@ describe("the command palette", () => {
     await user.keyboard("{Enter}");
     await screen.findByRole("heading", { name: "Alpha" });
     const asked = searches().length;
+    // The lookup while typing is not a search somebody made.
+    expect(asked).toBeGreaterThan(0);
+    expect(openedFlags(apiMock.mock.calls, "/search")).not.toContain(true);
 
     await user.keyboard("{Meta>}k{/Meta}");
 
@@ -258,7 +262,7 @@ describe("the command palette", () => {
     expect(searches()).toHaveLength(asked);
   });
 
-  it("fades a retired engram, so the jump list says what every other list does", async () => {
+  it("sets a retired engram apart, so the jump list says what every other list does", async () => {
     serve({ "/search": () => page([hit({ status: "deprecated" })]) });
     const user = userEvent.setup();
     await openApp();
@@ -266,7 +270,7 @@ describe("the command palette", () => {
     await user.keyboard("{Meta>}k{/Meta}");
     await user.type(await screen.findByRole("combobox"), "alph");
 
-    // The fade is the whole design of the retired status in this app, and a
+    // The slant is the whole design of the retired status in this app, and a
     // row that jumps somewhere is exactly where it has to hold: a palette
     // that drew a deprecated engram like a current one would send a reader
     // off on it without a word.
@@ -274,10 +278,11 @@ describe("the command palette", () => {
       name: /Alpha/,
     });
     expect(row).toHaveClass(RETIRED_CLASS);
+    expect(row.className).not.toContain("opacity-");
     expect(row).toHaveTextContent("deprecated");
   });
 
-  it("leaves a current engram unfaded", async () => {
+  it("leaves a current engram as it is", async () => {
     serve();
     const user = userEvent.setup();
     await openApp();
@@ -288,7 +293,7 @@ describe("the command palette", () => {
     const row = await within(palette()).findByRole("option", {
       name: /Alpha/,
     });
-    expect(row).not.toHaveClass(RETIRED_CLASS);
+    expect(row).not.toHaveClass("italic");
   });
 
   it("goes to a domain the sidebar knows about", async () => {
@@ -342,5 +347,45 @@ describe("the command palette", () => {
     await waitFor(() => {
       expect(box).toHaveFocus();
     });
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a palette read that failed", () => {
+  async function openPalette() {
+    const user = userEvent.setup();
+    await openApp();
+    await user.keyboard("{Control>}k{/Control}");
+    await screen.findByRole("dialog");
+    return user;
+  }
+
+  it("says the domains could not be read", async () => {
+    serve({ "/domains": broken });
+    await openPalette();
+    expect(
+      await within(palette()).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The domains could not be read.");
+    expect(
+      within(palette()).queryByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeNull();
+  });
+
+  it("says the titles could not be searched", async () => {
+    serve({ "/search": broken });
+    const user = await openPalette();
+    await user.keyboard("alp");
+    expect(
+      await within(palette()).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The titles could not be searched.");
   });
 });

@@ -371,7 +371,7 @@ impl Engine {
 impl Engine {
     /// Forget that the team declined this instance's claim of the evolve
     /// home of `domain`, so its next scheduled evolve run claims it again.
-    fn forget_declined_evolve_claim(&self, domain: &str) {
+    pub(super) fn forget_declined_evolve_claim(&self, domain: &str) {
         if let Some(path) = self.evolve_claim_declined_path(domain)
             && path.is_file()
             && let Err(e) = std::fs::remove_file(&path)

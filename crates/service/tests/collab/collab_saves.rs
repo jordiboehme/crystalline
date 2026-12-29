@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::{CollabSessions, Frame, Joined, SAVE_DEBOUNCE_MS};
-use tokio::sync::Mutex;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
@@ -90,7 +89,12 @@ async fn fixture_with(
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let mut engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path));
+    let mut engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    );
     if state {
         engine = engine.with_state_dir(root.join("state"));
     }
@@ -173,7 +177,7 @@ async fn reflection_fixture_at(
     entry.aliases = aliases.iter().map(|a| a.to_string()).collect();
     cfg.domains.insert("eng".into(), entry);
     let store = TursoStore::open_in_memory().await.unwrap();
-    let mut engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None);
+    let mut engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None);
     if with_state_dir {
         engine = engine.with_state_dir(scratch.home().join("state"));
     }
@@ -505,6 +509,131 @@ async fn a_flush_request_saves_now_not_after_the_debounce() {
     joined.session.tick_save(Instant::now()).await;
     let on_disk = std::fs::read_to_string(tmp.path().join("eng/alpha.md")).unwrap();
     assert!(on_disk.ends_with("save this now\n"));
+}
+
+/// Send a flush on `joined` and answer the controls that came back to that
+/// connection alone.
+async fn flush_answers(joined: &Joined) -> Vec<Control> {
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await
+        .iter()
+        .flat_map(|reply| messages_of(reply))
+        .filter_map(|message| match message {
+            Message::Custom(control::CONTROL_TAG, payload) => control::decode(&payload),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_flush_with_nothing_to_save_is_answered_to_the_asker_and_writes_nothing() {
+    // A tab whose connection died before the receipt of its last save asks
+    // after the reconnect. The room holds nothing unsaved, so it says so.
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let path = tmp.path().join("eng/alpha.md");
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let mut other = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let loaded = engine.changes().last_id();
+    append_line(&joined, &doc, "saved while away").await;
+    joined
+        .session
+        .tick_save(Instant::now() + Duration::from_millis(SAVE_DEBOUNCE_MS + 100))
+        .await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert_eq!(next_control(&mut other.rx).await, saved);
+    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+    // The save made a revision: every one is announced to the open tabs.
+    let revision = engine.changes().last_id();
+    assert_ne!(revision, loaded);
+
+    // The same receipt as the save's own, and again when asked again.
+    assert_eq!(flush_answers(&joined).await, std::slice::from_ref(&saved));
+    assert_eq!(flush_answers(&joined).await, [saved]);
+    joined.session.tick_save(Instant::now()).await;
+
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        written,
+        "the file is not touched"
+    );
+    assert_eq!(engine.changes().last_id(), revision, "and no new revision");
+    // Nobody else asked, so nobody else is told.
+    assert!(other.rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_flush_gets_no_receipt_for_text_that_is_not_saved() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+
+    // Unsaved: the receipt is the save's own, on the next tick.
+    append_line(&joined, &doc, "not saved yet").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+
+    // Refused: the room is in the failed state until a save heals it.
+    let good = {
+        let text = doc.get_or_insert_text("content");
+        let txn = doc.transact();
+        text.get_string(&txn)
+    };
+    replace_all(&joined, &doc, "no frontmatter at all").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::SaveFailed { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
+    // The text is the file's again, but the room still says failed: the next
+    // tick heals it and tells the whole room.
+    replace_all(&joined, &doc, &good).await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Saved { .. }
+    ));
+
+    // The file is deleted and the room accepts it. The room still holds what
+    // it saved last, but no file does.
+    std::fs::remove_file(tmp.path().join("eng/alpha.md")).unwrap();
+    append_line(&joined, &doc, "typed after the deletion").await;
+    assert_eq!(flush_answers(&joined).await, []);
+    joined.session.tick_save(Instant::now()).await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Conflict { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
+    replace_all(&joined, &doc, &good).await;
+    let theirs = Control::Resolve {
+        choice: "theirs".into(),
+    };
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&theirs))
+        .await;
+    assert!(matches!(
+        next_control(&mut joined.rx).await,
+        Control::Closed { .. }
+    ));
+    assert_eq!(flush_answers(&joined).await, []);
+
+    // Over: nothing is promised any more.
+    joined.session.poison().await;
+    assert_eq!(flush_answers(&joined).await, []);
 }
 
 #[tokio::test]
@@ -1348,8 +1477,13 @@ async fn a_room_in_a_reviewing_domain_still_opens_on_the_reviewed_text() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 
@@ -1434,8 +1568,13 @@ async fn review_fixture() -> (
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)
@@ -1547,7 +1686,7 @@ async fn normalize_fixture() -> (
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -4499,9 +4638,14 @@ async fn review_origin_fixture() -> (
     state.save(&snapshot).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state"))
-            .with_origins_dir(origins),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state"))
+        .with_origins_dir(origins),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)

@@ -22,14 +22,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { reducedMotionQuery } from "../core/reducedMotion";
 import { BARS_IMAGE, CYCLE_PX, barsOffset } from "./raster";
-
-/** The viewer's reduced-motion preference, or null where there is no query. */
-function reducedMotionQuery(): MediaQueryList | null {
-  return typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-reduced-motion: reduce)")
-    : null;
-}
 
 /** The props of `RasterBars`. */
 export interface RasterBarsProps {

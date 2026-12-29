@@ -13,7 +13,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { versionedUrl } from "./assetVersions";
-import { API_BASE, api, encodePermalink, encodeSegment } from "./client";
+import {
+  API_BASE,
+  api,
+  encodePermalink,
+  encodeSegment,
+  openedInit,
+} from "./client";
 import { isWebLink } from "./domains";
 import {
   type AssetHome,
@@ -70,7 +76,7 @@ export type TreeNode =
       title: string;
       openThreads: number;
       sections: number;
-      /** Retired: hidden in the navigation unless asked for, faded where listed. */
+      /** Retired: hidden in the navigation unless asked for, set apart where listed. */
       retired: boolean;
       /** The page that owns it, by path; null for a page on its own. */
       owner: string | null;
@@ -117,6 +123,12 @@ export interface ThreadView {
     quote: string | null;
     occurrence: number;
     state: AnchorState;
+    /**
+     * The section's heading, in the review only: null for the introduction,
+     * the whole page and a section that is gone, undefined from an older
+     * server and everywhere else.
+     */
+    heading?: string | null | undefined;
   };
   status: "open" | "resolved";
   waitingOn: "people" | "agent";
@@ -225,7 +237,7 @@ export interface SearchHit {
   section: string | null;
   heading: string;
   snippet: string;
-  /** A retired page: still found, drawn faded. */
+  /** A retired page: still found, drawn set apart. */
   retired: boolean;
 }
 
@@ -413,6 +425,9 @@ export function readThread(value: unknown): ThreadView | null {
       // shows the quote as text instead of highlighting a guess.
       state:
         state === "found" || state === "section_gone" ? state : "text_changed",
+      ...(anchor?.heading === undefined
+        ? {}
+        : { heading: asString(anchor.heading) }),
     },
     status: record?.status === "resolved" ? "resolved" : "open",
     waitingOn: record?.waiting_on === "people" ? "people" : "agent",
@@ -625,11 +640,18 @@ export async function fetchReflectionTree(
   return readTree(await api<unknown>(`${base(domain)}/reflection/tree`));
 }
 
+/**
+ * One page. `opened` is for the page a person just opened, never for a
+ * refetch or the editor.
+ */
 export async function fetchReflection(
   domain: string,
   path: string,
+  opened: boolean,
 ): Promise<ReflectionDoc> {
-  return readDoc(await api<unknown>(pagePath(domain, path)));
+  return readDoc(
+    await api<unknown>(pagePath(domain, path), openedInit(opened)),
+  );
 }
 
 export interface SaveReceipt {
@@ -806,7 +828,8 @@ export async function fetchReview(domain: string): Promise<ReflectionReview> {
 
 /**
  * `GET .../reflection/search`. The default mode and the first page are left
- * out of the address, as engram search leaves them out of its own.
+ * out of the address, as engram search leaves them out of its own. `opened`
+ * is for a search a person made, never for a refetch or a further page.
  */
 export async function searchReflections(
   domain: string,
@@ -816,6 +839,7 @@ export async function searchReflections(
     page?: number;
     limit?: number;
   },
+  opened: boolean,
 ): Promise<ReflectionSearch> {
   const q = new URLSearchParams({
     q: options.query,
@@ -831,7 +855,10 @@ export async function searchReflections(
     q.set("page", String(options.page));
   }
   return readSearch(
-    await api<unknown>(`${base(domain)}/reflection/search?${q.toString()}`),
+    await api<unknown>(
+      `${base(domain)}/reflection/search?${q.toString()}`,
+      openedInit(opened),
+    ),
   );
 }
 

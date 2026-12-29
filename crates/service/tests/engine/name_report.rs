@@ -8,17 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, NameOrigin, OriginConfig};
-use crystalline_index::{DomainKind, Store, TursoStore};
+use crystalline_index::{DomainKind, Store, StoreLock, TursoStore};
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 const TODAY: &str = "2026-01-01";
 
-type SharedStore = Arc<Mutex<dyn Store>>;
+type SharedStore = Arc<StoreLock<dyn Store>>;
 
 async fn memory_store() -> SharedStore {
-    Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()))
+    Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()))
 }
 
 fn engram(title: &str, permalink: &str, body: &str) -> String {

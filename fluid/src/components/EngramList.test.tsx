@@ -5,18 +5,21 @@
  * screen, and it asks for the next page when the reader reaches the bottom -
  * which is the part a virtualized list gets wrong silently, by never asking and
  * leaving a collection that looks complete at fifty rows. And a retired engram
- * fades rather than disappears: the fade is the whole design of the retired
+ * is set apart rather than dropped: the mark is the whole design of the retired
  * statuses, and hiding one would be a lie about what the domain holds.
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ApiProblem } from "../api/client";
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { ENGRAM_ROW_HEIGHT, EngramList } from "./EngramList";
+import { RETIRED_CLASS } from "../lifecycle";
 
 /** The nominal viewport `src/test/setup.ts` gives every element. */
 const VIEWPORT = 600;
@@ -66,11 +69,14 @@ function mount(ui: ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>{ui}</MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 /** The scrolling box the virtualizer measures: the list's own parent. */
@@ -167,7 +173,7 @@ describe("the engram list", () => {
     expect(loadPage).toHaveBeenCalledTimes(1);
   });
 
-  it("fades a retired engram rather than hiding it", async () => {
+  it("sets a retired engram apart rather than hiding it", async () => {
     const loadPage = vi.fn(() =>
       Promise.resolve(
         pageOf(
@@ -195,7 +201,7 @@ describe("the engram list", () => {
 
     const current = (await screen.findByRole("link", { name: /Alpha 0/ }))
       .parentElement;
-    expect(current).not.toHaveClass("opacity-60");
+    expect(current).not.toHaveClass("italic");
     for (const [index, status] of [
       "superseded",
       "deprecated",
@@ -207,7 +213,8 @@ describe("the engram list", () => {
       });
       // Still on screen, and still saying what it is.
       expect(link).toHaveTextContent(status);
-      expect(link.parentElement).toHaveClass("opacity-60");
+      expect(link.parentElement).toHaveClass(RETIRED_CLASS);
+      expect(link.parentElement?.className).not.toContain("opacity-");
     }
   });
 
@@ -487,5 +494,278 @@ describe("the engram list", () => {
       short.mockRestore();
       box.mockRestore();
     }
+  });
+});
+
+describe("the lower edge of the engram list", () => {
+  function list(loadPage: (page: number) => Promise<EngramPage>) {
+    return (
+      <EngramList
+        queryKey={["test", "edge"]}
+        loadPage={loadPage}
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />
+    );
+  }
+
+  /** The fade over the box's lower edge, or null when there is none. */
+  function fade(): Element | null {
+    return (
+      scrollerOf("Engrams").parentElement?.querySelector("[data-fade]") ?? null
+    );
+  }
+
+  it("a list that goes on shows it", async () => {
+    mount(list((page) => Promise.resolve(numberedPage(page, PAGE_SIZE))));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    expect(fade()).toBeInTheDocument();
+
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    await waitFor(() => {
+      expect(fade()).toBeNull();
+    });
+  });
+
+  it("shows no fade under a list that fits its box", async () => {
+    mount(list(() => Promise.resolve(pageOf(1, [row(0), row(1)], 2))));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    expect(fade()).toBeNull();
+  });
+
+  it("keeps the fade at the end of a page while the next one is on its way", async () => {
+    mount(
+      list((page) =>
+        page === 1
+          ? Promise.resolve(numberedPage(1, 40))
+          : new Promise(() => undefined),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    expect(await screen.findByText("Loading more")).toBeInTheDocument();
+    expect(fade()).toBeInTheDocument();
+  });
+
+  it("takes the fade off the last row when the next page fails", async () => {
+    mount(
+      list((page) =>
+        page === 1
+          ? Promise.resolve(numberedPage(1, 40))
+          : Promise.reject(new Error("the read failed")),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    expect(fade()).toBeNull();
+  });
+});
+
+describe("the row height and the text size", () => {
+  const root = document.documentElement;
+  const Observer = globalThis.ResizeObserver;
+  afterEach(() => {
+    root.style.fontSize = "";
+    globalThis.ResizeObserver = Observer;
+  });
+
+  function list() {
+    return (
+      <EngramList
+        queryKey={["test", "size"]}
+        loadPage={() => Promise.resolve(numberedPage(1, PAGE_SIZE))}
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />
+    );
+  }
+
+  it("grows the rows with the browser's text size", async () => {
+    root.style.fontSize = "32px";
+    mount(list());
+    const link = await screen.findByRole("link", { name: /Alpha 1,/ });
+    const item = link.parentElement;
+    expect(item?.style.height).toBe("152px");
+    expect(item?.style.transform).toBe("translateY(152px)");
+    expect(screen.getByRole("list", { name: "Engrams" }).style.height).toBe(
+      `${String(PAGE_SIZE * 152)}px`,
+    );
+  });
+
+  it("measures again when the text size changes", async () => {
+    const watching: ResizeObserverCallback[] = [];
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        watching.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    mount(list());
+    const link = await screen.findByRole("link", { name: /Alpha 1,/ });
+    expect(link.parentElement?.style.transform).toBe("translateY(76px)");
+
+    root.style.fontSize = "24px";
+    act(() => {
+      watching.forEach((callback) => {
+        callback([], new Observer(() => undefined));
+      });
+    });
+    expect(link.parentElement?.style.height).toBe("114px");
+    expect(link.parentElement?.style.transform).toBe("translateY(114px)");
+  });
+});
+
+describe("a front page row on a phone", () => {
+  it("gives the title the first line and keeps all of it at hand", async () => {
+    const title =
+      "Cranes procedure 1 for the northern basin when two tugs are needed";
+    mount(
+      <EngramList
+        queryKey={["test", "phone"]}
+        loadPage={() =>
+          Promise.resolve(
+            pageOf(
+              1,
+              [
+                row(0, {
+                  title,
+                  permalink: "cranes/procedure-1",
+                  snippet: "About the basin.",
+                  recordedAt: "2026-11-01",
+                }),
+              ],
+              1,
+            ),
+          )
+        }
+        label="Engrams"
+        emptyMessage="Nothing here."
+        plain
+      />,
+    );
+    const link = await screen.findByRole("link", {
+      name: `${title}, cranes/procedure-1`,
+    });
+    // One link is the whole row, and it stacks its two lines in a narrow list.
+    expect(link).toHaveClass("h-full", "flex-col", "@md:flex-row");
+    expect(link.parentElement?.style.height).toBe(
+      `${String(ENGRAM_ROW_HEIGHT)}px`,
+    );
+    expect(within(link).getByText(title)).toHaveClass("truncate");
+    expect(within(link).getByText(title)).toHaveAttribute("title", title);
+    // The folder and the description wait for a wider list.
+    expect(within(link).getByText("cranes")).toHaveClass(
+      "hidden",
+      "@md:inline",
+    );
+    expect(
+      within(link).getByText("About the basin.").parentElement,
+    ).toHaveClass("hidden", "@md:flex");
+    // The date leads the second line; type and status follow it.
+    expect(within(link).getByTitle("2026-11-01")).toHaveClass(
+      "order-first",
+      "@md:order-none",
+    );
+    expect(within(link).getByText("stable")).toBeVisible();
+    expect(within(link).getByText("engram")).toBeVisible();
+  });
+});
+
+describe("a later read of the engram list that failed", () => {
+  const failed = () => Promise.reject(new Error("the read failed"));
+
+  function list(loadPage: (page: number) => Promise<EngramPage>) {
+    return (
+      <EngramList
+        queryKey={["test", "failed"]}
+        loadPage={loadPage}
+        label="Engrams"
+        emptyMessage="Nothing here."
+      />
+    );
+  }
+
+  it("keeps the rows when a refresh fails", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) =>
+        fail ? failed() : Promise.resolve(numberedPage(page, 20)),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the read failed",
+    );
+    expect(screen.getByRole("link", { name: /Alpha 0/ })).toBeInTheDocument();
+  });
+
+  it("keeps no rows when a refresh is refused", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) =>
+        fail
+          ? Promise.reject(new ApiProblem(403, "forbidden", "not for you"))
+          : Promise.resolve(numberedPage(page, 20)),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("not for you");
+    expect(screen.queryByRole("link", { name: /Alpha 0/ })).toBeNull();
+  });
+
+  it("claims no empty list when a refresh fails", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) => (fail ? failed() : Promise.resolve(pageOf(page, [], 0)))),
+    );
+    await screen.findByText("Nothing here.");
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing here.")).toBeNull();
+  });
+
+  it("keeps the rows when the next page fails, and tries that page again", async () => {
+    let fail = true;
+    const loadPage = vi.fn((page: number) =>
+      page === 2 && fail ? failed() : Promise.resolve(numberedPage(page, 40)),
+    );
+    mount(list(loadPage));
+    await screen.findByRole("link", { name: /Alpha 0/ });
+    scrollToEnd(scrollerOf("Engrams"), PAGE_SIZE);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the read failed",
+    );
+    expect(screen.getByRole("link", { name: /Alpha 19/ })).toBeInTheDocument();
+    // The failed page is asked for once, not over and over at the bottom.
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(loadPage).toHaveBeenCalledTimes(2);
+
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    expect(loadPage).toHaveBeenLastCalledWith(2);
+    expect(screen.getByText("40 of 40 shown")).toBeInTheDocument();
   });
 });

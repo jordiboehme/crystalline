@@ -13,10 +13,9 @@ use std::sync::Arc;
 
 use crate::support::MockProvider;
 use crystalline_core::config::{DomainEntry, GitHubConfig, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::engine::ShareActor;
-use tokio::sync::Mutex;
 
 const REPO: &str = "acme/eng-knowledge";
 
@@ -82,7 +81,7 @@ async fn rig(tmp: &Path, mock: Arc<MockProvider>, pre: &[(&str, DomainEntry)]) -
     }
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),

@@ -6,12 +6,11 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::params::{BrowseParams, ListDomainsParams, ReadParams};
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::{DomainAccess, DomainRight, Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 const NOTE: &str = "---\ntype: engram\ntitle: Note\npermalink: note\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Note\n\n- [fact] a fact #eng\n";
 
@@ -84,7 +83,7 @@ async fn instance_full(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),

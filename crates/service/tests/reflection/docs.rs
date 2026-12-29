@@ -1212,7 +1212,7 @@ async fn a_failed_reflection_index_leaves_the_page_for_the_next_walk_on_postgres
         .await
         .expect("open the postgres test schema");
     let fx = fixture_on(
-        Arc::new(tokio::sync::Mutex::new(store)),
+        Arc::new(crystalline_index::StoreLock::new(store)),
         &[
             ("MANIFEST.md", &manifest("reflection: on\n")),
             (

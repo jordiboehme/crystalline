@@ -47,6 +47,16 @@ test("an engram names the tab, and only its bare title while printing", async ({
   expect(await page.title()).toBe("Berth Assignment Flow - Fluid");
 });
 
+test("an account and a missing page have titles of their own", async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.goto(`admin/users/${USER}`);
+  await expect.poll(() => page.title()).toBe(`${USER} - Users - Fluid`);
+  await page.goto("no/such/page");
+  await expect.poll(() => page.title()).toBe("Not found - Fluid");
+});
+
 test("a title with a slash and quotes survives as the text", async ({
   page,
 }) => {

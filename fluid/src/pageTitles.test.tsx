@@ -93,18 +93,48 @@ describe("page titles", () => {
     await titled(`${title} - Fluid`);
   });
 
-  it("says Fluid for an engram that is not found", async () => {
+  it("says Not found for an engram that is not there", async () => {
     serve();
     renderApp("/d/eng/e/missing");
-    await screen.findByRole("main");
-    expect(document.title).toBe("Fluid");
+    await titled("Not found - Fluid");
   });
 
-  it("says Fluid for an address nothing answers", async () => {
+  it("says Not found for a domain that is not there", async () => {
+    serve({ "/reflection/domains": () => ({ domains: [] }) });
+    renderApp("/d/missing");
+    await screen.findByRole("heading", { name: "Domain not found" });
+    await titled("Not found - Fluid");
+  });
+
+  it("says Not found for a Reflection and for a page in it that are not there", async () => {
+    serve({
+      "/domains/eng/reflection": () => ({
+        domain: "eng",
+        enabled: true,
+        state: "on",
+        home: "local",
+        home_url: null,
+        right: "edit",
+        engrams_visible: true,
+        pending_engrams: [],
+      }),
+    });
+    const first = renderApp("/d/missing/reflection");
+    await screen.findByRole("heading", { name: "Domain not found" });
+    await titled("Not found - Fluid");
+    first.unmount();
+    expect(document.title).toBe("Fluid");
+    // Its chunk is compiled on the first import, which can outlast a find.
+    await import("./screens/ReflectionPage");
+    renderApp("/d/eng/reflection/guides/missing.md");
+    await screen.findByRole("heading", { name: "Page not found" });
+    await titled("Not found - Fluid");
+  });
+
+  it("says Not found for an address nothing answers", async () => {
     serve();
     renderApp("/no/such/page");
-    await screen.findByRole("heading", { level: 1 });
-    expect(document.title).toBe("Fluid");
+    await titled("Not found - Fluid");
   });
 
   it("names the domain home by the domain", async () => {
@@ -121,10 +151,20 @@ describe("page titles", () => {
     await titled("eng - Fluid");
   });
 
-  it("names nothing for an admin screen a non-admin is refused", async () => {
+  it("says Not found for an admin screen a non-admin is refused", async () => {
     serve();
     renderApp("/users");
-    await screen.findByRole("main");
-    expect(document.title).toBe("Fluid");
+    await titled("Not found - Fluid");
+  });
+
+  it("names an account by its login name, and the list by Users", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+    });
+    const first = renderApp("/admin/users/ada");
+    await titled("ada - Users - Fluid");
+    first.unmount();
+    renderApp("/admin/users");
+    await titled("Users - Fluid");
   });
 });

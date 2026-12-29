@@ -11,6 +11,8 @@
  * refusals first.
  */
 
+import type { QueryClient } from "@tanstack/react-query";
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +37,17 @@ import {
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
   return { ...actual, api: vi.fn(), setCsrfToken: vi.fn() };
+});
+
+/** The client the app built, for the one test that reads its cache. */
+const built = vi.hoisted(() => ({ client: null as QueryClient | null }));
+
+vi.mock("../query/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../query/client")>();
+  return {
+    ...actual,
+    createQueryClient: () => (built.client = actual.createQueryClient()),
+  };
 });
 
 const apiMock = vi.mocked(api);
@@ -354,6 +367,45 @@ describe("the users table", () => {
     }
   });
 
+  it("keeps to login, role and state on a phone", async () => {
+    serveAs("admin");
+    renderApp("/admin/users");
+    const table = await screen.findByRole("table");
+    const hidden = within(table)
+      .getAllByRole("columnheader")
+      .filter((head) => head.classList.contains("max-sm:hidden"))
+      .map((head) => head.textContent);
+    expect(hidden).toEqual(["Display name", "Sign-in", "Last seen"]);
+    // The cells go with their headers.
+    const row = await rowFor("eddy");
+    const cells = within(row).getAllByRole("cell");
+    expect(
+      cells
+        .filter((cell) => cell.classList.contains("max-sm:hidden"))
+        .map((cell) => cell.textContent),
+    ).toEqual(["Eddy", "SSO", "Never"]);
+    expect(within(row).getByRole("link", { name: "eddy" })).toHaveClass(
+      "wrap-anywhere",
+    );
+  });
+
+  it("says on a phone what a hidden column sorts by", async () => {
+    const user = userEvent.setup();
+    serveAs("admin");
+    renderApp("/admin/users?sort=display&dir=desc");
+    await screen.findByRole("table");
+    expect(screen.getByText("Sorted by display name, descending.")).toHaveClass(
+      "sm:hidden",
+    );
+    await user.click(screen.getByRole("button", { name: "Role" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/^Sorted by/)).toBeNull();
+    });
+    await user.click(screen.getByRole("button", { name: "Last seen" }));
+    const line = await screen.findByText(/^Sorted by last seen/);
+    expect(within(line).getByText(", descending")).toHaveClass("sm:hidden");
+  });
+
   it("searches after a pause, and from the first page", async () => {
     const user = userEvent.setup();
     serveAs("admin");
@@ -419,6 +471,35 @@ describe("the users table", () => {
     });
   });
 
+  it("keeps the focus on the pager at the last page and the first", async () => {
+    const user = userEvent.setup();
+    serveAs("admin", {
+      "/users": () => ({ users: [account("nora")], total: 100 }),
+    });
+    renderApp("/admin/users");
+    const pages = await screen.findByRole("navigation", { name: "Pages" });
+    const next = within(pages).getByRole("button", { name: "Next page" });
+    const previous = within(pages).getByRole("button", {
+      name: "Previous page",
+    });
+    for (const [button, page] of [
+      [next, "2"],
+      [previous, "1"],
+    ] as const) {
+      button.focus();
+      await user.keyboard("{Enter}");
+      expect(
+        await within(pages).findByText(`Page ${page} of 2`),
+      ).toBeInTheDocument();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveFocus();
+      // There is no page behind it.
+      await user.keyboard("{Enter}");
+      expect(within(pages).getByText(`Page ${page} of 2`)).toBeInTheDocument();
+      expect(lastListing().get("page")).toBe(page);
+    }
+  });
+
   it("pages with the total, and changes the page size", async () => {
     const user = userEvent.setup();
     const many = Array.from({ length: 50 }, (_, index) => ({
@@ -435,7 +516,7 @@ describe("the users table", () => {
     expect(within(pages).getByText("Page 1 of 3")).toBeInTheDocument();
     expect(
       within(pages).getByRole("button", { name: "Previous page" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
 
     await user.click(within(pages).getByRole("button", { name: "Next page" }));
     await waitFor(() => {
@@ -517,8 +598,8 @@ describe("the users table", () => {
       await screen.findByRole("button", { name: "Ada Lovelace" }),
     );
     expect(
-      await screen.findByRole("menuitem", { name: "Users" }),
-    ).toHaveAttribute("href", "/admin/users");
+      await screen.findByRole("menuitem", { name: "Administration" }),
+    ).toHaveAttribute("href", "/admin");
   });
 });
 
@@ -782,27 +863,326 @@ describe("an account's detail panel", () => {
     const save = within(panel).getByRole("button", {
       name: "Save display for eddy",
     });
-    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
     const display = within(panel).getByRole("textbox", {
       name: "Display name for eddy",
     });
     await userEvent.clear(display);
     await userEvent.type(display, "Edward");
-    await userEvent.click(save);
+    save.focus();
+    await userEvent.keyboard("{Enter}");
+    // The name shows at once, so there is nothing to save: the focus stays.
+    await waitFor(() => {
+      expect(save).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(save).toHaveFocus();
 
     await waitFor(() => {
       expect(sentBody("/users/eddy", "PATCH")).toEqual({ display: "Edward" });
     });
   });
 
-  it("unlinks GitHub and passes on the warning", async () => {
-    serveAs("admin", {
-      "/users/eddy/github-link": () => ({
-        linked: false,
-        unlinked: true,
-        warning: "unlinked here; revoke it in your GitHub settings",
-      }),
+  it("deactivate asks first and says what ends, reactivate is one press", async () => {
+    let disabled = false;
+    const sent: unknown[] = [];
+    serveAs(
+      "admin",
+      {
+        "/users/nora": (_path, init) => {
+          const body = JSON.parse(init?.body as string) as {
+            disabled: boolean;
+          };
+          sent.push(body);
+          disabled = body.disabled;
+          return { user: { ...account("nora"), disabled } };
+        },
+      },
+      {
+        nora: () => ({
+          ...detailOf("nora"),
+          user: { ...account("nora"), disabled },
+        }),
+      },
+    );
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
     });
+    await userEvent.click(button);
+    expect(sent).toEqual([]);
+    const text =
+      "Signs nora out and ends the agent connections. Its tokens work again after a reactivate.";
+    expect(within(panel).getByText(text)).toBeVisible();
+    await userEvent.click(within(panel).getByRole("button", { name: "Keep" }));
+    expect(button).toHaveFocus();
+    expect(within(panel).queryByText(text)).toBeNull();
+
+    await userEvent.click(button);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm deactivate of nora" }),
+    );
+    expect(
+      await within(panel).findByText("Deactivated Nora (nora)."),
+    ).toBeVisible();
+    expect(sent).toEqual([{ disabled: true }]);
+    // The same button, which now does the other thing at one press.
+    expect(button).toHaveAccessibleName("Reactivate nora");
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    expect(
+      await within(panel).findByText("Reactivated Nora (nora)."),
+    ).toBeVisible();
+    expect(sent).toEqual([{ disabled: true }, { disabled: false }]);
+  });
+
+  it("a deactivate question does not come back after a deactivate from elsewhere", async () => {
+    let disabled = false;
+    serveAs(
+      "admin",
+      {
+        "/users/nora": () => {
+          disabled = false;
+          return { user: account("nora") };
+        },
+      },
+      {
+        nora: () => ({
+          ...detailOf("nora"),
+          user: { ...account("nora"), disabled },
+        }),
+      },
+    );
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(button);
+    disabled = true;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+    await waitFor(() => {
+      expect(button).toHaveAccessibleName("Reactivate nora");
+    });
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await within(panel).findByText("Reactivated Nora (nora).");
+    expect(button).toHaveAccessibleName("Deactivate nora");
+    expect(
+      within(panel).queryByRole("button", { name: /^Confirm deactivate/ }),
+    ).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  it("holds the state button while a deactivate runs, also when the role changes", async () => {
+    const state = held();
+    serveAs("admin", {
+      "/users/nora": (_path, init) =>
+        (init?.body as string).includes("disabled")
+          ? state.answer()
+          : { user: { ...account("nora"), role: "viewer" } },
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const button = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(button);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm deactivate of nora" }),
+    );
+    await userEvent.selectOptions(
+      within(panel).getByRole("combobox", { name: "Role for nora" }),
+      "viewer",
+    );
+    await within(panel).findByText("Saved");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    state.give({ user: { ...account("nora"), disabled: true } });
+    await waitFor(() => {
+      expect(button).toHaveAttribute("aria-disabled", "false");
+    });
+  });
+
+  it("says nothing of a refused role while a newer one is on its way", async () => {
+    const patch = held();
+    serveAs("admin", { "/users/eddy": () => patch.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.refuse();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(panel).queryByRole("alert")).toBeNull();
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    expect(await within(panel).findByText("Saved")).toBeVisible();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("takes the Reflection level back too when a role of none is refused", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        eddy: () =>
+          reads++ === 0
+            ? detailOf("eddy", {
+                user: {
+                  ...account("eddy"),
+                  role: "viewer",
+                  reflection: "default",
+                },
+              })
+            : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await within(panel).findByText("No drafts.");
+    const role = within(panel).getByRole("combobox", { name: "Role for eddy" });
+    const level = within(panel).getByRole("combobox", {
+      name: "Reflection for eddy",
+    });
+    await userEvent.selectOptions(role, "none");
+    expect(level).toHaveValue("reader");
+    patch.refuse();
+    await within(panel).findByRole("alert");
+    expect(role).toHaveValue("viewer");
+    expect(level).toHaveValue("default");
+  });
+
+  it("shows the saved role beside Saved, also after a read in between", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        // The read before the change and one while it runs give the old role.
+        eddy: () =>
+          reads++ < 2 ? detailOf("eddy") : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await within(panel).findByText("No drafts.");
+    const role = within(panel).getByRole("combobox", { name: "Role for eddy" });
+    await userEvent.selectOptions(role, "viewer");
+    expect(role).toHaveValue("viewer");
+    readAgain();
+    await waitFor(() => {
+      expect(role).toHaveValue("editor");
+    });
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    await within(panel).findByText("Saved");
+    expect(role).toHaveValue("viewer");
+  });
+
+  it("goes back to the role the server has when two changes are refused", async () => {
+    const patch = held();
+    let reads = 0;
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        // Only the first read answers, so what shows is the rollback.
+        eddy: () =>
+          reads++ === 0 ? detailOf("eddy") : new Promise(() => undefined),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await within(panel).findByText("No drafts.");
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.refuse();
+    patch.refuse();
+    await within(panel).findByRole("alert");
+    expect(select).toHaveValue("editor");
+  });
+
+  it("a changed role says Saved, a refused one goes back and says why", async () => {
+    const patch = held();
+    let role = "editor";
+    serveAs(
+      "admin",
+      { "/users/eddy": () => patch.answer() },
+      {
+        eddy: () => ({
+          ...detailOf("eddy"),
+          user: { ...account("eddy"), role },
+        }),
+      },
+    );
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    // Not before the server took it.
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    role = "admin";
+    patch.give({ user: { ...account("eddy"), role } });
+    expect(await within(partOf(select)).findByRole("status")).toHaveTextContent(
+      "Saved",
+    );
+
+    await userEvent.selectOptions(select, "viewer");
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    patch.refuse();
+    expect(await within(partOf(select)).findByRole("alert")).toHaveTextContent(
+      "that was refused",
+    );
+    expect(select).toHaveValue("admin");
+  });
+
+  it("does not say Saved while a newer role is on its way", async () => {
+    const patch = held();
+    serveAs("admin", { "/users/eddy": () => patch.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const select = within(panel).getByRole("combobox", {
+      name: "Role for eddy",
+    });
+    await userEvent.selectOptions(select, "admin");
+    await userEvent.selectOptions(select, "viewer");
+    patch.give({ user: { ...account("eddy"), role: "admin" } });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    patch.give({ user: { ...account("eddy"), role: "viewer" } });
+    expect(await within(panel).findByText("Saved")).toBeVisible();
+  });
+
+  it("unlinks GitHub and passes on the warning", async () => {
+    let linked = true;
+    serveAs(
+      "admin",
+      {
+        "/users/eddy/github-link": () => ({
+          linked: false,
+          unlinked: true,
+          warning: "unlinked here; revoke it in your GitHub settings",
+        }),
+      },
+      {
+        eddy: () => ({
+          ...detailOf("eddy"),
+          user: { ...account("eddy"), github_linked: linked },
+        }),
+      },
+    );
     renderApp("/admin/users/eddy");
     const panel = await panelFor("eddy");
     expect(within(panel).getByText("Linked")).toBeInTheDocument();
@@ -810,9 +1190,23 @@ describe("an account's detail panel", () => {
     await userEvent.click(
       within(panel).getByRole("button", { name: "Unlink eddy from GitHub" }),
     );
-    expect(
-      await screen.findByText(/revoke it in your GitHub settings/),
-    ).toHaveAttribute("role", "alert");
+    // One press only asks, and says what goes.
+    const sent = () =>
+      apiMock.mock.calls.filter(([, init]) => init?.method === "DELETE").length;
+    expect(sent()).toBe(0);
+    expect(within(panel).getByText(/Until eddy links again/)).toBeVisible();
+    linked = false;
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Confirm unlink of eddy from GitHub",
+      }),
+    );
+    const said = await screen.findByText(/revoke it in your GitHub settings/);
+    expect(said).toHaveAttribute("role", "alert");
+    expect(sent()).toBe(1);
+    // The button goes with the link, and the answer has the focus.
+    expect(await within(panel).findByText("Not linked")).toBeVisible();
+    expect(document.activeElement).toContainElement(said);
     expect(
       apiMock.mock.calls.some(
         ([path, init]) =>
@@ -840,7 +1234,7 @@ describe("an account's detail panel", () => {
     const save = within(panel).getByRole("button", {
       name: "Save write list for nora",
     });
-    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-disabled", "true");
     expect(
       within(panel).queryByRole("button", { name: /remove the write list/i }),
     ).toBeNull();
@@ -849,7 +1243,8 @@ describe("an account's detail panel", () => {
       within(panel).getByRole("textbox", { name: "Write list for nora" }),
       "eng, agents-*, ",
     );
-    await userEvent.click(save);
+    save.focus();
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => {
       expect(sentBody("/users/nora/writes", "PUT")).toEqual({
         writes: ["eng", "agents-*"],
@@ -861,9 +1256,40 @@ describe("an account's detail panel", () => {
     expect(
       within(panel).getByRole("textbox", { name: "Write list for nora" }),
     ).toHaveValue("agents-*, eng");
+    // Nothing to save any more, and the focus is still there.
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveFocus();
     expect(
       within(panel).getByText("It writes only to these domains."),
     ).toBeVisible();
+  });
+
+  it("a saved write list leaves the focus to its answer", async () => {
+    serveAs("admin", {
+      "/users/nora/writes": () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({ name: "nora", writes: ["eng"] });
+          }, 50);
+        }),
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const field = await within(panel).findByRole("textbox", {
+      name: "Write list for nora",
+    });
+    await userEvent.type(field, "eng{Enter}");
+    // The person has left the field before the answer.
+    field.blur();
+    const said = await screen.findByText(
+      "Saved the write list of Nora (nora).",
+    );
+    // A lost focus goes to the answer, and only Remove sends it to the field.
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+    });
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toContainElement(said);
   });
 
   it("removes a write list, and shows a refused one in the server's words", async () => {
@@ -918,6 +1344,11 @@ describe("an account's detail panel", () => {
     expect(
       await screen.findByText("Removed the write list of Eddy (eddy)."),
     ).toBeInTheDocument();
+    // The button went with the list, so the focus is on the field.
+    expect(
+      within(panel).queryByRole("button", { name: /remove the write list/i }),
+    ).toBeNull();
+    expect(field).toHaveFocus();
   });
 
   it("counts the drafts an account holds, and changes none of them", async () => {
@@ -978,7 +1409,7 @@ describe("an account's detail panel", () => {
     });
     expect(
       within(panel).getByRole("button", { name: "Save display for eddy" }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
 
     await userEvent.clear(field);
     await userEvent.type(field, "Ed");
@@ -1385,18 +1816,22 @@ describe("adding accounts and ending drafts", () => {
     });
     renderApp("/admin/users");
     const end = await screen.findByRole("button", { name: "End these drafts" });
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
 
     await user.type(screen.getByLabelText("Removed account's name"), "ada");
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
     await user.type(screen.getByLabelText("Type the name again"), "adb");
-    expect(end).toBeDisabled();
+    expect(end).toHaveAttribute("aria-disabled", "true");
     await user.clear(screen.getByLabelText("Type the name again"));
     await user.type(screen.getByLabelText("Type the name again"), "ada");
-    expect(end).toBeEnabled();
-    await user.click(end);
+    expect(end).toHaveAttribute("aria-disabled", "false");
+    end.focus();
+    await user.keyboard("{Enter}");
 
     expect(await screen.findByText(/team: 2 ended/)).toBeVisible();
+    // The fields are empty again, and the focus is still on the button.
+    expect(end).toHaveAttribute("aria-disabled", "true");
+    expect(end).toHaveFocus();
     expect(
       apiMock.mock.calls.some(
         ([sent, init]) =>
@@ -1472,4 +1907,882 @@ describe("adding accounts and ending drafts", () => {
     await user.click(screen.getByRole("button", { name: "End these drafts" }));
     expect(await screen.findByText("'eddy' is an account")).toBeVisible();
   });
+});
+
+/** The group of the panel that holds a control, by the control's name. */
+function partOf(control: HTMLElement): HTMLElement {
+  const part =
+    control.closest<HTMLElement>("[data-part]") ??
+    control.closest<HTMLElement>("form");
+  if (!part) throw new Error("the control is in no part");
+  return part;
+}
+
+function refuse(status: number, sentence: string): never {
+  throw new ApiProblem(status, "refused", sentence);
+}
+
+describe("the answer stands where the person asked", () => {
+  it("a refused new account says so in its form", async () => {
+    let status = 409;
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST"
+          ? refuse(status, "that account was refused")
+          : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    const nameField = within(form).getByLabelText("Login name");
+    const password = within(form).getByLabelText("Password");
+    const add = within(form).getByRole("button", { name: "Add user" });
+    await userEvent.type(nameField, "ada");
+    await userEvent.type(password, "hunter2");
+    await userEvent.click(add);
+
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "that account was refused",
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(nameField).toHaveValue("ada");
+    expect(password).toHaveValue("hunter2");
+    // A 409 is about the name.
+    await waitFor(() => {
+      expect(nameField).toHaveFocus();
+    });
+
+    // Any other refusal names no field: the focus stays in the form.
+    status = 422;
+    await waitFor(() => {
+      expect(add).not.toHaveAttribute("aria-disabled");
+    });
+    await userEvent.click(add);
+    await waitFor(() => {
+      expect(within(form).getByRole("alert")).toBeVisible();
+      expect(add).not.toHaveAttribute("aria-disabled");
+    });
+    expect(nameField).not.toHaveFocus();
+    expect(form).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("Add user stays focused while it runs and sends once", async () => {
+    let refuseNow = () => {};
+    let sent = 0;
+    serveAs("admin", {
+      "/users": (path, init) => {
+        if (init?.method !== "POST") {
+          return listingFor(path);
+        }
+        sent += 1;
+        return new Promise((_resolve, reject) => {
+          refuseNow = () => {
+            reject(new ApiProblem(422, "refused", "that password is short"));
+          };
+        });
+      },
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    const password = within(form).getByLabelText("Password");
+    const add = within(form).getByRole("button", { name: "Add user" });
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(password, "hunter2");
+    add.focus();
+    // Twice before the page is drawn again.
+    act(() => {
+      add.click();
+      add.click();
+    });
+    await waitFor(() => {
+      expect(add).toHaveAttribute("aria-disabled", "true");
+    });
+    // What is typed now would be lost with the answer.
+    for (const label of ["Login name", "Display name", "Password"]) {
+      expect(within(form).getByLabelText(label)).toHaveAttribute("readonly");
+    }
+    expect(add).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.type(password, "{Enter}");
+    expect(sent).toBe(1);
+
+    act(refuseNow);
+    await within(form).findByRole("alert");
+    expect(add).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(add);
+    expect(sent).toBe(2);
+  });
+
+  it("a refused end of drafts says so in its form", async () => {
+    serveAs("admin", {
+      "/users/eddy/drafts": () => refuse(409, "'eddy' is an account"),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = screen.getByRole("region", {
+      name: "End a removed account's drafts",
+    });
+    const nameField = within(form).getByLabelText("Removed account's name");
+    const again = within(form).getByLabelText("Type the name again");
+    await userEvent.type(nameField, "eddy");
+    await userEvent.type(again, "eddy");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "End these drafts" }),
+    );
+
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "'eddy' is an account",
+    );
+    expect(nameField).toHaveValue("eddy");
+    expect(again).toHaveValue("eddy");
+    await waitFor(() => {
+      expect(nameField).toHaveFocus();
+    });
+  });
+
+  it("a new answer replaces the old one in its form and leaves the others", async () => {
+    let refused = true;
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST"
+          ? refuse(409, "the name holds drafts")
+          : listingFor(path),
+      "/users/ada/drafts": () =>
+        refused
+          ? refuse(500, "the disk is full")
+          : {
+              account: "ada",
+              domains: [{ domain: "eng", discarded: 2, left: [] }],
+            },
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    await within(form).findByRole("alert");
+
+    const drafts = screen.getByRole("region", {
+      name: "End a removed account's drafts",
+    });
+    const end = within(drafts).getByRole("button", {
+      name: "End these drafts",
+    });
+    await userEvent.type(
+      within(drafts).getByLabelText("Removed account's name"),
+      "ada",
+    );
+    await userEvent.type(
+      within(drafts).getByLabelText("Type the name again"),
+      "ada",
+    );
+    await userEvent.click(end);
+    await within(drafts).findByRole("alert");
+    refused = false;
+    await waitFor(() => {
+      expect(end).toHaveAttribute("aria-disabled", "false");
+    });
+    await userEvent.click(end);
+
+    expect(await within(drafts).findByRole("status")).toHaveTextContent(
+      "eng: 2 ended",
+    );
+    expect(within(drafts).queryByRole("alert")).toBeNull();
+    expect(within(form).getByRole("alert")).toHaveTextContent(
+      "the name holds drafts",
+    );
+  });
+
+  it("a refused bulk change says so next to the bar, and keeps the selection", async () => {
+    const user = userEvent.setup();
+    serveAs("admin", { "/users/bulk": () => refuse(422, "too many names") });
+    renderApp("/admin/users");
+    await rowFor("eddy");
+    await user.click(screen.getByRole("checkbox", { name: "Select eddy" }));
+    const bar = screen.getByRole("region", { name: "Selected accounts" });
+    await user.click(within(bar).getByRole("button", { name: "Reactivate" }));
+    await user.click(
+      within(bar).getByRole("button", { name: "Reactivate 1 account" }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("too many names");
+    const answer = bar.nextElementSibling;
+    expect(answer).toContainElement(alert);
+    expect(screen.getByRole("checkbox", { name: "Select eddy" })).toBeChecked();
+    // It goes with the selection it was about.
+    await user.click(
+      within(bar).getByRole("button", { name: "Clear selection" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a refused display name says so in its part and keeps what was typed", async () => {
+    serveAs("admin", {
+      "/users/eddy": () => refuse(422, "a display name is too long"),
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const field = within(panel).getByRole("textbox", {
+      name: "Display name for eddy",
+    });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Edward");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save display for eddy" }),
+    );
+
+    expect(await within(partOf(field)).findByRole("alert")).toHaveTextContent(
+      "a display name is too long",
+    );
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("heading", { name: "Eddy" }),
+      ).toBeInTheDocument();
+    });
+    expect(field).toHaveValue("Edward");
+    expect(field).toHaveFocus();
+    expect(
+      within(panel).getByRole("button", { name: "Save display for eddy" }),
+    ).toBeEnabled();
+  });
+
+  it("a refused role, state and write list each say so in their own part", async () => {
+    serveAs("admin", {
+      "/users/nora": (_path, init) =>
+        refuse(
+          409,
+          typeof init?.body === "string" && init.body.includes("disabled")
+            ? "the state was refused"
+            : "the role was refused",
+        ),
+      "/users/nora/writes": () => refuse(422, "'a/b' is no domain name"),
+    });
+    renderApp("/admin/users/nora");
+    const panel = await panelFor("nora");
+    const role = within(panel).getByRole("combobox", { name: "Role for nora" });
+    await userEvent.selectOptions(role, "admin");
+    expect(await within(partOf(role)).findByRole("alert")).toHaveTextContent(
+      "the role was refused",
+    );
+    const state = within(panel).getByRole("button", {
+      name: "Deactivate nora",
+    });
+    await userEvent.click(state);
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Confirm deactivate of nora",
+      }),
+    );
+    expect(await within(partOf(state)).findByRole("alert")).toHaveTextContent(
+      "the state was refused",
+    );
+    const list = await within(panel).findByRole("textbox", {
+      name: "Write list for nora",
+    });
+    await userEvent.type(list, "a/b");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save write list for nora" }),
+    );
+    expect(await within(partOf(list)).findByRole("alert")).toHaveTextContent(
+      "'a/b' is no domain name",
+    );
+    expect(list).toHaveValue("a/b");
+    expect(list).toHaveFocus();
+    // The answers of the other parts stay.
+    expect(within(partOf(role)).getByRole("alert")).toBeVisible();
+    expect(within(partOf(state)).getByRole("alert")).toBeVisible();
+  });
+
+  it("a refused password keeps its form, and Cancel and Set password give the focus back", async () => {
+    let refused = true;
+    serveAs("admin", {
+      "/users/eddy/password": () =>
+        refused
+          ? refuse(422, "the password is too short")
+          : { user: account("eddy") },
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const open = () =>
+      within(panel).getByRole("button", { name: "Reset password" });
+    await userEvent.click(open());
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Cancel the password reset for eddy",
+      }),
+    );
+    expect(open()).toHaveFocus();
+
+    await userEvent.click(open());
+    await userEvent.keyboard("{Escape}");
+    expect(open()).toHaveFocus();
+
+    await userEvent.click(open());
+    const field = within(panel).getByLabelText("New password for eddy");
+    await userEvent.type(field, "short");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Set password for eddy" }),
+    );
+    expect(await within(partOf(field)).findByRole("alert")).toHaveTextContent(
+      "the password is too short",
+    );
+    expect(field).toHaveValue("short");
+    await waitFor(() => {
+      expect(field).toHaveFocus();
+    });
+
+    // Cancel takes the refusal along with what was typed.
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Cancel the password reset for eddy",
+      }),
+    );
+    expect(within(panel).queryByRole("alert")).toBeNull();
+
+    refused = false;
+    await userEvent.click(open());
+    await userEvent.type(
+      within(panel).getByLabelText("New password for eddy"),
+      "long enough now",
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Set password for eddy" }),
+    );
+    await waitFor(() => {
+      expect(open()).toHaveFocus();
+    });
+    expect(within(partOf(open())).getByRole("status")).toHaveTextContent(
+      "Replaced the password for Eddy (eddy).",
+    );
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("a refused delete says so beside its button", async () => {
+    serveAs("admin", {
+      "/users/eddy": () => refuse(409, "the account owns a domain"),
+    });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    const trigger = within(panel).getByRole("button", { name: "Delete eddy" });
+    await userEvent.click(trigger);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    expect(await within(partOf(trigger)).findByRole("alert")).toHaveTextContent(
+      "the account owns a domain",
+    );
+    expect(trigger).toHaveFocus();
+  });
+
+  it("deleting an account says so above the list, with the focus beside it", async () => {
+    let gone = false;
+    serveAs("admin", {
+      "/users": () => {
+        const users = accounts().filter((row) => !gone || row.name !== "eddy");
+        return { users, total: users.length };
+      },
+      "/users/eddy": () => {
+        gone = true;
+      },
+    });
+    renderApp("/admin/users");
+    const panel = await openFromRow("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Delete eddy" }),
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    const said = await screen.findByText("Deleted Eddy (eddy).");
+    expect(said).toHaveAttribute("role", "status");
+    expect(
+      said.compareDocumentPosition(screen.getByRole("table")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Not on the row, which is about to go or gone already.
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Users" })).toHaveFocus();
+    });
+    expect(
+      within(screen.getByRole("table")).queryByRole("link", { name: "eddy" }),
+    ).toBeNull();
+
+    // It is about the list: opening another account takes it away.
+    await openFromRow("nora");
+    expect(screen.queryByText("Deleted Eddy (eddy).")).toBeNull();
+  });
+
+  it("an added account is said in the panel it opens, and only that once", async () => {
+    const users = accounts();
+    serveAs("admin", {
+      "/users": (path, init) => {
+        if (init?.method !== "POST") return listingFor(path, users);
+        const made = { ...account("nora"), name: "ada", display: "Ada" };
+        users.push(made);
+        return { user: made };
+      },
+      "/users/ada": () => ({ user: users.at(-1), writes: null, drafts: [] }),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    const panel = await panelFor("ada");
+    expect(within(panel).getByText("Added Ada (ada).")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    await openFromRow("eddy");
+    expect(screen.queryByText("Added Ada (ada).")).toBeNull();
+    await openFromRow("ada");
+    expect(screen.queryByText("Added Ada (ada).")).toBeNull();
+  });
+
+  it("a late answer names its person and stays out of the panel of another", async () => {
+    let answer: () => void = () => undefined;
+    serveAs("admin", {
+      "/users/eddy/password": () =>
+        new Promise((_resolve, reject) => {
+          answer = () => {
+            reject(new ApiProblem(422, "refused", "the password is too short"));
+          };
+        }),
+    });
+    renderApp("/admin/users/eddy");
+    const eddy = await panelFor("eddy");
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Reset password" }),
+    );
+    await userEvent.type(
+      within(eddy).getByLabelText("New password for eddy"),
+      "short",
+    );
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Set password for eddy" }),
+    );
+    const nora = await openFromRow("nora");
+    act(() => {
+      answer();
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Eddy (eddy): the password is too short");
+    expect(nora).not.toContainElement(alert);
+  });
+
+  it("a delete that is answered late does not close the panel of another", async () => {
+    let answer: () => void = () => undefined;
+    serveAs("admin", {
+      "/users/eddy": () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    renderApp("/admin/users/eddy");
+    const eddy = await panelFor("eddy");
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Delete eddy" }),
+    );
+    await userEvent.click(
+      within(eddy).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    await openFromRow("nora");
+    act(() => {
+      answer();
+    });
+    expect(await screen.findByText("Deleted Eddy (eddy).")).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Role for nora" }),
+    ).toBeInTheDocument();
+  });
+});
+
+/** An answer that waits until the test gives it. */
+function held() {
+  const waiting: { resolve: (value: unknown) => void; fail: () => void }[] = [];
+  return {
+    answer: () =>
+      new Promise((resolve, reject) => {
+        waiting.push({
+          resolve,
+          fail: () => {
+            reject(new ApiProblem(422, "refused", "that was refused"));
+          },
+        });
+      }),
+    give: (value?: unknown) => {
+      act(() => {
+        waiting.shift()?.resolve(value);
+      });
+    },
+    refuse: () => {
+      act(() => {
+        waiting.shift()?.fail();
+      });
+    },
+  };
+}
+
+/** Read again what is on the screen, as a return to the window does. */
+function readAgain() {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    focusManager.setFocused(undefined);
+  });
+}
+
+describe("a late answer stays with what it is about", () => {
+  async function submitAda() {
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+  }
+  const ada = { user: { ...account("nora"), name: "ada", display: "Ada" } };
+
+  it("an account that is added late does not close the panel of another", async () => {
+    const post = held();
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST" ? post.answer() : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    await submitAda();
+    const nora = await openFromRow("nora");
+    const field = within(nora).getByRole("textbox", {
+      name: "Display name for nora",
+    });
+    await userEvent.type(field, " typed");
+    post.give(ada);
+
+    expect(await screen.findByText("Added Ada (ada).")).toBeVisible();
+    expect(nora).toBeInTheDocument();
+    expect(field).toHaveValue("Nora typed");
+    expect(field).toHaveFocus();
+    expect(nora).not.toContainElement(screen.getByText("Added Ada (ada)."));
+  });
+
+  it("nor does it open for somebody who opened another and came back", async () => {
+    const post = held();
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST" ? post.answer() : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    await submitAda();
+    const nora = await openFromRow("nora");
+    await userEvent.click(
+      within(nora).getByRole("link", { name: "Back to users" }),
+    );
+    post.give(ada);
+    expect(await screen.findByText("Added Ada (ada).")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Back to users" })).toBeNull();
+  });
+
+  it("holds the password form while the password is sent, and says so", async () => {
+    const post = held();
+    serveAs("admin", { "/users/eddy/password": () => post.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Reset password" }),
+    );
+    const field = within(panel).getByLabelText("New password for eddy");
+    await userEvent.type(field, "first password");
+    const set = within(panel).getByRole("button", {
+      name: "Set password for eddy",
+    });
+    await userEvent.click(set);
+
+    expect(
+      await within(panel).findByText("Setting the password..."),
+    ).toHaveAttribute("role", "status");
+    const cancel = within(panel).getByRole("button", {
+      name: "Cancel the password reset for eddy",
+    });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(set).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(cancel);
+    await userEvent.type(field, " more");
+    await userEvent.click(set);
+    expect(field).toHaveValue("first password");
+    expect(
+      apiMock.mock.calls.filter(([path]) => path === "/users/eddy/password"),
+    ).toHaveLength(1);
+
+    post.give({ user: account("eddy") });
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("button", { name: "Reset password" }),
+      ).toHaveFocus();
+    });
+    expect(within(panel).queryByText("Setting the password...")).toBeNull();
+    const said = within(panel).getByText(/Replaced the password/);
+
+    // The next opening starts without the last answer.
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Reset password" }),
+    );
+    expect(said).not.toBeInTheDocument();
+  });
+
+  it("a refusal lets go of the password form again", async () => {
+    const post = held();
+    serveAs("admin", { "/users/eddy/password": () => post.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Reset password" }),
+    );
+    await userEvent.type(
+      within(panel).getByLabelText("New password for eddy"),
+      "short",
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Set password for eddy" }),
+    );
+    post.refuse();
+    await within(panel).findByRole("alert");
+    const cancel = within(panel).getByRole("button", {
+      name: "Cancel the password reset for eddy",
+    });
+    await waitFor(() => {
+      expect(cancel).not.toHaveAttribute("aria-disabled", "true");
+    });
+    await userEvent.click(cancel);
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  async function reactivateEddy() {
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Select eddy" }),
+    );
+    const bar = screen.getByRole("region", { name: "Selected accounts" });
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Reactivate" }),
+    );
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Reactivate 1 account" }),
+    );
+  }
+
+  it("a bulk refusal goes when another list is shown", async () => {
+    serveAs("admin", { "/users/bulk": () => refuse(422, "too many names") });
+    renderApp("/admin/users");
+    await rowFor("eddy");
+    await reactivateEddy();
+    await screen.findByRole("alert");
+    await userEvent.click(screen.getByRole("button", { name: "Display name" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("a bulk refusal that comes after such a change is still said", async () => {
+    const post = held();
+    serveAs("admin", { "/users/bulk": () => post.answer() });
+    renderApp("/admin/users");
+    await rowFor("eddy");
+    await reactivateEddy();
+    await userEvent.click(screen.getByRole("button", { name: "Display name" }));
+    await waitFor(() => {
+      expect(lastListing().get("sort")).toBe("display");
+    });
+    post.refuse();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "that was refused",
+    );
+  });
+
+  it("a late delete moves the focus from the row it takes away", async () => {
+    const del = held();
+    let gone = false;
+    serveAs("admin", {
+      "/users": () => {
+        const users = accounts().filter((row) => !gone || row.name !== "eddy");
+        return { users, total: users.length };
+      },
+      "/users/eddy": () => del.answer(),
+    });
+    renderApp("/admin/users");
+    const panel = await openFromRow("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Delete eddy" }),
+    );
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Confirm delete of eddy" }),
+    );
+    await userEvent.click(
+      within(panel).getByRole("link", { name: "Back to users" }),
+    );
+    const row = within(await rowFor("eddy")).getByRole("link", {
+      name: "eddy",
+    });
+    await waitFor(() => {
+      expect(row).toHaveFocus();
+    });
+    gone = true;
+    del.give();
+    expect(await screen.findByText("Deleted Eddy (eddy).")).toBeVisible();
+    await waitFor(() => {
+      expect(row).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { name: "Users" })).toHaveFocus();
+  });
+
+  it("answers and typed text survive a list that changes or fails", async () => {
+    let state: "same" | "changed" | "broken" = "same";
+    serveAs(
+      "admin",
+      {
+        "/users": (path, init) => {
+          if (init?.method === "POST") refuse(409, "the name is taken");
+          if (state === "broken") refuse(422, "the list is broken");
+          return state === "changed"
+            ? { users: accounts().slice(0, 2), total: 2 }
+            : listingFor(path);
+        },
+        "/users/eddy": () => refuse(422, "a display name is too long"),
+      },
+      {
+        eddy: () =>
+          state === "broken"
+            ? refuse(422, "the read is broken")
+            : detailOf("eddy"),
+      },
+    );
+    renderApp("/admin/users");
+    await rowFor("nora");
+    await submitAda();
+    const form = createForm();
+    await within(form).findByRole("alert");
+    const panel = await openFromRow("eddy");
+    const field = within(panel).getByRole("textbox", {
+      name: "Display name for eddy",
+    });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Edward");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Save display for eddy" }),
+    );
+    await within(partOf(field)).findByRole("alert");
+
+    const survives = () => {
+      expect(within(form).getByLabelText("Login name")).toHaveValue("ada");
+      expect(within(form).getByRole("alert")).toHaveTextContent(
+        "the name is taken",
+      );
+      expect(field).toHaveValue("Edward");
+      expect(within(partOf(field)).getByRole("alert")).toHaveTextContent(
+        "a display name is too long",
+      );
+    };
+    state = "changed";
+    readAgain();
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "nora" })).toBeNull();
+    });
+    survives();
+    state = "broken";
+    readAgain();
+    await screen.findByText("the list is broken");
+    await screen.findByText("the read is broken");
+    survives();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a typed password", () => {
+  /** What the app keeps about every change it has sent. */
+  function kept(): string {
+    const mutations = built.client?.getMutationCache().getAll() ?? [];
+    expect(mutations.length).toBeGreaterThan(0);
+    return JSON.stringify(mutations);
+  }
+
+  it("of a new account never enters the mutation cache", async () => {
+    const post = held();
+    serveAs("admin", {
+      "/users": (path, init) =>
+        init?.method === "POST" ? post.answer() : listingFor(path),
+    });
+    renderApp("/admin/users");
+    await rowFor("root");
+    const form = createForm();
+    await userEvent.type(within(form).getByLabelText("Login name"), "ada");
+    await userEvent.type(within(form).getByLabelText("Password"), "hunter2");
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add user" }),
+    );
+    expect(sentBody("/users", "POST")).toMatchObject({
+      name: "ada",
+      password: "hunter2",
+    });
+    expect(kept()).not.toContain("hunter2");
+    post.give({ user: { ...account("nora"), name: "ada", display: "Ada" } });
+    await screen.findByText("Added Ada (ada).");
+    expect(kept()).not.toContain("hunter2");
+  });
+
+  it("of a reset never enters the mutation cache", async () => {
+    const post = held();
+    serveAs("admin", { "/users/eddy/password": () => post.answer() });
+    renderApp("/admin/users/eddy");
+    const panel = await panelFor("eddy");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Reset password" }),
+    );
+    await userEvent.type(
+      within(panel).getByLabelText("New password for eddy"),
+      "hunter2{Enter}",
+    );
+    expect(sentBody("/users/eddy/password", "POST")).toEqual({
+      password: "hunter2",
+    });
+    expect(kept()).not.toContain("hunter2");
+    post.give({ user: account("eddy") });
+    await within(panel).findByText(/Replaced the password/);
+    expect(kept()).not.toContain("hunter2");
+  });
+});
+
+describe("an account list that could not be read", () => {
+  it("does not say there are no accounts", async () => {
+    let fail = false;
+    serveAs("admin", {
+      "/users": () => (fail ? broken() : { users: [], total: 0 }),
+    });
+    renderApp("/admin/users");
+    await screen.findByText(/no accounts yet/i);
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/no accounts yet|no account matches/i),
+    ).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

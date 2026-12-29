@@ -386,6 +386,9 @@ describe("tag chips on a wrapped observation", () => {
     ["- [fact] a #x\n  b #y\n  c", []],
     ["- [fact] a\n  b #y (ctx)", ["#y"]],
     ["- [fact] a #x\n\n  #y", ["#x"]],
+    // A line that starts with inline code continues the bullet, a fence ends it.
+    ["- [fact] a\n  ```make``` b #y", ["#y"]],
+    ["- [fact] a #x\n  ```make\n  b\n  ```", ["#x"]],
   ])("%j", (doc, expected) => {
     expect(chips(doc)).toEqual(expected);
   });

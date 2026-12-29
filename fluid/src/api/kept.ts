@@ -13,7 +13,7 @@
 
 import { queryOptions } from "@tanstack/react-query";
 
-import { API_BASE, ApiProblem, api, encodeSegment } from "./client";
+import { API_BASE, ApiProblem, api, encodeSegment, openedInit } from "./client";
 import type {
   KeptTextEntry,
   KeptTextResponse,
@@ -44,12 +44,13 @@ export async function fetchKeptTexts(domain: string): Promise<KeptTextEntry[]> {
   return answer.kept;
 }
 
-/** One kept text with its text. */
+/** One kept text with its text. `opened` when a person opened it to read. */
 export async function fetchKeptText(
   domain: string,
   id: string,
+  opened: boolean,
 ): Promise<KeptTextResponse> {
-  return api<KeptTextResponse>(keptPath(domain, id));
+  return api<KeptTextResponse>(keptPath(domain, id), openedInit(opened));
 }
 
 /**

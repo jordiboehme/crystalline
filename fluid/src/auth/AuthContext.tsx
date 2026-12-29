@@ -81,6 +81,16 @@ export interface Capabilities {
 export interface AuthValue {
   /** The signed-in account, or null when there is none. */
   user: User | null;
+  /**
+   * The account that was signed in last in this tab since the page loaded:
+   * the present one, or the one before when nobody is signed in.
+   */
+  lastAccount: string | null;
+  /**
+   * The `location.key` of the page another person had open when this one took
+   * over, while that page is still open. See `RequireAuth`.
+   */
+  leftPage: string | null;
   /** What this session may do. */
   capabilities: Capabilities;
   /** Exchange credentials for a session. Rejects with the `ApiProblem` the server sent. */

@@ -12,29 +12,49 @@
  *
  * Rows are a fixed height on purpose. A measured row would let a long title
  * push the list around while a reader scrolls it, and the row is built to
- * truncate instead: everything a row says is one line of it.
+ * truncate instead: everything a row says is one line of it. The height
+ * follows the browser's text size alone.
  */
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { hasNextPage as envelopeHasNext } from "../api/engrams";
 import { formatDayLong } from "../format";
+import { endingError } from "../keptRead";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramRoute } from "../paths";
 import { ENGRAM_PREFETCH } from "../prefetch";
-import { snippetParts, stripSnippetMarkup } from "../snippet";
+import { stripSnippetMarkup } from "../snippet";
 import EndOfLine from "./EndOfLine";
 import { Loading } from "./Loading";
-import { Chip, statusVariant } from "./primitives";
+import { Marked } from "./Marked";
+import { BUTTON, Chip, statusVariant, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 
-/** How tall one row is, in pixels. The tests scroll by it, so it is exported. */
+/**
+ * How tall one row is, in pixels, at the browser's default text size. The
+ * tests scroll by it, so it is exported.
+ */
 export const ENGRAM_ROW_HEIGHT = 76;
+
+/** The root font size `ENGRAM_ROW_HEIGHT` is meant for. */
+const DEFAULT_ROOT_SIZE = 16;
+
+/**
+ * How tall one row is now: a reader who set larger text in the browser gets
+ * rows that grow with it, so two neighbours never run into each other.
+ */
+function rowHeight(): number {
+  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(root)
+    ? (ENGRAM_ROW_HEIGHT * root) / DEFAULT_ROOT_SIZE
+    : ENGRAM_ROW_HEIGHT;
+}
 
 /**
  * How many of a row's tags are drawn before the rest become a count.
@@ -99,6 +119,11 @@ export interface EngramListProps {
   skip?: ((row: EngramRow) => boolean) | undefined;
 }
 
+/** Whether some of `count` rows are left below the lower edge of `box`. */
+function rowsBelow(box: HTMLElement, count: number, height: number): boolean {
+  return count * height - box.scrollTop - box.clientHeight > 1;
+}
+
 export function EngramList({
   queryKey,
   loadPage,
@@ -112,6 +137,9 @@ export function EngramList({
   skip,
 }: EngramListProps) {
   const scroller = useRef<HTMLDivElement>(null);
+  // One rem wide, so it resizes when the browser's text size changes.
+  const ruler = useRef<HTMLSpanElement>(null);
+  const [height, setHeight] = useState(rowHeight);
 
   const query = useInfiniteQuery({
     queryKey,
@@ -121,6 +149,9 @@ export function EngramList({
       envelopeHasNext(last) ? last.page + 1 : undefined,
   });
   const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  // A page that failed is asked for again by the button only, or the bottom
+  // of the list would ask over and over.
+  const nextFailed = query.isFetchNextPageError;
 
   const rows = useMemo(() => {
     const all = data?.pages.flatMap((page) => page.hits) ?? [];
@@ -136,9 +167,13 @@ export function EngramList({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ENGRAM_ROW_HEIGHT,
+    estimateSize: () => height,
     overscan: OVERSCAN,
   });
+  // The virtualizer keeps the sizes it has read until it is told.
+  useLayoutEffect(() => {
+    virtualizer.measure();
+  }, [virtualizer, height]);
   const drawn = virtualizer.getVirtualItems();
 
   // Whether the box had to scroll, which is the one condition the sign-off at
@@ -146,13 +181,17 @@ export function EngramList({
   // where it ends. Measured after the rows land and again when the box
   // resizes, because both change the answer.
   const [scrolled, setScrolled] = useState(false);
+  // Whether rows are left below the box's lower edge.
+  const [below, setBelow] = useState(false);
   useEffect(() => {
     const box = scroller.current;
     if (box === null) {
       return;
     }
     const measure = () => {
+      setHeight(rowHeight());
       setScrolled(box.scrollHeight - box.clientHeight > 1);
+      setBelow(rowsBelow(box, rows.length, height));
     };
     measure();
     if (typeof ResizeObserver === "undefined") {
@@ -160,10 +199,13 @@ export function EngramList({
     }
     const observer = new ResizeObserver(measure);
     observer.observe(box);
+    if (ruler.current !== null) {
+      observer.observe(ruler.current);
+    }
     return () => {
       observer.disconnect();
     };
-  }, [rows.length]);
+  }, [rows.length, height]);
 
   // Reaching the last row is the request for the next page. Watching the drawn
   // window rather than a scroll handler is what makes that true whatever moved
@@ -173,17 +215,27 @@ export function EngramList({
     if (!last || rows.length === 0) {
       return;
     }
-    if (last.index >= rows.length - 1 && hasNextPage && !isFetchingNextPage) {
+    const more = hasNextPage && !isFetchingNextPage && !nextFailed;
+    if (last.index >= rows.length - 1 && more) {
       void fetchNextPage();
     }
-  }, [drawn, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [
+    drawn,
+    rows.length,
+    hasNextPage,
+    isFetchingNextPage,
+    nextFailed,
+    fetchNextPage,
+  ]);
 
   if (query.isPending) {
     return <Loading compact label="Loading engrams" className="py-6" />;
   }
 
-  if (query.error) {
-    return <ListProblem error={query.error} />;
+  // A later failure keeps the rows read before, unless it refuses the list.
+  const ending = endingError(query);
+  if (ending) {
+    return <ListProblem error={ending} />;
   }
 
   const envelope = data?.pages[0];
@@ -192,11 +244,17 @@ export function EngramList({
     return (
       <div>
         {envelope && summary?.(envelope, 0)}
-        <p className="py-6 text-sm text-slate-500 dark:text-slate-400">
-          {emptyMessage}
-        </p>
-        {emptyActions && (
-          <div className="flex flex-wrap gap-2">{emptyActions}</div>
+        {query.error ? (
+          <ListProblem error={query.error} />
+        ) : (
+          <>
+            <p className="py-6 text-sm text-slate-500 dark:text-slate-400">
+              {emptyMessage}
+            </p>
+            {emptyActions && (
+              <div className="flex flex-wrap gap-2">{emptyActions}</div>
+            )}
+          </>
         )}
       </div>
     );
@@ -204,6 +262,11 @@ export function EngramList({
 
   return (
     <div>
+      {query.error && !nextFailed && (
+        <div className="pb-2">
+          <ListProblem error={query.error} />
+        </div>
+      )}
       {envelope && summary?.(envelope, rows.length)}
       {summary === undefined && (
         <p className="text-caption pb-2 text-slate-500 tabular-nums dark:text-slate-400">
@@ -216,42 +279,87 @@ export function EngramList({
         tall empty frame. The inner list carries its own measured height, so
         capping rather than fixing is all the virtualizer needs.
       */}
-      <div
-        ref={scroller}
-        className={
-          plain
-            ? "max-h-[60vh] overflow-y-auto border-t border-hair"
-            : "max-h-[60vh] overflow-y-auto rounded border border-slate-200 dark:border-slate-800"
-        }
-      >
-        <ul
-          aria-label={label}
-          className="relative w-full"
-          style={{ height: `${String(virtualizer.getTotalSize())}px` }}
+      <div className="relative">
+        <span
+          ref={ruler}
+          aria-hidden="true"
+          className="invisible absolute h-px w-4"
+        />
+        <div
+          ref={scroller}
+          // Takes the focus from "Try again", which goes away on success.
+          tabIndex={-1}
+          onScroll={(event) => {
+            setBelow(rowsBelow(event.currentTarget, rows.length, height));
+          }}
+          // The scroll padding keeps a row the keyboard reaches off the fade.
+          className={`max-h-[60vh] scroll-pb-8 overflow-y-auto ${
+            plain
+              ? "border-t border-hair"
+              : "rounded border border-slate-200 dark:border-slate-800"
+          }`}
         >
-          {drawn.map((item) => {
-            const row = rows[item.index];
-            // The virtualizer only ever hands back indices within `rows`;
-            // this guards the type honestly rather than trusting that.
-            if (!row) {
-              return null;
-            }
-            return (
-              <Row
-                key={`${row.domain}/${row.permalink}`}
-                row={row}
-                offset={item.start}
-                highlight={highlight}
-                showDomain={showDomain}
-                plain={plain}
-              />
-            );
-          })}
-        </ul>
-        {!hasNextPage && rows.length > 0 && scrolled && <EndOfLine />}
+          <ul
+            aria-label={label}
+            className="relative w-full"
+            style={{ height: `${String(virtualizer.getTotalSize())}px` }}
+          >
+            {drawn.map((item) => {
+              const row = rows[item.index];
+              // The virtualizer only ever hands back indices within `rows`;
+              // this guards the type honestly rather than trusting that.
+              if (!row) {
+                return null;
+              }
+              return (
+                <Row
+                  key={`${row.domain}/${row.permalink}`}
+                  row={row}
+                  offset={item.start}
+                  height={height}
+                  highlight={highlight}
+                  showDomain={showDomain}
+                  plain={plain}
+                />
+              );
+            })}
+          </ul>
+          {!hasNextPage && rows.length > 0 && scrolled && <EndOfLine />}
+        </div>
+        {(below || (hasNextPage && !nextFailed)) && (
+          // The list goes on: its lower edge fades while rows follow.
+          <div
+            data-fade=""
+            aria-hidden="true"
+            className={`pointer-events-none absolute h-8 bg-linear-to-t from-canvas to-transparent print:hidden ${
+              // Inside the border of the boxed list; the plain one has none.
+              plain ? "inset-x-0 bottom-0" : "inset-x-px bottom-px"
+            }`}
+          />
+        )}
       </div>
       {isFetchingNextPage && (
         <Loading compact label="Loading more" className="pt-2" />
+      )}
+      {nextFailed && query.error && (
+        // Under the rows, where the reader is when the next page is asked for.
+        <div className="flex flex-col items-start gap-2 pt-2">
+          <div className="w-full">
+            <ListProblem error={query.error} />
+          </div>
+          <button
+            type="button"
+            {...waiting(isFetchingNextPage)}
+            className={BUTTON.secondary}
+            onClick={() => {
+              if (isFetchingNextPage) return;
+              scroller.current?.focus();
+              void fetchNextPage();
+            }}
+          >
+            Try again
+          </button>
+        </div>
       )}
     </div>
   );
@@ -262,8 +370,8 @@ export function EngramList({
  *
  * Everything the row knows is on it: what it is called, where it lives, what
  * kind of thing it is, what state it is in and what it is tagged with. A
- * retired one is faded and still readable, which is the whole point of fading
- * rather than filtering.
+ * retired one is set apart by slant and a lighter ink and still readable, which
+ * is the whole point of marking rather than filtering.
  *
  * The second line is ordered by what earns the width. The snippet is the reason
  * a searched row is on screen, so it takes what is left of the line and
@@ -273,12 +381,14 @@ export function EngramList({
 function Row({
   row,
   offset,
+  height,
   highlight,
   showDomain,
   plain,
 }: {
   row: EngramRow;
   offset: number;
+  height: number;
   highlight: string[];
   showDomain: boolean;
   plain: boolean;
@@ -292,6 +402,7 @@ function Row({
       <PlainRow
         row={row}
         offset={offset}
+        height={height}
         path={path}
         retired={retired}
         tags={tags}
@@ -303,7 +414,7 @@ function Row({
     <li
       className={`absolute top-0 left-0 w-full px-1 ${retired ? RETIRED_CLASS : ""}`}
       style={{
-        height: `${String(ENGRAM_ROW_HEIGHT)}px`,
+        height: `${String(height)}px`,
         transform: `translateY(${String(offset)}px)`,
       }}
     >
@@ -314,13 +425,22 @@ function Row({
         // the row run together, which is what a screen reader would read out
         // for each of a hundred rows.
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
+        className="flex h-full flex-col justify-center gap-1 rounded px-3 py-2 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset [--ring-offset:-2px] focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:hover:bg-slate-900"
       >
         <span className="flex items-baseline gap-2">
-          <span className="truncate font-medium">
+          {/*
+            The address starts at a share of the line that still names the
+            domain, a shorter one at all of itself, and takes what the title
+            leaves. It must not shrink beside the title: the title would lose
+            a part of a pixel too, and with it whole letters.
+          */}
+          <span className="min-w-0 truncate font-medium">
             <Marked text={row.title} highlight={highlight} />
           </span>
-          <span className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+          <span
+            className="grow basis-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400"
+            style={{ minWidth: `min(30%, ${String(path.length)}ch + 1px)` }}
+          >
             {path}
           </span>
         </span>
@@ -371,10 +491,21 @@ function Row({
  * One row in the front page's look: title and folder, then the description
  * and the tags, with the type and a status worth naming on the right. The
  * link's name is the boxed row's, so a reader hears the same thing in both.
+ *
+ * In a narrow list, as on a phone, the title has the first line to itself, and
+ * the date and the chips stand on the second. The height is the same at every
+ * width. It goes by the list and not by the window, because the sidebar and
+ * the rail take their share.
+ *
+ * The title goes before the folder: a folder that does not fit beside it
+ * wraps out of the line's own height, so it is there whole or not at all.
+ * In a list of middle width the date stands under the chips, which leaves the
+ * title more room.
  */
 function PlainRow({
   row,
   offset,
+  height,
   path,
   retired,
   tags,
@@ -382,6 +513,7 @@ function PlainRow({
 }: {
   row: EngramRow;
   offset: number;
+  height: number;
   path: string;
   retired: boolean;
   tags: string[];
@@ -391,9 +523,9 @@ function PlainRow({
   const folder = cut === -1 ? null : row.permalink.slice(0, cut);
   return (
     <li
-      className={`absolute top-0 left-0 w-full border-b border-hair ${retired ? RETIRED_CLASS : ""}`}
+      className={`@container absolute top-0 left-0 w-full border-b border-hair ${retired ? RETIRED_CLASS : ""}`}
       style={{
-        height: `${String(ENGRAM_ROW_HEIGHT)}px`,
+        height: `${String(height)}px`,
         transform: `translateY(${String(offset)}px)`,
       }}
     >
@@ -401,28 +533,32 @@ function PlainRow({
         to={engramRoute(row.domain, row.permalink)}
         {...ENGRAM_PREFETCH}
         aria-label={`${row.title}, ${path}`}
-        className="flex h-full items-center gap-3 rounded px-1.5 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
+        className="flex h-full flex-col justify-center gap-1 rounded px-1.5 @md:flex-row @md:items-center @md:gap-3 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-inset [--ring-offset:-2px] focus-visible:ring-accent-600 focus-visible:outline-none dark:focus-visible:ring-accent-400"
       >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate font-semibold text-ink">{row.title}</span>
+        <span className="flex min-w-0 flex-col gap-0.5 @md:flex-1">
+          <span className="flex h-6 min-w-0 flex-wrap content-start items-baseline gap-x-2 overflow-hidden">
+            <span
+              title={row.title}
+              className={`max-w-full truncate font-semibold ${retired ? "" : "text-ink"}`}
+            >
+              {row.title}
+            </span>
             {folder !== null && (
-              <span className="truncate font-mono text-xs text-muted">
+              <span className="hidden font-mono text-xs text-slate-600 @md:inline dark:text-muted">
                 {folder}
               </span>
             )}
           </span>
-          <span className="flex min-w-0 items-baseline gap-1.5 text-sm text-slate-600 dark:text-muted">
+          <span className="hidden min-w-0 items-baseline gap-1.5 overflow-hidden text-sm text-slate-600 @md:flex dark:text-muted">
             {row.snippet !== null && (
               <span className="min-w-0 truncate">
                 {stripSnippetMarkup(row.snippet)}
               </span>
             )}
             {tags.map((tag) => (
-              // Hidden on a phone, where the description needs the width.
               <span
                 key={tag}
-                className="hidden shrink-0 text-xs text-muted sm:inline"
+                className="shrink-0 text-xs text-slate-600 dark:text-muted"
               >
                 #{tag}
               </span>
@@ -430,23 +566,26 @@ function PlainRow({
             {overflow > 0 && (
               <span
                 title={row.tags.join(" ")}
-                className="hidden shrink-0 text-xs text-muted sm:inline"
+                className="shrink-0 text-xs text-slate-600 dark:text-muted"
               >
                 +{overflow}
               </span>
             )}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 text-xs">
-          {row.type !== null && <Chip>{row.type}</Chip>}
-          {row.status !== null && (
-            <span {...(retired ? { title: "A retired status" } : {})}>
-              <Chip variant={statusVariant(row.status)}>{row.status}</Chip>
-            </span>
-          )}
+        {/* Large text wraps the chips instead of cutting them. */}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 overflow-hidden text-xs whitespace-nowrap @md:shrink-0 @md:flex-col @md:items-end @xl:flex-row @xl:items-center">
+          <span className="flex items-center gap-1.5">
+            {row.type !== null && <Chip>{row.type}</Chip>}
+            {row.status !== null && (
+              <span {...(retired ? { title: "A retired status" } : {})}>
+                <Chip variant={statusVariant(row.status)}>{row.status}</Chip>
+              </span>
+            )}
+          </span>
           {row.recordedAt !== null && (
             <span
-              className="ml-1 text-muted tabular-nums"
+              className="order-first mr-1 text-slate-600 tabular-nums @md:order-none @md:mr-0 @xl:ml-1 dark:text-muted"
               title={row.recordedAt}
             >
               {formatDayLong(row.recordedAt)}
@@ -470,35 +609,8 @@ function PlainRow({
  * matched against what is left, so the mark lands on the word the reader sees.
  */
 function Snippet({ text, highlight }: { text: string; highlight: string[] }) {
-  return <Marked text={stripSnippetMarkup(text)} highlight={highlight} />;
-}
-
-/**
- * Plain text with the searched-for words marked.
- *
- * The title is marked the same way the snippet is, and by the same code: a
- * reader scanning a page of results is looking for their own words, and a
- * result whose title is the match had been the one row that never said so.
- * Titles arrive as text rather than as a cut of a file, so nothing is stripped
- * out of them first.
- */
-function Marked({ text, highlight }: { text: string; highlight: string[] }) {
-  if (highlight.length === 0) {
-    return text;
-  }
-  return snippetParts(text, highlight).map((part, index) =>
-    part.match ? (
-      // Keyed by position: the pieces are a cut of one string, so a piece is
-      // only ever itself and the list never reorders.
-      <mark
-        key={index}
-        className="bg-amber-100 text-inherit dark:bg-amber-900/60"
-      >
-        {part.text}
-      </mark>
-    ) : (
-      <span key={index}>{part.text}</span>
-    ),
+  return (
+    <Marked text={stripSnippetMarkup(text, highlight)} highlight={highlight} />
   );
 }
 

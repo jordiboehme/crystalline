@@ -6,10 +6,12 @@ import {
   BLINK_GROUPS,
   BLINK_LOW,
   CHASE_TICS,
+  GRAVITY_GROUP,
   SOFT_FLOOR,
   SWAP_TICS,
   bankSlot,
   createBlink,
+  type BlinkState,
 } from "./blink";
 import { FLAG, blinkFlag } from "./geometry";
 
@@ -29,13 +31,28 @@ describe("blink banks", () => {
         expect(at(b.gains, "steady", g)).toBe(1);
   });
 
-  it("keeps every gain between BLINK_LOW and 1", () => {
-    const b = createBlink();
-    for (let t = 0; t < 400; t++, b.tick())
-      for (const v of b.gains) {
-        expect(v).toBeGreaterThanOrEqual(BLINK_LOW - 1e-6);
-        expect(v).toBeLessThanOrEqual(1 + 1e-6);
-      }
+  it("keeps every gain between BLINK_LOW and 1, but for the readout's digits", () => {
+    // The three groups of the gravity console's readout are on or off: a
+    // digit that is not shown must not glow. Every other channel is bounded.
+    const readout = [
+      GRAVITY_GROUP.both,
+      GRAVITY_GROUP.rest,
+      GRAVITY_GROUP.on,
+    ].map((group) => bankSlot("gravity") * BLINK_GROUPS + group);
+    expect(new Set(readout).size).toBe(3);
+    for (const on of [false, true]) {
+      const b = createBlink();
+      b.setGravity(on);
+      for (let t = 0; t < 400; t++, b.tick())
+        for (const [channel, v] of b.gains.entries()) {
+          if (readout.includes(channel)) {
+            expect([0, 1]).toContain(v);
+            continue;
+          }
+          expect(v).toBeGreaterThanOrEqual(BLINK_LOW - 1e-6);
+          expect(v).toBeLessThanOrEqual(1 + 1e-6);
+        }
+    }
   });
 
   it("swaps groups 0-3 against 4-7 every SWAP_TICS, never both lit", () => {
@@ -144,6 +161,57 @@ describe("the soft bank (2.6e C26)", () => {
       expect(s1).toBeGreaterThanOrEqual(s0 - 1e-9);
       if (b1 === b0) expect(s1).toBeCloseTo(s0, 9);
     }
+  });
+});
+
+describe("the gravity bank", () => {
+  const G = GRAVITY_GROUP;
+  const gravity = (b: BlinkState, group: number) =>
+    at(b.gains, "gravity", group);
+
+  it("is the last bank, so no other bank's slot moved", () => {
+    expect(BLINK_BANKS.at(-1)).toBe("gravity");
+    expect(bankSlot("soft")).toBe(6);
+  });
+
+  it("shows 1G at rest and 300G while on, steady, from the call on", () => {
+    // Mutation caught: the digits strobed, the two swapped, or changed only
+    // by the next tick.
+    const b = createBlink();
+    const shown = () => [G.both, G.rest, G.on].map((g) => gravity(b, g));
+    for (const on of [false, true, false]) {
+      b.setGravity(on);
+      for (let t = 0; t < 200; t++, b.tick())
+        expect(shown()).toEqual([1, on ? 0 : 1, on ? 1 : 0]);
+    }
+  });
+
+  it("strobes the lamps as the status bank does, the red one steady while on", () => {
+    // Mutation caught: the red lamp held at rest too, the green one held or
+    // dark while on, the lamps in step.
+    const b = createBlink();
+    for (const on of [false, true, false]) {
+      b.setGravity(on);
+      const [green, red] = [new Set<number>(), new Set<number>()];
+      for (let t = 0; t < 200; t++, b.tick()) {
+        green.add(gravity(b, G.green));
+        red.add(gravity(b, G.red));
+        expect(gravity(b, G.green)).toBe(at(b.gains, "status", 1));
+        expect(gravity(b, G.red)).toBe(on ? 1 : at(b.gains, "status", 2));
+      }
+      expect(green.size).toBeGreaterThan(1);
+      expect(red.size > 1).toBe(!on);
+    }
+  });
+
+  it("leaves every other bank as it is with 300G on or off", () => {
+    // Mutation caught: the weight written into the status bank, which lights
+    // the lamps of the other things on it.
+    const [off, on] = [createBlink(), createBlink()];
+    on.setGravity(true);
+    const others = bankSlot("gravity") * BLINK_GROUPS;
+    for (let t = 0; t < 400; t++, off.tick(), on.tick())
+      expect(on.gains.slice(0, others)).toEqual(off.gains.slice(0, others));
   });
 });
 

@@ -14,6 +14,12 @@ mod daemon_env;
 
 #[cfg(unix)]
 mod automation;
+// The number every daemon there records is a seam of debug builds.
+#[cfg(all(unix, debug_assertions))]
+mod metrics;
+#[cfg(all(unix, debug_assertions))]
+#[path = "../common/otlp.rs"]
+mod otlp;
 
 // The package and task seams are read only in debug builds, so a release test
 // build of these would ask the real package check and the real Task Scheduler.

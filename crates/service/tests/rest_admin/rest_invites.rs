@@ -9,13 +9,12 @@ use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, InvitesConfig, LoginConfig, ResponseFormat,
     ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use reqwest::Method;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 /// What an invite-test server varies.
 #[derive(Default)]
@@ -86,7 +85,7 @@ pub(super) async fn serve(opts: Options) -> Fixture {
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(config_path.clone()),

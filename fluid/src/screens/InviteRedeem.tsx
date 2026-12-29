@@ -22,7 +22,7 @@
  *   first case; without one there is nothing to offer but to sign in.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -34,7 +34,7 @@ import {
   setCsrfToken,
 } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { confirmInvite, redeemInvite } from "../api/invites";
+import { INVITE_OFFER_KEY, confirmInvite, redeemInvite } from "../api/invites";
 import type { InviteOffer, MemberLevel, RedeemResponse } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "../auth/card";
@@ -46,6 +46,7 @@ import { formatInstant } from "../format";
 import { domainRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** What every bad link reads, whatever made it bad. */
 export const INVALID_LINK = "This invite link is not valid any more.";
@@ -57,6 +58,9 @@ export function tokenFromHash(hash: string): string | null {
   return token.trim() === "" ? null : token.trim();
 }
 
+/** The heading over every bad link. */
+const DEAD_TITLE = "This invite does not work";
+
 const LEVEL_WORDS: Record<MemberLevel, string> = {
   none: "No access",
   viewer: "Viewer",
@@ -66,17 +70,18 @@ const LEVEL_WORDS: Record<MemberLevel, string> = {
 
 const ALERT =
   "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200";
-const SUBMIT = `py-2 ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`;
+const SUBMIT = `py-2 text-center ${BUTTON.primary}`;
 
-/** The sentence for a refused confirm: the one sentence for a bad link. */
-function confirmProblem(error: Error): string {
-  if (
+/**
+ * Whether the server says the link itself is bad: unknown, used or over. An
+ * answer it did not describe is a proxy's, and says nothing about the link.
+ */
+function isDeadLink(error: Error | string | null): error is ApiProblem {
+  return (
     error instanceof ApiProblem &&
+    error.described &&
     (error.status === 404 || error.status === 410)
-  ) {
-    return INVALID_LINK;
-  }
-  return problemDetail(error);
+  );
 }
 
 export default function InviteRedeem() {
@@ -104,7 +109,7 @@ export default function InviteRedeem() {
 
   const offer = useQuery({
     // No token in the key: the cache holds nothing that opens the link.
-    queryKey: ["invite-offer"],
+    queryKey: INVITE_OFFER_KEY,
     queryFn: () => confirmInvite(token ?? ""),
     enabled: token !== null,
     retry: false,
@@ -124,22 +129,29 @@ export default function InviteRedeem() {
     void queryClient.invalidateQueries({ queryKey: DOMAINS_QUERY_KEY });
   }
 
+  // What the page is, in one line. While the link is read, and when reading
+  // it failed for another reason, nothing is known about it yet.
+  let title = "Invite";
   let body: ReactNode;
   if (token === null) {
-    body = <p className={ALERT}>{INVALID_LINK}</p>;
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={INVALID_LINK} />;
   } else if (result !== null) {
+    title = "Joined";
     body = <Joined result={result} />;
   } else if (offer.isPending) {
     body = <p className="text-sm text-muted">Reading the invite...</p>;
+  } else if (isDeadLink(offer.error)) {
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={INVALID_LINK} />;
   } else if (offer.isError) {
-    body = (
-      <ProblemNotice
-        error={offer.error}
-        message={confirmProblem(offer.error)}
-        className={ALERT}
-      />
-    );
+    body = <ProblemNotice error={offer.error} className={ALERT} />;
+  } else if (isDeadLink(problem)) {
+    // It was good when the page opened, and is used or over by now.
+    title = DEAD_TITLE;
+    body = <DeadLink signedIn={user !== null} why={problemDetail(problem)} />;
   } else {
+    title = "You are invited";
     body = (
       <>
         <OfferFacts offer={offer.data} />
@@ -169,11 +181,29 @@ export default function InviteRedeem() {
           <GemTrio size={64} />
         </div>
         <h1 className="text-display text-center text-slate-900 dark:text-slate-50">
-          You are invited
+          {title}
         </h1>
         {body}
       </div>
     </main>
+  );
+}
+
+/** A link that cannot be used: why, whom to ask, and the way on. */
+function DeadLink({ signedIn, why }: { signedIn: boolean; why: string }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <p role="alert" className={ALERT}>
+        {why}
+      </p>
+      <p className="text-sm">Ask the person who sent it for a new link.</p>
+      <Link
+        to={signedIn ? "/" : "/login"}
+        className="self-start text-sm text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+      >
+        {signedIn ? "All domains" : "Log in"}
+      </Link>
+    </div>
   );
 }
 
@@ -222,7 +252,7 @@ function WayIn({
   onRedeemed: (answer: RedeemResponse) => void;
   onProblem: (problem: Error | string | null) => void;
 }) {
-  const accept = useMutation({
+  const accept = useMutationOnce({
     // Never retried: a redemption is single use.
     retry: false,
     mutationFn: () => redeemInvite({ token }),
@@ -324,7 +354,7 @@ function NewAccount({
   const [login, setLogin] = useState("");
   const [display, setDisplay] = useState("");
   const [password, setPassword] = useState("");
-  const create = useMutation({
+  const create = useMutationOnce({
     retry: false,
     mutationFn: () =>
       redeemInvite({
@@ -431,7 +461,7 @@ function ExistingAccount({
   const { login } = useAuth();
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const join = useMutation({
+  const join = useMutationOnce({
     retry: false,
     mutationFn: async () => {
       onJoining(true);

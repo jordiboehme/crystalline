@@ -12,7 +12,7 @@
  * empty result under a filter is a normal answer, not a failure.
  */
 
-import { api } from "./client";
+import { api, openedInit } from "./client";
 import type { EngramPage } from "./engrams";
 import { ENGRAM_PAGE_SIZE, readEngramPage } from "./engrams";
 
@@ -78,15 +78,20 @@ export const NO_SEARCH: SearchRequest = {
   mode: DEFAULT_SEARCH_MODE,
 };
 
+/** How many filters narrow this search, the mode aside. */
+export function activeFilters(request: SearchRequest): number {
+  return (
+    request.domains.length +
+    request.tags.length +
+    [request.type, request.status, request.after].filter(
+      (value) => value !== null,
+    ).length
+  );
+}
+
 /** Whether any filter narrows this search, the mode aside. */
 export function hasSearchFilters(request: SearchRequest): boolean {
-  return (
-    request.domains.length > 0 ||
-    request.type !== null ||
-    request.status !== null ||
-    request.tags.length > 0 ||
-    request.after !== null
-  );
+  return activeFilters(request) > 0;
 }
 
 /**
@@ -126,10 +131,16 @@ export function titleMatchesKey(term: string): readonly unknown[] {
   return ["title-matches", term];
 }
 
-/** Fetch one page of results. */
+/**
+ * Fetch one page of results. `opened` is for a search a person made on the
+ * search screen, never for a refetch, a further page or the palette's lookup.
+ * The screen searches at every pause in the typing, and marks at most one
+ * search in ten seconds (`useSearchLimit` in `opened.ts`).
+ */
 export async function fetchSearch(
   request: SearchRequest,
   page: number,
+  opened: boolean,
 ): Promise<EngramPage> {
   const query = new URLSearchParams();
   const text = request.q.trim();
@@ -154,7 +165,10 @@ export async function fetchSearch(
   query.set("search_type", request.mode);
   query.set("page", String(page));
   query.set("limit", String(ENGRAM_PAGE_SIZE));
-  const payload = await api<unknown>(`/search?${query.toString()}`);
+  const payload = await api<unknown>(
+    `/search?${query.toString()}`,
+    openedInit(opened),
+  );
   // A search answers rows from anywhere and names the domain on each, so there
   // is no domain of the request to fall back to: a row that names none carries
   // no address and is dropped.

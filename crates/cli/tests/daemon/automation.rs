@@ -305,10 +305,70 @@ fn run_records_the_run_and_releases_the_lease() {
     assert_eq!(d["last_run"]["outcome"], "done", "{s}");
     assert_eq!(d["last_run"]["runner"], "k8s", "{s}");
     assert_eq!(d["last_run"]["done"], 1, "{s}");
+    assert_eq!(d["last_run"]["usage"], Value::Null, "{s}");
     // The fake fixed nothing, so the finding is left for a person and not
     // due again.
     assert_eq!(d["due"], false, "{s}");
     assert_eq!(d["left_for_person"], 1, "{s}");
+}
+
+/// The variables that say which login Claude Code uses, without the
+/// subscription token.
+const OTHER_LOGINS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_MANTLE",
+];
+
+/// The usage one run records, with `token` as the subscription token. The
+/// fake's own last `result` names no usage, so this also shows that it does
+/// not take away what the one before it said.
+fn recorded_usage(tag: &str, token: Option<&str>) -> Value {
+    let env = env_with_domains(tag);
+    env.fake_claude(
+        r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"","modelUsage":{"claude-haiku-4-5-20251001":{"inputTokens":570,"outputTokens":707,"cacheReadInputTokens":74642,"cacheCreationInputTokens":11703,"costUSD":0.0349752}}}'"#,
+        SUMMARY,
+        0,
+    );
+    let mut run = env.cli(&["evolve", "run", "--domain", "busy"]);
+    for name in OTHER_LOGINS {
+        run.env_remove(name);
+    }
+    match token {
+        Some(token) => run.env("CLAUDE_CODE_OAUTH_TOKEN", token),
+        None => run.env_remove("CLAUDE_CODE_OAUTH_TOKEN"),
+    };
+    let out = run.output().unwrap();
+    assert_eq!(code(&out), Some(0), "{}", explain(&out));
+    status_json(&env, "busy")["domains"][0]["last_run"]["usage"].clone()
+}
+
+#[test]
+fn a_run_records_what_the_agent_used() {
+    assert_eq!(
+        recorded_usage("us", Some("t")),
+        json!([{
+            "model": "claude-haiku-4-5-20251001", "input": 570, "output": 707,
+            "cache_read": 74642, "cache_write": 11703, "cost_microusd": 34975,
+            "billing": "plan",
+        }])
+    );
+}
+
+/// With no login variable at all, nobody said how the run is paid.
+#[test]
+fn a_run_without_a_login_variable_records_no_billing() {
+    assert_eq!(
+        recorded_usage("nl", None),
+        json!([{
+            "model": "claude-haiku-4-5-20251001", "input": 570, "output": 707,
+            "cache_read": 74642, "cache_write": 11703, "cost_microusd": 34975,
+        }])
+    );
 }
 
 #[test]
@@ -418,6 +478,30 @@ fn an_agent_that_fails_makes_the_run_exit_2() {
         "{s}"
     );
     assert_eq!(s["domains"][0]["running"], Value::Null, "{s}");
+}
+
+/// At a plan limit Claude Code ends with an error result and exits 1: the
+/// recorded run says what Claude Code said.
+#[test]
+fn a_run_at_the_plan_limit_says_so() {
+    let env = env_with_domains("pl");
+    env.fake_claude(
+        r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"You'\''ve hit your session limit · resets 3:45pm"}'
+exit 1"#,
+        SUMMARY,
+        0,
+    );
+    let out = env.output(&["evolve", "run", "--domain", "busy"]);
+    assert_eq!(code(&out), Some(2), "{}", explain(&out));
+    let s = status_json(&env, "busy");
+    let last = &s["domains"][0]["last_run"];
+    assert_eq!(last["outcome"], "failed", "{s}");
+    assert_eq!(last["failure_kind"], "transient", "{s}");
+    let summary = last["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("Claude Code said: You've hit your session limit · resets 3:45pm"),
+        "{s}"
+    );
 }
 
 #[test]

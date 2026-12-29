@@ -16,7 +16,7 @@ function row(source: SourceView) {
   render(
     <MemoryRouter>
       <ul>
-        <SourceRow pageDomain="eng" source={source} className="" />
+        <SourceRow pageDomain="eng" source={source} />
       </ul>
     </MemoryRouter>,
   );
@@ -80,5 +80,32 @@ describe("a source row", () => {
     const link = screen.getByRole("link", { name: "Deploy runbook" });
     expect(link).toHaveAttribute("href", "/d/eng/e/runbooks/deploy");
     expect(link).not.toHaveAttribute("target");
+  });
+
+  it("gives a long title its own line instead of squeezing the words beside it", () => {
+    const note = "corp comes from team, which did not answer";
+    row({ ...CONNECTED, state: "unavailable", webUrl: null, note });
+    expect(screen.getByRole("listitem")).toHaveClass("flex", "flex-wrap");
+    // A name or a note without a place to break still breaks.
+    expect(screen.getByText("corp")).toHaveClass("wrap-anywhere");
+    expect(screen.getByText(`${note}.`)).toHaveClass("wrap-anywhere");
+  });
+
+  it("shows a missing source as text, because there is no engram to open", () => {
+    const missing: SourceView = {
+      permalink: "notes/gone",
+      title: "notes/gone",
+      state: "missing",
+      domain: null,
+      webUrl: null,
+    };
+    row(missing);
+    expect(screen.getByText("notes/gone")).toHaveClass("wrap-anywhere");
+    expect(screen.getByText("missing")).toBeVisible();
+    expect(screen.queryByRole("link")).toBeNull();
+    cleanup();
+    // A changed one is still there to read.
+    row({ ...missing, state: "changed" });
+    expect(screen.getByRole("link", { name: "notes/gone" })).toBeVisible();
   });
 });

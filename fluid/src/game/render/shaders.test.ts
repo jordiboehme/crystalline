@@ -99,6 +99,37 @@ describe("the renderer's draw order", () => {
   });
 });
 
+it("draws each mover with its own blink slot and puts the slot back to 0", () => {
+  // Mutation caught: a blade left steady (the slot never set), or a slot
+  // left over for whatever draws next without instance data.
+  const draw = rendererSource.slice(
+    rendererSource.indexOf("draw(camera, levels"),
+  );
+  const loop = draw.indexOf("for (const m of movers)");
+  const set = draw.indexOf(
+    "gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, m.bank);",
+    loop,
+  );
+  const mesh = draw.indexOf("m.mesh.draw();", loop);
+  const reset = draw.indexOf(
+    "gl.vertexAttrib2f(INSTANCE_TURN_LOCATION, 0, 0);",
+    mesh,
+  );
+  const groups = draw.indexOf("for (const g of groups)", loop);
+  expect(loop).toBeGreaterThan(0);
+  expect(set).toBeGreaterThan(loop);
+  expect(mesh).toBeGreaterThan(set);
+  expect(reset).toBeGreaterThan(mesh);
+  expect(groups).toBeGreaterThan(reset);
+});
+
+it("stretches a mover's height about its pivot by uModelStretch", () => {
+  // Mutation caught: the uniform never uploaded, which leaves it 0 and
+  // squashes the whole room to height 0.
+  expect(rendererSource).toContain('scene.uniform("uModelStretch")');
+  expect(rendererSource).toContain("gl.uniform1f(stretchU, d.stretch);");
+});
+
 it("turns a mover about its pivot with uModelYaw, the map swungPoint mirrors (2.6e C16)", () => {
   // Mutation caught: the uniform declared but not applied, or the matrix
   // written with the other sign, which would swing every leaf outward.
@@ -280,6 +311,20 @@ it("binds the contact shadow to a texture unit of its own", () => {
 });
 
 describe("the composite shader", () => {
+  it("ends with the flash, after the tone map, and leaves the picture alone at 0", () => {
+    // Mutations caught: the flash before the tone map or in the bloom (it
+    // would be made brighter), or added instead of mixed (at 0 `mix` answers
+    // its first value, so the picture is as it was).
+    const main = COMPOSITE_FS.slice(COMPOSITE_FS.indexOf("void main()"));
+    const last =
+      "outColour = vec4(mix(clamp(c, 0.0, 1.0), uFlashTint, uFlash), 1.0);";
+    expect(main).toContain(last);
+    expect(main.indexOf("uToneMap")).toBeLessThan(main.indexOf(last));
+    expect(main.match(/uFlash\b/g)).toHaveLength(1);
+    expect(COMPOSITE_FS).toContain("uniform float uFlash;");
+    expect(COMPOSITE_FS).toContain("uniform vec3 uFlashTint;");
+  });
+
   it("has no dither or palette stage, and the scene shader keeps the decal test", () => {
     // Mutation caught: a uniform left declared but never set (it would keep
     // a dead branch), or `bayer4` removed together with the dither (the

@@ -90,10 +90,16 @@ export function Breadcrumbs({ crumbs }: { crumbs: Crumb[] }): ReactElement {
             <li
               key={`${String(at)}-${crumb.label}`}
               // Middle levels give way first: they shrink four times as fast
-              // as the ends, so a long trail truncates in the middle.
+              // as the ends, so a long trail truncates in the middle. A short
+              // name is no wider than that minimum, which would leave a gap.
+              // Below `md` they are left out; paper always has them.
               className={`min-w-0 items-center gap-1 ${
-                printOnly ? "hidden print:flex" : "flex"
-              } ${middle ? "min-w-12 shrink-[4]" : at === last ? "min-w-16" : first ? "shrink-0" : ""}`}
+                printOnly
+                  ? "hidden print:flex"
+                  : middle
+                    ? `hidden md:flex print:flex ${crumb.label.length > 6 ? "min-w-12 shrink-[4]" : "shrink-0"}`
+                    : `flex ${at === last && !first ? "min-w-16" : first && at !== last ? "shrink-0" : ""}`
+              }`}
             >
               {!first && !printOnly && <Slash />}
               {printOnly && (

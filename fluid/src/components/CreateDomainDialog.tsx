@@ -9,7 +9,7 @@
  * pressed and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { lazyPart } from "./lazyPart";
 
 const CreateDomainDialogBody = lazyPart(
@@ -17,6 +17,8 @@ const CreateDomainDialogBody = lazyPart(
 );
 
 export interface CreateDomainDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 

@@ -85,6 +85,7 @@ import {
   type SlotDraw,
 } from "../world/curios";
 import { placeDecals } from "../world/decals";
+import { refitEscape } from "../world/escape";
 import { NO_RARE, dressRoom, type RareDraws } from "../world/dress";
 import { generateRoom, nearFor, withHeroes } from "../world/generate";
 import {
@@ -271,9 +272,9 @@ export function undressedRoom(place: PlaceInput): RoomSpec {
 /**
  * The room `place` becomes with curio `kind` forced into it: `generateRoom`'s
  * room, its curios replaced by `placeCurios` run again on the same room with
- * `forcedCurioDraws(kind)` in place of the room's own draws. Curios never
- * move anything else, and the decals never read them, so nothing here
- * needs re-dressing or new decals the way `roomWithForcedHero` does.
+ * `forcedCurioDraws(kind)` in place of the room's own draws. Curios move
+ * nothing but an escape hatch whose lane one of them now lies in
+ * (`refitEscape`), so the decals are laid again only for that.
  * `placed` is `kind` when it landed (it found a host among the room's own
  * surfaces), else null: the caller reads it to
  * decide whether to say so on the HUD.
@@ -285,7 +286,8 @@ export function roomWithForcedCurio(
   const built = generateRoom(place);
   const curios = placeCurios(built, forcedCurioDraws(kind));
   const placed = curios.some((c) => c.kind === kind) ? kind : null;
-  return { room: { ...built, curios }, placed };
+  const room = refitEscape({ ...built, curios });
+  return { room: { ...room, decals: placeDecals(room) }, placed };
 }
 
 /**
@@ -327,7 +329,8 @@ export function roomWithForcedProp(
     ...withProps,
     curios: placeCurios(withProps, curioDraws(withProps), nearFor(place)),
   };
-  return { room: { ...dressed, decals: placeDecals(dressed) }, placed };
+  const room = refitEscape(dressed);
+  return { room: { ...room, decals: placeDecals(room) }, placed };
 }
 
 /**

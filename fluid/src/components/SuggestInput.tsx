@@ -86,8 +86,8 @@ const NO_ROW = -1;
  * thing on both of the app's floating lists.
  */
 const OPTION = {
-  off: "flex cursor-pointer items-baseline gap-2 rounded px-2 py-1.5 text-sm text-slate-700 dark:text-slate-300",
-  on: "flex cursor-pointer items-baseline gap-2 rounded bg-slate-100 px-2 py-1.5 text-sm text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  off: "flex cursor-pointer flex-wrap items-baseline gap-x-2 rounded px-2 py-1.5 text-sm text-slate-700 dark:text-slate-300",
+  on: "flex cursor-pointer flex-wrap items-baseline gap-x-2 rounded bg-slate-100 px-2 py-1.5 text-sm text-slate-700 dark:bg-slate-800 dark:text-slate-300",
 } as const;
 
 /**
@@ -124,8 +124,8 @@ export function suggestionsAreOpen(): boolean {
  * Below is the default and stays the default: a list that reads downward from
  * where the caret is, is what a combobox is expected to do. It moves for one
  * reason only - there is not enough room under the field for the list, and
- * there is more room over it - which is the short-screen case where the
- * popover would otherwise cover the buttons of the dialog the field lives in.
+ * there is more room over it. `room` is what can be seen: the window, or the
+ * box that scrolls around the field, such as a dialog.
  *
  * A rule this small is deliberate. The alternative is a positioning library,
  * and this control is one hand-rolled panel anchored to one field: below unless
@@ -138,15 +138,45 @@ export function suggestionsAreOpen(): boolean {
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export function flipsAbove(
-  field: { top: number; bottom: number },
+  field: Span,
   listHeight: number,
-  viewportHeight: number,
+  room: Span,
 ): boolean {
-  const below = viewportHeight - field.bottom;
+  const below = room.bottom - field.bottom;
   if (below >= listHeight) {
     return false;
   }
-  return field.top > below;
+  return field.top - room.top > below;
+}
+
+/** Where something begins and ends, down the window. */
+interface Span {
+  top: number;
+  bottom: number;
+}
+
+/** The gap between the field and its list in pixels, at every text size. */
+const GAP = 4;
+
+/**
+ * The part of the window an open list can be seen in: a box around the field
+ * that scrolls, such as a dialog, cuts off what stands over its edge. `body`
+ * does not count, a modal dialog only stops its scrolling.
+ */
+function visibleRoom(field: HTMLElement): Span {
+  const room = { top: 0, bottom: window.innerHeight };
+  for (
+    let box = field.parentElement;
+    box !== null && box !== document.body;
+    box = box.parentElement
+  ) {
+    if (/auto|scroll|hidden|clip/.test(getComputedStyle(box).overflowY)) {
+      const { top, bottom } = box.getBoundingClientRect();
+      room.top = Math.max(room.top, top);
+      room.bottom = Math.min(room.bottom, bottom);
+    }
+  }
+  return room;
 }
 
 export function SuggestInput({
@@ -228,13 +258,17 @@ export function SuggestInput({
     if (!box || !list) {
       return;
     }
-    setAbove(
-      flipsAbove(
-        box.getBoundingClientRect(),
-        list.offsetHeight,
-        window.innerHeight,
-      ),
-    );
+    const at = box.getBoundingClientRect();
+    const room = visibleRoom(box);
+    const up = flipsAbove(at, list.offsetHeight, room);
+    setAbove(up);
+    // Neither side may have enough: the list then scrolls in what there is.
+    // Also set for a short one, which grows when the field is cleared; 16rem
+    // is its own `max-h-64`.
+    const free = (up ? at.top - room.top : room.bottom - at.bottom) - GAP;
+    if (free > 0) {
+      list.style.maxHeight = `min(16rem, ${String(Math.floor(free))}px)`;
+    }
   }, [expanded]);
   const listId = `${id}-suggestions`;
   const optionId = (position: number) => `${id}-suggestion-${String(position)}`;
@@ -378,8 +412,10 @@ export function SuggestInput({
           // The side is geometry and nothing else: the same listbox, the same
           // `aria-controls` and `aria-activedescendant` relationships, drawn
           // above the field instead of below it.
+          // As wide as the field, also where the menus' least width is more.
+          style={{ minWidth: 0 }}
           className={`absolute left-0 max-h-64 w-full overflow-y-auto ${
-            above ? "bottom-full mb-1" : "top-full mt-1"
+            above ? "bottom-full mb-[4px]" : "top-full mt-[4px]"
           } ${MENU_CLASSES}`}
         >
           {matches.map((suggestion, position) => (
@@ -414,7 +450,8 @@ export function SuggestInput({
                 move (slate-400 is 6.79 on slate-900 and 5.58 on slate-800).
               */}
               {suggestion.gloss !== undefined && (
-                <span className="text-caption text-slate-600 dark:text-slate-400">
+                // Under the word where less than this is left beside it.
+                <span className="grow basis-24 text-caption text-slate-600 dark:text-slate-400">
                   {suggestion.gloss}
                 </span>
               )}

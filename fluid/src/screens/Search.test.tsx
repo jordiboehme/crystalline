@@ -15,7 +15,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -27,7 +27,7 @@ import {
 } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import { answersFor, domainsResponse } from "../test/harness";
 import Search from "./Search";
 
@@ -265,7 +265,41 @@ describe("the search screen", () => {
     mount("/search?q=rule");
 
     // Hybrid was asked for; with nothing embedded the engine ran text.
-    expect(await screen.findByText(/ran as text/i)).toBeVisible();
+    expect(
+      await screen.findByText(
+        "1 result. Searched by words only. Search by meaning is not available right now.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("claims nothing about search by meaning when no words were searched for", async () => {
+    serve();
+
+    mount("/search?tags=eng");
+
+    expect(await screen.findByRole("link", { name: /Alpha/ })).toBeVisible();
+    expect(screen.getByText("1 result.")).toBeVisible();
+    expect(screen.queryByText(/by meaning/)).toBeNull();
+  });
+
+  it("writes the modes as the Reflection search does and keeps their values", async () => {
+    serve();
+
+    mount();
+
+    const options = within(await screen.findByLabelText("Mode")).getAllByRole(
+      "option",
+    );
+    const names = options.map((option) => option.textContent);
+    expect(names).toEqual(
+      expect.arrayContaining(["Hybrid", "Text", "Semantic"]),
+    );
+    expect(names).toEqual(
+      names.map((name) => name.charAt(0).toUpperCase() + name.slice(1)),
+    );
+    expect(options.map((option) => option.getAttribute("value"))).toEqual(
+      names.map((name) => name.toLowerCase()),
+    );
   });
 
   it("claims no fallback when the mode asked for is the one that ran", async () => {
@@ -274,7 +308,7 @@ describe("the search screen", () => {
     mount("/search?q=rule&search_type=title");
 
     expect(await screen.findByRole("link", { name: /Alpha/ })).toBeVisible();
-    expect(screen.queryByText(/fell back/i)).toBeNull();
+    expect(screen.queryByText(/by words only/i)).toBeNull();
   });
 
   it("does not search until there is something to search for", async () => {
@@ -285,6 +319,7 @@ describe("the search screen", () => {
     expect(
       await screen.findByText(/nothing has been searched for yet/i),
     ).toBeVisible();
+    expect(screen.queryByText(/frontmatter/i)).toBeNull();
     expect(searches()).toEqual([]);
   });
 
@@ -320,7 +355,9 @@ describe("the search screen", () => {
 
     mount("/search?q=ghost");
 
-    expect(await screen.findByText("Ranked by hybrid.")).toBeVisible();
+    expect(
+      await screen.findByText("Ranked by words and meaning."),
+    ).toBeVisible();
     expect(screen.queryByText(/^ranked by/)).toBeNull();
     expect(screen.queryByText(/0 result/)).toBeNull();
   });
@@ -377,5 +414,158 @@ describe("the search screen", () => {
     const row = screen.getByRole("link", { name: /Alpha/ });
     expect(row.querySelector("b")).toBeNull();
     expect(row.textContent).toContain("<b>rule</b>");
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("search filters that could not be read", () => {
+  it("says which ones are missing", async () => {
+    serve({ "/domains": broken, "/vocabulary": broken });
+    mount();
+    // `mount` draws no sidebar, so the page announces both.
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(
+      await screen.findByText("The tags could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+});
+
+describe("the domain filter where the sidebar is a closed drawer", () => {
+  it("announces the failed domain list itself", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+    });
+    serve({ "/domains": broken });
+    mount();
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    Reflect.deleteProperty(window, "matchMedia");
+  });
+});
+
+describe("the filters on a phone", () => {
+  /** What the button folds. The class decides below `md`; jsdom has no width. */
+  function panel(button: HTMLElement): HTMLElement {
+    const element = document.getElementById(
+      button.getAttribute("aria-controls") ?? "",
+    );
+    if (element === null) throw new Error("the button controls nothing");
+    return element;
+  }
+
+  it("opens them behind one button", async () => {
+    serve();
+    mount("/search?q=rule");
+    const button = await screen.findByRole("button", { name: "Filter" });
+    expect(button).toHaveClass("md:hidden");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(panel(button)).toHaveClass("max-md:hidden");
+    expect(panel(button)).toContainElement(screen.getByLabelText("Type"));
+
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(panel(button)).not.toHaveClass("max-md:hidden");
+  });
+
+  it("says how many are active", async () => {
+    serve();
+    mount("/search?q=rule&status=stable&tags=eng");
+    expect(
+      await screen.findByRole("button", { name: "Filter, 2 active" }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("name a mode that is not the usual one", async () => {
+    serve();
+    mount("/search?q=rule&search_type=text&status=stable");
+    expect(
+      await screen.findByRole("button", {
+        name: "Filter, Text mode, 1 active",
+      }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("many domains", () => {
+  const names = Array.from(
+    { length: 12 },
+    (_, index) => `team-${String(index + 1).padStart(2, "0")}`,
+  );
+  const listing = (count: number) => () => ({
+    behavior: [],
+    domains: names
+      .slice(0, count)
+      .map((name) => ({ name, kind: "file", engrams: 1, when_to_use: [] })),
+  });
+  const chips = () =>
+    within(screen.getByRole("list", { name: "Domains" }))
+      .getAllByRole("button")
+      .map((chip) => chip.textContent);
+
+  it("are all there while they are few", async () => {
+    serve({ "/domains": listing(8) });
+    mount();
+    await screen.findByRole("list", { name: "Domains" });
+    expect(chips()).toEqual(names.slice(0, 8));
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("show the chosen ones, the first ones and how many more", async () => {
+    serve({ "/domains": listing(12) });
+    mount("/search?domains=team-11");
+    await screen.findByRole("list", { name: "Domains" });
+    // The chosen one keeps its place in the order and is always there.
+    expect(chips()).toEqual([...names.slice(0, 7), "team-11"]);
+    expect(
+      screen.getByRole("button", { name: "team-11", pressed: true }),
+    ).toBeVisible();
+
+    const more = screen.getByRole("button", { name: "+4 more domains" });
+    expect(more).toHaveTextContent(/^\+4 more$/);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(more);
+    expect(chips()).toEqual(names);
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keep one that was turned off until the list is folded again", async () => {
+    serve({ "/domains": listing(12) });
+    mount("/search?domains=team-11");
+    const chip = await screen.findByRole("button", {
+      name: "team-11",
+      pressed: true,
+    });
+    chip.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(chip).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(chip).toHaveFocus();
+    expect(chips()).toEqual([...names.slice(0, 7), "team-11"]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "+4 more domains" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show fewer domains" }),
+    );
+    expect(chips()).toEqual(names.slice(0, 8));
   });
 });

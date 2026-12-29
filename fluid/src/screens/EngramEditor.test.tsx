@@ -12,7 +12,14 @@
 import { undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +41,7 @@ import { LAYOUT_WIDTH_KEY } from "../layoutWidth";
 import {
   answersFor,
   domainsResponse,
+  heldAnswer,
   meResponse,
   renderApp,
   soloCollabSession,
@@ -263,6 +271,33 @@ function joinedSession(overrides: Partial<CollabSession> = {}) {
   };
   collabMock.mockReturnValue(session);
   return { session, doc, ytext, flush };
+}
+
+/** A live room session the test can change while the editor is mounted. */
+function liveRoom() {
+  const first = joinedSession({ live: true });
+  let current: CollabSession = first.session;
+  const listeners = new Set<() => void>();
+  collabMock.mockImplementation(() =>
+    useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => current,
+    ),
+  );
+  return {
+    ytext: first.ytext,
+    set: (next: Partial<CollabSession>) => {
+      act(() => {
+        current = { ...current, ...next };
+        for (const listener of listeners) {
+          listener();
+        }
+      });
+    },
+  };
 }
 
 /** The mounted buffer's own view - `view.dom` is where SAVE_EVENT travels. */
@@ -1496,6 +1531,9 @@ describe("the engram editor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     expect(screen.getByLabelText("Engram source")).toBeInTheDocument();
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("puts the frontmatter fields, the findings and the address in a Details rail", async () => {
@@ -1575,6 +1613,31 @@ describe("the engram editor", () => {
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
   });
 
+  it("Done during a save says that the save is still written", async () => {
+    const held = heldAnswer();
+    serveEditor({
+      "/domains/eng/engrams/alpha": async (_path, init) => {
+        if (init?.method === "PUT") await held.answer;
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await openBuffer();
+    typeAtEnd(editor, "One.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(
+        apiMock.mock.calls.some(([, init]) => init?.method === "PUT"),
+      ).toBe(true);
+    });
+    typeAtEnd(editor, "Two.");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "A save is running and will still be written.",
+    );
+    held.release();
+  });
+
   it("Save and leave writes the buffer and then leaves for the reading page", async () => {
     const put = vi.fn(() => detailResponse({ checksum: "next111" }));
     serveEditor({
@@ -1649,6 +1712,195 @@ describe("the engram editor", () => {
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
   });
 
+  /*
+   * The words of the last second, which the draft's own pause has not kept
+   * yet, on each way out of the editor.
+   */
+  describe("the last words", () => {
+    const stored = (permalink = "alpha") =>
+      readDraft("ada", "eng", permalink)?.content;
+
+    it("are kept when the page goes without a question", async () => {
+      serveEditor();
+      const { unmount } = renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      unmount();
+      expect(stored()).toContain("Last words.");
+    });
+
+    it("leave no draft after Discard changes", async () => {
+      serveEditor();
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Discard changes" }),
+      );
+      await screen.findByRole("heading", { name: "Alpha", level: 1 });
+      expect(stored()).toBeUndefined();
+    });
+
+    it("leave no draft after Save and leave", async () => {
+      serveEditor({
+        "/domains/eng/engrams/alpha": (_path, init) =>
+          init?.method === "PUT"
+            ? detailResponse({
+                content: `${CONTENT}Last words.`,
+                checksum: "next111",
+              })
+            : detailResponse(),
+      });
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Save and leave" }),
+      );
+      await screen.findByRole("heading", { name: "Alpha", level: 1 });
+      expect(stored()).toBeUndefined();
+    });
+
+    it("leave no draft after a log out", async () => {
+      let signedIn = true;
+      serveEditor({
+        "/auth/me": () =>
+          signedIn ? meResponse({ user: userFixture() }) : meResponse(),
+        "/auth/logout": () => {
+          signedIn = false;
+          return { ok: true };
+        },
+      });
+      renderApp("/d/eng/edit/alpha");
+      const editor = await openBuffer();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Ada Lovelace" }),
+      );
+      const logOut = await screen.findByRole("menuitem", { name: "Log out" });
+      typeAtEnd(editor, "Last words.");
+      fireEvent.click(logOut);
+      await screen.findByLabelText("Name");
+      expect(stored()).toBeUndefined();
+    });
+
+    it.each([
+      { saveState: "pending", live: true, kept: false },
+      { saveState: "ok", live: true, kept: false },
+      { saveState: "pending", live: false, kept: true },
+      { saveState: "failed", live: true, kept: true },
+      { saveState: "conflict", live: true, kept: true },
+    ] as const)(
+      "in a room that is $saveState (live: $live) are kept: $kept",
+      async ({ saveState, live, kept }) => {
+        joinedSession({ saveState, live });
+        serveEditor();
+        const { unmount } = renderApp("/d/eng/edit/alpha");
+        typeAtEnd(await openBuffer(), "Last words.");
+        unmount();
+        expect(stored()?.includes("Last words.") ?? false).toBe(kept);
+      },
+    );
+
+    it("go along to a moved engram and leave no draft at the old address", async () => {
+      collabMock.mockReturnValue({
+        ...soloCollabSession(),
+        movedTo: {
+          domain: "eng",
+          path: "guides/alpha.md",
+          permalink: "guides/alpha",
+        },
+      });
+      serveEditor({
+        "/domains/eng/engrams/guides/alpha": () =>
+          detailResponse({ permalink: "guides/alpha" }),
+      });
+      renderApp("/d/eng/edit/alpha");
+      typeAtEnd(await openBuffer(), "Last words.");
+      fireEvent.click(screen.getByRole("button", { name: "Open it there" }));
+      await screen.findByRole("button", { name: "Restore draft" });
+      expect(stored("guides/alpha")).toContain("Last words.");
+      expect(stored()).toBeUndefined();
+    });
+
+    it("of a deleted engram are in the draft its notice names, once", async () => {
+      joinedSession({
+        closed: true,
+        closedReason: "deleted",
+        saveState: "pending",
+        live: false,
+      });
+      serveEditor();
+      const { unmount } = renderApp("/d/eng/edit/alpha");
+      await screen.findByText(
+        "This engram was deleted; your text is kept as a draft",
+      );
+      const before = localStorage.getItem("fluid.draft.ada.eng/alpha");
+      expect(before).not.toBeNull();
+      unmount();
+      expect(localStorage.getItem("fluid.draft.ada.eng/alpha")).toBe(before);
+    });
+  });
+
+  it("a second Enter on Save and leave does not reach the text", async () => {
+    let refuse: (cause: Error) => void = () => undefined;
+    let land: () => void = () => undefined;
+    let puts = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": (_path, init) => {
+        if (init?.method !== "PUT") {
+          return detailResponse();
+        }
+        puts += 1;
+        return new Promise((resolve, reject) => {
+          refuse = reject;
+          land = () => {
+            resolve({
+              ...detailResponse(),
+              ...stored(init, { checksum: "next111" }),
+            });
+          };
+        });
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await openBuffer();
+    typeAtEnd(editor, "More.");
+    for (const answer of ["refuse", "land"]) {
+      const before = editor.textContent;
+      await userEvent.click(screen.getByRole("button", { name: "Done" }));
+      (await screen.findByRole("button", { name: "Save and leave" })).focus();
+      const heading = screen.getByText(/^Editing /, { selector: "main h1" });
+      const focus = vi.spyOn(heading, "focus");
+      await userEvent.keyboard("{Enter}");
+      await settled();
+      // Without a jump to the top: a refusal leaves the person here.
+      expect(heading).toHaveFocus();
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+      focus.mockRestore();
+      await userEvent.keyboard("{Enter}");
+      expect(editor).not.toHaveFocus();
+      expect(editor.textContent).toBe(before);
+      // Safari would write at a selection that is left in the text.
+      expect(editor.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        false,
+      );
+      await waitFor(() => {
+        expect(puts).toBe(answer === "refuse" ? 1 : 2);
+      });
+      if (answer === "refuse") {
+        // The person stays after all, so the text has the focus again.
+        refuse(new ApiProblem(500, "internal", "the save failed"));
+        await waitFor(() => {
+          expect(editor).toHaveFocus();
+        });
+      } else {
+        land();
+        expect(
+          await screen.findByRole("heading", { name: "Alpha", level: 1 }),
+        ).toBeVisible();
+      }
+    }
+  });
+
   it("Save and leave keeps the author here when the findings refuse the save", async () => {
     serveEditor(refusedByFindings());
     renderApp("/d/eng/edit/alpha");
@@ -1680,6 +1932,10 @@ describe("the engram editor", () => {
     expect(
       screen.queryByRole("heading", { name: "Alpha", level: 1 }),
     ).toBeNull();
+    // Nothing was sent, so the person stays with the text.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("Keep editing puts the question away and leaves the buffer standing", async () => {
@@ -2089,6 +2345,47 @@ describe("the engram editor", () => {
     expect(put).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps unsaved text on screen when a later read fails", async () => {
+    let broken = false;
+    let failed = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        if (broken) {
+          failed += 1;
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await screen.findByLabelText("Engram source");
+    act(() => {
+      const view = EditorView.findFromDOM(editor);
+      view?.dispatch({
+        changes: { from: view.state.doc.length, insert: "Fresh words." },
+      });
+    });
+    broken = true;
+    // Late enough that coming back to the window reads the text again.
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => {
+      expect(failed).toBeGreaterThan(0);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+    expect(screen.getByLabelText("Engram source").textContent).toContain(
+      "Fresh words.",
+    );
+  });
+
   it("offers a stored draft and restores it", async () => {
     localStorage.setItem(
       "fluid.draft.ada.eng/alpha",
@@ -2100,7 +2397,12 @@ describe("the engram editor", () => {
     );
     serveEditor();
     renderApp("/d/eng/edit/alpha");
-    expect(await screen.findByText(/unsaved draft/i)).toBeInTheDocument();
+    // The reader's own clock, and no stored timestamp.
+    expect(
+      await screen.findByText(
+        /unsaved draft .* from 2026-08-(08|09|10) \d\d:\d\d is on/i,
+      ),
+    ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Restore draft" }),
     );
@@ -2268,10 +2570,35 @@ describe("the engram editor", () => {
       await screen.findByRole("dialog", { name: /someone else saved/i }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Somebody else's rule\./)).toBeInTheDocument();
-    // The refusal itself, in the server's words.
+    // What to do, and none of the server's checksums.
     expect(
-      screen.getByText(/stale edit: engram changed since it was read/),
+      screen.getByText("Nothing is lost yet. Pick the version to keep."),
     ).toBeInTheDocument();
+  });
+
+  it("the conflict view gives the focus back to the text", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": (_path, init) => {
+        if (init?.method === "PUT") {
+          throw conflictAnswer();
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    await screen.findByLabelText("Engram source");
+    for (const way of ["Escape", "Take the server version"]) {
+      await saveNow("keyboard");
+      await screen.findByRole("dialog", { name: /someone else saved/i });
+      if (way === "Escape") {
+        await userEvent.keyboard("{Escape}");
+      } else {
+        await userEvent.click(screen.getByRole("button", { name: way }));
+      }
+      await waitFor(() => {
+        expect(screen.getByLabelText("Engram source")).toHaveFocus();
+      });
+    }
   });
 
   it("overwrite retries with the server's current token and keeps my text", async () => {
@@ -2635,6 +2962,22 @@ describe("the engram editor", () => {
     expect(
       await screen.findByRole("button", { name: "Share draft" }),
     ).toBeVisible();
+  });
+
+  it("closing the share dialog gives the focus back to Share draft", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => detailResponse({ draft: true }),
+      "/draft-links": () => [],
+    });
+    renderApp("/d/eng/edit/alpha");
+    const share = await screen.findByRole("button", { name: "Share draft" });
+    share.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Share this draft" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(share).toHaveFocus();
+    });
   });
 
   it("names whose draft a granted one is, and offers no Share on it", async () => {
@@ -3264,6 +3607,31 @@ describe("the engram editor resolving a session conflict", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
+  it("does not carry an old refusal into the next conflict", async () => {
+    const room = liveRoom();
+    room.set({
+      saveState: "conflict",
+      conflict: EDIT_CONFLICT,
+      resolve: vi.fn(() => false),
+    });
+    serveEditor();
+    renderApp("/d/eng/edit/alpha");
+    await openBuffer();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep the session text" }),
+    );
+    expect(screen.getByText(/^Not connected yet/)).toBeVisible();
+    // Somebody else settles it, and the next one is asked about.
+    room.set({ saveState: "ok", conflict: null });
+    room.set({ saveState: "conflict", conflict: { ...EDIT_CONFLICT } });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resolve" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(screen.queryByText(/^Not connected yet/)).toBeNull();
+  });
+
   it("pauses saving behind a banner that opens both sides", async () => {
     await openConflict(EDIT_CONFLICT);
     const banner = await screen.findByText(
@@ -3340,6 +3708,9 @@ describe("the engram editor resolving a session conflict", () => {
       ),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Resolve" })).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Engram source")).toHaveFocus();
+    });
   });
 
   it("offers the deletion its own wording and can restore with the room's text", async () => {
@@ -3656,34 +4027,6 @@ describe("the engram editor's kept text notice", () => {
       ...routes,
     });
     return dropped;
-  }
-
-  /** A room session the test can change while the editor is mounted. */
-  /** A live room session the test can change while the editor is mounted. */
-  function liveRoom() {
-    const first = joinedSession({ live: true });
-    let current: CollabSession = first.session;
-    const listeners = new Set<() => void>();
-    collabMock.mockImplementation(() =>
-      useSyncExternalStore(
-        (listener) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-        () => current,
-      ),
-    );
-    return {
-      ytext: first.ytext,
-      set: (next: Partial<CollabSession>) => {
-        act(() => {
-          current = { ...current, ...next };
-          for (const listener of listeners) {
-            listener();
-          }
-        });
-      },
-    };
   }
 
   async function replace(): Promise<HTMLElement> {
@@ -4058,5 +4401,59 @@ describe("the engram editor asking a room that is not live yet", () => {
       await screen.findByRole("heading", { name: "Alpha", level: 1 }),
     ).toBeInTheDocument();
     expect(readDraft("ada", "eng", "alpha")).toBeNull();
+  });
+});
+
+describe("editing an engram that cannot be read", () => {
+  it("says the engram is not found, with the way back the page has", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(404, "not found", "no engram 'alpha' in 'eng'");
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    expect(
+      await screen.findByRole("heading", { name: "Engram not found" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "See what eng does hold" }),
+    ).toHaveAttribute("href", "/d/eng/engrams");
+    expect(within(screen.getByRole("main")).queryByRole("alert")).toBeNull();
+    expect(within(screen.getByRole("main")).queryByText(/HTTP 404/)).toBeNull();
+  });
+
+  it("still shows any other failure as an error", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(403, "forbidden", "this engram is shut");
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "this engram is shut",
+    );
+    expect(within(main).getByText(/HTTP 403/)).toBeVisible();
+    expect(screen.queryByText("Engram not found")).toBeNull();
+  });
+
+  it("does not call the engram missing after a 404 that is not the server's own", async () => {
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText("Engram not found")).toBeNull();
   });
 });

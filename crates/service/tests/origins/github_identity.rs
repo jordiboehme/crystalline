@@ -15,11 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::config::GlobalConfig;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::{OriginState, RepositoryIds};
 use crystalline_service::engine::Invalidate;
 use crystalline_service::{DomainAccess, Engine, EnvOverlay};
-use tokio::sync::Mutex;
 
 use super::github_app::{connect, owner_id};
 use super::github_webhook::{Delivery, Fx, SECRET, ask, deliver, origin_repo, setup};
@@ -52,7 +51,7 @@ pub(crate) async fn restart_engine(fx: &Fx, read_only: bool) -> Arc<Engine> {
     .unwrap();
     let tmp = fx.tmp.path();
     let eng = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(path))
+        Engine::new(Arc::new(StoreLock::new(store)), cfg, None, Some(path))
             .with_origins_dir(tmp.join("origins"))
             .with_state_dir(tmp.to_path_buf())
             .with_token_store_dir(tmp.join("tokens"))

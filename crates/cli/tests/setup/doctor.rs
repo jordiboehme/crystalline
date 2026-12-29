@@ -168,6 +168,53 @@ fn a_config_that_does_not_load_is_reported_as_a_problem() {
     assert!(text.contains("exept"), "{text}");
 }
 
+/// The parser quotes a value of the wrong type, and a password can be one.
+/// Whatever command loads the file says which one it is and why it does not
+/// load, and never the value.
+#[test]
+fn no_command_prints_a_value_of_a_config_that_does_not_load() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    write(
+        work.path(),
+        "config.yaml",
+        "domains: {}\ndatabase: postgres://u:hunter2@h/db\n",
+    );
+    for args in [
+        &["doctor"][..],
+        &["--json", "doctor"],
+        &["status"],
+        &["config", "show"],
+        &["config", "set", "service.response_format", "json"],
+        &["domain", "add", "--virtual", "ideas"],
+        &["sync"],
+        &["search", "vent"],
+        &["prompt", "system"],
+        &["serve"],
+    ] {
+        let mut cmd = bin();
+        let _home = shield_ambient_home(&mut cmd);
+        let out = cmd
+            .env("CRYSTALLINE_CONFIG", &config)
+            .args(args)
+            .timeout(std::time::Duration::from_secs(60))
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(!said.contains("hunter2"), "{args:?}: {said}");
+        assert!(
+            said.contains("database: invalid type: string, expected struct"),
+            "{args:?}: {said}"
+        );
+        assert!(said.contains("config.yaml"), "{args:?}: {said}");
+    }
+}
+
 #[test]
 fn reports_near_duplicate_tag_clusters_without_failing() {
     let work = tempfile::tempdir().unwrap();

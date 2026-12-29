@@ -263,6 +263,9 @@ describe("attachments in the reading view", () => {
     );
     expect(placement(container).className).toContain("group");
     const open = screen.getByRole("button", { name: "Open in full window" });
+    // An image stands in a paragraph, where a div may not go.
+    expect(open.closest("p")).not.toBeNull();
+    expect(open.closest("div")?.closest("p") ?? null).toBeNull();
     // An image has no reading width to fold back to, so the width action the
     // diagram toolbar carries is simply not there.
     expect(screen.queryByRole("button", { name: /width/ })).toBeNull();

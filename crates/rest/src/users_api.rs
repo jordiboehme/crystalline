@@ -1901,7 +1901,7 @@ mod tests {
     async fn a_taken_back_redemption_leaves_the_link_pending() {
         let dir = tempfile::tempdir().unwrap();
         let engine = std::sync::Arc::new(crate::engine::Engine::new(
-            std::sync::Arc::new(tokio::sync::Mutex::new(
+            std::sync::Arc::new(crystalline_index::StoreLock::new(
                 crystalline_index::TursoStore::open_in_memory()
                     .await
                     .unwrap(),

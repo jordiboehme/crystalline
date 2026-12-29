@@ -11,7 +11,8 @@
  *   grip ribs round the lower half and a bottom cap with a small D-ring
  *   (`hilt`). Lying, it rests in a low dark cradle whose two forks rise to
  *   the curio's top; upright, it stands pommel down in a round dark stand
- *   with its lit blade standing on the emitter. The blade and its rounded
+ *   with its lit blade standing on the emitter. The blade is a mover of its
+ *   own (`bladeMovers`), so it can go in and out. The blade and its rounded
  *   tip are one `lathe`, so the whole blade touches the emitter (the glow
  *   check's host).
  * - The pistol is a grey-white handheld with a darker grip angled down and
@@ -38,20 +39,25 @@
  * meter's readout do not blink.
  */
 
-import type { CurioKind } from "../../../world/types";
-import type { Surface } from "../../geometry";
-import { frameAt, type Frame, type Kit } from "../../kit";
+import type { Curio, CurioKind } from "../../../world/types";
+import { CELL } from "../../../world/units";
+import { bankSlot } from "../../blink";
+import { createBuilder, type Surface } from "../../geometry";
+import { createKit, frameAt, type Frame, type Kit } from "../../kit";
 import { LAYER } from "../../layers";
-import type { Rgb } from "../../looks";
+import type { Look, Rgb } from "../../looks";
 import {
   discOutline,
   profileAlong,
+  poseKey,
+  surfaces,
   tiltedBar,
   yawed,
   type KitAt,
+  type Mover,
   type Surfaces,
 } from "../common";
-import { curioHalf, type CurioRecipe } from "./common";
+import { CURIO_BANK, curioHalf, type CurioRecipe } from "./common";
 
 /** Every recipe's main frame: at the origin, facing north (`frameAt([0, 0, 0], 0)`). */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -391,17 +397,71 @@ export function hilt(
   k.cylinder(0, 0, y(L), y(L - H.cap.length), H.cap.r, H.sides, metal);
 }
 
+/** The height a lit sword's blade starts at: the top of its emitter. */
+const BLADE_FOOT = SWORD.standBase + HILT.length;
+
+/**
+ * A lit sword's blade in the kit's frame, on the emitter up to the curio's
+ * top: one `lathe`, a rod with a rounded tip, open at its foot where the
+ * emitter's top closes it, blue for variant 1 and green for variant 2.
+ */
+function blade(k: Kit, s: Surfaces, variant: number): void {
+  const { top } = curioHalf("light-sword", variant);
+  const B = SWORD.blade;
+  const tip = top - B.tip;
+  k.lathe(
+    0,
+    0,
+    [
+      [B.r, BLADE_FOOT],
+      [B.r, tip],
+      [B.r * 0.7, tip + B.tip * 0.6],
+      [0, top],
+    ],
+    B.sides,
+    s.blink(variant === 1 ? BLADE_BLUE : BLADE_GREEN, 0),
+  );
+}
+
+/**
+ * The blade of the light sword at `index` in `room.curios` as a mover in
+ * world space, keyed `poseKey("curios", index)`; none for variant 0, which
+ * has no blade. Its pivot is the emitter's top, so stretching it draws it
+ * in and out of the hilt, and it breathes with the sword's own bank.
+ */
+export function bladeMovers(curio: Curio, index: number, look: Look): Mover[] {
+  if (curio.variant === 0) return [];
+  const b = createBuilder();
+  const [x, z] = [curio.x * CELL, curio.y * CELL];
+  const k = createKit(b, frameAt([x, curio.h, z], curio.turn));
+  blade(k, surfaces(look), curio.variant);
+  return [
+    {
+      key: poseKey("curios", index),
+      part: "prop",
+      fixture: -1,
+      mesh: b.build(),
+      axis: [0, 0, 0],
+      travel: 0,
+      pivot: [x, curio.h + BLADE_FOOT, z],
+      rest: 1,
+      swing: 0,
+      bank: bankSlot(CURIO_BANK["light-sword"]),
+    },
+  ];
+}
+
 /**
  * The light sword. Variant 0 lies in a low dark cradle: a base plate and
  * two forks whose cross bars hold the hilt from below and whose prongs
  * rise either side of it to the curio's top, with the glass eye glowing
  * faint (blink group 0). Variants 1 (blue) and 2 (green) stand upright in
  * a round dark stand, pommel down in its collar, the blade on the emitter
- * up to the top: one `lathe`, a rod with a rounded tip, open at its foot
- * where the emitter's top closes it, breathing in blink group 0 like a
- * slow hum. The eye stays a plain dark lens there.
+ * up to the top (`blade`, only with `movers`: otherwise `bladeMovers` builds
+ * it), breathing in blink group 0 like a slow hum. The eye stays a plain
+ * dark lens there.
  */
-const lightSword: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
+const lightSword: CurioRecipe = ({ k, kitAt, s, variant, kind, movers }) => {
   const { hw, top } = curioHalf(kind, variant);
   const S = SWORD;
   const dark = s.tinted(STAND_DARK);
@@ -428,21 +488,7 @@ const lightSword: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   k.cylinder(0, 0, 0, S.disc, hw, 10, dark);
   k.cylinder(0, 0, S.disc, S.collar.top, S.collar.r, 8, dark);
   hilt(k, kitAt, s, false, S.standBase, s.tinted(EYE_CENTRE));
-  const B = S.blade;
-  const from = S.standBase + HILT.length;
-  const tip = top - B.tip;
-  k.lathe(
-    0,
-    0,
-    [
-      [B.r, from],
-      [B.r, tip],
-      [B.r * 0.7, tip + B.tip * 0.6],
-      [0, top],
-    ],
-    B.sides,
-    s.blink(variant === 1 ? BLADE_BLUE : BLADE_GREEN, 0),
-  );
+  if (movers) blade(k, s, variant);
 };
 
 /**

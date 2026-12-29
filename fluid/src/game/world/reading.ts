@@ -214,7 +214,7 @@ export interface ComputerPoint {
 }
 
 /** A point at `(x, z)` metres facing the way quarter turn `turn` faces. */
-function facingPoint(x: number, z: number, turn: number): WallPoint {
+export function facingPoint(x: number, z: number, turn: number): WallPoint {
   const t = ((Math.round(turn) % 4) + 4) % 4;
   const [fx, fz] = HERO_FRONT[t] ?? [0, -1];
   return { x, z, inward: [fx, fz], along: [fz, -fx] };
@@ -227,7 +227,7 @@ function facingPoint(x: number, z: number, turn: number): WallPoint {
  * A free one is used from any side (0.22 R16): the point is its footprint's
  * centre, which every side reaches. Null for a variant with no footprint.
  */
-function heroPoint(h: Hero, wall: boolean): WallPoint | null {
+export function heroPoint(h: Hero, wall: boolean): WallPoint | null {
   const size = FOOTPRINTS.hero[h.kind][h.variant];
   if (size === undefined) return null;
   const box = heroFootprint(h);
@@ -294,21 +294,19 @@ export function gravityConsolesOf(room: RoomSpec): ComputerPoint[] {
 }
 
 /**
- * The computer the player faces and can use, or null: `focusOf`'s rule
+ * The use point the player faces and can use, or null: `focusOf`'s rule
  * over the points (the nearest within `REACH` and within `FACING` of the
  * view); a wall point also needs the player in front of it, so nothing is
  * used through a wall, while a free one is used from any side (0.22 R16).
- * The prompt is `SPACE READ <title>`, the room's title.
  */
-export function computerFocus(
-  points: readonly ComputerPoint[],
+export function nearestFaced<T extends { point: WallPoint; wall: boolean }>(
+  points: readonly T[],
   player: Player,
-  title: string,
-): { point: ComputerPoint; prompt: string } | null {
+): T | null {
   const fx = -Math.sin(player.yaw);
   const fz = -Math.cos(player.yaw);
   const cosFacing = Math.cos(FACING);
-  let best: ComputerPoint | null = null;
+  let best: T | null = null;
   let bestDistance = Infinity;
   for (const c of points) {
     const w = c.point;
@@ -321,5 +319,18 @@ export function computerFocus(
     best = c;
     bestDistance = distance;
   }
+  return best;
+}
+
+/**
+ * The computer the player faces and can use (`nearestFaced`), or null. The
+ * prompt is `SPACE READ <title>`, the room's title.
+ */
+export function computerFocus(
+  points: readonly ComputerPoint[],
+  player: Player,
+  title: string,
+): { point: ComputerPoint; prompt: string } | null {
+  const best = nearestFaced(points, player);
   return best === null ? null : { point: best, prompt: `SPACE READ ${title}` };
 }

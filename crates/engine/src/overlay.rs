@@ -239,6 +239,11 @@ pub const NLI_LOAD_HOLD_ENV: &str = "CRYSTALLINE_TEST_NLI_LOAD_HOLD_SECS";
 /// `test_parent_gone` in the service crate's daemon.
 pub const TEST_PARENT_PID_ENV: &str = "CRYSTALLINE_TEST_PARENT_PID";
 
+/// The test-only variable that sets how often a daemon looks at its config
+/// file, in milliseconds; `0` turns the look off. See `config_look_every` in
+/// the service crate's daemon.
+pub const TEST_CONFIG_LOOK_ENV: &str = "CRYSTALLINE_TEST_CONFIG_LOOK_MS";
+
 /// Variables that live outside the settings registry and are read elsewhere.
 /// They are skipped silently rather than warned about, so a legitimate
 /// deployment does not get a spurious warning for a variable Crystalline
@@ -308,6 +313,11 @@ pub const RESERVED_VARS: &[&str] = &[
     "CRYSTALLINE_TEST_UPDATE_KEY",
     #[cfg(debug_assertions)]
     "CRYSTALLINE_TEST_UPDATE_METHOD",
+    // The number a debug-build daemon records when it sends metrics
+    // (`record_test_sample` in the service crate's daemon). Reserved and
+    // gated for the same reasons as the updater's seams.
+    #[cfg(debug_assertions)]
+    "CRYSTALLINE_TEST_METRICS_SAMPLE",
     // `crystalline_remote::token`'s boolean kill switch
     // (`refuse_real_keychain`): set, it refuses the real OS keychain
     // backend everywhere in that module and falls back to the file store at
@@ -329,6 +339,9 @@ pub const RESERVED_VARS: &[&str] = &[
     // service crate's daemon): every test child carries it, so it is
     // reserved like the two above. Only a debug build reads it.
     TEST_PARENT_PID_ENV,
+    // The pace of the daemon's look at its config file (`config_look_every`
+    // in the service crate's daemon). Only a debug build reads it.
+    TEST_CONFIG_LOOK_ENV,
     // The install-channel marker (see [`CHANNEL_ENV`]): the mcpb
     // manifest sets it so the degraded status server can tell the Desktop
     // extension apart from a plain install. It is read straight from the
@@ -378,6 +391,12 @@ pub const RESERVED_VARS: &[&str] = &[
     "CRYSTALLINE_LOG_FORMAT",
     "CRYSTALLINE_EMBED_THREADS",
     "CRYSTALLINE_EMBED_THREADS_FROM",
+    // Read straight from the environment when the daemon starts
+    // (`crystalline_service::metrics`): whether metrics are sent and what
+    // they may hold.
+    "CRYSTALLINE_METRICS",
+    "CRYSTALLINE_METRICS_DOMAINS",
+    "CRYSTALLINE_METRICS_USAGE",
 ];
 
 /// An error parsing the environment overlay. The message names the offending
@@ -1446,12 +1465,14 @@ pub fn resolve_config_path(
         .map_err(|e| anyhow::anyhow!("could not resolve the default config path: {e}"))
 }
 
-/// Read a config file, treating a missing file as the default config. Shared
-/// with the engine's post-startup re-read so both paths agree on what an
-/// absent file means.
+/// Read a config file, treating a missing file as the default config. For the
+/// start and for the callers that write or delete on the answer. A running
+/// engine's look at the file for new domains goes through
+/// [`crate::config_read::ConfigReader`] instead, which also tells a path it
+/// cannot look at from no file. Neither error quotes a value of the file.
 pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
     if path.is_file() {
-        config::load_yaml(path)
+        crate::config_read::load_yaml_without_values(path)
             .map_err(|e| anyhow::anyhow!("failed to load config {}: {e}", path.display()))
     } else {
         Ok(GlobalConfig::default())
@@ -1462,6 +1483,37 @@ pub fn load_file(path: &Path) -> anyhow::Result<GlobalConfig> {
 mod tests {
     use super::*;
     use crystalline_core::config::{DatabaseBackend, ShareIdentityMode};
+
+    /// The start, the CLI and a registration read the file with this. The
+    /// path and the reason are said, a value of the file is not.
+    #[test]
+    fn a_file_that_does_not_load_is_refused_without_its_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        assert_eq!(load_file(&path).unwrap(), GlobalConfig::default());
+        std::fs::write(&path, "domains: {}\ndatabase: postgres://u:hunter2@h/db\n").unwrap();
+        for error in [
+            load_file(&path).unwrap_err(),
+            load_with_overlay(Some(&path), EnvOverlay::default())
+                .err()
+                .unwrap(),
+        ] {
+            let said = format!("{error:#} {error:?}");
+            assert!(!said.contains("hunter2"), "{said}");
+            let start = format!(
+                "failed to load config {}: config yaml error: ",
+                path.display()
+            );
+            assert!(said.starts_with(&start), "{said}");
+            assert!(
+                said.contains("database: invalid type: string, expected struct"),
+                "{said}"
+            );
+            assert!(said.contains(" at line 2 column "), "{said}");
+        }
+        std::fs::write(&path, "domains: {}\n").unwrap();
+        assert_eq!(load_file(&path).unwrap(), GlobalConfig::default());
+    }
 
     /// A Postgres configuration decides document mode and nothing connects:
     /// the URL points at an address that never answers, and the load still
@@ -1836,6 +1888,7 @@ mod tests {
             ),
             ("CRYSTALLINE_TEST_DAEMON_TASK", "missing"),
             (TEST_PARENT_PID_ENV, "1"),
+            (TEST_CONFIG_LOOK_ENV, "0"),
         ])
         .unwrap();
         assert!(
@@ -1854,7 +1907,7 @@ mod tests {
         ] {
             assert!(is_reserved(name), "{name}");
         }
-        // The updater's seams exist in debug builds only, and so do their
+        // These seams exist in debug builds only, and so do their
         // reservations (a release binary must not carry the names).
         #[cfg(debug_assertions)]
         for name in [
@@ -1862,8 +1915,21 @@ mod tests {
             "CRYSTALLINE_TEST_UPDATE_DOWNLOAD",
             "CRYSTALLINE_TEST_UPDATE_KEY",
             "CRYSTALLINE_TEST_UPDATE_METHOD",
+            "CRYSTALLINE_TEST_METRICS_SAMPLE",
         ] {
             assert!(is_reserved(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_new_variables_are_no_unknown_settings() {
+        for name in [
+            "CRYSTALLINE_METRICS",
+            "CRYSTALLINE_METRICS_DOMAINS",
+            "CRYSTALLINE_METRICS_USAGE",
+        ] {
+            assert!(is_reserved(name), "{name}");
+            assert!(overlay(&[(name, "true")]).unwrap().is_empty(), "{name}");
         }
     }
 

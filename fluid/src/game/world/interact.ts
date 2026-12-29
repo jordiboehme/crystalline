@@ -9,7 +9,8 @@
  *
  * The geometry is the wall slot's. A fixture stands against one wall of its
  * cell, and the middle of that wall at floor level is its point
- * (`wallPoint`). From there `inward` points into the room and `along` runs
+ * (`wallPoint`, from `wallPoint.ts`, which the generator side may read
+ * too). From there `inward` points into the room and `along` runs
  * along the wall, the same frame the models are built in, so "0.4 m in front
  * of the door and inside its opening" means the same here as on screen.
  *
@@ -54,15 +55,16 @@ import type {
   WallSlot,
 } from "./types";
 import { CELL } from "./units";
+import {
+  FACING,
+  REACH,
+  relative,
+  wallPoint,
+  type DoorState,
+  type WallPoint,
+} from "./wallPoint";
 
-/** How far away a fixture can be used, in metres. */
-export const REACH = 2.2;
-
-/**
- * How far off the view direction a fixture may lie and still be faced, in
- * radians.
- */
-export const FACING = Math.PI / 4;
+export { FACING, REACH, relative, wallPoint, type DoorState, type WallPoint };
 
 /** How close the player must be for a sliding door to open, in metres. */
 export const APPROACH = 3.0;
@@ -132,8 +134,9 @@ const OPEN_ENOUGH = 0.9;
  * - `SPACE READ <first line>` at a screen.
  *
  * The session adds the prompts of what is not a fixture: `SPACE GRAVITY`
- * at a gravity console (it switches heavy gravity), `SPACE READ <title>`
- * at a computer and `SPACE OPEN` or `SPACE CLOSE` at a police box.
+ * at a gravity console (it switches heavy gravity), `SPACE RIDE` at a
+ * hoverboard, `SPACE READ <title>` at a computer and `SPACE OPEN` or
+ * `SPACE CLOSE` at a police box.
  */
 export type Interactable = {
   kind:
@@ -149,14 +152,6 @@ export type Interactable = {
   index: number;
   prompt: string;
 };
-
-/**
- * One door's state: how far open it stands (`open`, 0 shut to 1 open) and
- * where it is heading (`target`). `open` moves `DOOR_STEP` towards `target`
- * each tick, so a door takes twelve ticks, about a third of a second, to
- * open or shut.
- */
-export type DoorState = { open: number; target: 0 | 1 };
 
 /**
  * The mover key of the doors of the fixture at `index` in `room.fixtures`:
@@ -193,34 +188,6 @@ export type Arrival = {
 };
 
 /**
- * A fixture's wall in world metres: the middle of the wall at floor level
- * (`x`, `z`), the horizontal direction into the room (`inward`) and the one
- * along the wall (`along`). The same frame `frameForSlot` gives the models.
- */
-export interface WallPoint {
-  x: number;
-  z: number;
-  inward: readonly [number, number];
-  along: readonly [number, number];
-}
-
-/** The wall point of a slot; see `WallPoint`. */
-export function wallPoint(slot: WallSlot): WallPoint {
-  const cx = (slot.x + 0.5) * CELL;
-  const cz = (slot.y + 0.5) * CELL;
-  switch (slot.side) {
-    case "n":
-      return { x: cx, z: slot.y * CELL, inward: [0, 1], along: [1, 0] };
-    case "s":
-      return { x: cx, z: (slot.y + 1) * CELL, inward: [0, -1], along: [-1, 0] };
-    case "w":
-      return { x: slot.x * CELL, z: cz, inward: [1, 0], along: [0, -1] };
-    case "e":
-      return { x: (slot.x + 1) * CELL, z: cz, inward: [-1, 0], along: [0, 1] };
-  }
-}
-
-/**
  * A spawn in a slot's own cell, facing its wall: the cell centre, 1 m in
  * front of the wall point, with `yaw` turned so the player's forward
  * `(-sin yaw, -cos yaw)` points into the wall. `RoomSpec.spawn` uses the
@@ -234,20 +201,6 @@ export function wallFacingSpawn(slot: WallSlot): {
 } {
   const w = wallPoint(slot);
   return { x: slot.x, y: slot.y, yaw: Math.atan2(w.inward[0], w.inward[1]) };
-}
-
-/**
- * Where the player stands relative to a wall: `depth` metres in front of it
- * (negative behind it) and `side` metres along it from its middle. Shared
- * with `box.ts`'s police box front, in the same terms.
- */
-export function relative(w: WallPoint, x: number, z: number) {
-  const dx = x - w.x;
-  const dz = z - w.z;
-  return {
-    depth: dx * w.inward[0] + dz * w.inward[1],
-    side: dx * w.along[0] + dz * w.along[1],
-  };
 }
 
 /**

@@ -90,13 +90,13 @@ export function FindingsPanel({
               key={`${finding.rule}-${String(finding.line)}-${String(index)}`}
               className="flex flex-col gap-1"
             >
-              <span className="flex flex-wrap items-baseline gap-2">
+              <span className="flex items-baseline gap-2">
                 <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-xs ${SEVERITY_CLASSES[finding.severity] ?? SEVERITY_CLASSES.info ?? ""}`}
+                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs ${SEVERITY_CLASSES[finding.severity] ?? SEVERITY_CLASSES.info ?? ""}`}
                 >
                   {finding.rule}
                 </span>
-                <span>{finding.message}</span>
+                <span className="min-w-0 wrap-anywhere">{finding.message}</span>
               </span>
               {finding.fix != null && (
                 <span className="text-xs text-slate-500 dark:text-slate-400">

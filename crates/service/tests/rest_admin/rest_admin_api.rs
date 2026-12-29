@@ -16,13 +16,12 @@ use crystalline_core::config::{
     AuthConfig, DatabaseBackend, DatabaseConfig, DomainEntry, GitHubConfig, GlobalConfig,
     OidcConfig, OriginConfig, ResponseFormat, ServiceConfig, UpdateConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::Engine;
 use crystalline_service::daemon::{http_router, http_router_with_update};
 use crystalline_service::engine::ConnectAuth;
 use crystalline_service::rest::{AuthStore, Role};
-use tokio::sync::Mutex;
 
 const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\nA rule about alpha.\n";
 
@@ -220,14 +219,19 @@ async fn serve(opts: Options) -> Fixture {
     // The origins dir is pinned for the same reason as the token store: a
     // team-domain registration writes origin state, and it must land in the
     // temp dir rather than in the developer's real state directory.
-    let mut engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-        .with_read_only(opts.read_only)
-        .with_token_store_dir(root.join("tokens"))
-        .with_connect_auth(connect_auth)
-        .with_origins_dir(root.join("origins"))
-        // Where a rename keeps its journal: a name adoption after a pull
-        // renames a derived team domain.
-        .with_state_dir(root.join("state"));
+    let mut engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    )
+    .with_read_only(opts.read_only)
+    .with_token_store_dir(root.join("tokens"))
+    .with_connect_auth(connect_auth)
+    .with_origins_dir(root.join("origins"))
+    // Where a rename keeps its journal: a name adoption after a pull
+    // renames a derived team domain.
+    .with_state_dir(root.join("state"));
     if let Some(provider) = opts.origin_provider {
         engine = engine.with_origin_provider(provider);
     }
@@ -6241,6 +6245,7 @@ async fn no_rest_response_carries_an_operator_setting() {
         "/api/v1/activity",
         "/api/v1/graph?anchor=crystalline://eng/alpha",
         "/api/v1/evolve",
+        "/api/v1/evolve-home/moves",
         "/api/v1/reflection/domains",
         "/api/v1/reflection/missed",
         "/api/v1/reflection/takeovers",

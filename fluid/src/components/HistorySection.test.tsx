@@ -31,6 +31,7 @@ import { formatInstant } from "../format";
 import { createQueryClient } from "../query/client";
 import type { Answer } from "../test/harness";
 import { answersFor } from "../test/harness";
+import { repeatEnter } from "../test/heldEnter";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import { HistorySection } from "./HistorySection";
 import type { HistorySectionProps } from "./HistorySection";
@@ -616,6 +617,29 @@ describe("one version", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(opener).toHaveFocus();
+  });
+
+  it("an Enter held on its row presses nothing while it loads or has failed", async () => {
+    let fail: (cause: Error) => void = () => undefined;
+    mount({
+      [VERSION]: () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    });
+    await open();
+    await screen.findByText("Add backup section");
+    rows()[1]?.focus();
+    await userEvent.setup().keyboard("{Enter>}");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Loading the version")).toBeVisible();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(repeatEnter()).toBe(false);
+    act(() => {
+      fail(new ApiProblem(400, "title", "no such version"));
+    });
+    (await within(dialog).findByRole("button", { name: "Try again" })).focus();
+    expect(repeatEnter()).toBe(false);
   });
 
   it("explains a failure and tries again", async () => {

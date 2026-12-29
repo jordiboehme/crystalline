@@ -47,6 +47,7 @@ import {
   Link,
   NavLink,
   Outlet,
+  useHref,
   useLocation,
   useMatch,
   useNavigate,
@@ -61,7 +62,8 @@ import {
   fetchSyncSummary,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
+import { ApiProblem, isMissing, problemDetail } from "../api/client";
+import { treeQuery } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import {
   REFLECTION_DOMAINS_KEY,
@@ -104,6 +106,7 @@ import {
   domainRoute,
   githubSettingsRoute,
   reflectionPathOf,
+  reflectionRoute,
   searchRoute,
   usersRoute,
 } from "../paths";
@@ -140,7 +143,14 @@ import { SharePickerDialog } from "./SharePickerDialog";
 import { ShatterGem } from "./ShatterGem";
 import { ownedPhrase, shareBadgeCount } from "./changes";
 import { Loading, ReadyFlash } from "./Loading";
-import { Chip, FOCUS_RING, IconButton, SIDE, Tooltip } from "./primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  IconButton,
+  SIDE,
+  Tooltip,
+} from "./primitives";
 import type { IconComponent } from "./primitives";
 import { keyLabel } from "../platform";
 import { SidebarStateContext, useSidebarState } from "./sidebarState";
@@ -214,6 +224,11 @@ interface ShareAction {
    * count, which leaves the tooltip exactly as it always read.
    */
   waiting: string | null;
+  /**
+   * Read the changes again, where a read of them failed and there is nothing
+   * to share; null everywhere else.
+   */
+  retry: (() => void) | null;
 }
 
 /**
@@ -232,6 +247,7 @@ const NO_SHARE: ShareAction = {
   reason: null,
   count: null,
   waiting: null,
+  retry: null,
 };
 
 /**
@@ -245,6 +261,30 @@ const NO_SHARE: ShareAction = {
  * resolves per observer.
  */
 const PROBE_STALE_MS = SYNC_SUMMARY_STALE_MS;
+
+/**
+ * The failure of a read, kept while a retry of it runs. react-query clears the
+ * error of a read with no data for as long as it reads again, and a button
+ * that says "Looking" then would say it of a read that has just failed.
+ */
+function useReadFailure(
+  query: {
+    error: Error | null;
+    data: unknown;
+    errorUpdateCount: number;
+  },
+  key: string,
+): Error | null {
+  const [seen, setSeen] = useState<{ key: string; error: Error } | null>(null);
+  if (query.error !== null && seen?.error !== query.error) {
+    setSeen({ key, error: query.error });
+  }
+  if (query.error !== null) {
+    return query.error;
+  }
+  const retrying = query.data === undefined && query.errorUpdateCount > 0;
+  return retrying && seen?.key === key ? seen.error : null;
+}
 
 /**
  * The three reads behind the share action, and what they add up to.
@@ -339,8 +379,15 @@ function useShareAction(): ShareAction {
   });
   // A domain with no origin answers 404, and that is not a dead end: the
   // question widens to the whole instance, which is the one somebody standing
-  // in a local domain and pressing Share would have meant anyway.
-  const instanceWide = routeDomain === "" || status.isError;
+  // in a local domain and pressing Share would have meant anyway. Any other
+  // failure widens it too, and is said where the instance has nothing either.
+  const statusError = useReadFailure(status, routeDomain);
+  const noOrigin = isMissing(statusError);
+  // An earlier answer of nothing says nothing about now, so a failed refresh
+  // over it is as unread as a read that never answered. Earlier changes stay.
+  const unread =
+    !noOrigin && statusError !== null && (status.data?.localChanges ?? 0) === 0;
+  const instanceWide = routeDomain === "" || noOrigin || unread;
   // A sharer of this one domain only has no instance-wide question to ask.
   const domainSharerOnly = !capabilities.canShare;
 
@@ -360,7 +407,13 @@ function useShareAction(): ShareAction {
       connection.data?.connected !== false,
   });
 
-  if (!visible || (instanceWide && domainSharerOnly)) {
+  const summaryFailure = useReadFailure(summary, "");
+  // Said only where nothing is waiting, by the same rule.
+  const summaryError = instanceWide ? summaryFailure : null;
+
+  // A sharer of this one domain has nowhere to widen to, so a failed read is
+  // said on the button rather than taking it away.
+  if (!visible || (domainSharerOnly && instanceWide && !unread)) {
     return NO_SHARE;
   }
   // Said before anything about what is waiting, because it is the one reason
@@ -388,11 +441,31 @@ function useShareAction(): ShareAction {
             : `Nothing to share in ${routeDomain}`,
       count: total > 0 ? shareBadgeCount(owned, total) : null,
       waiting: total > 0 ? ownedPhrase(owned, total, "unshared changes") : null,
+      retry: null,
     };
   }
   const waiting = (summary.data?.domains ?? []).filter(
     (entry) => entry.localChanges > 0,
   );
+  // A read that failed is not a read still out, and the button says which one
+  // it was and reads again on a press.
+  if (waiting.length === 0 && (unread || summaryError !== null)) {
+    return {
+      ...NO_SHARE,
+      visible: true,
+      // With no failure of the summary to quote, it is the domain's own.
+      reason:
+        unread || summaryError === null
+          ? `The changes in ${routeDomain} could not be read. Press to try again.`
+          : // The server's own sentence: the reachable case is GitHub switched
+            // off, which says so and says where to turn it on.
+            `${problemDetail(summaryError).replace(/\.$/, "")}. Press to try again.`,
+      retry: () => {
+        if (routeDomain !== "") void status.refetch();
+        if (!domainSharerOnly) void summary.refetch();
+      },
+    };
+  }
   const total = waiting.reduce((sum, entry) => sum + entry.localChanges, 0);
   // The pairing is summed over the domains that ANSWERED with an owned count,
   // both halves of it: a row that said nothing about ownership contributes to
@@ -415,19 +488,13 @@ function useShareAction(): ShareAction {
     reason:
       waiting.length > 0
         ? null
-        : summary.isError
-          ? // A read that failed is not a read still out: retries have been
-            // spent and nothing else is coming, so LOOKING would be a
-            // permanent lie. The server's own sentence is better than a house
-            // one - the reachable case is GitHub switched off, which says so
-            // and says where to turn it on.
-            problemDetail(summary.error)
-          : summary.data === undefined
-            ? LOOKING
-            : "Nothing to share",
+        : summary.data === undefined
+          ? LOOKING
+          : "Nothing to share",
     count: waiting.length > 0 ? shareBadgeCount(owned, total) : null,
     waiting:
       waiting.length > 0 ? ownedPhrase(owned, known, "unshared changes") : null,
+    retry: null,
   };
 }
 
@@ -598,6 +665,9 @@ export function Layout() {
   // value, rather than in an effect.
   const location = useLocation();
   const at = `${location.pathname}${location.search}`;
+  // The whole address: under the page's base tag a bare hash is the front page.
+  // The frame's ids start with a colon, which no id of a heading does.
+  const skipHref = useHref(`${at}#:main`);
   const [navAt, setNavAt] = useState(at);
   if (navAt !== at) {
     setNavAt(at);
@@ -643,6 +713,7 @@ export function Layout() {
   );
   const sidebarState = useMemo<SidebarState>(
     () => ({
+      rail,
       folders,
       setFolder: (key, open) => {
         setFolders((was) =>
@@ -651,31 +722,34 @@ export function Layout() {
       },
       create: setSidebarCreate,
     }),
-    [folders],
+    [folders, rail],
   );
   // Registering a domain is the frame's own act rather than any screen's: it
   // is what the sidebar lists, and the sidebar is on every screen.
-  const [creatingDomain, setCreatingDomain] = useState(false);
-  // Sharing is the frame's for the same reason, and it is two states rather
-  // than one: the domain a share is aimed at, and the question of which domain
-  // that is. Both dialogs are mounted here, because both ways in - the top
-  // bar's button and the palette row - are the frame's.
-  const [shareDomain, setShareDomain] = useState<string | null>(null);
-  const [pickingShare, setPickingShare] = useState(false);
+  // Set while its dialog is open, with what the focus goes back to.
+  const [creatingDomain, setCreatingDomain] =
+    useState<RefObject<HTMLElement | null> | null>(null);
+  const createDomain = useCallback((opener: HTMLElement | null) => {
+    setCreatingDomain({ current: opener });
+  }, []);
+  // Sharing is the frame's for the same reason: the domain a share is aimed
+  // at, or null for the question of which domain that is, and what the focus
+  // goes back to. Both dialogs are mounted here, because both ways in - the
+  // top bar's button and the palette row - are the frame's.
+  const [sharing, setSharing] = useState<{
+    domain: string | null;
+    opener: RefObject<HTMLElement | null>;
+  } | null>(null);
   const share = useShareAction();
   const mainRef = useRef<HTMLElement | null>(null);
 
   // Which of the two doors the one act opens: straight into the share dialog
   // where the domain is already known, and into the picker where it is not.
   const openShare = useCallback(
-    (domain: string | null) => {
-      if (domain === null) {
-        setPickingShare(true);
-      } else {
-        setShareDomain(domain);
-      }
+    (domain: string | null, opener: HTMLElement | null) => {
+      setSharing({ domain, opener: { current: opener } });
     },
-    [setPickingShare, setShareDomain],
+    [],
   );
 
   // A choice about the shape of the frame outlives the screen it was made on,
@@ -823,9 +897,9 @@ export function Layout() {
     if (capabilities.canAdminister) {
       frame.push({
         id: "create-domain",
-        title: "Create domain",
+        title: "New domain",
         run: () => {
-          setCreatingDomain(true);
+          createDomain(null);
         },
       });
       frame.push({
@@ -859,13 +933,14 @@ export function Layout() {
         id: "share-changes",
         title: "Share changes",
         run: () => {
-          openShare(share.domain);
+          openShare(share.domain, null);
         },
       });
     }
     return frame;
   }, [
     capabilities.canAdminister,
+    createDomain,
     navigate,
     openShare,
     share.domain,
@@ -932,6 +1007,21 @@ export function Layout() {
             <LayoutTextContext value={text}>
               <EngramsOrderContext value={engramsOrderChoice}>
                 <div className="min-h-screen bg-canvas text-ink">
+                  {/*
+          The first stop of the keyboard, out of sight above the window until
+          it is reached. It moves the focus itself rather than the address:
+          a hash there is a heading of the page.
+        */}
+                  <a
+                    href={skipHref}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      mainRef.current?.focus();
+                    }}
+                    className={`fixed top-3 left-3 z-50 -translate-y-20 focus:translate-y-0 print:hidden ${BUTTON.primary}`}
+                  >
+                    Skip to content
+                  </a>
                   <TopBar
                     navToggleRef={navToggleRef}
                     navOpen={navOpen}
@@ -944,11 +1034,7 @@ export function Layout() {
                       setHelpOpen(true);
                     }}
                     onCreateDomain={
-                      capabilities.canAdminister
-                        ? () => {
-                            setCreatingDomain(true);
-                          }
-                        : null
+                      capabilities.canAdminister ? createDomain : null
                     }
                   />
                   <PhoneModeRow />
@@ -980,23 +1066,23 @@ export function Layout() {
                         setNavOpen(false);
                       }}
                       drawerToggle={navToggleRef}
-                      onCreateDomain={() => {
-                        setCreatingDomain(true);
-                      }}
+                      onCreateDomain={createDomain}
                     />
                     {/*
             One attribute for the whole app's measure: the stylesheet lifts the
             cap under it, so no screen has to know anything about the choice to
             be drawn at the width it asks for. The frame's own cap goes with
             it: full width means the window, not a wider column inside the
-            same box.
+            same box. The scroll margin is the bar's height, so a focus
+            that scrolls here does not put the heading under it.
           */}
                     <main
+                      id=":main"
                       ref={mainRef}
                       tabIndex={-1}
                       data-width={fullWidth ? "full" : undefined}
                       data-text={largeText ? "large" : undefined}
-                      className="relative min-w-0 flex-1 py-6 focus:outline-none"
+                      className="relative min-w-0 flex-1 scroll-mt-14 py-6 focus:outline-none"
                     >
                       {capabilities.canAdminister && <GithubAccessBanner />}
                       {capabilities.canAdminister && <MissedPagesBanner />}
@@ -1054,8 +1140,9 @@ export function Layout() {
                   )}
                   {creatingDomain && (
                     <CreateDomainDialog
+                      opener={creatingDomain}
                       onClose={() => {
-                        setCreatingDomain(false);
+                        setCreatingDomain(null);
                       }}
                     />
                   )}
@@ -1064,22 +1151,23 @@ export function Layout() {
           both belong to the frame, and the picker hands straight over to the
           dialog beside it rather than opening a second one over itself.
         */}
-                  {pickingShare && (
+                  {sharing !== null && sharing.domain === null && (
                     <SharePickerDialog
+                      opener={sharing.opener}
                       onPick={(domain) => {
-                        setPickingShare(false);
-                        setShareDomain(domain);
+                        setSharing({ ...sharing, domain });
                       }}
                       onClose={() => {
-                        setPickingShare(false);
+                        setSharing(null);
                       }}
                     />
                   )}
-                  {shareDomain !== null && (
+                  {sharing !== null && sharing.domain !== null && (
                     <ShareDialog
-                      domain={shareDomain}
+                      opener={sharing.opener}
+                      domain={sharing.domain}
                       onClose={() => {
-                        setShareDomain(null);
+                        setSharing(null);
                       }}
                     />
                   )}
@@ -1144,11 +1232,11 @@ function TopBar({
   navOpen: boolean;
   onToggleNav: () => void;
   /** Share the named domain, or open the picker when there is none. */
-  onShare: (domain: string | null) => void;
+  onShare: (domain: string | null, opener: HTMLElement | null) => void;
   /** Open the keyboard shortcut map, the same one `?` opens. */
   onHelp: (opener: HTMLElement | null) => void;
   /** Register a domain, or null for a session that may not. */
-  onCreateDomain: (() => void) | null;
+  onCreateDomain: ((opener: HTMLElement | null) => void) | null;
 }) {
   const { capabilities } = useAuth();
   const { fullWidth } = useFullWidth();
@@ -1169,7 +1257,7 @@ function TopBar({
         controls keep aligning with the content's edge at either width.
       */}
       <div
-        className={`mx-auto flex h-14 w-full items-center gap-0.5 px-1 md:gap-2.5 md:pr-4 md:pl-5 ${
+        className={`mx-auto flex h-14 w-full items-center gap-0.5 pr-[12px] pl-1 md:gap-2.5 md:pr-4 md:pl-5 ${
           fullWidth ? "" : "max-w-350"
         }`}
       >
@@ -1181,7 +1269,7 @@ function TopBar({
           aria-expanded={navOpen}
           // The drawer exists only while open below the breakpoint, so the
           // reference is made only when there is something to point at.
-          aria-controls={navOpen || wide ? "domain-sidebar" : undefined}
+          aria-controls={navOpen || wide ? ":sidebar" : undefined}
           className="md:hidden"
         />
 
@@ -1317,7 +1405,7 @@ function PhoneModeRow() {
 function ShareChanges({
   onShare,
 }: {
-  onShare: (domain: string | null) => void;
+  onShare: (domain: string | null, opener: HTMLElement | null) => void;
 }) {
   const share = useShareAction();
   if (!share.visible) {
@@ -1334,11 +1422,12 @@ function ShareChanges({
       <button
         type="button"
         aria-label="Share changes"
-        aria-disabled={!share.enabled}
-        onClick={() => {
+        aria-disabled={!share.enabled && !share.retry}
+        onClick={(event) => {
           if (share.enabled) {
-            onShare(share.domain);
+            onShare(share.domain, event.currentTarget);
           }
+          share.retry?.();
         }}
         className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded px-2 text-sm text-slate-600 hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`}
       >
@@ -1384,7 +1473,7 @@ function SearchBox() {
         void navigate(searchRoute(trimmed));
       }}
     >
-      <label htmlFor="topbar-search" className="sr-only">
+      <label htmlFor=":search" className="sr-only">
         Search
       </label>
       {/*
@@ -1401,7 +1490,7 @@ function SearchBox() {
           className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
         />
         <input
-          id="topbar-search"
+          id=":search"
           type="search"
           name="q"
           value={query}
@@ -1409,7 +1498,7 @@ function SearchBox() {
           onChange={(event) => {
             setQuery(event.target.value);
           }}
-          className={`h-[34px] w-full rounded-lg border border-transparent bg-sunken pr-14 pl-8.5 text-[13.5px] text-ink outline-none placeholder:text-faint ${FOCUS_RING}`}
+          className={`h-[34px] w-full rounded-lg border border-transparent bg-sunken pr-14 pl-8.5 text-[13.5px] text-ink outline-none ${FOCUS_RING}`}
         />
         <kbd
           aria-hidden="true"
@@ -1460,7 +1549,7 @@ function DomainSidebar({
   /** The bar's drawer toggle, where the keyboard goes when the drawer shuts. */
   drawerToggle: RefObject<HTMLButtonElement | null>;
   /** Open the frame's own register-a-domain dialog. */
-  onCreateDomain: () => void;
+  onCreateDomain: (opener: HTMLElement | null) => void;
 }) {
   const navigate = useNavigate();
   const { capabilities } = useAuth();
@@ -1512,6 +1601,20 @@ function DomainSidebar({
     : rest.startsWith("edit/")
       ? rest.slice(5)
       : "";
+  // An address with no domain behind it: the screen says so, and the column
+  // lists the domains there are instead of the failed tree. The same read the
+  // tree makes, asked for only while the tree is drawn.
+  const tree = useQuery({
+    ...treeQuery(domain, ""),
+    enabled: domain !== "" && reflectionPath === null && (wide ? !rail : open),
+  });
+  const noDomain =
+    domain === "" ||
+    (reflectionPath === null &&
+      tree.error instanceof ApiProblem &&
+      tree.error.status === 404 &&
+      // Else it is a proxy's, and says nothing about the domain.
+      tree.error.described);
   const content = rail ? (
     /*
       Folded: the two things somebody in the middle of reading still needs
@@ -1547,7 +1650,7 @@ function DomainSidebar({
         />
       )}
     </div>
-  ) : domain === "" ? (
+  ) : noDomain ? (
     <DomainList
       domains={listing.data?.domains}
       mounted={listing.data?.mounted}
@@ -1574,7 +1677,7 @@ function DomainSidebar({
       <DomainNav domain={domain} permalink={permalink} />
     </>
   );
-  const label = domain === "" ? "Domains" : `Domain ${domain}`;
+  const label = noDomain ? "Domains" : `Domain ${domain}`;
 
   // Below the medium breakpoint the sidebar is a drawer: a modal dialog from
   // the left edge, on the same radix primitive every other dialog here uses,
@@ -1593,7 +1696,7 @@ function DomainSidebar({
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 print:hidden" />
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 print:hidden" />
           <Dialog.Content
             ref={drawerRef}
             aria-describedby={undefined}
@@ -1633,7 +1736,7 @@ function DomainSidebar({
           >
             <div className="flex items-center gap-2 px-3 pt-3 pb-1">
               <Dialog.Title className="min-w-0 grow truncate px-2.5 text-base font-semibold text-ink">
-                {domain === "" ? "All domains" : domain}
+                {noDomain ? "All domains" : domain}
               </Dialog.Title>
               <IconButton
                 label="Close the sidebar"
@@ -1645,7 +1748,7 @@ function DomainSidebar({
               />
             </div>
             <nav
-              id="domain-sidebar"
+              id=":sidebar"
               aria-label={label}
               className="min-h-0 flex-1 overflow-y-auto px-3 py-4"
             >
@@ -1664,10 +1767,11 @@ function DomainSidebar({
   // From the breakpoint up it is a column under the top bar that sticks
   // while the page scrolls, inside a column that carries the chrome colour
   // and the hairline on its right down the whole page; the shadow carries that colour on to the window's left edge when
-  // the frame is capped narrower than the window.
+  // the frame is capped narrower than the window. It is no scroll anchor:
+  // Chromium would hold on to it, and the text would move when something above it grows.
   return (
     <div
-      className={`relative shrink-0 border-r border-hair bg-chrome print:hidden ${
+      className={`relative shrink-0 border-r border-hair bg-chrome [overflow-anchor:none] print:hidden ${
         rail
           ? "w-12 shadow-[-48px_0_0_var(--chrome),-96px_0_0_var(--chrome),-144px_0_0_var(--chrome),-192px_0_0_var(--chrome)]"
           : ""
@@ -1687,7 +1791,7 @@ function DomainSidebar({
         />
       )}
       <nav
-        id="domain-sidebar"
+        id=":sidebar"
         aria-label={label}
         className="sticky top-14 flex h-[calc(100dvh-3.5rem)] flex-col"
       >
@@ -1710,7 +1814,7 @@ function DomainSidebar({
             label={rail ? "Expand the sidebar" : "Collapse the sidebar"}
             icon={rail ? PanelLeftOpen : PanelLeftClose}
             aria-expanded={!rail}
-            aria-controls="domain-sidebar"
+            aria-controls=":sidebar"
             onClick={fold}
           />
         </div>
@@ -1737,7 +1841,7 @@ function DomainList({
   pending: boolean;
   error: Error | null;
   /** Register a domain, or null for a session that may not. */
-  onCreateDomain: (() => void) | null;
+  onCreateDomain: ((opener: HTMLElement | null) => void) | null;
 }) {
   // Which screen this listing is drawn beside, for the launcher below: the
   // home screen is the one that carries its own.
@@ -1754,6 +1858,17 @@ function DomainList({
   const noReflections = reflections.data?.length === 0 || reflections.isError;
   // The listing holds only the Reflections this caller may read.
   const withReflection = new Set(reflections.data?.map((row) => row.domain));
+  // As the switcher: the domains this person reaches only through their
+  // Reflection stand among the others, in name order.
+  const rows: { name: string; domain?: DomainSummary }[] = (domains ?? []).map(
+    (domain) => ({ name: domain.name, domain }),
+  );
+  for (const { domain, engramsVisible } of reflections.data ?? []) {
+    if (!engramsVisible && !rows.some((row) => row.name === domain)) {
+      rows.push({ name: domain });
+    }
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
       {/* The first label of the column, so it does not need the gap above it. */}
@@ -1763,16 +1878,13 @@ function DomainList({
       )}
       {error && <SidebarProblem error={error} />}
       <ul className="flex flex-col gap-0.5">
-        {domains?.map((domain) => (
-          <li key={domain.name}>
-            <DomainLink
-              domain={domain}
-              reflection={withReflection.has(domain.name)}
-            />
+        {rows.map((row) => (
+          <li key={row.name}>
+            <DomainLink {...row} reflection={withReflection.has(row.name)} />
           </li>
         ))}
       </ul>
-      {domains?.length === 0 && noReflections && (
+      {domains?.length === 0 && !error && noReflections && (
         <p className="px-2.5 py-1.5 text-sm text-muted">
           No domains are registered on this instance yet.
         </p>
@@ -1810,7 +1922,9 @@ function DomainList({
       {onCreateDomain !== null && home === false && (
         <button
           type="button"
-          onClick={onCreateDomain}
+          onClick={(event) => {
+            onCreateDomain(event.currentTarget);
+          }}
           className={`${SIDE.row} ${SIDE.add} mt-1.5 w-full`}
         >
           <Plus
@@ -1827,16 +1941,19 @@ function DomainList({
 }
 
 function DomainLink({
+  name,
   domain,
   reflection,
 }: {
-  domain: DomainSummary;
+  name: string;
+  /** Absent for a domain reached only through its Reflection. */
+  domain?: DomainSummary;
   reflection: boolean;
 }) {
   return (
     <NavLink
-      to={domainRoute(domain.name)}
-      {...PREFETCH.domain}
+      to={domain ? domainRoute(name) : reflectionRoute(name)}
+      {...(domain ? PREFETCH.domain : PREFETCH.reflection)}
       className={({ isActive }) =>
         `${SIDE.row} justify-between ${isActive ? SIDE.current : ""}`
       }
@@ -1852,9 +1969,9 @@ function DomainLink({
         truncated before them.
       */}
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate">{domain.name}</span>
+        <span className="truncate">{name}</span>
         {/* Spaces in the markup keep the row's accessible name in words. */}
-        {domain.private && (
+        {domain?.private && (
           <>
             {" "}
             <DomainMark label="Private domain" icon={Lock} />
@@ -1867,7 +1984,7 @@ function DomainLink({
           </>
         )}
       </span>{" "}
-      {domain.engrams !== null && (
+      {domain && domain.engrams !== null && (
         <span className={SIDE.count}>{domain.engrams}</span>
       )}
     </NavLink>

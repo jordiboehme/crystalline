@@ -1546,6 +1546,36 @@ async fn an_agent_with_both_loops_changes_engrams_in_its_reflect_run() {
     }
 }
 
+/// **Only an agent's own question over the ctl route is a sign of its
+/// runner**: the same question with a person's token is not.
+#[tokio::test]
+async fn an_agents_status_question_over_ctl_moves_last_seen() {
+    use crystalline_core::metrics;
+    let recording = metrics::testing::record_all(metrics::Options { domains: false });
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Reflect).await;
+    let person = server.token_for("keeper").await;
+    let added = std::time::Instant::now();
+    let ask = async |token: &str| {
+        let body = json!({ "v": 1, "cmd": "automation_status", "loop": "reflect" });
+        let (code, reply) = server.ctl(Some(token), body).await;
+        assert_eq!((code, &reply["ok"]), (200, &json!(true)), "{reply}");
+    };
+    let age = || {
+        let [point] = &recording.points("crystalline.loop.runner.last_seen")[..] else {
+            panic!("one loop has an agent");
+        };
+        assert_eq!(point.tags, [("loop", "reflect".to_string())]);
+        point.value
+    };
+    ask(&person).await;
+    let since = added.elapsed().as_secs_f64();
+    assert!(age() >= since);
+    let asked = std::time::Instant::now();
+    ask(&nightly).await;
+    assert!(age() <= asked.elapsed().as_secs_f64());
+}
+
 /// **An agent set up for reflect only changes no engram**, and the refusal
 /// says that it is not set up for evolve. The loops are read again on every
 /// call: an agent changed from both loops to reflect loses the right with

@@ -29,10 +29,10 @@
  * next: the server pulls every team domain on its own schedule.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X } from "lucide-react";
 import type { ReactElement } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   fetchSyncStatus,
@@ -41,14 +41,15 @@ import {
   syncStatusKey,
 } from "../api/admin";
 import type { SyncPullResult } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { problemDetail, isMissing } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { formatInstant, plural, relativeTime } from "../format";
 import { ConflictDialog } from "./ConflictDialog";
-import { BUTTON, FOCUS_RING } from "./primitives";
+import { BUTTON, FOCUS_RING, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /**
  * The warning face, for the one thing here that is neither fine nor a failure:
@@ -91,6 +92,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
   // The conflict being settled, by id, or null while none is. One at a time:
   // settling one is a decision that wants the whole screen.
   const [openConflict, setOpenConflict] = useState<string | null>(null);
+  const conflictOpener = useRef<HTMLElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   // The clock "Last sync" and "Next sync" read their relative phrases against. A minute
   // tick rather than a refetch: the check itself does not move, only how long
@@ -115,7 +118,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
     retry: false,
   });
 
-  const pull = useMutation({
+  const pull = useMutationOnce({
     mutationKey: syncPullKey(domain),
     mutationFn: () => syncDomain(domain),
     onSuccess: () => {
@@ -150,10 +153,14 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
     <section
       aria-labelledby="page-domain-sync"
       // A compact banner above the MANIFEST's lead (spec 5.3).
-      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm"
+      className="flex flex-col gap-2 rounded-lg border border-hair bg-chrome px-4 py-3 text-sm wrap-anywhere"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <h2 id="page-domain-sync" className="text-sm font-semibold">
+        <h2
+          ref={headingRef}
+          id="page-domain-sync"
+          className="text-sm font-semibold"
+        >
           Team sync
         </h2>
         {/* Secondary: keeping up with the origin is maintenance, not the act
@@ -163,8 +170,9 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
         {sync?.maySync === true && (
           <button
             type="button"
-            disabled={pull.isPending}
+            {...waiting(pull.isPending)}
             onClick={() => {
+              if (pull.isPending) return;
               setProblem(null);
               pull.mutate();
             }}
@@ -287,10 +295,11 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                   <button
                     key={conflict.id}
                     type="button"
-                    onClick={() => {
+                    onClick={(event) => {
+                      conflictOpener.current = event.currentTarget;
                       setOpenConflict(conflict.id);
                     }}
-                    className={`font-mono underline ${FOCUS_RING}`}
+                    className={`text-left font-mono underline ${FOCUS_RING}`}
                   >
                     {conflict.path}
                   </button>
@@ -336,7 +345,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                         display={holder.display}
                       />
                     </th>
-                    <td className="tabular-nums">
+                    <td className="whitespace-nowrap tabular-nums">
                       {plural(holder.entries, "draft", "drafts")}
                     </td>
                   </tr>
@@ -367,6 +376,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
 
       {openConflict !== null && (
         <ConflictDialog
+          opener={conflictOpener}
+          otherwise={headingRef}
           domain={domain}
           conflictId={openConflict}
           onClose={() => {
@@ -584,15 +595,4 @@ function nextSync(
   return at === sync.nextDue
     ? when
     : `${when} (waiting for GitHub's rate limit)`;
-}
-
-/**
- * Whether this failure is the server saying there is nothing at that address.
- *
- * The domain screen's own copy of the same two lines: exporting a helper
- * beside a component is what fast refresh gives up a module over, and one
- * `instanceof` is cheaper than that.
- */
-function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
 }

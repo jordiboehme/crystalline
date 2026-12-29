@@ -6,18 +6,29 @@
  */
 
 import { AMBIENCES, dronePatch } from "../audio/ambience";
-import type { DoorSound } from "../audio/cues";
+import type { DoorSound, PropSound } from "../audio/cues";
 import {
   doorPatch,
+  escapePatch,
   faultPatch,
+  gravityPatch,
   hatchPatch,
+  hoverPatch,
+  hoverStartPatch,
+  klaxonPatch,
   portalPatch,
+  propPatch,
   ridePatch,
   stepPatch,
   terminalPatch,
 } from "../audio/effects";
 import type { Bus } from "../audio/mixer";
-import { handshakePatch, hangupPatch, reconnectPatch } from "../audio/modem";
+import {
+  dialBurstPatch,
+  handshakePatch,
+  hangupPatch,
+  reconnectPatch,
+} from "../audio/modem";
 import type { Patch } from "../audio/patch";
 import { landingPatch, takeoffPatch, tonesPatch } from "../audio/signature";
 
@@ -29,6 +40,17 @@ const DOOR_SOUNDS = Object.keys({
   exit: true,
   box: true,
 } satisfies Record<DoorSound, true>) as DoorSound[];
+
+/** Every prop's sound, checked complete against the type. */
+const PROP_SOUNDS = Object.keys({
+  cloud: true,
+  "blade-out": true,
+  "blade-in": true,
+  gun: true,
+  pack: true,
+  tower: true,
+  handheld: true,
+} satisfies Record<PropSound, true>) as PropSound[];
 
 /** Every patch the station plays, by a readable name. */
 export const SOUNDS: Record<string, () => Patch> = {
@@ -43,6 +65,9 @@ export const SOUNDS: Record<string, () => Patch> = {
     ]),
   ),
   hatch: hatchPatch,
+  "escape open": () => escapePatch(true),
+  "escape close": () => escapePatch(false),
+  klaxon: klaxonPatch,
   portal: portalPatch,
   terminal: terminalPatch,
   "fault door": () => faultPatch("door", 1),
@@ -51,6 +76,14 @@ export const SOUNDS: Record<string, () => Patch> = {
   "fault portal": () => faultPatch("portal", 1),
   "ride depart": () => ridePatch("depart"),
   "ride arrive": () => ridePatch("arrive"),
+  "gravity on": () => gravityPatch(true),
+  "gravity off": () => gravityPatch(false),
+  "hover on": () => hoverStartPatch(true),
+  "hover hum": hoverPatch,
+  "hover off": () => hoverStartPatch(false),
+  ...Object.fromEntries(
+    PROP_SOUNDS.map((sound) => [`prop ${sound}`, () => propPatch(sound)]),
+  ),
   ...Object.fromEntries(
     AMBIENCES.map((kind) => [`drone ${kind}`, () => dronePatch(kind, 1)]),
   ),
@@ -60,6 +93,7 @@ export const SOUNDS: Record<string, () => Patch> = {
   "modem handshake": () => handshakePatch("555-0142"),
   "modem reconnect": reconnectPatch,
   "modem hang-up": hangupPatch,
+  "modem dial burst": dialBurstPatch,
 };
 
 /** The signature sounds' patch names (M4 C24). */
@@ -69,7 +103,9 @@ const SIGNATURES: ReadonlySet<string> = new Set(
 
 /** The modem's patch names (M4 C26, C27). */
 const MODEMS: ReadonlySet<string> = new Set(
-  [handshakePatch(""), reconnectPatch(), hangupPatch()].map((p) => p.name),
+  [handshakePatch(""), reconnectPatch(), hangupPatch(), dialBurstPatch()].map(
+    (p) => p.name,
+  ),
 );
 
 /**

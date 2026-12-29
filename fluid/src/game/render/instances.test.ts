@@ -5,6 +5,7 @@ import {
   CANNED_HUB,
   CANNED_WORKSHOP,
   galleryRoom,
+  heroHallRoom,
 } from "../world/canned";
 import { consoleRoom } from "../world/consoleRoom";
 import { generateRoom } from "../world/generate";
@@ -23,7 +24,7 @@ import {
   propKey,
 } from "./instances";
 import { turnMat2Columns } from "./kit";
-import { HERO_BANK } from "./models/heroes/common";
+import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
 import { INTERIOR_BANK } from "./models/interior/common";
 import { PROP_BANK } from "./models/props/common";
 import { SCENE_VS } from "./shaders";
@@ -220,6 +221,28 @@ describe("instanceGroups", () => {
     expect(heroInstances(room)[0]?.data[4]).toBe(bankSlot("twinkle"));
     const bare = { ...room, heroes: [] };
     expect(instanceGroups(bare)).toEqual(propInstances(bare));
+  });
+
+  it("leaves out the heroes that are drawn as movers and keeps every other group", () => {
+    // Mutation caught: the hoverboard or the cloud instanced as well as
+    // drawn as a mover, or another hero or curio dropped with them.
+    const room = heroHallRoom();
+    for (const kind of WHOLE_MOVERS)
+      expect(
+        room.heroes.some((h) => h.kind === kind),
+        kind,
+      ).toBe(true);
+    const others = room.heroes.filter((h) => !WHOLE_MOVERS.has(h.kind));
+    const groups = instanceGroups(room);
+    const heroes = groups.filter((g) => g.family === "hero");
+    expect(heroes.map((g) => g.key)).toEqual(
+      [...new Set(others.map((h) => heroKey(h.kind, h.variant)))].sort(),
+    );
+    expect(heroes.reduce((n, g) => n + g.count, 0)).toBe(others.length);
+    expect(groups).toEqual(instanceGroups({ ...room, heroes: others }));
+    // A lit sword's hilt stays instanced; only its blade is a mover.
+    const curios = groups.filter((g) => g.family === "curio");
+    expect(curios.reduce((n, g) => n + g.count, 0)).toBe(room.curios.length);
   });
 
   it("writes one record per hero, grouped by kind and variant", () => {

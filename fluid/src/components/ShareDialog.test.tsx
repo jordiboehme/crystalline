@@ -8,13 +8,27 @@
  * nothing on the screen could open it.
  */
 
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
+import { AuthProvider } from "../auth/AuthProvider";
+import { createQueryClient } from "../query/client";
+import { Tooltips } from "./primitives";
+import ShareDialogBody from "./ShareDialogBody";
 import { acrossElements } from "../test/assert";
 import type { Answer } from "../test/harness";
+import { repeatEnter } from "../test/heldEnter";
 import {
   answersFor,
   defaultPolicyRows,
@@ -2332,10 +2346,12 @@ describe("the share dialog", () => {
     await userEvent.click(offer);
 
     // One proposal per press: while the first is on its way the button is
-    // grey, so a second press cannot open a second proposal.
+    // grey, and a second press does not open a second proposal.
     await waitFor(() => {
-      expect(offer).toBeDisabled();
+      expect(offer).toHaveAttribute("aria-disabled", "true");
     });
+    expect(offer).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     expect(shareRequests()).toBe(2);
 
     await act(async () => {
@@ -3031,6 +3047,81 @@ describe("the share dialog with draft conflicts", () => {
     ).toBeInTheDocument();
   });
 
+  it("an Enter held on Share does not close the answer", async () => {
+    serve({
+      "/domains/eng/sync/changes": () => createPlan(),
+      "/domains/eng/sync/share": () => ({
+        outcome: "proposed",
+        number: 7,
+        url: "https://example.com/7",
+      }),
+    });
+    renderApp("/d/eng");
+    const dialog = await openShareDialog();
+    await within(dialog).findByRole("checkbox", { name: "notes/a.md" });
+    within(dialog).getByRole("button", { name: "Share" }).focus();
+    await userEvent.setup().keyboard("{Enter>}");
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "Close" }),
+      ).toHaveFocus();
+    });
+    expect(repeatEnter()).toBe(false);
+  });
+
+  it("gives the focus back to the card's button", async () => {
+    serve({ "/domains/eng/sync/changes": () => createPlan() });
+    renderApp("/d/eng");
+    const card = await screen.findByRole("region", { name: "Proposals" });
+    const opener = within(card).getByRole("button", { name: "Share changes" });
+    // As in Safari, which gives a clicked button no focus.
+    screen.getByRole("main").focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "Share changes" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+
+  it("keeps the focus in the share dialog when a conflict closes", async () => {
+    let settled = false;
+    serve({
+      "/domains/eng/sync/changes": () => ({
+        action: "create",
+        effective_title: "Share 1 engram from eng",
+        changes: [{ path: "notes/a.md", kind: "modified" }],
+        ...(settled ? {} : { draft_conflicts: [draftEntry("notes/a.md")] }),
+      }),
+      ...draftSidesRoute("notes/a.md"),
+      "/domains/eng/drafts/conflicts/d1234567/resolve": () => {
+        settled = true;
+        return { draft: true, kept: "mine", kept_copy: false, remaining: 0 };
+      },
+    });
+    renderApp("/d/eng");
+    const dialog = await openShareDialog();
+    const path = await within(dialog).findByRole("button", {
+      name: "notes/a.md",
+    });
+    await userEvent.click(path);
+    await screen.findByRole("dialog", { name: "Settle conflict" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(path).toHaveFocus();
+    });
+    // Settled, the path is no way in any more, and the dialog's title takes it.
+    await userEvent.click(path);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep mine" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("heading", { name: "Share changes" }),
+      ).toHaveFocus();
+    });
+  });
+
   it("the share dialog offers no share when only conflicted files are left", async () => {
     serve({
       "/domains/eng/sync/changes": () => ({
@@ -3112,4 +3203,76 @@ describe("the share dialog with draft conflicts", () => {
       ).toBeNull();
     });
   });
+});
+
+describe("the share dialog without the open proposals", () => {
+  it("says they could not be read", async () => {
+    serve({
+      "/domains/eng/sync": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+      "/domains/eng/sync/changes": () => createPlan(),
+    });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={createQueryClient()}>
+          <Tooltips>
+            <AuthProvider>
+              <ShareDialogBody domain="eng" onClose={vi.fn()} />
+            </AuthProvider>
+          </Tooltips>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText(
+        "The open proposals could not be read.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toHaveAttribute("role", "alert");
+  });
+});
+
+describe("the share dialog of a direct domain without the proposals", () => {
+  it("says nothing about proposals", async () => {
+    serve({
+      "/domains/eng/sync": () => {
+        throw new ApiProblem(500, "internal", "the read failed");
+      },
+      "/domains/eng/sync/changes": () => ({
+        ...createPlan(),
+        sharing: "direct",
+      }),
+    });
+    const client = createQueryClient();
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Tooltips>
+            <AuthProvider>
+              <ShareDialogBody domain="eng" onClose={vi.fn()} />
+            </AuthProvider>
+          </Tooltips>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(
+      () => {
+        expect(
+          client
+            .getQueryCache()
+            .getAll()
+            .some((query) => query.state.status === "error"),
+        ).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+    expect(
+      await screen.findByRole("textbox", { name: /title/i }),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("The open proposals could not be read."),
+    ).toBeNull();
+  }, 15000);
 });

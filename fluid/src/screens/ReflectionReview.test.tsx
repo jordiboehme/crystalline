@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
@@ -184,7 +185,7 @@ describe("the review screen", () => {
     expect(
       within(people).getByText("Is the batch window still 2am?"),
     ).toBeVisible();
-    expect(within(people).getByText("2 days ago")).toBeVisible();
+    expect(within(people).getByText(/^\d+ \w+ ago$/)).toBeVisible();
     const agent = screen.getByRole("region", { name: "Waiting for the agent" });
     const texts = within(agent)
       .getAllByText(/Still true\?|Typo here\./)
@@ -218,6 +219,20 @@ describe("the review screen", () => {
     ).toHaveAttribute("href", "/d/eng/e/runbooks/deploy");
     expect(within(queue).getByText("50 more in the queue")).toBeVisible();
     expect(within(queue).queryByRole("button")).toBeNull();
+  });
+
+  it("says why there is no review when the status could not be read", async () => {
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const main = await screen.findByRole("main");
+    expect(await within(main).findByRole("alert")).toHaveTextContent(
+      "the store is not open",
+    );
+    expect(within(main).getByText(/HTTP 500/)).toBeVisible();
   });
 
   it("says an empty review is good news", async () => {
@@ -289,12 +304,63 @@ describe("the review screen", () => {
     expect(within(introCard).queryByText("On the page")).toBeNull();
     expect(within(card).getByText("Who is this for?")).toBeVisible();
     expect(
-      within(card).getByRole("link", { name: "2 minutes ago" }),
+      within(card).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000004",
     );
     expect(document.querySelector('a[href*="#s-_page"]')).toBeNull();
+  });
+
+  it("names a thread's section, its page link and its time once", async () => {
+    const at = (id: string, anchor: Record<string, unknown>, text: string) => {
+      const base = thread(id, "agent", 120, text);
+      return { ...base, anchor: { ...base.anchor, ...anchor } };
+    };
+    serve({
+      ...REVIEW,
+      waiting_for_people: [],
+      waiting_for_the_agent: [
+        {
+          path: "guides/deploying.md",
+          title: "Deploying",
+          threads: [
+            at("t-00000001", { heading: "Rollout <!-- check -->" }, "Named."),
+            at(
+              "t-00000002",
+              { section: "_top", quote: null, heading: null },
+              "Intro.",
+            ),
+            at("t-00000003", { state: "section_gone", heading: null }, "Gone."),
+            // An older server sends no heading.
+            at("t-00000004", {}, "Old."),
+          ],
+        },
+      ],
+    });
+    renderApp("/d/eng/reflection/review");
+    await screen.findByText("Named.");
+    const card = (id: string) => document.getElementById(id) as HTMLElement;
+    expect(card("t-00000001")).toHaveAccessibleName("Thread on Rollout");
+    expect(card("t-00000001")).toHaveTextContent(
+      /^On RolloutDeploys run at night/,
+    );
+    expect(card("t-00000002")).toHaveTextContent(/^On the introduction/);
+    expect(card("t-00000003")).toHaveAccessibleName(
+      "Thread on a removed section",
+    );
+    expect(card("t-00000003")).toHaveTextContent(/^Deploys run at night/);
+    expect(card("t-00000004")).toHaveAccessibleName("Thread on a section");
+    expect(card("t-00000004")).toHaveTextContent(/^Deploys run at night/);
+    expect(within(card("t-00000001")).getAllByText(/ago$/)).toHaveLength(1);
+    expect(
+      within(card("t-00000001")).getByRole("link", {
+        name: "Open on the page",
+      }),
+    ).toHaveAttribute(
+      "href",
+      "/d/eng/reflection/guides/deploying.md#t-00000001",
+    );
   });
 
   it("links a thread to its place on the page and draws no page link for a row with no path", async () => {
@@ -320,7 +386,7 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     expect(
-      within(people).getByRole("link", { name: "2 days ago" }),
+      within(people).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000002",
@@ -602,6 +668,11 @@ describe("the review screen", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(posted).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(
+        within(queue).getByRole("button", { name: "Share on purpose" }),
+      ).toHaveFocus();
+    });
     await user.click(
       within(queue).getByRole("button", { name: "Share on purpose" }),
     );
@@ -613,6 +684,12 @@ describe("the review screen", () => {
       expect(posted).toEqual([
         { path: "guides/deploying.md", section: "7f3a9c2e", basis: "b1" },
       ]);
+    });
+    // The question goes away with the next read, and its button with it.
+    await waitFor(() => {
+      expect(
+        within(queue).getByRole("heading", { name: "Reflect queue" }),
+      ).toHaveFocus();
     });
   });
 
@@ -1207,9 +1284,9 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     const card = within(people).getByRole("article");
-    // The time still leads to the thread on its page, beside the actions.
+    // A link leads to the thread on its page, beside the actions.
     expect(
-      within(card).getByRole("link", { name: "2 days ago" }),
+      within(card).getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute(
       "href",
       "/d/eng/reflection/guides/deploying.md#t-00000002",
@@ -1244,6 +1321,165 @@ describe("the review screen", () => {
     await waitFor(() => {
       expect(document.getElementById("t-00000002")).toHaveFocus();
     });
+  });
+
+  /** The review with the thread waiting for people moved to the agent's list. */
+  function movedReview() {
+    const moved = thread("t-00000002", "agent", 60, "Somebody else wrote.");
+    return {
+      ...REVIEW,
+      waiting_for_people: [],
+      waiting_for_the_agent: [
+        {
+          ...REVIEW.waiting_for_the_agent[0],
+          threads: [...(REVIEW.waiting_for_the_agent[0]?.threads ?? []), moved],
+        },
+      ],
+    };
+  }
+
+  /** Read the review again, as a change from elsewhere does. */
+  async function readAgain() {
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await Promise.resolve();
+    });
+    focusManager.setFocused(undefined);
+  }
+
+  /** Open the answer form of the thread waiting for people. */
+  async function openAnswer(): Promise<HTMLTextAreaElement> {
+    const people = await screen.findByRole("region", {
+      name: "Waiting for people",
+    });
+    await userEvent.click(
+      within(people).getByRole("button", { name: "Answer" }),
+    );
+    return within(people).getByRole("textbox", { name: "Your answer" });
+  }
+
+  const inAgentList = () =>
+    within(
+      screen.getByRole("region", { name: "Waiting for the agent" }),
+    ).findByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+
+  it("keeps an answer in work, its form and the caret when the thread moves to the other list", async () => {
+    let review: unknown = REVIEW;
+    serve(REVIEW, {}, [], { "/domains/eng/reflection/review": () => review });
+    renderApp("/d/eng/reflection/review");
+    const field = await openAnswer();
+    await userEvent.type(field, "Half a thought");
+    field.setSelectionRange(4, 4);
+    review = movedReview();
+    await readAgain();
+    const again = await inAgentList();
+    expect(again).toHaveValue("Half a thought");
+    expect(again).toHaveFocus();
+    expect(again.selectionStart).toBe(4);
+    // The thread is resolved elsewhere, and later open again: no old words.
+    review = {
+      ...REVIEW,
+      waiting_for_people: [],
+    };
+    await readAgain();
+    await waitFor(() => {
+      expect(document.getElementById("t-00000002")).toBeNull();
+    });
+    review = movedReview();
+    await readAgain();
+    await screen.findByText("Somebody else wrote.");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("leaves the focus alone when a form is drawn anew without it", async () => {
+    let review: unknown = REVIEW;
+    serve(REVIEW, {}, [], { "/domains/eng/reflection/review": () => review });
+    renderApp("/d/eng/reflection/review");
+    await userEvent.type(await openAnswer(), "Half");
+    const heading = screen.getByRole("heading", { name: "Open threads" });
+    act(() => {
+      heading.focus();
+    });
+    review = movedReview();
+    await readAgain();
+    expect(await inAgentList()).toHaveValue("Half");
+    expect(heading).toHaveFocus();
+  });
+
+  it("keeps an answer in work while a filter hides its card", async () => {
+    serve();
+    renderApp("/d/eng/reflection/review");
+    await userEvent.type(await openAnswer(), "Half");
+    const people = screen.getByRole("button", { name: "People" });
+    await userEvent.click(people);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await userEvent.click(people);
+    expect(
+      await screen.findByRole("textbox", { name: "Your answer" }),
+    ).toHaveValue("Half");
+    expect(people).toHaveFocus();
+  });
+
+  it.each(["lands", "is refused"])(
+    "follows a send that %s after the thread moved",
+    async (end) => {
+      let review: unknown = REVIEW;
+      let settle: () => void = () => undefined;
+      const answer = vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () => {
+              if (end === "lands") {
+                resolve(null);
+              } else {
+                reject(new ApiProblem(409, "Conflict", "Try again."));
+              }
+            };
+          }),
+      );
+      serve(REVIEW, {}, [], {
+        "/domains/eng/reflection/review": () => review,
+        "/domains/eng/reflection/threads/t-00000002/answer": () => answer(),
+      });
+      renderApp("/d/eng/reflection/review");
+      const field = await openAnswer();
+      await userEvent.type(field, "Yes.{Control>}{Enter}{/Control}");
+      // The change is heard before the answer to the send is here.
+      review = movedReview();
+      await readAgain();
+      const again = await inAgentList();
+      expect(again).toHaveAttribute("readonly");
+      await userEvent.type(again, "{Control>}{Enter}{/Control}");
+      expect(answer).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        settle();
+        await Promise.resolve();
+      });
+      if (end === "lands") {
+        await waitFor(() => {
+          expect(screen.queryByRole("textbox")).toBeNull();
+        });
+      } else {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Try again.",
+        );
+        expect(again).toHaveValue("Yes.");
+        expect(again).not.toHaveAttribute("readonly");
+      }
+    },
+  );
+
+  it("takes the link to the page away while a form is open", async () => {
+    serve();
+    renderApp("/d/eng/reflection/review");
+    await openAnswer();
+    const card = document.getElementById("t-00000002") as HTMLElement;
+    expect(within(card).queryByRole("link")).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(
+      within(card).getByRole("link", { name: "Open on the page" }),
+    ).toBeVisible();
   });
 
   it("resolves a thread from the review and puts the keyboard on the threads heading", async () => {
@@ -1301,7 +1537,44 @@ describe("the review screen", () => {
     ).toHaveFocus();
   });
 
-  it("offers no Answer or Resolve on a server that serves read-only, and keeps the time link", async () => {
+  it("a resolve that lands leaves the focus of somebody who writes elsewhere", async () => {
+    let land: () => void = () => undefined;
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection/threads/t-00000001/resolve": () =>
+        new Promise((resolve) => {
+          land = () => {
+            resolve(null);
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection/review");
+    const agent = await screen.findByRole("region", {
+      name: "Waiting for the agent",
+    });
+    const card = within(agent)
+      .getAllByRole("article")
+      .find((article) => article.id === "t-00000001") as HTMLElement;
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    await userEvent.type(
+      within(card).getByRole("textbox", { name: "Outcome" }),
+      "Still true.{Enter}",
+    );
+    // Meanwhile they go on with another thread.
+    const field = await openAnswer();
+    await userEvent.type(field, "Half a thought");
+    await act(async () => {
+      land();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(within(card).queryByRole("textbox")).toBeNull();
+    });
+    expect(field).toHaveFocus();
+  });
+
+  it("offers no Answer or Resolve on a server that serves read-only, and keeps the link to the page", async () => {
     serve(REVIEW, {}, [], {
       "/auth/me": () => meResponse({ user: userFixture(), read_only: true }),
     });
@@ -1310,7 +1583,7 @@ describe("the review screen", () => {
       name: "Waiting for people",
     });
     expect(
-      within(people).getByRole("link", { name: "2 days ago" }),
+      within(people).getByRole("link", { name: "Open on the page" }),
     ).toBeVisible();
     for (const name of ["Answer", "Resolve"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
@@ -1583,4 +1856,59 @@ describe("the review screen", () => {
     );
     expect(screen.queryByRole("region", { name: "Reflect queue" })).toBeNull();
   });
+});
+
+/** Every read fails from here on, and the window comes back to ask again. */
+function failAndLookAgain(): void {
+  apiMock.mockImplementation(() =>
+    Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+  );
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
+describe("a review whose Reflection could not be read later", () => {
+  it("stays, and says so", async () => {
+    serve();
+    const answer = apiMock.getMockImplementation();
+    renderApp("/d/eng/reflection/review");
+    const main = await screen.findByRole("main");
+    await within(main).findByRole("region", { name: "Reflect queue" });
+    apiMock.mockImplementation((path, ...rest) =>
+      path === "/domains/eng/reflection"
+        ? Promise.reject(new ApiProblem(422, "internal", "the read failed"))
+        : (answer?.(path, ...rest) ?? Promise.resolve(null)),
+    );
+    try {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      expect(await within(main).findByRole("alert")).toHaveTextContent(
+        "the read failed",
+      );
+      expect(
+        within(main).getByRole("region", { name: "Reflect queue" }),
+      ).toBeVisible();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+});
+
+describe("an empty review that then could not be read", () => {
+  it("claims neither an empty queue nor nobody waiting", async () => {
+    serve({
+      waiting_for_people: [],
+      waiting_for_the_agent: [],
+      queue: { items: [], total: 0 },
+    });
+    renderApp("/d/eng/reflection/review");
+    await screen.findByText("The queue is empty.");
+    failAndLookAgain();
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("The queue is empty.")).toBeNull();
+    expect(screen.queryByText("Nobody is waiting.")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

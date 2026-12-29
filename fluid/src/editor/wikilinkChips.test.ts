@@ -286,6 +286,8 @@ describe("the [[ completion", () => {
     expect(searchMock).toHaveBeenCalledWith(
       expect.objectContaining({ q: "Bet", mode: "title", domains: [] }),
       1,
+      // A lookup while somebody types is no search they made.
+      false,
     );
     const labels = result?.options.map((option) => option.label);
     expect(labels).toEqual(["Beta Note", "Runbook"]);
@@ -373,6 +375,7 @@ describe("the [[ completion", () => {
     expect(searchMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ q: "Runbook v", mode: "title" }),
       1,
+      false,
     );
     // The narrower target the first answer never carried.
     expect(second?.options.map((option) => option.label)).toEqual([

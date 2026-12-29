@@ -94,7 +94,16 @@ impl Env {
     /// makes the hermeticity explicit rather than lucky. The one test that wants
     /// an endpoint passes `--http <free port>`, and the flag wins over this
     /// variable.
+    ///
+    /// A daemon here sends metrics only when its test asks for it, whatever
+    /// the shell of the developer sets for this server or another program.
     pub(crate) fn apply(&self, cmd: &mut Command) {
+        for (name, _) in std::env::vars_os() {
+            let shown = name.to_string_lossy();
+            if shown.starts_with("OTEL_") || shown.starts_with("CRYSTALLINE_METRICS") {
+                cmd.env_remove(&name);
+            }
+        }
         cmd.env("HOME", &self.dir)
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("XDG_STATE_HOME", self.dir.join("state"))
@@ -3273,13 +3282,13 @@ fn sync_over_a_running_daemon_fails_when_a_domain_could_not_be_scanned() {
 /// The second domain is registered by editing `config.yaml` directly rather
 /// than through `domain add`: `domain add` routes a sync through the running
 /// daemon, and a watched domain's well-formed file would be indexed within
-/// the debounce, so there would be no unindexed file left to report. The
-/// daemon never watches a domain it did not know at startup, which keeps
-/// `good.md` unindexed for the length of the test while `bad.md` stays
-/// unindexable whatever anyone runs.
+/// the debounce, so there would be no unindexed file left to report. A daemon
+/// takes in a domain its config file gains within seconds, so this one runs
+/// with that look turned off, which keeps `good.md` unindexed for the length
+/// of the test while `bad.md` stays unindexable whatever anyone runs.
 #[test]
 fn doctor_over_a_running_daemon_reports_instead_of_failing_on_the_index_lock() {
-    let env = Env::new("docdaemon");
+    let env = Env::new("docdaemon").with_var("CRYSTALLINE_TEST_CONFIG_LOOK_MS", "0");
     env.setup_domain("eng");
 
     let mut c1 = Mcp::spawn(&env);
@@ -3445,6 +3454,66 @@ fn doctor_over_a_running_daemon_reports_instead_of_failing_on_the_index_lock() {
         virtual_human.contains("ok (virtual, engram count not read)"),
         "no fabricated count: {virtual_human}"
     );
+
+    drop(c1);
+    let _ = env.run(&["ctl", "shutdown"]);
+}
+
+/// A domain somebody writes into the config file of a running daemon is
+/// served without a restart and without naming it: a search over all domains
+/// finds its engrams, `status` lists it, and a file written there later is
+/// found, so its watch is live.
+#[test]
+fn a_domain_added_to_the_config_file_of_a_running_daemon_is_served() {
+    let env = Env::new("cfglook");
+    env.setup_domain("eng");
+    let mut c1 = Mcp::spawn(&env);
+    c1.initialize();
+    env.wait_ready();
+    // The daemon's own write after its initial sync must not land between
+    // the load and the save below.
+    env.wait_names_recorded();
+
+    let notes = env.domain_folder("notes");
+    let mut cfg: GlobalConfig = config::load_yaml(&env.config_path()).unwrap();
+    cfg.domains.insert(
+        "notes".to_string(),
+        crystalline_core::config::DomainEntry::file(&notes),
+    );
+    config::save_yaml(&env.config_path(), &cfg).unwrap();
+
+    let found = |query: &str| {
+        let started = Instant::now();
+        loop {
+            let (_, out) = env.run(&["--json", "search", query]);
+            let hits: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+            if hits["hits"]
+                .as_array()
+                .is_some_and(|hits| hits.iter().any(|hit| hit["domain"] == "notes"))
+            {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "a search for '{query}' never found the new domain: {out}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    found("seed");
+    let status = status_json(&env);
+    assert!(
+        status["registered"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("notes"))),
+        "{status}"
+    );
+    std::fs::write(
+        notes.join("later.md"),
+        "---\ntype: engram\ntitle: Later\npermalink: later\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\nA turbine written afterwards.\n",
+    )
+    .unwrap();
+    found("turbine");
 
     drop(c1);
     let _ = env.run(&["ctl", "shutdown"]);

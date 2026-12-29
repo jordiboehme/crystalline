@@ -239,6 +239,7 @@ export type {
   AutomationResponse,
   LoopDelivery,
   LoopRun,
+  LoopRunUsage,
   LoopState,
 } from "./gen";
 

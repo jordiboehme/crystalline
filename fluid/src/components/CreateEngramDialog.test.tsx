@@ -547,3 +547,91 @@ describe("the create flow", () => {
     });
   });
 });
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a folder picker that could not be read", () => {
+  it("says so and still allows the root", async () => {
+    let fail = false;
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": domainsResponse,
+        "/domains/eng/manifest": () => ({ domain: "eng", markdown: "# eng" }),
+        "/domains/eng/tree": (path) => (fail ? broken() : tree(path)),
+        "/domains/eng/engrams": () => ({ total: 0, hits: [] }),
+        "/vocabulary": () => ({ tags: [] }),
+      }),
+    );
+    renderApp("/d/eng");
+    const trigger = await screen.findByRole("button", { name: "New engram" });
+    await userEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: /new engram/i });
+    // The walk into a folder is a read of its own.
+    const folder = await within(dialog).findByRole("radio", { name: "notes" });
+    fail = true;
+    await userEvent.click(folder);
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The folders could not be read.");
+    expect(within(dialog).getByRole("radio", { name: "(root)" })).toBeEnabled();
+  });
+});
+
+describe("closing the dialog without an engram", () => {
+  it("gives the focus back to the button that opened it", async () => {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": domainsResponse,
+        "/domains/eng/manifest": () => ({ domain: "eng", markdown: "# eng" }),
+        "/domains/eng/tree": tree,
+        "/domains/eng/engrams": () => ({ total: 0, hits: [] }),
+        "/vocabulary": () => ({ tags: [] }),
+      }),
+    );
+    renderApp("/d/eng");
+    const user = userEvent.setup();
+    const opener = await screen.findByRole("button", { name: "New engram" });
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /new engram/i });
+    expect(within(dialog).getByLabelText("Title")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+});
+
+describe("a folder picker whose root could not be read", () => {
+  it("says so and keeps the root selectable", async () => {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": domainsResponse,
+        "/domains/eng/manifest": () => ({ domain: "eng", markdown: "# eng" }),
+        "/domains/eng/tree": broken,
+        "/domains/eng/engrams": () => ({ total: 0, hits: [] }),
+        "/vocabulary": () => ({ tags: [] }),
+      }),
+    );
+    renderApp("/d/eng");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New engram" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /new engram/i });
+    expect(
+      await within(dialog).findByRole("alert", {}, LATE),
+    ).toHaveTextContent("The folders could not be read.");
+    const root = within(dialog).getByRole("radio", { name: "(root)" });
+    expect(root).toBeEnabled();
+    expect(root).toBeChecked();
+  }, 15000);
+});

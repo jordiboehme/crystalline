@@ -13,13 +13,14 @@ import { Component, useEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 
 import { ChunkLoadError } from "../lazyChunk";
+import { useKeyAnswersOnce } from "../useKeyAnswersOnce";
 import { BUTTON } from "./primitives";
 
 interface BoundaryProps {
   overlay: boolean;
   onClose: (() => void) | null;
   /** Where the focus goes when the card is closed. */
-  returnTo: HTMLElement | null;
+  returnTo: () => HTMLElement | null;
   /** How many imports of this part have failed in a row. */
   failures: () => number;
   onRetry: () => void;
@@ -51,9 +52,10 @@ export class PartBoundary extends Component<BoundaryProps, { error: unknown }> {
           onClose === null
             ? null
             : () => {
+                const target = returnTo();
                 onClose();
-                if (returnTo?.isConnected === true) {
-                  returnTo.focus();
+                if (target?.isConnected === true) {
+                  target.focus();
                 }
               }
         }
@@ -64,6 +66,12 @@ export class PartBoundary extends Component<BoundaryProps, { error: unknown }> {
       />
     );
   }
+}
+
+/** The held key guard, for the card that stands in for a dialog. */
+function KeyGuard() {
+  useKeyAnswersOnce();
+  return null;
 }
 
 function PartFailed({
@@ -151,6 +159,7 @@ function PartFailed({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40">
+      <KeyGuard />
       <div
         ref={card}
         role="dialog"

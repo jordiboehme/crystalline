@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::automation::Loop;
+use crystalline_core::metrics;
 use crystalline_core::time;
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::params::{DiscussParams, WriteReflectionParams};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, ReflectionCaller, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::fixture::{Fx, engram, fixture_on, manifest};
 
@@ -34,7 +34,7 @@ fn files() -> Vec<(&'static str, String)> {
 
 /// `eng` on `store` with Reflection on, a page the agent wrote and a thread
 /// a person opened on it, so reflect has one item due.
-async fn reflecting_on(store: Arc<Mutex<dyn Store>>) -> Fx {
+async fn reflecting_on(store: Arc<StoreLock<dyn Store>>) -> Fx {
     let files = files();
     let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
     let fx = fixture_on(store, &borrowed, |_, _| {}, None, None, None).await;
@@ -124,7 +124,7 @@ async fn a_status_answers_while_the_writer_lock_is_held_on_turso() {
         store.read_pool().is_some(),
         "a turso file has read connections"
     );
-    let fx = reflecting_on(Arc::new(Mutex::new(store))).await;
+    let fx = reflecting_on(Arc::new(StoreLock::new(store))).await;
     answers_under_the_held_lock(&fx).await;
 }
 
@@ -179,7 +179,7 @@ async fn a_status_answers_while_the_writer_lock_is_held_on_postgres() {
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     };
     let files = files();
     let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
@@ -200,12 +200,56 @@ async fn a_status_answers_while_the_writer_lock_is_held_on_postgres() {
     assert_eq!(elsewhere["domains"][0]["runs_on"], "alpha", "{elsewhere}");
 }
 
+/// The due number of the metrics is the one a status or a take worked out
+/// anyway. A status without counts leaves it as it is, and reading the
+/// metric counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_due_metric_is_the_number_that_was_counted_anyway() {
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<(Vec<(&str, String)>, f64)> {
+        recording
+            .points("crystalline.loop.due")
+            .into_iter()
+            .map(|point| (point.tags, point.value))
+            .collect()
+    };
+    let of = |lp: &str, items: f64| {
+        let tags = vec![("loop", lp.to_string()), ("domain", "eng".to_string())];
+        (tags, items)
+    };
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let fx = reflecting_on(Arc::new(StoreLock::new(store))).await;
+    let before = fx.engine.due_detections();
+    status_with(&fx.engine, Loop::Reflect, false).await;
+    assert_eq!(told(), [], "nothing was counted");
+    fx.engine
+        .automation_lease_take(Loop::Reflect, "eng", "runner", &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let taken = told();
+
+    let counted = status_with(&fx.engine, Loop::Reflect, true).await;
+    let counts = &counted["domains"][0]["counts"];
+    let items = ["waiting_for_the_agent", "feedback", "updates", "stale"]
+        .iter()
+        .map(|kind| counts[kind].as_f64().unwrap())
+        .sum::<f64>();
+    assert!(items > 0.0, "{counted}");
+    assert_eq!(taken, [of("reflect", items)], "the take told it");
+    assert_eq!(told(), [of("reflect", items)]);
+    status_with(&fx.engine, Loop::Reflect, false).await;
+    assert_eq!(told(), [of("reflect", items)]);
+    status_with(&fx.engine, Loop::Evolve, true).await;
+    assert_eq!(told(), [of("evolve", 0.0), of("reflect", items)]);
+    assert_eq!(fx.engine.due_detections(), before + 3);
+}
+
 /// `counts: false` answers the lease, the last run and where the loop runs,
 /// with `due`, `counts` and `left_for_person` null, and works out nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_without_counts_runs_no_detection() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let fx = reflecting_on(Arc::new(Mutex::new(store))).await;
+    let fx = reflecting_on(Arc::new(StoreLock::new(store))).await;
     for lp in [Loop::Reflect, Loop::Evolve] {
         let before = fx.engine.due_detections();
         let cheap = status_with(&fx.engine, lp, false).await;
@@ -230,7 +274,7 @@ async fn a_status_without_counts_runs_no_detection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_call_folds_the_callers_visibility_once() {
     let store = TursoStore::open_in_memory().await.unwrap();
-    let fx = reflecting_on(Arc::new(Mutex::new(store))).await;
+    let fx = reflecting_on(Arc::new(StoreLock::new(store))).await;
     for name in ["ops", "web"] {
         let root = fx.tmp.path().join(name);
         std::fs::create_dir_all(&root).unwrap();
@@ -279,16 +323,16 @@ async fn a_status_call_folds_the_callers_visibility_once() {
 /// one engram, with a freshness of one day and its reconcile recorded at `at`.
 async fn rolling_page(at: &str) -> Fx {
     let store = TursoStore::open_in_memory().await.unwrap();
-    rolling_page_on(Arc::new(Mutex::new(store)), at).await
+    rolling_page_on(Arc::new(StoreLock::new(store)), at).await
 }
 
 /// [`rolling_page`] on `store`.
-async fn rolling_page_on(store: Arc<Mutex<dyn Store>>, at: &str) -> Fx {
+async fn rolling_page_on(store: Arc<StoreLock<dyn Store>>, at: &str) -> Fx {
     rolling_page_every(store, "1d", at).await
 }
 
 /// [`rolling_page_on`] with the freshness `every`.
-async fn rolling_page_every(store: Arc<Mutex<dyn Store>>, every: &str, at: &str) -> Fx {
+async fn rolling_page_every(store: Arc<StoreLock<dyn Store>>, every: &str, at: &str) -> Fx {
     let files = files();
     let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
     let fx = fixture_on(store, &borrowed, |_, _| {}, None, None, None).await;
@@ -536,6 +580,7 @@ async fn reflect_run_said(fx: &Fx, from: &str, to: &str, said: &str) {
                 done: 20,
                 summary: "capped".into(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &Scope::Unrestricted,
         )
@@ -545,7 +590,7 @@ async fn reflect_run_said(fx: &Fx, from: &str, to: &str, said: &str) {
 
 async fn hourly_page(at: &str) -> Fx {
     let store = TursoStore::open_in_memory().await.unwrap();
-    rolling_page_every(Arc::new(Mutex::new(store)), "1h", at).await
+    rolling_page_every(Arc::new(StoreLock::new(store)), "1h", at).await
 }
 
 /// A 1h page under a daily run that reconciles it is overdue on its page,
@@ -814,7 +859,7 @@ async fn the_next_stale_time_never_waits_for_the_writer_lock() {
     let store = TursoStore::open(&dir.path().join("index.db"))
         .await
         .unwrap();
-    let fx = rolling_page_on(Arc::new(Mutex::new(store)), "2026-10-21T10:00:00+00:00").await;
+    let fx = rolling_page_on(Arc::new(StoreLock::new(store)), "2026-10-21T10:00:00+00:00").await;
     now_at(&fx.engine, "2026-10-21T12:00:00+00:00");
     let store = fx.engine.store();
     let held = store.lock().await;
@@ -840,7 +885,7 @@ async fn the_run_leases_never_wait_for_the_writer_lock() {
     let store = TursoStore::open(&dir.path().join("index.db"))
         .await
         .unwrap();
-    let fx = rolling_page_on(Arc::new(Mutex::new(store)), "2026-10-21T10:00:00+00:00").await;
+    let fx = rolling_page_on(Arc::new(StoreLock::new(store)), "2026-10-21T10:00:00+00:00").await;
     now_at(&fx.engine, "2026-10-21T12:00:00+00:00");
     fx.engine
         .automation_lease_take(Loop::Reflect, "eng", "cron", &Scope::Unrestricted)

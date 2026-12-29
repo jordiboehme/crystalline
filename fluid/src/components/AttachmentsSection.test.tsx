@@ -19,7 +19,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import type { AssetHome } from "../api/files";
 import { AttachmentsSection } from "./AttachmentsSection";
 import { Tooltips } from "./primitives";
@@ -342,10 +342,10 @@ describe("a home that can replace and move", () => {
       </QueryClientProvider>,
       { wrapper: Tooltips },
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Move flow.png" }),
-    );
-    expect(onMove).toHaveBeenCalledWith(PATH);
+    const move = await screen.findByRole("button", { name: "Move flow.png" });
+    await userEvent.click(move);
+    // With the button, which gets the focus back.
+    expect(onMove).toHaveBeenCalledWith(PATH, { current: move });
     // No canReplace, no canDelete: only the verb the owner offered.
     expect(
       screen.queryByRole("button", { name: "Replace flow.png" }),
@@ -456,5 +456,17 @@ describe("focus in the section's questions", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "flow.png" })).toHaveFocus();
     });
+  });
+});
+
+describe("attachments that could not be read", () => {
+  it("says so", async () => {
+    apiMock.mockRejectedValue(
+      new ApiProblem(500, "internal", "the read failed"),
+    );
+    draw();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The attachments could not be read.",
+    );
   });
 });

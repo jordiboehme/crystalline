@@ -40,7 +40,7 @@
  * a second dialog answering only this one.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useRef, useState } from "react";
 
@@ -71,9 +71,10 @@ import {
   RENAMING_REASON,
 } from "./DestructiveAction";
 import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -160,7 +161,7 @@ export function DomainPoliciesCard({
    * post-rename summary that rides with it - so this card never mounts a
    * second `RenameDomainDialog` of its own.
    */
-  onRename: () => void;
+  onRename: (opener: HTMLElement) => void;
   /**
    * Whether a rename has this domain paused right now, which disables
    * "Change name" with `RENAMING_REASON` the same way the page's own
@@ -200,7 +201,7 @@ export function DomainPoliciesCard({
   const [arming, setArming] = useState<string | null>(null);
   const selects = useRef<Record<string, HTMLSelectElement | null>>({});
 
-  const write = useMutation({
+  const write = useMutationOnce({
     mutationFn: (change: [string, string]) =>
       setDomainPolicies(domain, { [change[0]]: change[1] }),
     onSuccess: (written, [key]) => {
@@ -358,13 +359,13 @@ export function DomainPoliciesCard({
                                 ? changeNameReasonId
                                 : undefined
                             }
-                            onClick={() => {
+                            onClick={(event) => {
                               if (changeNameDisabledReason !== undefined) {
                                 return;
                               }
-                              onRename();
+                              onRename(event.currentTarget);
                             }}
-                            className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+                            className={BUTTON.secondary}
                           >
                             Change name
                           </button>
@@ -382,17 +383,17 @@ export function DomainPoliciesCard({
                         selects.current[row.key] = el;
                       }}
                       aria-labelledby={rowId}
-                      className={`w-full ${FIELD}`}
+                      className={`w-full aria-disabled:cursor-default aria-disabled:opacity-50 ${FIELD}`}
                       value={shown}
-                      disabled={
-                        capabilities.readOnly || write.isPending || lockedOut
-                      }
+                      disabled={capabilities.readOnly || lockedOut}
+                      {...waiting(write.isPending)}
                       {...(capabilities.readOnly
                         ? { "aria-describedby": `${rowId}-readonly` }
                         : lockedOut
                           ? { "aria-describedby": `${rowId}-locked` }
                           : {})}
                       onChange={(event) => {
+                        if (write.isPending) return;
                         choose(row, event.target.value);
                       }}
                     >
@@ -437,10 +438,10 @@ export function DomainPoliciesCard({
                         // back to it when the question is given up.
                         hideTrigger
                         confirming
-                        onConfirmingChange={(next) => {
+                        onConfirmingChange={(next, left) => {
                           if (!next) {
                             setArming(null);
-                            selects.current[row.key]?.focus();
+                            if (!left) selects.current[row.key]?.focus();
                           }
                         }}
                         onConfirm={() => {

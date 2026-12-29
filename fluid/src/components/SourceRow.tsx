@@ -5,9 +5,9 @@
  * A source a connected server serves links out to its page on that server,
  * in a tab of its own, whatever its state: this instance holds no copy, and
  * the server may well answer the browser when it did not answer this one.
- * Any other source whose domain cannot be checked here is not linked: there
- * is no engram here to open. An unavailable source says why in a short
- * sentence the server gives.
+ * Any other source that is missing, or whose domain cannot be checked here, is
+ * not linked: there is no engram here to open. An unavailable source says why
+ * in a short sentence the server gives.
  */
 
 import { ExternalLink } from "lucide-react";
@@ -19,17 +19,17 @@ import { engramRoute } from "../paths";
 import { sourceChip } from "./ReflectionThreads";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 
 export function SourceRow({
   pageDomain,
   source,
-  className,
+  className = "",
 }: {
   /** The domain of the page the source belongs to. */
   pageDomain: string;
   source: SourceView;
-  className: string;
+  className?: string;
 }): ReactElement {
   // The server names another domain by the local name it is reached by.
   const domain = source.domain ?? pageDomain;
@@ -48,7 +48,10 @@ export function SourceRow({
     </>
   );
   return (
-    <li className={className}>
+    // The row wraps, so a long title does not break the words beside it.
+    <li
+      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${className}`}
+    >
       {source.webUrl !== null ? (
         <a
           href={source.webUrl}
@@ -65,15 +68,15 @@ export function SourceRow({
             className="shrink-0"
           />
         </a>
-      ) : source.state === "unavailable" ? (
-        <span>{name}</span>
+      ) : source.state === "unavailable" || source.state === "missing" ? (
+        <span className="wrap-anywhere">{name}</span>
       ) : (
         <Link to={engramRoute(domain, source.permalink)} className={LINK}>
           {name}
         </Link>
       )}
       {foreign && (
-        <span aria-hidden className="text-[12.5px] text-muted">
+        <span aria-hidden className="text-[12.5px] wrap-anywhere text-muted">
           {domain}
         </span>
       )}
@@ -81,7 +84,7 @@ export function SourceRow({
       {source.state === "unavailable" &&
         source.note !== undefined &&
         source.note !== null && (
-          <span className="text-[12.5px] text-muted">{`${source.note}.`}</span>
+          <span className="text-[12.5px] wrap-anywhere text-muted">{`${source.note}.`}</span>
         )}
     </li>
   );

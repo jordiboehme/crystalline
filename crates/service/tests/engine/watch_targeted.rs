@@ -13,12 +13,11 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::ReadStore;
 use crystalline_index::TursoStore;
+use crystalline_index::{ReadStore, StoreLock};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::SearchParams;
-use tokio::sync::Mutex;
 
 fn manifest() -> String {
     "---\ntype: manifest\ntitle: Notes\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Notes\n\n## Scope\n\n- notes\n\n## When to Use\n\n- always\n".to_string()
@@ -69,7 +68,7 @@ async fn sync_paths_reindexes_only_the_targeted_file() {
     cfg.domains
         .insert("notes".to_string(), DomainEntry::file(root.to_path_buf()));
     let engine = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         None,
@@ -122,7 +121,7 @@ async fn sync_paths_handles_a_targeted_add_and_delete() {
     cfg.domains
         .insert("notes".to_string(), DomainEntry::file(root.to_path_buf()));
     let engine = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         None,
@@ -163,7 +162,7 @@ async fn sync_paths_on_a_virtual_domain_is_a_noop() {
     cfg.domains
         .insert("v".to_string(), DomainEntry::virtual_domain());
     let engine = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         None,
@@ -205,7 +204,7 @@ async fn a_targeted_sync_resolves_a_relation_into_another_domain() {
         .insert("a".to_string(), DomainEntry::file(a_dir.clone()));
     cfg.domains
         .insert("b".to_string(), DomainEntry::file(b_dir.clone()));
-    let store = Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store.clone(), cfg, None, None);
     engine.sync(None).await.unwrap();
 

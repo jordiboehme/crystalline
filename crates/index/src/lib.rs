@@ -31,6 +31,7 @@ pub mod reader;
 pub mod reflection;
 mod snippet;
 mod store;
+mod store_lock;
 pub mod sweep;
 mod sync;
 pub mod turso;
@@ -46,6 +47,10 @@ pub use embed::{
     prune_model_cache, remove_stale_model_lock_dirs, retire_older_snapshots, run_embedding_pass,
     run_embedding_pass_with_page, stale_model_lock_dirs, update_local_model,
 };
+/// The size of the write pool, for the tests that fill it.
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub use error::WRITE_POOL_SIZE;
 pub use error::{IndexError, Result, SCHEMA_TOO_NEW_OPENING, is_schema_too_new_text};
 #[cfg(feature = "postgres")]
 pub use factory::open_store_with;
@@ -54,6 +59,9 @@ pub use hosting::{
     ACCEPT_DISK_NEEDS_DOMAIN, Claimed, HostLease, MAX_ENV_SECS, claim_host_marking_moves,
     claim_window, give_back, held_claim, instance_label, stale_secs,
 };
+/// Reachable for the hot-statement registry, as the statement builders below are.
+#[doc(hidden)]
+pub use store::DOMAINS_WITH_MANIFEST_SQL;
 pub use store::{
     AssetTable, AttachmentRow, AutomationLease, AutomationRun, BrowseLevel, ChunkJob,
     ChunkModelCount, ChunkTable, CitedEngram, ContentMention, ContradictionRow, CoverageGroup,
@@ -94,6 +102,7 @@ pub use store::{
     resolve_pending_probe_sql, resolve_pending_sql, resolve_references_to_sql,
     resolve_spelled_references_sql, spelled_references_sql, unbind_shadowed_by_title_sql,
 };
+pub use store_lock::{StoreGuard, StoreLock};
 pub use sweep::{
     AckCounts, AckEntry, Class, EngramFacts, FactObservation, Family, Finding, MIN_CONTENT_LINES,
     RULES, RuleInfo, SHARE_STALE_DAYS, ShareFacts, SpelledRef, SweepInput, SweepOptions,

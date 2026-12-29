@@ -35,7 +35,9 @@ export function captureAnchor(
   const pick = (selector: string): { id: string; top: number } | null => {
     let best: { id: string; top: number } | null = null;
     for (const element of root.querySelectorAll<HTMLElement>(selector)) {
-      if (!element.id) continue;
+      // A marker or a gradient of a drawing has no box, so it would always
+      // look like the nearest one.
+      if (!element.id || element.closest("svg") !== null) continue;
       const top = element.getBoundingClientRect().top;
       if (top <= 0 && (best === null || top > best.top)) {
         best = { id: element.id, top };

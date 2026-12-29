@@ -152,6 +152,15 @@ pub struct DomainDoctor {
     /// `unindexed` are empty because nothing was read, not because nothing
     /// was found - [`DoctorReport::index`] says why.
     pub index_checked: bool,
+    /// Whether a running daemon answered and does not serve this file domain:
+    /// it reads another config file, or was started without the variable
+    /// that names the domain. Its files are then not "not indexed yet", and
+    /// a sync through that daemon cannot help.
+    pub unknown_to_daemon: bool,
+    /// Whether this command runs inside Claude Desktop's app package and the
+    /// private copy there registers this domain the daemon does not serve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_private_copy: bool,
     /// Whether the path exists on disk.
     pub path_exists: bool,
     /// Whether `MANIFEST.md` is present at the root.
@@ -370,8 +379,9 @@ pub struct ServiceDoctor {
     /// dislodged it.
     pub runs_in: Option<crystalline_service::runs_in::RunsIn>,
     /// The ways the running daemon differs from what this shell would have
-    /// started, each explained by a variable set here
-    /// ([`crystalline_service::shaping::config_mismatches`]). Warnings only.
+    /// started ([`crystalline_service::shaping::config_mismatches`]).
+    /// Warnings only. Another config file is printed above the domains, the
+    /// rest in the service section.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_mismatch: Vec<crystalline_service::shaping::ConfigMismatch>,
     /// The effective `auth.mcp` and why, as `status` says it:
@@ -2017,7 +2027,7 @@ pub struct DoctorReport {
     pub desktop_states: Vec<crate::desktop_state::DesktopState>,
     /// What `--merge-desktop-state` did. `None` without that flag.
     pub merge: Option<crate::desktop_state::MergeReport>,
-    /// Said when doctor runs inside Claude Desktop's app package: what it
+    /// Said when doctor runs inside an app package: what it
     /// reads from the state folder comes from the package's private copy
     /// first. Absent outside a package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2378,6 +2388,7 @@ impl DoctorReport {
             if !d.path_exists || !d.manifest_present {
                 n += 1;
             }
+            n += usize::from(d.unknown_to_daemon);
             // A rebuild that never finished is a problem a person finishes by
             // re-running it: the domain is serving complete rows, but they are
             // the ones from before the rebuild, and nothing clears the marker
@@ -2578,8 +2589,8 @@ pub async fn run(
     }
     let db = cmd::db_path(db_override)?;
     // What this shell would have started, compared with the daemon's own
-    // facts. Only without an override: a --config or --db names files, not
-    // a variable, so no line would explain a difference.
+    // facts. Only without an override: a --config or --db names another file
+    // on purpose.
     let client = (config_override.is_none() && db_override.is_none()).then(|| {
         crystalline_service::shaping::ClientView::of(
             &early,
@@ -2725,27 +2736,35 @@ pub async fn run(
         }
     }
 
+    let private_copy = crystalline_service::desktop_state::own_private_state();
     let mut domains = Vec::with_capacity(targets.len());
     for (name, entry) in &targets {
         // Taken out of the daemon's answer rather than borrowed, so each
-        // domain's stamps are consumed once. A file domain the daemon
-        // answered for but has no rows for reads as an empty set, which is
-        // exactly what the direct path produces for an unsynced domain.
-        let stamps = daemon_stamps
-            .as_mut()
-            .map(|by_domain| by_domain.remove(name).unwrap_or_default());
-        domains.push(
-            check_domain(
-                name,
-                entry,
-                store_ref,
-                stamps,
-                rebuild_markers.get(name).cloned(),
-                fix,
-                cfg.read_only(),
-            )
-            .await?,
-        );
+        // domain's stamps are consumed once. A file domain the daemon knows
+        // but has no rows for is an empty set, which is exactly what the
+        // direct path produces for an unsynced domain. One that is not in
+        // the answer at all is a domain the daemon does not serve.
+        let stamps = match daemon_stamps.as_mut() {
+            None => DaemonStamps::NotAsked,
+            Some(by_domain) => by_domain
+                .remove(name)
+                .map_or(DaemonStamps::NotServed, DaemonStamps::Served),
+        };
+        let mut d = check_domain(
+            name,
+            entry,
+            store_ref,
+            stamps,
+            rebuild_markers.get(name).cloned(),
+            fix,
+            cfg.read_only(),
+        )
+        .await?;
+        d.in_private_copy = d.unknown_to_daemon
+            && private_copy
+                .as_ref()
+                .is_some_and(|state| state.domain_names.contains(name));
+        domains.push(d);
     }
 
     let environment = check_environment(&loaded.overlay);
@@ -3553,9 +3572,24 @@ fn orphan_check_has_a_route(daemon_may_answer: bool, file_backed: bool, db_exist
     daemon_may_answer || !file_backed || db_exists
 }
 
+/// What a running daemon answered about one domain's file stamps.
+enum DaemonStamps {
+    /// No daemon answered this run, so the index is read directly or not at
+    /// all.
+    NotAsked,
+    /// The stamps the daemon holds, none for a domain it never synced.
+    Served(HashMap<String, FileStamp>),
+    /// The daemon answered and does not know the domain.
+    NotServed,
+}
+
 /// The per-domain file stamps a running daemon serves over its ctl socket,
 /// keyed by domain name and then by domain-relative path, or `None` when no
 /// daemon answered.
+///
+/// A daemon refuses a name it does not know. That is an answer about the
+/// domain and no silence, so it is asked again without a name: an answer
+/// without `domain` in it means the daemon does not serve it.
 ///
 /// Never an error: a daemon that is not running, one that refuses the request
 /// and one whose answer does not parse all mean the same thing to the caller,
@@ -3563,10 +3597,15 @@ fn orphan_check_has_a_route(daemon_may_answer: bool, file_backed: bool, db_exist
 async fn daemon_file_stamps(
     domain: Option<&str>,
 ) -> Option<HashMap<String, HashMap<String, FileStamp>>> {
-    let data = crystalline_service::ctl_routed(
-        serde_json::json!({ "v": 1, "cmd": "file_stamps", "domain": domain }),
-    )
-    .await
+    let ask = |domain: Option<&str>| {
+        crystalline_service::ctl_routed(
+            serde_json::json!({ "v": 1, "cmd": "file_stamps", "domain": domain }),
+        )
+    };
+    let data = match ask(domain).await {
+        Err(_) if domain.is_some() => ask(None).await,
+        answer => answer,
+    }
     .ok()??;
     serde_json::from_value(data.get("domains")?.clone()).ok()
 }
@@ -3648,7 +3687,7 @@ async fn check_domain(
     name: &str,
     entry: &DomainEntry,
     store: Option<&dyn Store>,
-    daemon_stamps: Option<HashMap<String, FileStamp>>,
+    daemon_stamps: DaemonStamps,
     rebuild_marker: Option<(String, Option<String>)>,
     fix: bool,
     read_only: bool,
@@ -3658,7 +3697,22 @@ async fn check_domain(
     // exactly how a rebuild gets interrupted in the first place, and that
     // report must still say a rebuild did not finish rather than only that the
     // path is missing.
-    let mut d = check_domain_checks(name, entry, store, daemon_stamps, fix, read_only).await?;
+    let not_served = matches!(daemon_stamps, DaemonStamps::NotServed) && !entry.is_virtual();
+    let stamps = match daemon_stamps {
+        DaemonStamps::NotAsked => None,
+        DaemonStamps::Served(stamps) => Some(stamps),
+        // Empty, so a file that does not parse is still told apart from the
+        // rest, which is taken out again below.
+        DaemonStamps::NotServed => Some(HashMap::new()),
+    };
+    let mut d = check_domain_checks(name, entry, store, stamps, fix, read_only).await?;
+    if not_served {
+        // No file of it waits for a sync, and a sync through this daemon
+        // would only be refused.
+        d.unknown_to_daemon = true;
+        d.index_checked = false;
+        d.unindexed.clear();
+    }
     if let Some((started, kind)) = rebuild_marker {
         d.rebuild_started = Some(started);
         d.rebuild_kind = kind;
@@ -6309,6 +6363,20 @@ fn render_merge(out: &mut String, merge: &crate::desktop_state::MergeReport) {
     }
 }
 
+/// The service's mismatches in the two places a report prints them: another
+/// config file, and everything else.
+fn split_mismatches(
+    service: &ServiceDoctor,
+) -> (
+    Vec<&crystalline_service::shaping::ConfigMismatch>,
+    Vec<&crystalline_service::shaping::ConfigMismatch>,
+) {
+    service
+        .config_mismatch
+        .iter()
+        .partition(|mismatch| mismatch.is_config_file())
+}
+
 /// Render a report for a human.
 pub fn render_human(report: &DoctorReport) -> String {
     use std::fmt::Write as _;
@@ -6331,10 +6399,10 @@ pub fn render_human(report: &DoctorReport) -> String {
         return out;
     }
 
-    // Inside Claude Desktop's app package first: every line below may read
+    // Inside an app package first: every line below may read
     // the package's private copy of the state folder.
     if let Some(line) = &report.inside_package {
-        let _ = writeln!(out, "inside Claude Desktop:");
+        let _ = writeln!(out, "inside an app package:");
         let _ = writeln!(out, "  [warning] {line}");
     }
 
@@ -6359,8 +6427,30 @@ pub fn render_human(report: &DoctorReport) -> String {
         render_durable_state(&mut out, block);
     }
 
+    // Another config file explains the domains below it, so it stands above
+    // them and not in the service section.
+    let (config_file, _) = split_mismatches(&report.service);
+    if !config_file.is_empty() {
+        let _ = writeln!(out, "config file:");
+        for mismatch in config_file {
+            let _ = writeln!(out, "  [warning] {}", mismatch.line());
+        }
+    }
+
     for d in &report.domains {
         let _ = writeln!(out, "{} ({})", d.name, d.path);
+        if d.in_private_copy {
+            let _ = writeln!(
+                out,
+                "  [problem] the running daemon does not serve this domain: Claude Desktop's private copy of the config file registers it. {}",
+                crystalline_service::desktop_state::way_out(1)
+            );
+        } else if d.unknown_to_daemon {
+            let _ = writeln!(
+                out,
+                "  [problem] the running daemon does not serve this domain: it does not know the name. `crystalline status` shows the config file the daemon reads"
+            );
+        }
         // Ownership in a shared database: who hosts this file domain. Unhosted
         // domains print nothing extra.
         if let Some(id) = &d.host_instance_id {
@@ -6522,7 +6612,8 @@ pub fn render_human(report: &DoctorReport) -> String {
                 let _ = if f.fixed {
                     // The file parses now but is not in the index yet; the
                     // hint goes on the file's last line only.
-                    let hint = if i + 1 == f.keys.len() {
+                    // A daemon that does not serve the domain cannot index it.
+                    let hint = if i + 1 == f.keys.len() && !d.unknown_to_daemon {
                         format!(", run `crystalline sync --domain {}` to index it", d.name)
                     } else {
                         String::new()
@@ -6626,6 +6717,7 @@ pub fn render_human(report: &DoctorReport) -> String {
         // "ok" is a claim about everything, so a domain whose index checks
         // never ran does not get to make it.
         if d.manifest_present
+            && !d.unknown_to_daemon
             && d.policy_problems.is_empty()
             && d.orphans.is_empty()
             && d.unindexed.is_empty()
@@ -6718,6 +6810,7 @@ pub fn render_human(report: &DoctorReport) -> String {
     if let Some(detail) = &s.holder_unknown {
         let _ = writeln!(out, "  [problem] {detail}");
     }
+    let (_, other_mismatches) = split_mismatches(s);
     // Where the daemon runs (#115). Its warnings never count as problems,
     // but a section that has one does not say "ok" either.
     let warnings = s
@@ -6730,7 +6823,7 @@ pub fn render_human(report: &DoctorReport) -> String {
         && !s.daemon_unresponsive
         && s.holder_unknown.is_none()
         && warnings.is_empty()
-        && s.config_mismatch.is_empty()
+        && other_mismatches.is_empty()
     {
         let _ = writeln!(out, "  ok");
     }
@@ -6743,7 +6836,7 @@ pub fn render_human(report: &DoctorReport) -> String {
     for warning in &warnings {
         let _ = writeln!(out, "  [warning] {warning}");
     }
-    for mismatch in &s.config_mismatch {
+    for mismatch in other_mismatches {
         let _ = writeln!(out, "  [warning] {}", mismatch.line());
     }
     if let Some(mcp) = &s.auth_mcp {
@@ -8608,7 +8701,7 @@ mod tests {
     #[test]
     fn a_config_mismatch_is_a_warning_in_the_service_section() {
         let mismatch = crystalline_service::shaping::ConfigMismatch {
-            variable: "CRYSTALLINE_SERVICE_HTTP".to_string(),
+            variable: Some("CRYSTALLINE_SERVICE_HTTP".to_string()),
             daemon: "no HTTP endpoint".to_string(),
             here: "127.0.0.1:7499".to_string(),
         };
@@ -8636,6 +8729,145 @@ mod tests {
         );
         let clean = serde_json::to_value(DoctorReport::default()).unwrap();
         assert!(clean["service"].get("config_mismatch").is_none(), "{clean}");
+    }
+
+    /// Another config file explains the domains below it, so it stands
+    /// above them, and only there.
+    #[test]
+    fn another_config_file_stands_once_above_the_domains() {
+        let mismatch = crystalline_service::shaping::ConfigMismatch {
+            variable: None,
+            daemon: "/b/config.yaml".to_string(),
+            here: "/a/config.yaml".to_string(),
+        };
+        let mut report = report_with_orphans(IndexAccess::Daemon, &[]);
+        report.service.config_mismatch = vec![mismatch.clone()];
+        let out = render_human(&report);
+        let line = format!("config file:\n  [warning] {}\n", mismatch.line());
+        assert_eq!(out.matches(&mismatch.line()).count(), 1, "{out}");
+        let at = out.find(&line).unwrap_or_else(|| panic!("{out}"));
+        assert!(at < out.find("eng (/kb/eng)").unwrap(), "{out}");
+        assert_eq!(report.remaining_problems(), 0, "a warning, as before");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["service"]["config_mismatch"][0]["variable"],
+            serde_json::Value::Null
+        );
+    }
+
+    /// A file domain missing from the daemon's stamps is not served, which
+    /// is another finding than files that wait for a sync: a sync through
+    /// that daemon cannot help. A broken file is still named, and a repaired
+    /// one sends nobody to that sync either.
+    #[tokio::test]
+    async fn a_file_domain_the_daemon_does_not_serve_is_a_problem_without_a_sync_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("MANIFEST.md"),
+            "---\ntitle: kb\ntype: manifest\nstatus: stable\n---\n# kb\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bad.md"),
+            "---\ntype: engram\ntitle: \"Bad\nstatus: current\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let entry = DomainEntry::file(dir.path());
+        let served = check_domain(
+            "kb",
+            &entry,
+            None,
+            DaemonStamps::Served(HashMap::new()),
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(!served.unknown_to_daemon);
+        assert_eq!(served.unindexed, ["MANIFEST.md"]);
+
+        let mut d = check_domain(
+            "kb",
+            &entry,
+            None,
+            DaemonStamps::NotServed,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(d.unknown_to_daemon);
+        assert!(!d.index_checked);
+        assert!(d.unindexed.is_empty(), "{:?}", d.unindexed);
+        assert_eq!(d.unsyncable.len(), 1, "{:?}", d.unsyncable);
+        d.unsyncable.clear();
+        d.duplicate_keys.push(DuplicateKeyFile {
+            path: "twice.md".to_string(),
+            keys: crystalline_core::frontmatter::duplicate_keys("---\ntitle: a\ntitle: a\n---\n"),
+            fixable: true,
+            fixed: true,
+            not_fixed: None,
+        });
+        let report = DoctorReport {
+            index: IndexAccess::Daemon,
+            domains: vec![d],
+            ..DoctorReport::default()
+        };
+        let out = render_human(&report);
+        assert!(
+            out.contains("  [problem] the running daemon does not serve this domain"),
+            "{out}"
+        );
+        assert!(!out.contains("crystalline sync"), "{out}");
+        let domain = out.split("service:").next().unwrap();
+        assert!(!domain.contains("  ok\n"), "{out}");
+        assert_eq!(report.remaining_problems(), 1, "{out}");
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["domains"][0]["unknown_to_daemon"],
+            serde_json::json!(true)
+        );
+    }
+
+    /// Inside Claude Desktop both sides can show the same config path, so the
+    /// line names the private copy and the merge, not `crystalline status`.
+    #[test]
+    fn an_unserved_domain_of_the_private_copy_points_to_the_merge() {
+        let mut report = report_with_orphans(IndexAccess::Daemon, &[]);
+        report.domains[0].unknown_to_daemon = true;
+        report.domains[0].in_private_copy = true;
+        let out = render_human(&report);
+        assert!(
+            out.contains("  [problem] the running daemon does not serve this domain: Claude Desktop's private copy of the config file registers it. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.\n"),
+            "{out}"
+        );
+        assert!(!out.contains("`crystalline status` shows"), "{out}");
+    }
+
+    /// The daemon's stamps cover file domains only, so a virtual domain is
+    /// never in them and that says nothing about it.
+    #[tokio::test]
+    async fn a_virtual_domain_missing_from_the_daemons_stamps_is_fine() {
+        let d = check_domain(
+            "facts",
+            &DomainEntry::virtual_domain(),
+            None,
+            DaemonStamps::NotServed,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(!d.unknown_to_daemon);
+        let report = DoctorReport {
+            index: IndexAccess::Daemon,
+            domains: vec![d],
+            ..DoctorReport::default()
+        };
+        assert_eq!(report.remaining_problems(), 0);
+        assert!(!render_human(&report).contains("does not serve"));
     }
 
     /// A rebuild marker that outlived the run that set it: the finding names

@@ -10,11 +10,12 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import {
   answersFor,
   domainsResponse,
   meResponse,
+  openedFlags,
   renderApp,
   userFixture,
 } from "../test/harness";
@@ -168,6 +169,11 @@ describe("the move dialog", () => {
       const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
       expect(within(trail).getByText("guides")).toBeInTheDocument();
     });
+    // It is the page that was open, so nobody opened another one.
+    const landed = "/domains/eng/engrams/guides/alpha";
+    const opened = openedFlags(apiMock.mock.calls, landed);
+    expect(opened.length).toBeGreaterThan(0);
+    expect(opened).not.toContain(true);
     // A move that left nothing behind says nothing: the dialog is gone and
     // there is no notice to dismiss.
     expect(screen.queryByRole("dialog", { name: /move/i })).toBeNull();
@@ -490,6 +496,85 @@ describe("the move dialog", () => {
   });
 });
 
+describe("the focus after the move dialog", () => {
+  async function openWithKeys() {
+    const more = await screen.findByRole("button", { name: "More actions" });
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Move" })).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /move/i });
+    const field = within(dialog).getByLabelText("Destination path");
+    await waitFor(() => {
+      expect(field).toHaveFocus();
+    });
+    return { more, field };
+  }
+
+  it("Escape gives the focus back to the menu that opened it", async () => {
+    serve();
+    renderApp("/d/eng/e/alpha");
+    const { more } = await openWithKeys();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+  });
+
+  it("a finished move leaves the focus to the new page", async () => {
+    serve({
+      "/domains/eng/move": () => ({
+        from: { domain: "eng", permalink: "alpha", path: "alpha.md" },
+        to: { domain: "eng", path: "guides/alpha.md" },
+        cross_domain: false,
+        links_rewritten: 0,
+      }),
+      "/domains/eng/engrams/guides/alpha": () =>
+        detailResponse({ permalink: "guides/alpha" }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { field } = await openWithKeys();
+    await userEvent.clear(field);
+    await userEvent.type(field, "guides/alpha{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
+    // Also once the timer has passed in which a dialog gives the focus back.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("a move that keeps the address gives the focus back to the menu", async () => {
+    serve({
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse({
+          permalink: "alpha",
+          path: "guides/first.md",
+        }),
+      "/domains/eng/move": () => ({
+        from: { domain: "eng", permalink: "alpha", path: "guides/first.md" },
+        to: { domain: "eng", permalink: "alpha", path: "guides/second.md" },
+        cross_domain: false,
+        links_rewritten: 0,
+      }),
+    });
+    renderApp("/d/eng/e/alpha");
+    const { field } = await openWithKeys();
+    await userEvent.clear(field);
+    await userEvent.type(field, "guides/second{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "More actions" }),
+      ).toHaveFocus();
+    });
+  });
+});
+
 /** How many times one route was asked for. */
 function reads(route: string): number {
   return apiMock.mock.calls.filter(([path]) => path === route).length;
@@ -501,3 +586,32 @@ function trees(): string[] {
     .map(([path]) => path)
     .filter((path) => path.startsWith("/domains/eng/tree"));
 }
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a move dialog without the domain list", () => {
+  it("says the domains could not be read", async () => {
+    serve({ "/domains": broken });
+    renderApp("/d/eng/e/alpha");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Move" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /move/i });
+    expect(
+      await within(dialog).findByText(
+        "The domains could not be read.",
+        {},
+        LATE,
+      ),
+    ).toHaveAttribute("role", "alert");
+  }, 15000);
+});

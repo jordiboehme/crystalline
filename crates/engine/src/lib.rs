@@ -6,6 +6,7 @@
 pub mod agent_name;
 pub mod changes;
 pub mod collab;
+pub mod config_read;
 #[doc(hidden)]
 pub mod domain_view;
 pub mod draft_merge;
@@ -19,6 +20,7 @@ pub mod hidden_pick;
 pub mod index_files;
 pub mod maintenance;
 pub mod manager_write;
+mod measured_provider;
 pub mod nudge;
 #[doc(hidden)]
 pub mod origin;
@@ -26,6 +28,7 @@ pub mod overlay;
 #[doc(hidden)]
 pub mod overlay_files;
 pub mod overlay_journal;
+pub mod owner_call;
 pub mod params;
 pub mod pending;
 pub mod persisted;

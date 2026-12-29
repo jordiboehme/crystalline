@@ -92,7 +92,18 @@ pub async fn answer_for_test_with_update(
 
 /// Handle one ctl request, returning the response envelope and whether the
 /// daemon should shut down after replying.
+///
+/// Whoever reaches the control socket is the owner of this machine, so an
+/// error may name a file of it ([`crystalline_engine::owner_call`]). The verbs
+/// of a loop's runner are left out: what they answer goes into the record of a
+/// run, which other people read.
 pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
+    let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let owner = !crate::automation_ctl::AUTOMATION_COMMANDS.contains(&cmd);
+    crystalline_engine::owner_call::within_if(owner, handle_request(req, shared)).await
+}
+
+async fn handle_request(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
     let localized = localized_request(req, &shared.engine).await;
     let req = localized.as_ref().unwrap_or(req);
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
@@ -126,6 +137,13 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 "auth_mcp": shared.engine.auth_mcp_state(),
                 "http_sessions": shared.http_session_count(),
                 "read_only": shared.engine.read_only(),
+                // The config file this daemon reads, null when it has none
+                // to name. Here and not in `Engine::status_report`, which
+                // answers people who may not see a path of this machine.
+                "config_path": shared
+                    .engine
+                    .config_file_path()
+                    .map(|path| crate::shaping::canonical_config_path(&path)),
                 // How this daemon came to be running, and the Host allow-list
                 // it serves with: a probe that cannot see these cannot tell a
                 // managed daemon from one a client spawned. Both come from the
@@ -223,7 +241,13 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 .and_then(Value::as_u64)
                 .filter(|ms| *ms > 0)
                 .map(std::time::Duration::from_millis);
-            let agent = crystalline_remote::ForwardedAgent::default();
+            // A hook says that nobody asked for its call, and the connected
+            // servers hear it too.
+            let automatic = req.get(crystalline_remote::AUTOMATIC_KEY);
+            let agent = crystalline_remote::ForwardedAgent {
+                automatic: automatic.and_then(Value::as_bool).unwrap_or(false),
+                ..Default::default()
+            };
             match crate::route::run_tool_routed(&shared.engine, tool, args, &agent, deadline).await
             {
                 Ok(data) => (envelope_ok(data), false),
@@ -1324,10 +1348,10 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         // Best-effort: `domain remove` calls this so a live daemon stops
         // watching the removed path right away instead of on its next
         // restart. Index rows are never touched here, only the watcher and
-        // the engine's discovered-domain cache.
+        // the engine's registrations in memory.
         "forget_domain" => {
             let domain = req.get("domain").and_then(Value::as_str).unwrap_or("");
-            shared.engine.forget_domain(domain);
+            shared.engine.forget_domain_removed_elsewhere(domain);
             (envelope_ok(json!({ "forgotten": domain })), false)
         }
         other => (
@@ -1848,7 +1872,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,
@@ -1900,7 +1924,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg.clone(),
                 None,
                 Some(config_path.clone()),
@@ -1946,7 +1970,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(tmp.path().join("config.yaml")),
@@ -1965,6 +1989,95 @@ mod tests {
                 "{spelling}: {reply}"
             );
         }
+    }
+
+    /// `crystalline --db <other> domain remove` edits this daemon's config file
+    /// and then sends `forget_domain`. The name leaves the daemon although it
+    /// started with it, and comes back with the folder it is added with.
+    #[tokio::test]
+    async fn a_domain_another_process_removed_leaves_the_daemon_for_good() {
+        use crystalline_core::config::{DomainEntry, GlobalConfig, load_yaml, save_yaml};
+        use crystalline_engine::engine::WatchEvent;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("MANIFEST.md"),
+                crystalline_core::manifest_template("eng", "2026-01-01"),
+            )
+            .unwrap();
+            root
+        };
+        let (old, new) = (folder("old"), folder("new"));
+        let mut cfg = GlobalConfig::default();
+        cfg.domains
+            .insert("eng".to_string(), DomainEntry::file(&old));
+        let path = tmp.path().join("config.yaml");
+        save_yaml(&path, &cfg).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let (tx, mut watched) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Arc::new(
+            Engine::new(
+                Arc::new(crystalline_index::StoreLock::new(store)),
+                cfg,
+                None,
+                Some(path.clone()),
+            )
+            .with_state_dir(tmp.path().join("state"))
+            .with_watch_channel(tx),
+        );
+        engine.sync(None).await.unwrap();
+        let mut look = engine.start_config_look();
+        let shared = Arc::new(Shared::for_test(engine.clone()));
+        let forget = json!({ "v": 1, "cmd": "forget_domain", "domain": "eng" });
+        let served_from = || {
+            let domains = engine.local_domains();
+            assert!(domains.len() < 2);
+            domains
+                .first()
+                .map(|_| engine.config().domains.get("eng").cloned())
+        };
+
+        // The file still holds it, or cannot be read: it stays.
+        let good = std::fs::read(&path).unwrap();
+        for text in [good.as_slice(), b"domains: [unclosed\n"] {
+            std::fs::write(&path, text).unwrap();
+            let (reply, _) = handle(&forget, &shared).await;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(served_from().flatten().is_some());
+        }
+        std::fs::remove_file(&path).unwrap();
+        handle(&forget, &shared).await;
+        assert!(served_from().flatten().is_some(), "no file is no news");
+        std::fs::write(&path, &good).unwrap();
+
+        // What the other process writes.
+        let mut file: GlobalConfig = load_yaml(&path).unwrap();
+        file.domains.shift_remove("eng");
+        save_yaml(&path, &file).unwrap();
+        let (reply, _) = handle(&forget, &shared).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(served_from(), None, "it is not served any more");
+        assert!(
+            engine.look_at_config(&mut look).await.is_empty(),
+            "and no look brings it back"
+        );
+
+        while watched.try_recv().is_ok() {}
+        file.domains
+            .insert("eng".to_string(), DomainEntry::file(&new));
+        save_yaml(&path, &file).unwrap();
+        assert_eq!(engine.look_at_config(&mut look).await, ["eng"]);
+        let mut armed = Vec::new();
+        while let Ok(event) = watched.try_recv() {
+            if let WatchEvent::Add(name, root) = event {
+                armed.push((name, root));
+            }
+        }
+        assert_eq!(armed, [("eng".to_string(), new)]);
     }
 
     /// The ctl `sync` runs the name adoption once its sync has returned, and
@@ -1993,7 +2106,7 @@ mod tests {
             .unwrap();
         let engine = Arc::new(
             Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(config_path.clone()),
@@ -2229,7 +2342,7 @@ mod tests {
     }
 
     fn virtual_engine(
-        store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>>,
+        store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>>,
     ) -> Engine {
         let mut cfg = crystalline_core::config::GlobalConfig::default();
         cfg.domains.insert(
@@ -2270,8 +2383,8 @@ mod tests {
         let store = crystalline_index::TursoStore::open_in_memory()
             .await
             .unwrap();
-        let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(store));
+        let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+            std::sync::Arc::new(crystalline_index::StoreLock::new(store));
         let engine = std::sync::Arc::new(virtual_engine(store));
         let embedder = std::sync::Arc::new(HeldEmbedder::new());
         engine.set_provider(embedder.clone());
@@ -2378,7 +2491,7 @@ mod tests {
             .await
             .unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
+            Arc::new(crystalline_index::StoreLock::new(store)),
             crystalline_core::config::GlobalConfig::default(),
             None,
             None,

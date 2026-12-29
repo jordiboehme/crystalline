@@ -46,6 +46,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use crystalline_core::config::{GlobalConfig, ShareIdentityMode};
+use crystalline_identity::usage::Door;
 use tokio::sync::Semaphore;
 
 use super::auth_store::{
@@ -588,8 +589,17 @@ pub async fn guard(
     if !PUBLIC_PATHS.contains(&req.uri().path()) {
         identity.require_viewer()?;
     }
+    // Decided before the handler takes the request, told once it answered.
+    let usage = state.engine.usage();
+    let counted = usage.and_then(|_| super::usage::of_request(&identity, &req));
     req.extensions_mut().insert(identity);
-    Ok(next.run(req).await)
+    let response = next.run(req).await;
+    if let (Some(usage), Some((account, action))) = (usage, counted)
+        && response.status().as_u16() < 400
+    {
+        usage.acted(&account, Door::Web, action);
+    }
+    Ok(response)
 }
 
 /// The caller a step ahead of [`guard`] already resolved for this request,
@@ -743,12 +753,12 @@ pub(crate) async fn resolve_quiet(
 /// Every value a cookie called `name` arrived with, in the order the `Cookie`
 /// headers list them.
 ///
-/// `CookieJar` keeps one cookie per name, the last one listed. Two instances
-/// on one host whose cookie paths overlap (a root instance beside a prefixed
-/// one, or `/team` beside `/team/kb`) both put a cookie of that name on the
-/// same request, and the browser lists the longest path first, which is this
-/// instance's. So every reader tries each value in this order and takes the
-/// first one that resolves. At the root one value arrives and nothing changes.
+/// `CookieJar` keeps one cookie per name, the first one listed since axum-extra
+/// 0.12.7 and the last one before. Two instances on one host whose cookie paths
+/// overlap (a root instance beside a prefixed one, or `/team` beside `/team/kb`)
+/// both put a cookie of that name on the same request, and the browser lists the
+/// longest path first, which is this instance's. So every reader tries each
+/// value in this order and takes the first one that resolves.
 pub(crate) fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(header::COOKIE)

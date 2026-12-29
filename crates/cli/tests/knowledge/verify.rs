@@ -302,3 +302,30 @@ fn team_repository_adds_the_team_rules() {
             "::error file=team-repository-bad/reflections/PACT.md,title=M012::The MANIFEST says `reflection: on`, and this branch holds 3 files under reflections/: reflections/PACT.md, reflections/guides/tides.md, reflections/guides/tides.threads.md.",
         ));
 }
+
+/// A secret in a file named with `--config`, for example the server's own
+/// config file, does not reach the terminal or a CI log.
+#[test]
+fn a_config_that_does_not_load_is_refused_without_its_values() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    std::fs::write(&config, "verify: hunter2\n").unwrap();
+    let missing = work.path().join("missing.yaml");
+    for (path, reason) in [
+        (&config, "verify: invalid type: string, expected"),
+        (&missing, "missing.yaml"),
+    ] {
+        let out = crate::common::crystalline()
+            .current_dir(fixtures_dir())
+            .args(["verify", "domain-good", "--config"])
+            .arg(path)
+            .assert()
+            .failure()
+            .get_output()
+            .clone();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let start = format!("failed to load --config {}: ", path.display());
+        assert!(said.contains(&start) && said.contains(reason), "{said}");
+        assert!(!said.contains("hunter2"), "{said}");
+    }
+}

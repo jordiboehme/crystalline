@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use crate::support;
 use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::changes::{Change, ChangeKind, Envelope};
 use crystalline_service::params::*;
 use crystalline_service::{Engine, Scope};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::broadcast;
 
 const OWNER: &str = "conventions/Code Review Standards.md";
 const SLUG: &str = "conventions/code-review-standards.md";
@@ -55,8 +55,13 @@ async fn fixture(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(tmp.path().join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(tmp.path().join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, scratch)

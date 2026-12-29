@@ -338,7 +338,8 @@ export function firstTitle(text: string): string | null {
   // The line before, when it is text an `=` line would turn into a title.
   let previous: string | null = null;
   for (const line of text.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    // Why `[^`]*` and not `.*`: see `fenceMarker` in manifestProse.ts.
+    const marker = /^ {0,3}(`{3,}(?![^`]*`)|~{3,})/.exec(line)?.[1];
     if (fence !== null) {
       if (
         marker !== undefined &&

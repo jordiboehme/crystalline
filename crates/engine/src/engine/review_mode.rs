@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_remote::digests::Digests;
 
 impl Engine {
     /// What `account` holds in drafts, per domain, counted by name and never
@@ -594,7 +595,7 @@ impl Engine {
     /// 3. **Nothing unshared in the folder already.** Work already sitting in
     ///    the tree went round no review at all, and turning the mode on over it
     ///    would bless it silently. The refusal names the paths and says to share
-    ///    or revert them first. When [`crate::origin::unshared_work`] answers
+    ///    or revert them first. When `origin::unshared_work_by` answers
     ///    `None` (no origin state recorded yet, or a tree that cannot be
     ///    walked) that is "nothing KNOWN to be unshared" rather than "clean",
     ///    and it is read as permission: a domain connected but never pulled has
@@ -736,9 +737,8 @@ impl Engine {
         }
         if entry.origin.is_none() {
             return Err(EngineError::Conflict(format!(
-                "domain '{domain}' has no GitHub origin, and review mode with nothing to propose \
-                 a reviewed change to is a gate with no door: connect it to a GitHub repository \
-                 first, then enable review"
+                "domain '{domain}' is not connected to GitHub, and review mode needs that to \
+                 propose changes: connect it to a GitHub repository first, then enable review"
             )));
         }
         let Some(root) = entry.file_path() else {
@@ -748,7 +748,11 @@ impl Engine {
             )));
         };
         let state_dir = self.origin_state_dir(domain)?;
-        if let Some(unshared) = crate::origin::unshared_work(&root, &state_dir)
+        let unshared = self
+            .walks_of(domain, &root, None)
+            .off_runtime(move || crate::origin::unshared_work_by(&root, &state_dir, Digests::Exact))
+            .await?;
+        if let Some(unshared) = unshared
             && !unshared.paths.is_empty()
         {
             return Err(EngineError::Conflict(format!(
@@ -1494,10 +1498,7 @@ impl Engine {
         let mut file = self.fresh_file_config(&file_guard)?;
         self.shadow_base_entry(&mut file, domain);
         let Some(entry) = file.domains.get_mut(domain) else {
-            return Err(EngineError::UnknownDomain {
-                domain: domain.to_string(),
-                registered: self.known_domain_names(),
-            });
+            return Err(self.unknown_domain_error(domain, self.known_domain_names()));
         };
         entry.review = review;
         self.commit_config(&mut file_guard, file)?;
@@ -1566,7 +1567,10 @@ impl Engine {
     /// its freshly-indexed rows wiped by this call's tail, since both resolve
     /// the same `DomainId` by name. Closing this needs the add verbs to take
     /// the same per-name lock this verb would need to hold across its own
-    /// tail, which is a cross-verb change out of scope here.
+    /// tail, which is a cross-verb change out of scope here. On a daemon the
+    /// next look at the config file repairs it: the name is noted as freed
+    /// (`Engine::note_freed_name`), so a domain the file holds under it is
+    /// taken in and synced anew.
     ///
     /// [`Engine::domain_admin`] narrows the window without closing it, and it
     /// is worth being exact about which half. [`Engine::unregister_domain`] -
@@ -1613,15 +1617,17 @@ impl Engine {
                             env.var
                         )));
                     }
-                    return Err(EngineError::UnknownDomain {
-                        domain: name.to_string(),
-                        registered: self.known_domain_names(),
-                    });
+                    return Err(self.unknown_domain_error(name, self.known_domain_names()));
                 }
             };
             self.commit_config(&mut file_guard, file)?;
             removed
         };
+        // Noted once more when this drops, after the store guard below: a look
+        // that takes the name in again after `forget_domain` syncs it into the
+        // rows cleared here. A guard, so an early end notes it as well.
+        let freed = self.note_freed_name_on_drop(name);
+        self.take_removal_hold(RemovalStep::Saved).await;
         // Record whether the entry was a file domain before removing it.
         let files_kept = !removed.is_virtual();
         // A local copy a mount hid is gone now, so nothing hides it any more,
@@ -1631,6 +1637,7 @@ impl Engine {
         // Tell the runtime: drop it from the discovered overlay and stop
         // watching its root.
         self.forget_domain(name);
+        self.take_removal_hold(RemovalStep::Forgotten).await;
 
         // Index rows: resolve the DomainId the way `reindex(full)` does
         // before it calls `clear_domain` and clear them.
@@ -1644,6 +1651,7 @@ impl Engine {
         let store = self.store.lock().await;
         let domain_id = store.upsert_domain(name, path_str.as_deref(), kind).await?;
         store.clear_domain(domain_id).await?;
+        self.take_removal_hold(RemovalStep::Cleared).await;
         // Its rows are gone: what the Reflection gate remembered of them too.
         self.bump_reflection_generation(name);
         // Then the row itself, so the name is free for a rename or an
@@ -1677,6 +1685,8 @@ impl Engine {
             }
         }
         drop(store);
+        // The rows are gone, so the next look can take the name in for good.
+        drop(freed);
 
         self.refresh_routing_cache().await;
 

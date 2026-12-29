@@ -61,6 +61,7 @@ import {
 import { usePaletteCommands } from "../commands";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, searchRoute } from "../paths";
+import { ProblemNotice } from "./ProblemNotice";
 
 /**
  * How many title matches the palette shows.
@@ -175,7 +176,7 @@ export default function CommandPaletteBody({
   const request: SearchRequest = { ...NO_SEARCH, q: term, mode: "title" };
   const titles = useQuery({
     queryKey: titleMatchesKey(term),
-    queryFn: () => fetchSearch(request, 1),
+    queryFn: () => fetchSearch(request, 1, false),
     // Nothing typed is nothing to look up.
     enabled: term !== "",
   });
@@ -268,6 +269,29 @@ export default function CommandPaletteBody({
         placeholder="Jump to a domain, or find an engram by title"
         className="w-full border-b border-slate-200 bg-transparent px-3 py-3 text-sm outline-none dark:border-slate-800"
       />
+      {/* Above the list, not in it: cmdk takes Enter from whatever is
+          inside, so the Copy details button keeps the key to itself. */}
+      <div
+        className="flex flex-col gap-1 px-1.5 pt-1.5 empty:hidden"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.stopPropagation();
+          }
+        }}
+      >
+        {listing.error && (
+          <ProblemNotice
+            error={listing.error}
+            message="The domains could not be read."
+          />
+        )}
+        {titles.error && term === typed && (
+          <ProblemNotice
+            error={titles.error}
+            message="The titles could not be searched."
+          />
+        )}
+      </div>
       <Command.List
         label="Jump to"
         className="max-h-80 overflow-y-auto p-1.5 text-slate-900 dark:text-slate-100"
@@ -312,7 +336,7 @@ export default function CommandPaletteBody({
                 <Glyph icon={Library} />
                 <span className="truncate">{domain.name}</span>
                 {domain.engrams !== null && (
-                  <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                  <span className="text-xs text-slate-600 tabular-nums dark:text-slate-400">
                     {domain.engrams}
                   </span>
                 )}
@@ -330,10 +354,10 @@ export default function CommandPaletteBody({
                 onSelect={() => {
                   go(engramRoute(hit.domain, hit.permalink));
                 }}
-                // Faded when it is retired, the same way every list in this
-                // app fades one: a row that jumps somewhere is exactly where
-                // the fade has to hold, or a reader is sent off on a
-                // deprecated engram without a word.
+                // Set apart when it is retired, the same way in every list of
+                // this app: a row that jumps somewhere is exactly where it
+                // has to hold, or a reader is sent off on a deprecated engram
+                // without a word.
                 className={`${ROW_CLASSES} ${
                   isRetired(hit.status) ? RETIRED_CLASS : ""
                 }`}
@@ -343,15 +367,15 @@ export default function CommandPaletteBody({
                 {/*
                   And the word itself, only where it changes what the row
                   means. A status on every row would be noise in a list read
-                  at a glance; the fade alone says something is off without
+                  at a glance; the slant alone says something is off without
                   saying what.
                 */}
                 {isRetired(hit.status) && (
-                  <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                  <span className="truncate text-xs text-slate-600 dark:text-slate-400">
                     {hit.status}
                   </span>
                 )}
-                <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                <span className="truncate text-xs text-slate-600 dark:text-slate-400">
                   {hit.domain}
                 </span>
               </Command.Item>
@@ -370,7 +394,7 @@ export default function CommandPaletteBody({
             >
               <Glyph icon={Search} />
               <span className="truncate">Search for {`"${typed}"`}</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-xs text-slate-600 dark:text-slate-400">
                 titles and text
               </span>
             </Command.Item>
@@ -406,7 +430,7 @@ export default function CommandPaletteBody({
             Looking for titles
           </p>
         )}
-        {typed === "" && domains.length === 0 && !listing.isPending && (
+        {typed === "" && domains.length === 0 && listing.isSuccess && (
           <p className="px-2 py-1.5 text-sm text-slate-500 dark:text-slate-400">
             No domains are registered on this instance yet.
           </p>

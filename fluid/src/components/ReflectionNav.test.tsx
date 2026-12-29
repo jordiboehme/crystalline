@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api/client";
+import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
 import {
   answersFor,
@@ -180,8 +180,9 @@ describe("the reflection tree", () => {
     const review = await within(nav).findByRole("link", { name: "Review" });
     // Two on the top page and one on the pact: three, drawn in the row and
     // said in words beside it, so the link's name stays "Review".
-    expect(review).toHaveTextContent("3");
-    expect(within(review).getByTitle("3 open threads")).toBeInTheDocument();
+    expect(
+      await within(review).findByTitle("3 open threads"),
+    ).toHaveTextContent("3");
     expect(within(nav).getByText("3 open threads in all")).toBeInTheDocument();
     expect(review).not.toHaveAttribute("aria-current");
     // Away from the home, Overview is not the current row.
@@ -454,5 +455,120 @@ describe("retired pages in the tree", () => {
     });
     await within(nav).findByRole("link", { name: "Top page" });
     expect(within(nav).queryByRole("switch")).toBeNull();
+  });
+
+  it.each(["off", "restoring"])(
+    "asks for no tree and offers no page while the Reflection is %s",
+    async (state) => {
+      serve({
+        "/domains/eng/reflection": () => ({
+          domain: "eng",
+          enabled: state !== "off",
+          state,
+          home: "here",
+          home_url: null,
+          right: "curate",
+          engrams_visible: true,
+          pending_engrams: [],
+        }),
+        "/domains/eng/reflection/tree": () => {
+          throw new ApiProblem(409, "conflict", "the Reflection is off");
+        },
+      });
+      // Not on the home, where the pact row is left out anyway.
+      renderApp("/d/eng/reflection/review");
+      const nav = await screen.findByRole("navigation", {
+        name: "Reflection of eng",
+      });
+      await within(screen.getByRole("main")).findByText(
+        /The Reflection is (off|being restored)/,
+      );
+      expect(within(nav).getByRole("link", { name: "Overview" })).toBeVisible();
+      expect(within(nav).queryByRole("heading", { name: "Pages" })).toBeNull();
+      expect(within(nav).queryByRole("button")).toBeNull();
+      expect(within(nav).queryByText("How we write")).toBeNull();
+      expect(screen.queryByText(/HTTP 409/)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(apiMock.mock.calls.map(([path]) => path)).not.toContain(
+        "/domains/eng/reflection/tree",
+      );
+    },
+  );
+
+  it("says why there are no pages when the status could not be read", async () => {
+    serve({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const nav = await screen.findByRole("navigation", {
+      name: "Reflection of eng",
+    });
+    expect(await within(nav).findByText("the store is not open")).toBeVisible();
+    expect(within(nav).getByText(/HTTP 500/)).toBeVisible();
+    // The page beside it is the one that announces it.
+    expect(within(nav).queryByRole("alert")).toBeNull();
+    expect(within(nav).queryByRole("status")).toBeNull();
+  });
+
+  it("leaves an unknown domain to the page beside it", async () => {
+    serve({
+      "/domains/eng/reflection": () => {
+        throw new ApiProblem(404, "not found", "no domain 'eng'");
+      },
+    });
+    renderApp("/d/eng/reflection");
+    expect(
+      await screen.findByRole("heading", { name: "Domain not found" }),
+    ).toBeVisible();
+    const nav = screen.getByRole("navigation", { name: "Reflection of eng" });
+    expect(within(nav).queryByText(/HTTP 404|no domain/)).toBeNull();
+  });
+
+  it("says it is loading while the status and the tree are read", async () => {
+    let giveStatus: (() => void) | undefined;
+    let giveTree: (() => void) | undefined;
+    serve({
+      "/domains/eng/reflection": async () => {
+        await new Promise<void>((go) => {
+          giveStatus = go;
+        });
+        return {
+          domain: "eng",
+          enabled: true,
+          state: "on",
+          home: "here",
+          home_url: null,
+          right: "edit",
+          engrams_visible: false,
+          pending_engrams: [],
+        };
+      },
+      "/domains/eng/reflection/tree": async () => {
+        await new Promise<void>((go) => {
+          giveTree = go;
+        });
+        return deepTree(2);
+      },
+    });
+    renderApp("/d/eng/reflection/review");
+    const nav = await screen.findByRole("navigation", {
+      name: "Reflection of eng",
+    });
+    const loading = { name: "Loading the pages" };
+    expect(within(nav).getByRole("status", loading)).toBeVisible();
+    await waitFor(() => {
+      expect(giveStatus).toBeDefined();
+    });
+    giveStatus?.();
+    await within(nav).findByRole("heading", { name: "Pages" });
+    expect(within(nav).getByRole("status", loading)).toBeVisible();
+    await waitFor(() => {
+      expect(giveTree).toBeDefined();
+    });
+    giveTree?.();
+    await within(nav).findByRole("link", { name: "Top page" });
+    expect(within(nav).queryByRole("status")).toBeNull();
   });
 });

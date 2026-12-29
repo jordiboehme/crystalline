@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { boxKey } from "../world/box";
-import { BLINK_GROUPS } from "./blink";
+import { BLINK_GROUPS, bankSlot } from "./blink";
 import {
   CANNED_BRIDGE,
   CANNED_DECK,
@@ -17,6 +17,7 @@ import { airlockRoom } from "../world/airlock";
 import { INTERIOR_CATALOGUE, consoleRoom } from "../world/consoleRoom";
 import { CURIO_CATALOGUE, CURIO_KINDS } from "../world/curios";
 import { generateDeck } from "../world/deck";
+import { ESCAPE_KEY } from "../world/escape";
 import { plainFinish } from "../world/finish";
 import { generateRoom } from "../world/generate";
 import { gantryBeams, gantryLegEdges } from "../world/hangarShape";
@@ -54,6 +55,7 @@ import { DECAL_LIFT, createKit } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
 import { positions, worstWinding } from "./modelChecks";
+import { poseKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
@@ -207,7 +209,22 @@ for (const [name, place] of ROOMS) {
         }
       });
       expect(keys.length).toBeGreaterThan(0);
-      expect(new Set(built.movers.map((m) => m.key))).toEqual(new Set(keys));
+      // A way's movers name their fixture; what else moves (a hero to be
+      // picked up, the escape hatch's lid) is no way.
+      const ways = built.movers.filter((m) => m.fixture >= 0);
+      expect(new Set(ways.map((m) => m.key))).toEqual(new Set(keys));
+      // Nothing else may move without a fixture, so a way that forgets to
+      // name its own is found here.
+      const own = new Set([
+        ...room.heroes.flatMap((h, i) => [
+          poseKey("heroes", i),
+          ...(h.kind === "police-box" ? [boxKey(i)] : []),
+        ]),
+        ...room.curios.map((_, i) => poseKey("curios", i)),
+        ...(room.escape === undefined ? [] : [ESCAPE_KEY]),
+      ]);
+      for (const m of built.movers)
+        if (m.fixture < 0) expect(own.has(m.key), m.key).toBe(true);
     });
 
     it("hangs one lamp panel per light zone", () => {
@@ -231,6 +248,34 @@ for (const [name, place] of ROOMS) {
 }
 
 describe("buildRoomMesh details", () => {
+  it("builds the escape hatch into the wall, its lid and light as movers, and nothing without one", () => {
+    // Mutation caught: the hatch left out of the room, or its movers under
+    // another key than the one the session opens.
+    const room = galleryRoom();
+    const { escape, ...rest } = room;
+    if (escape === undefined) throw new Error("no hatch in the gallery");
+    const withIt = buildRoomMesh(room, LOOK);
+    const without = buildRoomMesh(rest, LOOK);
+    const parts = (m: typeof withIt) =>
+      m.movers.filter((x) => x.key === ESCAPE_KEY).map((x) => x.part);
+    expect(parts(withIt)).toEqual(["wing", "beacon"]);
+    expect(parts(without)).toEqual([]);
+    expect(withIt.movers.length).toBe(without.movers.length + 2);
+    expect(withIt.static.count).toBeGreaterThan(without.static.count);
+    expect(worstWinding(withIt.static)).toBeGreaterThan(0.999);
+  });
+
+  it("lights the hatch's word in a dark room alone", () => {
+    // Mutation caught: the room's condition not handed on to the hatch.
+    const glows = (condition: RoomSpec["condition"]) =>
+      buildRoomMesh({ ...galleryRoom(), condition }, LOOK)
+        .movers.filter((m) => m.key === ESCAPE_KEY && m.part === "wing")
+        .some((m) => all(m.mesh).some((v) => v.flag === FLAG.emissive));
+    expect(
+      (["clean", "construction", "dim", "derelict"] as const).map(glows),
+    ).toEqual([false, false, false, true]);
+  });
+
   it("hangs no lamp panel in the airlock, whose iris light is its lamp, and winds its whole shell and ring (M3 C24)", () => {
     // Mutation caught: the airlock's zone hanging a rectangular lamp panel
     // under its iris light, or a ring piece or shell face wound the wrong
@@ -411,6 +456,36 @@ describe("buildRoomMesh's hero movers", () => {
     expect(new Set(wings.map((m) => m.key))).toEqual(
       new Set(boxes.map(boxKey)),
     );
+  });
+});
+
+describe("buildRoomMesh's prop movers", () => {
+  it("lists the hoverboard, the flying cloud and each lit blade once, keyed by its place in the room", () => {
+    // Mutation caught: a prop mover not emitted (the prop would just be
+    // missing), emitted twice, keyed by the wrong index or list, or a
+    // blade without the slot of its slow pulse.
+    const room = heroHallRoom();
+    const boards = room.heroes.flatMap((h, i) =>
+      h.kind === "hoverboard" || h.kind === "flying-cloud"
+        ? [poseKey("heroes", i)]
+        : [],
+    );
+    const blades = room.curios.flatMap((c, i) =>
+      c.kind === "light-sword" && c.variant > 0 ? [poseKey("curios", i)] : [],
+    );
+    expect(boards).toHaveLength(2);
+    expect(blades).toHaveLength(2);
+    const { movers } = buildRoomMesh(room, LOOK);
+    const props = movers.filter((m) => m.part === "prop");
+    expect(props.map((m) => m.key)).toEqual([...boards, ...blades]);
+    for (const m of props) {
+      expect(m.mesh.count, m.key).toBeGreaterThan(0);
+      expect(m.bank, m.key).toBe(
+        blades.includes(m.key) ? bankSlot("breathe") : 0,
+      );
+    }
+    for (const m of movers.filter((x) => x.part !== "prop"))
+      expect(m.bank, m.key).toBe(0);
   });
 });
 
@@ -868,14 +943,14 @@ describe("the hangar in the room mesh (M3 C15)", () => {
     // Mutation caught: the hangar's structure (or its stripe skip) built
     // for every deck. The count is the plain deck's static triangles,
     // first taken at c0799a87, the commit before the hangar was drawn, and
-    // taken again at GAME_VERSION 4, which moved the deck's seeds.
+    // taken again at GAME_VERSION 5, which moved the deck's seeds.
     const room = generateDeck(CANNED_DECK, 1);
     expect(room.hangar).toBeUndefined();
     const mesh = buildRoomMesh(room, LOOK).static;
     for (const v of all(mesh))
       expect(v.pos[1]).toBeLessThanOrEqual(room.ceiling + EPS);
     expect(room.ceiling).toBe(4);
-    expect(mesh.count / 3).toBe(2052);
+    expect(mesh.count / 3).toBe(2054);
   });
 });
 
@@ -1082,19 +1157,20 @@ describe("the look's seams on the room shell only", () => {
     const hatch = flagsOf(buildInteriorMesh("outer-hatch", 0, LOOK));
     expect(hatch).toContain(FLAG.lit);
 
-    // The movers of heroes and fittings: a police box's leaves, the rotor.
+    // The movers of heroes, curios and fittings: a police box's leaves, the
+    // rotor, and the props that move (a board, a cloud, a lit blade).
     for (const room of [heroHallRoom(), consoleRoom(), airlock()]) {
       const { movers } = buildRoomMesh(room, LOOK);
       const own = movers.filter(
-        (m) => m.key.startsWith("box:") || m.part === "rotor",
+        (m) =>
+          m.key.startsWith("box:") || m.part === "rotor" || m.part === "prop",
       );
-      for (const m of own) expect(flagsOf(m.mesh)).not.toContain(FLAG.shell);
+      for (const m of own)
+        expect(flagsOf(m.mesh), m.key).not.toContain(FLAG.shell);
     }
-    expect(
-      buildRoomMesh(heroHallRoom(), LOOK).movers.some((m) =>
-        m.key.startsWith("box:"),
-      ),
-    ).toBe(true);
+    const heroMovers = buildRoomMesh(heroHallRoom(), LOOK).movers;
+    expect(heroMovers.some((m) => m.key.startsWith("box:"))).toBe(true);
+    expect(heroMovers.some((m) => m.part === "prop")).toBe(true);
 
     // The decor (pipes among it), found in the static mesh by its floats.
     let decor = 0;

@@ -1382,8 +1382,8 @@ test("two browsers co-edit one engram and the save lands once", async ({
   await signIn(pageA);
   await signIn(pageB, PEER, PEER_PASSWORD);
 
-  // "Tide Tables" is a fixture engram (permalink tide-tables) nothing else in
-  // the suite mutates, so this test owns its content. The copy under edit is
+  // "Tide Tables" is a fixture engram (permalink tide-tables) that only this
+  // test and the next one change, one after the other. The copy under edit is
   // the scratch one `run-smoke.sh` made; the checked-in fixture is untouched.
   await openEngram(pageA, "Tide Tables");
   await pageA.getByRole("link", { name: "Edit" }).click();
@@ -1454,6 +1454,40 @@ test("two browsers co-edit one engram and the save lands once", async ({
 
   await contextA.close();
   await contextB.close();
+});
+
+test("a lost network is said while somebody edits, and the text is saved after it", async ({
+  page,
+  context,
+}) => {
+  await openEngram(page, "Tide Tables");
+  await page.getByRole("link", { name: "Edit" }).click();
+  const editor = page.getByRole("textbox", { name: "Engram source" });
+  await expect(editor).toBeVisible();
+  await expect(presence(page)).toBeVisible();
+  // To the document's end, as in the journey above, and before the network
+  // goes: the first selection loads the floating bar's chunk.
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ArrowRight");
+
+  // Chromium then holds the frames of the open WebSocket and sends no close
+  // event, as when a laptop loses its Wi-Fi.
+  await context.setOffline(true);
+  const line = `typed without a network ${String(Date.now())}`;
+  await editor.pressSequentially(line);
+  await expect(
+    page.getByText("Offline, kept on this device", { exact: true }),
+  ).toBeVisible({ timeout: 10_000 });
+
+  await context.setOffline(false);
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible({
+    timeout: 20_000,
+  });
+  await page.reload();
+  await expect(editor).toContainText(line);
+  const text = (await editor.textContent()) ?? "";
+  expect(text.split(line).length - 1).toBe(1);
 });
 
 /**

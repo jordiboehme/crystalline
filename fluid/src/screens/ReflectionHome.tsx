@@ -9,14 +9,23 @@
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { BookOpen, ChevronDown, Inbox, Search } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { lastRunSentence, useAutomation } from "../api/automation";
-import { ApiProblem, problemDetail } from "../api/client";
+import {
+  lastRunSentence,
+  runUsageSentence,
+  useAutomation,
+} from "../api/automation";
+import { problemDetail, isMissing } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { removeMember } from "../api/members";
 import type { LoopState } from "../api/automation";
@@ -49,21 +58,23 @@ import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
 import { Avatar } from "../components/ReflectionThreads";
 import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
+import { Marked } from "../components/Marked";
 import { WritePact } from "../components/WritePact";
 import { Loading } from "../components/Loading";
 import { plural, relativeTime } from "../format";
+import { isOpening, useSearchLimit } from "../opened";
 import {
   reflectionPageRoute,
   reflectionReviewRoute,
   reflectionSearchRoute,
 } from "../paths";
 import { useHeadingFocusRequest } from "../focusHeading";
-import {
-  stripHtmlComments,
-  withoutHtmlComments,
-} from "../markdown/htmlComments";
+import { withoutHtmlComments } from "../markdown/htmlComments";
 import { RETIRED_CLASS } from "../lifecycle";
 import { stripIdLines } from "../reflectionText";
+import { modeName, rankedBy, searchedAs } from "../searchWords";
+import { searchTerms, stripSnippetMarkup } from "../snippet";
+import { endingError } from "../keptRead";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { ProblemNotice } from "../components/ProblemNotice";
@@ -73,16 +84,38 @@ const ALERT =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 
 export default function ReflectionHome(): ReactElement {
   const { domain = "" } = useParams();
   const status = useReflectionStatus(domain);
   useHeadingFocusRequest(!status.isPending);
+  // A later read that fails leaves the page with what the last one said.
+  const ending = endingError(status);
   usePageTitle(
-    status.isPending || status.error ? null : `${domain} Reflection`,
+    isMissing(status.error)
+      ? "Not found"
+      : status.isPending || ending
+        ? null
+        : `${domain} Reflection`,
   );
-  if (status.isPending) {
+  if (ending !== null) {
+    // Only a 404 is a wrong address; any other failure is the server's own
+    // words, never dressed up as a missing domain.
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <h1 className="text-display wrap-anywhere">
+          {isMissing(ending) ? "Domain not found" : domain}
+        </h1>
+        {isMissing(ending) ? (
+          <p className="text-sm">{problemDetail(ending)}</p>
+        ) : (
+          <ProblemNotice error={ending} className={ALERT} />
+        )}
+      </div>
+    );
+  }
+  if (status.data === undefined) {
     return (
       <Loading
         label="Loading the Reflection"
@@ -90,32 +123,21 @@ export default function ReflectionHome(): ReactElement {
       />
     );
   }
-  if (status.error) {
-    // Only a 404 is a wrong address; any other failure is the server's own
-    // words, never dressed up as a missing domain.
-    return (
-      <div className="flex flex-col items-start gap-3">
-        <h1 className="text-display">
-          {isMissing(status.error) ? "Domain not found" : domain}
-        </h1>
-        {isMissing(status.error) ? (
-          <p className="text-sm">{problemDetail(status.error)}</p>
-        ) : (
-          <ProblemNotice error={status.error} className={ALERT} />
-        )}
-      </div>
-    );
-  }
   const s = status.data;
   return (
     <div className="flex max-w-3xl flex-col gap-2">
       <p className={RAIL_LABEL}>Reflection</p>
-      <h1 className="text-display">{domain}</h1>
+      <h1 className="text-display wrap-anywhere">{domain}</h1>
       <p className="text-[17px] leading-relaxed text-ink-3">
         Pages that explain this domain to people. Agents keep them in step with
         the engrams; you read, comment and edit.
       </p>
-      <ReflectionStateNotice status={s} />
+      {status.error && <ProblemNotice error={status.error} className={ALERT} />}
+      {s.state !== "on" && (
+        <div className="mt-3">
+          <ReflectionStateNotice status={s} />
+        </div>
+      )}
       {s.state === "on" && (
         <OnHome domain={domain} mayWritePact={atLeast(s.right, "curate")} />
       )}
@@ -155,6 +177,9 @@ function OnHome({
   return (
     <>
       <SearchSection domain={domain} />
+      {tree.isPending && (
+        <Loading compact label="Loading the pages" className="mt-7" />
+      )}
       {tree.error && <ProblemNotice error={tree.error} className={ALERT} />}
       {tree.data && (
         <div className="mt-7 grid gap-3.5 sm:grid-cols-2">
@@ -171,14 +196,24 @@ function OnHome({
           />
         </div>
       )}
-      {summary && <OpenThreads domain={domain} summary={summary} />}
-      {tree.data && <PagesList domain={domain} tree={tree.data} />}
+      {/* After the cards above it, which would push it down a moment later. */}
+      {summary && !tree.isPending && (
+        <OpenThreads domain={domain} summary={summary} />
+      )}
+      {tree.data && (
+        <PagesList
+          domain={domain}
+          tree={tree.data}
+          failed={tree.error !== null}
+        />
+      )}
     </>
   );
 }
 
 const CARD = "rounded-xl border border-hair bg-raised px-[18px] py-4";
-const CARD_TITLE = "flex items-center gap-2 text-[15px] font-semibold text-ink";
+const CARD_TITLE =
+  "flex items-center gap-2 text-[15px] font-semibold wrap-anywhere text-ink";
 const CARD_TEXT = "mt-1 text-[13.5px] leading-normal text-muted";
 
 function PactCard({
@@ -195,7 +230,7 @@ function PactCard({
       aria-hidden="true"
       size={16}
       strokeWidth={1.75}
-      className="text-accent-500"
+      className="mt-[3px] shrink-0 self-start text-accent-500"
     />
   );
   if (tree.pact.exists) {
@@ -266,6 +301,7 @@ function ReviewCard({
   reflect: LoopState | null | undefined;
 }): ReactElement {
   const run = reflect?.last_run ?? null;
+  const used = run === null ? null : runUsageSentence(run);
   return (
     <section className={CARD} aria-label="Review">
       <h2 className={CARD_TITLE}>
@@ -273,7 +309,7 @@ function ReviewCard({
           aria-hidden="true"
           size={16}
           strokeWidth={1.75}
-          className="text-accent-500"
+          className="mt-[3px] shrink-0 self-start text-accent-500"
         />
         <Link to={reflectionReviewRoute(domain)} className={LINK}>
           Review
@@ -309,6 +345,7 @@ function ReviewCard({
           )}
         </p>
       )}
+      {used !== null && <p className={CARD_TEXT}>{used}</p>}
     </section>
   );
 }
@@ -419,9 +456,12 @@ function pageRows(nodes: TreeNode[], folder = ""): PageRow[] {
 function PagesList({
   domain,
   tree,
+  failed,
 }: {
   domain: string;
   tree: ReflectionTree;
+  /** A later read failed, so no page listed does not mean none is written. */
+  failed: boolean;
 }): ReactElement {
   const rows = pageRows(tree.nodes);
   return (
@@ -433,7 +473,7 @@ function PagesList({
         <span className="text-[13px] text-muted">{rows.length}</span>
       </div>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted">No page is written yet.</p>
+        !failed && <p className="text-sm text-muted">No page is written yet.</p>
       ) : (
         <ul aria-label="All pages" className={ROWS}>
           {rows.map((row) => (
@@ -454,7 +494,9 @@ function PagesList({
                   .filter((part) => part !== "")
                   .join(" · ")}
               </span>
-              <span className="text-[13px] text-muted">{row.folder}</span>
+              <span className="text-[13px] wrap-anywhere text-muted">
+                {row.folder}
+              </span>
             </li>
           ))}
         </ul>
@@ -475,10 +517,11 @@ function searchStatus(
   if (ran === null) {
     return null;
   }
-  if (ran !== asked) {
-    return `Asked for ${asked}, ran as ${ran}: the pages are not embedded yet.`;
-  }
-  return `${plural(total, "hit", "hits")}, ranked by ${ran}.`;
+  const hits = plural(total, "hit", "hits");
+  const explained = searchedAs(asked, ran);
+  return explained === null
+    ? `${hits}, ${rankedBy(ran)}.`
+    : `${hits}. ${explained}`;
 }
 
 function SearchSection({ domain }: { domain: string }): ReactElement {
@@ -502,16 +545,39 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
   }
   const fieldId = useId();
   const modeId = useId();
+  const queryClient = useQueryClient();
+  const countsAsSearch = useSearchLimit();
+  const searchKey = reflectionSearchKey(domain, asked, mode, page);
   const search = useQuery({
-    queryKey: reflectionSearchKey(domain, asked, mode, page),
-    queryFn: () => searchReflections(domain, { query: asked, mode, page }),
+    queryKey: searchKey,
+    queryFn: () =>
+      searchReflections(
+        domain,
+        { query: asked, mode, page },
+        // A further page is still the same search.
+        page === 1 &&
+          isOpening(queryClient, searchKey) &&
+          countsAsSearch(searchKey),
+      ),
     enabled: asked.trim() !== "",
+    // The hits stay while another page of the same search loads. The hits of
+    // another search would answer a question nobody asked any more.
+    placeholderData: (previous, before) =>
+      before !== undefined &&
+      hashKey(before.queryKey.slice(0, -1)) === hashKey(searchKey.slice(0, -1))
+        ? previous
+        : undefined,
   });
+  // The page a press on the pager asked for, until it lands or the person
+  // scrolls: only then may the window move.
+  const stepTo = useRef<number | null>(null);
   const go = (
     query: string,
     nextMode: ReflectionSearchMode,
     nextPage: number,
+    step = false,
   ) => {
+    stepTo.current = step ? nextPage : null;
     void navigate(reflectionSearchRoute(domain, query, nextMode, nextPage));
   };
   const answer = search.data;
@@ -519,6 +585,37 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
   const lastPage = answer
     ? Math.max(1, Math.ceil(answer.total / Math.max(answer.limit, 1)))
     : 1;
+  const paging = search.isPlaceholderData;
+  // A page that could not be read still has a way back.
+  const hasPages = answer ? lastPage > 1 || page > 1 : search.error && page > 1;
+  const pager = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const scrolled = () => {
+      stepTo.current = null;
+    };
+    window.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", scrolled);
+    };
+  }, []);
+  // A shorter page draws the buttons higher up, above the window: whoever
+  // pressed one still sees them. A layout effect, so it runs before the
+  // browser's own scroll event for the shorter document.
+  const landed = !paging && !search.isLoading;
+  useLayoutEffect(() => {
+    if (!landed) return;
+    const stepped = stepTo.current === page;
+    stepTo.current = null;
+    const nav = pager.current;
+    // In the window this does nothing, and below it the hits come first.
+    if (
+      stepped &&
+      nav &&
+      nav.getBoundingClientRect().bottom <= window.innerHeight
+    ) {
+      nav.scrollIntoView({ block: "nearest" });
+    }
+  }, [landed, page]);
   // An empty page says one thing: a count beside "No page matches." would
   // contradict it on a page past the last one.
   const status =
@@ -530,7 +627,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
       <form
         role="search"
         aria-label="Search the Reflection"
-        className="flex h-[46px] items-center gap-2.5 rounded-xl border border-hair-strong bg-raised pr-1.5 pl-3.5 shadow-xs focus-within:ring-2 focus-within:ring-accent-600 dark:focus-within:ring-accent-400"
+        className="flex min-h-[46px] flex-wrap items-center gap-x-2.5 rounded-xl border border-hair-strong bg-raised py-1.5 pr-1.5 pl-3.5 shadow-xs focus-within:ring-2 focus-within:ring-accent-600 dark:focus-within:ring-accent-400"
         onSubmit={(event) => {
           event.preventDefault();
           if (draft.trim() !== "") {
@@ -555,7 +652,7 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           onChange={(event) => {
             setDraft(event.target.value);
           }}
-          className="min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-muted"
+          className="min-w-24 flex-1 bg-transparent text-[15px] text-ink outline-none"
         />
         <span className="relative inline-flex shrink-0 items-center text-[12.5px] text-muted">
           <label htmlFor={modeId} className="sr-only">
@@ -571,11 +668,11 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                 go(asked, next, 1);
               }
             }}
-            className={`h-8 cursor-pointer appearance-none rounded bg-transparent pr-5 pl-2 text-[12.5px] text-muted hover:bg-sunken ${FOCUS_RING}`}
+            className={`h-8 cursor-pointer appearance-none rounded bg-transparent pr-5 pl-2 text-[12.5px] text-slate-600 hover:bg-sunken dark:text-muted ${FOCUS_RING}`}
           >
             {REFLECTION_SEARCH_MODES.map((value) => (
               <option key={value} value={value}>
-                {value.charAt(0).toUpperCase() + value.slice(1)}
+                {modeName(value)}
               </option>
             ))}
           </select>
@@ -600,23 +697,36 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
           className="text-sm text-red-800 dark:text-red-200"
         />
       )}
-      {status !== null && (
-        <p className="text-caption text-slate-600 dark:text-slate-300">
-          {status}
-        </p>
+      {(search.isLoading || (paging && !hasPages)) && (
+        <Loading compact label="Searching the Reflection" />
       )}
-      {hits?.length === 0 && (
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          No page matches.
-        </p>
-      )}
+      {/* Always there, so a screen reader hears the answer arrive in it. */}
+      <div role="status" className="empty:sr-only">
+        {status !== null && (
+          <p className="text-caption text-slate-600 dark:text-slate-300">
+            {status}
+            {/* The page that is drawn, so each step is heard once. */}
+            {answer && lastPage > 1 && (
+              <span className="sr-only">
+                {` Page ${String(answer.page)} of ${String(lastPage)}.`}
+              </span>
+            )}
+          </p>
+        )}
+        {/* Not while another page loads, which may well have hits. */}
+        {hits?.length === 0 && !paging && (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No page matches.
+          </p>
+        )}
+      </div>
       {hits && hits.length > 0 && (
         <ul className="flex flex-col gap-3">
           {hits.map((hit, index) => (
             // The rank keeps two hits apart that share a path and have no
             // section id yet; the list is redrawn whole on every answer.
-            // A retired page is still found, faded the way every list in
-            // this app fades a retired row, with the word beside it.
+            // A retired page is still found, set apart the way every list
+            // in this app does it, with the word beside it.
             <li
               key={`${String(index)}:${hit.path}#${hit.section ?? ""}`}
               className={hit.retired ? RETIRED_CLASS : undefined}
@@ -634,39 +744,63 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
                   retired
                 </span>
               )}
-              <p className="text-caption text-slate-600 dark:text-slate-300">
-                {stripHtmlComments(stripIdLines(hit.snippet))}
+              <p
+                className={`text-caption wrap-anywhere ${hit.retired ? "" : "text-slate-600 dark:text-slate-300"}`}
+              >
+                <Marked
+                  text={stripSnippetMarkup(
+                    stripIdLines(hit.snippet),
+                    searchTerms(asked),
+                  )}
+                  highlight={searchTerms(asked)}
+                />
               </p>
             </li>
           ))}
         </ul>
       )}
-      {answer && (lastPage > 1 || page > 1) && (
-        <div className="flex gap-2">
-          {page > 1 && (
-            <button
-              type="button"
-              onClick={() => {
-                // From past the end, back to the last page there is.
-                go(asked, mode, Math.min(page - 1, lastPage));
-              }}
-              className={BUTTON.secondary}
-            >
-              Previous page
-            </button>
+      {hasPages && (
+        <nav
+          ref={pager}
+          aria-label="Pages of the search"
+          className="flex scroll-mt-16 flex-wrap items-center gap-2 text-sm"
+        >
+          {/* Not `disabled`: a press that arrives at an end keeps the focus. */}
+          <button
+            type="button"
+            aria-disabled={page <= 1}
+            onClick={() => {
+              if (page <= 1) return;
+              // From past the end, back to the last page there is.
+              go(
+                asked,
+                mode,
+                answer ? Math.min(page - 1, lastPage) : page - 1,
+                true,
+              );
+            }}
+            className={BUTTON.secondary}
+          >
+            Previous page
+          </button>
+          {answer && page <= lastPage && (
+            <span className="tabular-nums">
+              Page {page} of {lastPage}
+            </span>
           )}
-          {page < lastPage && (
-            <button
-              type="button"
-              onClick={() => {
-                go(asked, mode, page + 1);
-              }}
-              className={BUTTON.secondary}
-            >
-              Next page
-            </button>
-          )}
-        </div>
+          <button
+            type="button"
+            aria-disabled={page >= lastPage}
+            onClick={() => {
+              if (page >= lastPage) return;
+              go(asked, mode, page + 1, true);
+            }}
+            className={BUTTON.secondary}
+          >
+            Next page
+          </button>
+          {paging && <Loading compact label="Searching the Reflection" />}
+        </nav>
       )}
     </div>
   );
@@ -694,7 +828,7 @@ function LeaveDomain({ domain }: { domain: string }): ReactElement {
   return (
     <section
       aria-labelledby="reflection-leave"
-      className="flex flex-col items-start gap-2"
+      className="mt-10 flex flex-col items-start gap-2"
     >
       <h2 id="reflection-leave" className="text-section">
         Membership
@@ -716,9 +850,4 @@ function LeaveDomain({ domain }: { domain: string }): ReactElement {
       )}
     </section>
   );
-}
-
-/** Whether this failure is the server saying there is nothing at that address. */
-function isMissing(error: unknown): boolean {
-  return error instanceof ApiProblem && error.status === 404;
 }

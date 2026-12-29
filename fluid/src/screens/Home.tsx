@@ -13,7 +13,7 @@
 
 import { usePageTitle } from "../usePageTitle";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { ACTIVITY_QUERY_KEY, fetchActivity } from "../api/activity";
@@ -30,21 +30,22 @@ import { CreateDomainDialog } from "../components/CreateDomainDialog";
 import { Loading } from "../components/Loading";
 import { HomeElsewhere } from "../components/ReflectionModeSwitch";
 import { BUTTON, Chip, FOCUS_RING } from "../components/primitives";
-import { formatDay, plural } from "../format";
+import { formatDayLong, plural } from "../format";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, reflectionRoute } from "../paths";
 import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
-import { useWide } from "../useWide";
-import { ProblemNotice } from "../components/ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
+import { useSidebarAnnounces } from "../components/sidebarState";
 
 export default function Home() {
   usePageTitle("Home");
-  const wide = useWide();
+  const sidebarAnnounces = useSidebarAnnounces();
   const { capabilities } = useAuth();
   // Its own, rather than the frame's: the dialog carries everything it needs,
   // so a second mount is one boolean, while threading the frame's state down
   // into a screen would be a prop on every screen for the sake of this one.
   const [creating, setCreating] = useState(false);
+  const newDomain = useRef<HTMLButtonElement | null>(null);
   const listing = useQuery({
     queryKey: DOMAINS_QUERY_KEY,
     queryFn: fetchDomains,
@@ -63,6 +64,14 @@ export default function Home() {
   const reflectionOnly = (reflections.data ?? []).filter(
     (row) => !row.engramsVisible,
   );
+  // As the sidebar (`noReflections` in `Layout.tsx`): "none" waits for the
+  // Reflection listing too, and a failed one counts as none.
+  const noReflections = reflections.data?.length === 0 || reflections.isError;
+
+  const noDomains = listing.data?.domains.length === 0 && !listing.error;
+  const nothing = noDomains && noReflections && reflectionOnly.length === 0;
+  const onlyReflections =
+    noDomains && reflectionOnly.length > 0 && !capabilities.canAdminister;
 
   const recorded = useMemo(
     () => lastRecordedByDomain(activity.data),
@@ -78,66 +87,74 @@ export default function Home() {
         <h1 className="text-display">Home</h1>
       </header>
 
-      <section aria-labelledby="home-domains">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
-          <h2 id="home-domains" className="text-section">
-            Domains
-          </h2>
-          {/*
+      {/*
+        Left out where it would be a heading over nothing: a contributor's
+        domains stand under Reflection. An admin keeps it for "New domain".
+      */}
+      {!onlyReflections && (
+        <section aria-labelledby="home-domains">
+          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
+            <h2 id="home-domains" className="text-section">
+              Domains
+            </h2>
+            {/*
             The primary here for the reason "New engram" is the primary on a
             domain screen: it is the one act this section is about, and it is
             offered only to the session the server would let do it.
           */}
-          {capabilities.canAdminister && (
-            <button
-              type="button"
-              onClick={() => {
-                setCreating(true);
+            {capabilities.canAdminister && (
+              <button
+                ref={newDomain}
+                type="button"
+                onClick={() => {
+                  setCreating(true);
+                }}
+                className={BUTTON.primary}
+              >
+                New domain
+              </button>
+            )}
+          </div>
+          {creating && (
+            <CreateDomainDialog
+              opener={newDomain}
+              onClose={() => {
+                setCreating(false);
               }}
-              className={BUTTON.primary}
-            >
-              New domain
-            </button>
+            />
           )}
-        </div>
-        {creating && (
-          <CreateDomainDialog
-            onClose={() => {
-              setCreating(false);
-            }}
-          />
-        )}
-        {listing.isPending && (
-          <Loading label="Loading domains" subject="the domains" />
-        )}
-        {/*
-          One failure, one announcement. From the medium breakpoint up the
-          sidebar beside this screen reads the same query and is the alert;
-          below it the sidebar is a closed drawer, so this line is.
+          {listing.isPending && (
+            <Loading label="Loading domains" subject="the domains" />
+          )}
+          {/*
+          One failure, one announcement. While the sidebar beside this screen
+          is an open column it reads the same query and is the alert; folded
+          to a rail, or a closed drawer on a phone, it is not, so this line is.
         */}
-        {listing.error && (
-          <ProblemNotice
-            error={listing.error}
-            alert={!wide}
-            className="text-sm text-red-800 dark:text-red-200"
-          />
-        )}
-        {listing.data?.domains.length === 0 && reflectionOnly.length === 0 && (
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            No domains are registered on this instance yet.
-          </p>
-        )}
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {listing.data?.domains.map((domain) => (
-            <li key={domain.name}>
-              <DomainCard
-                domain={domain}
-                lastActivity={recorded.get(domain.name) ?? null}
-              />
-            </li>
-          ))}
-        </ul>
-      </section>
+          {listing.error && (
+            <ProblemNotice
+              error={listing.error}
+              alert={!sidebarAnnounces}
+              className={PROBLEM_BOX}
+            />
+          )}
+          {nothing && (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              No domains are registered on this instance yet.
+            </p>
+          )}
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {listing.data?.domains.map((domain) => (
+              <li key={domain.name}>
+                <DomainCard
+                  domain={domain}
+                  lastActivity={recorded.get(domain.name) ?? null}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {(reflectionOnly.length > 0 || reflections.error) && (
         <section aria-labelledby="home-reflection">
@@ -148,7 +165,7 @@ export default function Home() {
             <ProblemNotice
               error={reflections.error}
               alert={false}
-              className="mb-3 text-sm text-red-800 dark:text-red-200"
+              className={`mb-3 ${PROBLEM_BOX}`}
             />
           )}
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -159,7 +176,7 @@ export default function Home() {
               >
                 {row.state === "elsewhere" ? (
                   <>
-                    <p className="font-medium">{row.domain}</p>
+                    <p className="font-medium wrap-anywhere">{row.domain}</p>
                     <HomeElsewhere url={row.homeUrl} />
                   </>
                 ) : (
@@ -167,7 +184,7 @@ export default function Home() {
                     <Link
                       to={reflectionRoute(row.domain)}
                       {...PREFETCH.reflection}
-                      className="font-medium text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
+                      className="font-medium wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline"
                     >
                       {row.domain}
                     </Link>
@@ -197,7 +214,7 @@ export default function Home() {
           </p>
           <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {listing.data.mounted.map((mounted) => (
-              <li key={mounted.name} className="text-sm">
+              <li key={mounted.name} className="text-sm wrap-anywhere">
                 {mounted.webUrl ? (
                   <a
                     href={mounted.webUrl}
@@ -270,7 +287,7 @@ function DomainCard({
         <Link
           to={domainRoute(domain.name)}
           {...PREFETCH.domain}
-          className="hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
+          className="wrap-anywhere hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
         >
           {domain.name}
         </Link>
@@ -294,7 +311,9 @@ function DomainCard({
         {domain.kind !== null && <Chip>{domain.kind}</Chip>}
       </p>
       {domain.whenToUse.length > 0 ? (
-        <p className="line-clamp-3 text-sm">{domain.whenToUse[0]}</p>
+        <p className="line-clamp-3 text-sm wrap-anywhere">
+          {domain.whenToUse[0]}
+        </p>
       ) : (
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Its MANIFEST carries no routing line yet.
@@ -320,14 +339,14 @@ function DomainDate({
   if (lastActivity !== null) {
     return (
       <p className="mt-auto text-xs text-slate-500 dark:text-slate-400">
-        Last activity {formatDay(lastActivity)}
+        Last activity {formatDayLong(lastActivity)}
       </p>
     );
   }
   if (domain.lastSync !== null) {
     return (
       <p className="mt-auto text-xs text-slate-500 dark:text-slate-400">
-        Synced {formatDay(domain.lastSync)}
+        Synced {formatDayLong(domain.lastSync)}
       </p>
     );
   }
@@ -353,15 +372,14 @@ function ActivityFeed({
     );
   }
   if (error) {
-    return (
-      <ProblemNotice
-        error={error}
-        className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      />
-    );
+    return <ProblemNotice error={error} className={PROBLEM_BOX} />;
   }
-  // The window is the engine's choice, so it is quoted rather than restated.
-  const covered = activity?.timeframe ?? null;
+  // The window is the engine's choice, so it is said as it came, with the
+  // unit as a word.
+  const covered =
+    activity?.timeframe?.replace(/^(\d+)d$/, (_, days: string) =>
+      plural(Number(days), "day", "days"),
+    ) ?? null;
   if (!activity || activity.items.length === 0) {
     // An empty state that says what would fill it, and offers the door: a
     // reader who arrives before anything was written should not have to guess
@@ -380,7 +398,7 @@ function ActivityFeed({
           <Link
             to={domainRoute(firstDomain)}
             {...PREFETCH.domain}
-            className={`mt-1 text-sm text-accent-700 underline underline-offset-2 hover:no-underline dark:text-accent-400 ${FOCUS_RING}`}
+            className={`mt-1 text-sm wrap-anywhere text-accent-700 underline underline-offset-2 hover:no-underline dark:text-accent-400 ${FOCUS_RING}`}
           >
             {`Start in ${firstDomain}`}
           </Link>
@@ -404,7 +422,7 @@ function ActivityFeed({
             <Link
               to={engramRoute(item.domain, item.permalink)}
               {...ENGRAM_PREFETCH}
-              className="flex flex-wrap items-baseline gap-x-3 rounded hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
+              className="flex flex-wrap items-baseline gap-x-3 rounded wrap-anywhere hover:underline focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none"
             >
               <span className="font-medium">{item.title}</span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -417,7 +435,7 @@ function ActivityFeed({
               )}
               {item.recordedAt !== null && (
                 <span className="ml-auto text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  {formatDay(item.recordedAt)}
+                  {formatDayLong(item.recordedAt)}
                 </span>
               )}
             </Link>

@@ -302,6 +302,7 @@ class FakeCrystalline:
             # engine/automation.rs:951 `{domain, loop, run}`; `run` as run_json (:267) shows
             # it: no left_items or due_at_start, an agent's account as `agent`.
             done = report.get("done")
+            used = {"usage": report["usage"]} if "usage" in report else {}
             return {
                 "domain": domain,
                 "loop": loop,
@@ -320,6 +321,7 @@ class FakeCrystalline:
                     "failure_kind": report.get("failure_kind")
                     if outcome == "failed"
                     else None,
+                    **used,
                 },
             }
         raise _Refused(f"unknown command {cmd}")

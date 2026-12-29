@@ -56,9 +56,10 @@ export const INSTANCE_OFFSET_LOCATION = 6;
  * The attribute location of an instance's turn and slot, a `vec2`: x the
  * quarter turns, y the slot, the instance's blink bank (H11, `bankSlot` in
  * `blink.ts`): a hero's kind's bank, 0 (the steady bank) for the static
- * room, the movers and the props. It is kept apart from the offset, never
- * packed into one `vec4`, so a disabled attribute's generic (0, 0, 0, 1)
- * cannot leak a 1 into the turn.
+ * room and the props. A mover is not instanced: it reads the generic value,
+ * whose slot the renderer sets to the mover's own `bank` for its draw. The
+ * pair is kept apart from the offset, never packed into one `vec4`, so a
+ * disabled attribute's generic (0, 0, 0, 1) cannot leak a 1 into the turn.
  */
 export const INSTANCE_TURN_LOCATION = 7;
 
@@ -85,8 +86,10 @@ const TURN_TABLE = [0, 1, 2, 3]
  * and slot at location 7 (`INSTANCE_TURN_LOCATION`). A prop's or a hero's
  * instanced vertex array feeds those once per instance; the static room
  * and the movers leave them disabled, so they read the generic attribute
- * value, which the renderer sets to zero once: offset 0, turn 0 and slot
- * 0, the identity and the steady bank. The slot is the instance's blink
+ * value: offset 0, turn 0 and slot 0, the identity and the steady bank. A
+ * mover carries its own slot (`Mover.bank`, 0 for every mover but a lit
+ * blade): the renderer sets it before each mover's draw and sets it back
+ * to 0 after the last one. The slot is the instance's blink
  * bank (H11), passed on flat as `vSlot` for the fragment shader's blink
  * branch; a way's malfunction is drawn with per-draw uniforms, not
  * instance data. The vertex is turned by `TURNS` (emitted from
@@ -132,15 +135,18 @@ layout(location = 3) in float aLayer;
 layout(location = 4) in vec3 aTint;
 layout(location = 5) in float aFlag;
 layout(location = 6) in vec3 aInstanceOffset;
-// x: quarter turns, y: slot, the blink bank (H11); 0 for the room, the movers
-// and the props
+// x: quarter turns, y: slot, the blink bank (H11); 0 for the room and every
+// steady prop or mover
 layout(location = 7) in vec2 aInstanceTurn;
 uniform mat4 uViewProjection;
 uniform vec3 uModelOffset;
 uniform vec3 uModelPivot;
 uniform float uModelScale;
+// The height over uModelPivot alone, before uModelScale; 1 for everything but
+// a posed prop
+uniform float uModelStretch;
 // (cos, sin) of the turn about uModelPivot's vertical; (1, 0) for everything
-// but a swinging leaf
+// but a swinging leaf or a posed prop
 uniform vec2 uModelYaw;
 // The room's accent (2.7 C8), taken by every tint carrying the accent mark
 uniform vec3 uAccent;
@@ -163,7 +169,7 @@ void main() {
   mat2 yaw = mat2(uModelYaw.x, -uModelYaw.y, uModelYaw.y, uModelYaw.x);
   vec3 local = placed - uModelPivot;
   vec2 turned = yaw * local.xz;
-  vec3 world = uModelPivot + vec3(turned.x, local.y, turned.y) * uModelScale + uModelOffset;
+  vec3 world = uModelPivot + vec3(turned.x, local.y * uModelStretch, turned.y) * uModelScale + uModelOffset;
   vec2 nxz = yaw * (turn * aNormal.xz);
   vWorld = world;
   vNormal = vec3(nxz.x, aNormal.y, nxz.y);
@@ -448,7 +454,9 @@ void main() {
  * Reinhard tone map on the half-float path (scaled by 1.6, so a value of
  * 0.6 maps to itself, darker values are lifted a little, 1 comes out at 0.8
  * and full white is only reached at about 1.67, which leaves the bloom
- * headroom above 1).
+ * headroom above 1). Last comes the flash (`flash.ts`): the picture mixed
+ * with `uFlashTint` by `uFlash`, which at 0 leaves it as it is. It comes
+ * after the tone map and the bloom, so neither makes it brighter.
  */
 export const COMPOSITE_FS = `#version 300 es
 precision highp float;
@@ -457,11 +465,13 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform float uBloomStrength;
 uniform bool uToneMap;
+uniform vec3 uFlashTint;
+uniform float uFlash;
 out vec4 outColour;
 
 void main() {
   vec3 c = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uBloomStrength;
   if (uToneMap) c = c * 1.6 / (1.0 + c);
-  outColour = vec4(clamp(c, 0.0, 1.0), 1.0);
+  outColour = vec4(mix(clamp(c, 0.0, 1.0), uFlashTint, uFlash), 1.0);
 }
 `;

@@ -13,7 +13,7 @@ overrides:
   "dompurify@<3.5.1": ^3.5.1
   # GHSA-238p-pmpm-9mq7: mermaid 12.2 allows katex ^0.18.0, keep it at the fixed release.
   # One copy for the whole app: mermaid and micromark-extension-math use the
-  # KaTeX the reader sets math with (0.19.1).
+  # KaTeX the reader sets math with (0.19.4).
   "katex@<0.19.1": ^0.19.1
   # GHSA-g3hv-75wg-m249: eslint, @eslint/config-array and typescript-estree ask for
   # minimatch ^10 (eslint 10.14 asks ^10.2.6), and no 10.x release has the fix
@@ -28,8 +28,3 @@ overrides:
   # GHSA-rfgr-cjwv-66j6: @hey-api/openapi-ts (build time only) resolves semver 7.8.4,
   # the fix is in 7.8.6, in the same major.
   "semver@>=7.0.0 <7.8.6": ^7.8.6
-minimumReleaseAgeExclude:
-  - "@tanstack/react-virtual@3.15.0"
-  - "@tanstack/virtual-core@3.21.0"
-  - prettier@3.10.3
-  - vite@8.4.3

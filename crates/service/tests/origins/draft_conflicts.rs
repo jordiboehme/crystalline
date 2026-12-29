@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::origin::{draft, engram, manifest, manifest_sharing_direct, mirror, reviewing_domain};
 use crate::support::{MockProvider, sha256_hex};
 use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_remote::ops::DiscardTarget;
 use crystalline_remote::provider::ProposalState;
 use crystalline_remote::state::{
@@ -27,7 +27,6 @@ use crystalline_service::engine::{
 use crystalline_service::overlay_journal::{self, ConvergenceRecord};
 use crystalline_service::params::{EditParams, MoveParams, ReadParams, WriteParams};
 use crystalline_service::{Engine, Scope};
-use tokio::sync::Mutex;
 
 use DraftConflictKind::{AddAdd, AddressTaken, DeleteEdit, EditDelete, EditEdit, UnknownStart};
 
@@ -485,7 +484,7 @@ impl Team {
     /// `edit` applied, and `store`.
     fn engine_over(
         &self,
-        store: Arc<Mutex<dyn Store>>,
+        store: Arc<StoreLock<dyn Store>>,
         edit: impl FnOnce(&mut GlobalConfig),
     ) -> Engine {
         let config_path = self.tmp.path().join("config.yaml");
@@ -631,8 +630,8 @@ async fn a_conflict_survives_a_rebuild() {
     // A fresh index, restored from the journal: the tombstone's row is filled from
     // the base as it is now, which is bob's text, and still reads as hers to
     // settle, because the record says what she deleted.
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let rebuilt = t.engine_over(store, |_| {});
     rebuilt.sync(None).await.unwrap();
     assert_eq!(
@@ -1025,8 +1024,8 @@ async fn a_domain_with_no_origin_has_no_conflicts_and_no_error() {
     let mut entry = DomainEntry::file(dir);
     entry.review = Some(ReviewMode::Overlay);
     config.domains.insert("solo".to_string(), entry);
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let eng = Engine::new(store, config, None, None)
         .with_state_dir(tmp.path().join("state"))
         .with_origins_dir(tmp.path().join("origins"));
@@ -1956,8 +1955,8 @@ async fn two_peer_edits_in_a_row_both_merge_and_survive_a_rebuild() {
     }
     assert_eq!(t.conflicts("alice").await, vec![]);
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let rebuilt = t.engine_over(store, |_| {});
     rebuilt.sync(None).await.unwrap();
     assert_eq!(

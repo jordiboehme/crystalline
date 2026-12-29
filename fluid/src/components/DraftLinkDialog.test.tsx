@@ -10,7 +10,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -74,16 +74,24 @@ describe.each([
     await user.click(
       await screen.findByRole("button", { name: "Create link" }),
     );
-    await waitFor(() => {
-      expect(screen.getByTestId("minted-link")).toHaveTextContent(
-        "/draft/dl_secret",
-      );
+    const link = await screen.findByRole("textbox", {
+      name: "Link to this draft",
     });
+    expect((link as HTMLInputElement).value).toMatch(/\/draft\/dl_secret$/);
+    expect(link).toHaveFocus();
     expect(
-      screen.getByText(
-        "Copy this link now. It is readable here and never again.",
-      ),
+      screen.getByText("Copy it now. It is not shown again."),
     ).toBeInTheDocument();
+    const written = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    await user.click(screen.getByRole("button", { name: "Copy the link" }));
+    expect(written).toHaveBeenCalledWith(
+      expect.stringMatching(/\/draft\/dl_secret$/),
+    );
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue(/dl_secret/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Create link" })).toHaveFocus();
   });
 
   it("names who is holding a link and takes it back", async () => {
@@ -138,5 +146,28 @@ describe.each([
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "you are not holding a draft at that path in this domain",
     );
+  });
+});
+
+describe("the links of a draft that could not be read again", () => {
+  it("does not say nobody holds one", async () => {
+    apiMock.mockResolvedValue([]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <DraftLinkDialog domain="team" path="plan.md" onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Nobody is holding a link to this draft.");
+
+    apiMock.mockRejectedValue(new ApiProblem(500, "internal", "no links"));
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Nobody is holding a link to this draft."),
+    ).toBeNull();
   });
 });

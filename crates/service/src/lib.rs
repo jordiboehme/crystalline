@@ -32,6 +32,7 @@ pub mod logging;
 pub mod mcp;
 pub mod mcp_gate;
 pub(crate) mod mcp_skills;
+pub mod metrics;
 pub mod remote_ctl;
 pub mod route;
 pub mod runs_in;
@@ -48,6 +49,7 @@ pub use crystalline_identity::scope;
 pub use crystalline_rest as rest;
 pub mod stub;
 mod tool_schema;
+mod tool_usage;
 #[cfg(feature = "fluid-ui")]
 pub mod ui;
 pub mod update;
@@ -88,6 +90,7 @@ pub use client::{
     virtual_routing_bullets,
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
+pub use crystalline_engine::config_read::load_yaml_without_values;
 pub use crystalline_engine::engine::{
     BackupChoice, ConfirmedTakeover, ConvergenceReport, Engine, EngineError, HistoryPage,
     OVERLAY_NEEDS_IDENTITY, REMOTE_APPLY_REFUSAL, REVIEW_NO_STACKING, RenameStep, SectionAuthors,

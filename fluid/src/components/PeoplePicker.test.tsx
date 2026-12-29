@@ -20,6 +20,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 import { TOO_MANY_SEARCHES, unavailableReason } from "./PeoplePicker";
 
@@ -427,6 +428,9 @@ describe("invite links in the members card", () => {
     expect(
       within(card).queryByRole("group", { name: "Invite link" }),
     ).toBeNull();
+    expect(
+      within(card).getByRole("heading", { name: "Invite links" }),
+    ).toHaveFocus();
   });
 
   it("lists only the caller's own pending links to this domain, with revoke", async () => {
@@ -458,6 +462,114 @@ describe("invite links in the members card", () => {
         ),
       ).toBe(true);
     });
+    // The row can go, so the focus is not left on its button.
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("heading", { name: "Invite links" }),
+      ).toHaveFocus();
+    });
+  });
+
+  it("keeps every link that was made until Done or its own revoke", async () => {
+    let next = 20;
+    let invites: ReturnType<typeof inviteFixture>[] = [];
+    const revoked = (id: number) => () => {
+      invites = invites.filter((invite) => invite.id !== id);
+    };
+    serveInvites({
+      "/invites": (_path, init) => {
+        if (init?.method !== "POST") return { sign_in: "local", invites };
+        const id = next++;
+        const invite = inviteFixture({ id, label: "for ann" });
+        invites = [invite, ...invites];
+        return {
+          invite,
+          token: "x",
+          link: `/invite#cin_${String(id)}`,
+          relative: true,
+        };
+      },
+      "/invites/20": revoked(20),
+      "/invites/21": revoked(21),
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    for (const id of [20, 21]) {
+      await userEvent.click(
+        await within(card).findByRole("button", {
+          name: "Make an invite link",
+        }),
+      );
+      await userEvent.click(
+        within(card).getByRole("button", { name: "Make link" }),
+      );
+      await within(card).findByDisplayValue(new RegExp(`cin_${String(id)}`));
+    }
+    expect(within(card).getByDisplayValue(/cin_20/)).toBeVisible();
+    expect(
+      within(card).getByRole("group", {
+        name: "Invite link (for ann, link 21)",
+      }),
+    ).toBeVisible();
+
+    await userEvent.click(
+      await within(card).findByRole("button", {
+        name: "Revoke for ann (link 20)",
+      }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm revoke of link 20" }),
+    );
+    await waitFor(() => {
+      expect(within(card).queryByDisplayValue(/cin_20/)).toBeNull();
+    });
+    expect(within(card).getByDisplayValue(/cin_21/)).toBeVisible();
+    await userEvent.click(within(card).getByRole("button", { name: "Done" }));
+    expect(within(card).queryByDisplayValue(/cin_21/)).toBeNull();
+  });
+
+  it("leaves the focus in the question of another link when a revoke answers", async () => {
+    let invites = [inviteFixture(), inviteFixture({ id: 8, label: "second" })];
+    const held = heldAnswer();
+    serveInvites({
+      "/invites": () => ({ sign_in: "local", invites }),
+      "/invites/7": async () => {
+        await held.answer;
+        invites = invites.filter((invite) => invite.id !== 7);
+      },
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await within(card).findByRole("list", { name: "Your pending links" });
+    for (const name of [
+      "Revoke for ann (link 7)",
+      "Confirm revoke of link 7",
+      "Revoke second (link 8)",
+    ]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(
+        within(card).queryByRole("button", { name: "Revoke for ann (link 7)" }),
+      ).toBeNull();
+    });
+    expect(
+      within(card).getByRole("button", { name: "Confirm revoke of link 8" }),
+    ).toHaveFocus();
+  });
+
+  it("gives the focus back to its button when the form is cancelled", async () => {
+    serveInvites({ "/invites": () => ({ sign_in: "local", invites: [] }) });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await userEvent.click(
+      await within(card).findByRole("button", { name: "Make an invite link" }),
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(
+      within(card).getByRole("button", { name: "Make an invite link" }),
+    ).toHaveFocus();
   });
 
   it("has a plain button for a link and says the server's refusal", async () => {

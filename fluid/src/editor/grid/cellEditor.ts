@@ -55,7 +55,7 @@ import { hidesIdLines, pageHidesComments } from "../hiddenIdLines";
 import { canonical, markSegment, stepVisible, viewAtoms } from "../marks/caret";
 import { deletionOutcome } from "../marks/deleteCheck";
 import { judgedElsewhere, keptWhole } from "../marks/deleting";
-import { documentLanguage, editorHighlight } from "../setup";
+import { clearOfStickyBars, documentLanguage, editorHighlight } from "../setup";
 import { formatGate, formatKeymap, pendingFormat } from "../marks/formatting";
 import { marksOnEditLine } from "../marks/mode";
 import { budgetOf, isReadTo, parsedTo, pressDeadline } from "../marks/parse";
@@ -1143,6 +1143,7 @@ export function mountCellEditor(
         cellSearchKeys,
       ]),
       cellPresence,
+      clearOfStickyBars,
       documentLanguage,
       // The formats drawn as main draws them (bold, italic, code, links):
       // with the marks hidden, the style is the only sign of a format.

@@ -58,8 +58,8 @@ describe("the kept texts api module", () => {
 
   it("reads one kept text by id", async () => {
     apiMock.mockResolvedValueOnce({ domain: "eng", ...entry(), text: "x" });
-    const kept = await fetchKeptText("eng", "3f9a1c2b7d4e");
-    expect(apiMock).toHaveBeenCalledWith("/domains/eng/kept/3f9a1c2b7d4e");
+    const kept = await fetchKeptText("eng", "3f9a1c2b7d4e", false);
+    expect(apiMock).toHaveBeenCalledWith("/domains/eng/kept/3f9a1c2b7d4e", {});
     expect(kept.text).toBe("x");
   });
 

@@ -144,3 +144,38 @@ describe("the editor's face", () => {
     rawView.destroy();
   });
 });
+
+describe("the caret under the sticky bars", () => {
+  it("is scrolled clear of the formatting toolbar", () => {
+    const page = document.createElement("div");
+    const toolbar = document.createElement("div");
+    toolbar.setAttribute("role", "toolbar");
+    toolbar.setAttribute("aria-label", "Formatting");
+    toolbar.getBoundingClientRect = () => new DOMRect(0, 56, 600, 45);
+    const parent = document.createElement("div");
+    page.append(toolbar, parent);
+    document.body.append(page);
+    const view = new EditorView({ state: open("text"), parent });
+    const covered = view.state
+      .facet(EditorView.coveredMargins)
+      .map((margin) => margin(view));
+    // The bar itself: a margin of an element inside a box that scrolls is
+    // dropped once that box is passed, as in a cell of a wide table.
+    const margin = covered.find((at) => at?.elt === toolbar);
+    expect(margin?.top).toBe(101);
+    view.destroy();
+    page.remove();
+  });
+
+  it("names its own box where no toolbar covers it", () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({ state: open("text"), parent });
+    const covered = view.state
+      .facet(EditorView.coveredMargins)
+      .map((margin) => margin(view)?.elt);
+    expect(covered).toContain(view.dom);
+    view.destroy();
+    parent.remove();
+  });
+});

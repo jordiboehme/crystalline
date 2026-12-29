@@ -11,7 +11,8 @@
  * sentence for a refused link is shown.
  */
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +25,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -157,6 +159,31 @@ describe("the invites page", () => {
     expect(await listFor("Expired")).toHaveTextContent("old");
   });
 
+  it("says who made a link under its name on a phone, and the time under the day", async () => {
+    serve();
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    expect(
+      within(pending).getByRole("columnheader", { name: "Made by" }),
+    ).toHaveClass("max-sm:hidden");
+    const [name, , madeBy, expires] = within(pending).getAllByRole("cell");
+    expect(madeBy).toHaveClass("max-sm:hidden", "wrap-anywhere");
+    // One of the two is drawn at any width, so it is read once.
+    expect(name?.lastElementChild).toHaveTextContent(
+      `by ${madeBy?.textContent ?? "nobody"}`,
+    );
+    expect(name?.lastElementChild).toHaveClass("sm:hidden");
+    const [day, time] = expires?.querySelectorAll("span span") ?? [];
+    expect(expires?.firstElementChild).toHaveClass("whitespace-nowrap");
+    expect(day).toHaveTextContent(/^\d{4}-\d\d-\d\d$/);
+    expect(time).toHaveTextContent(/^\d\d:\d\d$/);
+    expect(time).toHaveClass("@max-lg:block");
+    const used = await listFor("Used");
+    const usedBy = within(used).getAllByText(/^by/)[1];
+    expect(usedBy).toHaveTextContent("by nina");
+    expect(usedBy).toHaveClass("wrap-anywhere");
+  });
+
   it("makes a link for a private domain and shows it once", async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>(() =>
       Promise.resolve(),
@@ -212,6 +239,17 @@ describe("the invites page", () => {
     );
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     expect(screen.queryByDisplayValue(/cin_secret/)).toBeNull();
+  });
+
+  it("keeps the label that was sent until the answer", async () => {
+    serve("local", () => new Promise<never>(() => {}));
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const label = screen.getByLabelText("Label");
+    await userEvent.type(label, "for Ida{Enter}");
+    await waitFor(() => {
+      expect(label).toHaveAttribute("readonly");
+    });
   });
 
   it("completes a relative link with this page's origin", async () => {
@@ -300,6 +338,41 @@ describe("the invites page", () => {
       ).toHaveFocus();
     });
   });
+
+  it("leaves the focus in the question of another link when a revoke answers", async () => {
+    let listed = [
+      invite({ id: 4, label: "for Pia" }),
+      invite({ id: 5, label: "for Ada" }),
+    ];
+    const held = heldAnswer();
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({ invites: listed, sign_in: "local" }),
+        "/invites/4": async () => {
+          await held.answer;
+          listed = listed.filter((one) => one.id !== 4);
+        },
+      }),
+    );
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    for (const name of [
+      "Revoke for Pia (link 4)",
+      "Confirm revoke of link 4",
+      "Revoke for Ada (link 5)",
+    ]) {
+      await userEvent.click(within(pending).getByRole("button", { name }));
+    }
+    held.release();
+    await screen.findByText("Revoked for Pia.");
+    expect(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 5" }),
+    ).toHaveFocus();
+  });
+
   it("shows only the link being revoked as pending", async () => {
     apiMock.mockImplementation(
       answersFor({
@@ -333,5 +406,320 @@ describe("the invites page", () => {
     expect(
       within(pending).getByRole("button", { name: "Revoke b (link 5)" }),
     ).toHaveAttribute("aria-disabled", "false");
+  });
+});
+
+describe("the answer stands where the person asked", () => {
+  it("a refused invite link says so in its form", async () => {
+    serve("local", () => {
+      throw new ApiProblem(409, "Conflict", "the account limit is reached");
+    });
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const form = screen.getByRole("region", { name: "Make an invite link" });
+    const label = within(form).getByLabelText("Label");
+    await userEvent.type(label, "for ada");
+    const make = within(form).getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "the account limit is reached",
+    );
+    expect(label).toHaveValue("for ada");
+    expect(make).toHaveFocus();
+  });
+
+  it("a new link is shown with the form, and Done gives the focus back", async () => {
+    serve("local", made("/invite#cin_secret", true));
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const form = screen.getByRole("region", { name: "Make an invite link" });
+    const make = within(form).getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    await within(form).findByRole("group", { name: "Invite link" });
+    expect(within(form).getByText("Made an invite link.")).toBeVisible();
+    await userEvent.click(within(form).getByRole("button", { name: "Done" }));
+    expect(make).toHaveFocus();
+    expect(screen.queryByText("Made an invite link.")).toBeNull();
+  });
+
+  it("a refused revoke says so under its row, a done one above the lists", async () => {
+    let refused = true;
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({
+          invites: invites().filter((row) => refused || row.id !== 4),
+          sign_in: "local",
+        }),
+        "/invites/4": () => {
+          if (refused)
+            throw new ApiProblem(500, "internal", "the disk is full");
+          return undefined;
+        },
+      }),
+    );
+    renderApp("/admin/invites");
+    const pending = await listFor("Pending");
+    const revoke = within(pending).getByRole("button", {
+      name: "Revoke for Pia (link 4)",
+    });
+    await userEvent.click(revoke);
+    await userEvent.click(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 4" }),
+    );
+    const alert = await within(pending).findByRole("alert");
+    expect(alert).toHaveTextContent("the disk is full");
+    expect(revoke.closest("tr")?.nextElementSibling).toContainElement(alert);
+
+    refused = false;
+    await userEvent.click(revoke);
+    await userEvent.click(
+      within(pending).getByRole("button", { name: "Confirm revoke of link 4" }),
+    );
+    const list = screen.getByRole("region", { name: "Invite links" });
+    const said = await within(list).findByText("Revoked for Pia.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The row is gone and the answer is still there, before the lists.
+    await screen.findByText("No pending links.");
+    expect(
+      said.compareDocumentPosition(await listFor("Pending")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
+describe("a shown link and an answer stay with what they are about", () => {
+  /** A server that keeps its links, with switches for what goes wrong. */
+  function live() {
+    const state = {
+      rows: invites(),
+      broken: false,
+      refuse: false,
+      next: 10,
+      revoke: (): unknown => undefined,
+    };
+    const drop = (id: number) => async () => {
+      await state.revoke();
+      state.rows = state.rows.filter((row) => row.id !== id);
+    };
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": (_path, init) => {
+          if (init?.method === "POST") {
+            if (state.refuse) {
+              throw new ApiProblem(409, "Conflict", "the limit is reached");
+            }
+            const id = state.next++;
+            const { label } = JSON.parse(init.body as string) as {
+              label: string | null;
+            };
+            const row = invite({ id, label });
+            state.rows = [row, ...state.rows];
+            return {
+              invite: row,
+              token: "x",
+              link: `https://kb.example.com/invite#cin_${String(id)}`,
+              relative: false,
+            };
+          }
+          if (state.broken) {
+            throw new ApiProblem(422, "broken", "the list is broken");
+          }
+          return { invites: state.rows, sign_in: "local" };
+        },
+        "/invites/4": drop(4),
+        "/invites/10": drop(10),
+      }),
+    );
+    return state;
+  }
+
+  function readAgain() {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+  }
+
+  async function revoke(name: string, id: number) {
+    await userEvent.click(await screen.findByRole("button", { name }));
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: `Confirm revoke of link ${String(id)}`,
+      }),
+    );
+  }
+
+  it("two links stay apart, and a revoke or Done takes only its own", async () => {
+    live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    await screen.findByDisplayValue(/cin_10/);
+    await userEvent.click(make);
+    await screen.findByDisplayValue(/cin_11/);
+    const second = screen.getByRole("group", { name: "Invite link (link 11)" });
+    expect(
+      screen.getByRole("group", { name: "Invite link (link 10)" }),
+    ).toBeVisible();
+    await revoke("Revoke link 10", 10);
+    await screen.findByText("Revoked link 10.");
+    expect(screen.queryByDisplayValue(/cin_10/)).toBeNull();
+    expect(screen.getByDisplayValue(/cin_11/)).toBeVisible();
+    await userEvent.click(within(second).getByRole("button", { name: "Done" }));
+    expect(screen.queryByDisplayValue(/cin_11/)).toBeNull();
+  });
+
+  it("Done leaves a refusal that came after the link", async () => {
+    const state = live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    await userEvent.click(make);
+    const shown = await screen.findByRole("group", { name: "Invite link" });
+    state.refuse = true;
+    await userEvent.click(make);
+    await screen.findByRole("alert");
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("the limit is reached");
+  });
+
+  it("a refused revoke is said above the lists when its row is not shown", async () => {
+    const state = live();
+    let fail: () => void = () => undefined;
+    state.revoke = () =>
+      new Promise((_resolve, reject) => {
+        fail = () => {
+          reject(new ApiProblem(409, "Conflict", "it is used"));
+        };
+      });
+    renderApp("/admin/invites");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "revoked");
+    act(() => {
+      fail();
+    });
+    const list = screen.getByRole("region", { name: "Invite links" });
+    expect(await within(list).findByRole("alert")).toHaveTextContent(
+      "for Pia: it is used",
+    );
+  });
+
+  it("two links with one label are told apart by their numbers", async () => {
+    live();
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    const make = screen.getByRole("button", { name: "Make link" });
+    for (const id of [10, 11]) {
+      await userEvent.type(screen.getByLabelText("Label"), "for Pia");
+      await userEvent.click(make);
+      await screen.findByDisplayValue(new RegExp(`cin_${String(id)}`));
+    }
+    for (const id of [10, 11]) {
+      const box = screen.getByRole("group", {
+        name: `Invite link (for Pia, link ${String(id)})`,
+      });
+      expect(
+        within(box).getByDisplayValue(new RegExp(`cin_${String(id)}`)),
+      ).toBeVisible();
+    }
+  });
+
+  it("a refused revoke goes when other links are shown", async () => {
+    const state = live();
+    state.revoke = () => {
+      throw new ApiProblem(409, "Conflict", "the revoke was refused");
+    };
+    renderApp("/admin/invites");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await screen.findByRole("alert");
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "revoked");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "current");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("links, answers and typed text survive a list that changes or fails", async () => {
+    const state = live();
+    state.revoke = () => {
+      throw new ApiProblem(409, "Conflict", "the revoke was refused");
+    };
+    renderApp("/admin/invites");
+    await listFor("Pending");
+    await userEvent.click(screen.getByRole("button", { name: "Make link" }));
+    await screen.findByDisplayValue(/cin_10/);
+    await userEvent.type(screen.getByLabelText("Label"), "typed");
+    await revoke("Revoke for Pia (link 4)", 4);
+    await screen.findByRole("alert");
+    const survives = () => {
+      expect(screen.getByDisplayValue(/cin_10/)).toBeVisible();
+      expect(screen.getByLabelText("Label")).toHaveValue("typed");
+      expect(screen.getByText(/the revoke was refused/)).toBeVisible();
+    };
+    state.rows = [invite({ id: 30, label: "new" }), ...state.rows];
+    readAgain();
+    await screen.findByText("new");
+    survives();
+    // Its row goes away: the answer moves above the lists.
+    state.rows = state.rows.filter((row) => row.id !== 4);
+    readAgain();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Revoke for Pia (link 4)" }),
+      ).toBeNull();
+    });
+    survives();
+    state.broken = true;
+    readAgain();
+    await screen.findByText("the list is broken");
+    survives();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a failed read on the invites page", () => {
+  function serveBroken(routes: Record<string, Answer>) {
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () =>
+          meResponse({ user: userFixture({ name: "root", role: "admin" }) }),
+        "/domains": domains,
+        "/invites": () => ({ invites: [], sign_in: "local" }),
+        ...routes,
+      }),
+    );
+  }
+
+  it("is not an empty list", async () => {
+    serveBroken({ "/invites": broken });
+    renderApp("/admin/invites");
+
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText("No pending links.")).toBeNull();
+    expect(screen.queryByText("No link has been used yet.")).toBeNull();
+  });
+
+  it("says why no domain is on offer", async () => {
+    serveBroken({ "/domains": broken });
+    renderApp("/admin/invites");
+
+    // In words only: the open sidebar has the alert (`sidebarState.test.tsx`).
+    expect(
+      await screen.findByText("The domains could not be read.", {}, LATE),
+    ).not.toHaveAttribute("role");
   });
 });

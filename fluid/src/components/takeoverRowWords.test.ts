@@ -8,6 +8,7 @@ import type {
 } from "../api/reflectionTakeover";
 import { countsOf, lineOf } from "./takeoverRowWords";
 import type { LineState } from "./takeoverRowWords";
+import { stepWords } from "./takeoverWords";
 
 const OLD = "https://old.example.com";
 
@@ -192,5 +193,45 @@ describe("the line of a row", () => {
         check: { state: "passed", preview: PREVIEW },
       }).chip?.text,
     ).toBe("Ready");
+  });
+});
+
+describe("an evolve move", () => {
+  const evolve = (state: Partial<LineState>) =>
+    lineOf({ ...IDLE, ...state }, "evolve");
+  const at = (step: ReflectionTakeover["step"]) =>
+    evolve({ takeover: { ...TAKEOVER, step } });
+
+  it("an evolve move has words of its own", () => {
+    const says = Object.fromEntries(
+      (
+        ["changing_home", "waiting_merge", "done", "declined", null] as const
+      ).map((step) => {
+        const words = stepWords(step, "evolve");
+        return [words.chip, words.says];
+      }),
+    );
+    expect(says).toEqual({
+      "Changing the home":
+        "This server becomes the evolve home. The change must be on GitHub and on this server.",
+      "Waiting for the merge":
+        "The new evolve home is in a pull request. Evolve runs here after the merge.",
+      Done: "Evolve runs here now. Point your evolve runner at this server.",
+      Ended: "The last move ended. This server did not become the evolve home.",
+      "Not known": "The server cannot read how the last move ended.",
+    });
+    expect(at("done").fact).toEqual({
+      text: "Point your evolve runner here.",
+      cut: true,
+    });
+  });
+
+  it("says why it was not sent", () => {
+    expect(evolve({ unsent: "home_here" }).fact?.text).toBe(
+      "No other server is the evolve home of this domain now.",
+    );
+    expect(evolve({ unsent: "unread" }).fact?.text).toBe(
+      "The server could not say where the move stands.",
+    );
   });
 });

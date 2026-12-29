@@ -1953,7 +1953,10 @@ impl Engine {
     }
 
     /// The review screen's data: open threads split by who they wait on,
-    /// grouped by reflection, oldest first, and the queue's first page.
+    /// grouped by reflection, oldest first, and the queue's first page. Each
+    /// thread's `anchor.heading` is the heading of its section, null for the
+    /// introduction, the whole page and a section that is gone: the screen
+    /// has no page text to find it in.
     pub async fn reflection_review(
         &self,
         domain: &str,
@@ -1965,6 +1968,7 @@ impl Engine {
         let mut people: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         let mut agent: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         let mut titles: HashMap<String, String> = HashMap::new();
+        let mut sections: HashMap<&str, Vec<r::Section>> = HashMap::new();
         let threads = self.all_threads(&access).await?;
         for (path, thread, text) in &threads {
             if thread.status != ThreadStatus::Open {
@@ -1977,11 +1981,17 @@ impl Engine {
                 Waiting::People => &mut people,
                 Waiting::Agent => &mut agent,
             };
-            // `thread_view` resolves the anchor by id or by heading.
-            bucket
-                .entry(path.clone())
-                .or_default()
-                .push(thread_view(path, thread, text));
+            let sections = sections
+                .entry(path)
+                .or_insert_with(|| r::split_sections(text));
+            // Both resolve the anchor by id or by heading.
+            let mut view = thread_view(path, thread, text);
+            view["anchor"]["heading"] = json!(
+                r::anchor_section(sections, &thread.anchor.section)
+                    .map(|s| s.heading.as_str())
+                    .filter(|heading| !heading.is_empty())
+            );
+            bucket.entry(path.clone()).or_default().push(view);
         }
         // "Oldest" is the opening time, as in the thread list: threads
         // inside a group and the groups by their first thread.

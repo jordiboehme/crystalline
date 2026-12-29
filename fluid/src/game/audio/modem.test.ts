@@ -6,6 +6,8 @@ import {
   HANDSHAKE_MS,
   burstsAtMs,
   carrierGate,
+  dialBurstPatch,
+  DIAL_BURST_QUIET_MS,
   dialNumber,
   handshakePatch,
   hangupPatch,
@@ -117,5 +119,29 @@ describe("carrierGate", () => {
     expect(step(false, 61_000), "a down after the quiet time").toBe(true);
     expect(step(true, 62_000)).toBe(true);
     expect(CARRIER_QUIET_MS).toBe(60_000);
+  });
+});
+
+describe("dialBurstPatch", () => {
+  // Mutation caught: a number that somebody has, keys that are no key
+  // tones, or a burst without its noise.
+  it("is three key tones and a short noise in 1.2 s", () => {
+    const burst = dialBurstPatch();
+    expect(patchLength(burst)).toBeCloseTo(1.2, 6);
+    const keys = burst.voices.slice(0, 6);
+    ["*", "7", "#"].forEach((key, i) => {
+      const [row, column] = DTMF[key]!;
+      const pair = keys.slice(2 * i, 2 * i + 2);
+      expect(pair.map((v) => v.pitch[0]!.value)).toEqual([row, column]);
+      expect(pair[0]!.at).toBeCloseTo(i * 0.16, 6);
+    });
+    const [noise, ...more] = burst.voices.slice(6);
+    expect(noise?.wave).toBe("noise");
+    expect(more).toEqual([]);
+    expect(noise!.at).toBeGreaterThan(0.48);
+  });
+
+  it("is heard at most every 20 s", () => {
+    expect(DIAL_BURST_QUIET_MS).toBe(20_000);
   });
 });

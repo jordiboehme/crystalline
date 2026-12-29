@@ -7,6 +7,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Tooltips } from "./primitives";
 import { VersionSkewToast } from "./VersionSkewToast";
 
 const auth = vi.hoisted(() => ({ serverVersion: "" }));
@@ -36,19 +37,19 @@ afterEach(() => {
 describe("VersionSkewToast", () => {
   it("shows nothing when the versions match", () => {
     auth.serverVersion = import.meta.env.VITE_APP_VERSION;
-    render(<VersionSkewToast />);
+    render(<VersionSkewToast />, { wrapper: Tooltips });
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
   it("shows nothing when the server version is unknown", () => {
     auth.serverVersion = "";
-    render(<VersionSkewToast />);
+    render(<VersionSkewToast />, { wrapper: Tooltips });
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
   it("offers a reload that reloads the current page", async () => {
     auth.serverVersion = "99.9.9-other";
-    render(<VersionSkewToast />);
+    render(<VersionSkewToast />, { wrapper: Tooltips });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Reload" }),
@@ -59,7 +60,7 @@ describe("VersionSkewToast", () => {
 
   it("shows the hint under the title", async () => {
     auth.serverVersion = "99.9.9-other";
-    render(<VersionSkewToast />);
+    render(<VersionSkewToast />, { wrapper: Tooltips });
 
     await screen.findByRole("button", { name: "Reload" });
     const [hint] = screen.getAllByText(
@@ -68,9 +69,17 @@ describe("VersionSkewToast", () => {
     expect(hint).not.toHaveClass("sr-only");
   });
 
+  it("closes with the icon every other closing button has", async () => {
+    auth.serverVersion = "99.9.9-other";
+    render(<VersionSkewToast />, { wrapper: Tooltips });
+    const close = await screen.findByRole("button", { name: "Dismiss" });
+    expect(close.querySelector("svg")).not.toBeNull();
+    expect(close).toHaveTextContent("");
+  });
+
   it("hides the banner on dismiss without reloading", async () => {
     auth.serverVersion = "99.9.9-other";
-    render(<VersionSkewToast />);
+    render(<VersionSkewToast />, { wrapper: Tooltips });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Dismiss" }),

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { CANNED_BRIDGE, CANNED_HUB, liftsHallRoom } from "../world/canned";
+import {
+  CANNED_BRIDGE,
+  CANNED_HUB,
+  galleryRoom,
+  liftsHallRoom,
+} from "../world/canned";
 import { generateRoom } from "../world/generate";
 import { LIFT_LINES, LIFT_WORDS } from "../world/lifts";
 import type { Fixture, LiftStop, RoomSpec } from "../world/types";
@@ -57,6 +62,7 @@ function fixtureKeys(room: RoomSpec): { whole: string[]; labels: string[] } {
         break;
     }
   });
+  if (room.escape !== undefined) whole.push("outside");
   return { whole, labels };
 }
 
@@ -246,6 +252,7 @@ describe("layerPlan", () => {
     ["bridge", bridge],
     ["hub", hub],
     ["lifts hall", liftsHallRoom()],
+    ["gallery, with an escape hatch", galleryRoom()],
   ] as const) {
     describe(name, () => {
       const plan = layerPlan(room);
@@ -316,4 +323,25 @@ describe("layerPlan", () => {
       });
     });
   }
+});
+
+describe("the view behind the escape hatch", () => {
+  it("takes one more layer, the last, and moves no other slot", () => {
+    // Mutation caught: the view's layer put among the screens, where every
+    // label's layer moves by one; a layer in a room without a hatch.
+    const room = galleryRoom();
+    const bare = { ...room };
+    delete bare.escape;
+    const [plan, without] = [layerPlan(room), layerPlan(bare)];
+    expect(plan.count).toBe(without.count + 1);
+    expect(plan.lookup("outside")).toEqual({
+      layer: plan.count - 1,
+      v0: 0,
+      v1: 1,
+    });
+    for (const { key } of without.text)
+      expect(plan.lookup(key)).toEqual(without.lookup(key));
+    expect(plan.text.filter((r) => r.key !== "outside")).toEqual(without.text);
+    expect(() => without.lookup("outside")).toThrow();
+  });
 });

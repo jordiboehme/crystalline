@@ -6,6 +6,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
@@ -80,10 +81,13 @@ function mount() {
       updateAvailable: null,
       updateCheck: null,
     },
+    lastAccount: "ada",
+    leftPage: null,
     login: vi.fn(),
     setup: vi.fn(),
     logout: vi.fn(),
   } satisfies AuthValue;
+  const heading = createRef<HTMLHeadingElement>();
   render(
     <QueryClientProvider
       client={
@@ -91,7 +95,10 @@ function mount() {
       }
     >
       <AuthContext value={value}>
-        <KeptComments domain="eng" path="guides/a.md" />
+        <h2 ref={heading} tabIndex={-1}>
+          Threads
+        </h2>
+        <KeptComments domain="eng" path="guides/a.md" heading={heading} />
       </AuthContext>
     </QueryClientProvider>,
   );
@@ -135,6 +142,7 @@ describe("the reader's kept comments", () => {
     await waitFor(() => {
       expect(screen.queryByRole("complementary")).toBeNull();
     });
+    expect(screen.getByRole("heading", { name: "Threads" })).toHaveFocus();
   });
 
   it("shows nothing of somebody else's, of another page, or of a text", async () => {

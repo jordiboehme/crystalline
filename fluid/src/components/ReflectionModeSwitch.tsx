@@ -53,7 +53,7 @@ export function useReflectionStatus(
  */
 export function HomeElsewhere({ url }: { url: string | null }): ReactElement {
   return (
-    <p className="text-sm">
+    <p className="text-sm wrap-anywhere">
       {"This domain's Reflection lives at "}
       {url !== null && isWebAddress(url) ? (
         <a href={url} className={LINK}>

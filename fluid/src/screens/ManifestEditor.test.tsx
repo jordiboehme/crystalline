@@ -12,12 +12,20 @@
  */
 
 import { EditorView } from "@codemirror/view";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import type { Answer } from "../test/harness";
+import { repeatEnter } from "../test/heldEnter";
 import {
   STARTER_DOCUMENT,
   answersFor,
@@ -497,6 +505,23 @@ describe("the MANIFEST editor", () => {
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
   });
 
+  it("Escape on the question gives the focus back to the text", async () => {
+    serveEditor();
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("Route here for eng.");
+    });
+    await typeIntoBuffer(editor, "More.");
+    await screen.findByText("Unsaved changes");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await screen.findByText("Leave the editor?");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+  });
+
   it("Done asks before leaving unsaved text, and Save and leave keeps it", async () => {
     const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
     serveEditor(savingManifest(put));
@@ -522,6 +547,28 @@ describe("the MANIFEST editor", () => {
     expect(
       await screen.findByRole("heading", { name: "eng", level: 1 }),
     ).toBeInTheDocument();
+  });
+
+  it("Done during a save says that the save is still written", async () => {
+    const { put, land } = gatedPut();
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("Route here for eng.");
+    });
+    await typeIntoBuffer(editor, "\nOne.\n");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(put).toHaveBeenCalled();
+    });
+    await typeIntoBuffer(editor, "\nTwo.\n");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "A save is running and will still be written.",
+    );
+    land();
+    await settled();
   });
 
   it("Discard changes walks out and takes the recovery draft with it", async () => {
@@ -632,6 +679,47 @@ describe("the MANIFEST editor", () => {
     expect(screen.queryByRole("heading", { name: "eng", level: 1 })).toBeNull();
   });
 
+  it("keeps unsaved text on screen when a later read fails", async () => {
+    let broken = false;
+    let failed = 0;
+    serveEditor({
+      "/domains/eng/manifest": () => {
+        if (broken) {
+          failed += 1;
+          throw new ApiProblem(422, "internal", "the index is locked");
+        }
+        return manifestResponse();
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    act(() => {
+      const view = EditorView.findFromDOM(editor);
+      view?.dispatch({
+        changes: { from: view.state.doc.length, insert: "Fresh words." },
+      });
+    });
+    broken = true;
+    // Late enough that coming back to the window reads the text again.
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => {
+      expect(failed).toBeGreaterThan(0);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+    expect(screen.getByLabelText("MANIFEST source").textContent).toContain(
+      "Fresh words.",
+    );
+  });
+
   it("offers a stored draft and restores it into the buffer", async () => {
     // The MANIFEST has no permalink of its own; the draft key uses the fixed
     // MANIFEST slot in its place.
@@ -645,7 +733,11 @@ describe("the MANIFEST editor", () => {
     );
     serveEditor();
     renderApp("/d/eng/manifest/edit");
-    expect(await screen.findByText(/unsaved draft/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /unsaved draft .* from 2026-08-(08|09|10) \d\d:\d\d is on/i,
+      ),
+    ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Restore draft" }),
     );
@@ -809,6 +901,234 @@ describe("the MANIFEST editor and a changed domain name", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(put).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Escape gives the focus back to Save, which opened it", async () => {
+    serveNamed();
+    await openDialog();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+  });
+
+  it("gives the focus back to a Save that was clicked in Safari", async () => {
+    serveNamed();
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    // Safari gives a clicked button no focus, the page around it has it.
+    screen.getByRole("main").focus();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+    // From the keyboard it is the text again, also after a click on Save.
+    editor.focus();
+    await userEvent.keyboard("{Control>}s{/Control}");
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+  });
+
+  it("Save has the focus again while it saves, and sends once", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    let sent = 0;
+    const waits = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serveNamed({
+      "/domains/eng/manifest": (_path, init) =>
+        init?.method === "PUT"
+          ? ((sent += 1), waits)
+          : manifestResponse({ markdown: NAMED }),
+    });
+    const { dialog } = await openDialog();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save without renaming" }),
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toHaveFocus();
+      expect(save).toHaveAttribute("aria-disabled", "true");
+    });
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(sent).toBe(1);
+    answer(manifestResponse({ markdown: NAMED, checksum: "m2" }));
+    await waitFor(() => {
+      expect(save).not.toHaveAttribute("aria-disabled");
+    });
+    expect(save).toHaveFocus();
+  });
+
+  it("a second press on Save without renaming does not stop Save and leave", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const waits = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serveNamed({
+      "/domains/eng/manifest": (_path, init) =>
+        init?.method === "PUT" ? waits : manifestResponse({ markdown: NAMED }),
+    });
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    const view = setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    const ask = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Done" }));
+      (await screen.findByRole("button", { name: "Save and leave" })).focus();
+      await userEvent.keyboard("{Enter}");
+      return screen.findByRole("button", { name: "Save without renaming" });
+    };
+    // Whoever stays goes on in the text.
+    await ask();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+    (await ask()).focus();
+    await userEvent.keyboard("{Enter}");
+    await settled();
+    const before = view.state.doc.toString();
+    await userEvent.keyboard("{Enter}");
+    expect(view.state.doc.toString()).toBe(before);
+    expect(editor).not.toHaveFocus();
+    answer(
+      manifestResponse({
+        markdown: NAMED.replace("domain_name: eng", "domain_name: ops"),
+        checksum: "m2",
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "eng", level: 1 }),
+    ).toBeInTheDocument();
+  });
+
+  for (const from of ["Done", "Save"]) {
+    it(`an Enter held on ${from} answers no question`, async () => {
+      const put = serveNamed();
+      renderApp("/d/eng/manifest/edit");
+      const editor = await screen.findByLabelText("MANIFEST source");
+      await waitFor(() => {
+        expect(editor.textContent).toContain("domain_name: eng");
+      });
+      const view = setName(editor, "ops");
+      await screen.findByText("Unsaved changes");
+      const user = userEvent.setup();
+      screen.getByRole("button", { name: from }).focus();
+      await user.keyboard("{Enter>}");
+      const dialog = await screen.findByRole("dialog", {
+        name:
+          from === "Done" ? "Leave the editor?" : "You changed the domain name",
+      });
+      expect([repeatEnter(), repeatEnter()]).toEqual([false, false]);
+      expect(dialog).toBeVisible();
+      expect(view.state.doc.toString()).toContain("domain_name: ops");
+      expect(put).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a leave that hard errors refuse does not ride on the next save", async () => {
+    let errors = 0;
+    let checked = 0;
+    const put = serveNamed({
+      "/validate": () => {
+        checked += 1;
+        return { findings: [], errors };
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    const view = setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+    const keep = await screen.findByRole("button", {
+      name: "Save without renaming",
+    });
+    // The findings come in late, while the question is open.
+    errors = 1;
+    act(() => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "More.\n" },
+      });
+    });
+    await screen.findByText(/hard error block saving/);
+    await userEvent.click(keep);
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+    });
+    expect(put).not.toHaveBeenCalled();
+
+    // Put right and saved, the person stays.
+    errors = 0;
+    const before = checked;
+    act(() => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "Right.\n" },
+      });
+    });
+    await waitFor(() => {
+      expect(checked).toBeGreaterThan(before);
+    });
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    await userEvent.click(save);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save without renaming" }),
+    );
+    await waitFor(() => {
+      expect(put).toHaveBeenCalledTimes(1);
+    });
+    await settled();
+    expect(screen.getByLabelText("MANIFEST source")).toBeVisible();
+  });
+
+  it("the key that answered Save and leave does not undo the name", async () => {
+    const put = serveNamed();
+    renderApp("/d/eng/manifest/edit");
+    const editor = await screen.findByLabelText("MANIFEST source");
+    await waitFor(() => {
+      expect(editor.textContent).toContain("domain_name: eng");
+    });
+    const view = setName(editor, "ops");
+    await screen.findByText("Unsaved changes");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    (await screen.findByRole("button", { name: "Save and leave" })).focus();
+    const user = userEvent.setup();
+    await user.keyboard("{Enter>}");
+    expect(
+      await screen.findByRole("button", { name: "Undo the name change" }),
+    ).toHaveFocus();
+    // A repeat, which would press the button if nothing held it back.
+    expect(repeatEnter()).toBe(false);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(view.state.doc.toString()).toContain("domain_name: ops");
+    // Let go and pressed again, it answers.
+    await user.keyboard("{/Enter}{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(view.state.doc.toString()).toContain("domain_name: eng");
+    expect(put).not.toHaveBeenCalled();
   });
 
   it("saves as typed with rename keep on Save without renaming", async () => {

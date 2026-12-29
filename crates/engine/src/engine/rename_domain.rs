@@ -1183,12 +1183,9 @@ impl Engine {
                         }
                         _ => 0,
                     };
-                    outcome.left_behind.push(LeftBehind {
-                        domain,
-                        path,
-                        references,
-                        reason: Some(e.to_string()),
-                    });
+                    outcome
+                        .left_behind
+                        .push(LeftBehind::failed(domain, path, references, &e));
                 }
             }
         }
@@ -1261,12 +1258,12 @@ impl Engine {
                         "the rename to '{new}' could not read the reflections of this domain: {e}"
                     );
                     if visible {
-                        outcome.left_behind.push(LeftBehind {
-                            domain: domain.clone(),
-                            path: format!("{}/", crystalline_core::reflection::REFLECTIONS_DIR),
-                            references: 0,
-                            reason: Some(e.to_string()),
-                        });
+                        outcome.left_behind.push(LeftBehind::failed(
+                            domain.clone(),
+                            format!("{}/", crystalline_core::reflection::REFLECTIONS_DIR),
+                            0,
+                            &e,
+                        ));
                     }
                     continue;
                 }
@@ -1398,12 +1395,12 @@ impl Engine {
                             "the rename to '{new}' could not respell the links in this reflection: {e}"
                         );
                         if visible {
-                            outcome.left_behind.push(LeftBehind {
-                                domain: domain.clone(),
+                            outcome.left_behind.push(LeftBehind::failed(
+                                domain.clone(),
                                 path,
                                 references,
-                                reason: Some(e.to_string()),
-                            });
+                                &e,
+                            ));
                         }
                     }
                 }
@@ -1820,6 +1817,8 @@ impl Engine {
             let _ = tx.send(WatchEvent::Remove(old.to_string()));
             let _ = tx.send(WatchEvent::Add(new.to_string(), root));
         }
+        // The old name is free for another domain, as after a removal.
+        self.note_freed_name(old);
         Ok(())
     }
 
@@ -1848,6 +1847,7 @@ impl Engine {
         }
         self.rekey_last_synced(old, new);
         self.rekey_index_memo(old, new);
+        self.rekey_digest_memory(old, new);
         self.origin_poller.rename_domain(old, new);
         {
             let mut routing = self.routing_virtual.write().unwrap();
@@ -2291,7 +2291,7 @@ mod tests {
         cfg.domains
             .insert("eng".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
             .with_state_dir(tmp.path().join("state"));
         engine.sync(None).await.unwrap();
         let id = engine.store.lock().await.domain_id("eng").await.unwrap();

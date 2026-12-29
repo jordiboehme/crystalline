@@ -97,6 +97,14 @@ class _Tally:
         return f"after {log.lasted(seconds)}, {meter.cost_text()}", fields
 
 
+def _add_usage(report: Data, meter: Meter, model_id: str) -> None:
+    """Put what the run used into its record, when the model gave an answer. A server before
+    0.42.0 ignores the field.
+    """
+    if usage := meter.report(model_id):
+        report["usage"] = usage
+
+
 async def _unless_stopped[T](
     call: Coroutine[Any, Any, T], stopping: asyncio.Event
 ) -> tuple[bool, T | None]:
@@ -236,7 +244,7 @@ async def _with_lease(
     # not going to share anyway.
     if s.share and share_refused is not None:
         return await _fail_and_record(
-            lease, loop, domain, tally, share_refused, stopping
+            lease, loop, domain, s.model_id, tally, share_refused, stopping
         )
 
     renewer = _Renewer(lease, loop, domain)
@@ -255,7 +263,14 @@ async def _with_lease(
             await renewer.stop()
             why = model_failure(e) or Failure(log.error_text(e))
             return await _fail_and_record(
-                lease, loop, domain, tally, why.reason, stopping, **why.fields
+                lease,
+                loop,
+                domain,
+                s.model_id,
+                tally,
+                why.reason,
+                stopping,
+                **why.fields,
             )
         result = await _run_and_finish(
             loop,
@@ -378,6 +393,7 @@ async def _run_and_finish(
         }
         if failure_kind is not None:
             report["failure_kind"] = failure_kind
+        _add_usage(report, tally.meter, s.model_id)
         try:
             return share_failed, await lease.record(report, stopping)
         except (CtlRefused, CtlUnreachable) as e:
@@ -660,6 +676,7 @@ async def _fail_and_record(
     lease: Lease,
     loop: Loop,
     domain: str,
+    model_id: str,
     tally: _Tally,
     reason: str,
     stopping: asyncio.Event,
@@ -685,6 +702,7 @@ async def _fail_and_record(
         "summary": f"The run could not start: {reason}",
         "failure_kind": "transient",
     }
+    _add_usage(report, tally.meter, model_id)
     try:
         await lease.record(report, stopping)
     except (CtlRefused, CtlUnreachable) as e:

@@ -7,7 +7,7 @@
  * once "Move" has been clicked and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { EngramDetail } from "../api/engram";
 import { lazyPart } from "./lazyPart";
@@ -26,9 +26,13 @@ export interface MovedState {
 }
 
 export interface MoveDialogProps {
+  /** What the focus goes back to: the menu's button. */
+  opener?: RefObject<HTMLElement | null>;
   engram: EngramDetail;
   /** Every registered domain name, for the optional cross-domain target. */
   domains: string[];
+  /** Why `domains` is empty, when their read failed. */
+  domainsError?: Error | null;
   /**
    * Whether the engram's domain reviews changes before they land. A move
    * there moves the author's draft, and a draft keeps the permalink it

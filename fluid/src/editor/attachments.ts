@@ -20,7 +20,7 @@ import type { Extension } from "@codemirror/state";
 import { MapMode, StateEffect, StateField } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem, accountMark, problemDetail } from "../api/client";
 import type { AssetHome } from "../api/files";
 import {
   ALLOWED_ATTACHMENT_EXTENSIONS,
@@ -234,6 +234,10 @@ async function uploadOnce(
  * per failure: the screen holds a single line, so five dropped files with two
  * refusals have to say both or the author only learns about the last.
  *
+ * When the account changes on the way, the batch ends there without a word:
+ * the files left over would go out as the next person, and what is stored is
+ * not theirs to read about.
+ *
  * Resolves with how many references were inserted.
  */
 /**
@@ -273,6 +277,7 @@ export async function uploadAttachments(
     onError(problems.join(" "));
     return 0;
   }
+  const mark = accountMark();
   let taken: string[];
   try {
     taken = (await home.list()).map((row) => row.path);
@@ -303,6 +308,9 @@ export async function uploadAttachments(
       lines.push(attachmentMarkdown(file.name, home.linkTo(uploaded.path)));
     } catch (cause) {
       problems.push(reasonOf(cause));
+    }
+    if (mark !== accountMark()) {
+      return 0;
     }
   }
 

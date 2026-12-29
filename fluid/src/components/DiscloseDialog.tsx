@@ -6,18 +6,22 @@
  * deliberate yes. Cancel, Escape and a click outside share nothing.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
+import { useRef } from "react";
 
 import {
   discloseReflectionSection,
   reflectionReviewKey,
 } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { focusSection } from "../useHashTarget";
+import { useReturnFocus } from "../useReturnFocus";
 import { ProblemNotice } from "./ProblemNotice";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export function DiscloseDialog({
   domain,
@@ -25,6 +29,7 @@ export function DiscloseDialog({
   section,
   question,
   basis,
+  opener,
   onClose,
 }: {
   domain: string;
@@ -32,16 +37,23 @@ export function DiscloseDialog({
   section: string;
   question: string;
   basis: string;
+  /** What the focus goes back to. */
+  opener: RefObject<HTMLElement | null>;
   onClose: () => void;
 }): ReactElement {
+  const { onCloseAutoFocus } = useReturnFocus(opener);
+  // Shared text needs no question any more, so the button that opened this
+  // goes away with the next read, and the focus goes to its section instead.
+  const shared = useRef(false);
   const queryClient = useQueryClient();
-  const share = useMutation({
+  const share = useMutationOnce({
     mutationFn: () => discloseReflectionSection(domain, path, section, basis),
     onSuccess: () => {
       void refreshAfterWrite(queryClient, {
         queryKey: reflectionReviewKey(domain),
       });
       invalidateReflection(queryClient, domain);
+      shared.current = true;
       onClose();
     },
     // A refusal stays in the dialog. When the page's readers changed since
@@ -64,7 +76,15 @@ export function DiscloseDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus(event);
+            if (shared.current) {
+              focusSection(opener.current?.closest("section") ?? null);
+            }
+          }}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Share text from a domain fewer people read
           </Dialog.Title>
@@ -88,8 +108,9 @@ export function DiscloseDialog({
             </button>
             <button
               type="button"
-              disabled={share.isPending}
+              {...waiting(share.isPending)}
               onClick={() => {
+                if (share.isPending) return;
                 share.mutate();
               }}
               className={BUTTON.destructive}

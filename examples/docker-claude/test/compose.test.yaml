@@ -1,0 +1,42 @@
+# On top of ../compose.yaml, for network.sh only: a real Crystalline behind
+# https on the outer network, and a stand-in for Claude Code in the runners.
+# Paths are relative to the folder of ../compose.yaml.
+
+x-test-runner: &test-runner
+  build:
+    args:
+      CRYSTALLINE_TAG: ${CRYSTALLINE_TAG}
+  environment:
+    # Caddy's own authority signed the certificate of crystalline.test.
+    SSL_CERT_FILE: /caddy-root.crt
+    NODE_EXTRA_CA_CERTS: /caddy-root.crt
+  volumes:
+    # /usr/local/sbin comes first on the image's PATH.
+    - ./test/claude:/usr/local/sbin/claude:ro
+    - ./test/probe.mjs:/probe.mjs:ro
+    - ${TEST_FILES}/caddy-root.crt:/caddy-root.crt:ro
+
+services:
+  reflect: *test-runner
+  evolve: *test-runner
+
+  crystalline:
+    image: ghcr.io/jordiboehme/crystalline:${CRYSTALLINE_TAG}
+    environment:
+      CRYSTALLINE_AUTH_MCP: "true"
+      CRYSTALLINE_SERVICE_PUBLIC_URL: https://crystalline.test
+    networks: [outside]
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    volumes:
+      - ./test/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      outside:
+        aliases: [crystalline.test]
+
+secrets:
+  crystalline-token:
+    file: ${TEST_FILES}/crystalline-token
+  claude-token:
+    file: ${TEST_FILES}/claude-token

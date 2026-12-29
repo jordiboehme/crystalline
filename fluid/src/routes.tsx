@@ -38,6 +38,7 @@ import {
 } from "./components/ReflectionModeSwitch";
 import {
   adminGeneralRoute,
+  adminHomesRoute,
   engramsRoute,
   githubSettingsRoute,
   reflectionRoute,
@@ -105,7 +106,7 @@ const EngramPage = lazyChunk(() => import("./screens/EngramPage"));
  * little each, but only an admin ever opens them, and the app shell is paid
  * for by everybody who opens the app at all. The frame and its small pages
  * (General) share one chunk; the accounts table, the agents, the invites, the
- * GitHub connection and the takeover of Reflections keep a chunk each, the
+ * GitHub connection and the page that moves homes keep a chunk each, the
  * accounts table being the largest and taking the most off the eager path.
  */
 const AdminArea = lazyChunk(() => import("./screens/AdminArea"));
@@ -114,7 +115,7 @@ const AdminGeneral = lazyChunk(() =>
 );
 const AdminAgents = lazyChunk(() => import("./screens/AdminAgents"));
 const AdminInvites = lazyChunk(() => import("./screens/AdminInvites"));
-const AdminReflections = lazyChunk(() => import("./screens/AdminReflections"));
+const AdminHomes = lazyChunk(() => import("./screens/AdminHomes"));
 const GithubSettings = lazyChunk(() => import("./screens/GithubSettings"));
 const UsersAdmin = lazyChunk(() => import("./screens/UsersAdmin"));
 
@@ -166,7 +167,7 @@ const ReflectionEditor = lazyChunk(() => import("./screens/ReflectionEditor"));
  * the station is an Easter egg, meant to be reached from the C64 screen
  * rather than typed in, and there is no `/game` alias into it.
  */
-const ExploreRoute = lazy(() => import("./game/ExploreRoute"));
+const ExploreRoute = lazyChunk(() => import("./game/ExploreRoute"));
 
 /**
  * The station's look demo at `/π/dev`, and only in development.
@@ -300,10 +301,11 @@ function DomainEntry({ engramsView = false }: { engramsView?: boolean }) {
 }
 
 /*
- * Every Fluid route below that loads on demand waits behind `LazyBoundary`
- * with one of these fallbacks: the loading shape while its chunk is on the
- * way, and a reload prompt if the chunk never arrives (a tab left open across
- * a deploy). The station's routes keep their plain `Suspense`.
+ * Every route below that loads on demand waits behind `LazyBoundary`, the
+ * screens with one of these fallbacks: the loading shape while its chunk is on
+ * the way, and a reload prompt if the chunk never arrives (a tab left open
+ * across a deploy). Only the station's development tools keep a plain
+ * `Suspense`.
  */
 const EDITOR_FALLBACK = (
   <Loading label="Loading the editor" subject="the editor" />
@@ -442,9 +444,9 @@ export function AppRoutes() {
         <Route
           path="/π/*"
           element={
-            <Suspense fallback={null}>
+            <LazyBoundary fallback={null}>
               <ExploreRoute />
-            </Suspense>
+            </LazyBoundary>
           }
         />
         <Route element={<Layout />}>
@@ -665,12 +667,17 @@ export function AppRoutes() {
               }
             />
             <Route
-              path="reflections"
+              path="homes"
               element={
                 <LazyBoundary fallback={ADMIN_FALLBACK}>
-                  <AdminReflections />
+                  <AdminHomes />
                 </LazyBoundary>
               }
+            />
+            {/* The page's address before 0.42.0. */}
+            <Route
+              path="reflections"
+              element={<MovedAdminPage to={adminHomesRoute()} />}
             />
             <Route
               path="github"

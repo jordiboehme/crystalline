@@ -28,8 +28,12 @@ import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import type { Vocabulary } from "../api/vocabulary";
-import { FIELD_CLASSES } from "../components/FilterControls";
-import { BUTTON, FOCUS_RING, IconButton } from "../components/primitives";
+import {
+  BUTTON,
+  FIELD,
+  FOCUS_RING,
+  IconButton,
+} from "../components/primitives";
 import { SuggestInput } from "../components/SuggestInput";
 import {
   STATUS_SUGGESTIONS,
@@ -192,7 +196,7 @@ export function FrontmatterForm({
           <SuggestInput
             id={typeField}
             label="Type"
-            className={`w-full ${FIELD_CLASSES}`}
+            className={`w-full ${FIELD}`}
             value={type}
             suggestions={withHouseCounts(
               TYPE_SUGGESTIONS,
@@ -209,7 +213,7 @@ export function FrontmatterForm({
           <SuggestInput
             id={statusField}
             label="Status"
-            className={`w-full ${FIELD_CLASSES}`}
+            className={`w-full ${FIELD}`}
             value={status}
             suggestions={withHouseCounts(
               STATUS_SUGGESTIONS,
@@ -268,7 +272,7 @@ export function FrontmatterForm({
             </span>
           )}
           <input
-            className="min-w-24 flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-faint"
+            className="min-w-24 flex-1 bg-transparent px-1 py-0.5 text-sm outline-none"
             aria-label="Add tag"
             list="fm-tags"
             value={draftTag}
@@ -368,7 +372,7 @@ export function FrontmatterForm({
               {...props}
               type="number"
               step="0.1"
-              className={`w-full ${FIELD_CLASSES}`}
+              className={`w-full ${FIELD}`}
               placeholder="Not set"
             />
           )}
@@ -549,7 +553,7 @@ function DateRow({
           <input
             ref={field}
             type="date"
-            className={`w-full min-w-0 ${FIELD_CLASSES}`}
+            className={`w-full min-w-0 ${FIELD}`}
             value={value}
             onChange={(event) => {
               if (event.target.value !== "") {

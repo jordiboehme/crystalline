@@ -227,6 +227,7 @@ describe("the palette's actions", () => {
 
   it("offers no write on a domain that does not exist", async () => {
     serveEngram({
+      "/reflection/domains": () => ({ domains: [] }),
       "/domains/eng/tree": () => {
         throw new ApiProblem(404, "not found", "no domain named eng");
       },

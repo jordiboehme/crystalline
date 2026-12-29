@@ -19,6 +19,12 @@
  * bounding rectangle is still clamped to as a backstop. The two axes are
  * resolved one after the other, which is what lets the player slide along a
  * wall instead of stopping dead when walking into it at an angle.
+ *
+ * Riding the hoverboard (`Intent.hover`) is the same step with other
+ * numbers: a little faster than a walk, slow to get going and slow to
+ * stop, with a stride that stands still, so there is no head bob and no
+ * footstep. The eye rides higher and floats (`stepRideEye`, `hoverEye`), and
+ * `freeSpot` finds the player a place when the board comes back under them.
  */
 
 import { TICK_HZ } from "../core/loop";
@@ -61,6 +67,8 @@ export interface Intent {
   run: boolean;
   /** Whether heavy gravity is on: `HEAVY_FACTOR` times the speed, slower to get going, a slower and deeper bob. Turning and looking are unchanged. */
   heavy?: boolean;
+  /** Whether the player rides the hoverboard: `HOVER_FACTOR` times the speed, a long glide, no stride. Never set together with `heavy`; it wins if it is. Turning and looking are unchanged. */
+  hover?: boolean;
 }
 
 /** The player's collision radius, in metres. */
@@ -81,20 +89,44 @@ export const RUN_FACTOR = 2;
 const FRICTION = 0.55;
 /**
  * The speed factor of heavy gravity (the gravity console): walking and
- * running both reach 55 percent of their usual top speed.
+ * running both reach 42 percent of their usual top speed.
  */
-export const HEAVY_FACTOR = 0.55;
+export const HEAVY_FACTOR = 0.42;
 /**
  * Fraction of velocity kept per tick while heavy and asking for a move:
- * slightly more than `FRICTION`, so the player gets going a little slower.
+ * clearly more than `FRICTION`, so it takes a heavy player about a third of
+ * a second to get going.
  * With no input the plain `FRICTION` applies, so a heavy player stops as
  * fast as any.
  */
-const HEAVY_KEPT = 0.68;
+const HEAVY_KEPT = 0.78;
 /** How much longer the heavy stride's period is than a light one's at the same input. */
-const HEAVY_BOB_PERIOD = 1.4;
+const HEAVY_BOB_PERIOD = 2;
 /** How much deeper the heavy head bob is. */
-const HEAVY_BOB_DEPTH = 1.3;
+const HEAVY_BOB_DEPTH = 1.6;
+/** How much faster than a walk the hoverboard glides: 8.4 m/s. */
+export const HOVER_FACTOR = 1.2;
+/** How much faster the board goes with the run key, in place of `RUN_FACTOR`: 12.6 m/s. */
+export const HOVER_RUN_FACTOR = 1.5;
+/** Fraction of velocity kept per tick on the board while asking for a move: it takes most of a second to get to full speed. */
+export const HOVER_KEPT = 0.92;
+/** Fraction of velocity kept per tick on the board with no input: a glide of about 3 m from full speed. */
+export const HOVER_GLIDE = 0.93;
+/** How much higher the eye is on the board, in metres. */
+export const HOVER_LIFT = 0.35;
+/** How long the eye takes to rise to it, and to sink back, in seconds. */
+export const HOVER_RISE_S = 0.5;
+/**
+ * How long of that the eye takes to get to its full speed, and to stop, in
+ * seconds: 5 ticks, which is how long it takes to turn half way too. At
+ * 0.1 the start is so hard that, with the heavy bob on top, one tick's move
+ * of the eye differs from the next by more than 1 cm.
+ */
+const HOVER_EASE_S = 0.14;
+/** How far the board floats up and down about its height, in metres. */
+export const HOVER_FLOAT = 0.03;
+/** How long one float up and down takes, in seconds. */
+export const HOVER_PERIOD_S = 3.2;
 const TURN_SPEED = 3;
 const MOUSE_SENSITIVITY = 0.0025;
 
@@ -119,9 +151,14 @@ export function spawnPlayer(room: RoomSpec): Player {
  * console room's fittings (`interiorFootprint`: the console's desk). Flush
  * fixtures, pipe runs, the wall and ceiling props, the flush wall heroes
  * and the flush fittings are left out: they hang on a wall or overhead.
- * Built once per room, not per tick.
+ * The heroes whose indices in `room.heroes` are in `gone` (a board being
+ * ridden, a cloud that flew off) are left out too. Built once per room and
+ * once per change of `gone`, not per tick.
  */
-export function blockersFor(room: RoomSpec): Box[] {
+export function blockersFor(
+  room: RoomSpec,
+  gone: ReadonlySet<number> = new Set(),
+): Box[] {
   const out: Box[] = [];
   for (const f of room.fixtures) {
     const box = footprintOf(f);
@@ -136,7 +173,8 @@ export function blockersFor(room: RoomSpec): Box[] {
     const box = propFootprint(p);
     if (box !== null) out.push(box);
   }
-  for (const h of room.heroes) {
+  for (const [i, h] of room.heroes.entries()) {
+    if (gone.has(i)) continue;
     const box = heroBlocker(h);
     if (box !== null) out.push(box);
   }
@@ -283,6 +321,42 @@ function pushOut(
   return hits(x, z, grid, blockers) ? null : [x, z];
 }
 
+/** How far apart the rings are that `freeSpot` searches, in metres. */
+const SPOT_STEP = 0.05;
+/** How far out `freeSpot` searches, in metres: a cell. */
+const SPOT_REACH = CELL;
+/** How many points `freeSpot` tries on each ring. */
+const SPOT_TURNS = 32;
+
+/**
+ * A free point near (x, z) for the player's circle, or null when there is
+ * none within reach: the push-out of a walk (`pushOut`) with no walk, for a
+ * player who stands where a blocker has just come back. A free point is
+ * answered as it is; for any other the answer is a near one, not always the
+ * nearest. The push-out gives up where the nearest side of a blocker leads
+ * into a wall and the wall leads straight back (a board in a corner cell),
+ * so the points round (x, z) are then tried ring by ring, `SPOT_STEP`
+ * apart, out to `SPOT_REACH`.
+ */
+export function freeSpot(
+  room: RoomSpec,
+  blockers: readonly Box[],
+  x: number,
+  z: number,
+): { x: number; z: number } | null {
+  const free = pushOut(x, z, 0, 0, room.grid, blockers);
+  if (free !== null) return { x: free[0], z: free[1] };
+  for (let ring = 1; ring * SPOT_STEP <= SPOT_REACH; ring++) {
+    for (let i = 0; i < SPOT_TURNS; i++) {
+      const a = (i / SPOT_TURNS) * 2 * Math.PI;
+      const px = x + Math.cos(a) * ring * SPOT_STEP;
+      const pz = z + Math.sin(a) * ring * SPOT_STEP;
+      if (!hits(px, pz, room.grid, blockers)) return { x: px, z: pz };
+    }
+  }
+  return null;
+}
+
 /**
  * One step of the move: the player's circle at (px, pz) moved by (dx, dz),
  * clamped to the grid's rectangle and pushed out of whatever it then
@@ -370,11 +444,20 @@ export function stepPlayer(
     wx /= len;
     wz /= len;
   }
-  // Blend towards the wished velocity: most of the way in one tick.
-  const heavy = intent.heavy === true;
-  const base = intent.run ? MAX_SPEED * RUN_FACTOR : MAX_SPEED;
-  const top = heavy ? base * HEAVY_FACTOR : base;
-  const kept = heavy && len > 0 ? HEAVY_KEPT : FRICTION;
+  // Blend towards the wished velocity: most of the way in one tick on
+  // foot, a little of it on the board.
+  const hover = intent.hover === true;
+  const heavy = intent.heavy === true && !hover;
+  const running = hover ? HOVER_RUN_FACTOR : RUN_FACTOR;
+  const base = intent.run ? MAX_SPEED * running : MAX_SPEED;
+  const top = base * (hover ? HOVER_FACTOR : heavy ? HEAVY_FACTOR : 1);
+  const kept = hover
+    ? len > 0
+      ? HOVER_KEPT
+      : HOVER_GLIDE
+    : heavy && len > 0
+      ? HEAVY_KEPT
+      : FRICTION;
   let vx = p.vx * kept + wx * top * (1 - kept);
   let vz = p.vz * kept + wz * top * (1 - kept);
 
@@ -416,10 +499,12 @@ export function stepPlayer(
     yaw,
     pitch,
     // The heavy stride's rate makes its period `HEAVY_BOB_PERIOD` times a
-    // light one's at the same input, though the speed itself is lower.
-    bob:
-      p.bob +
-      speed * DT * 2.2 * (heavy ? 1 / (HEAVY_FACTOR * HEAVY_BOB_PERIOD) : 1),
+    // light one's at the same input, though the speed itself is lower. A
+    // ride has no stride: its phase stands still, so no footstep sounds.
+    bob: hover
+      ? p.bob
+      : p.bob +
+        speed * DT * 2.2 * (heavy ? 1 / (HEAVY_FACTOR * HEAVY_BOB_PERIOD) : 1),
   };
 }
 
@@ -431,6 +516,111 @@ export function headBob(p: Player, heavy = false): number {
   const top = heavy ? MAX_SPEED * HEAVY_FACTOR : MAX_SPEED;
   const speed = Math.min(1, Math.hypot(p.vx, p.vz) / top);
   return Math.sin(p.bob) * 0.045 * (heavy ? HEAVY_BOB_DEPTH : 1) * speed;
+}
+
+/** The eye around a ride on the hoverboard, from tick to tick (`stepRideEye`). */
+export interface RideEye {
+  /** How far up the eye is: 0 on foot, 1 on the board. */
+  lift: number;
+  /** `lift` a tick ago; a frame is drawn between the two. */
+  before: number;
+  /** How much `lift` changed in the last tick, below 0 while sinking. */
+  speed: number;
+  /** How much of the heavy bob (300G) the eye has, 0 to 1. */
+  weight: number;
+  /** Whether a heavy bob from before a ride is still going out. */
+  fading: boolean;
+}
+
+/** The eye of a player on the floor who has not ridden, with the light bob. */
+export const ON_FOOT: RideEye = {
+  lift: 0,
+  before: 0,
+  speed: 0,
+  weight: 0,
+  fading: false,
+};
+
+/** The full speed of the lift per tick, and how much its speed may change in one. */
+const LIFT_SPEED = DT / (HOVER_RISE_S - HOVER_EASE_S);
+const LIFT_GAIN = (LIFT_SPEED * DT) / HOVER_EASE_S;
+/** The heavy bob comes and goes evenly over `HOVER_RISE_S`. */
+const WEIGHT_STEP = DT / HOVER_RISE_S;
+/** A lift this near its end is there: rounding only. */
+const LIFT_SLACK = 1e-9;
+
+/**
+ * The fastest a lift may go now and still stop within `rest`, losing at
+ * most `LIFT_GAIN` a tick: with `n` ticks to go, `rest` is `n` steps, each
+ * `LIFT_GAIN` shorter than the one before.
+ */
+function stoppingSpeed(rest: number): number {
+  const n = Math.max(
+    1,
+    Math.ceil((Math.sqrt(1 + (8 * rest) / LIFT_GAIN) - 1) / 2 - LIFT_SLACK),
+  );
+  return rest / n + (LIFT_GAIN * (n - 1)) / 2;
+}
+
+/**
+ * One tick of the eye. It heads up while `hovering`, else down, over
+ * `HOVER_RISE_S`, starting and stopping softly; asked to turn round half
+ * way it slows down first, so it turns within a few ticks and passes
+ * neither end.
+ *
+ * The bob follows `heavy` at once for a player on foot. Around a ride it is
+ * eased: out from the start of the rise, on the floor too when the ride was
+ * shorter than that, and in only once the eye is down again, since the end
+ * of the sinking and the deep bob together would be a jolt.
+ */
+export function stepRideEye(
+  eye: RideEye,
+  hovering: boolean,
+  heavy: boolean,
+): RideEye {
+  const way = hovering ? 1 : -1;
+  const end = hovering ? 1 : 0;
+  const rest = Math.abs(end - eye.lift);
+  const gained = eye.speed * way + LIFT_GAIN;
+  const move = Math.min(LIFT_SPEED, gained, stoppingSpeed(rest));
+  // Held to its ends: braking right at one can round past it.
+  const next = Math.max(0, Math.min(1, eye.lift + move * way));
+  const lift = move >= rest - LIFT_SLACK ? end : next;
+
+  let weight = eye.weight;
+  let fading = false;
+  if (!heavy) {
+    const easing = lift > 0 || eye.lift > 0 || eye.fading;
+    weight = easing ? Math.max(0, weight - WEIGHT_STEP) : 0;
+    fading = weight > 0;
+  } else if (lift === 0) {
+    // Just down, or still coming in after that; else a walker's switch.
+    const easing = eye.lift > 0 || weight > 0;
+    weight = easing ? Math.min(1, weight + WEIGHT_STEP) : 1;
+  }
+  return { lift, before: eye.lift, speed: lift - eye.lift, weight, fading };
+}
+
+/**
+ * The eye's height over `EYE_HEIGHT` at `lift` and `weight` (`RideEye`), in
+ * metres: the lift, the float on the clock's `seconds` (left out when
+ * `still`, for reduced motion) and the walk's head bob, the float coming in
+ * and the bob going out with the lift. The bob is `weight` of the heavy one
+ * (300G), so the eye goes over from one bob into the other. On foot it is
+ * `headBob`.
+ */
+export function hoverEye(
+  p: Player,
+  lift: number,
+  seconds: number,
+  still: boolean,
+  weight = 0,
+): number {
+  const float = still
+    ? 0
+    : HOVER_FLOAT * Math.sin((seconds / HOVER_PERIOD_S) * 2 * Math.PI);
+  const bob = headBob(p) * (1 - weight) + headBob(p, true) * weight;
+  return (HOVER_LIFT + float) * lift + bob * (1 - lift);
 }
 
 /**

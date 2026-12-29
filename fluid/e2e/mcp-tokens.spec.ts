@@ -52,23 +52,28 @@ test("a token is issued, revealed once, listed and revoked", async ({
   await page.getByRole("button", { name: "Issue token" }).click();
 
   // Revealed, and shaped the way an MCP token is: `cmt_` plus 64 hex digits.
-  const dialog = page.getByRole("dialog", { name: label });
-  await expect(dialog).toBeVisible();
-  const token = await dialog.locator("code").first().innerText();
+  const shown = page.getByRole("group", { name: `Token for ${label}` });
+  await expect(shown).toBeVisible();
+  const token = await shown
+    .getByRole("textbox", { name: `Token for ${label}` })
+    .inputValue();
   expect(token).toMatch(/^cmt_[0-9a-f]{64}$/);
 
-  // The exact harness-config teaching line, with the real secret in it - the
-  // sentence an agent's own MCP registration is meant to be edited from.
-  await expect(
-    dialog.getByText(
-      `Add this as header Authorization: Bearer ${token} to the crystalline entry in your agent's MCP registration.`,
-    ),
-  ).toBeVisible();
+  // The exact header line, with the real secret in it - what an agent's own
+  // MCP registration is meant to be edited from.
+  const header = shown.getByText(`Authorization: Bearer ${token}`);
+  await expect(header).toBeVisible();
 
-  await dialog.getByRole("button", { name: "Done" }).click();
-  await expect(dialog).toBeHidden();
-  // Gone from the DOM the moment the dialog is dismissed, not merely hidden.
+  // Only Done takes it away: not Escape, and not a click beside it.
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading", { name: "Agent access" }).click();
+  await expect(header).toBeVisible();
+
+  await shown.getByRole("button", { name: "Done" }).click();
+  await expect(shown).toBeHidden();
+  // Gone from the DOM, not merely hidden.
   await expect(page.getByText(token)).toHaveCount(0);
+  await expect(page.getByLabel("Label")).toBeFocused();
 
   // Listed now, by its label - never by the secret, which the list route
   // never carries in the first place.

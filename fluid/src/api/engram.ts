@@ -24,7 +24,7 @@
  * cached detail for the reason above.
  */
 
-import { api, engramPath } from "./client";
+import { api, engramPath, openedInit } from "./client";
 import {
   asArray,
   asNumber,
@@ -467,11 +467,18 @@ export function readEngramDetail(
   };
 }
 
-/** Fetch one engram in full. */
+/**
+ * Fetch one engram in full. `opened` is for the page a person just opened,
+ * never for a refetch or an editor.
+ */
 export async function fetchEngramDetail(
   domain: string,
   permalink: string,
+  opened: boolean,
 ): Promise<EngramDetail> {
-  const payload = await api<unknown>(engramPath(domain, permalink));
+  const payload = await api<unknown>(
+    engramPath(domain, permalink),
+    openedInit(opened),
+  );
   return readEngramDetail(payload, domain, permalink);
 }

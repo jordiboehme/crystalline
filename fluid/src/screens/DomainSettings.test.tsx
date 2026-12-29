@@ -7,6 +7,7 @@
  * configuration section, and the palette row the front page hands over.
  */
 
+import { focusManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import userEvent from "@testing-library/user-event";
@@ -22,6 +23,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -318,6 +320,73 @@ describe("the domain settings screen", () => {
       }
     }
   });
+
+  it.each([
+    ["before", ["observer", "scroll"]],
+    ["after", ["scroll", "observer"]],
+  ])(
+    "marks the last section at the end of the page when the observer answers %s the scroll",
+    async (_name, order) => {
+      let callback: IntersectionObserverCallback = () => {};
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(cb: IntersectionObserverCallback) {
+            callback = cb;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const root = document.documentElement;
+      const place = (values: Record<string, number>) => {
+        for (const [key, value] of Object.entries(values)) {
+          Object.defineProperty(root, key, { configurable: true, value });
+        }
+      };
+      try {
+        serve();
+        renderApp("/d/eng/settings");
+        const nav = await screen.findByRole("navigation", {
+          name: "Settings sections",
+        });
+        place({ scrollTop: 400, clientHeight: 800, scrollHeight: 1200 });
+        for (const who of order) {
+          act(() => {
+            if (who === "scroll") {
+              window.dispatchEvent(new Event("scroll"));
+              return;
+            }
+            callback(
+              [
+                {
+                  isIntersecting: true,
+                  target: document.getElementById("tag-aliases"),
+                } as unknown as IntersectionObserverEntry,
+              ],
+              {} as IntersectionObserver,
+            );
+          });
+        }
+        expect(
+          within(nav).getByRole("link", { name: "Danger zone" }),
+        ).toHaveAttribute("aria-current", "location");
+        // Up again: the section in view, with no new word of the observer.
+        place({ scrollTop: 300 });
+        act(() => {
+          window.dispatchEvent(new Event("scroll"));
+        });
+        expect(
+          within(nav).getByRole("link", { name: "Tag aliases" }),
+        ).toHaveAttribute("aria-current", "location");
+      } finally {
+        for (const key of ["scrollTop", "clientHeight", "scrollHeight"]) {
+          Reflect.deleteProperty(root, key);
+        }
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("leaves Backup and the Danger zone out of a non-admin's index", async () => {
     serve({}, "editor");
@@ -1016,6 +1085,37 @@ describe("the domain settings kept texts section", () => {
       expect(dropped).toEqual(["k1"]);
     });
     expect(await within(section).findByText("No kept texts.")).toBeVisible();
+    expect(
+      within(section).getByRole("heading", { name: "Kept texts" }),
+    ).toHaveFocus();
+  });
+
+  it("leaves the focus in the question of another kept text when a drop answers", async () => {
+    let kept = [keptEntry(), keptEntry({ id: "k2", path: "guides/b.md" })];
+    const held = heldAnswer();
+    serve({
+      "/domains/eng/kept": () => ({ domain: "eng", kept }),
+      "/domains/eng/kept/k1": async () => {
+        await held.answer;
+        kept = kept.filter((entry) => entry.id !== "k1");
+      },
+    });
+    renderApp("/d/eng/settings");
+    const section = await screen.findByRole("region", { name: "Kept texts" });
+    for (const name of [
+      "Drop the kept text for guides/a.md",
+      "Drop it",
+      "Drop the kept text for guides/b.md",
+    ]) {
+      await userEvent.click(within(section).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(within(section).queryByText("guides/a.md")).toBeNull();
+    });
+    expect(
+      within(section).getByRole("button", { name: "Drop it" }),
+    ).toHaveFocus();
   });
 
   it("shows Drop shut on a read-only instance", async () => {
@@ -1076,4 +1176,54 @@ describe("the domain settings kept texts section", () => {
       "the state folder is unreadable",
     );
   });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("settings reads that failed", () => {
+  it("says the members could not be read", async () => {
+    serve({ "/domains/eng/members": broken });
+    renderApp("/d/eng/settings");
+    expect(
+      await screen.findByText("The members could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+  });
+
+  it("says the domain list could not be read", async () => {
+    serve({ "/domains": broken });
+    renderApp("/d/eng/settings");
+    const main = await screen.findByRole("main");
+    // The sidebar beside it announces the same failure.
+    expect(
+      await within(main).findByText("The domains could not be read.", {}, LATE),
+    ).not.toHaveAttribute("role");
+  });
+});
+
+describe("kept texts that were none and then could not be read", () => {
+  it("says so, and claims none no longer", async () => {
+    let fail = false;
+    serve({
+      "/domains/eng/kept": () =>
+        fail ? broken() : { domain: "eng", kept: [] },
+    });
+    renderApp("/d/eng/settings");
+    await screen.findByText("No kept texts.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    expect(
+      await screen.findByText("The kept texts could not be read.", {}, LATE),
+    ).toHaveAttribute("role", "alert");
+    expect(screen.queryByText("No kept texts.")).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

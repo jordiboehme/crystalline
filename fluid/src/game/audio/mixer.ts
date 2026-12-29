@@ -48,12 +48,15 @@ export type Bus = "effects" | "signature" | "ambience" | "modem";
 
 /**
  * Each bus's level (M4 C21): the modem sits below the effects and the
- * ambience well below everything, so a drone never masks a door.
+ * ambience well below everything, so a drone never masks a door. The
+ * ambience was 0.22 and is a notch quieter at 0.17: the drone runs the
+ * whole visit, and under it the small sounds of things in the room were
+ * harder to hear than they should be.
  */
 export const BUS_LEVELS = {
   effects: 1.0,
   signature: 0.9,
-  ambience: 0.22,
+  ambience: 0.17,
   modem: 0.45,
 } as const satisfies Record<Bus, number>;
 

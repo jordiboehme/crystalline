@@ -212,10 +212,11 @@ class CtlClient:
             raise CtlUnreachable(
                 f"the server did not answer within {VERB_LIMIT_S} s", cause="timeout"
             ) from None
-        except httpx2.RequestError as e:
+        except (httpx2.RequestError, httpx2.InvalidURL) as e:
             # Any request that failed, a transport error, a body that cannot be decoded
             # (DecodingError) or too many redirects, is no answer of the server: unreachable,
-            # as Rust's client counts every failure that is not a refusal.
+            # as Rust's client counts every failure that is not a refusal. So is an address no
+            # request can be made for (InvalidURL, which is no RequestError).
             # Never its text: a transport message may carry the URL or a header.
             why = failure.connection(e)
             if why is None:

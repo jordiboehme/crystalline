@@ -20,7 +20,7 @@
  * discovered from the review threads afterwards.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
@@ -31,12 +31,16 @@ import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
 import { plural } from "../format";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
-import { BUTTON } from "./primitives";
+import { BUTTON, waiting } from "./primitives";
 import { useShareIdentity } from "./useShareIdentity";
+import { useReturnFocus } from "../useReturnFocus";
 import type { WithdrawProposalDialogProps } from "./WithdrawProposalDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function WithdrawProposalDialogBody({
+  opener,
+  otherwise,
   domain,
   proposal,
   layersAbove,
@@ -44,6 +48,7 @@ export default function WithdrawProposalDialogBody({
   onNotice,
   onProblem,
 }: WithdrawProposalDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener, otherwise);
   const queryClient = useQueryClient();
   const [revert, setRevert] = useState(false);
   // Closing a proposal is a write on the forge exactly as a share is, so it
@@ -51,9 +56,10 @@ export default function WithdrawProposalDialogBody({
   // Read off the status the card behind this dialog already holds.
   const identity = useShareIdentity(domain);
 
-  const withdraw = useMutation({
+  const withdraw = useMutationOnce({
     mutationFn: () => withdrawProposal(domain, proposal.number, revert),
     onSuccess: (receipt) => {
+      openerLeaves();
       onClose();
       // The one thing a withdraw can fail at while succeeding: a file whose
       // pre-share content is nowhere to be had cannot be put back, and
@@ -96,7 +102,10 @@ export default function WithdrawProposalDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Withdraw proposal #{String(proposal.number)}
           </Dialog.Title>
@@ -141,8 +150,10 @@ export default function WithdrawProposalDialogBody({
             ) : (
               <button
                 type="button"
-                disabled={withdraw.isPending || identity.asking}
+                disabled={identity.asking}
+                {...waiting(withdraw.isPending)}
                 onClick={() => {
+                  if (withdraw.isPending) return;
                   withdraw.mutate();
                 }}
                 className={BUTTON.destructive}

@@ -18,12 +18,11 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, Role};
 use serde_json::json;
-use tokio::sync::Mutex;
 
 /// A client for one identity: the served address plus the session cookie and
 /// CSRF token it sends, or neither for the anonymous viewer.
@@ -140,7 +139,7 @@ impl RestCtx {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(config_path),

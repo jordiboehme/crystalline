@@ -1530,8 +1530,7 @@ mod tests {
     use std::sync::Arc;
 
     use crystalline_core::config::GlobalConfig;
-    use crystalline_index::TursoStore;
-    use tokio::sync::Mutex;
+    use crystalline_index::{StoreLock, TursoStore};
 
     use super::*;
 
@@ -1608,7 +1607,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,

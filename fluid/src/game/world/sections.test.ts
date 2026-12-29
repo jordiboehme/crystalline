@@ -39,6 +39,17 @@ describe("sectionsOf", () => {
     expect(sectionsOf("## A\n```\n## not\n```\n")).toHaveLength(1);
   });
 
+  it("finds the section below a line that only looks like a fence", () => {
+    // Mutation caught: a run of three backticks taken for a fence although
+    // the same line closes it, which swallows every section below it.
+    const heads = (md: string) => sectionsOf(md).map((s) => s.heading);
+    expect(heads("## A\n```make``` builds it\n## B\n")).toEqual(["A", "B"]);
+    expect(heads("````make```` builds it\n## B\n")).toEqual(["B"]);
+    // A real fence still opens, with a longer run and with a tag.
+    expect(heads("````md\n## not\n````\n## B\n")).toEqual(["B"]);
+    expect(heads("~~~ a `tag`\n## not\n~~~\n## B\n")).toEqual(["B"]);
+  });
+
   it("returns nothing for a body without sections", () => {
     expect(sectionsOf("just text")).toEqual([]);
   });

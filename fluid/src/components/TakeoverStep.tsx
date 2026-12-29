@@ -13,6 +13,7 @@
 import type { ReactElement, Ref } from "react";
 import { useId } from "react";
 
+import type { HomeKind } from "../api/homeMoves";
 import { takeoverRuns } from "../api/reflectionTakeover";
 import type {
   ReflectionTakeover,
@@ -25,9 +26,6 @@ import { PathText } from "./PathText";
 import { BUTTON, Chip, FOCUS_RING } from "./primitives";
 import { stepWords } from "./takeoverWords";
 import type { TakeoverAct, TakeoverProblem } from "./useReflectionTakeover";
-
-const SHUT =
-  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent";
 
 const LINK = `rounded underline underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
 
@@ -51,6 +49,7 @@ export function workingLabel(label: string, working: boolean): string {
 export function TakeoverStep({
   domain,
   takeover,
+  kind = "reflection",
   busy = null,
   problem = null,
   disabledReason,
@@ -61,6 +60,8 @@ export function TakeoverStep({
 }: {
   domain: string;
   takeover: ReflectionTakeover;
+  /** Which home moves. */
+  kind?: HomeKind;
   /** What was pressed and has not answered yet. */
   busy?: TakeoverAct | null;
   /** The last failed press; a failed start is the caller's to show. */
@@ -79,7 +80,7 @@ export function TakeoverStep({
   if (takeover.step === "none") {
     return null;
   }
-  const { chip, variant, says } = stepWords(takeover.step);
+  const { chip, variant, says } = stepWords(takeover.step, kind);
   const runs = takeoverRuns(takeover.step);
   const failed = problem !== null && problem.act !== "start" ? problem : null;
   const failedId = (act: TakeoverAct) =>
@@ -89,7 +90,11 @@ export function TakeoverStep({
     <div
       ref={ref}
       role="group"
-      aria-label={`Reflection takeover of ${domain}`}
+      aria-label={
+        kind === "evolve"
+          ? `Move of the evolve home of ${domain}`
+          : `Reflection takeover of ${domain}`
+      }
       tabIndex={-1}
       className={`flex flex-col gap-3 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300 ${FOCUS_RING}`}
     >
@@ -147,7 +152,7 @@ export function TakeoverStep({
                   onResolve("restore_again");
                 }
               }}
-              className={`${BUTTON.secondary} ${SHUT}`}
+              className={BUTTON.secondary}
             >
               {workingLabel(AGAIN.label, busy === "restore_again")}
             </button>
@@ -181,7 +186,7 @@ export function TakeoverStep({
               onCancel();
             }
           }}
-          className={`self-start ${BUTTON.secondary} ${SHUT}`}
+          className={`self-start ${BUTTON.secondary}`}
         >
           {workingLabel("Cancel", busy === "cancel")}
         </button>

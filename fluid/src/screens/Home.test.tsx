@@ -8,6 +8,7 @@
  * recorded, or, when nothing was, the last sync.
  */
 
+import { focusManager } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -135,7 +136,7 @@ describe("the home screen", () => {
     // The feed puts an engram in `eng` on 2026-08-04, so that is the card's
     // last activity. A domain the feed never mentions gets no invented date.
     expect(
-      await (await main()).findByText("Last activity 2026-08-04"),
+      await (await main()).findByText("Last activity Aug 4, 2026"),
     ).toBeVisible();
   });
 
@@ -149,7 +150,10 @@ describe("the home screen", () => {
     });
     const entry = await within(feed).findByRole("link", { name: /Beta/ });
     expect(entry).toHaveAttribute("href", "/d/eng/e/notes/beta");
-    expect(within(feed).getByText(/7d/)).toBeVisible();
+    expect(
+      within(feed).getByText("Recorded in the last 7 days."),
+    ).toBeVisible();
+    expect(entry).toHaveTextContent("Aug 4, 2026");
   });
 
   it("says the feed is empty rather than showing an empty box", async () => {
@@ -160,7 +164,7 @@ describe("the home screen", () => {
     renderApp("/");
 
     expect(
-      await screen.findByText(/Nothing was recorded in the last 7d/),
+      await screen.findByText("Nothing was recorded in the last 7 days."),
     ).toBeVisible();
     // An empty feed is a state with a way out of it: what fills it, and a
     // door into the first domain there is.
@@ -175,6 +179,29 @@ describe("the home screen", () => {
     ).toHaveAttribute("href", "/d/eng");
   });
 
+  it("breaks a long domain name and status in the feed", async () => {
+    const name = "harbormasterlogbook".repeat(4).slice(0, 64);
+    serve({
+      "/activity": () => ({
+        timeframe: "7d",
+        count: 1,
+        engrams: [
+          {
+            domain: name,
+            permalink: "crane",
+            title: "Crane check",
+            status: "waitingforthetide".repeat(4),
+            recorded_at: "2026-08-04",
+          },
+        ],
+      }),
+    });
+    renderApp("/");
+    const row = await (await main()).findByRole("link", { name: /Crane/ });
+    expect(row).toHaveClass("wrap-anywhere");
+    expect(within(row).getByText(name)).toBeVisible();
+  });
+
   it("offers no door into a domain when there are none", async () => {
     serve({
       "/domains": () => ({ behavior: [], domains: [] }),
@@ -183,7 +210,7 @@ describe("the home screen", () => {
 
     renderApp("/");
 
-    await screen.findByText(/Nothing was recorded in the last 7d/);
+    await screen.findByText("Nothing was recorded in the last 7 days.");
     expect(screen.queryByRole("link", { name: /^Start in/ })).toBeNull();
   });
 
@@ -327,9 +354,66 @@ describe("the home screen", () => {
       "/d/lab/reflection",
     );
     expect(within(section).getByText("Not open yet")).toBeVisible();
+    // Nothing to list there, so no empty part above this one.
+    expect(screen.queryByRole("region", { name: "Domains" })).toBeNull();
     expect(
       screen.queryByText("No domains are registered on this instance yet."),
     ).toBeNull();
+  });
+
+  it("keeps the Domains part while the Reflection listing is still out", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => {
+      answer = resolve;
+    });
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => slow,
+    });
+    renderApp("/");
+    const body = await main();
+    // The activity feed is there, so the empty listing has had its time too.
+    await body.findByText("Beta");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("status", { name: "Loading domains" }),
+      ).toBeNull();
+    });
+    const part = body.getByRole("region", { name: "Domains" });
+    const sentence = "No domains are registered on this instance yet.";
+    expect(within(part).queryByText(sentence)).toBeNull();
+    answer({ domains: [] });
+    expect(await within(part).findByText(sentence)).toBeVisible();
+    // The same part all along, not one that went and came back.
+    expect(part).toBeInTheDocument();
+  });
+
+  it("keeps the Domains part for an admin, whose way to a new domain it holds", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => ({
+        domains: [
+          {
+            domain: "eng",
+            state: "on",
+            right: "edit",
+            engrams_visible: false,
+            home: "here",
+            home_url: null,
+            open_threads: 0,
+          },
+        ],
+      }),
+    });
+    renderApp("/");
+    await screen.findByRole("region", { name: "Reflection" });
+    expect(
+      within(screen.getByRole("region", { name: "Domains" })).getByRole(
+        "button",
+        { name: "New domain" },
+      ),
+    ).toBeVisible();
   });
 
   it("says what a Reflection hosted by another instance, or without a home, is doing", async () => {
@@ -404,4 +488,77 @@ describe("the home screen", () => {
     ).toBeVisible();
     expect(screen.queryByRole("region", { name: "Reflection" })).toBeNull();
   });
+});
+
+describe("an instance with no domain while the Reflections are still read", () => {
+  it("waits for them before it says there is none", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    renderApp("/");
+    const body = await main();
+    await waitFor(() => {
+      expect(
+        body.queryByRole("status", { name: "Loading domains" }),
+      ).toBeNull();
+    });
+    expect(body.queryByText(/No domains are registered/)).toBeNull();
+
+    answer({ domains: [] });
+    expect(
+      await body.findByText("No domains are registered on this instance yet."),
+    ).toBeVisible();
+  });
+
+  it("says it too when they could not be read", async () => {
+    serve({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => {
+        throw new ApiProblem(500, "internal", "the listing broke");
+      },
+    });
+    renderApp("/");
+    const body = await main();
+    expect(
+      await body.findByText(
+        "No domains are registered on this instance yet.",
+        {},
+        { timeout: 4000 },
+      ),
+    ).toBeVisible();
+  });
+});
+
+describe("a domain list that was empty and then could not be read", () => {
+  it("claims no empty instance any longer", async () => {
+    let fail = false;
+    serve({
+      "/domains": () => {
+        if (fail) {
+          throw new ApiProblem(500, "internal", "the listing broke");
+        }
+        return { behavior: [], domains: [] };
+      },
+    });
+    renderApp("/");
+    const body = await main();
+    await body.findByText("No domains are registered on this instance yet.");
+
+    fail = true;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+
+    await waitFor(
+      () => {
+        expect(body.queryByText(/No domains are registered/)).toBeNull();
+      },
+      { timeout: 4000 },
+    );
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

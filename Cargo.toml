@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.41.0"
+version = "0.42.0"
 authors = ["Jordi Böhme <jordi@boehme-lopez.de>"]
 edition = "2024"
 license = "MPL-2.0"
@@ -35,7 +35,7 @@ crystalline-service = { path = "crates/service" }
 
 clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.55.0", features = ["full"] }
-rmcp = "3.16.0"
+rmcp = "3.17.0"
 turso = "0.8.3"
 # The allocator turso installs as the global one (its default `mimalloc`
 # feature), reached directly only for `mi_collect` on the read connections'
@@ -105,6 +105,21 @@ minisign = "0.11.0"
 # (every date goes through a named adapter), no system time zone and no tz
 # database. Only crystalline-core names it.
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+# The metrics API behind crystalline_core::metrics: no runtime, no network and
+# no log lines of its own (`internal-logs` stays off). Only crystalline-core
+# names it.
+opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics"] }
+# The sending side of the metrics, named only by crystalline-service. The
+# blocking reqwest client is the one that works on the SDK's own sending
+# thread: never turn on `reqwest-client`, `hyper-client` or `grpc-tonic`, the
+# async clients win over it. `internal-logs` stays off, the library's error
+# text can hold the receiver's whole address.
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "metrics"] }
+# The receiver in the daemon tests of the CLI, never shipped: it decodes what
+# the sender above encodes, so these three move together.
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics"] }
+prost = "0.14.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The span-preserving JSONC editor install uses on harness files it shares
@@ -306,7 +321,7 @@ insta = { version = "1.49.0", features = ["yaml"] }
 assert_cmd = "2.2.2"
 # Dev-only, for the fake OpenID Connect provider the relying-party tests run
 # against (crates/service). `rust_crypto` rather than `aws_lc_rs`: every crate
-# it names - rsa, sha2 0.10, p256, p384, ed25519-dalek - is already in the
+# it names - rsa, sha2, p256, p384, ed25519-dalek - is already in the
 # graph through openidconnect, so the backend adds no new C or assembly build.
 jsonwebtoken = { version = "12.0.0", default-features = false, features = [
     "use_pem",

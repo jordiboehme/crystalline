@@ -243,6 +243,7 @@ pub(crate) fn is_fault(error: &EngineError) -> bool {
         | EngineError::Ambiguous(_)
         | EngineError::Conflict(_)
         | EngineError::Invalid(_)
+        | EngineError::ConfigUnreadable(_)
         | EngineError::ReadOnly
         | EngineError::DomainReadOnly(_)
         | EngineError::Forbidden(_)

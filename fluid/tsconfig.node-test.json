@@ -30,6 +30,7 @@
     "src/theme/tokens.test.ts",
     "src/bundleBudget.test.ts",
     "src/basePathRule.test.ts",
-    "src/printSheet.test.ts"
+    "src/printSheet.test.ts",
+    "src/components/waiting.test.ts"
   ]
 }

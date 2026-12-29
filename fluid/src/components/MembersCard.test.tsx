@@ -10,7 +10,13 @@
  * "what may I do here" field the route does not carry.
  */
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +29,7 @@ import {
   meResponse,
   renderApp,
   userFixture,
+  heldAnswer,
 } from "../test/harness";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -252,6 +259,46 @@ describe("the members card", () => {
         level: "editor",
         reflection: "default",
       });
+    });
+  });
+
+  it("invites once for two presses in a row, and empties the field after", async () => {
+    let sent = 0;
+    let answer: (value: unknown) => void = () => undefined;
+    serve(
+      {
+        "/domains/eng/members": () =>
+          membersResponse({ owner: "ada", visibility: "private", members: [] }),
+        "/domains/eng/members/ann": () => {
+          sent += 1;
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      },
+      "ada",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    const field = within(card).getByRole("combobox", { name: "Account" });
+    const invite = within(card).getByRole("button", { name: "Invite" });
+    // Not filled in is the grey of a button that is not ready.
+    expect(invite).toHaveAttribute("data-off");
+    await userEvent.type(field, "ann");
+    expect(invite).not.toHaveAttribute("data-off");
+    act(() => {
+      invite.click();
+      invite.click();
+    });
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    expect(invite).not.toHaveAttribute("data-off");
+    expect(sent).toBe(1);
+    answer(undefined);
+    await waitFor(() => {
+      expect(field).toHaveValue("");
     });
   });
 
@@ -705,6 +752,87 @@ describe("the members card", () => {
     await userEvent.click(trigger);
     await userEvent.click(within(card).getByRole("button", { name: "Keep" }));
     expect(trigger).toHaveFocus();
+  });
+
+  it("puts the focus on its heading once a removed member's row is gone", async () => {
+    let members = [memberFixture({ principal: "mem" })];
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({ owner: "ada", visibility: "private", members }),
+      "/domains/eng/members/mem": () => {
+        members = [];
+        return undefined;
+      },
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Remove mem" }),
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Confirm remove mem" }),
+    );
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "mem" })).toBeNull();
+    });
+    expect(
+      within(card).getByRole("heading", { name: "Members" }),
+    ).toHaveFocus();
+  });
+
+  /** Two members, with the removal of `ann` held until the test lets it go. */
+  function serveHeldRemoval() {
+    let members = [
+      memberFixture({ principal: "ann" }),
+      memberFixture({ principal: "bob" }),
+    ];
+    const held = heldAnswer();
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({ owner: "ada", visibility: "private", members }),
+      "/domains/eng/members/ann": async () => {
+        await held.answer;
+        members = members.filter((one) => one.principal !== "ann");
+      },
+    });
+    return held;
+  }
+
+  it("leaves the focus in the question of another member when a removal answers", async () => {
+    const held = serveHeldRemoval();
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    for (const name of ["Remove ann", "Confirm remove ann", "Remove bob"]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    const second = within(card).getByRole("button", {
+      name: "Confirm remove bob",
+    });
+    expect(second).toHaveFocus();
+    held.release();
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "ann" })).toBeNull();
+    });
+    expect(second).toHaveFocus();
+  });
+
+  it("takes the focus from a select of the member that goes", async () => {
+    const held = serveHeldRemoval();
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    for (const name of ["Remove ann", "Confirm remove ann"]) {
+      await userEvent.click(within(card).getByRole("button", { name }));
+    }
+    act(() => {
+      within(card).getByRole("combobox", { name: "Level for ann" }).focus();
+    });
+    held.release();
+    await waitFor(() => {
+      expect(within(card).queryByRole("rowheader", { name: "ann" })).toBeNull();
+    });
+    expect(
+      within(card).getByRole("heading", { name: "Members" }),
+    ).toHaveFocus();
   });
 
   it("leaves a member's own reach into the domain behind after it leaves", async () => {
@@ -1174,6 +1302,42 @@ describe("the members card on a domain GitHub governs", () => {
     expect(within(overridden).queryAllByRole("button")).toEqual([]);
   });
 
+  it("adds a Reflection collaborator once for two presses in a row", async () => {
+    let sent = 0;
+    let answer: (value: unknown) => void = () => undefined;
+    serve(
+      {
+        "/domains/eng/members": () =>
+          governedResponse({ reflection_collaborators: [] }),
+        "/domains/eng/reflection-collaborators/bob": () => {
+          sent += 1;
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      },
+      "maint",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    const field = within(card).getByRole("textbox", { name: "Collaborator" });
+    const add = within(card).getByRole("button", { name: "Add collaborator" });
+    await userEvent.type(field, "bob");
+    act(() => {
+      add.click();
+      add.click();
+    });
+    await waitFor(() => {
+      expect(field).toHaveAttribute("readonly");
+    });
+    expect(sent).toBe(1);
+    answer(undefined);
+    await waitFor(() => {
+      expect(field).toHaveValue("");
+    });
+  });
+
   it("adds and removes a Reflection collaborator", async () => {
     let grants = [
       {
@@ -1252,6 +1416,12 @@ describe("the members card on a domain GitHub governs", () => {
         within(section).queryByRole("rowheader", { name: "ann" }),
       ).toBeNull();
     });
+    // The pressed button went with its row.
+    expect(
+      within(section).getByRole("heading", {
+        name: "Reflection collaborators",
+      }),
+    ).toHaveFocus();
     expect(
       apiMock.mock.calls.some(
         ([path, init]) =>
@@ -1259,6 +1429,44 @@ describe("the members card on a domain GitHub governs", () => {
           init?.method === "DELETE",
       ),
     ).toBe(true);
+  });
+
+  it("leaves the focus in the question of another collaborator when a removal answers", async () => {
+    let grants = ["ann", "bob"].map((account) => ({
+      account,
+      level: "reader",
+      added_by: "maint",
+      added_at: "2026-10-01T00:00:00Z",
+    }));
+    const held = heldAnswer();
+    serve(
+      {
+        "/domains/eng/members": () =>
+          governedResponse({ reflection_collaborators: grants }),
+        "/domains/eng/reflection-collaborators/ann": async () => {
+          await held.answer;
+          grants = grants.filter((grant) => grant.account !== "ann");
+        },
+      },
+      "maint",
+      "editor",
+    );
+    renderApp("/d/eng/settings");
+    const section = within(await membersCard()).getByRole("region", {
+      name: "Reflection collaborators",
+    });
+    for (const name of ["Remove ann", "Confirm remove ann", "Remove bob"]) {
+      await userEvent.click(within(section).getByRole("button", { name }));
+    }
+    held.release();
+    await waitFor(() => {
+      expect(
+        within(section).queryByRole("rowheader", { name: "ann" }),
+      ).toBeNull();
+    });
+    expect(
+      within(section).getByRole("button", { name: "Confirm remove bob" }),
+    ).toHaveFocus();
   });
 
   it("lets a GitHub maintainer switch who may read", async () => {
@@ -1360,5 +1568,32 @@ describe("the members card on a domain GitHub governs", () => {
     const card = await membersCard();
     expect(within(card).queryByText(/is read-only because/)).toBeNull();
     expect(within(card).queryByRole("status")).toBeNull();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("invite links that could not be read", () => {
+  it("is not an empty list", async () => {
+    serve({
+      "/domains/eng/members": () =>
+        membersResponse({
+          owner: "ada",
+          visibility: "private",
+          can_invite: true,
+        }),
+      "/invites": broken,
+    });
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+    expect(await within(card).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The invite links could not be read.",
+    );
   });
 });

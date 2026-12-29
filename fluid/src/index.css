@@ -109,6 +109,7 @@
     --ink-3: #334155;
     --muted: #64748b;
     --faint: #94a3b8;
+    --focus-ring: var(--color-accent-600);
     --link: var(--color-accent-700);
     --link-line: var(--color-accent-300);
     --accent-tint: var(--color-accent-100);
@@ -152,6 +153,14 @@
      * the reading view's stay the same color for the same text.
      */
     --color-code-string: #45388c;
+    /* The same switch for a comment and a number, read by both as well. */
+    --color-code-comment: #616f86;
+    --color-code-number: #1d4ed8;
+    /*
+     * What an empty field says. One step under `--muted`, because the top
+     * bar's field stands on the sunken ground, where muted is 4.34:1.
+     */
+    --placeholder: #475569;
 
     /*
      * The diff pane's four faces: a line that came or went, and the changed
@@ -185,6 +194,7 @@
       --ink-3: #c3c8d4;
       --muted: #8b93a7;
       --faint: #636b80;
+      --focus-ring: var(--color-accent-400);
       --link: var(--color-accent-300);
       --link-line: color-mix(
         in srgb,
@@ -238,6 +248,9 @@
       --color-slate-900: #151924;
       --color-slate-950: #0d0f16;
       --color-code-string: #b9afe6;
+      --color-code-comment: #94a3b8;
+      --color-code-number: #93c5fd;
+      --placeholder: var(--muted);
       --color-diff-added: var(--color-emerald-950);
       --color-diff-removed: var(--color-red-950);
       --color-diff-added-word: var(--color-emerald-800);
@@ -247,6 +260,10 @@
 
   body {
     @apply bg-canvas text-ink antialiased;
+  }
+
+  ::placeholder {
+    color: var(--placeholder);
   }
 }
 
@@ -345,7 +362,7 @@
    * pill in bold. Here rather than as class strings, which the entry pays for.
    */
   .mode-half {
-    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-3 text-[13.5px] font-medium text-muted hover:text-ink;
+    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-3 text-[13.5px] font-medium text-slate-600 hover:text-ink dark:text-muted;
   }
   /* The domain switcher's trigger and its menu (DomainSwitcher). */
   .switcher-trigger {
@@ -362,7 +379,7 @@
     @apply shadow-[0_0_0_3px_var(--accent-tint)];
   }
   .avatar-anon {
-    @apply border-hair-strong bg-sunken text-muted;
+    @apply border-hair-strong bg-sunken text-slate-600 dark:text-muted;
   }
   .avatar-lg {
     @apply size-10 text-[15px];
@@ -379,7 +396,7 @@
 
   .hljs-comment,
   .hljs-quote {
-    color: #64748b;
+    color: var(--color-code-comment);
     font-style: italic;
   }
 
@@ -406,7 +423,7 @@
   .hljs-link,
   .hljs-variable,
   .hljs-template-variable {
-    color: #1d4ed8;
+    color: var(--color-code-number);
   }
 
   .hljs-title,
@@ -420,7 +437,7 @@
   .hljs-selector-attr,
   .hljs-selector-class,
   .hljs-selector-id {
-    color: #a16207;
+    color: #9f6006;
   }
 
   .hljs-deletion {
@@ -458,11 +475,6 @@
 
   /* The dark palette is for screens; paper keeps the light one. */
   @media screen {
-    [data-theme="dark"] .hljs-comment,
-    [data-theme="dark"] .hljs-quote {
-      color: #94a3b8;
-    }
-
     [data-theme="dark"] .hljs-keyword,
     [data-theme="dark"] .hljs-selector-tag,
     [data-theme="dark"] .hljs-literal,
@@ -479,15 +491,6 @@
     [data-theme="dark"] .hljs-attribute,
     [data-theme="dark"] .hljs-meta .hljs-string {
       color: #b9afe6;
-    }
-
-    [data-theme="dark"] .hljs-number,
-    [data-theme="dark"] .hljs-symbol,
-    [data-theme="dark"] .hljs-bullet,
-    [data-theme="dark"] .hljs-link,
-    [data-theme="dark"] .hljs-variable,
-    [data-theme="dark"] .hljs-template-variable {
-      color: #93c5fd;
     }
 
     /*
@@ -679,6 +682,34 @@
     [hidden][data-print] {
       display: block !important;
     }
+  }
+
+  /*
+   * The focus ring of everything that has none of its own: links in text,
+   * folds, boxes. `FOCUS_RING` and the fields draw theirs as a shadow and
+   * switch this one off. The editor's text has no ring, its caret shows the
+   * place.
+   */
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  /*
+   * Forced colors draw no shadow, so there everything shows the outline, also
+   * a part that switched it off. Important rules of this layer win over the
+   * utilities.
+   */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+      /* A row in a box that scrolls draws it inside, or the box cuts it. */
+      outline-offset: var(--ring-offset, 2px) !important;
+    }
+  }
+
+  input:is([type="checkbox"], [type="radio"]) {
+    accent-color: var(--focus-ring);
   }
 }
 

@@ -12,8 +12,8 @@
  *
  * A person who may comment answers and resolves a thread right here, with the
  * same quiet actions the page's column draws, and the review is read again
- * after each step; the time on each card still leads to the thread on its
- * page. Chips above the threads narrow them by the opening comment's label,
+ * after each step; "Open on the page" on each card leads to the thread on
+ * its page. Chips above the threads narrow them by the opening comment's label,
  * to the blocking ones, or to the threads people or an agent opened; the
  * choice lives on this screen only. The one other write: a person may share a section the queue names as
  * citing a domain fewer people read, on purpose, after answering the
@@ -46,10 +46,13 @@ import { useAuth } from "../auth/AuthContext";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
 import {
+  KeptProvider,
   OpenActions,
   Switch,
   ThreadCard,
   openingHead,
+  useKeptOn,
+  wentOn,
 } from "../components/ReflectionThreads";
 import { LabelIcon } from "../components/CommentLabel";
 import { Chip as FilterChip, ChipRow } from "../components/FilterControls";
@@ -57,7 +60,13 @@ import { SourceRow } from "../components/SourceRow";
 import { ReviewDiff } from "../components/ReviewDiff";
 import { Loading } from "../components/Loading";
 import { DiscloseDialog } from "../components/DiscloseDialog";
-import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  PHONE_TARGET,
+  RAIL_LABEL,
+} from "../components/primitives";
 import { plural } from "../format";
 import { reflectionPageRoute } from "../paths";
 import { ageText } from "../reflectionText";
@@ -68,12 +77,13 @@ import {
 } from "../reflectionSources";
 import { displayFrom, personLabel } from "../people";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { withoutHtmlComments } from "../markdown/htmlComments";
 import type { Label } from "../markdown/conventionalComment";
 import { LABELS, isBlocking } from "../markdown/conventionalComment";
 import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
-  "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
+  "wrap-anywhere text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
 /** One plain label per queue `what`; an unknown value is put into words. */
 const WHAT_LABEL: Record<string, string> = {
   new: "New section",
@@ -92,11 +102,6 @@ const WHAT_LABEL: Record<string, string> = {
   host_moved: "Domain moved to this instance",
   unreflected: "No page yet",
 };
-
-/** "just now" or "2 days ago". */
-function agoText(seconds: number): string {
-  return seconds < 60 ? "just now" : `${ageText(seconds)} ago`;
-}
 
 /**
  * The folder names of the pact's structure globs. A glob arrives as the
@@ -122,7 +127,7 @@ function whatLabel(what: string): string {
 const MUTED = "text-sm text-muted";
 
 /** The quiet tier, as the thread actions draw it: accent text, no box. */
-const QUIET = `rounded text-[13px] font-medium text-link hover:underline ${FOCUS_RING}`;
+const QUIET = `rounded text-[13px] font-medium text-link hover:underline ${PHONE_TARGET} ${FOCUS_RING}`;
 
 export default function ReflectionReview(): ReactElement {
   const { domain = "" } = useParams();
@@ -165,6 +170,22 @@ export default function ReflectionReview(): ReactElement {
       document.getElementById(id)?.focus();
     }
   }, [review.data]);
+  // An answer in work outlives its card: a new message moves the thread to
+  // the other list, and a filter hides it.
+  const kept = useKeptOn(domain);
+  useEffect(() => {
+    if (review.data !== undefined) {
+      const { waitingForPeople, waitingForTheAgent } = review.data;
+      kept.store.keepOnly(
+        kept.page,
+        new Set(
+          threadsOf([...waitingForPeople, ...waitingForTheAgent]).map(
+            (thread) => thread.id,
+          ),
+        ),
+      );
+    }
+  }, [review.data, kept]);
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: reflectionKey(domain) });
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -175,9 +196,11 @@ export default function ReflectionReview(): ReactElement {
           return refresh();
         },
         // A resolved thread leaves the list: focus waits on the heading
-        // rather than on a control that is gone.
-        onResolved: () => {
-          threadsHeading.current?.focus();
+        // rather than on a control that is gone, unless the person went on.
+        onResolved: (id) => {
+          if (!wentOn(id)) {
+            threadsHeading.current?.focus();
+          }
           return refresh();
         },
       }
@@ -187,12 +210,19 @@ export default function ReflectionReview(): ReactElement {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-display">Review</h1>
-          <p className="text-caption text-slate-500 dark:text-slate-400">
+          <p className="text-caption wrap-anywhere text-slate-500 dark:text-slate-400">
             {`${domain}, Reflection`}
           </p>
         </div>
       </header>
       {status.data && <ReflectionStateNotice status={status.data} />}
+      {/* One failure is said once: the review says its own below. */}
+      {status.error && !review.error && (
+        <ProblemNotice
+          error={status.error}
+          className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+        />
+      )}
       {(status.isPending ||
         (status.data?.state === "on" && review.isPending)) && (
         <Loading label="Loading the review" subject={`${domain} review`} />
@@ -207,7 +237,7 @@ export default function ReflectionReview(): ReactElement {
         <>
           <section
             aria-labelledby="review-threads"
-            className="flex flex-col gap-6"
+            className="flex max-w-3xl flex-col gap-6"
           >
             <h2
               ref={threadsHeading}
@@ -217,15 +247,18 @@ export default function ReflectionReview(): ReactElement {
             >
               Open threads
             </h2>
-            <OpenThreads
-              domain={domain}
-              people={review.data.waitingForPeople}
-              agent={review.data.waitingForTheAgent}
-              steps={steps}
-              filters={filters}
-              onFilters={setFilters}
-              onCleared={() => threadsHeading.current?.focus()}
-            />
+            <KeptProvider value={kept}>
+              <OpenThreads
+                domain={domain}
+                failed={review.error !== null}
+                people={review.data.waitingForPeople}
+                agent={review.data.waitingForTheAgent}
+                steps={steps}
+                filters={filters}
+                onFilters={setFilters}
+                onCleared={() => threadsHeading.current?.focus()}
+              />
+            </KeptProvider>
           </section>
           <section
             aria-labelledby="review-queue"
@@ -236,6 +269,7 @@ export default function ReflectionReview(): ReactElement {
             </h2>
             <Queue
               domain={domain}
+              failed={review.error !== null}
               items={review.data.queue.items}
               titles={titlesOf(tree.data?.nodes ?? [], [
                 ...review.data.waitingForPeople,
@@ -371,6 +405,7 @@ function OpenThreads({
   filters,
   onFilters,
   onCleared,
+  failed,
 }: {
   domain: string;
   people: ReviewGroup[];
@@ -380,6 +415,8 @@ function OpenThreads({
   onFilters: (filters: Filters) => void;
   /** After Clear filters, which goes with the words it stood in. */
   onCleared: () => void;
+  /** The last read failed: an empty list then claims nothing. */
+  failed: boolean;
 }): ReactElement {
   const all = [...threadsOf(people), ...threadsOf(agent)];
   const offer = offered(all);
@@ -465,7 +502,8 @@ function OpenThreads({
               })}
             </ChipRow>
           )}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {/* Room below md for the press area of Clear filters. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 max-md:mt-2 max-md:gap-y-4">
             {offer.blocking && (
               <Switch
                 on={active.blockingOnly}
@@ -494,6 +532,7 @@ function OpenThreads({
             id="review-people"
             title="Waiting for people"
             groups={keptPeople}
+            failed={failed}
             filteredOut={filtering && people.length > 0}
             steps={steps}
           />
@@ -502,6 +541,7 @@ function OpenThreads({
             id="review-agent"
             title="Waiting for the agent"
             groups={keptAgent}
+            failed={failed}
             filteredOut={filtering && agent.length > 0}
             steps={steps}
           />
@@ -514,7 +554,7 @@ function OpenThreads({
 /** What a person may do to an open thread from here, and what follows. */
 interface Steps {
   onAnswered: (id: string) => Promise<unknown>;
-  onResolved: () => Promise<unknown>;
+  onResolved: (id: string) => Promise<unknown>;
 }
 
 function Waiting({
@@ -524,6 +564,7 @@ function Waiting({
   groups,
   filteredOut = false,
   steps,
+  failed,
 }: {
   domain: string;
   id: string;
@@ -533,14 +574,23 @@ function Waiting({
   filteredOut?: boolean;
   /** Null for a reader who may not comment: the cards draw no actions. */
   steps: Steps | null;
+  failed: boolean;
 }): ReactElement {
   const { user } = useAuth();
+  const link = (path: string, thread: string) => (
+    <Link
+      to={`${reflectionPageRoute(domain, path)}#${thread}`}
+      className={QUIET}
+    >
+      Open on the page
+    </Link>
+  );
   return (
     <section aria-labelledby={id} className="flex flex-col">
       <h3 id={id} className={`mb-1 ${RAIL_LABEL}`}>
         {title}
       </h3>
-      {groups.length === 0 && (
+      {groups.length === 0 && !failed && (
         <p className={MUTED}>
           {filteredOut
             ? "None here matches the filters."
@@ -559,29 +609,25 @@ function Waiting({
             <div key={thread.id} className="mt-3 border-t border-hair py-4">
               <ThreadCard
                 thread={thread}
-                heading={null}
+                // A comment in the heading is a note for whoever edits it.
+                heading={withoutHtmlComments(
+                  thread.anchor.heading ?? "",
+                ).trim()}
                 state={thread.anchor.state}
                 viewer={user?.name ?? null}
                 actions={
-                  <>
-                    {steps !== null && (
-                      <OpenActions
-                        domain={domain}
-                        path={thread.path}
-                        thread={thread}
-                        onAnswered={() => steps.onAnswered(thread.id)}
-                        onResolved={steps.onResolved}
-                      />
-                    )}
-                    <p className="text-caption text-muted">
-                      <Link
-                        to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
-                        className={LINK}
-                      >
-                        {agoText(thread.ageSecs)}
-                      </Link>
-                    </p>
-                  </>
+                  steps === null ? (
+                    link(group.path, thread.id)
+                  ) : (
+                    <OpenActions
+                      domain={domain}
+                      path={thread.path}
+                      thread={thread}
+                      onAnswered={() => steps.onAnswered(thread.id)}
+                      onResolved={() => steps.onResolved(thread.id)}
+                      besides={link(group.path, thread.id)}
+                    />
+                  )
                 }
               />
             </div>
@@ -625,6 +671,7 @@ function Queue({
   titles,
   total,
   engramsVisible,
+  failed,
 }: {
   domain: string;
   items: QueueItem[];
@@ -633,6 +680,7 @@ function Queue({
   /** Source engrams are named only to a reader who may see engrams. */
   engramsVisible: boolean;
   total: number;
+  failed: boolean;
 }): ReactElement {
   // An unreflected row is about engrams, so a reader who may not see them is
   // told nothing of it (the server already leaves it out; this is the gate).
@@ -654,7 +702,9 @@ function Queue({
   );
   return (
     <>
-      {shown.length === 0 && <p className={MUTED}>The queue is empty.</p>}
+      {shown.length === 0 && !failed && (
+        <p className={MUTED}>The queue is empty.</p>
+      )}
       <ul aria-label="Pages in the queue" className="flex flex-col gap-6">
         {grouped.map(([path, list]) => {
           const title =
@@ -717,9 +767,11 @@ function ShareOnPurpose({
   basis: string;
 }): ReactElement {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="mt-1">
       <button
+        ref={opener}
         type="button"
         onClick={() => {
           setOpen(true);
@@ -735,6 +787,7 @@ function ShareOnPurpose({
           section={section}
           question={question}
           basis={basis}
+          opener={opener}
           onClose={() => {
             setOpen(false);
           }}
@@ -772,7 +825,7 @@ function QueueRow({
       </div>
       {item.changedBy.length > 0 && (
         <p
-          className="text-caption mt-1 text-muted"
+          className="text-caption mt-1 wrap-anywhere text-muted"
           title={item.changedBy.join(", ")}
         >
           {`changed by ${item.changedBy
@@ -783,7 +836,7 @@ function QueueRow({
         </p>
       )}
       {item.structure.length > 0 && (
-        <p className="text-caption mt-1 text-muted">
+        <p className="text-caption mt-1 wrap-anywhere text-muted">
           {`This page is not in a folder the pact names (${structureFolders(item.structure).join(", ")}).`}
         </p>
       )}
@@ -807,7 +860,7 @@ function QueueRow({
           />
         )}
       {item.count !== null && item.what === "unreflected" && (
-        <p className="mt-1">{`${plural(item.count, "engram", "engrams")}${item.folder !== null && item.folder !== "" ? ` under ${item.folder}` : ""} ${item.count === 1 ? "has" : "have"} no page yet.`}</p>
+        <p className="mt-1 wrap-anywhere">{`${plural(item.count, "engram", "engrams")}${item.folder !== null && item.folder !== "" ? ` under ${item.folder}` : ""} ${item.count === 1 ? "has" : "have"} no page yet.`}</p>
       )}
       <QueueDetail
         domain={domain}
@@ -828,7 +881,7 @@ function QueueRow({
         item.what === "source_unavailable" &&
         item.sourceDomain !== null &&
         item.count !== null && (
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {unavailableSourcesText(item.count, item.sourceDomain, item.reason)}
           </p>
         )}
@@ -839,7 +892,6 @@ function QueueRow({
               key={sourceKey(domain, source)}
               pageDomain={domain}
               source={source}
-              className="flex items-center gap-2"
             />
           ))}
         </ul>
@@ -913,12 +965,12 @@ function QueueDetail({
       )}
       {moved !== null && (
         <>
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {counts.length === 0
               ? "This instance took over the domain."
               : `This instance took over the domain. Only on ${moved.previousHost ?? "the previous instance"}: ${joinWords(counts)}.`}
           </p>
-          <p className="mt-1">
+          <p className="mt-1 wrap-anywhere">
             {`Copy the domain folder over and sync. If the files are gone for good, run crystalline sync --domain ${domain} --accept-disk.`}
           </p>
         </>

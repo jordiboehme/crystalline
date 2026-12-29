@@ -396,6 +396,34 @@ describe("the markdown renderer", () => {
     expect(screen.getByRole("columnheader", { name: "a" })).toBeVisible();
   });
 
+  it("breaks a long word in the text, and keeps the words of a table whole", async () => {
+    const { container } = await renderMarkdown(
+      [
+        "A line of text.",
+        "",
+        "| a | b |",
+        "| - | - |",
+        "| 1 | 2 |",
+        "",
+        "```mermaid",
+        "graph TD;",
+        "  A-->B;",
+        "```",
+        "",
+      ].join("\n"),
+    );
+
+    expect(container.querySelector(".measured")).toHaveClass("wrap-anywhere");
+    // The rule is inherited. In a table it would let every column shrink to
+    // single letters, so the table's own box goes back to whole words and
+    // scrolls. A diagram's labels have the width they were measured with.
+    expect(container.querySelector("table")?.parentElement).toHaveClass(
+      "wrap-break-word",
+      "overflow-x-auto",
+    );
+    expect(screen.getByLabelText("Diagram")).toHaveClass("wrap-normal");
+  });
+
   it("aligns a table column the way its delimiter row asks", async () => {
     // The colons in the delimiter row are the only place a markdown table can
     // say how a column reads, and they arrive here as a `style` prop carrying
@@ -974,6 +1002,70 @@ describe("section anchors", () => {
       );
       expect(scrolled).not.toHaveBeenCalled();
       expect(missing.container.querySelector(".section-flash")).toBeNull();
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
+
+  it("does not go back to the heading when the text changes after the reader moved", async () => {
+    const scrolled: string[] = [];
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+    try {
+      const tree = (text: string) => (
+        <MemoryRouter initialEntries={["/x#auth-tokens"]}>
+          <ThemeProvider>
+            <Markdown source={text} anchors={{ pageUrl: PAGE }} />
+          </ThemeProvider>
+        </MemoryRouter>
+      );
+      const { container, rerender } = render(tree(SOURCE));
+      await waitFor(() => {
+        expect(scrolled).toEqual(["auth-tokens"]);
+      });
+      window.dispatchEvent(new Event("wheel"));
+      rerender(tree(`# First of all\n\nNew.\n\n${SOURCE}`));
+      await screen.findByText("New.");
+      expect(container.querySelector("#auth-tokens")).not.toBeNull();
+      expect(scrolled).toEqual(["auth-tokens"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("lands on a heading that a later text brings, and names nothing outside the text", async () => {
+    const scrolled = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const elsewhere = document.createElement("div");
+    elsewhere.id = "later";
+    document.body.append(elsewhere);
+    try {
+      const tree = (text: string) => (
+        <MemoryRouter initialEntries={["/x#later"]}>
+          <ThemeProvider>
+            <Markdown source={text} anchors={{ pageUrl: PAGE }} />
+          </ThemeProvider>
+        </MemoryRouter>
+      );
+      const { container, rerender } = render(tree(SOURCE));
+      await waitFor(() => {
+        expect(container.querySelector("#auth-tokens")).not.toBeNull();
+      });
+      expect(scrolled).not.toHaveBeenCalled();
+      elsewhere.remove();
+      rerender(tree(`${SOURCE}\n## Later\n\nNew.\n`));
+      await waitFor(() => {
+        expect(container.querySelector("h2#later")).toHaveClass(
+          "section-flash",
+        );
+      });
+      expect(scrolled.mock.instances[0]).toBe(
+        container.querySelector("h2#later"),
+      );
     } finally {
       scrolled.mockRestore();
     }
@@ -1575,6 +1667,8 @@ describe("footnotes and code copy", () => {
     expect(label).not.toHaveClass("text-prose-h2");
     const back = notes?.querySelector('a[href*="fnref-1"]');
     expect(back?.getAttribute("href")).toMatch(/#user-content-.*fnref-1$/);
+    // With the sign that asks for text: some systems draw it as an emoji.
+    expect(back?.textContent).toBe("\u21a9\ufe0e");
     for (const link of [ref, back]) {
       const id = link?.getAttribute("href")?.split("#")[1] ?? "";
       expect(container.querySelector(`[id="${id}"]`)).not.toBeNull();

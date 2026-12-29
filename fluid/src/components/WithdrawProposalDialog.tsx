@@ -9,7 +9,7 @@
  * once "Withdraw" has been pressed and unmounts it again through `onClose`.
  */
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import type { SyncProposal } from "../api/admin";
 import { lazyPart } from "./lazyPart";
@@ -19,6 +19,10 @@ const WithdrawProposalDialogBody = lazyPart(
 );
 
 export interface WithdrawProposalDialogProps {
+  /** What the focus goes back to. */
+  opener?: RefObject<HTMLElement | null>;
+  /** What it goes to once the work is done, as the opener leaves then. */
+  otherwise?: RefObject<HTMLElement | null>;
   /** The team domain the proposal belongs to. */
   domain: string;
   /** The proposal being taken back, for its number and its title. */

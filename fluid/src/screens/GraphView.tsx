@@ -22,6 +22,7 @@ import { Link, useSearchParams } from "react-router";
 import { parseCrystallineAddress } from "../api/engram";
 import { GRAPH_DEPTHS, NEIGHBORHOOD_DEPTH, readGraphDepth } from "../api/graph";
 import { NeighborhoodGraph } from "../components/NeighborhoodGraph";
+import { FIELD } from "../components/primitives";
 import { domainRoute } from "../paths";
 
 export default function GraphView() {
@@ -35,7 +36,7 @@ export default function GraphView() {
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold">Graph</h1>
+          <h1 className="text-display">Graph</h1>
           {anchor && (
             <p className="flex flex-wrap items-center gap-x-3 text-sm text-slate-500 dark:text-slate-400">
               <Link
@@ -99,7 +100,7 @@ function DepthChoice({
         onChange={(event) => {
           onChange(Number(event.target.value));
         }}
-        className="rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-700 dark:bg-slate-900"
+        className={FIELD}
       >
         {GRAPH_DEPTHS.map((option) => (
           <option key={option} value={String(option)}>

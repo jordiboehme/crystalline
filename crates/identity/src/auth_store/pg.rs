@@ -45,6 +45,11 @@ const AUTH_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 /// releases the auth write lock.
 const IDLE_IN_TRANSACTION_TIMEOUT: &str = "SET idle_in_transaction_session_timeout = '30s'";
 
+/// Read committed for the statements outside a transaction too, whatever the
+/// database has as its default: one that waited for another writer then looks
+/// at the row again instead of failing. [`PgAuth::begin`] asks for the same.
+const READ_COMMITTED: &str = "SET default_transaction_isolation = 'read committed'";
+
 /// How often the orphan prune runs on Postgres after the one at open.
 pub(super) const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
@@ -195,7 +200,7 @@ async fn ledger_version(conn: &mut PgConnection, schema: Option<&str>) -> Result
 }
 
 /// A new connection to `target` in `role`, with the idle-in-transaction
-/// backstop set for the session.
+/// backstop and the isolation level set for the session.
 async fn auth_session(
     target: &PgTarget,
     role: PgRole,
@@ -204,12 +209,11 @@ async fn auth_session(
     let mut conn = connect_one(target, role, opts)
         .await
         .context("connecting to the accounts database")?;
-    if let Err(e) = sqlx::raw_sql(IDLE_IN_TRANSACTION_TIMEOUT)
-        .execute(&mut conn)
-        .await
-    {
-        let _ = conn.close().await;
-        return Err(anyhow::Error::from(e).context("setting up the accounts connection"));
+    for setting in [IDLE_IN_TRANSACTION_TIMEOUT, READ_COMMITTED] {
+        if let Err(e) = sqlx::raw_sql(setting).execute(&mut conn).await {
+            let _ = conn.close().await;
+            return Err(anyhow::Error::from(e).context("setting up the accounts connection"));
+        }
     }
     Ok(conn)
 }

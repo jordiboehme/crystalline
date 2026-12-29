@@ -4,9 +4,8 @@
 
 use std::sync::Arc;
 
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::{ReflectionCaller, ReflectionHome, ReflectionState};
-use tokio::sync::Mutex;
 
 #[cfg(feature = "postgres")]
 use crate::fixture::instance_watched;
@@ -22,7 +21,7 @@ fn files() -> Vec<(&'static str, String)> {
     ]
 }
 
-async fn instance(store: Arc<Mutex<dyn Store>>, id: &str) -> Fx {
+async fn instance(store: Arc<StoreLock<dyn Store>>, id: &str) -> Fx {
     let files = files();
     let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
     instance_on(store, id, &files).await
@@ -73,7 +72,7 @@ async fn a_reflection_on_a_shared_database_is_served_by_its_host_only_on_postgre
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     };
     let a = instance(open().await, "alpha").await;
     let b = instance(open().await, "beta").await;
@@ -331,7 +330,7 @@ async fn a_released_host_lock_goes_to_exactly_one_instance_on_postgres() {
         let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
             .await
             .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     };
     let files = files();
     let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (*p, b.as_str())).collect();
@@ -571,14 +570,14 @@ impl Shared {
         })
     }
 
-    async fn open(&self) -> Arc<Mutex<dyn Store>> {
+    async fn open(&self) -> Arc<StoreLock<dyn Store>> {
         let store = crystalline_index::PostgresStore::open_in_schema(
             self.scratch.url(),
             self.scratch.name(),
         )
         .await
         .expect("open the postgres test schema");
-        Arc::new(Mutex::new(store)) as Arc<Mutex<dyn Store>>
+        Arc::new(StoreLock::new(store)) as Arc<StoreLock<dyn Store>>
     }
 }
 
@@ -1456,8 +1455,8 @@ fn switched(
 /// engine on the same store) still serves it.
 #[tokio::test]
 async fn a_turso_instance_always_serves_its_reflection() {
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let a = instance(store.clone(), "alpha").await;
     let b = instance(store, "beta").await;
     for (fx, page) in [(&a, "guides/a.md"), (&b, "guides/b.md")] {

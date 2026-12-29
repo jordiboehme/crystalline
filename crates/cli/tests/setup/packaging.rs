@@ -115,8 +115,8 @@ fn copies(stage: &str) -> Vec<&str> {
 /// `/usr/local/lib/crystalline/`, beside the `/usr/local/bin` the binary
 /// goes to: in the `runtime` stage (so the model variant inherits it),
 /// owned by root (no `--chown`) and read-only, with no `RUN` step. The
-/// Kubernetes runner image, which copies that binary into a Node image,
-/// ships its own copy of the marker in the same place.
+/// loop runner image, which copies that binary into a Node image, ships its
+/// own copy of the marker in the same place.
 #[test]
 fn the_dockerfile_ships_the_marker() {
     let target = format!("/usr/local/lib/crystalline/{MARKER_FILE}");
@@ -125,7 +125,7 @@ fn the_dockerfile_ships_the_marker() {
         .split_once(" AS runtime\n")
         .and_then(|(_, rest)| rest.split("\nFROM ").next())
         .expect("the Dockerfile has a runtime stage");
-    let runner = repo_file("examples/kubernetes/Dockerfile");
+    let runner = repo_file("examples/runner/Dockerfile");
     let images = [
         (
             "Dockerfile",
@@ -133,9 +133,9 @@ fn the_dockerfile_ships_the_marker() {
             format!("docker/{MARKER_FILE}"),
         ),
         (
-            "examples/kubernetes/Dockerfile",
+            "examples/runner/Dockerfile",
             copies(&runner),
-            format!("examples/kubernetes/{MARKER_FILE}"),
+            format!("examples/runner/{MARKER_FILE}"),
         ),
     ];
     for (file, copies, source) in images {
@@ -146,7 +146,7 @@ fn the_dockerfile_ships_the_marker() {
             "{file}: the binary goes to /usr/local/bin, which the marker path assumes"
         );
         // The source is relative to the build context: the repository root
-        // for the image, the example's folder for the runner.
+        // for the image, `examples/runner` for the runner.
         let relative = if file == "Dockerfile" {
             source.as_str()
         } else {
@@ -308,7 +308,8 @@ fn the_release_signs_and_checks_both_signatures() {
 /// Every `CRYSTALLINE_TEST_UPDATE_*` name any crate under crates/ holds is
 /// in the seam loop of release.yml's `check-signature` job, which fails a release
 /// whose binary carries one. A seam added to the code and not to the loop
-/// would ship unseen.
+/// would ship unseen. The seam that records a metric for a test is in the loop
+/// too.
 #[test]
 fn the_release_checks_every_updater_seam() {
     let workflow: serde_yaml_ng::Value =
@@ -380,6 +381,7 @@ fn the_release_checks_every_updater_seam() {
             "release.yml's seam loop misses {name}"
         );
     }
+    assert!(looped.contains(&"CRYSTALLINE_TEST_METRICS_SAMPLE"));
 }
 
 /// The macOS signing step in build.yml reads the Team ID from the

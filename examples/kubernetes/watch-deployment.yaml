@@ -3,7 +3,7 @@
 # 5 minutes. Use it instead of reflect-cronjob.yaml, not beside it. See
 # docs/automation.md.
 #
-# Build the image from examples/kubernetes/Dockerfile and push it where the
+# Build the image from examples/runner/Dockerfile and push it where the
 # cluster pulls from; replace the image below. The secret is the one
 # reflect-cronjob.yaml describes:
 #
@@ -39,7 +39,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: runner
-          image: registry.example.com/crystalline-runner:0.29.0
+          image: registry.example.com/crystalline-runner:0.42.0
           command: ["crystalline", "reflect", "watch"]
           args: ["--domain", "eng", "--runner", "k8s", "--interval", "60", "--max-items", "20"]
           env:

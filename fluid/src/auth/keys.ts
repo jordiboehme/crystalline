@@ -29,3 +29,6 @@ export const LOGIN_MUTATION_KEY = ["auth", "login"] as const;
  * is no more an expired session than a refused login is.
  */
 export const SETUP_MUTATION_KEY = ["auth", "setup"] as const;
+
+/** Raised on `window` when a log out worked, before the screens go. */
+export const LOGOUT_EVENT = "fluid:logout";

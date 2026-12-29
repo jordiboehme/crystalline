@@ -14,7 +14,6 @@
  * and the tab that joined is exactly the tab that has to redraw.
  */
 
-import { useMutation } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
 
@@ -26,6 +25,8 @@ import {
   rememberJoin,
 } from "../api/draftLinks";
 import { personLabel } from "../people";
+import { useMutationOnce } from "../query/useMutationOnce";
+import { waiting } from "./primitives";
 
 export function JoinedDraftBar(): ReactElement | null {
   const [join, setJoin] = useState<HeldJoin | null>(() => heldJoin());
@@ -42,7 +43,7 @@ export function JoinedDraftBar(): ReactElement | null {
     };
   }, []);
 
-  const leaving = useMutation({
+  const leaving = useMutationOnce({
     mutationFn: async (held: HeldJoin) => {
       await leaveDraft(held.key);
     },
@@ -66,11 +67,12 @@ export function JoinedDraftBar(): ReactElement | null {
       </p>
       <button
         type="button"
-        disabled={leaving.isPending}
+        {...waiting(leaving.isPending)}
         onClick={() => {
+          if (leaving.isPending) return;
           leaving.mutate(join);
         }}
-        className="rounded border border-amber-400 px-3 py-1 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-600 dark:hover:bg-amber-900"
+        className="rounded border border-amber-400 px-3 py-1 hover:bg-amber-100 aria-disabled:cursor-default aria-disabled:opacity-50 dark:border-amber-600 dark:hover:bg-amber-900"
       >
         Leave
       </button>

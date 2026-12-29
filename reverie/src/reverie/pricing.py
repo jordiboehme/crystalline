@@ -7,7 +7,8 @@ are used.
 """
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from genai_prices import calc_price
 from genai_prices.data_snapshot import get_snapshot
@@ -72,6 +73,8 @@ class Meter:
     """
 
     requests: int = 0
+    unmeasured: int = 0
+    """The answers among them without token counts."""
     input_tokens: int = 0
     """With the cache reads and writes."""
     output_tokens: int = 0
@@ -92,6 +95,8 @@ class Meter:
         whole run.
         """
         self.requests += 1
+        if usage.unmeasured_requests:
+            self.unmeasured += 1
         self.input_tokens += usage.input_tokens
         self.output_tokens += usage.output_tokens
         self.cache_read_tokens += usage.cache_read_tokens
@@ -110,6 +115,27 @@ class Meter:
             raise
         finally:
             self.cost_error = self.cost_error or error
+
+    def report(self, model_id: str) -> list[dict[str, Any]]:
+        """The `usage` of the run record: an entry for the run's one model, none without an
+        answer. `input` is without the cached tokens. When one answer had no token counts, the
+        tokens are left out, as `crystalline` does it: a part of a sum would look like the
+        whole one. The cost is in millionths of a US dollar, left out when it is unknown.
+        """
+        if self.requests == 0:
+            return []
+        # Bedrock is paid per call.
+        entry: dict[str, Any] = {"model": model_id, "billing": "api"}
+        if self.unmeasured == 0:
+            read, written = self.cache_read_tokens, self.cache_write_tokens
+            entry["input"] = max(self.input_tokens - read - written, 0)
+            entry["output"] = self.output_tokens
+            entry["cache_read"] = read
+            entry["cache_write"] = written
+        if self.cost_error is None:
+            millionths = (self.cost * _MTOK).to_integral_value(rounding=ROUND_HALF_UP)
+            entry["cost_microusd"] = int(millionths)
+        return [entry]
 
     def cost_text(self) -> str:
         """The cost in the words of a log sentence."""

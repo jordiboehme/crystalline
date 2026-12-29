@@ -7,9 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{self, DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
-use tokio::sync::Mutex;
 
 fn engram(title: &str) -> String {
     format!(
@@ -54,7 +53,7 @@ async fn stamps_cover_a_synced_domain_and_one_registered_after_startup() {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg.clone(),
         None,
         Some(config_path.clone()),
@@ -130,7 +129,7 @@ async fn a_virtual_domain_answers_with_nothing_rather_than_an_error() {
 
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),

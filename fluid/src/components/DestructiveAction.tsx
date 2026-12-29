@@ -10,7 +10,7 @@
  * the browser owns cannot be reached by a test, styled, or dismissed by
  * keyboard the way this can.
  *
- * Three things a caller can ask for beyond a plain confirm:
+ * Things a caller can ask for beyond a plain confirm:
  *
  * * `children`, an extra control rendered between trigger and confirm that
  *   carries its own value through to `onConfirm` - the members card's
@@ -34,14 +34,33 @@
  *   confirm press waits while that is still being found out. The details are
  *   inside the control, so a press on something in them does not count as
  *   leaving the question;
- * * `keepLabel`, for a trigger that itself says "Keep".
+ * * `keepLabel`, for a trigger that itself says "Keep";
+ * * `harmless`, for a question about something that loses nothing: the same
+ *   two steps without the red.
  */
 
 import { focusLeft } from "../focusLeft";
 import type { ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { BUTTON, FIELD } from "./primitives";
+import { BUTTON, FIELD, readiness } from "./primitives";
+
+/**
+ * Calls `over` when the mouse button is up again, and returns the way to stop.
+ * A dragged link, a menu or the list of a native select can take the
+ * `mouseup`; then the next move of the mouse says that no button is down.
+ */
+function onRelease(over: () => void): () => void {
+  const moved = (event: MouseEvent) => {
+    if (event.buttons === 0) over();
+  };
+  document.addEventListener("mouseup", over, true);
+  document.addEventListener("mousemove", moved, true);
+  return () => {
+    document.removeEventListener("mouseup", over, true);
+    document.removeEventListener("mousemove", moved, true);
+  };
+}
 
 /**
  * `readOnly` is a certainty this side already holds, straight off the
@@ -78,12 +97,14 @@ export function DestructiveAction({
   pending,
   disabledReason,
   describedBy,
+  confirmDescribedBy,
   details,
   confirmBlockedReason,
   requireValue = false,
   requireMatch,
   hideTrigger = false,
   keepLabel = "Keep",
+  harmless = false,
   confirming,
   onConfirmingChange,
   children,
@@ -108,6 +129,8 @@ export function DestructiveAction({
   disabledReason?: string | undefined;
   /** The id of what else describes the trigger, such as the last failure. */
   describedBy?: string | undefined;
+  /** The id of the question, for a confirm press that says only "Move". */
+  confirmDescribedBy?: string | undefined;
   /** What the confirmation shows above its field, in a block of its own. */
   details?: ReactNode;
   /**
@@ -132,10 +155,16 @@ export function DestructiveAction({
   hideTrigger?: boolean;
   /** The press that gives the question up, where "Keep" could mean both. */
   keepLabel?: string;
+  /** Whether nothing is lost, so the presses are not drawn as a danger. */
+  harmless?: boolean;
   /** The confirmation's state, for a parent that arms it from elsewhere. */
   confirming?: boolean;
-  /** Told whenever the confirmation opens or closes, controlled or not. */
-  onConfirmingChange?: (confirming: boolean) => void;
+  /**
+   * Told whenever the confirmation opens or closes, controlled or not.
+   * `left` is true when it closes because the person went on to another
+   * control, which then keeps the focus.
+   */
+  onConfirmingChange?: (confirming: boolean, left?: boolean) => void;
   /** An extra control rendered between trigger and confirm, e.g. a text field. */
   children?: (value: string, setValue: (value: string) => void) => ReactNode;
   onConfirm: (value: string) => void;
@@ -153,13 +182,65 @@ export function DestructiveAction({
   // would offer a press the trigger itself refuses.
   const open = (confirming ?? ownConfirming) && disabledReason === undefined;
 
-  function setOpen(next: boolean) {
+  function setOpen(next: boolean, left = false) {
     // The parent hears about it either way; only an uncontrolled caller's
     // flag lives here, so a controlled one cannot end up with two answers.
     if (confirming === undefined) {
       setOwnConfirming(next);
     }
-    onConfirmingChange?.(next);
+    if (left) onConfirmingChange?.(next, true);
+    else onConfirmingChange?.(next);
+  }
+
+  // A press on a control further down closes this question at the mousedown,
+  // the page moves up, and the mouseup lands beside the control: the press is
+  // lost. So a question that a press closes waits until that press is over.
+  // `mousedown` and not `pointerdown`: a tap moves the focus only with the
+  // mouse events that follow it.
+  const pressing = useRef(false);
+  const cancelLeave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (event: MouseEvent) => {
+      pressing.current = true;
+      // The second press of a double click on the button that asked: the focus
+      // stays in the question the first one opened.
+      if (
+        event.detail > 1 &&
+        event.target instanceof Element &&
+        event.target.closest("button")
+      ) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("mousedown", down, true);
+    const stop = onRelease(() => {
+      pressing.current = false;
+    });
+    return () => {
+      document.removeEventListener("mousedown", down, true);
+      stop();
+      pressing.current = false;
+      cancelLeave.current?.();
+    };
+  }, [open]);
+
+  function leaveAfterPress(box: HTMLElement) {
+    cancelLeave.current?.();
+    let timer: number | undefined;
+    const stop = onRelease(() => {
+      stop();
+      // After the click, which follows the mouseup at once.
+      timer = window.setTimeout(() => {
+        cancelLeave.current = null;
+        if (!box.contains(document.activeElement)) setOpen(false, true);
+      }, 0);
+    });
+    cancelLeave.current = () => {
+      stop();
+      window.clearTimeout(timer);
+      cancelLeave.current = null;
+    };
   }
 
   // `aria-disabled`, not `disabled`, on both buttons below: `disabled` takes
@@ -228,6 +309,15 @@ export function DestructiveAction({
           event.stopPropagation();
           abandon();
         }
+        // A held key goes on into the button that gets the focus next, and a
+        // repeat is no press of it.
+        if (
+          event.key === "Enter" &&
+          event.repeat &&
+          event.target instanceof HTMLButtonElement
+        ) {
+          event.preventDefault();
+        }
       }}
       onBlur={(event) => {
         // Only when the focus actually landed somewhere the reader chose. A
@@ -247,7 +337,8 @@ export function DestructiveAction({
           next.tabIndex >= 0 &&
           focusLeft(event.currentTarget, next)
         ) {
-          setOpen(false);
+          if (pressing.current) leaveAfterPress(event.currentTarget);
+          else setOpen(false, true);
         }
       }}
     >
@@ -267,7 +358,7 @@ export function DestructiveAction({
             }
             setOpen(true);
           }}
-          className={`${BUTTON.destructive} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+          className={harmless ? BUTTON.secondary : BUTTON.destructive}
         >
           {label}
         </button>
@@ -316,9 +407,11 @@ export function DestructiveAction({
             autoFocus={children === undefined && requireMatch === undefined}
             aria-label={confirmName}
             aria-describedby={
-              confirmBlockedReason !== undefined ? blockedId : undefined
+              confirmBlockedReason !== undefined
+                ? blockedId
+                : confirmDescribedBy
             }
-            aria-disabled={confirmDisabled}
+            {...readiness(confirmDisabled && !pending, pending)}
             onClick={() => {
               if (confirmDisabled) {
                 return;
@@ -328,7 +421,7 @@ export function DestructiveAction({
               setValue("");
               onConfirm(confirmed);
             }}
-            className={`${BUTTON.destructive} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+            className={harmless ? BUTTON.primary : BUTTON.destructive}
           >
             {confirmLabel}
           </button>

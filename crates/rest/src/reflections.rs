@@ -433,6 +433,15 @@ pub struct ReflectionDoc {
         ("domain" = String, Path, description = "The domain."),
         ("path" = String, Path, description = "The reflection's path inside \
                                                reflections/; may contain slashes."),
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this page, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
     ),
     responses(
         (
@@ -1403,6 +1412,9 @@ pub async fn queue(
             status = 200,
             description = "ReflectionReview: open threads only, grouped by \
                            reflection, groups and threads oldest first; \
+                           a thread's `anchor.heading` is the heading of its \
+                           section, null for the introduction, the whole page \
+                           and a section that is gone; \
                            `queue` is the ReflectQueue's page 1 at `limit` 50.",
             body = Object,
             example = json!({ "domain": "eng",
@@ -1559,14 +1571,27 @@ pub struct SearchQuery {
     description = "A hit is one section. A reflection's `reflection:` \
                    frontmatter block is taken off before it is searched, for \
                    every caller, so no hit or snippet comes out of it.",
-    params(("domain" = String, Path, description = "The domain."), SearchQuery),
+    params(
+        ("domain" = String, Path, description = "The domain."),
+        SearchQuery,
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this search, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
+    ),
     responses(
         (
             status = 200,
             description = "`{ domain, query, mode, total, page, limit, count, \
                            hits: [{ path, title, section, heading, snippet, \
                            retired }] }`, best first. `retired` marks a hit \
-                           on a retired page, shown faded. `mode` is the search that ran (hybrid, \
+                           on a retired page, shown in italics and a lighter ink. \
+                           `mode` is the search that ran (hybrid, \
                            text or semantic), not a score; no hit carries one. \
                            `total` counts every hit, `count` this page's. \
                            `section` is the section id, `_top` for the text \

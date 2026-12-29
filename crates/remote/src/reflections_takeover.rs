@@ -1,6 +1,8 @@
 //! Making this server the Reflection home of a connected domain: the durable
 //! record of a takeover ([`Takeover`]) and the one commit that names the new
-//! home in the domain's MANIFEST ([`change_home`]).
+//! home in the domain's MANIFEST ([`change_home`]). A move of the evolve home
+//! alone has the same record and the same commit; [`HomeKey`] says which of
+//! the two homes moves.
 //!
 //! The record lives beside the origin state and is saved before the step it
 //! names, so a restart finds where the takeover stood. The branch name is
@@ -17,11 +19,94 @@ use crate::error::RemoteError;
 use crate::provider::{HeadProbe, OriginSpec, ProposalRequest, Provider, TreeWrite};
 use crate::reflections_backup::BACKUP_BRANCH;
 
-/// The record of the domain's last takeover.
-const STATE_FILE: &str = "reflections-takeover.json";
-
 /// The schema version this build writes ([`Takeover::v`]).
 pub const TAKEOVER_VERSION: u32 = 1;
+
+/// Which home of a domain moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeKey {
+    /// The home of its Reflection: a takeover.
+    #[default]
+    Reflection,
+    /// The home of its scheduled evolve runs, alone.
+    Evolve,
+}
+
+impl HomeKey {
+    /// Every key, the Reflection's first.
+    pub const ALL: [HomeKey; 2] = [HomeKey::Reflection, HomeKey::Evolve];
+
+    /// The MANIFEST key that names this home.
+    pub fn manifest_key(self) -> &'static str {
+        match self {
+            HomeKey::Reflection => crystalline_core::REFLECTION_HOME_KEY,
+            HomeKey::Evolve => crystalline_core::EVOLVE_HOME_KEY,
+        }
+    }
+
+    /// The home the MANIFEST text `manifest` names, `None` without a valid
+    /// one.
+    pub fn home_of(self, manifest: &str) -> Option<String> {
+        match self {
+            HomeKey::Reflection => {
+                let engram = crystalline_core::parse_engram(manifest).ok()?;
+                crystalline_core::Manifest::from_engram(&engram, manifest)
+                    .reflection_home()
+                    .map(str::to_string)
+            }
+            HomeKey::Evolve => crystalline_core::evolve_home_of_source(manifest),
+        }
+    }
+
+    fn is_reflection(&self) -> bool {
+        *self == HomeKey::Reflection
+    }
+
+    /// The file of the domain's last record.
+    fn state_file(self) -> &'static str {
+        match self {
+            HomeKey::Reflection => "reflections-takeover.json",
+            HomeKey::Evolve => "evolve-home-move.json",
+        }
+    }
+
+    /// What the branch of the MANIFEST change starts with.
+    fn branch_prefix(self) -> &'static str {
+        match self {
+            HomeKey::Reflection => "crystalline/takeover",
+            HomeKey::Evolve => "crystalline/evolve-home",
+        }
+    }
+
+    /// What the record is the last one of.
+    fn record_of(self) -> &'static str {
+        match self {
+            HomeKey::Reflection => "Reflection takeover",
+            HomeKey::Evolve => "move of the evolve home",
+        }
+    }
+
+    /// The title of the commit and of the pull request.
+    fn title(self, domain: &str) -> String {
+        match self {
+            HomeKey::Reflection => format!("Move the Reflection of {domain} to this server"),
+            HomeKey::Evolve => format!("Move the evolve home of {domain} to this server"),
+        }
+    }
+
+    /// The text of the pull request that makes `home` the home.
+    fn body(self, domain: &str, home: &str) -> String {
+        match self {
+            HomeKey::Reflection => format!(
+                "This changes only the MANIFEST of the domain {domain}: {home} becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `{BACKUP_BRANCH}`."
+            ),
+            HomeKey::Evolve => format!(
+                "This changes only the MANIFEST of the domain {domain}: {home} becomes the home of its scheduled evolve runs. After the merge the old home refuses scheduled evolve runs of this domain."
+            ),
+        }
+    }
+}
 
 /// Where a takeover stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +177,10 @@ pub struct Takeover {
     /// How many files were restored.
     #[serde(default)]
     pub files: usize,
+    /// Which home moves. Left out for the Reflection's, so its record reads
+    /// as it always did.
+    #[serde(default, skip_serializing_if = "HomeKey::is_reflection")]
+    pub key: HomeKey,
 }
 
 /// What [`change_home`] did.
@@ -115,24 +204,33 @@ pub enum HomeChange {
     AlreadyHome,
 }
 
-/// The record of the domain whose origin state lives in `state_dir`, or
-/// `None` when there is none. A file that cannot be read is an error and not
-/// a missing record: a takeover may have stopped half way. It stays as it is
-/// until the next takeover writes over it. A newer build's record loads as
-/// long as its step is one this build knows.
+/// The record of the last takeover, see [`read_move`].
 pub fn read(state_dir: &Path) -> Result<Option<Takeover>, RemoteError> {
-    let path = state_dir.join(STATE_FILE);
-    let read = match std::fs::read(&path) {
+    read_move(state_dir, HomeKey::Reflection)
+}
+
+/// The record of the last move of the home `key` names, for the domain whose
+/// origin state lives in `state_dir`, or `None` when there is none. A file
+/// that cannot be read is an error and not a missing record: a takeover may
+/// have stopped half way. It stays as it is until the next takeover writes
+/// over it. A newer build's record loads as long as its step is one this build
+/// knows. The record's own key is always `key`, whatever the file says, so
+/// [`save`] writes the file it came from.
+pub fn read_move(state_dir: &Path, key: HomeKey) -> Result<Option<Takeover>, RemoteError> {
+    let path = state_dir.join(key.state_file());
+    let read: Result<Takeover, String> = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => Err(e.to_string()),
     };
-    read.map(Some).map_err(|e| {
-        RemoteError::Refused(format!(
-            "the record of the last Reflection takeover cannot be read ({}: {e}); start it again to write a new one",
+    match read {
+        Ok(record) => Ok(Some(Takeover { key, ..record })),
+        Err(e) => Err(RemoteError::Refused(format!(
+            "the record of the last {} cannot be read ({}: {e}); start it again to write a new one",
+            key.record_of(),
             path.display()
-        ))
-    })
+        ))),
+    }
 }
 
 /// [`read`] for a caller that goes on without a record it cannot read; the
@@ -145,27 +243,35 @@ pub fn load(state_dir: &Path) -> Option<Takeover> {
 }
 
 /// Whether there is a record, readable or not: a takeover ran here once, so
-/// another server may still write to the backup branch.
+/// another server may still write to the backup branch. A move of the evolve
+/// home does not touch that branch and does not count.
 pub fn exists(state_dir: &Path) -> bool {
-    std::fs::symlink_metadata(state_dir.join(STATE_FILE)).is_ok()
+    std::fs::symlink_metadata(state_dir.join(HomeKey::Reflection.state_file())).is_ok()
 }
 
-/// Save the record, before the step it names begins.
+/// Save the record in the file of its key, before the step it names begins.
 pub fn save(state_dir: &Path, takeover: &Takeover) -> Result<(), RemoteError> {
     std::fs::create_dir_all(state_dir)?;
     let bytes =
         serde_json::to_vec_pretty(takeover).map_err(|e| RemoteError::State(e.to_string()))?;
     // Through a temp file and a rename, so a crash mid-write leaves the old
     // record or the new one, never half of one.
-    let tmp = state_dir.join(format!("{STATE_FILE}.tmp"));
+    let file = takeover.key.state_file();
+    let tmp = state_dir.join(format!("{file}.tmp"));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, state_dir.join(STATE_FILE))?;
+    std::fs::rename(&tmp, state_dir.join(file))?;
     Ok(())
 }
 
-/// Remove the record. No record is fine.
+/// Remove the record of the last takeover. No record is fine.
 pub fn remove(state_dir: &Path) -> Result<(), RemoteError> {
-    match std::fs::remove_file(state_dir.join(STATE_FILE)) {
+    remove_move(state_dir, HomeKey::Reflection)
+}
+
+/// Remove the record of the last move of the home `key` names. No record is
+/// fine.
+pub fn remove_move(state_dir: &Path, key: HomeKey) -> Result<(), RemoteError> {
+    match std::fs::remove_file(state_dir.join(key.state_file())) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
@@ -173,12 +279,13 @@ pub fn remove(state_dir: &Path) -> Result<(), RemoteError> {
 }
 
 /// A fresh name for the branch of `domain`'s MANIFEST change:
-/// `crystalline/takeover-<slug>-<hex8>`, the slug a share branch has. Save it
-/// in the record before [`change_home`] gets it.
-pub fn takeover_branch(domain: &str) -> String {
+/// `crystalline/takeover-<slug>-<hex8>` or
+/// `crystalline/evolve-home-<slug>-<hex8>`, the slug a share branch has. Save
+/// it in the record before [`change_home`] gets it.
+pub fn takeover_branch(key: HomeKey, domain: &str) -> String {
     let slug = crate::ops::branch_slug(domain);
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
-    format!("crystalline/takeover-{slug}-{suffix}")
+    format!("{}-{slug}-{suffix}", key.branch_prefix())
 }
 
 /// The branches of our own that are still on GitHub.
@@ -218,26 +325,27 @@ fn save_own_branches(state_dir: &Path, branches: &[OwnBranch]) -> Result<(), Rem
 }
 
 /// Remember `branch`, which [`change_home`] made, with the commit it holds,
-/// so [`retire_branches`] deletes it later. A branch that is not there is not
-/// remembered.
+/// so [`retire_branches`] deletes it later. Answers whether it is remembered:
+/// a branch that is not there is not.
 pub async fn note_branch(
     provider: &dyn Provider,
     spec: &OriginSpec,
     state_dir: &Path,
     branch: &str,
-) -> Result<(), RemoteError> {
+) -> Result<bool, RemoteError> {
     let mut branches = own_branches(state_dir);
     if branches.iter().any(|own| own.branch == branch) {
-        return Ok(());
+        return Ok(true);
     }
-    if let Some(commit) = provider.branch_ref(spec, branch).await? {
-        branches.push(OwnBranch {
-            branch: branch.to_string(),
-            commit,
-        });
-        save_own_branches(state_dir, &branches)?;
-    }
-    Ok(())
+    let Some(commit) = provider.branch_ref(spec, branch).await? else {
+        return Ok(false);
+    };
+    branches.push(OwnBranch {
+        branch: branch.to_string(),
+        commit,
+    });
+    save_own_branches(state_dir, &branches)?;
+    Ok(true)
 }
 
 /// Whether [`retire_branches`] has something left to do. Asks no network.
@@ -279,7 +387,7 @@ pub async fn retire_branches(
                         status: 400..=499, ..
                     }),
                 ) => tracing::warn!(
-                    "the branch {} of a Reflection takeover stays on GitHub: {e}",
+                    "the branch {} of a home change stays on GitHub: {e}",
                     own.branch
                 ),
                 Err(e) => return Err(e),
@@ -350,7 +458,8 @@ async fn manifest_at_head(
 /// commit that holds this one file. With `direct` the commit goes onto the
 /// connected branch, with one retry on the new head when the branch moved
 /// underneath. Without it, or when the branch refuses direct commits, it goes
-/// on `branch` with a pull request of its own.
+/// on `branch` with a pull request of its own. `key` decides what the commit
+/// and the pull request say, and `edit` what changes.
 ///
 /// The MANIFEST is read from the forge and never from the local copy, which
 /// may hold edits nobody shared. Calling this again with the same `branch`
@@ -360,12 +469,13 @@ async fn manifest_at_head(
 pub async fn change_home(
     provider: &dyn Provider,
     spec: &OriginSpec,
+    key: HomeKey,
     domain: &str,
     branch: &str,
     direct: bool,
     edit: &(dyn Fn(&str) -> Result<String, RemoteError> + Sync),
 ) -> Result<HomeChange, RemoteError> {
-    let title = format!("Move the Reflection of {domain} to this server");
+    let title = key.title(domain);
     let mut retried = false;
     loop {
         let Manifest { head, path, text } = manifest_at_head(provider, spec).await?;
@@ -379,7 +489,7 @@ pub async fn change_home(
         if provider.branch_ref(spec, branch).await?.is_some() {
             return match open_proposal(provider, spec, branch).await? {
                 Some(open) => Ok(open),
-                None => propose(provider, spec, domain, branch, title, &changed).await,
+                None => propose(provider, spec, key, domain, branch, &changed).await,
             };
         }
         let write = TreeWrite {
@@ -406,7 +516,7 @@ pub async fn change_home(
             }
         }
         provider.create_branch(spec, branch, &commit).await?;
-        return propose(provider, spec, domain, branch, title, &changed).await;
+        return propose(provider, spec, key, domain, branch, &changed).await;
     }
 }
 
@@ -447,28 +557,21 @@ pub async fn open_proposal(
 async fn propose(
     provider: &dyn Provider,
     spec: &OriginSpec,
+    key: HomeKey,
     domain: &str,
     branch: &str,
-    title: String,
     changed: &str,
 ) -> Result<HomeChange, RemoteError> {
-    let home = match crystalline_core::parse_engram(changed).ok().and_then(|m| {
-        crystalline_core::Manifest::from_engram(&m, changed)
-            .reflection_home()
-            .map(str::to_string)
-    }) {
+    let home = match key.home_of(changed) {
         Some(home) => format!("the server {home}"),
         None => "another server".to_string(),
     };
-    let body = format!(
-        "This changes only the MANIFEST of the domain {domain}: {home} becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `{BACKUP_BRANCH}`."
-    );
     let handle = provider
         .create_proposal(
             spec,
             &ProposalRequest {
-                title,
-                body,
+                title: key.title(domain),
+                body: key.body(domain, &home),
                 branch: branch.to_string(),
                 base_branch: spec.branch.clone(),
             },
@@ -497,6 +600,7 @@ mod tests {
             set_aside: Some("20261221T140200Z".to_string()),
             commit: Some("abc".to_string()),
             files: 48,
+            key: HomeKey::Reflection,
         }
     }
 
@@ -526,17 +630,78 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, [STATE_FILE], "no temp file stays");
+        assert_eq!(names, ["reflections-takeover.json"], "no temp file stays");
         remove(&dir).unwrap();
         assert_eq!(load(&dir), None);
         remove(&dir).unwrap();
     }
 
     #[test]
+    fn the_two_records_live_side_by_side() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let reflection = record(Step::BackupHeld {
+            head: "def".to_string(),
+        });
+        let evolve = Takeover {
+            key: HomeKey::Evolve,
+            ..record(Step::ChangingHome)
+        };
+        save(dir, &reflection).unwrap();
+        save(dir, &evolve).unwrap();
+        assert_eq!(read(dir).unwrap(), Some(reflection.clone()));
+        assert_eq!(read_move(dir, HomeKey::Evolve).unwrap(), Some(evolve));
+
+        let json = |file: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(file)).unwrap()).unwrap()
+        };
+        assert_eq!(json("reflections-takeover.json").get("key"), None);
+        assert_eq!(json("evolve-home-move.json")["key"], "evolve");
+
+        remove_move(dir, HomeKey::Evolve).unwrap();
+        assert_eq!(read_move(dir, HomeKey::Evolve).unwrap(), None);
+        assert_eq!(read(dir).unwrap(), Some(reflection));
+    }
+
+    /// The file a record was read from is the one it is saved to.
+    #[test]
+    fn a_wrong_key_in_a_file_does_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        save(tmp.path(), &record(Step::ChangingHome)).unwrap();
+        std::fs::rename(
+            tmp.path().join("reflections-takeover.json"),
+            tmp.path().join("evolve-home-move.json"),
+        )
+        .unwrap();
+        let read = read_move(tmp.path(), HomeKey::Evolve).unwrap().unwrap();
+        assert_eq!(read.key, HomeKey::Evolve);
+    }
+
+    #[test]
+    fn an_unreadable_evolve_record_names_the_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evolve-home-move.json");
+        std::fs::write(&path, "{ half").unwrap();
+        let error = read_move(tmp.path(), HomeKey::Evolve)
+            .unwrap_err()
+            .to_string();
+        let start = format!(
+            "the record of the last move of the evolve home cannot be read ({}: ",
+            path.display()
+        );
+        assert!(error.contains(&start), "{error}");
+        assert!(
+            error.ends_with("); start it again to write a new one"),
+            "{error}"
+        );
+        assert!(!exists(tmp.path()), "it says nothing about a takeover");
+    }
+
+    #[test]
     fn a_record_with_only_the_required_fields_loads() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
-            tmp.path().join(STATE_FILE),
+            tmp.path().join("reflections-takeover.json"),
             r#"{"v":1,"step":{"name":"restoring"},"new_home":"https://new.example.com","by":"ada","started_at":"2026-12-21T14:02:00Z"}"#,
         )
         .unwrap();
@@ -549,7 +714,7 @@ mod tests {
     #[test]
     fn a_newer_record_loads_when_its_step_is_known_and_else_reads_as_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(STATE_FILE);
+        let path = tmp.path().join("reflections-takeover.json");
         let newer = |step: &str| {
             format!(
                 r#"{{"v":2,"step":{{"name":"{step}"}},"new_home":"https://new.example.com","by":"ada","started_at":"2026-12-21T14:02:00Z","later":true}}"#
@@ -572,7 +737,7 @@ mod tests {
 
     #[test]
     fn the_branch_name_holds_the_domain_and_eight_hex_digits() {
-        let name = takeover_branch("Team Café/Ops");
+        let name = takeover_branch(HomeKey::Reflection, "Team Café/Ops");
         let suffix = name
             .strip_prefix("crystalline/takeover-team-caf--ops-")
             .unwrap_or_else(|| panic!("{name}"));
@@ -583,6 +748,21 @@ mod tests {
                 .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
             "{suffix}"
         );
-        assert_ne!(name, takeover_branch("Team Café/Ops"));
+        assert_ne!(name, takeover_branch(HomeKey::Reflection, "Team Café/Ops"));
+    }
+
+    #[test]
+    fn the_evolve_branch_has_a_name_of_its_own() {
+        let name = takeover_branch(HomeKey::Evolve, "Team Café/Ops");
+        let suffix = name
+            .strip_prefix("crystalline/evolve-home-team-caf--ops-")
+            .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(suffix.len(), 8);
+        assert!(
+            suffix
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{suffix}"
+        );
     }
 }

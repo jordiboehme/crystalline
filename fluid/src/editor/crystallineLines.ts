@@ -236,8 +236,8 @@ const linesTheme = EditorView.baseTheme({
   ".cm-obs-category": {
     fontFamily: "var(--font-mono, ui-monospace, monospace)",
     fontSize: "0.85em",
-    color: "var(--color-slate-600)",
-    backgroundColor: "var(--color-slate-100)",
+    color: "var(--ink-3)",
+    backgroundColor: "var(--sunken)",
     borderRadius: "0.25rem",
   },
   ".cm-rel-type": {
@@ -245,12 +245,12 @@ const linesTheme = EditorView.baseTheme({
     fontSize: "0.85em",
     color: "var(--link)",
   },
-  ".cm-line-tag": { color: "var(--color-slate-500)" },
+  ".cm-line-tag": { color: "var(--ink-3)" },
   ".cm-category-chip": {
     fontFamily: "var(--font-mono, ui-monospace, monospace)",
     fontSize: "0.85em",
-    color: "var(--color-slate-600)",
-    backgroundColor: "var(--color-slate-100)",
+    color: "var(--ink-3)",
+    backgroundColor: "var(--sunken)",
     borderRadius: "0.25rem",
     padding: "0 0.3em",
   },
@@ -258,13 +258,13 @@ const linesTheme = EditorView.baseTheme({
     fontFamily: "var(--font-mono, ui-monospace, monospace)",
     fontSize: "0.85em",
     color: "var(--link)",
-    backgroundColor: "var(--color-slate-100)",
+    backgroundColor: "var(--sunken)",
     borderRadius: "0.25rem",
     padding: "0 0.3em",
   },
   ".cm-tag-chip": {
-    color: "var(--color-slate-500)",
-    backgroundColor: "var(--color-slate-100)",
+    color: "var(--ink-3)",
+    backgroundColor: "var(--sunken)",
     borderRadius: "0.25rem",
   },
 });

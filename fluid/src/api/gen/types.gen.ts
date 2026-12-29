@@ -1139,6 +1139,116 @@ export type EngramChanged = {
 };
 
 /**
+ * Where the move of a domain's evolve home to this server stands. The route
+ * passes the engine's answer through unchanged; this names its shape for the
+ * generated client.
+ */
+export type EvolveHomeMove = {
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * The other server the evolve home moves away from, also while the move
+     * runs. `null` when there is nothing to move.
+     */
+    home: string | null;
+    /**
+     * Why the last try failed, or what the move waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339; `null` when that is now, or
+     * when it waits for something else.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * The home before the last move.
+     */
+    old_home: string | null;
+    /**
+     * Why no move can start right now, in one sentence.
+     */
+    refusal: string | null;
+    step: EvolveHomeStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * What the admin saw and confirmed.
+ */
+export type EvolveHomeMoveBody = {
+    /**
+     * The status's `home`. The start is refused when the MANIFEST on GitHub
+     * names another one by now.
+     */
+    home: string;
+};
+
+/**
+ * One domain whose evolve home this server could become, or becomes.
+ */
+export type EvolveHomeMoveRow = {
+    /**
+     * Whether the cancel route has something to cancel: true while the change
+     * is not on the connected branch, as far as this server knows.
+     */
+    can_cancel: boolean;
+    /**
+     * The domain.
+     */
+    domain: string;
+    /**
+     * The other server, also while the move from it runs.
+     */
+    home: string;
+    /**
+     * Why the last try failed, or what the move waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * Why the evolve home of this domain cannot move right now.
+     */
+    refusal: string | null;
+    step: EvolveHomeStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * The answer of `GET /evolve-home/moves`.
+ */
+export type EvolveHomeMoves = {
+    /**
+     * Sorted by name.
+     */
+    domains: Array<EvolveHomeMoveRow>;
+};
+
+/**
+ * Where a move stands.
+ */
+export type EvolveHomeStep = 'none' | 'changing_home' | 'waiting_merge' | 'done' | 'declined';
+
+/**
  * What one actor's drafts become when the domain stops reviewing changes.
  */
 export type FoldArg = 'fold' | 'discard';
@@ -1876,6 +1986,47 @@ export type LoopRun = {
      * loop.
      */
     summary?: string | null;
+    /**
+     * What the run used, one entry per model; only for a caller who may run
+     * the loop. `null` for everyone else, `[]` for a run that reported none.
+     */
+    usage?: Array<LoopRunUsage> | null;
+};
+
+/**
+ * What a run used of one model, as its runner reported it. A number the
+ * runner did not report is `null`, which is not the same as 0.
+ */
+export type LoopRunUsage = {
+    /**
+     * How the cost is paid: `api` for paid per call, `plan` for the list
+     * price of a run on a subscription.
+     */
+    billing?: string | null;
+    /**
+     * Tokens read from the cache.
+     */
+    cache_read?: number | null;
+    /**
+     * Tokens written to the cache.
+     */
+    cache_write?: number | null;
+    /**
+     * The cost in millionths of a US dollar.
+     */
+    cost_microusd?: number | null;
+    /**
+     * Input tokens without the cached ones.
+     */
+    input?: number | null;
+    /**
+     * The model id, or `other` for one that may not be shown.
+     */
+    model: string;
+    /**
+     * Output tokens.
+     */
+    output?: number | null;
 };
 
 /**
@@ -5402,7 +5553,7 @@ export type ListDomainsResponses = {
      *
      * Every domain also carries `canonical_name` (the name its content carries), `aliases` (its former local names, still accepted as input), `name_origin` (`explicit` or `derived`, `null` for a legacy entry nothing has inferred yet), `shadowed` (whether another domain's local name already holds this one's canonical name - a bool, never naming the other domain), `renaming` (whether a rename has this domain paused right now; always present, so every row keeps the same columns) and `rename_pending` (`{from, to, seen_at}` when a sync saw this domain's MANIFEST `domain_name` change and nobody has finished the rename or kept the links yet, `null` otherwise).
      *
-     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too. `may_sync` says whether this session may start a sync of the domain by hand (an instance admin or a manager of the domain); a client shows the team sync card where either this or `may_share` is true. `history` says whether the history routes answer this session for an engram of the domain: true for a signed-in person where the domain is connected to GitHub and GitHub is switched on here.
+     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too. `may_sync` says whether this session may start a sync of the domain by hand (an instance admin or a manager of the domain); a client shows the team sync card where either this or `may_share` is true. `history` says whether the history routes answer this session for an engram of the domain: true for a signed-in person where the domain is connected to GitHub and GitHub is switched on here. `engrams` counts every shared engram of the domain, the MANIFEST too; drafts are not in it. `has_manifest` says whether there is a MANIFEST in that number, so a client can take it off; it is left out when the index did not say.
      *
      * For an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https), built from the page address the server's last answer gave when one is kept, else from `source_url`. The listing reads only what this machine keeps and never asks a server. They are not served here.
      */
@@ -6352,6 +6503,10 @@ export type GetEngramData = {
          * The quoted tag of a version already held: the bare checksum, or `"{checksum}-{version}"`. A match against the CURRENT tag answers 304 with no body.
          */
         'If-None-Match'?: string | null;
+        /**
+         * `1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
     };
     path: {
         /**
@@ -6474,6 +6629,148 @@ export type SaveEngramResponses = {
 };
 
 export type SaveEngramResponse = SaveEngramResponses[keyof SaveEngramResponses];
+
+export type CancelEvolveHomeMoveData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type CancelEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing waits, or the change is on GitHub already or may be; the detail says which.
+     */
+    409: ProblemDetail;
+    /**
+     * Not cancelled, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type CancelEvolveHomeMoveError = CancelEvolveHomeMoveErrors[keyof CancelEvolveHomeMoveErrors];
+
+export type CancelEvolveHomeMoveResponses = {
+    /**
+     * Cancelled; `step` is `declined`.
+     */
+    200: EvolveHomeMove;
+};
+
+export type CancelEvolveHomeMoveResponse = CancelEvolveHomeMoveResponses[keyof CancelEvolveHomeMoveResponses];
+
+export type GetEvolveHomeMoveData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type GetEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+};
+
+export type GetEvolveHomeMoveError = GetEvolveHomeMoveErrors[keyof GetEvolveHomeMoveErrors];
+
+export type GetEvolveHomeMoveResponses = {
+    /**
+     * The step. `home` is `null` when there is nothing to move: the domain has no GitHub repository, no evolve home, or this server is it. `step` is `null` when the record of the last move cannot be read; `last_error` says why.
+     */
+    200: EvolveHomeMove;
+};
+
+export type GetEvolveHomeMoveResponse = GetEvolveHomeMoveResponses[keyof GetEvolveHomeMoveResponses];
+
+export type StartEvolveHomeMoveData = {
+    body: EvolveHomeMoveBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/evolve-home/move';
+};
+
+export type StartEvolveHomeMoveErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing was started, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * `home` is missing or no string.
+     */
+    422: ProblemDetail;
+    /**
+     * Nothing was started, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
+};
+
+export type StartEvolveHomeMoveError = StartEvolveHomeMoveErrors[keyof StartEvolveHomeMoveErrors];
+
+export type StartEvolveHomeMoveResponses = {
+    /**
+     * It started, or one runs already. The step it is at now.
+     */
+    200: EvolveHomeMove;
+};
+
+export type StartEvolveHomeMoveResponse = StartEvolveHomeMoveResponses[keyof StartEvolveHomeMoveResponses];
 
 export type UnacknowledgeFindingData = {
     body: AckBody;
@@ -7111,6 +7408,12 @@ export type DeleteKeptTextResponse = DeleteKeptTextResponses[keyof DeleteKeptTex
 
 export type ReadKeptTextData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this text, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.
@@ -8411,7 +8714,7 @@ export type GetReflectionReviewError = GetReflectionReviewErrors[keyof GetReflec
 
 export type GetReflectionReviewResponses = {
     /**
-     * ReflectionReview: open threads only, grouped by reflection, groups and threads oldest first; `queue` is the ReflectQueue's page 1 at `limit` 50.
+     * ReflectionReview: open threads only, grouped by reflection, groups and threads oldest first; a thread's `anchor.heading` is the heading of its section, null for the introduction, the whole page and a section that is gone; `queue` is the ReflectQueue's page 1 at `limit` 50.
      */
     200: {
         [key: string]: unknown;
@@ -8422,6 +8725,12 @@ export type GetReflectionReviewResponse = GetReflectionReviewResponses[keyof Get
 
 export type SearchReflectionsData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.
@@ -8470,7 +8779,7 @@ export type SearchReflectionsError = SearchReflectionsErrors[keyof SearchReflect
 
 export type SearchReflectionsResponses = {
     /**
-     * `{ domain, query, mode, total, page, limit, count, hits: [{ path, title, section, heading, snippet, retired }] }`, best first. `retired` marks a hit on a retired page, shown faded. `mode` is the search that ran (hybrid, text or semantic), not a score; no hit carries one. `total` counts every hit, `count` this page's. `section` is the section id, `_top` for the text before the first heading, or `null` for a heading with no id yet.
+     * `{ domain, query, mode, total, page, limit, count, hits: [{ path, title, section, heading, snippet, retired }] }`, best first. `retired` marks a hit on a retired page, shown in italics and a lighter ink. `mode` is the search that ran (hybrid, text or semantic), not a score; no hit carries one. `total` counts every hit, `count` this page's. `section` is the section id, `_top` for the text before the first heading, or `null` for a heading with no id yet.
      */
     200: {
         [key: string]: unknown;
@@ -9012,6 +9321,12 @@ export type DeleteReflectionResponse = DeleteReflectionResponses[keyof DeleteRef
 
 export type GetReflectionData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this page, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path: {
         /**
          * The domain.
@@ -10096,6 +10411,35 @@ export type GetEvolveQueueResponses = {
 };
 
 export type GetEvolveQueueResponse = GetEvolveQueueResponses[keyof GetEvolveQueueResponses];
+
+export type ListEvolveHomeMovesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/evolve-home/moves';
+};
+
+export type ListEvolveHomeMovesErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+};
+
+export type ListEvolveHomeMovesError = ListEvolveHomeMovesErrors[keyof ListEvolveHomeMovesErrors];
+
+export type ListEvolveHomeMovesResponses = {
+    /**
+     * One row per domain, sorted by name. A domain whose evolve home cannot move right now says why in `refusal`.
+     */
+    200: EvolveHomeMoves;
+};
+
+export type ListEvolveHomeMovesResponse = ListEvolveHomeMovesResponses[keyof ListEvolveHomeMovesResponses];
 
 export type GetGithubAccessData = {
     body?: never;
@@ -11573,6 +11917,12 @@ export type ListReflectionTakeoversResponse = ListReflectionTakeoversResponses[k
 
 export type SearchData = {
     body?: never;
+    headers?: {
+        /**
+         * `1` when a person opened this search, left out when a client only loads it again. It is read for the usage metrics and changes nothing about the answer.
+         */
+        'X-Crystalline-Opened'?: string | null;
+    };
     path?: never;
     query?: {
         /**

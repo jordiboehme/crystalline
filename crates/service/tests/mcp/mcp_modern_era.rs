@@ -42,14 +42,13 @@ use crate::support::mcp_session::{ServedSession, chooses_lifecycle};
 use crystalline_core::config::{
     DomainEntry, GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::mcp::McpServer;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 /// The revision this whole file is about, spelled once.
 const ERA: &str = "2026-07-28";
@@ -132,11 +131,16 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                // The removal round sweeps the overlay journal, which is a
-                // recursive delete under the state directory.
-                .with_state_dir(root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            // The removal round sweeps the overlay journal, which is a
+            // recursive delete under the state directory.
+            .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         Harness {
@@ -192,11 +196,16 @@ impl Harness {
 
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                .with_origin_provider(mock.clone())
-                .with_origins_dir(root.join("origins"))
-                .with_state_dir(root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            .with_origin_provider(mock.clone())
+            .with_origins_dir(root.join("origins"))
+            .with_state_dir(root.join("state")),
         );
         let domain_root = root.join("kb");
         engine
@@ -267,10 +276,15 @@ impl Harness {
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         self.engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(self.root.join("token-store"))
-                .with_origins_dir(self.root.join("origins"))
-                .with_state_dir(self.root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(self.root.join("token-store"))
+            .with_origins_dir(self.root.join("origins"))
+            .with_state_dir(self.root.join("state")),
         );
     }
 
@@ -867,9 +881,9 @@ async fn the_tool_list_does_not_move_across_a_configure_for_a_modern_client() {
 /// A modern write records who asked for it, read from
 /// `_meta.io.modelcontextprotocol/clientInfo`.
 ///
-/// There is no handshake in this era, so `ctx.peer.peer_info()` carries
-/// rmcp's synthesized `Implementation::default()` with an empty name; without
-/// the `_meta` read every modern write would fall back to the generic actor.
+/// There is no handshake in this era, so on stdio `ctx.peer.peer_info()` is
+/// `None`; without the `_meta` read every modern write would fall back to the
+/// generic actor.
 /// Reading `clientInfo` for provenance is what the specification intends it
 /// for - what it forbids is changing *behaviour* on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3558,8 +3572,13 @@ async fn serve_review_instance() -> ReviewInstance {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 

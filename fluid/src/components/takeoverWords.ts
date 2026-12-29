@@ -1,19 +1,42 @@
 /**
- * The words for one takeover, shared by the full step and the closed row of
- * the list: the chip and the sentence of a step, and the text of a press that
- * failed.
+ * The words for one takeover, or for one move of the evolve home alone, shared
+ * by the full step and the closed row of the list: the chip and the sentence of
+ * a step, and the text of a press that failed.
  */
 
 import { problemDetail } from "../api/client";
+import type { HomeKind } from "../api/homeMoves";
 import type { ReflectionTakeover } from "../api/reflectionTakeover";
 import type { ChipVariant } from "./primitives";
 import type { TakeoverProblem } from "./useReflectionTakeover";
 
-export function stepWords(step: ReflectionTakeover["step"]): {
+/** The sentences of an evolve move; the chips are those of a takeover. */
+function evolveSays(step: ReflectionTakeover["step"]): string {
+  switch (step) {
+    case "changing_home":
+      return "This server becomes the evolve home. The change must be on GitHub and on this server.";
+    case "waiting_merge":
+      return "The new evolve home is in a pull request. Evolve runs here after the merge.";
+    case "done":
+      return "Evolve runs here now. Point your evolve runner at this server.";
+    case "declined":
+      return "The last move ended. This server did not become the evolve home.";
+    default:
+      return "The server cannot read how the last move ended.";
+  }
+}
+
+export function stepWords(
+  step: ReflectionTakeover["step"],
+  kind: HomeKind = "reflection",
+): {
   chip: string;
   variant: ChipVariant;
   says: string;
 } {
+  if (kind === "evolve") {
+    return { ...stepWords(step), says: evolveSays(step) };
+  }
   switch (step) {
     case "changing_home":
       return {

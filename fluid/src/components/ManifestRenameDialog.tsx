@@ -12,8 +12,10 @@
  */
 
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 import { BUTTON } from "./primitives";
 
 export interface ManifestRenameDialogProps {
@@ -21,6 +23,12 @@ export interface ManifestRenameDialogProps {
   from: string;
   /** The name the text says now. */
   to: string;
+  /** Save when it was pressed, and nothing for Mod-S in the text. */
+  opener: RefObject<HTMLElement | null>;
+  /** The text, for when Save cannot take the focus back while it saves. */
+  text: RefObject<FocusTarget | null>;
+  /** Whether the save was asked for by Save and leave. */
+  leaving: boolean;
   onUndo: () => void;
   onKeep: () => void;
   onRename: () => void;
@@ -31,11 +39,20 @@ export interface ManifestRenameDialogProps {
 export function ManifestRenameDialog({
   from,
   to,
+  opener,
+  text,
+  leaving,
   onUndo,
   onKeep,
   onRename,
   onDismiss,
 }: ManifestRenameDialogProps): ReactElement {
+  // On the way out the text is the opener: whoever stays goes on in it, and
+  // `onKeep` leaves it, where a second press would hold the leave back.
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(
+    leaving ? text : opener,
+    leaving ? undefined : text,
+  );
   return (
     <Dialog.Root
       open
@@ -47,7 +64,10 @@ export function ManifestRenameDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             You changed the domain name
           </Dialog.Title>
@@ -63,7 +83,16 @@ export function ManifestRenameDialog({
             >
               Undo the name change
             </button>
-            <button type="button" onClick={onKeep} className={BUTTON.secondary}>
+            <button
+              type="button"
+              onClick={() => {
+                if (leaving) {
+                  openerLeaves();
+                }
+                onKeep();
+              }}
+              className={BUTTON.secondary}
+            >
               Save without renaming
             </button>
             <button type="button" onClick={onRename} className={BUTTON.primary}>

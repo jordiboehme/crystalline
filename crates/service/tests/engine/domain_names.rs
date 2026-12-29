@@ -17,14 +17,13 @@ use std::sync::Arc;
 use crystalline_core::config::{
     DomainEntry, GlobalConfig, NameOrigin, RenameAnswer, RenameQuestion,
 };
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::params::{
     BrowseParams, EditParams, ListDomainsParams, ReadParams, SearchParams, WriteParams,
 };
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 const TODAY: &str = "2026-01-01";
 
@@ -55,10 +54,10 @@ fn file_domain(
     DomainEntry::file(root)
 }
 
-type SharedStore = Arc<Mutex<dyn Store>>;
+type SharedStore = Arc<StoreLock<dyn Store>>;
 
 async fn memory_store() -> SharedStore {
-    Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()))
+    Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()))
 }
 
 /// An engine over `domains`, reading its configuration file from `dir` (which
@@ -1177,6 +1176,58 @@ async fn an_adoption_leaves_a_configuration_that_does_not_parse_alone() {
         saved(tmp.path()).domains["eng"].canonical_seen.as_deref(),
         Some("eng")
     );
+}
+
+/// The error of a failed adoption is kept, and the name report says it later
+/// to whoever asks. The answer of the owner's own call names the config file,
+/// the kept text does not.
+#[tokio::test]
+async fn a_kept_adoption_error_does_not_name_the_config_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = bare_manifest_folder(tmp.path(), "eng", "Eng");
+    let engine = Arc::new(adopting_engine(
+        memory_store().await,
+        tmp.path(),
+        vec![(
+            "eng",
+            DomainEntry::file(root.clone()).with_name_origin(NameOrigin::Derived),
+        )],
+    ));
+    sync_and_adopt(&engine).await;
+    declare(&root, "platform");
+    engine.sync(None).await.unwrap();
+
+    let planned = engine.hold_next_adoption_after_plan();
+    let adoption = {
+        let engine = engine.clone();
+        tokio::spawn(crystalline_engine::owner_call::within(async move {
+            engine.adopt_domain_names().await
+        }))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), planned.reached())
+        .await
+        .expect("the adoption plans the rename");
+    let path = tmp.path().join("config.yaml");
+    let good = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "domains: [unclosed\n").unwrap();
+    planned.release();
+    let report = adoption.await.unwrap().unwrap();
+    let failed = report
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["action"] == "failed")
+        .unwrap_or_else(|| panic!("the rename fails: {report}"));
+    let answered = failed["error"].as_str().unwrap();
+    assert!(answered.contains("config.yaml"), "{answered}");
+
+    std::fs::write(&path, good).unwrap();
+    let kept = engine.name_report().await.unwrap().to_string();
+    assert!(
+        kept.contains("the last rename to 'platform' failed"),
+        "{kept}"
+    );
+    assert!(!kept.contains("config.yaml"), "{kept}");
 }
 
 /// A settings write over a configuration file that does not parse refuses and

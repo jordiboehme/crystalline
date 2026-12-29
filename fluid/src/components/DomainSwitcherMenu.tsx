@@ -30,8 +30,9 @@ import { useAuth } from "../auth/AuthContext";
 import { mayWriteIn } from "../domainWritable";
 import { domainRoute, reflectionRoute } from "../paths";
 import { Loading } from "./Loading";
-import { MENU_SEPARATOR } from "./menu";
-import { Chip, FOCUS_RING } from "./primitives";
+import { ITEM_CLASSES, MENU_SEPARATOR } from "./menu";
+import { ProblemNotice } from "./ProblemNotice";
+import { Chip, FOCUS_RING, RAIL_LABEL } from "./primitives";
 
 /** One row of the menu, whichever listing it came from. */
 interface Row {
@@ -40,9 +41,6 @@ interface Row {
   engrams: number | null;
   chip: string | null;
 }
-
-const ROW =
-  "flex h-[34px] cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 text-ink-2 outline-none select-none data-[highlighted]:bg-sunken";
 
 export default function DomainSwitcherMenu({
   domain,
@@ -111,6 +109,9 @@ export default function DomainSwitcherMenu({
     }
   }
   rows.sort((a, b) => a.name.localeCompare(b.name));
+  // As the sidebar (`noReflections` in `Layout.tsx`): "none" waits for the
+  // Reflection listing too, and a failed one counts as none.
+  const noReflections = reflections.data?.length === 0 || reflections.isError;
   const needle = filter.trim().toLowerCase();
   const shown = rows.filter((row) => row.name.toLowerCase().includes(needle));
 
@@ -148,12 +149,12 @@ export default function DomainSwitcherMenu({
               event.stopPropagation();
             }
           }}
-          className={`h-8 w-full rounded-lg border border-hair-strong bg-raised pr-2.5 pl-8 text-[13px] text-ink outline-none placeholder:text-faint ${FOCUS_RING}`}
+          className={`h-8 w-full rounded-lg border border-hair-strong bg-raised pr-2.5 pl-8 text-[13px] text-ink outline-none ${FOCUS_RING}`}
         />
       </div>
       <DropdownMenu.Item
         asChild
-        className={ROW}
+        className={ITEM_CLASSES}
         onKeyDown={(event) => {
           // Up from the first row goes back to the field above it.
           if (event.key === "ArrowUp") {
@@ -170,23 +171,38 @@ export default function DomainSwitcherMenu({
             className="text-muted"
           />
           All domains
-          <span className="ml-auto text-xs text-faint tabular-nums">
-            {rows.length}
-          </span>
+          {listing.data !== undefined && (
+            <span className="ml-auto text-xs text-slate-600 tabular-nums dark:text-muted">
+              {rows.length}
+            </span>
+          )}
         </Link>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className={MENU_SEPARATOR} />
-      <DropdownMenu.Label className="px-2.5 pt-2 pb-1.5 text-[11.5px] font-semibold tracking-[0.04em] text-faint uppercase">
+      <DropdownMenu.Label className={`px-2.5 pt-2 pb-1.5 ${RAIL_LABEL}`}>
         Domains
       </DropdownMenu.Label>
+      {listing.error && (
+        <ProblemNotice
+          error={listing.error}
+          message="The domains could not be read."
+        />
+      )}
       {shown.length === 0 &&
-        (listing.isPending ? (
+        (listing.isPending || (rows.length === 0 && reflections.isPending) ? (
           <Loading compact label="Loading domains" className="px-2.5 py-2" />
         ) : (
-          <p className="px-2.5 py-2 text-muted">No domain matches.</p>
+          !listing.error &&
+          (rows.length > 0 || noReflections) && (
+            <p className="px-2.5 py-2 text-muted">
+              {rows.length === 0
+                ? "No domains are registered on this instance yet."
+                : "No domain matches."}
+            </p>
+          )
         ))}
       {shown.map((row) => (
-        <DropdownMenu.Item key={row.name} asChild className={ROW}>
+        <DropdownMenu.Item key={row.name} asChild className={ITEM_CLASSES}>
           <Link
             to={row.to}
             aria-current={row.name === domain ? "true" : undefined}
@@ -203,7 +219,7 @@ export default function DomainSwitcherMenu({
             </span>
             <span className="truncate">{row.name}</span>
             {row.name === domain && <span className="sr-only">(current)</span>}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-faint tabular-nums">
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-slate-600 tabular-nums dark:text-muted">
               {row.chip !== null && (
                 <Chip variant={row.chip === "view only" ? "neutral" : "accent"}>
                   {row.chip}
@@ -217,7 +233,7 @@ export default function DomainSwitcherMenu({
       {onCreateDomain !== null && (
         <>
           <DropdownMenu.Separator className={MENU_SEPARATOR} />
-          <DropdownMenu.Item className={ROW} onSelect={onCreateDomain}>
+          <DropdownMenu.Item className={ITEM_CLASSES} onSelect={onCreateDomain}>
             <Plus
               aria-hidden="true"
               size={16}

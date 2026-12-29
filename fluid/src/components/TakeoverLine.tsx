@@ -4,7 +4,8 @@
  *
  * On a wide page it is one line whose columns belong to the whole list
  * (`TAKEOVER_COLUMNS`, a subgrid). On a narrow one it is two: name and chip,
- * then address and fact. Long texts are cut to the eye only, and then the
+ * then address and fact. With very large text (the `@max-2xs` classes) the
+ * chip, the address and the fact take a line each. Long texts are cut to the eye only, and then the
  * details, which hold them in full, are offered too.
  */
 
@@ -123,23 +124,23 @@ export function TakeoverLine({
       )}
       <span
         role={live ? "status" : undefined}
-        className="col-start-3 row-start-1 flex whitespace-nowrap @2xl:col-start-4"
+        className="col-start-3 row-start-1 flex whitespace-nowrap @max-2xs:col-span-3 @max-2xs:col-start-2 @max-2xs:row-start-2 @2xl:col-start-4"
       >
         {chip !== null && <Chip variant={chip.variant}>{chip.text}</Chip>}
         {/* A reason that comes later is announced with its step. */}
         {live && fact !== null && <span className="sr-only">{fact.text}</span>}
       </span>
-      <div className="col-span-3 col-start-2 row-start-2 flex min-w-0 gap-x-3 pb-2 @2xl:contents">
+      <div className="col-span-3 col-start-2 row-start-2 flex min-w-0 gap-x-3 pb-2 @max-2xs:row-start-3 @max-2xs:flex-col @2xl:contents">
         <span
           id={`${id}-home`}
           data-cut="home"
-          className={`min-w-0 truncate text-slate-600 @2xl:col-start-3 @2xl:row-start-1 @2xl:max-w-none dark:text-slate-400 ${fact?.cut ? "max-w-[45%] shrink-0" : ""}`}
+          className={`min-w-0 truncate text-slate-600 @2xl:col-start-3 @2xl:row-start-1 @2xl:max-w-none dark:text-slate-400 ${fact?.cut ? "max-w-[45%] shrink-0 @max-2xs:max-w-full" : ""}`}
         >
           <span className="sr-only">From </span>
           {address}
         </span>
         <div
-          className={`flex min-w-0 gap-x-2 @2xl:row-start-1 ${fact?.cut === false ? "shrink-0 @2xl:min-w-auto" : chip === null ? "flex-1 @2xl:min-w-91" : "flex-1 @2xl:min-w-54"} ${chip === null ? "@2xl:col-span-2 @2xl:col-start-4" : "@2xl:col-start-5"}`}
+          className={`flex min-w-0 gap-x-2 @max-2xs:flex-wrap @2xl:row-start-1 ${fact?.cut === false ? "shrink-0 @2xl:min-w-auto" : chip === null ? "flex-1 @2xl:min-w-91" : "flex-1 @2xl:min-w-54"} ${chip === null ? "@2xl:col-span-2 @2xl:col-start-4" : "@2xl:col-start-5"}`}
         >
           {number !== null &&
             (pullRequest?.url != null && isWebAddress(pullRequest.url) ? (
@@ -163,7 +164,7 @@ export function TakeoverLine({
               className={
                 fact.cut
                   ? "min-w-0 truncate"
-                  : "whitespace-nowrap tabular-nums @2xl:min-w-54"
+                  : "whitespace-nowrap tabular-nums @max-2xs:whitespace-normal @2xl:min-w-54"
               }
             >
               {fact.text}

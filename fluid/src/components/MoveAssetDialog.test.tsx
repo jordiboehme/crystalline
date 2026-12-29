@@ -4,11 +4,12 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api/client";
+import { repeatEnter } from "../test/heldEnter";
 import { MoveAssetDialog } from "./MoveAssetDialog";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -50,6 +51,11 @@ describe("moving a Reflection file", () => {
     await user.clear(field);
     await user.type(field, "diagrams/flow.png");
     expect(submit).toBeEnabled();
+  });
+
+  it("an Enter held since before it opened presses nothing in it", () => {
+    open();
+    expect(repeatEnter()).toBe(false);
   });
 
   it("keeps the file's extension and says so before any request", async () => {
@@ -96,6 +102,42 @@ describe("moving a Reflection file", () => {
     await user.type(field, "flow-2.png");
     await user.click(submit);
     expect(await screen.findByText("Moved. 1 link updated.")).toBeVisible();
+  });
+
+  it("Move file stays focused while it runs and sends once", async () => {
+    let refuse = () => {};
+    apiMock.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new Error("the room is open"));
+          };
+        }),
+    );
+    const { field, submit } = open();
+    const user = userEvent.setup();
+    await user.clear(field);
+    await user.type(field, "flow-2.png");
+    submit.focus();
+    // Twice before the dialog is drawn again.
+    act(() => {
+      submit.click();
+      submit.click();
+    });
+    await waitFor(() => {
+      expect(submit).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(submit).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.type(field, "{Enter}");
+    expect(apiMock).toHaveBeenCalledTimes(1);
+
+    submit.focus();
+    act(refuse);
+    await screen.findByRole("alert");
+    expect(submit).not.toHaveAttribute("aria-disabled");
+    await user.click(submit);
+    expect(apiMock).toHaveBeenCalledTimes(2);
   });
 
   it("drops the last refusal once the path is edited", async () => {

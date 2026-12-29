@@ -115,6 +115,56 @@ export function lastRunSentence(
   return `Last ${verb}${when} by ${run.runner}: ${outcome}.`;
 }
 
+const NUMBER = new Intl.NumberFormat("en-US");
+const DOLLARS = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+
+/** A cent in the millionths of a dollar a cost comes in. */
+const CENT_MICROUSD = 10_000;
+
+/**
+ * What the last run used, over all its models: "The run used 120,000 tokens,
+ * about $0.42."
+ * Null when no tokens were reported, which is also the answer for a caller who
+ * may not see them. The cost is named only when every model has one. A run is
+ * on a plan only when every model says so.
+ */
+export function runUsageSentence(run: LoopRun): string | null {
+  const usage = run.usage ?? [];
+  let tokens = 0;
+  let cost: number | null = 0;
+  for (const used of usage) {
+    tokens +=
+      (used.input ?? 0) +
+      (used.output ?? 0) +
+      (used.cache_read ?? 0) +
+      (used.cache_write ?? 0);
+    cost =
+      cost === null || used.cost_microusd == null
+        ? null
+        : cost + used.cost_microusd;
+  }
+  if (tokens === 0) {
+    return null;
+  }
+  const counted = `The run used ${NUMBER.format(tokens)} ${tokens === 1 ? "token" : "tokens"}`;
+  const onPlan = usage.every((used) => used.billing === "plan");
+  // A cost of 0 beside tokens is one nobody worked out.
+  const price =
+    cost === null || cost === 0
+      ? null
+      : cost < CENT_MICROUSD
+        ? "less than $0.01"
+        : `about ${DOLLARS.format(cost / 1_000_000)}`;
+  if (onPlan) {
+    const atList = price === null ? "" : ` (${price} at API prices)`;
+    return `${counted} on a Claude plan${atList}.`;
+  }
+  return price === null ? `${counted}.` : `${counted}, ${price}.`;
+}
+
 /**
  * What the policies card says under a trigger row, or null when the loop's
  * webhook trigger is off (the server sends no delivery then). A recorded

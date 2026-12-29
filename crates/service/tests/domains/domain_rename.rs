@@ -17,14 +17,13 @@ use crystalline_core::config::{
     DomainEntry, GlobalConfig, NameOrigin, RenameAnswer, RenameQuestion,
 };
 use crystalline_core::provision::receipt::{self, DomainSources, ProvisionReceipt};
-use crystalline_index::{Store, TursoStore};
+use crystalline_index::{Store, StoreLock, TursoStore};
 use crystalline_service::changes::{Change, DomainAudience, Envelope};
 use crystalline_service::engine::{Engine, EngineError, RenameStep};
 use crystalline_service::overlay::EnvOverlay;
 use crystalline_service::params::*;
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::{DomainAccess, Scope};
-use tokio::sync::Mutex;
 
 /// Run a body against Turso (always) and Postgres (when configured).
 macro_rules! both_backends {
@@ -33,7 +32,7 @@ macro_rules! both_backends {
         async fn $name() {
             {
                 let store = TursoStore::open_in_memory().await.unwrap();
-                let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+                let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(store));
                 $body(store).await;
             }
             #[cfg(feature = "postgres")]
@@ -45,7 +44,7 @@ macro_rules! both_backends {
                     )
                     .await
                     .expect("open the postgres test schema");
-                    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(pg));
+                    let store: Arc<StoreLock<dyn Store>> = Arc::new(StoreLock::new(pg));
                     $body(store).await;
                 }
             }
@@ -101,7 +100,7 @@ fn read_params(identifier: &str, domain: &str) -> ReadParams {
 struct Machine {
     _tmp: tempfile::TempDir,
     root: PathBuf,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     eng: String,
     ops: String,
     platform: String,
@@ -149,11 +148,11 @@ impl Machine {
     }
 }
 
-async fn machine(store: Arc<Mutex<dyn Store>>) -> Machine {
+async fn machine(store: Arc<StoreLock<dyn Store>>) -> Machine {
     machine_tagged(store, "").await
 }
 
-async fn machine_tagged(store: Arc<Mutex<dyn Store>>, tag: &str) -> Machine {
+async fn machine_tagged(store: Arc<StoreLock<dyn Store>>, tag: &str) -> Machine {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let (eng, ops) = (format!("eng{tag}"), format!("ops{tag}"));
@@ -221,7 +220,7 @@ async fn machine_tagged(store: Arc<Mutex<dyn Store>>, tag: &str) -> Machine {
     m
 }
 
-async fn domain_id(store: &Arc<Mutex<dyn Store>>, name: &str) -> Option<i64> {
+async fn domain_id(store: &Arc<StoreLock<dyn Store>>, name: &str) -> Option<i64> {
     store
         .lock()
         .await
@@ -231,7 +230,7 @@ async fn domain_id(store: &Arc<Mutex<dyn Store>>, name: &str) -> Option<i64> {
         .map(|id| id.0)
 }
 
-async fn row_names(store: &Arc<Mutex<dyn Store>>) -> Vec<String> {
+async fn row_names(store: &Arc<StoreLock<dyn Store>>) -> Vec<String> {
     store
         .lock()
         .await
@@ -326,7 +325,7 @@ async fn assert_renamed(m: &Machine, engine: &Engine, eng_id: i64) {
     assert_eq!(alpha["domain"], platform, "{alpha}");
 }
 
-async fn a_local_rename_moves_everything_and_keeps_the_id_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_local_rename_moves_everything_and_keeps_the_id_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     let eng_id = domain_id(&m.store, "eng").await.expect("eng indexed");
@@ -383,7 +382,7 @@ both_backends!(
 /// domain is not paused and the file stays byte for byte. Once the file
 /// parses again, the same rename lands.
 async fn a_rename_over_a_config_that_does_not_parse_moves_nothing_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
@@ -447,7 +446,9 @@ both_backends!(
 /// in the real crash window, where the step's effect landed and the journal
 /// did not record it yet (the last `done` entry is dropped again), so the
 /// recovery runs that step a second time over its own result.
-async fn a_leftover_journal_is_completed_before_the_first_sync_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_leftover_journal_is_completed_before_the_first_sync_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let steps = [
         RenameStep::IndexRow,
         RenameStep::AuthTables,
@@ -519,7 +520,7 @@ both_backends!(
 /// no step runs, the state folders and the configuration stay where they
 /// are, and a resend of the same rename is refused rather than finished
 /// there. Put back to its own index, the same journal is finished as usual.
-async fn a_journal_for_another_index_is_left_alone_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_journal_for_another_index_is_left_alone_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_rename_after(Some(RenameStep::IndexRow));
@@ -608,7 +609,7 @@ both_backends!(
 /// journal: recovery leaves it and a resend of the same rename is refused,
 /// so a one-shot command and the daemon holding the directory never run one
 /// journal at once. Holding it, the same engine finishes the rename.
-async fn a_journal_waits_for_the_state_directory_holder_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_journal_waits_for_the_state_directory_holder_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_rename_after(Some(RenameStep::IndexRow));
@@ -659,7 +660,7 @@ both_backends!(
 /// A write that arrives while the domain is paused waits for the rename and
 /// then lands in the renamed domain, under the name it was sent with.
 async fn a_write_during_a_rename_waits_and_then_lands_in_the_new_name_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
@@ -757,7 +758,7 @@ both_backends!(
 /// A write already running when the rename starts is waited for: the rename
 /// does not touch the index row until the write is done, the write lands
 /// under the old name, and the rename then carries it to the new one.
-async fn a_rename_waits_for_a_write_already_running_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_rename_waits_for_a_write_already_running_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     let eng_id = domain_id(&m.store, "eng").await.expect("eng indexed");
@@ -840,7 +841,7 @@ both_backends!(
 /// rename started waits for the rename and is then refused, rather than
 /// registering a second row under the old name.
 async fn a_move_into_a_domain_being_renamed_never_registers_the_old_name_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
@@ -924,7 +925,7 @@ fn conflict(err: EngineError) -> String {
     }
 }
 
-async fn refusals_name_the_next_step_body(store: Arc<Mutex<dyn Store>>) {
+async fn refusals_name_the_next_step_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
 
@@ -1037,7 +1038,7 @@ both_backends!(
 
 /// A domain an environment variable defines is renamed by renaming the
 /// variable, never here.
-async fn an_env_domain_is_not_renamed_body(store: Arc<Mutex<dyn Store>>) {
+async fn an_env_domain_is_not_renamed_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let env_root = m.root.join("envdom");
     std::fs::create_dir_all(&env_root).unwrap();
@@ -1076,7 +1077,7 @@ both_backends!(
 /// an alias) is allowed: the local name wins, and the report names the
 /// domain that is now shadowed.
 async fn renaming_onto_another_domains_canonical_reports_the_shadow_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let ops_manifest = manifest("Ops").replacen(
@@ -1119,7 +1120,7 @@ both_backends!(
 /// On a shared index another live instance serves, a rename on this machine
 /// alone would rename the domain under that instance too: refused before any
 /// step.
-async fn a_shared_index_another_instance_uses_refuses_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_shared_index_another_instance_uses_refuses_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     // The fixture's engine ran as this machine and holds the locks on a
     // shared database; the two instances of this test are others.
@@ -1177,7 +1178,7 @@ both_backends!(
 
 /// Records a removed domain left under the new name never reach the renamed
 /// domain: the renamed domain is shared, and stays shared.
-async fn stale_records_under_the_new_name_are_forgotten_body(store: Arc<Mutex<dyn Store>>) {
+async fn stale_records_under_the_new_name_are_forgotten_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let auth = AuthStore::open(&m.state().join("web-auth.db"))
         .await
@@ -1229,7 +1230,7 @@ struct Full {
     alias: String,
 }
 
-async fn full_machine(store: Arc<Mutex<dyn Store>>, tag: &str) -> Full {
+async fn full_machine(store: Arc<StoreLock<dyn Store>>, tag: &str) -> Full {
     let m = machine_tagged(store, tag).await;
     let (canonical, alias) = (format!("eng-team{tag}"), format!("engineering{tag}"));
     std::fs::write(
@@ -1335,7 +1336,9 @@ async fn assert_fully_renamed(f: &Full, engine: &Engine) {
     }
 }
 
-async fn a_full_rename_rewrites_links_in_every_writable_domain_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_full_rename_rewrites_links_in_every_writable_domain_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let f = full_machine(store, "").await;
     let engine = f.m.engine(true).await;
 
@@ -1382,7 +1385,7 @@ both_backends!(
 /// `--local` through the same entry point: the MANIFEST and the content stay
 /// as they are, and the report has the full rename's shape.
 async fn a_local_rename_through_rename_domain_leaves_manifest_and_links_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let f = full_machine(store, "").await;
     let engine = f.m.engine(true).await;
@@ -1419,7 +1422,7 @@ both_backends!(
 
 /// A full rename of `eng` over `manifest_text`, answering the MANIFEST it
 /// leaves behind without the `generated` stamp the edit path adds.
-async fn manifest_after_rename(store: Arc<Mutex<dyn Store>>, manifest_text: &str) -> String {
+async fn manifest_after_rename(store: Arc<StoreLock<dyn Store>>, manifest_text: &str) -> String {
     let m = machine(store).await;
     std::fs::write(m.root.join("eng/MANIFEST.md"), manifest_text).unwrap();
     let engine = m.engine(true).await;
@@ -1438,7 +1441,9 @@ async fn manifest_after_rename(store: Arc<Mutex<dyn Store>>, manifest_text: &str
 
 /// A MANIFEST that names no domain yet gets `domain_name` right after the
 /// title, where a person adding it by hand puts it.
-async fn a_rename_puts_a_new_domain_name_right_after_the_title_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_rename_puts_a_new_domain_name_right_after_the_title_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let renamed = manifest_after_rename(store, &manifest("Eng")).await;
     assert_eq!(
         renamed,
@@ -1453,7 +1458,9 @@ both_backends!(
 /// A `domain_name` key spelled with quotes is the key: it is rewritten where
 /// it stands, never joined by a second copy the MANIFEST could not parse
 /// with.
-async fn a_rename_rewrites_a_quoted_domain_name_key_in_place_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_rename_rewrites_a_quoted_domain_name_key_in_place_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let quoted = manifest("Eng").replacen(
         "status: current\n",
         "status: current\n\"domain_name\": eng-team\n",
@@ -1476,7 +1483,9 @@ both_backends!(
 
 /// A MANIFEST in flow style cannot take the new name key by key: the
 /// rename leaves it byte for byte, reports it as not written and says why.
-async fn a_rename_reports_a_flow_style_manifest_as_not_written_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_rename_reports_a_flow_style_manifest_as_not_written_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = machine(store).await;
     let flow = "---\n{type: manifest, title: Eng, permalink: manifest, tags: [manifest], status: current, recorded_at: 2026-01-01, domain_name: eng-team}\n---\n\n# Eng\n\n## Scope\n\n- covers things\n\n## When to Use\n\n- when routing\n";
     std::fs::write(m.root.join("eng/MANIFEST.md"), flow).unwrap();
@@ -1555,7 +1564,9 @@ fn ada() -> Scope {
 /// `vault`: `ops` is rewritten, `archive`'s link is left as it is and listed,
 /// and `vault` is named nowhere. The link left behind still resolves, through
 /// the previous canonical name the rename kept as an alias.
-async fn a_link_in_a_read_only_domain_is_left_behind_and_listed_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_link_in_a_read_only_domain_is_left_behind_and_listed_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let f = full_machine(store, "").await;
     let m = &f.m;
     let old_link = add_archive_and_vault(&f).await;
@@ -1601,7 +1612,9 @@ both_backends!(
 /// A rename a crash stopped after its MANIFEST step is finished at startup,
 /// where no accounts resolver is installed and every domain would read as
 /// writable: the relink still respells only where the caller could write.
-async fn a_recovered_relink_writes_only_where_the_caller_could_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_recovered_relink_writes_only_where_the_caller_could_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let f = full_machine(store, "").await;
     let m = &f.m;
     let old_link = add_archive_and_vault(&f).await;
@@ -1638,7 +1651,7 @@ both_backends!(
 /// declared `domain_name` the local name `ops` shadows, and an alias the
 /// table dropped because `ops` holds it. A link `[[ops:pager]]` keeps its
 /// text and still reaches `ops` after the full rename.
-async fn a_spelling_another_domain_holds_is_never_respelled_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_spelling_another_domain_holds_is_never_respelled_body(store: Arc<StoreLock<dyn Store>>) {
     for case in ["declared", "alias"] {
         let m = machine_tagged(store.clone(), &format!("-{case}")).await;
         if case == "declared" {
@@ -1698,8 +1711,8 @@ both_backends!(
 async fn an_unwritable_manifest_refuses_and_names_local() {
     use std::os::unix::fs::PermissionsExt;
 
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let f = full_machine(store, "").await;
     let m = &f.m;
     let engine = m.engine(true).await;
@@ -1760,7 +1773,7 @@ async fn an_unwritable_manifest_refuses_and_names_local() {
 /// through and names that domain under `shadows`; onto another domain's
 /// local name it is refused.
 async fn a_full_rename_onto_a_canonical_shadows_and_onto_a_local_name_refuses_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let f = full_machine(store, "").await;
     let m = &f.m;
@@ -1814,7 +1827,7 @@ both_backends!(
 /// aliases although the MANIFEST no longer names it. Each step is crashed
 /// once after the journal recorded it and once with its effect landed and
 /// the journal not yet saying so.
-async fn a_full_rename_a_crash_stopped_is_finished_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_full_rename_a_crash_stopped_is_finished_body(store: Arc<StoreLock<dyn Store>>) {
     for (step, unrecorded) in [RenameStep::Manifest, RenameStep::Relink]
         .iter()
         .flat_map(|step| [(*step, false), (*step, true)])
@@ -1904,7 +1917,7 @@ both_backends!(
 /// refused naming the pending one; sending the same rename again finishes it
 /// and reports the relink counts of the first run.
 async fn a_busy_domain_after_relink_answers_a_conflict_and_a_resend_finishes_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let f = full_machine(store, "").await;
     let m = &f.m;
@@ -2001,7 +2014,7 @@ both_backends!(
 /// domain the respelled engram becomes the caller's draft and the file
 /// stays as the team reviewed it; in a virtual domain the row is respelled.
 async fn relink_drafts_in_a_reviewing_domain_and_rewrites_a_virtual_one_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let mut cfg = crystalline_service::overlay::load_file(&m.config_path()).unwrap();
@@ -2101,7 +2114,7 @@ async fn old_rest_paths_answer_the_renamed_domain() {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let engine = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(config_path),
@@ -2166,8 +2179,8 @@ async fn old_rest_paths_answer_the_renamed_domain() {
 /// anything for it: the journal is how the rename finishes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn adoption_leaves_a_domain_with_a_pending_rename_journal_alone() {
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let f = full_machine(store, "").await;
     let m = &f.m;
     let engine = m.engine(true).await;
@@ -2239,7 +2252,7 @@ fn draft_record(text: &str, path: &str) -> crystalline_index::EngramRecord {
 /// [`machine`], with `eng` reviewing changes, its MANIFEST holding `base`,
 /// and the owner's draft of that MANIFEST holding `draft` when one is given.
 async fn reviewing_eng(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     base: &str,
     draft: Option<&str>,
 ) -> (Machine, Arc<Engine>) {
@@ -2289,7 +2302,7 @@ async fn owner_manifest_draft(m: &Machine) -> Option<String> {
 }
 
 async fn a_reviewing_domain_with_a_flow_style_manifest_renames_and_leaves_it_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (m, engine) = reviewing_eng(store, FLOW_MANIFEST, None).await;
     let report = engine
@@ -2313,7 +2326,7 @@ both_backends!(
 );
 
 async fn a_flow_style_draft_over_a_block_style_base_is_judged_by_the_draft_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (m, engine) = reviewing_eng(
         store,
@@ -2338,7 +2351,9 @@ both_backends!(
     a_flow_style_draft_over_a_block_style_base_is_judged_by_the_draft_body
 );
 
-async fn a_block_style_draft_over_a_flow_style_base_is_drafted_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_block_style_draft_over_a_flow_style_base_is_drafted_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let (m, engine) = reviewing_eng(
         store,
         FLOW_MANIFEST,
@@ -2365,7 +2380,7 @@ both_backends!(
 );
 
 async fn a_full_rename_of_a_domain_without_a_manifest_is_still_refused_naming_local_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     std::fs::remove_file(m.root.join("eng/MANIFEST.md")).unwrap();
@@ -2388,7 +2403,7 @@ both_backends!(
 );
 
 async fn a_reviewing_domain_without_a_manifest_is_refused_naming_local_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (m, engine) = reviewing_eng(store, FLOW_MANIFEST, None).await;
     std::fs::remove_file(m.root.join("eng/MANIFEST.md")).unwrap();
@@ -2412,7 +2427,7 @@ both_backends!(
 );
 
 async fn a_resumed_rename_of_a_reviewing_domain_keeps_the_manifest_and_the_note_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let (m, engine) = reviewing_eng(store, FLOW_MANIFEST, None).await;
     engine.fail_rename_after(Some(RenameStep::IndexRow));
@@ -2495,7 +2510,7 @@ fn assert_owner_only(m: &Machine, frames: &[(String, Option<DomainAudience>)]) {
 }
 
 async fn a_rename_recovered_at_start_announces_the_old_name_to_the_owner_only_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     stopped_rename(&m).await;
@@ -2514,7 +2529,7 @@ both_backends!(
 );
 
 async fn a_rename_sent_again_announces_the_old_name_to_the_owner_only_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     stopped_rename(&m).await;
@@ -2551,7 +2566,9 @@ fn lock(m: &Machine, dir: &str) {
 /// A full rename leaves the links in a read-only domain as they are and
 /// lists them under `left_behind`, like a domain the caller cannot write
 /// (decision D7). The links still resolve through the alias the rename keeps.
-async fn a_link_in_a_locked_domain_is_left_behind_and_listed_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_link_in_a_locked_domain_is_left_behind_and_listed_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let f = full_machine(store, "").await;
     let m = &f.m;
     lock(m, "ops");
@@ -2580,7 +2597,7 @@ both_backends!(
 
 /// A `--local` rename writes nothing into the domain, so a read-only domain
 /// takes it (decision D6); a full rename writes its MANIFEST and is refused.
-async fn a_local_rename_of_a_locked_domain_is_allowed_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_local_rename_of_a_locked_domain_is_allowed_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     lock(&m, "ops");
     let manifest_before = std::fs::read(m.root.join("ops/MANIFEST.md")).unwrap();
@@ -2609,7 +2626,9 @@ both_backends!(
 /// once, and the move finishes while the rename is still running. Waiting
 /// would hold every other move back for as long as the rename may take
 /// (moves run one at a time). No index row comes back under the old name.
-async fn a_move_skips_a_linker_whose_domain_is_being_renamed_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_move_skips_a_linker_whose_domain_is_being_renamed_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     // A write into ops is running when the rename starts, so the rename has
@@ -2705,7 +2724,7 @@ both_backends!(
 /// move, and a move waiting for that rename would stall both until the wait
 /// ran out.
 async fn a_move_relinking_in_its_own_domain_finishes_while_a_rename_waits_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     std::fs::write(
@@ -2783,7 +2802,7 @@ both_backends!(
 /// case is refused before any step: the two would share one state folder on
 /// a disk that ignores case. Nothing moves and no journal is left.
 async fn a_rename_onto_another_domains_name_in_other_case_is_refused_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
@@ -2811,7 +2830,7 @@ both_backends!(
 /// and its state folders follow under the new spelling, through a
 /// temporary name, so a disk that ignores case never loses them: the kept
 /// texts and the draft journal are there, byte for byte, under `Eng`.
-async fn a_case_only_rename_moves_the_state_folders_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_case_only_rename_moves_the_state_folders_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
     let kept_root = m.state().join("kept");
@@ -2861,7 +2880,7 @@ both_backends!(
 /// under the new name: neither the replay of the step nor the registration
 /// check sets them aside, recorded step or not.
 async fn a_finished_rename_keeps_its_kept_texts_under_the_new_name_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     for (step, unrecorded, resend) in [
         (RenameStep::KeptDir, false, false),
@@ -2941,7 +2960,7 @@ const OPS_PAGE: &str = "# B\n\n## Links\n<!-- r:bbbb2222 -->\n\nSee [[eng:alpha]
 /// the adoption recorded for it, `ops`'s pager linking to `eng` under the
 /// old name, the alias and the new name, and a reflection page in `ops`
 /// that links to it under the old name.
-async fn question_machine(store: Arc<Mutex<dyn Store>>) -> Machine {
+async fn question_machine(store: Arc<StoreLock<dyn Store>>) -> Machine {
     let m = machine(store).await;
     std::fs::write(
         m.root.join("eng/MANIFEST.md"),
@@ -3016,7 +3035,7 @@ async fn assert_respelled(m: &Machine, engine: &Engine) {
 /// Finishing respells the links in engrams and in Reflection pages to the
 /// new name, and nothing else: the MANIFEST, the configuration key and the
 /// index row stay as they are, and the question is answered.
-async fn finishing_respells_engram_and_reflection_links_body(store: Arc<Mutex<dyn Store>>) {
+async fn finishing_respells_engram_and_reflection_links_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let manifest_before = std::fs::read_to_string(m.root.join("eng/MANIFEST.md")).unwrap();
@@ -3069,7 +3088,7 @@ both_backends!(
 /// A respell a crash stopped before its relink step was recorded is
 /// finished at the next start: the links are respelled, the question is
 /// answered and the journal goes.
-async fn a_crash_mid_respell_finishes_on_restart_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_crash_mid_respell_finishes_on_restart_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let pager_before = std::fs::read_to_string(m.root.join("ops/pager.md")).unwrap();
@@ -3123,7 +3142,7 @@ both_backends!(
 /// A respell journal left behind is never finished by a full rename that
 /// happens to name the same two names: that rename is refused, naming how
 /// the respell is finished.
-async fn a_rename_never_resumes_a_respell_journal_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_rename_never_resumes_a_respell_journal_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_rename_after(Some(RenameStep::Relink));
@@ -3153,7 +3172,7 @@ both_backends!(
 
 /// Keeping the links closes the question and changes nothing else: the
 /// links keep their spelling and reach the domain through the alias.
-async fn keep_closes_the_question_and_keeps_the_alias_body(store: Arc<Mutex<dyn Store>>) {
+async fn keep_closes_the_question_and_keeps_the_alias_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let pager_before = std::fs::read_to_string(m.root.join("ops/pager.md")).unwrap();
@@ -3194,7 +3213,7 @@ both_backends!(
 );
 
 /// A rename by hand settles the question too, under the domain's new name.
-async fn a_manual_rename_closes_the_question_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_manual_rename_closes_the_question_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
 
@@ -3219,7 +3238,7 @@ both_backends!(
 );
 
 /// Only a caller who may rename the domain finishes or keeps it.
-async fn a_caller_who_may_not_rename_is_refused_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_caller_who_may_not_rename_is_refused_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let auth = AuthStore::open(&m.state().join("web-auth.db"))
         .await
@@ -3262,7 +3281,9 @@ both_backends!(
 /// new name, and the source still reads current: it is checked through the
 /// name table, where the new name reaches the domain, and a read names it
 /// by its local name here.
-async fn finishing_respells_the_domain_of_reflection_sources_body(store: Arc<Mutex<dyn Store>>) {
+async fn finishing_respells_the_domain_of_reflection_sources_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = machine(store).await;
     // `eng` is private to ada, so a page that cites it must be read by no
     // one else either: `ops` is made private to ada too.
@@ -3343,7 +3364,7 @@ async fn restore_old_links(m: &Machine, engine: &Engine, pager: &str) {
 /// A respell that stopped is never run after the question was kept: the keep
 /// drops its journal, and a journal found at the next start for a question
 /// nobody asks any more is dropped too, with the links left as they are.
-async fn a_kept_question_drops_a_stopped_respell_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_kept_question_drops_a_stopped_respell_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let pager_before = std::fs::read_to_string(m.root.join("ops/pager.md")).unwrap();
@@ -3390,7 +3411,7 @@ both_backends!(
 /// the name the question asks about now, not to the one the stopped respell
 /// was for.
 async fn a_newer_name_after_a_stopped_respell_is_the_one_finished_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
@@ -3445,7 +3466,9 @@ both_backends!(
 /// A question closes on its own once no link here uses an old name any
 /// more after a teammate's finished rename arrives with a pull: the pull
 /// answers it, and the listing shows no rename.
-async fn a_question_whose_links_already_match_closes_on_its_own_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_question_whose_links_already_match_closes_on_its_own_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine.adopt_domain_names().await.unwrap();
@@ -3506,7 +3529,7 @@ both_backends!(
 
 /// A stopped respell, then the MANIFEST goes back to the old name: the
 /// adoption drops the question, and the journal with it.
-async fn changing_the_name_back_drops_a_stopped_respell_body(store: Arc<Mutex<dyn Store>>) {
+async fn changing_the_name_back_drops_a_stopped_respell_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_rename_after(Some(RenameStep::Relink));
@@ -3531,7 +3554,7 @@ both_backends!(
 /// A stopped respell recorded against another configuration than the one
 /// this engine opened is neither run nor dropped here, also once nobody
 /// asks for it: it belongs to that configuration.
-async fn another_configs_respell_journal_is_left_alone_body(store: Arc<Mutex<dyn Store>>) {
+async fn another_configs_respell_journal_is_left_alone_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_rename_after(Some(RenameStep::Relink));
@@ -3564,7 +3587,7 @@ both_backends!(
 
 /// An engram the index names but that cannot be read is no proof its links
 /// match: the question stays open.
-async fn an_unreadable_engram_keeps_the_question_open_body(store: Arc<Mutex<dyn Store>>) {
+async fn an_unreadable_engram_keeps_the_question_open_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let before = engine.rename_questions_already_clean().await;
@@ -3611,7 +3634,9 @@ async fn v110_on_eng(engine: &Engine) -> Vec<serde_json::Value> {
 /// While the rename waits for a person, a link under the old name is that
 /// person's to respell: `V110` is judgment and its fix names the two ways
 /// they finish it, never an edit for an agent to apply.
-async fn an_open_rename_makes_v110_for_the_old_name_judgment_body(store: Arc<Mutex<dyn Store>>) {
+async fn an_open_rename_makes_v110_for_the_old_name_judgment_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let found = v110_on_eng(&engine).await;
@@ -3628,7 +3653,7 @@ both_backends!(
 
 /// A person who kept the links as they are kept the old name as a label:
 /// `V110` no longer speaks about it at all.
-async fn a_kept_rename_raises_no_v110_for_the_old_name_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_kept_rename_raises_no_v110_for_the_old_name_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine
@@ -3646,7 +3671,7 @@ both_backends!(
 /// Only a person answers a rename question. Links respelled here by hand or
 /// by an agent's edit, then synced and lined up again, leave it open: the
 /// banner and the doctor entry stay until the person chooses.
-async fn links_respelled_here_leave_the_question_open_body(store: Arc<Mutex<dyn Store>>) {
+async fn links_respelled_here_leave_the_question_open_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let pager = std::fs::read_to_string(m.root.join("ops/pager.md")).unwrap();
@@ -3684,7 +3709,9 @@ async fn links_respelled_here_leave_the_question_open_body(store: Arc<Mutex<dyn 
 /// An unattended evolve run asks for mechanical findings only; while the
 /// rename waits for a person, none of them is a V110 that would respell the
 /// old name.
-async fn a_mechanical_sweep_holds_no_v110_for_an_open_rename_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_mechanical_sweep_holds_no_v110_for_an_open_rename_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let v = engine
@@ -3719,7 +3746,7 @@ both_backends!(
 /// respelled files together. The question the adoption after it records
 /// was never seen clean before the pull, so that pull settles it.
 async fn a_pull_with_the_rename_and_its_respelled_files_closes_its_question_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let mut cfg = crystalline_service::overlay::load_file(&m.config_path()).unwrap();
@@ -3775,7 +3802,9 @@ async fn ops_content(engine: &Engine, permalink: &str) -> String {
 /// While a rename question is open, and after "keep", a write keeps a link
 /// under the old name as written: respelling it is the person's answer, not
 /// the write's.
-async fn a_write_keeps_the_old_name_while_asked_and_after_keep_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_write_keeps_the_old_name_while_asked_and_after_keep_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine
@@ -3804,7 +3833,7 @@ both_backends!(
 /// Once the rename is finished, a write spells the domain by its new name
 /// again, as it does with no question at all.
 async fn a_write_respells_the_old_name_after_the_rename_is_finished_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
@@ -3826,7 +3855,9 @@ both_backends!(
 
 /// A scan that fails before the pull counts the question as one that may
 /// have been respelled here: it stays open, whatever the pull brings.
-async fn a_failed_scan_before_a_pull_keeps_the_question_open_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_failed_scan_before_a_pull_keeps_the_question_open_body(
+    store: Arc<StoreLock<dyn Store>>,
+) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     engine.fail_next_rename_scan();
@@ -3860,7 +3891,7 @@ both_backends!(
 /// `doctor --fix` respells local spellings, but never the old name of a
 /// domain whose rename question is open or answered "keep", and `doctor`
 /// does not list those as spellings to fix.
-async fn doctor_fix_leaves_a_held_old_name_alone_body(store: Arc<Mutex<dyn Store>>) {
+async fn doctor_fix_leaves_a_held_old_name_alone_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let engine = m.engine(true).await;
     let held = |report: &serde_json::Value| {
@@ -3896,7 +3927,7 @@ both_backends!(
 /// a rename moves it off the old name, and a removal drops it, so a domain
 /// later added under either name does not show a sync it never had.
 async fn the_last_sync_kept_in_memory_follows_a_rename_and_a_removal_body(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
 ) {
     let m = machine(store).await;
     let engine = m.engine(true).await;
@@ -3954,7 +3985,7 @@ async fn with_editor_and_manager(m: &Machine) -> (Scope, Scope) {
 
 /// A manager renames the domain they manage, an instance viewer included;
 /// an editor member is refused with the rename sentence.
-async fn a_manager_renames_and_an_editor_member_does_not_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_manager_renames_and_an_editor_member_does_not_body(store: Arc<StoreLock<dyn Store>>) {
     let m = machine(store).await;
     let (bob, cid) = with_editor_and_manager(&m).await;
     let engine = m.engine(true).await;
@@ -3980,7 +4011,7 @@ both_backends!(
 
 /// A manager answers the rename question a MANIFEST opened, as the owner
 /// does; an editor member may not.
-async fn a_manager_answers_the_rename_question_body(store: Arc<Mutex<dyn Store>>) {
+async fn a_manager_answers_the_rename_question_body(store: Arc<StoreLock<dyn Store>>) {
     let m = question_machine(store).await;
     let (bob, cid) = with_editor_and_manager(&m).await;
     let engine = m.engine(true).await;

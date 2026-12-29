@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, Provision};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::ProvisionAction;
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, EngineError, EnvOverlay, Scope};
@@ -127,7 +127,7 @@ fn config_with_harbor(harbor_dir: &Path) -> GlobalConfig {
 async fn engine_at(config_path: &Path, config: GlobalConfig, read_only: bool) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(TokioMutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config,
         None,
         Some(config_path.to_path_buf()),
@@ -330,7 +330,7 @@ async fn env_defined_domain_decisions_are_refused_naming_the_variable() {
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(TokioMutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config_with_harbor(&harbor_dir),
         None,
         Some(config_path.clone()),
@@ -611,7 +611,7 @@ async fn a_hidden_env_domain_is_refused_like_an_unknown_name() {
     let config_path = work.path().join("config.yaml");
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(TokioMutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config_with_harbor(&harbor_dir),
         None,
         Some(config_path.clone()),
@@ -1101,7 +1101,7 @@ async fn take_and_skip_on_an_env_defined_or_virtual_domain_are_refused() {
         .insert("notes".to_string(), DomainEntry::virtual_domain());
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(TokioMutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(sandbox.config_path.clone()),
@@ -2497,7 +2497,7 @@ async fn a_member_decides_on_an_env_defined_domain_the_machine_cannot() {
     .unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Engine::new(
-        Arc::new(TokioMutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         GlobalConfig::default(),
         None,
         Some(sandbox.config_path.clone()),

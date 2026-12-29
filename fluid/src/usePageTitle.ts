@@ -3,7 +3,7 @@
  *
  * A screen hands over the title it shows and nothing else: the hook writes
  * `<title> - Fluid` to `document.title`, and `Fluid` while the page has no
- * title yet (loading, not found) or after it leaves. No screen touches
+ * title yet (loading) or after it leaves. No screen touches
  * `document.title` itself.
  *
  * While the page prints, the title is the bare page title, because the
@@ -28,8 +28,9 @@ export function usePageTitle(
   const bare = title?.trim() ?? "";
   const forPrint = printTitle?.trim() ?? "";
   useEffect(() => {
+    // Nothing to write: whoever had a title put `Fluid` back on leaving, and
+    // a screen inside this one may just have said its own (`NotFound`).
     if (bare === "") {
-      document.title = APP_TITLE;
       return;
     }
     const shown = `${bare} - ${APP_TITLE}`;

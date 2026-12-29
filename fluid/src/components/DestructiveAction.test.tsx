@@ -9,10 +9,17 @@
  * control's own and a parent's.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { repeatEnter } from "../test/heldEnter";
 import { DestructiveAction } from "./DestructiveAction";
 
 describe("the destructive action", () => {
@@ -48,6 +55,46 @@ describe("the destructive action", () => {
     expect(confirm).toHaveAttribute("aria-disabled", "false");
     await userEvent.click(confirm);
     expect(onConfirm).toHaveBeenCalledWith("eng");
+  });
+
+  it("is not confirmed by the held key that asked", async () => {
+    const onConfirm = vi.fn();
+    render(
+      <DestructiveAction
+        label="Remove"
+        confirmLabel="Confirm remove"
+        pending={false}
+        onConfirm={onConfirm}
+      />,
+    );
+    screen.getByRole("button", { name: "Remove" }).focus();
+    await userEvent.keyboard("{Enter}");
+    const confirm = screen.getByRole("button", { name: "Confirm remove" });
+    expect(confirm).toHaveFocus();
+    expect(repeatEnter()).toBe(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // A new press is an answer. Held on, it does not ask again.
+    await userEvent.keyboard("{Enter}");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveFocus();
+    expect(repeatEnter()).toBe(false);
+  });
+
+  it("leaves a held Enter to a text field in the question", async () => {
+    render(
+      <DestructiveAction
+        label="Remove"
+        confirmLabel="Confirm remove"
+        pending={false}
+        onConfirm={vi.fn()}
+      >
+        {() => <textarea aria-label="Why" />}
+      </DestructiveAction>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    screen.getByLabelText("Why").focus();
+    expect(repeatEnter()).toBe(true);
   });
 
   it("treats a near miss as a miss, case and all", async () => {
@@ -211,10 +258,13 @@ describe("the destructive action", () => {
     await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
 
     // Focus landed on something the reader chose, so the question is over:
-    // this is the second press being abandoned rather than skipped.
-    expect(
-      screen.queryByRole("button", { name: "Confirm unregister" }),
-    ).toBeNull();
+    // this is the second press being abandoned rather than skipped. It goes
+    // a moment after the click.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Confirm unregister" }),
+      ).toBeNull();
+    });
   });
 
   it("keeps it when focus is parked on something out of the tab order", async () => {
@@ -270,6 +320,94 @@ describe("the destructive action", () => {
     // Giving up is the caller's to hear about: it owns the control that
     // armed this, and the focus that goes back to it.
     expect(onConfirmingChange).toHaveBeenCalledWith(false);
+  });
+
+  it("closes for a press elsewhere only after it, so the page does not move under it", async () => {
+    render(
+      <>
+        <DestructiveAction
+          label="Remove"
+          confirmLabel="Confirm remove"
+          pending={false}
+          onConfirm={vi.fn()}
+        />
+        <button type="button">Below</button>
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const below = screen.getByRole("button", { name: "Below" });
+    const user = userEvent.setup();
+    await user.pointer({ keys: "[MouseLeft>]", target: below });
+    expect(below).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Confirm remove" }),
+    ).toBeInTheDocument();
+    await user.pointer({ keys: "[/MouseLeft]", target: below });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Confirm remove" }),
+      ).toBeNull();
+    });
+    expect(below).toHaveFocus();
+  });
+
+  /** A question with a typed name, and a button below it. */
+  function typedQuestion() {
+    render(
+      <>
+        <DestructiveAction
+          label="Remove"
+          confirmLabel="Confirm remove"
+          pending={false}
+          requireMatch="eng"
+          onConfirm={vi.fn()}
+        />
+        <button type="button">Below</button>
+      </>,
+    );
+    return {
+      below: screen.getByRole("button", { name: "Below" }),
+      open: () => screen.queryByRole("button", { name: "Confirm remove" }),
+    };
+  }
+
+  it("a press below a typed name closes the question only after it", async () => {
+    const { below, open } = typedQuestion();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const field = screen.getByLabelText("Type eng to confirm");
+    await userEvent.type(field, "eng");
+    const user = userEvent.setup();
+    // The browser sends the field's `change` before its `blur`.
+    const changed = vi.fn();
+    field.addEventListener("change", changed);
+    below.addEventListener("mousedown", () => {
+      fireEvent(field, new Event("change", { bubbles: true }));
+    });
+    await user.pointer({ keys: "[MouseLeft>]", target: below });
+    expect(changed).toHaveBeenCalled();
+    // Nor does a key held with the press end it, or a move while it is held.
+    fireEvent.keyDown(below, { key: "Shift" });
+    fireEvent.mouseMove(below, { buttons: 1 });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(open()).toBeInTheDocument();
+    await user.pointer({ keys: "[/MouseLeft]", target: below });
+    await waitFor(() => {
+      expect(open()).toBeNull();
+    });
+    expect(below).toHaveFocus();
+  });
+
+  it("closes at the next move of the mouse when a press sent no mouseup", async () => {
+    const { below, open } = typedQuestion();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await userEvent.pointer({ keys: "[MouseLeft>]", target: below });
+    expect(open()).toBeInTheDocument();
+    // A dragged link, a menu or the list of a select took the release.
+    fireEvent.mouseMove(below, { buttons: 0 });
+    await waitFor(() => {
+      expect(open()).toBeNull();
+    });
+    expect(below).toHaveFocus();
   });
 
   it("stays armed when focus moves to an ancestor, as Safari does on a click", async () => {

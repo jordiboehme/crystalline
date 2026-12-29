@@ -102,9 +102,14 @@ export function graphStylesheet(dark: boolean): StylesheetJson {
       },
     },
     {
-      // Retired, and on the picture: faded the way it is faded in every list.
+      // Retired, and on the picture: the dot is faded, and the name is set
+      // apart as in every list, by slant and a lighter ink.
       selector: `node.${FADED_CLASS}`,
-      style: { opacity: 0.5 },
+      style: {
+        "background-opacity": 0.5,
+        color: muted,
+        "font-style": "italic",
+      },
     },
     {
       selector: "edge",

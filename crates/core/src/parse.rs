@@ -61,7 +61,9 @@ use crate::yaml::YamlValue;
 ///   one that climbs (`../assets/x.md`) is a note link that the index and
 ///   verify drop once it lands under `assets/`, so a climb into a folder
 ///   named `assets` further down keeps its edge (0.38.0).
-pub const PARSE_GENERATION: u32 = 12;
+/// - 13: a line that starts with inline code in three or more backticks opens
+///   no code fence (0.42.0).
+pub const PARSE_GENERATION: u32 = 13;
 
 /// An error encountered while parsing an Engram.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -831,6 +833,9 @@ fn strip_closing_hashes(s: &str) -> String {
     }
 }
 
+/// The fence marker a line starts with: its character, its length and the
+/// indent. A backtick run with another backtick after it on the line is inline
+/// code, not a marker; after tildes a backtick is allowed.
 pub(crate) fn fence_marker(line: &str) -> Option<(char, usize, usize)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
@@ -843,6 +848,10 @@ pub(crate) fn fence_marker(line: &str) -> Option<(char, usize, usize)> {
     }
     let count = rest.chars().take_while(|c| *c == first).count();
     if count < 3 {
+        return None;
+    }
+    // Both markers are one byte, so the run ends at byte `count`.
+    if first == '`' && rest[count..].contains('`') {
         return None;
     }
     Some((first, count, indent))
@@ -1208,6 +1217,25 @@ mod tests {
     // change observable output.
 
     #[test]
+    fn a_backtick_run_with_a_backtick_after_it_opens_no_fence() {
+        for line in ["```make``` builds it", "````a``` b", "   ```x`"] {
+            assert!(!FenceTracker::new().in_fence(line), "{line}");
+        }
+        for line in ["```", "```rust", "~~~ `info`", "```` md"] {
+            assert!(FenceTracker::new().in_fence(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_starts_with_inline_code_hides_nothing_below_it() {
+        let body = "```make``` builds it.\n\n## After\n\n- [fact] still here\n- part_of [[Hub]]\n";
+        let (observations, relations, _, headings) = scan_body(body, 1);
+        assert_eq!(observations.len(), 1);
+        assert_eq!(relations.len(), 1);
+        assert_eq!(headings.len(), 1);
+    }
+
+    #[test]
     fn fence_tracker_closes_only_on_the_same_marker_at_least_as_long_with_nothing_after() {
         let mut fence = FenceTracker::new();
         assert!(!fence.in_fence("prose"));
@@ -1419,8 +1447,8 @@ mod tests {
     }
 
     #[test]
-    fn the_parse_generation_moved_for_relative_links() {
-        assert_eq!(PARSE_GENERATION, 12);
+    fn the_parse_generation_moved_for_inline_code_at_a_line_start() {
+        assert_eq!(PARSE_GENERATION, 13);
     }
 
     /// `index.md` and `log.md` are the files Crystalline keeps in every

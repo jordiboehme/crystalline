@@ -272,4 +272,132 @@ describe("the invite page", () => {
       "this invite link was used already",
     );
   });
+
+  /** The one heading of the page. */
+  function title(name: string) {
+    return screen.findByRole("heading", { level: 1, name });
+  }
+
+  it("says in the heading that a good link is an invite, then that it joined", async () => {
+    serve({}, true);
+    renderApp(`/invite#${TOKEN}`);
+    expect(await title("You are invited")).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Accept invite" }),
+    );
+    expect(await title("Joined")).toBeVisible();
+    expect(screen.queryByText("You are invited")).toBeNull();
+  });
+
+  it.each([404, 410])(
+    "says a dead link does not work (%i), and leads to the login page",
+    async (status) => {
+      serve({
+        "/invites/confirm": () => {
+          throw new ApiProblem(status, "gone", INVALID_LINK);
+        },
+      });
+      renderApp(`/invite#${TOKEN}`);
+      expect(await title("This invite does not work")).toBeVisible();
+      expect(screen.queryByText(/HTTP/)).toBeNull();
+      expect(
+        screen.getByText("Ask the person who sent it for a new link."),
+      ).toBeVisible();
+      expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute(
+        "href",
+        "/login",
+      );
+    },
+  );
+
+  it("takes somebody already signed in to their domains instead", async () => {
+    serve({}, true);
+    renderApp("/invite");
+    expect(await title("This invite does not work")).toBeVisible();
+    expect(
+      await screen.findByRole("link", { name: "All domains" }),
+    ).toHaveAttribute("href", "/");
+    expect(screen.queryByRole("link", { name: "Log in" })).toBeNull();
+  });
+
+  it("does not call a link dead when it could not be read", async () => {
+    serve({
+      "/invites/confirm": () => {
+        throw new ApiProblem(500, "internal", "the store is not open");
+      },
+    });
+    renderApp(`/invite#${TOKEN}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the store is not open",
+    );
+    expect(screen.getByText(/HTTP 500/)).toBeVisible();
+    expect(await title("Invite")).toBeVisible();
+    expect(screen.queryByText(/does not work/)).toBeNull();
+  });
+
+  it("changes the heading when the link dies before it is accepted", async () => {
+    serve(
+      {
+        "/invites/redeem": () => {
+          throw new ApiProblem(410, "gone", "this link was used already");
+        },
+      },
+      true,
+    );
+    renderApp(`/invite#${TOKEN}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Accept invite" }),
+    );
+    expect(await title("This invite does not work")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "this link was used already",
+    );
+    expect(screen.queryByRole("button", { name: "Accept invite" })).toBeNull();
+  });
+
+  it("does not call a link dead after a 404 that is not the server's own", async () => {
+    serve({
+      "/invites/confirm": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp(`/invite#${TOKEN}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(await title("Invite")).toBeVisible();
+    expect(screen.queryByText(/does not work/)).toBeNull();
+  });
+
+  it("keeps the invite open when a proxy answers the accepting", async () => {
+    serve(
+      {
+        "/invites/redeem": () => {
+          throw new ApiProblem(
+            404,
+            "Not Found",
+            "the proxy knows no such path",
+            {},
+            false,
+          );
+        },
+      },
+      true,
+    );
+    renderApp(`/invite#${TOKEN}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Accept invite" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(await title("You are invited")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Accept invite" })).toBeVisible();
+  });
 });

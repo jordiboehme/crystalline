@@ -24,12 +24,15 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
+use crystalline_core::metrics::{self, DbSystem, Pool, PoolUse, PoolWatch};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::error::{IndexError, Result};
 use crate::store::{ReadStore, Store};
+use crate::store_lock::StoreLock;
 
 /// The environment variable that turns read connections off: `0` (or
 /// `false`, `off`, `no`) keeps every read on the writer connection, as before
@@ -168,6 +171,7 @@ macro_rules! read_store_methods {
             fn store_info(&self) -> Result<StoreInfo>;
             fn domain_stats(&self) -> Result<Vec<DomainStats>>;
             fn domain_names(&self) -> Result<Vec<String>>;
+            fn domains_with_manifest(&self) -> Result<Vec<String>>;
             fn vocabulary(&self, domain: Option<&str>, actor: Option<&str>) -> Result<Vocabulary>;
             fn get_asset(&self, table: AssetTable, domain: DomainId, path: &str) -> Result<Option<AttachmentRow>>;
             fn list_assets(&self, table: AssetTable, domain: DomainId) -> Result<Vec<AttachmentRow>>;
@@ -217,10 +221,10 @@ macro_rules! delegate_read_store {
 
 /// Reads through the writer, under its lock: the behaviour before read
 /// connections.
-pub struct LockedReader(Arc<Mutex<dyn Store>>);
+pub struct LockedReader(Arc<StoreLock<dyn Store>>);
 
 impl LockedReader {
-    pub fn new(store: Arc<Mutex<dyn Store>>) -> LockedReader {
+    pub fn new(store: Arc<StoreLock<dyn Store>>) -> LockedReader {
         LockedReader(store)
     }
 }
@@ -310,6 +314,8 @@ pub(crate) trait ReaderBackend: ReadStore + Send + Sync + 'static {
     fn blocking(&self) -> bool {
         false
     }
+    /// The database the connection is of, for the metrics.
+    fn system(&self) -> DbSystem;
     /// Give up a read transaction a call left open without awaiting
     /// anything: the call was cut off (a panic, a runtime shutting down)
     /// between `open_read` and `close_read`. The connection must not serve
@@ -358,6 +364,7 @@ pub(crate) struct ReadPool<S> {
     slots: Slots<S>,
     permits: Arc<Semaphore>,
     size: u32,
+    system: DbSystem,
 }
 
 /// One read connection of an in-task pool, taken for one call. Given back
@@ -366,6 +373,9 @@ pub(crate) struct ReadPool<S> {
 pub(crate) struct Lease<S: ReaderBackend, P> {
     slots: Arc<std::sync::Mutex<Vec<S>>>,
     store: Option<S>,
+    /// Ends before the permit is free, so whoever waits for the permit finds
+    /// it recorded.
+    _used: Option<PoolUse>,
     _permit: P,
 }
 
@@ -390,6 +400,8 @@ impl<S: ReaderBackend, P> Drop for Lease<S, P> {
 struct SlotBack {
     free: Arc<std::sync::Mutex<Vec<usize>>>,
     slot: usize,
+    /// Ends before the permit is free, as in [`Lease`].
+    _used: Option<PoolUse>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -417,6 +429,8 @@ impl<S: ReaderBackend> ReadPool<S> {
     /// when the pool is dropped.
     pub(crate) fn new(slots: Vec<S>) -> std::io::Result<ReadPool<S>> {
         let size = slots.len();
+        // A pool of nothing hands nothing out, so what it is of is never told.
+        let system = slots.first().map_or(DbSystem::Turso, S::system);
         let threaded = slots.first().is_some_and(ReaderBackend::blocking);
         let slots = if threaded {
             let mut senders = Vec::with_capacity(size);
@@ -462,7 +476,44 @@ impl<S: ReaderBackend> ReadPool<S> {
             slots,
             permits: Arc::new(Semaphore::new(size)),
             size: size as u32,
+            system,
         })
+    }
+
+    /// Count the connections of this pool for the metrics until the returned
+    /// watch is dropped: the ones nobody reads on are idle. `None` while
+    /// metrics are off. Only for a backend that keeps every connection open
+    /// (turso); it never keeps the pool alive.
+    pub(crate) fn watch(&self) -> Option<PoolWatch> {
+        if !metrics::on() {
+            return None;
+        }
+        let (permits, size) = (Arc::downgrade(&self.permits), self.size);
+        let read = move || {
+            permits.upgrade().map_or((0, 0), |permits| {
+                let free = u32::try_from(permits.available_permits()).unwrap_or(u32::MAX);
+                (free, size.saturating_sub(free))
+            })
+        };
+        Some(metrics::watch_pool(Pool::Read, self.system, Box::new(read)))
+    }
+
+    /// The permit for one connection. The wait for it is measured, and so is
+    /// the use that starts with it, which ends when the second value is
+    /// dropped (`None` while metrics are off).
+    async fn permit(&self) -> Result<(tokio::sync::OwnedSemaphorePermit, Option<PoolUse>)> {
+        let asked = metrics::on().then(Instant::now);
+        let permit = self
+            .permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| closed())?;
+        let used = asked.map(|asked| {
+            metrics::pool_wait(Pool::Read, self.system, asked.elapsed());
+            metrics::pool_use(Pool::Read, self.system)
+        });
+        Ok((permit, used))
     }
 
     /// One connection of an in-task pool, held until the lease is dropped.
@@ -471,12 +522,7 @@ impl<S: ReaderBackend> ReadPool<S> {
         let Slots::InTask(slots) = &self.slots else {
             return Err(IndexError::db("a threaded read pool lends no connection"));
         };
-        let permit = self
-            .permits
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| closed())?;
+        let (permit, used) = self.permit().await?;
         let store = slots
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -485,6 +531,7 @@ impl<S: ReaderBackend> ReadPool<S> {
         Ok(Lease {
             slots: slots.clone(),
             store: Some(store),
+            _used: used,
             _permit: permit,
         })
     }
@@ -524,12 +571,7 @@ impl<S: ReaderBackend> ReadPool<S> {
                 .unwrap_or_else(|_| Err(panicked()))
             }
             Slots::Threads { free, senders, .. } => {
-                let permit = self
-                    .permits
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| closed())?;
+                let (permit, used) = self.permit().await?;
                 let slot = free
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -539,6 +581,7 @@ impl<S: ReaderBackend> ReadPool<S> {
                 let back = SlotBack {
                     free: free.clone(),
                     slot,
+                    _used: used,
                     _permit: permit,
                 };
                 let job: Job<S> = Box::new(move |store: &S, runtime: &tokio::runtime::Runtime| {
@@ -1001,6 +1044,8 @@ mod tests {
         threaded: bool,
         panics: bool,
         abandon_panics: bool,
+        /// A call waits here until the other end is dropped.
+        gate: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
     }
 
     impl Drop for Flaky {
@@ -1018,6 +1063,7 @@ mod tests {
                 threaded: false,
                 panics: false,
                 abandon_panics: false,
+                gate: None,
             }
         }
 
@@ -1028,6 +1074,9 @@ mod tests {
 
         fn answer(&self) -> IndexError {
             let n = self.seen.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                let _ = gate.lock().unwrap().recv();
+            }
             if self.panics && n == 0 {
                 panic!("a read that panics");
             }
@@ -1049,6 +1098,9 @@ mod tests {
         }
         fn blocking(&self) -> bool {
             self.threaded
+        }
+        fn system(&self) -> DbSystem {
+            DbSystem::Turso
         }
         fn abandon_read(&self) {
             let n = self.seen.abandoned.fetch_add(1, Ordering::SeqCst);
@@ -1182,5 +1234,95 @@ mod tests {
         drop(lease);
         drained.await.unwrap();
         assert!(pool.lease().await.is_ok());
+    }
+
+    /// The seconds of every wait and of every use so far, once the pool has
+    /// all its connections back.
+    async fn waits_and_uses(
+        recording: &metrics::testing::Recording,
+        pool: &ReadPool<Flaky>,
+    ) -> [Vec<f64>; 2] {
+        let _all = pool.drain().await.unwrap();
+        ["wait_time", "use_time"].map(|metric| {
+            let points = recording.points(&format!("db.client.connection.{metric}"));
+            points.iter().map(|point| point.value).collect()
+        })
+    }
+
+    /// Two readers on a pool of one: the second waits at least as long as the
+    /// first still reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_is_measured_from_its_permit_to_giving_it_back() {
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        for threaded in [false, true] {
+            let before = recording.points("db.client.connection.use_time").len();
+            let (open, gate) = std::sync::mpsc::channel();
+            let mut flaky = Flaky::new(0, false);
+            flaky.threaded = threaded;
+            flaky.gate = Some(std::sync::Mutex::new(gate));
+            let pool = ReadPool::new(vec![flaky]).unwrap();
+
+            let mut first = std::pin::pin!(pool.domain_names());
+            let mut second = std::pin::pin!(pool.domain_names());
+            std::future::poll_fn(|cx| {
+                assert!(first.as_mut().poll(cx).is_pending());
+                assert!(second.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let both_wait = std::time::Instant::now();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let read = both_wait.elapsed().as_secs_f64();
+            drop(open);
+            assert!(first.await.is_err());
+            assert!(second.await.is_err());
+
+            let [waits, uses] = waits_and_uses(&recording, &pool).await;
+            let (waits, uses) = (&waits[before..], &uses[before..]);
+            assert_eq!([waits.len(), uses.len()], [2, 2]);
+            assert!(waits[0] < read && read <= waits[1], "{waits:?} {read}");
+            assert!(read <= uses[0], "{uses:?} {read}");
+        }
+    }
+
+    /// However a read ends, it is one use: with an error, run twice, with a
+    /// panic, with a panic in the panic handler, or after its caller left.
+    #[tokio::test]
+    async fn a_read_that_ends_badly_is_still_one_use() {
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let mut expected = 0;
+        for threaded in [false, true] {
+            let flaky = |fail, panics, abandon_panics| {
+                let mut flaky = Flaky::new(fail, true);
+                flaky.threaded = threaded;
+                flaky.panics = panics;
+                flaky.abandon_panics = abandon_panics;
+                flaky
+            };
+            for backend in [
+                flaky(0, false, false),
+                flaky(1, false, false),
+                flaky(0, true, false),
+            ] {
+                let pool = ReadPool::new(vec![backend]).unwrap();
+                pool.domain_names().await.unwrap_err();
+                expected += 1;
+                let [waits, uses] = waits_and_uses(&recording, &pool).await;
+                assert_eq!([waits.len(), uses.len()], [expected; 2]);
+            }
+            if threaded {
+                let pool = ReadPool::new(vec![flaky(0, true, true)]).unwrap();
+                pool.domain_names().await.unwrap_err();
+                expected += 1;
+                let [waits, uses] = waits_and_uses(&recording, &pool).await;
+                assert_eq!([waits.len(), uses.len()], [expected; 2]);
+            }
+
+            let pool = ReadPool::new(vec![flaky(0, false, false)]).unwrap();
+            drop(tokio::time::timeout(std::time::Duration::ZERO, pool.domain_names()).await);
+            expected += 1;
+            let [waits, uses] = waits_and_uses(&recording, &pool).await;
+            assert_eq!([waits.len(), uses.len()], [expected; 2]);
+        }
     }
 }

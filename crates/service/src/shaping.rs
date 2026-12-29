@@ -6,7 +6,8 @@
 //! Claude Desktop's package the task stands in for a refused spawn only
 //! when no shaping variable is set here (`instance::after_refused_breakaway`),
 //! and `status` and `doctor` name a variable that explains a difference
-//! between the running daemon and what this shell would have started.
+//! between the running daemon and what this shell would have started. A
+//! daemon on another config file is named even when no variable explains it.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -51,8 +52,9 @@ const SHAPING_PREFIXES: &[&str] = &[crate::overlay::DOMAIN_ENV_PREFIX, "CRYSTALL
 /// Variables only a client reads for itself: the install channel marker, the
 /// Claude Desktop launcher's version, the binary path the extension pins for
 /// its launcher and the Apple Silicon acceleration switch. The process
-/// tuning variables sit here too: the read connections, the log format and
-/// the embedding threads change how a daemon runs, never what it serves.
+/// tuning variables sit here too: the read connections, the log format, the
+/// embedding threads and the metrics change how a daemon runs, never what it
+/// serves.
 /// The thread marker in particular is set by every process of this binary,
 /// so as a shaping variable it would be "set here" in every shell.
 const CLIENT_ONLY: &[&str] = &[
@@ -64,6 +66,9 @@ const CLIENT_ONLY: &[&str] = &[
     crate::logging::LOG_FORMAT_VAR,
     crate::logging::EMBED_THREADS_VAR,
     crate::logging::EMBED_THREADS_FROM_VAR,
+    crate::metrics::METRICS_VAR,
+    crate::metrics::DOMAINS_VAR,
+    crate::metrics::USAGE_VAR,
 ];
 
 /// Test seams, never shaping.
@@ -108,9 +113,10 @@ pub fn shaping_set_here() -> Vec<String> {
     shaping_set_in(std::env::vars_os())
 }
 
-/// `path` as both sides of the comparison spell it.
+/// `path` as both sides of the comparison spell it: absolute first, because
+/// a relative path to a file that does not exist yet would stay relative.
 pub fn canonical_config_path(path: &Path) -> String {
-    crystalline_engine::canonical_path_text(path)
+    crystalline_engine::canonical_path_text(&crate::instance::absolute_for_daemon(path))
 }
 
 /// What this client would have started: its config file (through the same
@@ -138,10 +144,12 @@ impl ClientView {
 }
 
 /// One way the running daemon differs from what this client would have
-/// started, and the variable set here that explains it.
+/// started, and the variable set here that explains it, if one does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigMismatch {
-    pub variable: String,
+    /// `None` when no variable set here explains the difference. Only a
+    /// config file is reported then: see [`ConfigMismatch::is_config_file`].
+    pub variable: Option<String>,
     /// What the daemon serves, as a person reads it.
     pub daemon: String,
     /// What this client's variable says.
@@ -149,6 +157,14 @@ pub struct ConfigMismatch {
 }
 
 impl ConfigMismatch {
+    /// Whether the difference is the config file, explained by a variable or
+    /// not. The other one is the HTTP address.
+    pub fn is_config_file(&self) -> bool {
+        self.variable
+            .as_deref()
+            .is_none_or(|name| name == crate::overlay::CONFIG_PATH_ENV)
+    }
+
     /// The line for this platform: see [`ConfigMismatch::line_for`].
     pub fn line(&self) -> String {
         self.line_for(cfg!(windows))
@@ -161,22 +177,29 @@ impl ConfigMismatch {
     /// the daemon was started without this shell's environment. A parameter
     /// rather than a `cfg`, so both wordings are tested on every platform.
     pub fn line_for(&self, windows: bool) -> String {
+        let Some(variable) = self.variable.as_deref() else {
+            return format!(
+                "The daemon uses another config file than this command. The daemon reads {} and this command reads {}, so a domain or a setting in one file can be missing in the other. To use the file of this command, stop the daemon (`crystalline ctl shutdown`) and start it from this shell.",
+                self.daemon, self.here
+            );
+        };
         if windows {
             format!(
                 "The daemon serves {}, not {} from {}: a daemon the sign-in task started reads the system environment. Set {} as a user environment variable, or stop the daemon (`crystalline ctl shutdown`) and start it from this shell.",
-                self.daemon, self.here, self.variable, self.variable
+                self.daemon, self.here, variable, variable
             )
         } else {
             format!(
                 "The daemon serves {}, not {} from {}: the daemon was started without this shell's environment. Stop it (`crystalline ctl shutdown`) and start it from this shell, or set {} where it starts.",
-                self.daemon, self.here, self.variable, self.variable
+                self.daemon, self.here, variable, variable
             )
         }
     }
 }
 
-/// A canonical Windows path without its verbatim prefix.
-fn without_verbatim(path: &str) -> &str {
+/// A canonical Windows path without its verbatim prefix, as a person reads
+/// it.
+pub fn without_verbatim(path: &str) -> &str {
     path.strip_prefix(r"\\?\").unwrap_or(path)
 }
 
@@ -199,6 +222,35 @@ fn same_path(a: &str, b: &str, fold_case: bool) -> bool {
     }
 }
 
+/// Whether the daemon's config file is this client's too when no variable
+/// here explains a difference. A false alarm is worse than silence, so the
+/// case of a letter counts on no system, and a client inside an app package
+/// may spell the real Roaming folder as the package's own `LocalCache` one.
+/// Where the real one is that client cannot tell (a company can put it on a
+/// share), so the same file name below any folder is silent. The daemon's
+/// side is taken as it is: a daemon that names a file in a `LocalCache`
+/// reads a private copy.
+fn same_file_unexplained(daemon: &str, here: &str) -> bool {
+    same_path(daemon, here, true)
+        || below_the_package(here).is_some_and(|name| {
+            !crystalline_core::config::names_package_local_cache(Path::new(daemon))
+                && daemon.to_lowercase().ends_with(&name)
+        })
+}
+
+/// What stands in `path` after `\Packages\<package>\LocalCache\Roaming`, in
+/// lower case and with its leading separator; `None` for a path that is not
+/// in there.
+fn below_the_package(path: &str) -> Option<String> {
+    let path = path.to_lowercase();
+    let parts: Vec<&str> = path.split('\\').collect();
+    let at = parts
+        .windows(4)
+        .position(|w| w[0] == "packages" && w[2] == "localcache" && w[3] == "roaming")?;
+    let below = &parts[at + 4..];
+    (!below.is_empty()).then(|| format!("\\{}", below.join("\\")))
+}
+
 fn describe_http(binding: &HttpBinding) -> String {
     match binding {
         HttpBinding::Bound(addr) => addr.clone(),
@@ -206,10 +258,10 @@ fn describe_http(binding: &HttpBinding) -> String {
     }
 }
 
-/// The differences between the holder and this client that a shaping
-/// variable set here explains. A fact the holder did not give is unknown
-/// and says nothing; a difference no variable here explains says nothing
-/// either. The MCP session is never refused over any of it.
+/// The differences between the holder and this client: another config file
+/// always, another HTTP address only when a shaping variable set here
+/// explains it. A fact the holder did not give is unknown and says nothing.
+/// The MCP session is never refused over any of it.
 pub fn config_mismatches(facts: &HolderFacts, here: &ClientView) -> Vec<ConfigMismatch> {
     mismatches_with(facts, here, cfg!(windows))
 }
@@ -221,12 +273,16 @@ pub(crate) fn mismatches_with(
 ) -> Vec<ConfigMismatch> {
     let set = |name: &str| here.set.iter().any(|s| s == name);
     let mut found = Vec::new();
+    let explained = set(crate::overlay::CONFIG_PATH_ENV);
     if let Some(daemon) = facts.config_path.as_deref()
-        && set(crate::overlay::CONFIG_PATH_ENV)
-        && !same_path(daemon, &here.config_path, fold_case)
+        && !(if explained {
+            same_path(daemon, &here.config_path, fold_case)
+        } else {
+            same_file_unexplained(daemon, &here.config_path)
+        })
     {
         found.push(ConfigMismatch {
-            variable: crate::overlay::CONFIG_PATH_ENV.to_string(),
+            variable: explained.then(|| crate::overlay::CONFIG_PATH_ENV.to_string()),
             daemon: without_verbatim(daemon).to_string(),
             here: without_verbatim(&here.config_path).to_string(),
         });
@@ -238,7 +294,7 @@ pub(crate) fn mismatches_with(
         && *daemon != here.http
     {
         found.push(ConfigMismatch {
-            variable: http_var.to_string(),
+            variable: Some(http_var.to_string()),
             daemon: describe_http(daemon),
             here: describe_http(&here.http),
         });
@@ -280,6 +336,18 @@ mod tests {
                 is_shaping(name) || is_client_only(name),
                 "{name} is neither shaping nor client only: add it to SHAPING_NAMES or CLIENT_ONLY in shaping.rs"
             );
+        }
+    }
+
+    #[test]
+    fn the_new_variables_are_no_unknown_settings() {
+        for name in [
+            "CRYSTALLINE_METRICS",
+            "CRYSTALLINE_METRICS_DOMAINS",
+            "CRYSTALLINE_METRICS_USAGE",
+        ] {
+            assert!(is_client_only(name), "{name}");
+            assert!(set(&[(name, "true")]).is_empty(), "{name}");
         }
     }
 
@@ -380,7 +448,10 @@ mod tests {
             false,
         );
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].variable, "CRYSTALLINE_SERVICE_HTTP");
+        assert_eq!(
+            found[0].variable.as_deref(),
+            Some("CRYSTALLINE_SERVICE_HTTP")
+        );
         assert_eq!(found[0].line_for(true), LINE_HTTP);
         assert_eq!(found[0].line_for(false), LINE_HTTP_ELSEWHERE);
         assert_eq!(
@@ -415,24 +486,41 @@ mod tests {
         );
     }
 
-    /// No false positives: a difference no variable set here explains, and a
-    /// holder that did not say (a 0.24.0 daemon, or `unrecorded`), are
-    /// silent.
+    /// Another config file is always worth a line: a person whose daemon
+    /// reads another file sees their domains missing and no reason for it.
+    /// Another HTTP address no variable here explains stays silent, and so
+    /// does a holder that did not say (a 0.24.0 daemon, or `unrecorded`).
     #[test]
-    fn a_difference_nothing_here_explains_is_not_reported() {
+    fn a_config_file_nothing_here_explains_is_reported_and_http_is_not() {
         let http_here = HttpBinding::Bound("127.0.0.1:7499".to_string());
         let unexplained = here(
             "/a/config.yaml",
             http_here.clone(),
             &["CRYSTALLINE_DATABASE_URL"],
         );
+        let found = mismatches_with(
+            &facts(Some("/b/config.yaml"), Some(HttpBinding::Off)),
+            &unexplained,
+            false,
+        );
+        assert_eq!(
+            found,
+            [ConfigMismatch {
+                variable: None,
+                daemon: "/b/config.yaml".to_string(),
+                here: "/a/config.yaml".to_string(),
+            }]
+        );
+        assert!(found[0].is_config_file());
+        for windows in [true, false] {
+            assert_eq!(
+                found[0].line_for(windows),
+                "The daemon uses another config file than this command. The daemon reads /b/config.yaml and this command reads /a/config.yaml, so a domain or a setting in one file can be missing in the other. To use the file of this command, stop the daemon (`crystalline ctl shutdown`) and start it from this shell."
+            );
+        }
         assert!(
-            mismatches_with(
-                &facts(Some("/b/config.yaml"), Some(HttpBinding::Off)),
-                &unexplained,
-                false
-            )
-            .is_empty()
+            mismatches_with(&facts(None, Some(HttpBinding::Off)), &unexplained, false).is_empty(),
+            "a daemon that does not say which file it reads"
         );
         let explained = here(
             "/a/config.yaml",
@@ -452,6 +540,100 @@ mod tests {
             .is_empty(),
             "a holder that recorded nothing"
         );
+    }
+
+    const REAL: &str = r"C:\Users\Ada\AppData\Roaming\crystalline\config.yaml";
+    const PRIVATE: &str = r"C:\Users\Ada\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\crystalline\config.yaml";
+
+    /// A daemon that reads Claude Desktop's private copy serves other
+    /// domains than this machine's own file names. The other way round is
+    /// only a spelling (the test below), so the two sides are not alike.
+    #[test]
+    fn a_daemon_on_the_private_copy_of_a_package_is_reported() {
+        let daemon = facts(Some(&format!(r"\\?\{PRIVATE}")), None);
+        for fold_case in [true, false] {
+            let found = mismatches_with(&daemon, &here(REAL, HttpBinding::Off, &[]), fold_case);
+            assert_eq!(
+                found,
+                [ConfigMismatch {
+                    variable: None,
+                    daemon: PRIVATE.to_string(),
+                    here: REAL.to_string(),
+                }]
+            );
+            for same in [PRIVATE.to_string(), PRIVATE.to_lowercase()] {
+                assert!(
+                    mismatches_with(&daemon, &here(&same, HttpBinding::Off, &[]), fold_case)
+                        .is_empty(),
+                    "both read the private copy: {same}"
+                );
+            }
+        }
+    }
+
+    /// Roaming does not have to stand beside `AppData\Local`: a company can
+    /// put it on a share. A client that names the package's folder cannot
+    /// know where, so the same file name below any Roaming is silent.
+    #[test]
+    fn a_roaming_folder_on_a_share_is_no_other_config_file() {
+        for daemon in [
+            r"\\?\UNC\files\home\ada\Roaming\crystalline\config.yaml",
+            r"H:\Roaming\Crystalline\config.yaml",
+        ] {
+            let found = mismatches_with(
+                &facts(Some(daemon), None),
+                &here(PRIVATE, HttpBinding::Off, &[]),
+                true,
+            );
+            assert!(found.is_empty(), "{found:?}");
+        }
+        let another_package = PRIVATE.replace("Claude_pzs8sxrjxfjjc", "Claude_other");
+        let found = mismatches_with(
+            &facts(Some(&another_package), None),
+            &here(PRIVATE, HttpBinding::Off, &[]),
+            true,
+        );
+        assert_eq!(found.len(), 1, "a private copy of another package");
+    }
+
+    /// `serve --config team.yaml` before the file exists: a relative path
+    /// says nothing to a person in another folder, and compares with nothing.
+    #[test]
+    fn a_relative_config_path_is_shown_absolute() {
+        let shown = canonical_config_path(Path::new("no-such-team.yaml"));
+        let folder = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(
+            shown,
+            folder.join("no-such-team.yaml").display().to_string()
+        );
+    }
+
+    /// The package's folder is taken for the real one only where Windows
+    /// redirects it: another file in there is another file.
+    #[test]
+    fn another_file_inside_the_package_folder_is_still_another_file() {
+        let other = PRIVATE.replace("config.yaml", "other.yaml");
+        let found = mismatches_with(
+            &facts(Some(REAL), None),
+            &here(&other, HttpBinding::Off, &[]),
+            true,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].here, other, "shown as this command spells it");
+    }
+
+    /// `CRYSTALLINE_CONFIG` set here keeps its own line, and there is one
+    /// line for the file, never two.
+    #[test]
+    fn a_config_file_a_variable_explains_is_named_once() {
+        let found = mismatches_with(
+            &facts(Some("/b/config.yaml"), None),
+            &here("/a/config.yaml", HttpBinding::Off, &["CRYSTALLINE_CONFIG"]),
+            false,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].variable.as_deref(), Some("CRYSTALLINE_CONFIG"));
+        assert!(found[0].is_config_file());
     }
 
     /// A packaged client with no shaping variable says nothing, however

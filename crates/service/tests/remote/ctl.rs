@@ -609,3 +609,158 @@ async fn reflect_mark_stale_reaches_the_engine_remotely() {
     );
     assert_eq!(reply["ok"], false, "the domain has no Reflection: {reply}");
 }
+
+/// The control route is measured under one name, whatever it answers. The
+/// probe beside it is not measured, and an unknown path of the API does not
+/// show.
+#[tokio::test]
+async fn the_control_route_is_measured_as_ctl() {
+    use crystalline_core::metrics::{Options as Metrics, testing::record_all};
+
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let token = server.token_for("keeper").await;
+    let recording = record_all(Metrics { domains: false });
+    assert_eq!(server.ctl(None, status()).await.0, 401);
+    assert_eq!(server.ctl(Some(&token), status()).await.0, 200);
+    for (path, code) in [("/health", 200), ("/api/v1/x7f2/keeper", 401)] {
+        let url = format!("{}{path}", server.origin());
+        assert_eq!(server.http.get(url).send().await.unwrap().status(), code);
+    }
+    let measured: Vec<Vec<String>> = recording
+        .points("http.server.request.duration")
+        .into_iter()
+        .map(|point| point.tags.into_iter().map(|(_, value)| value).collect())
+        .collect();
+    assert_eq!(
+        measured,
+        [
+            ["POST", "ctl", "401", "http"],
+            ["POST", "ctl", "200", "http"],
+            ["GET", "unmatched", "401", "http"],
+        ]
+    );
+}
+
+/// The control route has a name in the log too, so its own 5xx (the account
+/// store cannot be read) is told at the default level like one of the API: a
+/// 503 is a `request refused` that names the route.
+#[tokio::test]
+async fn a_503_of_the_control_route_is_logged_with_its_name() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use tower_service::Service as _;
+
+    let (logs, _guard) = crate::support::capture_logs();
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let path = server.tmp.path().join("broken-auth.db");
+    break_the_token_table(&path).await;
+    let broken = crystalline_service::rest::AuthStore::open(&path)
+        .await
+        .unwrap();
+    let mut router = crystalline_service::daemon::http_router(
+        server.engine.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        &[],
+        Arc::new(broken),
+        None,
+    )
+    .unwrap();
+    let request = axum::http::Request::post("/api/v1/ctl")
+        .header("host", "127.0.0.1")
+        .header("authorization", "Bearer cmt_any")
+        .body(axum::body::Body::from(status().to_string()))
+        .unwrap();
+    assert_eq!(router.call(request).await.unwrap().status(), 503);
+
+    let lines = logs.lines();
+    let told: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("request refused") || line.contains("request failed"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].starts_with("WARN request refused"), "{}", told[0]);
+    assert!(told[0].contains("route=\"ctl\""), "{}", told[0]);
+    assert!(told[0].contains("status=503"), "{}", told[0]);
+}
+
+/// Give `path` an `mcp_tokens` table without its columns before an accounts
+/// store opens it, so every token lookup fails and nothing else does. The
+/// store leaves a table that exists as it is.
+async fn break_the_token_table(path: &std::path::Path) {
+    let name = path.to_string_lossy().to_string();
+    let db = match turso::Builder::new_local(&name)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+    {
+        Ok(db) => db,
+        Err(_) => turso::Builder::new_local(&name).build().await.unwrap(),
+    };
+    let conn = db.connect().unwrap();
+    conn.execute_batch("CREATE TABLE mcp_tokens (\"user\" TEXT);")
+        .await
+        .unwrap();
+}
+
+/// What a connected machine forwards for a person counts under the client it
+/// names, and as `crystalline` without one. A command a machine sends by
+/// itself, a file, an error and a run's call do not count.
+#[tokio::test]
+async fn usage_counts_what_a_connected_machine_forwards_for_a_person() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let token = server.token_for("keeper").await;
+    let counted = crate::support::CountedUse::start(&server.engine, &server.auth);
+    let search = json!({ "query": "vent", "search_type": "text" });
+    let miss = json!({ "domain": "open", "identifier": "no-such-engram" });
+    let limit = json!({ "v": 1, "domains": ["open"] });
+    let agent = json!({ "client": "codex-cli/1.4" });
+
+    let requests = [
+        // What does not count.
+        (true, json!({ "cmd": "status" })),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "list_domains", "args": {} }),
+        ),
+        (
+            false,
+            json!({ "cmd": "tool", "tool": "read_engram", "args": miss }),
+        ),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search, "run_limit": limit }),
+        ),
+        (
+            true,
+            json!({ "cmd": "file", "domain": "open", "path": "assets/shot.png" }),
+        ),
+        // What does.
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search, "agent": agent }),
+        ),
+        (
+            true,
+            json!({ "cmd": "tool", "tool": "search_engrams", "args": search }),
+        ),
+        (
+            true,
+            json!({ "cmd": "reflect_mark_stale", "domain": "open", "all": true }),
+        ),
+    ];
+    for (ok, mut request) in requests {
+        request["v"] = json!(1);
+        let (_, reply) = server.ctl(Some(&token), request.clone()).await;
+        assert_eq!(reply["ok"], ok, "{request}: {reply}");
+    }
+
+    assert_eq!(
+        counted.actions().await,
+        [
+            "search codex-cli",
+            "search crystalline",
+            "write crystalline",
+        ]
+    );
+}

@@ -26,13 +26,15 @@ import { describe, expect, it } from "vitest";
 
 import { INTERIOR_CATALOGUE } from "../world/consoleRoom";
 import { CURIO_KINDS } from "../world/curios";
+import { OUTSIDE_IDS } from "../world/escape";
 import { MACHINE_KINDS } from "../world/generate";
 import { HERO_KINDS } from "../world/heroes";
 import { PROP_KINDS } from "../world/props";
 
 /**
  * The registered kind names (hero, curio, prop, machine and interior
- * kinds): the recipes key their tables by them, and since the hyphen is a
+ * kinds, and the views behind the escape hatch): the recipes key their
+ * tables by them, and since the hyphen is a
  * mark a name like "red-bike" or "disk-525" would pass for readable text.
  * The scan skips exactly these names, nothing else.
  */
@@ -42,6 +44,7 @@ const KIND_NAMES: ReadonlySet<string> = new Set<string>([
   ...PROP_KINDS,
   ...MACHINE_KINDS,
   ...Object.keys(INTERIOR_CATALOGUE),
+  ...OUTSIDE_IDS,
 ]);
 
 /**
@@ -52,7 +55,7 @@ const KIND_NAMES: ReadonlySet<string> = new Set<string>([
  * by path:
  * gathered by glob, so a batch file a later task adds is scanned without
  * anyone listing it. `pixels.ts` is left out (its glyph keys are the font,
- * not text drawn), and so are the tests.
+ * not text drawn), and so are the tests and their `outside/recorder.ts`.
  */
 const SOURCES = Object.fromEntries(
   Object.entries(
@@ -76,7 +79,10 @@ const SOURCES = Object.fromEntries(
       },
     ),
   ).filter(
-    ([path]) => !path.endsWith(".test.ts") && !path.endsWith("/pixels.ts"),
+    ([path]) =>
+      !path.endsWith(".test.ts") &&
+      !path.endsWith("/pixels.ts") &&
+      !path.endsWith("/recorder.ts"),
   ),
 );
 
@@ -111,8 +117,9 @@ const READABLE = new Set([
   // The designer tower's badge and its clock-speed display.
   "HIGHSCREEN",
   "40",
-  // The gravity console's readout.
+  // The gravity console's readout, on and at rest.
   "300G",
+  "1G",
   // Both desk computers' badge.
   "commodore 64",
   // The reactor case's plaque.
@@ -216,6 +223,11 @@ const READABLE = new Set([
   "ENCOM",
   // The spray tag on a rough room's wall (0.25.1).
   "COWABUNGA!",
+  // The escape hatch's lid, outside and inside.
+  "DO NOT OPEN",
+  "QUARANTINE",
+  // The card in the void behind a hatch.
+  "THE END?",
 ]);
 
 /**
@@ -236,6 +248,7 @@ const MARKS_ONLY = [
   "HIGHSCREEN",
   "40",
   "300G",
+  "1G",
   "commodore 64",
   "PROOF THAT TONY STARK HAS A HEART",
   "HAL",
@@ -294,6 +307,9 @@ const MARKS_ONLY = [
   "ACCESS CODE 6",
   "ENCOM",
   "COWABUNGA!",
+  "DO NOT OPEN",
+  "QUARANTINE",
+  "THE END?",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */
@@ -306,7 +322,8 @@ const codeOf = (src: string): string =>
  * (2.6d C16 fix): `RECRUIT_DEMO`, `QUESTION_MARK`, `CONSOLE_TITLE` and
  * `CONSOLE_PLAY` from before 2.6d, 2.6d's own `SAUCER_PICTURE`,
  * `CAPSULE_LOGO`, `SIGNATURE`, `SPACE_BADGE` and `COMPUTER_LOGO`, and
- * 2.6f's own `HAMMER_RUNES`. `PLAQUE_LINES`
+ * 2.6f's own `HAMMER_RUNES`, and the garden gnome behind the escape hatch
+ * (`GNOME`). `PLAQUE_LINES`
  * (`finds.ts`) is left out on purpose: it is `readonly (readonly
  * string[])[]` built from `textRows`, so its digits and letters are
  * caught by the guards above already.
@@ -322,6 +339,7 @@ const APPROVED_PICTURES = new Set([
   "SPACE_BADGE",
   "COMPUTER_LOGO",
   "HAMMER_RUNES",
+  "GNOME",
 ]);
 
 /** Every top-level `readonly string[]` constant's name, across `SOURCES`. */
@@ -422,7 +440,12 @@ describe("readable text in the recipes", () => {
       "decals",
       "airlock",
       "machines",
+      "escape",
       "layers",
+      "space",
+      "tiny",
+      "gags",
+      "crawl",
     ])
       expect(
         Object.keys(SOURCES).some((p) => p.endsWith(`/${name}.ts`)),

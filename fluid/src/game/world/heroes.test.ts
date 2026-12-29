@@ -1692,27 +1692,53 @@ describe("the hero pass", () => {
   });
 
   it("pins the empty place's own hero exactly, so a change to the candidate order shows", () => {
-    // A 5 by 6 lab hall at its own seed (GAME_VERSION 4): since the camera
-    // joined the lab pool (0.25.1) its pool slot's roll picks the garden
-    // robot, whose 3.7 m ceiling the hall's 3.6 m does not reach, so the
-    // slot stays empty and the any-archetype draw places the flying cloud.
-    // It stands in the band at (2.5, 2.5), on the half-cell point (5, 5)
-    // of the band's candidates, turned 2 by its own roll, on the seed of
-    // that band candidate.
+    // A 5 by 6 lab hall at its own seed (GAME_VERSION 5): its one pool slot
+    // rolls the photo console, which stands against the east wall on the
+    // row 3 edge, its back to it (turn 3), on the seed of that edge. The
+    // any-archetype draw places nothing.
     const room = generateRoom(DEGENERATE_PLACES.empty);
     expect(room.hall).toEqual({ x0: 0, y0: 0, x1: 5, y1: 6 });
     expect(room.ceiling).toBe(3.6);
+    expect(room.heroes).toEqual([
+      {
+        kind: "photo-console",
+        variant: 0,
+        x: 5,
+        y: 3.5,
+        turn: 3,
+        seed: seedFor(room.seed, "hero", 4, 3, "wall-e"),
+      },
+    ]);
+    expect(room.heroes[0]?.seed).toBe(946803418174198);
+  });
+
+  it("pins a hero of the any-archetype draw on its band candidate, when the pool slot stays empty", () => {
+    // Another empty place, the same 5 by 6 lab hall: its pool slot is taken
+    // but the kind it rolls has no place here, so the any-archetype draw
+    // places the flying cloud, on the seed of the half-cell point (5, 5) of
+    // the band.
+    const room = generateRoom({
+      ...DEGENERATE_PLACES.empty,
+      permalink: "room-8",
+    });
+    const base = siteBase(room);
+    const draws = heroDraws(base);
+    expect(draws).toMatchObject({ slab: false, turret: false, block: false });
+    expect(draws.picks.map((p) => p.take)).toEqual([true]);
+    expect(
+      placeHeroes(base, { ...draws, any: { take: false, roll: 0 } }),
+    ).toEqual([]);
     expect(room.heroes).toEqual([
       {
         kind: "flying-cloud",
         variant: 0,
         x: 2.5,
         y: 2.5,
-        turn: 2,
+        turn: 0,
         seed: seedFor(room.seed, "hero", 5, 5, "band"),
       },
     ]);
-    expect(room.heroes[0]?.seed).toBe(4648090260794684);
+    expect(room.heroes[0]?.seed).toBe(5567483459968961);
   });
 
   it("places heroes in degenerate rooms without breaking an invariant (Review Focus 1)", () => {

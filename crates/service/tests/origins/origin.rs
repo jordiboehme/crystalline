@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::support::{CountingEmbedder, MockProvider, sha256_hex};
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{Feedback, ProposalState};
 use crystalline_remote::state::{
@@ -30,7 +30,6 @@ use crystalline_service::params::{ReadParams, Readers, SearchParams};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::scope::DomainAccess;
 use crystalline_service::{Engine, EnvOverlay};
-use tokio::sync::Mutex;
 
 fn config(github_enabled: bool) -> GlobalConfig {
     let mut cfg = GlobalConfig::default();
@@ -52,7 +51,7 @@ pub(super) async fn engine_with(
 ) -> Engine {
     let store = TursoStore::open_in_memory().await.unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(github_enabled),
         None,
         Some(config_path.to_path_buf()),
@@ -91,7 +90,7 @@ async fn engine_with_env(
     )
     .unwrap();
     Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         config(true),
         None,
         Some(config_path.to_path_buf()),
@@ -1009,7 +1008,7 @@ async fn origin_add_connects_a_registered_domain_in_place() {
         },
     );
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -1076,7 +1075,7 @@ async fn origin_add_adopting_a_registered_domain_keeps_its_provision_and_review(
         },
     );
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -1167,7 +1166,7 @@ async fn origin_add_on_a_registered_domain_refuses_a_different_folder() {
         },
     );
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path.clone()),
@@ -8449,7 +8448,7 @@ async fn a_private_connect_whose_registration_fails_takes_the_row_back() {
     )
     .unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         Some(locked.join("config.yaml")),

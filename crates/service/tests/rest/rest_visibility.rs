@@ -19,14 +19,13 @@ use crystalline_core::config::{
     AuthConfig, DomainEntry, GitHubConfig, GlobalConfig, OriginConfig, ResponseFormat,
     ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::state::OriginState;
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use serde_json::json;
-use tokio::sync::Mutex;
 
 /// One engram's markdown, with `body` as everything below the heading.
 fn engram(title: &str, permalink: &str, body: &str) -> String {
@@ -293,15 +292,20 @@ impl RestCtx {
         }
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_read_only(read_only)
-                // Pinned inside the temp directory: nothing in this suite may
-                // reach the developer's own state directory or credentials.
-                .with_origins_dir(root.join("origins"))
-                .with_token_store_dir(root.join("tokens"))
-                // The removal route sweeps the overlay journal, which is a
-                // recursive delete under the state directory.
-                .with_state_dir(root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_read_only(read_only)
+            // Pinned inside the temp directory: nothing in this suite may
+            // reach the developer's own state directory or credentials.
+            .with_origins_dir(root.join("origins"))
+            .with_token_store_dir(root.join("tokens"))
+            // The removal route sweeps the overlay journal, which is a
+            // recursive delete under the state directory.
+            .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
@@ -505,8 +509,14 @@ async fn a_private_domain_is_absent_for_strangers_and_served_to_members() {
     // The member and the admin both see it.
     for name in ["mem", "boss", "keeper"] {
         let client = ctx.as_user(name).await;
-        let listed = client.get_json("/api/v1/domains").await.to_string();
-        assert!(listed.contains("lab"), "{name} must see lab: {listed}");
+        let listed = client.get_json("/api/v1/domains").await;
+        let lab = listed["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "lab")
+            .unwrap_or_else(|| panic!("{name} must see lab: {listed}"));
+        assert_eq!(lab["has_manifest"], true, "{name}: {lab}");
         let read = client
             .get_json("/api/v1/domains/lab/engrams/secret")
             .await
@@ -3023,10 +3033,15 @@ async fn a_private_domain_with_other_names() -> RestCtx {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_origins_dir(root.join("origins"))
-            .with_token_store_dir(root.join("tokens"))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_origins_dir(root.join("origins"))
+        .with_token_store_dir(root.join("tokens"))
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());

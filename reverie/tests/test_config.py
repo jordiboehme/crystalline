@@ -148,6 +148,39 @@ def test_bad_values_name_the_variable(name: str, value: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "http://",
+        "http:///path",
+        "http://:8080",
+        "https://runner:hunter2secret@",
+        "https://runner:hunter2secret@:8443",
+        "http://host:port",
+        "http://[::1",
+    ],
+)
+def test_a_server_address_no_request_can_use_is_refused_at_load(url: str) -> None:
+    """httpx2 raises `InvalidURL` for these, which is no `RequestError`."""
+    with pytest.raises(ConfigError, match="CRYSTALLINE_REMOTE_URL") as e:
+        load_settings({**BASE, "CRYSTALLINE_REMOTE_URL": url})
+    assert "hunter2secret" not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://crystalline:7411",
+        "https://c.example/crystalline/",
+        "http://[::1]:7411",
+        "https://runner:hunter2secret@c.example",
+    ],
+)
+def test_a_usable_server_address_is_kept(url: str) -> None:
+    settings = load_settings({**BASE, "CRYSTALLINE_REMOTE_URL": url})
+    assert settings.server_url == url.rstrip("/")
+
+
+@pytest.mark.parametrize(
     "name", ["CRYSTALLINE_REMOTE_URL", "REVERIE_MODEL_ID", "AWS_REGION"]
 )
 def test_required_variables(name: str) -> None:

@@ -23,6 +23,7 @@ import {
   soloCollabSession,
   userFixture,
 } from "../test/harness";
+import { LOGOUT_EVENT } from "../auth/keys";
 import { typeText } from "../test/markKit";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -679,8 +680,8 @@ describe("the reflection editor keeps what is owed", () => {
     const session = live(room(PAGE));
     await openEditor();
     session.set({ saveState: "failed", saveDetail: REFUSAL });
-    // A keystroke makes the hook say "pending"; the server does not repeat
-    // the same refusal.
+    // After a reconnect the hook can say "pending" while the text of the
+    // refused save is still owed.
     session.set({ saveState: "pending", saveDetail: null });
     type(session.get(), "more\n");
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}more\n`);
@@ -708,6 +709,19 @@ describe("the reflection editor keeps what is owed", () => {
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}offline\n`);
     await userEvent.click(screen.getByRole("link", { name: "Done" }));
     expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}offline\n`);
+  });
+
+  it("writes nothing more after a log out, and leaves the copy from before", async () => {
+    serve("edit");
+    const session = live(room(PAGE));
+    const { unmount } = renderApp("/d/eng/reflection-edit/guides/a.md");
+    await screen.findByRole("textbox", { name: "Page source" });
+    session.set({ saveState: "failed", saveDetail: REFUSAL });
+    type(session.get(), "before\n");
+    window.dispatchEvent(new Event(LOGOUT_EVENT));
+    type(session.get(), "after\n");
+    unmount();
+    expect(readDraft("ann", "eng", KEY)?.content).toBe(`${PAGE}before\n`);
   });
 
   it("keeps no draft of a pending text left on a connected room", async () => {
@@ -770,6 +784,66 @@ describe("the reflection editor taking the file version", () => {
       "Not connected yet. Try again in a moment.",
     );
     expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("gives the focus back to the text", async () => {
+    serve("edit");
+    live({
+      ...room(`${PAGE}mine\n`),
+      saveState: "conflict",
+      conflict: { kind: "edit", theirs: PAGE, detail: "d" },
+    });
+    const text = await openEditor();
+    for (const way of ["Keep editing", "Keep the session text"]) {
+      await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+      await userEvent.click(screen.getByRole("button", { name: way }));
+      await waitFor(() => {
+        expect(text).toHaveFocus();
+      });
+    }
+  });
+
+  it("does not carry an old refusal into the next conflict", async () => {
+    serve("edit");
+    const raised = () => ({
+      saveState: "conflict" as const,
+      conflict: { kind: "edit" as const, theirs: PAGE, detail: "d" },
+    });
+    const session = live({
+      ...room(`${PAGE}mine\n`),
+      ...raised(),
+      resolve: vi.fn(() => false),
+    });
+    await openEditor();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Keep the session text" }),
+    );
+    expect(screen.getByText(/^Not connected yet/)).toBeVisible();
+    // Somebody else settles it, and the next one is asked about.
+    session.set({ saveState: "ok", conflict: null });
+    session.set(raised());
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.queryByText(/^Not connected yet/)).toBeNull();
+  });
+
+  it("does not open for a later conflict that nobody asked about", async () => {
+    serve("edit");
+    const raised = () => ({
+      saveState: "conflict" as const,
+      conflict: { kind: "edit" as const, theirs: PAGE, detail: "d" },
+    });
+    const session = live({ ...room(`${PAGE}mine\n`), ...raised() });
+    await openEditor();
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    // Somebody else in the room settles it, and later there is another one.
+    session.set({ saveState: "ok", conflict: null });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    session.set(raised());
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps this tab's text as an offer that the file version does not overwrite", async () => {

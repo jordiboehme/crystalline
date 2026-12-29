@@ -14,14 +14,13 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::MAX_PARTICIPANTS;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, Role};
 use futures::{SinkExt, StreamExt};
-use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
@@ -44,6 +43,7 @@ struct Fixture {
     addr: std::net::SocketAddr,
     /// The engine behind the router, so a test can ask it about the domain.
     engine: Arc<Engine>,
+    auth: Arc<AuthStore>,
     /// The domain folder on disk, so a test can read what a save landed.
     domain_dir: std::path::PathBuf,
     /// A save through this surface marks its domain pending under the state
@@ -107,8 +107,13 @@ async fn serve(opts: Options_) -> Fixture {
     // `service.read_only` is resolved by the daemon rather than by the engine's
     // constructor, so the fixture applies it the way `serve` does.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_read_only(opts.read_only),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_read_only(opts.read_only),
     );
     engine.sync(None).await.unwrap();
 
@@ -137,7 +142,7 @@ async fn serve(opts: Options_) -> Fixture {
         engine.clone(),
         Arc::new(AtomicUsize::new(0)),
         &[],
-        auth,
+        auth.clone(),
         None,
     )
     .unwrap();
@@ -159,6 +164,7 @@ async fn serve(opts: Options_) -> Fixture {
     Fixture {
         addr,
         engine,
+        auth,
         domain_dir: dir,
         _scratch: scratch,
         _tmp: tmp,
@@ -898,7 +904,7 @@ async fn serve_reflection_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -1442,8 +1448,13 @@ async fn serve_review() -> Review {
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
 
@@ -2725,4 +2736,106 @@ async fn an_agents_join_never_opens_the_browsers_room() {
         .expect("a live link plus this window's own join opens the room");
         decode_hello(&next_binary(&mut his).await);
     }
+}
+
+/// A connection counts as one write with its first change, however many
+/// follow, and somebody who only has the page open has written nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_one_write_for_a_connection_that_changes_the_text() {
+    let fx = serve(Options_::default()).await;
+    let writer = login(fx.addr, "eddy", "eddypw").await;
+    let reader = login(fx.addr, "adda", "addapw").await;
+    let counted = support::CountedUse::start(&fx.engine, &fx.auth);
+    let path = "/api/v1/collab/eng/alpha";
+
+    // The reader syncs, and answers with a state that holds nothing new.
+    let mut watching = connect(fx.addr, path, Some(&reader.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let seen = client_doc();
+    watching.send(binary(step1(&seen))).await.unwrap();
+    apply(&seen, &next_sync_step2(&mut watching).await);
+    let known = seen
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    let answer = Message::Sync(SyncMessage::SyncStep2(known)).encode_v1();
+    watching.send(binary(answer)).await.unwrap();
+
+    // Twice the same person: ten changes, then a new connection with one.
+    for changes in [10, 1] {
+        let mut socket = connect(fx.addr, path, Some(&writer.0), same_host(fx.addr))
+            .await
+            .unwrap();
+        let doc = client_doc();
+        socket.send(binary(step1(&doc))).await.unwrap();
+        apply(&doc, &next_sync_step2(&mut socket).await);
+        for change in 0..changes {
+            let update = append_line(&doc, &format!("line {change}"));
+            socket.send(binary(update_frame(&update))).await.unwrap();
+            // The reader has it, so the server has handled it.
+            while next_sync_update(&mut watching).await != update {}
+        }
+        socket.close(None).await.unwrap();
+    }
+
+    assert_eq!(counted.actions().await, ["write web", "write web"]);
+}
+
+/// A flush that finds everything saved is answered, and is no write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_nothing_for_a_flush_with_nothing_to_save() {
+    let fx = serve(Options_::default()).await;
+    let reader = login(fx.addr, "eddy", "eddypw").await;
+    let counted = support::CountedUse::start(&fx.engine, &fx.auth);
+    let mut socket = connect(
+        fx.addr,
+        "/api/v1/collab/eng/alpha",
+        Some(&reader.0),
+        same_host(fx.addr),
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        socket
+            .send(binary(control_frame(&Control::Flush)))
+            .await
+            .unwrap();
+        wait_for_control(&mut socket, "saved").await;
+    }
+    assert_eq!(counted.actions().await, [] as [String; 0]);
+}
+
+/// Somebody who goes on changing the text is still there: a change after a
+/// long break is a new visit, though it is no new write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_sees_a_new_visit_in_a_connection_that_goes_on_after_a_break() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let fx = serve(Options_::default()).await;
+    let writer = login(fx.addr, "eddy", "eddypw").await;
+    let reader = login(fx.addr, "adda", "addapw").await;
+    let now = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = now.clone();
+    let counted =
+        support::CountedUse::start_at(&fx.engine, &fx.auth, move || clock.load(Ordering::SeqCst));
+    let path = "/api/v1/collab/eng/alpha";
+    let mut watching = connect(fx.addr, path, Some(&reader.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let mut socket = connect(fx.addr, path, Some(&writer.0), same_host(fx.addr))
+        .await
+        .unwrap();
+    let doc = client_doc();
+    socket.send(binary(step1(&doc))).await.unwrap();
+    apply(&doc, &next_sync_step2(&mut socket).await);
+    for line in ["before", "after"] {
+        let update = append_line(&doc, line);
+        socket.send(binary(update_frame(&update))).await.unwrap();
+        while next_sync_update(&mut watching).await != update {}
+        // An answer to a later message: the server is done with the change.
+        socket.send(binary(step1(&doc))).await.unwrap();
+        next_sync_step2(&mut socket).await;
+        now.fetch_add(3600, Ordering::SeqCst);
+    }
+    assert_eq!(counted.visits().await, ["web", "web"]);
 }

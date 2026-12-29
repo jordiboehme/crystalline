@@ -13,6 +13,7 @@ import {
   reportOrphanUpload,
   uploadNotices,
 } from "../uploadNotices";
+import { Tooltips } from "./primitives";
 import { UploadNotices } from "./UploadNotices";
 
 afterEach(() => {
@@ -25,7 +26,7 @@ afterEach(() => {
 
 describe("the upload notices", () => {
   it("says a stored file without its link apart from an upload that did not finish", () => {
-    render(<UploadNotices />);
+    render(<UploadNotices />, { wrapper: Tooltips });
     act(() => {
       reportOrphanUpload(["a.png"], "Page", "the disk is full");
       reportOrphanUpload(
@@ -44,6 +45,11 @@ describe("the upload notices", () => {
       ),
     ).toBeInTheDocument();
     // Each Dismiss names its own file.
+    expect(
+      screen
+        .getByRole("button", { name: "Dismiss: a.png" })
+        .querySelector("svg"),
+    ).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "Dismiss: a.png" }),
     ).toBeInTheDocument();
@@ -65,6 +71,7 @@ describe("the upload notices", () => {
         </Dialog.Root>
         <UploadNotices />
       </>,
+      { wrapper: Tooltips },
     );
     act(() => {
       reportOrphanUpload(["a.png"], "Page", "the disk is full");
@@ -84,7 +91,7 @@ describe("the upload notices", () => {
   });
 
   it("shows a notice that came before a dialog opened, and names each Dismiss apart", () => {
-    render(<UploadNotices />);
+    render(<UploadNotices />, { wrapper: Tooltips });
     act(() => {
       reportOrphanUpload(["flow.png"], "Page", "one");
       reportOrphanUpload(["flow.png"], "Other page", "two");
@@ -107,6 +114,7 @@ describe("the upload notices", () => {
         <input aria-label="elsewhere" />
         <UploadNotices />
       </>,
+      { wrapper: Tooltips },
     );
     act(() => {
       reportOrphanUpload(["a.png"], "Page", "the disk is full");
@@ -125,6 +133,7 @@ describe("the upload notices", () => {
         <input aria-label="before" />
         <UploadNotices />
       </>,
+      { wrapper: Tooltips },
     );
     act(() => {
       reportOrphanUpload(["a.png"], "Page", "one");
@@ -151,6 +160,7 @@ describe("the upload notices", () => {
         <input aria-label="typing" />
         <UploadNotices />
       </>,
+      { wrapper: Tooltips },
     );
     act(() => {
       reportOrphanUpload(["a.png"], "Page", "one");

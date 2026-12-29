@@ -96,6 +96,7 @@ export function InsertMenu({
         <DropdownMenu.SubContent
           aria-label={label}
           sideOffset={6}
+          collisionPadding={8}
           className={tall ? TALL_SURFACE : MENU_CLASSES}
         >
           {children}
@@ -117,6 +118,7 @@ export function InsertMenu({
         <DropdownMenu.Content
           align="start"
           sideOffset={6}
+          collisionPadding={8}
           className={MENU_CLASSES}
           // Radix hands focus back to the trigger when the menu closes; the
           // bar always returns an author to the buffer instead, having

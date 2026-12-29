@@ -20,7 +20,7 @@ use crystalline_core::config::{
     ServiceConfig,
 };
 use crystalline_core::parse_engram;
-use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, TursoStore};
+use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, StoreLock, TursoStore};
 use crystalline_remote::ops::DiscardTarget;
 use crystalline_service::collab::session::CollabSessions;
 use crystalline_service::daemon::http_router;
@@ -30,7 +30,6 @@ use crystalline_service::params::{DeleteParams, EditParams, ReadParams, WritePar
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{Engine, Scope, ShareActor, SimilarProbe};
 use crystalline_service::{FoldChoice, ReviewModeConfirm};
-use tokio::sync::Mutex;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
@@ -68,7 +67,7 @@ struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
     engine: Arc<Engine>,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     state: PathBuf,
     /// Where this engine keeps its per-domain origin state, so a test can
     /// record a base snapshot the way a first pull would have.
@@ -247,8 +246,8 @@ async fn build_fixture_deciding(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
 
     let state = root.join("state");
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let engine = Engine::new(store.clone(), cfg, provider, Some(config_path));
     let engine = if pinned {
         engine.with_state_dir(state.clone())
@@ -4550,9 +4549,10 @@ async fn enabling_review_needs_an_origin_and_refuses_a_virtual_domain() {
         .await
         .expect_err("a domain with nowhere to propose a change reviews nothing");
     assert!(
-        refused
-            .to_string()
-            .contains("connect it to a GitHub repository"),
+        refused.to_string().contains(
+            "domain 'team' is not connected to GitHub, and review mode needs that to propose \
+             changes: connect it to a GitHub repository first, then enable review"
+        ),
         "the refusal names the missing half: {refused}"
     );
 
@@ -6603,8 +6603,8 @@ async fn a_case_only_move_of_a_team_file_folds_to_the_new_spelling() {
 async fn rebuilt_index(f: &Fixture) -> Arc<Engine> {
     let config_path = f.root.join("config.yaml");
     let config: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let rebuilt = Arc::new(
         Engine::new(store, config, None, Some(config_path))
             .with_state_dir(f.state.clone())
@@ -11292,4 +11292,284 @@ async fn a_draft_skill_is_served_to_its_author_only() {
     assert!(hers.contains("Her draft text."), "{hers}");
     let his = served_skill_md(&f, &other, "merged-checks").await.unwrap();
     assert!(his.contains("The team's text."), "{his}");
+}
+
+/// A status must leave the daemon able to answer others, so none of the walks
+/// behind it may run on the thread that serves requests. A reviewing domain
+/// asked for detail is the status with the most of them, and the probe-free
+/// retry is the other path to them. `tokio::test` runs on the current thread,
+/// which stands for the serving one here.
+#[tokio::test]
+async fn a_status_walks_the_working_tree_only_off_the_serving_thread() {
+    use crystalline_remote::changes::walk_log;
+
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    std::fs::write(
+        root.join("smuggled.md"),
+        PLAN.replace("permalink: plan", "permalink: smuggled"),
+    )
+    .unwrap();
+    let serving = std::thread::current().id();
+
+    for offline in [false, true] {
+        if offline {
+            f.mock().fail_branch_head_offline("main");
+        }
+        walk_log::take(&root);
+        let status = f
+            .engine
+            .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        assert_eq!(status["domains"][0]["probe_error"].is_string(), offline);
+        let walks = walk_log::take(&root);
+        assert!(!walks.is_empty(), "the status did read the tree");
+        assert!(
+            walks.iter().all(|walk| walk.thread != serving),
+            "a walk ran on the serving thread: {walks:?}"
+        );
+    }
+}
+
+/// One HTTP exchange over a blocking socket, so the client needs nothing from
+/// the runtime the server is on. `None` when no answer came in time.
+fn blocking_get(addr: std::net::SocketAddr, path: &str, cookie: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).ok()?;
+    // Longer than a held walk waits, so a slow machine fails no request.
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok()?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+/// The reviewed team domain behind the production HTTP router, and the cookie
+/// of an admin signed in there.
+async fn served_team() -> (Fixture, std::net::SocketAddr, String) {
+    let f = build_fixture(MANIFEST, true, true, None, true, true).await;
+    let auth = Arc::new(AuthStore::open(&f.root.join("web-auth.db")).await.unwrap());
+    auth.add_user("alice", "alice", None, Role::Admin, "pw1234567890")
+        .await
+        .unwrap();
+    let router = http_router(
+        f.engine.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        &[],
+        auth,
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let login = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/api/v1/auth/login"))
+        .json(&serde_json::json!({ "name": "alice", "password": "pw1234567890" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    (f, addr, cookie)
+}
+
+/// The two routes behind the share card and the domain picker.
+const SYNC_ROUTES: [&str; 2] = ["/api/v1/domains/team/sync", "/api/v1/sync"];
+
+/// The point of the whole change, end to end: while a sync page is still
+/// reading a team domain's tree, the served instance goes on answering
+/// everyone else. One worker thread, so a walk on it would leave nobody to
+/// answer. The walk held here is the only one of the request, so there is no
+/// later one that could stop the instance after all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn the_instance_answers_while_a_status_is_still_reading_the_tree() {
+    use crystalline_remote::changes::walk_log;
+
+    let (f, addr, cookie) = served_team().await;
+    let root = f.domain_root("team");
+    for route in SYNC_ROUTES {
+        walk_log::take(&root);
+        let hold = walk_log::hold(&root);
+        let status = {
+            let cookie = cookie.clone();
+            std::thread::spawn(move || blocking_get(addr, route, &cookie))
+        };
+        let waiting = std::time::Instant::now();
+        while walk_log::peek(&root) == 0 {
+            assert!(
+                waiting.elapsed() < std::time::Duration::from_secs(10),
+                "{route} never reached the tree"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let health = blocking_get(addr, "/health", "");
+        let finished_early = status.is_finished();
+        drop(hold);
+
+        let health = health.expect("/health went unanswered while a status read the tree");
+        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+        assert!(!finished_early, "{route} answered before its walk was done");
+        let status = status
+            .join()
+            .unwrap()
+            .expect("the status answers once read");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert_eq!(walk_log::take(&root).len(), 1, "{route} walks once");
+    }
+}
+
+/// Both sync routes answer whose work is waiting from the walk their status
+/// made: one walk per domain, and not on the thread that serves requests,
+/// which on this runtime is the test's own.
+#[tokio::test]
+async fn a_sync_page_walks_the_tree_once_and_off_the_serving_thread() {
+    use crystalline_remote::changes::walk_log;
+
+    let (f, addr, cookie) = served_team().await;
+    let root = f.domain_root("team");
+    let generated = "generated: { by: human:alice, at: 2026-08-29T09:00:00+00:00 }\n---\n";
+    std::fs::write(
+        root.join("hers.md"),
+        PLAN.replace("permalink: plan", "permalink: hers").replacen(
+            "\n---\n",
+            &format!("\n{generated}"),
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("other.md"),
+        PLAN.replace("permalink: plan", "permalink: other"),
+    )
+    .unwrap();
+    let serving = std::thread::current().id();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    for route in SYNC_ROUTES {
+        walk_log::take(&root);
+        let answer: serde_json::Value = client
+            .get(format!("http://{addr}{route}"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let walks = walk_log::take(&root);
+        assert_eq!(walks.len(), 1, "{route}: {walks:?}");
+        assert_ne!(walks[0].thread, serving, "{route} walks where it serves");
+        let entry = answer.get("domains").map_or(&answer, |rows| &rows[0]);
+        assert_eq!(entry["local_changes"], 2, "{answer}");
+        assert_eq!(entry["owned_changes"], 1, "{answer}");
+    }
+}
+
+/// One status, one reading of the tree. A reviewing domain asked for detail
+/// needs the count, the change list and the out-of-band list; all three come
+/// from that one reading, online and offline, and agree.
+#[tokio::test]
+async fn a_status_reads_the_tree_once_for_everything_it_reports() {
+    use crystalline_remote::changes::walk_log;
+
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    std::fs::write(
+        root.join("smuggled.md"),
+        PLAN.replace("permalink: plan", "permalink: smuggled"),
+    )
+    .unwrap();
+    std::fs::remove_file(root.join("plan.md")).unwrap();
+
+    for offline in [false, true] {
+        if offline {
+            f.mock().fail_branch_head_offline("main");
+        }
+        walk_log::take(&root);
+        let status = f
+            .engine
+            .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        let entry = &status["domains"][0];
+        assert_eq!(walk_log::take(&root).len(), 1, "offline {offline}: {entry}");
+        assert_eq!(entry["local_changes"], 2, "{entry}");
+        assert_eq!(entry["detail"]["added"], serde_json::json!(["smuggled.md"]));
+        assert_eq!(entry["detail"]["deleted"], serde_json::json!(["plan.md"]));
+        assert_eq!(
+            entry["out_of_band"],
+            serde_json::json!(["plan.md", "smuggled.md"])
+        );
+    }
+}
+
+/// While a Reflection switch is pending the two lists read `reflections/`
+/// differently: the count as ordinary files, the out-of-band list as the
+/// declared Reflection. Sharing one reading must not blur that.
+#[tokio::test]
+async fn a_pending_reflection_switch_keeps_the_two_readings_apart() {
+    let f = reviewed_origin_fixture().await;
+    let root = f.domain_root("team");
+    // Indexed as an ordinary engram first: that record is what holds the
+    // switch pending once the MANIFEST turns it on.
+    std::fs::create_dir_all(root.join("reflections")).unwrap();
+    std::fs::write(
+        root.join("reflections/note.md"),
+        PLAN.replace("permalink: plan", "permalink: reflections/note"),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    let manifest = std::fs::read_to_string(root.join("MANIFEST.md")).unwrap();
+    std::fs::write(
+        root.join("MANIFEST.md"),
+        manifest.replacen("---\n", "---\nreflection: on\n", 1),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    assert!(
+        !f.engine.reflection_effective("team").await.unwrap(),
+        "the switch is pending"
+    );
+
+    let status = f
+        .engine
+        .origin_status(Some("team"), true, false, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let entry = &status["domains"][0];
+    assert_eq!(
+        entry["detail"]["added"],
+        serde_json::json!(["reflections/note.md"]),
+        "{entry}"
+    );
+    assert_eq!(
+        entry["out_of_band"],
+        serde_json::json!(["MANIFEST.md"]),
+        "{entry}"
+    );
 }

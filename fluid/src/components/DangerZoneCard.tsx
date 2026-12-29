@@ -18,6 +18,8 @@
  *
  * Taking the Reflection over from another server stands here too, for an
  * instance admin: it replaces every page the domain's Reflection holds here.
+ * Moving only the evolve home stands below it: it replaces nothing, but it
+ * decides for everybody where the scheduled evolve runs happen.
  *
  * On a domain GitHub governs, the visibility control is not drawn here:
  * the members card carries that domain's "who may read" switch, and
@@ -58,6 +60,7 @@ import {
   READ_ONLY_REASON,
   RENAMING_REASON,
 } from "./DestructiveAction";
+import { EvolveHomeMove } from "./EvolveHomeMove";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
 import { ReflectionTakeover } from "./ReflectionTakeover";
@@ -295,8 +298,9 @@ export function DangerZoneCard({
         </div>
       )}
 
-      {/* Asks for itself, and only for an instance admin. */}
+      {/* Each asks for itself, and only for an instance admin. */}
       <ReflectionTakeover domain={domain} renaming={renaming} />
+      <EvolveHomeMove domain={domain} renaming={renaming} />
     </section>
   );
 }

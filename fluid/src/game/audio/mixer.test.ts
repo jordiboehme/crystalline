@@ -141,7 +141,7 @@ describe("createMixer", () => {
     expect(BUS_LEVELS).toEqual({
       effects: 1.0,
       signature: 0.9,
-      ambience: 0.22,
+      ambience: 0.17,
       modem: 0.45,
     });
     expect(BUSES).toHaveLength(4);

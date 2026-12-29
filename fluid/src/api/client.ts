@@ -19,6 +19,18 @@ export { API_BASE, navigateTo } from "../base";
 /** The header a mutating request echoes the session's CSRF token in. */
 export const CSRF_HEADER = "X-CSRF-Token";
 
+/**
+ * The header of a read somebody asked for by opening a page or searching. The
+ * server counts how much an instance is used by it, and answers the same with
+ * and without it.
+ */
+export const OPENED_HEADER = "X-Crystalline-Opened";
+
+/** The request options of a read, with the header when a person opened it. */
+export function openedInit(opened: boolean): RequestInit {
+  return opened ? { headers: { [OPENED_HEADER]: "1" } } : {};
+}
+
 /** The methods that carry no side effect, so the server exempts them from CSRF. */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
 
@@ -95,6 +107,50 @@ export class ApiProblem extends Error {
     this.cause = context.cause ?? null;
     this.retryAfter = context.retryAfter ?? null;
   }
+}
+
+/**
+ * Whether this failure is the server saying there is nothing at that address.
+ * A 404 it did not describe came from something in front of it, and says
+ * nothing about the address.
+ */
+export function isMissing(error: unknown): boolean {
+  return error instanceof ApiProblem && error.status === 404 && error.described;
+}
+
+/**
+ * An answer that came after somebody else signed in, or after a log out. It
+ * belongs to the earlier account, so nobody gets it. It is never tried again:
+ * the second try would go out as the new account.
+ */
+export class AccountChanged extends ApiProblem {
+  constructor(context: ProblemContext) {
+    super(
+      0,
+      "account changed",
+      "The account changed before the answer came.",
+      {},
+      false,
+      context,
+    );
+    this.name = "AccountChanged";
+  }
+}
+
+/** Counts the accounts this page has let go of, see {@link dropLateAnswers}. */
+let accountTurn = 0;
+
+/**
+ * From now on no answer to a request already on its way reaches its caller,
+ * except the sign-in's own. See `auth/forgetAccount.ts`.
+ */
+export function dropLateAnswers(): void {
+  accountTurn += 1;
+}
+
+/** Which account this is, by count: another number later is another account. */
+export function accountMark(): number {
+  return accountTurn;
 }
 
 /** Where and when a failure happened, for {@link ApiProblem}. */
@@ -230,9 +286,25 @@ export function engramPath(domain: string, permalink: string): string {
  * Resolves with the parsed JSON body, or `undefined` when the response carries
  * none. Rejects with an {@link ApiProblem} for every failure: one the server
  * described in problem+json, one the network never delivered, and one wearing a
- * success status while carrying a body this client cannot read.
+ * success status while carrying a body this client cannot read. An answer that
+ * comes after the account changed is an {@link AccountChanged}.
  */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const turn = accountTurn;
+  try {
+    const answer = await send<T>(path, init);
+    if (turn === accountTurn || path.startsWith("/auth/")) return answer;
+  } catch (error) {
+    if (turn === accountTurn || path.startsWith("/auth/")) throw error;
+  }
+  throw new AccountChanged({
+    method: (init.method ?? "GET").toUpperCase(),
+    path: shownPath(path),
+  });
+}
+
+/** One request and its answer, for {@link api}. */
+async function send<T>(path: string, init: RequestInit): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (!SAFE_METHODS.has(method)) {

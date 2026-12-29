@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import { createRng } from "../core/seed";
-import { CANNED_BRIDGE, CANNED_HUB, galleryRoom } from "./canned";
+import {
+  CANNED_BRIDGE,
+  CANNED_DECK,
+  CANNED_DOMAINS,
+  CANNED_HANGAR,
+  CANNED_HUB,
+  CANNED_WORKSHOP,
+  galleryRoom,
+  heroHallRoom,
+  liftsHallRoom,
+  variantsHallRoom,
+} from "./canned";
 import { airlockRoom } from "./airlock";
-import { CANNED_DOMAINS } from "./canned";
+import { generateDeck } from "./deck";
 import {
   INTERIOR_CATALOGUE,
   consoleRoom,
@@ -21,17 +32,28 @@ import {
 import { generateRoom } from "./generate";
 import { BAY, isFloor } from "./layout";
 import {
+  HOVER_FACTOR,
+  HOVER_FLOAT,
+  HOVER_LIFT,
+  HOVER_PERIOD_S,
+  HOVER_RISE_S,
+  HOVER_RUN_FACTOR,
   MAX_PITCH,
+  ON_FOOT,
   PLAYER_RADIUS,
   RUN_FACTOR,
   blockersFor,
   HEAVY_FACTOR,
+  freeSpot,
   headBob,
+  hoverEye,
   lookDelta,
   spawnPlayer,
   stepPlayer,
+  stepRideEye,
   type Intent,
   type Player,
+  type RideEye,
 } from "./move";
 import { wallAnchor } from "./sites";
 import type { Box, Decor, Hero, Prop, RoomSpec } from "./types";
@@ -612,7 +634,10 @@ describe("sliding around corners", () => {
   const offsets = [-0.06, 0, 0.06];
 
   it("slides past each jamb of a bay doorway", () => {
-    const X = hub.hall.x1 * CELL;
+    // Undressed: a prop may stand beside a doorway and stop the slide
+    // short, as one does since GAME_VERSION 5.
+    const bare: RoomSpec = { ...hub, props: [] };
+    const X = bare.hall.x1 * CELL;
     const jambs: [{ x: number; z: number }, Diagonal][] = [
       [{ x: X, z: 3 * CELL }, [1, -1]],
       [{ x: X, z: 5 * CELL }, [1, 1]],
@@ -621,7 +646,7 @@ describe("sliding around corners", () => {
     ];
     for (const [corner, dir] of jambs) {
       for (const offset of offsets) {
-        const p = diagonalInto(hub, corner, dir, offset);
+        const p = diagonalInto(bare, corner, dir, offset);
         expect(distance(p, corner)).toBeGreaterThan(1);
       }
     }
@@ -750,11 +775,29 @@ describe("lookDelta", () => {
 });
 
 describe("blockersFor", () => {
-  it("takes no door or fault state: its signature is the room alone", () => {
-    // blockersFor(room: RoomSpec): Box[] - a second parameter (doors, a
-    // fault frame map) would raise this past 1, so no door or fault state
-    // can reach collision.
+  it("takes no door or fault state: the room alone is asked for", () => {
+    // blockersFor(room, gone = none): a second parameter without a default
+    // (doors, a fault frame map) would raise this past 1. The one with a
+    // default is the set of heroes taken out.
     expect(blockersFor.length).toBe(1);
+  });
+
+  it("leaves out the boxes of heroes that are gone, and only those", () => {
+    // Mutation caught: the index read against a filtered list, or an
+    // invisible wall left where the board stood.
+    const room = heroHallRoom();
+    const board = room.heroes.findIndex((h) => h.kind === "hoverboard");
+    const hero = room.heroes[board];
+    if (hero === undefined) throw new Error("no hoverboard");
+    const all = blockersFor(room);
+    const box = heroFootprint(hero);
+    expect(all).toContainEqual(box);
+    const left = blockersFor(room, new Set([board]));
+    expect(left).toHaveLength(all.length - 1);
+    expect(left).toEqual(
+      all.filter((b) => JSON.stringify(b) !== JSON.stringify(box)),
+    );
+    expect(blockersFor(room, new Set())).toEqual(all);
   });
 
   it("collides with every hero but the flush ones (Review Focus 5)", () => {
@@ -937,12 +980,13 @@ describe("heavy gravity (the gravity console)", () => {
   };
 
   // Mutation caught: the factor ignored, or applied to the walk only.
-  it("walks and runs at 55 percent of the plain top speed", () => {
+  it("walks and runs at HEAVY_FACTOR of the plain top speed", () => {
     for (const run of [false, true]) {
       const plain = speedOf({ ...idle, forward: 1, run });
       const heavy = speedOf({ ...idle, forward: 1, run, heavy: true });
       expect(heavy / plain, String(run)).toBeGreaterThan(HEAVY_FACTOR * 0.98);
       expect(heavy / plain, String(run)).toBeLessThan(HEAVY_FACTOR * 1.02);
+      expect(heavy / plain, String(run)).toBeCloseTo(0.42, 2);
     }
   });
 
@@ -958,6 +1002,8 @@ describe("heavy gravity (the gravity console)", () => {
       return Math.hypot(q.vx, q.vz);
     };
     expect(one(true) / (7 * HEAVY_FACTOR)).toBeLessThan(one(false) / 7);
+    // After three ticks it has barely half of its own speed.
+    expect(one(true) / (7 * HEAVY_FACTOR)).toBeCloseTo(1 - 0.78 ** 3, 6);
   });
 
   // Mutation caught: turning or the mouse look scaled by the weight.
@@ -992,7 +1038,7 @@ describe("heavy gravity (the gravity console)", () => {
 
   // Mutation caught: the bob left as it is while heavy.
   it("bobs slower and deeper", () => {
-    // Period about 1.4 times: phase gained over the second second.
+    // Period about twice as long: phase gained over the second second.
     const gain = (heavy: boolean) => {
       const first = runIn(
         open,
@@ -1003,8 +1049,8 @@ describe("heavy gravity (the gravity console)", () => {
       const second = runIn(open, first, { ...idle, forward: 1, heavy }, 15);
       return second.bob - first.bob;
     };
-    expect(gain(false) / gain(true)).toBeGreaterThan(1.3);
-    expect(gain(false) / gain(true)).toBeLessThan(1.5);
+    expect(gain(false) / gain(true)).toBeGreaterThan(1.95);
+    expect(gain(false) / gain(true)).toBeLessThan(2.1);
     let deep = 0;
     let shallow = 0;
     const p = runIn(
@@ -1028,7 +1074,465 @@ describe("heavy gravity (the gravity console)", () => {
         ),
       );
     }
-    expect(deep / shallow).toBeGreaterThan(1.2);
-    expect(deep / shallow).toBeLessThan(1.4);
+    expect(deep / shallow).toBeGreaterThan(1.5);
+    expect(deep / shallow).toBeLessThan(1.7);
+  });
+});
+
+describe("hovering", () => {
+  /** An empty hall 60 m square, so nothing cuts a glide short. */
+  const open: RoomSpec = {
+    ...room,
+    width: 30,
+    depth: 30,
+    grid: Array.from({ length: 30 }, () => ".".repeat(30)),
+  };
+  const go = (p: Player, intent: Intent, ticks: number) => {
+    let q = p;
+    for (let i = 0; i < ticks; i++) q = stepPlayer(q, intent, open, []);
+    return q;
+  };
+  const start = at(30, 55);
+  const ahead: Intent = { ...idle, forward: 1 };
+  const speed = (p: Player) => Math.hypot(p.vx, p.vz);
+
+  it("glides 1.2 times as fast as a walk, and takes its time to get there", () => {
+    // Mutation caught: the factor left out, or a walk's friction kept, so
+    // the board starts like feet.
+    const walk = speed(go(start, ahead, 60));
+    const glide = speed(go(start, { ...ahead, hover: true }, 60));
+    expect(Math.abs(glide / walk / HOVER_FACTOR - 1)).toBeLessThan(0.02);
+    expect(HOVER_FACTOR).toBe(1.2);
+    expect(speed(go(start, { ...ahead, hover: true }, 3))).toBeLessThan(
+      glide / 2,
+    );
+  });
+
+  it("goes HOVER_RUN_FACTOR faster with the run key, not a run's twice", () => {
+    const slow = speed(go(start, { ...ahead, hover: true }, 90));
+    const fast = speed(go(start, { ...ahead, hover: true, run: true }, 90));
+    expect(fast / slow).toBeCloseTo(HOVER_RUN_FACTOR, 6);
+  });
+
+  it("glides on after letting go, and comes to rest", () => {
+    // Mutation caught: a walk's friction with no input (a dead stop), or a
+    // glide that never ends.
+    const hover: Intent = { ...idle, hover: true };
+    const moving = go(start, { ...ahead, hover: true }, 60);
+    const later = go(moving, hover, 10);
+    const next = stepPlayer(later, hover, open, []);
+    expect(distance(next, later)).toBeGreaterThan(0.05);
+    const last = go(moving, hover, 90);
+    expect(distance(stepPlayer(last, hover, open, []), last)).toBeLessThan(
+      0.001,
+    );
+  });
+
+  it("wins over heavy gravity when both are asked for", () => {
+    expect(go(start, { ...ahead, hover: true, heavy: true }, 20)).toEqual(
+      go(start, { ...ahead, hover: true }, 20),
+    );
+  });
+
+  it("never moves the stride, so a ride makes no footstep", () => {
+    let p = { ...start, bob: 1.3 };
+    for (const run of [false, true]) {
+      for (let i = 0; i < 60; i++) {
+        p = stepPlayer(p, { ...ahead, hover: true, run }, open, []);
+        expect(p.bob).toBe(1.3);
+      }
+    }
+  });
+
+  it("turns and looks as on foot", () => {
+    const look: Intent = { ...ahead, turn: 1, lookDx: 12, lookDy: 7 };
+    const foot = go(start, look, 15);
+    const board = go(start, { ...look, hover: true }, 15);
+    expect(board.yaw).toBe(foot.yaw);
+    expect(board.pitch).toBe(foot.pitch);
+    expect(board.yaw).not.toBe(start.yaw);
+    expect(board.pitch).not.toBe(start.pitch);
+  });
+
+  it("is stopped by a wall with no part of the circle inside", () => {
+    // Mutation caught: the glide's kept speed carried on into the wall
+    // after the push-out.
+    for (const run of [false, true]) {
+      let p = at(30, 12);
+      for (let i = 0; i < 120; i++) {
+        p = stepPlayer(p, { ...ahead, hover: true, run }, open, []);
+        expect(touchesVoid(open, p)).toBe(false);
+      }
+      expect(p.z).toBeCloseTo(PLAYER_RADIUS, 6);
+      expect(p.vz).toBeCloseTo(0, 6);
+    }
+  });
+
+  /** Every hand-built or canned room, by name. */
+  const halls: [string, RoomSpec][] = [
+    ["bridge", room],
+    ["workshop", generateRoom(CANNED_WORKSHOP)],
+    ["hub", hub],
+    ["deck", generateDeck(CANNED_DECK, 0)],
+    ["hangar", generateDeck(CANNED_HANGAR, 0)],
+    ["gallery", galleryRoom()],
+    ["hero hall", heroHallRoom()],
+    ["lifts hall", liftsHallRoom()],
+    ["variants hall", variantsHallRoom()],
+    ["console room", consoleRoom()],
+    ["airlock", airlockRoom({ domains: CANNED_DOMAINS, here: null })],
+  ];
+
+  it("passes no canned hall's thin blocker at run speed", () => {
+    // Every blocker under 0.6 m thick, ridden at across its thin side at
+    // full speed from both sides, from starts a little apart so every
+    // phase of a tick's move meets it. Mutation caught: a tick's move at
+    // the ride's run speed taken in one step past a blocker's middle.
+    const top = 7 * HOVER_FACTOR * HOVER_RUN_FACTOR;
+    let ridden = 0;
+    for (const [name, r] of halls) {
+      const bs = blockersFor(r);
+      for (const b of bs) {
+        const alongX = b.x1 - b.x0 < b.z1 - b.z0;
+        const [t0, t1] = alongX ? [b.x0, b.x1] : [b.z0, b.z1];
+        if (t1 - t0 >= 0.6) continue;
+        const mid = alongX ? (b.z0 + b.z1) / 2 : (b.x0 + b.x1) / 2;
+        for (const dir of [-1, 1]) {
+          for (let i = 0; i < 6; i++) {
+            const from =
+              (dir > 0 ? t0 : t1) - dir * (PLAYER_RADIUS + 0.02 + i * 0.06);
+            let p: Player = alongX
+              ? { ...at(from, mid), vx: dir * top }
+              : { ...at(mid, from), vz: dir * top };
+            // Something else stands there: no run-up on this side.
+            if (touchesVoid(r, p) || touchesBlocker(bs, p)) continue;
+            ridden++;
+            const intent: Intent = {
+              ...idle,
+              ...(alongX ? { strafe: dir } : { forward: -dir }),
+              run: true,
+              hover: true,
+            };
+            for (let k = 0; k < 6; k++) {
+              p = stepPlayer(p, intent, r, bs);
+              expect(touchesBlocker(bs, p), name).toBe(false);
+              expect(touchesVoid(r, p), name).toBe(false);
+              const c = alongX ? p.x : p.z;
+              const across = alongX ? p.z : p.x;
+              // Still on its side while in front of the blocker: sliding
+              // round its end is a way past, through it is not.
+              const [a0, a1] = alongX ? [b.z0, b.z1] : [b.x0, b.x1];
+              if (across > a0 && across < a1)
+                expect((c - (dir > 0 ? t0 : t1)) * dir, name).toBeLessThan(0);
+              else break;
+            }
+          }
+        }
+      }
+    }
+    expect(ridden).toBeGreaterThan(100);
+  });
+
+  it("never rides through a board 2 cm thick", () => {
+    const z0 = 30;
+    const board: Box = { x0: 0, x1: 60, z0, z1: z0 + 0.02 };
+    const intent: Intent = { ...ahead, run: true, hover: true };
+    for (let i = 0; i < 40; i++) {
+      let p: Player = {
+        ...at(30, board.z1 + PLAYER_RADIUS + i * 0.01),
+        vz: -7 * HOVER_FACTOR * HOVER_RUN_FACTOR,
+      };
+      for (let t = 0; t < 20; t++) {
+        p = stepPlayer(p, intent, open, [board]);
+        expect(p.z).toBeGreaterThanOrEqual(board.z1 + PLAYER_RADIUS - 1e-6);
+      }
+    }
+  });
+});
+
+describe("the ride's eye", () => {
+  const still = at(3, 3);
+  const walking: Player = { ...at(3, 3), vz: -7, bob: 1.1 };
+
+  /** The eye after `ticks` more ticks of riding or not, heavy or not. */
+  const stepped = (
+    from: RideEye,
+    ticks: number,
+    hovering: boolean,
+    heavy = false,
+  ) => {
+    let eye = from;
+    for (let i = 0; i < ticks; i++) eye = stepRideEye(eye, hovering, heavy);
+    return eye;
+  };
+  const UP = stepped(ON_FOOT, 40, true);
+
+  it("rises in about HOVER_RISE_S and sinks back, held at both ends", () => {
+    for (const [from, on, end] of [
+      [ON_FOOT, true, 1],
+      [UP, false, 0],
+    ] as const) {
+      let eye = from;
+      let ticks = 0;
+      while (eye.lift !== end && ticks < 100) {
+        const next = stepRideEye(eye, on, false);
+        expect((next.lift - eye.lift) * (on ? 1 : -1)).toBeGreaterThan(0);
+        expect(next.before).toBe(eye.lift);
+        eye = next;
+        ticks++;
+      }
+      expect(Math.abs(ticks / 35 - HOVER_RISE_S)).toBeLessThan(0.05);
+      // Held there, and at rest: the next tick has no move left over.
+      eye = stepped(eye, 2, on);
+      expect(eye).toMatchObject({ lift: end, before: end, speed: 0 });
+    }
+  });
+
+  it("turns round within a few ticks, wherever the rider changes their mind", () => {
+    // Mutations caught: the eye going on to the end before it turns, a turn
+    // on the spot (up to 5 cm from one tick's move to the next), an end
+    // overshot.
+    for (const rising of [true, false])
+      for (const after of [1, 5, 10, 15]) {
+        let eye = stepped(rising ? ON_FOOT : UP, after, rising);
+        let moved = (eye.lift - eye.before) * HOVER_LIFT;
+        let turnedAt = 0;
+        for (let i = 1; i <= 40; i++) {
+          eye = stepRideEye(eye, !rising, false);
+          const now = (eye.lift - eye.before) * HOVER_LIFT;
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          expect(eye.lift).toBeGreaterThanOrEqual(0);
+          expect(eye.lift).toBeLessThanOrEqual(1);
+          if (turnedAt === 0 && (rising ? now < 0 : now > 0)) turnedAt = i;
+          moved = now;
+        }
+        expect(turnedAt).toBeGreaterThan(0);
+        expect(turnedAt).toBeLessThanOrEqual(6);
+        expect(eye.lift).toBe(rising ? 0 : 1);
+      }
+  });
+
+  it("switches the bob at once both ways for a player on foot", () => {
+    // Mutation caught: the bob eased for a walker who never rode.
+    const heavy = stepRideEye(ON_FOOT, false, true);
+    expect(heavy.weight).toBe(1);
+    expect(stepRideEye(heavy, false, true).weight).toBe(1);
+    expect(stepRideEye(heavy, false, false).weight).toBe(0);
+  });
+
+  it("brings the heavy bob in only after the sinking, over HOVER_RISE_S", () => {
+    let eye = UP;
+    while (eye.lift > 0) {
+      expect(eye.weight).toBe(0);
+      eye = stepRideEye(eye, false, true);
+    }
+    let ticks = 1;
+    while (eye.weight < 1 && ticks < 100) {
+      const next = stepRideEye(eye, false, true);
+      expect(next.weight).toBeGreaterThan(eye.weight);
+      eye = next;
+      ticks++;
+    }
+    expect(ticks).toBe(Math.ceil(HOVER_RISE_S * 35));
+    // Off again half way in: the player is on foot, so at once.
+    const half = stepped(UP, 26, false, true);
+    expect(half.weight).toBeGreaterThan(0);
+    expect(half.weight).toBeLessThan(1);
+    expect(stepRideEye(half, false, false).weight).toBe(0);
+  });
+
+  it.each([1, 2, 3, 4, 5])(
+    "keeps the eye smooth for a heavy walker who gets off after %i ticks",
+    (ridden) => {
+      // Mutation caught: what is left of the heavy bob dropped at once when
+      // the eye is down again (3.5 cm after one tick at the crest).
+      for (let phase = 0; phase < 24; phase++) {
+        const p: Player = {
+          ...at(3, 3),
+          vz: -7 * HEAVY_FACTOR,
+          bob: (phase / 24) * 2 * Math.PI,
+        };
+        let ride = stepRideEye(ON_FOOT, false, true);
+        const height = () => hoverEye(p, ride.lift, 0, true, ride.weight);
+        let before = height();
+        let moved = 0;
+        for (let i = 0; i < 60; i++) {
+          ride = stepRideEye(ride, i < ridden, false);
+          const now = height() - before;
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          before += now;
+          moved = now;
+        }
+        expect(height()).toBe(headBob(p));
+        // On foot again, 300G switches at once as ever.
+        ride = stepRideEye(ride, false, true);
+        expect(ride.weight).toBe(1);
+        expect(stepRideEye(ride, false, false).weight).toBe(0);
+      }
+    },
+  );
+
+  it("fades the heavy bob out during the rise", () => {
+    let eye = stepRideEye(ON_FOOT, false, true);
+    for (let i = 0; i < 10; i++) {
+      const next = stepRideEye(eye, true, false);
+      expect(next.weight).toBeLessThan(eye.weight);
+      expect(next.weight).toBeGreaterThan(0);
+      eye = next;
+    }
+    expect(stepped(eye, 10, true).weight).toBe(0);
+  });
+
+  it("goes from the bob to the board and back without a jump", () => {
+    // The rise itself is 0.35 m in 0.5 s, so 2 cm a tick on average: what
+    // must stay under 1 cm is how much one tick's move differs from the
+    // one before it, the start and the end of the rise included. Mutation
+    // caught: the lift not eased (2 cm at once at both ends), the bob or
+    // the float cut in or out whole.
+    for (const quiet of [false, true])
+      for (const p of [walking, { ...walking, bob: -1.5 }, still]) {
+        for (let phase = 0; phase < 8; phase++) {
+          let ride = ON_FOOT;
+          let tick = phase * 14;
+          let before = hoverEye(p, ride.lift, tick / 35, quiet);
+          let moved = 0;
+          for (const on of [true, false])
+            for (let i = 0; i < 25; i++) {
+              ride = stepRideEye(ride, on, false);
+              const eye = hoverEye(p, ride.lift, ++tick / 35, quiet);
+              const now = eye - before;
+              expect(Math.abs(now - moved)).toBeLessThan(0.01);
+              expect(Math.abs(now)).toBeLessThan(0.04);
+              before = eye;
+              moved = now;
+            }
+        }
+      }
+  });
+
+  it("floats HOVER_FLOAT either way about HOVER_LIFT, and stands still when asked", () => {
+    const heights = Array.from({ length: 321 }, (_, i) =>
+      hoverEye(walking, 1, (i / 320) * HOVER_PERIOD_S, false),
+    );
+    expect(Math.max(...heights)).toBeCloseTo(HOVER_LIFT + HOVER_FLOAT, 9);
+    expect(Math.min(...heights)).toBeCloseTo(HOVER_LIFT - HOVER_FLOAT, 9);
+    expect(heights.at(-1)).toBeCloseTo(heights[0]!, 9);
+    expect([HOVER_LIFT, HOVER_FLOAT, HOVER_PERIOD_S]).toEqual([
+      0.35, 0.03, 3.2,
+    ]);
+    for (const s of [0, 0.4, 0.8, 1.9, 2.4, 77])
+      expect(hoverEye(walking, 1, s, true)).toBe(HOVER_LIFT);
+  });
+
+  it("is the head bob on foot, exactly", () => {
+    for (const s of [0, 0.8, 2.4])
+      for (const quiet of [false, true]) {
+        expect(hoverEye(walking, 0, s, quiet)).toBe(headBob(walking));
+        expect(hoverEye(still, 0, s, quiet)).toBe(headBob(still));
+      }
+    expect(headBob(walking)).not.toBe(0);
+  });
+
+  it("sinks into a heavy walk without a jump, whatever the stride", () => {
+    // The same 1 cm rule, with 300G switched on up on the board or in the
+    // middle of the rise and the stride going on under it. Mutations
+    // caught: the heavy bob taken whole at once (3 cm for a heavy walk), or
+    // eased in while the board still sinks (the deep bob comes on top of
+    // the end of the lift).
+    const stride = (7 * HEAVY_FACTOR * 2.2) / 35 / (HEAVY_FACTOR * 2);
+    for (const risen of [5, 8, 12, 40])
+      for (let phase = 0; phase < 24; phase++) {
+        let p: Player = { ...at(3, 3), vz: -7 * HEAVY_FACTOR, bob: phase / 4 };
+        let ride = stepped(ON_FOOT, risen - 1, true);
+        const height = () => hoverEye(p, ride.lift, 0, true, ride.weight);
+        /** One tick of the stride and the ride, and how far the eye moved. */
+        const move = (hovering: boolean, heavy: boolean) => {
+          const before = height();
+          p = { ...p, bob: p.bob + stride };
+          ride = stepRideEye(ride, hovering, heavy);
+          return height() - before;
+        };
+        let moved = move(true, false);
+        for (let i = 0; i < 60; i++) {
+          const now = move(false, true);
+          expect(Math.abs(now - moved)).toBeLessThan(0.01);
+          moved = now;
+        }
+        expect(height()).toBe(headBob(p, true));
+        expect(hoverEye(p, 0, 0, true, 0)).toBe(headBob(p));
+        expect(hoverEye(p, 1, 0, true, 1)).toBe(HOVER_LIFT);
+      }
+  });
+});
+
+describe("freeSpot", () => {
+  const hall = heroHallRoom();
+  const index = hall.heroes.findIndex((h) => h.kind === "hoverboard");
+  const board = heroFootprint(hall.heroes[index]!);
+  const all = blockersFor(hall);
+  const cx = (board.x0 + board.x1) / 2;
+  const cz = (board.z0 + board.z1) / 2;
+
+  it("answers a free point as it is", () => {
+    const p = { x: board.x1 + 1, z: cz };
+    expect(touchesBlocker(all, at(p.x, p.z))).toBe(false);
+    expect(freeSpot(hall, all, p.x, p.z)).toEqual(p);
+    // The board gone, its own middle is free too.
+    const left = blockersFor(hall, new Set([index]));
+    expect(freeSpot(hall, left, cx, cz)).toEqual({ x: cx, z: cz });
+  });
+
+  it("brings a point inside the board's box out at its nearest side", () => {
+    // Mutation caught: always the same side, or a push along the long way.
+    const R = PLAYER_RADIUS;
+    const north = freeSpot(hall, all, cx, board.z0 + 0.03)!;
+    expect(north.x).toBe(cx);
+    expect(north.z).toBeCloseTo(board.z0 - R, 6);
+    const south = freeSpot(hall, all, cx, board.z1 - 0.03)!;
+    expect(south.x).toBe(cx);
+    expect(south.z).toBeCloseTo(board.z1 + R, 6);
+    const west = freeSpot(hall, all, board.x0 + 0.02, cz)!;
+    expect(west.x).toBeCloseTo(board.x0 - R, 6);
+    expect(west.z).toBe(cz);
+    const east = freeSpot(hall, all, board.x1 - 0.02, cz)!;
+    expect(east.x).toBeCloseTo(board.x1 + R, 6);
+    expect(east.z).toBe(cz);
+  });
+
+  it("gets the player out from every place the board can come back on", () => {
+    // A ride can end anywhere the circle fits once the board is gone. In a
+    // generated room the board stands in a corner cell, where the way out
+    // at its nearest side can lead into the wall and straight back.
+    // The canned bridge has a neighbour that draws the board since
+    // GAME_VERSION 5, so none of its rooms has one: these are workshops.
+    // Mutation caught: the walk's push-out alone, which gives up there.
+    const corner = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-163" });
+    const beside = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-98" });
+    let tried = 0;
+    for (const r of [hall, corner, beside]) {
+      const at0 = r.heroes.findIndex((h) => h.kind === "hoverboard");
+      const box = heroFootprint(r.heroes[at0]!);
+      const with0 = blockersFor(r);
+      const without = blockersFor(r, new Set([at0]));
+      const R = PLAYER_RADIUS;
+      for (let x = box.x0 - R; x <= box.x1 + R; x += 0.05)
+        for (let z = box.z0 - R; z <= box.z1 + R; z += 0.05) {
+          const p = at(x, z);
+          if (touchesVoid(r, p) || touchesBlocker(without, p)) continue;
+          tried++;
+          const out = freeSpot(r, with0, x, z);
+          expect(out, `${String(x)}, ${String(z)}`).not.toBeNull();
+          const q = at(out!.x, out!.z);
+          expect(touchesVoid(r, q) || touchesBlocker(with0, q)).toBe(false);
+          expect(distance(q, p)).toBeLessThan(0.8);
+        }
+    }
+    expect(tried).toBeGreaterThan(500);
+  });
+
+  it("answers null where the player fits nowhere near", () => {
+    const shut: Box = { x0: 0, x1: hall.width * CELL, z0: 0, z1: 0 };
+    shut.z1 = hall.depth * CELL;
+    expect(freeSpot(hall, [shut], 10, 10)).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 /**
- * What the avatar menu holds (spec 4.3): who you are, the doors only an
- * administrator has, Maintenance, the Display group, the shortcut map, the
- * Handbook and Log out. The anonymous viewer gets the same menu without the
+ * What the avatar menu holds (spec 4.3): who you are, the door to
+ * Administration for an admin, Maintenance, the Display group, the shortcut
+ * map, the Handbook and Log out. The anonymous viewer gets the same menu without the
  * account rows and with Log in in their place.
  *
  * An admin whose server found a newer release also gets a quiet chip under
@@ -32,33 +32,39 @@ import {
   ALargeSmall,
   User,
   UserRoundX,
-  Users,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import type { KeyboardEvent, ReactElement, ReactNode } from "react";
+import { useId, useRef } from "react";
+import type {
+  CSSProperties,
+  KeyboardEvent,
+  ReactElement,
+  ReactNode,
+  RefObject,
+  SyntheticEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import { Link, useMatch } from "react-router";
 
+import { leaveThrough } from "../backGates";
 import { useAuth } from "../auth/AuthContext";
 import { HANDBOOK_URL } from "../handbook";
 import { useLargeText } from "../layoutText";
 import { useFullWidth } from "../layoutWidth";
 import { useMarkSetting } from "../markSetting/context";
-import {
-  githubSettingsRoute,
-  maintenanceRoute,
-  profileRoute,
-  usersRoute,
-} from "../paths";
+import { adminRoute, maintenanceRoute, profileRoute } from "../paths";
 import { PREFETCH } from "../prefetch";
 import { useTheme } from "../theme/context";
 import { useWide } from "../useWide";
 import type { ThemePreference } from "../theme/context";
 import { ITEM_CLASSES, MENU_SEPARATOR } from "./menu";
-import { Chip } from "./primitives";
+import { BUTTON, Chip, RAIL_LABEL } from "./primitives";
+
+const NOT_OUT = "The log out did not work. You may still be logged in.";
 
 const ICON = "shrink-0 text-muted";
 const SEGMENT =
-  "inline-grid h-8 min-w-[30px] cursor-pointer place-items-center rounded-[5px] px-2 text-[13px] text-muted outline-none select-none data-[highlighted]:text-ink data-[highlighted]:ring-2 data-[highlighted]:ring-accent-600 data-[state=checked]:bg-seg-on data-[state=checked]:text-ink data-[state=checked]:shadow-[0_1px_2px_rgb(15_23_42/0.1)] md:h-6 md:text-xs dark:data-[highlighted]:ring-accent-400";
+  "inline-grid h-8 min-w-[30px] cursor-pointer place-items-center rounded-[5px] px-2 text-[13px] text-slate-600 outline-none dark:text-muted select-none data-[highlighted]:text-ink data-[highlighted]:ring-2 data-[highlighted]:ring-accent-600 data-[state=checked]:bg-seg-on data-[state=checked]:text-ink data-[state=checked]:shadow-[0_1px_2px_rgb(15_23_42/0.1)] md:h-6 md:text-xs dark:data-[highlighted]:ring-accent-400";
 
 /** Left and Right move between the segments of the group the key came from. */
 function walkGroup(event: KeyboardEvent<HTMLDivElement>): void {
@@ -145,7 +151,10 @@ function Who(): ReactElement {
     );
   }
   const role = capabilities.role ?? "viewer";
-  const roleWords = `${role.charAt(0).toUpperCase()}${role.slice(1)} on this instance`;
+  const roleWords =
+    role === "none"
+      ? "No role on this instance"
+      : `${role.charAt(0).toUpperCase()}${role.slice(1)} on this instance`;
   return (
     <div className="flex items-center gap-3 px-2.5 pt-2.5 pb-3">
       <span aria-hidden="true" className="avatar avatar-lg">
@@ -170,12 +179,18 @@ function Who(): ReactElement {
 export default function AvatarMenuBody({
   onShortcuts,
   onUpdateNote,
+  onLogout,
+  notOut,
 }: {
   onShortcuts: () => void;
   /** Open the update note; the menu closes first. */
   onUpdateNote: () => void;
+  onLogout: () => void;
+  /** The last log out failed, and nothing was pressed since. */
+  notOut: boolean;
 }): ReactElement {
-  const { user, capabilities, logout } = useAuth();
+  const notOutId = useId();
+  const { user, capabilities } = useAuth();
   const { preference, resolved, choose } = useTheme();
   const { largeText, toggleLargeText } = useLargeText();
   const { fullWidth, toggleFullWidth } = useFullWidth();
@@ -209,7 +224,7 @@ export default function AvatarMenuBody({
       {user && (
         <>
           {/*
-            Ungated, unlike the two rows under it: this one is about the
+            Ungated, unlike the row under it: this one is about the
             account named above rather than about the instance, so every
             signed-in session has one to open. A viewer's says why there is no
             identity to connect there, which is an answer rather than a door
@@ -221,35 +236,14 @@ export default function AvatarMenuBody({
               Profile
             </Link>
           </DropdownMenu.Item>
+          {/* One door: the area behind it lists its own pages. */}
           {capabilities.canAdminister && (
-            <DropdownMenu.Group aria-label="Administration">
-              {/*
-                Headed, so the rows under it read as the instance's and not as
-                the signed-in person's own settings, which is what a bare
-                "Settings" under "Profile" looked like. Each row names what it
-                is about, never only a service, for the same reason.
-              */}
-              <div className="hidden px-2.5 pt-2 pb-1 text-[11.5px] font-semibold tracking-wider text-faint uppercase md:block">
+            <DropdownMenu.Item className={ITEM_CLASSES} asChild>
+              <Link to={adminRoute()} {...PREFETCH.admin}>
+                <Settings {...glyph} className={ICON} />
                 Administration
-              </div>
-              <DropdownMenu.Item className={ITEM_CLASSES} asChild>
-                <Link to={usersRoute()} {...PREFETCH.users}>
-                  <Users {...glyph} className={ICON} />
-                  Users
-                </Link>
-              </DropdownMenu.Item>
-              {/*
-                Named for the one page behind it, the repository connection
-                team domains are tracked with, until the instance settings
-                get a home of their own.
-              */}
-              <DropdownMenu.Item className={ITEM_CLASSES} asChild>
-                <Link to={githubSettingsRoute()} {...PREFETCH.github}>
-                  <Settings {...glyph} className={ICON} />
-                  GitHub connection
-                </Link>
-              </DropdownMenu.Item>
-            </DropdownMenu.Group>
+              </Link>
+            </DropdownMenu.Item>
           )}
         </>
       )}
@@ -261,6 +255,7 @@ export default function AvatarMenuBody({
           </Link>
         </DropdownMenu.Item>
       )}
+      <DropdownMenu.Separator className={MENU_SEPARATOR} />
       {/*
         A plain link with the active state worked out here: the item's slot
         joins class names as text, which a NavLink's class function does not
@@ -286,7 +281,7 @@ export default function AvatarMenuBody({
 
       <DropdownMenu.Separator className={MENU_SEPARATOR} />
       <DropdownMenu.Group aria-label="Display">
-        <div className="hidden px-2.5 pt-1 pb-1 text-[11.5px] font-semibold tracking-wider text-faint uppercase md:block">
+        <div className={`hidden px-2.5 pt-1 pb-1 md:block ${RAIL_LABEL}`}>
           Display
         </div>
         <Choice
@@ -357,7 +352,7 @@ export default function AvatarMenuBody({
         Keyboard shortcuts
         <kbd
           aria-hidden="true"
-          className="text-caption ml-auto rounded border border-hair-strong px-1.5 text-faint"
+          className="text-caption ml-auto rounded border border-hair-strong px-1.5 text-slate-600 dark:text-muted"
         >
           ?
         </kbd>
@@ -377,17 +372,125 @@ export default function AvatarMenuBody({
       {user && (
         <>
           <DropdownMenu.Separator className={MENU_SEPARATOR} />
-          <DropdownMenu.Item
-            className={ITEM_CLASSES}
-            onSelect={() => {
-              void logout();
-            }}
-          >
-            <LogOut {...glyph} className={ICON} />
-            Log out
-          </DropdownMenu.Item>
+          <DropdownMenu.Group>
+            {notOut && (
+              <DropdownMenu.Label
+                id={notOutId}
+                className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+              >
+                {NOT_OUT}
+              </DropdownMenu.Label>
+            )}
+            <DropdownMenu.Item
+              className={ITEM_CLASSES}
+              aria-describedby={notOut ? notOutId : undefined}
+              onSelect={() => {
+                leaveThrough(onLogout);
+              }}
+            >
+              <LogOut {...glyph} className={ICON} />
+              Log out
+            </DropdownMenu.Item>
+          </DropdownMenu.Group>
+          {/* A menu holds only rows, so what is read aloud stands outside.
+              `aria-live` keeps it readable while the menu hides the page. */}
+          {notOut &&
+            createPortal(
+              <p role="alert" aria-live="assertive" className="sr-only">
+                {NOT_OUT}
+              </p>,
+              document.body,
+            )}
         </>
       )}
     </>
+  );
+}
+
+/**
+ * A log out that failed while the person went on with something else. It
+ * stands under the avatar, takes no focus and no key, and stays until it is
+ * closed. The header it stands in is under every dialog, and is what `fixed`
+ * measures from (its blur makes it so), hence no `bottom`.
+ */
+export function NotOutNote({
+  avatar,
+  low,
+  onLogout,
+  onClose,
+}: {
+  avatar: RefObject<HTMLButtonElement | null>;
+  /** The update note hangs at the avatar: stand at the foot of the window. */
+  low: boolean;
+  onLogout: () => void;
+  onClose: () => void;
+}): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  // Where the keyboard came from, to go back there.
+  const from = useRef<HTMLElement | null>(null);
+  // Above the notices at the foot of the window (`App.tsx`), if there are any.
+  const notices = document.getElementById(":notices")?.clientHeight ?? 0;
+  // The update note closes on a press or a focus outside it. One in this note
+  // must not count, or the note would move away from under the pointer.
+  const keepLow = (event: SyntheticEvent) => {
+    if (low) {
+      event.stopPropagation();
+    }
+  };
+  return (
+    <div
+      ref={box}
+      onPointerDown={keepLow}
+      className={`menu-face fixed right-3 w-72 ${low ? "top-(--low)" : "top-16"}`}
+      style={
+        {
+          "--low": `calc(100dvh - 8.5rem - ${String(notices)}px)`,
+        } as CSSProperties
+      }
+      onMouseDown={(event) => {
+        // A press here leaves the caret where it is.
+        event.preventDefault();
+      }}
+      onFocus={(event) => {
+        keepLow(event);
+        const last = event.relatedTarget;
+        if (last instanceof HTMLElement && !box.current?.contains(last)) {
+          from.current = last;
+        }
+      }}
+    >
+      <p
+        role="alert"
+        className="px-2.5 py-1.5 text-sm text-red-700 dark:text-red-300"
+      >
+        {NOT_OUT}
+      </p>
+      <div className="flex justify-end gap-2 p-1">
+        <button
+          type="button"
+          className={BUTTON.ghost}
+          onClick={() => {
+            if (box.current?.contains(document.activeElement)) {
+              const back = from.current;
+              (back?.isConnected ? back : avatar.current)?.focus();
+            }
+            onClose();
+          }}
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          className={BUTTON.secondary}
+          onClick={() => {
+            avatar.current?.focus();
+            onClose();
+            leaveThrough(onLogout);
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    </div>
   );
 }

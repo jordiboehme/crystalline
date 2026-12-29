@@ -2048,12 +2048,12 @@ fn users_refused_when_auth_ledger_behind_and_owned() {
     let env = Env::new("acbehind").on_postgres(&pg);
     let mut serve = Serve::start(&env, None);
     serve.wait_ready();
-    assert_eq!(auth_ledger(&pg), "4");
+    assert_eq!(auth_ledger(&pg), "5");
     assert!(pg.sql(&format!("DELETE FROM {}.auth_schema_migration", pg.schema)));
     let (ok, out, err) = env.run_full(&["users", "list"]);
     assert!(!ok, "{out}{err}");
     assert!(
-        err.contains("the accounts tables are at version 0, this binary needs 4, and only the instance that owns the database migrates them: the database")
+        err.contains("the accounts tables are at version 0, this binary needs 5, and only the instance that owns the database migrates them: the database")
             && err.contains("is owned by the active instance")
             && err.matches("Run the command there").count() == 1,
         "{err}"
@@ -2076,7 +2076,7 @@ fn users_migrates_when_auth_ledger_behind_and_free() {
     };
     let env = Env::new("acfree").on_postgres(&pg);
     users_add(&env, "ada", "ada-password");
-    assert_eq!(auth_ledger(&pg), "4");
+    assert_eq!(auth_ledger(&pg), "5");
     let key = crystalline_index::postgres::owner_key(Some(&pg.schema));
     assert_eq!(
         pg.text(&format!(
@@ -2094,7 +2094,7 @@ fn users_migrates_when_auth_ledger_behind_and_free() {
     env.setup_domain("eng");
     assert!(pg.sql(&format!("DELETE FROM {}.auth_schema_migration", pg.schema)));
     users_add(&env, "bob", "bob-password");
-    assert_eq!(auth_ledger(&pg), "4");
+    assert_eq!(auth_ledger(&pg), "5");
     assert_eq!(owner_command(&pg), "crystalline users add|true");
 }
 
@@ -2537,6 +2537,36 @@ fn configure_set_without_daemon_writes_document_when_free() {
             .contains(&pg.schema)
     );
     assert_eq!(pg.document_value("{database}"), "");
+}
+
+/// Without a daemon the command is the machine owner's too: what config.yaml
+/// holds under the document is said with the path of the file.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_command_without_daemon_names_the_base_config_file() {
+    let Some(pg) = PgScratch::new("cdbase") else {
+        return;
+    };
+    let env = Env::new("cdbase").on_postgres(&pg);
+    std::fs::create_dir_all(env.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        env.config_path(),
+        "domains:\n  kept:\n    kind: virtual\nsearch:\n  retired_weight: 0.1\n",
+    )
+    .unwrap();
+    let path = env.config_path().display().to_string();
+    for args in [
+        &["domain", "remove", "kept", "--yes"][..],
+        &["domain", "rename", "kept", "other"],
+        &["config", "unset", "search.retired_weight"],
+    ] {
+        let (_, out, err) = env.run_full(args);
+        let said = format!("comes from config.yaml at {path}");
+        assert!(
+            format!("{out}{err}").contains(&said),
+            "{args:?}: {out}{err}"
+        );
+    }
 }
 
 /// `update auto` writes where `config set update.check` writes: on

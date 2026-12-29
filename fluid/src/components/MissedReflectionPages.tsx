@@ -26,7 +26,7 @@ import { FOCUS_RING } from "./primitives";
 /** How many pages the banner names before it points to Maintenance. */
 const BANNER_SHOWN = 5;
 
-const LINK = `rounded underline underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
+const LINK = `rounded wrap-anywhere underline underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function missedLine(page: MissedPage): string {

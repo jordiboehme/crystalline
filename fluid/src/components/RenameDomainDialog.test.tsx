@@ -167,6 +167,21 @@ describe("the rename dialog", () => {
     expect(await screen.findByText("Renamed from eng.")).toBeVisible();
   });
 
+  it("Escape gives the focus back to the menu that opened it", async () => {
+    serveAs("admin");
+    renderApp("/d/eng");
+    const more = await screen.findByRole("button", { name: "More actions" });
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Rename domain" })).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByLabelText("New name")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(more).toHaveFocus();
+    });
+  });
+
   it("submits the new name with local_only false when the checkbox is left alone", async () => {
     const renamed = vi.fn(() => ({
       domain: "engineering",
@@ -430,6 +445,8 @@ describe("the rename dialog", () => {
       screen.getByRole("heading", { level: 1, name: "engineering" }),
     ).toBeVisible();
     expect(screen.getByText("Renamed from eng.")).toBeVisible();
+    // The renamed page has the focus, not its More actions.
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("keeps the rename summary through StrictMode's double-invoked effects", async () => {

@@ -6,9 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
-use tokio::sync::Mutex;
 
 fn engram(title: &str, permalink: &str, body: &str) -> String {
     format!(
@@ -36,7 +35,7 @@ async fn full_sweep_continues_past_a_denied_domain() {
         .insert("b".to_string(), DomainEntry::file(b_dir.clone()));
 
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, None);
+    let engine = Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None);
 
     // Both domains sync cleanly the first time.
     engine.sync(None).await.unwrap();

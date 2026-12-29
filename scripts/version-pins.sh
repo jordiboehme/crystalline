@@ -24,7 +24,9 @@
 # reader who copies the docs/evolve.md snippet pins the previous release, or
 # the release page ends up untagged.
 #
-# So this checks all six, and fails when a pin is missing as loudly as when
+# The examples of the Claude Code runner name the version as well, see below.
+#
+# So this checks all of them, and fails when a pin is missing as loudly as when
 # one is wrong: a docs rewrite that drops a pin, or a release PR that forgets
 # the notes file, must not read as agreement.
 #
@@ -84,6 +86,26 @@ if [ "$app" != "$version" ]; then
   bad=1
 fi
 
+# The examples name the version too: the image the runner is built from, the
+# tag its guide clones and the image tags in the examples. Somebody copies them, so
+# they must not stay behind.
+examples="$(cd "$root" && grep -E -H -o \
+  'ARG CRYSTALLINE_TAG=[0-9]+\.[0-9]+\.[0-9]+|crystalline-runner:[0-9]+\.[0-9]+\.[0-9]+|--branch v[0-9]+\.[0-9]+\.[0-9]+' \
+  examples/runner/Dockerfile examples/docker-claude/stack.yaml examples/kubernetes/*.yaml docs/automation.md || true)"
+for need in "examples/runner/Dockerfile:ARG CRYSTALLINE_TAG=" "docs/automation.md:--branch v"; do
+  if ! grep -qF -- "$need" <<< "$examples"; then
+    echo "::error file=${need%%:*}::${need%%:*} no longer has the pin '${need#*:}'. It names the version somebody gets who follows the example." >&2
+    bad=1
+  fi
+done
+while IFS= read -r pin; do
+  [ -n "$pin" ] || continue
+  if [ "$(printf '%s' "$pin" | sed -E 's/.*[^0-9]([0-9]+\.[0-9]+\.[0-9]+)$/\1/')" != "$version" ]; then
+    echo "::error file=${pin%%:*}::${pin%%:*} has ${pin#*:} while the workspace Cargo.toml says $version." >&2
+    bad=1
+  fi
+done <<< "$examples"
+
 # release-notes/v<version>.md must exist, be non-empty and open with an H1
 # that carries text: the release workflow's own `notes` job checks the
 # same three things before any build starts, and this is what catches a
@@ -98,4 +120,4 @@ elif ! head -1 "$notesfile" | grep -qE '^# .+'; then
 fi
 
 [ "$bad" = "0" ] || exit 1
-echo "version pins: $version (Cargo.toml, 3 pins in docs/evolve.md, fluid/package.json, CHECKED_AGAINST and the chart appVersion in reverie, release-notes/v$version.md)"
+echo "version pins: $version (Cargo.toml, 3 pins in docs/evolve.md, fluid/package.json, CHECKED_AGAINST and the chart appVersion in reverie, the runner examples, release-notes/v$version.md)"

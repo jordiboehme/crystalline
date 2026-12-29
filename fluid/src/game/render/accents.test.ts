@@ -29,8 +29,9 @@ import { createKit } from "./kit";
 import { layerPlan } from "./layers";
 import { LOOK, type Look } from "./looks";
 import { buildFixture, type ModelContext } from "./models";
-import { buildCurioMesh } from "./models/curios";
-import { buildHeroMesh } from "./models/heroes";
+import type { KitAt } from "./models/common";
+import { buildCurio } from "./models/curios";
+import { buildHero } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { buildPropMesh } from "./models/props";
 
@@ -73,6 +74,13 @@ function contextFor(room: RoomSpec): ModelContext {
 /** Whether any vertex of `m` carries the accent mark, whatever its `k`. */
 const marked = (m: MeshData) => tints(m).some((t) => t[0] === ACCENT_MARK);
 
+/** A model with its moving parts in place, which the instanced mesh lacks. */
+function whole(build: (kitAt: KitAt) => void): MeshData {
+  const b = createBuilder();
+  build((f) => createKit(b, f));
+  return b.build();
+}
+
 describe("the room's accent (2.7 C9)", () => {
   it("puts the room's accent on the six kinds' small parts in every variant, and nowhere else in the set dressing, without the props' own accents", () => {
     // Mutation caught: an accented kind without its part, or the accent on
@@ -98,14 +106,14 @@ describe("the room's accent (2.7 C9)", () => {
     for (const kind of HERO_KINDS)
       for (let v = 0; v < HERO_CATALOGUE[kind].variants; v++)
         expect(
-          marked(buildHeroMesh(kind, v, LOOK)),
+          marked(whole((k) => buildHero(k, kind, v, LOOK))),
           `${kind} variant ${String(v)}`,
         ).toBe(false);
     expect(CURIO_KINDS.length).toBeGreaterThan(0);
     for (const kind of CURIO_KINDS)
       for (let v = 0; v < CURIO_CATALOGUE[kind].sizes.length; v++)
         expect(
-          marked(buildCurioMesh(kind, v, LOOK)),
+          marked(whole((k) => buildCurio(k, kind, v, LOOK))),
           `${kind} variant ${String(v)}`,
         ).toBe(false);
     expect(INTERIOR_KINDS.length).toBeGreaterThan(0);

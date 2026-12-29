@@ -12,7 +12,7 @@ use crystalline_core::config::{
     DomainEntry, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
 };
 use crystalline_core::skill_engram::SkillEngram;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::{CollabSessions, Joined};
 use crystalline_service::params::{
@@ -20,7 +20,6 @@ use crystalline_service::params::{
 };
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 use yrs::sync::{Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
@@ -128,8 +127,13 @@ async fn fixture_built(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine, dir, scratch)

@@ -10,11 +10,13 @@ use std::sync::atomic::AtomicUsize;
 use crystalline_core::config::{
     AuthConfig, DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_core::metrics::testing::record_all;
+use crystalline_core::metrics::{Action, Options as Metrics};
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
+use crystalline_service::rest::usage::{Counted, action_of};
 use crystalline_service::rest::{AuthStore, Role};
-use tokio::sync::Mutex;
 
 /// The startup-effective auth settings a test varies. Everything else is
 /// the shared fixture below.
@@ -124,7 +126,7 @@ async fn build_engine_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(config_path),
@@ -1949,6 +1951,12 @@ async fn domains_lists_every_domain_with_its_routing_bullets() {
     assert_eq!(
         domains[0]["engrams"], 4,
         "the MANIFEST and the three seeded engrams: {body}"
+    );
+    assert_eq!(domains[0]["has_manifest"], true, "{body}");
+    assert_eq!(domains[1]["name"], "void");
+    assert!(
+        domains[1].get("has_manifest").is_none(),
+        "the index holds nothing of it yet, so nothing is said: {body}"
     );
     assert!(
         domains[0]["when_to_use"]
@@ -5361,7 +5369,7 @@ async fn anonymous_instance(local: &str, name: &str, aliases: &[&str]) -> Fixtur
     let config_path = tmp.path().join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
         cfg,
         None,
         Some(config_path),
@@ -5674,6 +5682,121 @@ async fn the_write_routes_refuse_a_read_only_domain_with_403_and_the_sentence() 
     );
 }
 
+/// A domain the index holds without a MANIFEST says so, beside a count that
+/// has none in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_with_engrams_and_no_manifest_says_so() {
+    let (tmp, engine) = build_engine_with(AuthOptions::default(), &[]).await;
+    let auth = Arc::new(
+        AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
+        .await
+        .unwrap();
+    let addr = serve_test_router(engine, auth);
+    let (token, csrf) = login(addr, "root", "rootpw-rootpw").await;
+    let session =
+        |method: reqwest::Method, path: &str| as_session(addr, method, path, &token, &csrf);
+
+    let created = session(reqwest::Method::POST, "/api/v1/domains/void/engrams")
+        .json(&serde_json::json!({ "title": "First", "content": "The first body." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let listed: serde_json::Value = session(reqwest::Method::GET, "/api/v1/domains")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let void = listed["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "void")
+        .unwrap();
+    assert_eq!(void["engrams"], 1, "{void}");
+    assert_eq!(void["has_manifest"], false, "{void}");
+}
+
+/// When only the read of the MANIFEST names fails, the listing keeps its count
+/// and says nothing about a MANIFEST, instead of a wrong "no".
+///
+/// The names query is the one of the two that reads `engram.path`, so renaming
+/// that column breaks it and leaves the counts alone. Sequential: the store
+/// that wrote the rows is closed before the column is renamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_of_the_manifest_names_leaves_the_field_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("index.db");
+    let dir = tmp.path().join("eng");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- eng\n\n## When to Use\n\n- eng questions\n",
+    )
+    .unwrap();
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("eng".to_string(), DomainEntry::file(dir));
+    let config_path = tmp.path().join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let auth = Arc::new(
+        AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
+        .await
+        .unwrap();
+    let engine_now = async || {
+        let store = TursoStore::open(&db).await.unwrap();
+        Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg.clone(),
+            None,
+            Some(config_path.clone()),
+        ))
+    };
+    let engine = engine_now().await;
+    engine.sync(None).await.unwrap();
+    drop(engine);
+    {
+        let name = db.to_string_lossy().to_string();
+        let raw = match turso::Builder::new_local(&name)
+            .experimental_multiprocess_wal(true)
+            .build()
+            .await
+        {
+            Ok(raw) => raw,
+            Err(_) => turso::Builder::new_local(&name).build().await.unwrap(),
+        };
+        raw.connect()
+            .unwrap()
+            .execute_batch("ALTER TABLE engram RENAME COLUMN path TO path_gone;")
+            .await
+            .unwrap();
+    }
+
+    let addr = serve_test_router(engine_now().await, auth);
+    let (token, csrf) = login(addr, "root", "rootpw-rootpw").await;
+    let listed: serde_json::Value =
+        as_session(addr, reqwest::Method::GET, "/api/v1/domains", &token, &csrf)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    let eng = &listed["domains"][0];
+    assert_eq!(eng["engrams"], 1, "the count is still read: {eng}");
+    assert!(eng.get("has_manifest").is_none(), "{eng}");
+}
+
 /// A write whose client goes away before it is served still finishes, and the
 /// store takes the next write. The store's lock is held so the save waits
 /// inside its handler; the client gives up on it there and drops the
@@ -5763,4 +5886,384 @@ async fn a_rest_write_whose_client_goes_away_still_finishes() {
         "{}",
         after.text().await.unwrap()
     );
+}
+
+/// What each operation of the API counts as, in the spelling of
+/// `MOUNTED_OPERATIONS`; `opened` counts only with the header of an opening. A
+/// new route is added here once somebody has decided it: to an action when a
+/// person reads, searches, writes, discusses or shares with it, else to
+/// [`NOT_COUNTED`]. `~` stands for `/domains/{domain}`.
+const COUNTED: &[(Action, bool, &[&str])] = &[
+    (
+        Action::Search,
+        true,
+        &["GET /search", "GET ~/reflection/search"],
+    ),
+    (
+        Action::Read,
+        true,
+        &[
+            "GET ~/engrams/{permalink}",
+            "GET ~/reflections/{path}",
+            "GET ~/kept/{id}",
+        ],
+    ),
+    (
+        Action::Read,
+        false,
+        &["GET ~/history/version", "GET ~/archive"],
+    ),
+    (
+        Action::Write,
+        false,
+        &[
+            "POST ~/engrams",
+            "PUT ~/engrams/{permalink}",
+            "DELETE ~/engrams/{permalink}",
+            "PUT ~/files/{path}",
+            "DELETE ~/files/{path}",
+            "PUT ~/manifest",
+            "POST ~/retire",
+            "POST ~/move",
+            "POST ~/history/restore",
+            "POST ~/archive/import",
+            "POST ~/changes/discard",
+            "POST ~/sync/conflicts/{id}/resolve",
+            "POST ~/drafts/conflicts/{id}/resolve",
+            "POST ~/evolve/ack",
+            "DELETE ~/evolve/ack",
+            "PUT ~/reflections/{path}",
+            "DELETE ~/reflections/{path}",
+            "PUT ~/reflection/assets/{path}",
+            "DELETE ~/reflection/assets/{path}",
+            "POST ~/reflection/move",
+            "POST ~/reflection/move-asset",
+            "POST ~/reflection/retire",
+            "POST ~/reflection/restore",
+            "POST ~/reflection/mark-stale",
+        ],
+    ),
+    (
+        Action::Discuss,
+        false,
+        &[
+            "POST ~/reflection/threads",
+            "POST ~/reflection/threads/{id}/{action}",
+        ],
+    ),
+    (
+        Action::Share,
+        false,
+        &[
+            "POST ~/sync/share",
+            "POST ~/sync/proposals/{number}/withdraw",
+            "POST ~/draft-links",
+            "POST ~/reflection/disclose",
+        ],
+    ),
+];
+
+/// The operations that are no action of a person: a screen loads them by
+/// itself, or they are about settings, accounts and access.
+const NOT_COUNTED: &[&str] = &[
+    "GET /openapi.json",
+    "POST /auth/login",
+    "POST /auth/logout",
+    "GET /auth/me",
+    "POST /auth/setup",
+    "GET /auth/oidc/login",
+    "POST /auth/oidc/login",
+    "GET /auth/oidc/callback",
+    "GET /auth/providers",
+    "POST /oauth/register",
+    "GET /oauth/authorize",
+    "GET /oauth/authorizations/{id}",
+    "POST /oauth/authorizations/{id}",
+    "POST /oauth/token",
+    "POST /oauth/revoke",
+    "GET /me/identity-links",
+    "DELETE /me/identity-links/{issuer}",
+    "GET /domains",
+    "POST /domains",
+    "DELETE /domains/{domain}",
+    "POST ~/rename",
+    "POST ~/rename/finish",
+    "POST ~/rename/keep",
+    "PUT ~/review",
+    "GET ~/drafts",
+    "PUT ~/visibility",
+    "GET ~/members",
+    "PUT ~/members/{principal}",
+    "DELETE ~/members/{principal}",
+    "GET ~/reflection-collaborators",
+    "PUT ~/reflection-collaborators/{account}",
+    "DELETE ~/reflection-collaborators/{account}",
+    "PUT ~/owner",
+    "GET ~/kept",
+    "GET ~/kept/{id}/file",
+    "DELETE ~/kept/{id}",
+    "GET ~/sync",
+    "POST ~/sync",
+    "GET ~/sync/changes",
+    "GET ~/sync/share",
+    "GET ~/sync/conflicts/{id}",
+    "GET ~/drafts/conflicts",
+    "GET ~/drafts/conflicts/{id}",
+    "GET ~/changes",
+    "GET ~/changes/{path}",
+    "POST ~/archive/preview",
+    "GET ~/attachments",
+    "GET ~/files/{path}",
+    "GET ~/tree",
+    "GET ~/manifest",
+    "PATCH ~/manifest",
+    "GET ~/engrams",
+    "GET ~/inbound/{permalink}",
+    "GET ~/history",
+    "POST /validate",
+    "GET /sync",
+    "GET /events",
+    "GET /collab/{domain}/{permalink}",
+    "GET /collab-reflection/{domain}/{path}",
+    "GET /vocabulary",
+    "GET /context",
+    "GET /activity",
+    "GET /graph",
+    "GET ~/automation",
+    "GET /evolve",
+    "GET /evolve-home/moves",
+    "GET ~/evolve-home/move",
+    "POST ~/evolve-home/move",
+    "DELETE ~/evolve-home/move",
+    "GET /reflection/domains",
+    "GET /reflection/missed",
+    "GET /reflection/takeovers",
+    "GET ~/reflection",
+    "POST ~/reflection/restore/skip",
+    "GET ~/reflection/takeover",
+    "POST ~/reflection/takeover",
+    "DELETE ~/reflection/takeover",
+    "POST ~/reflection/takeover/resolve",
+    "GET ~/reflection/tree",
+    "PATCH ~/reflection/settings",
+    "GET ~/reflection/clock",
+    "GET ~/reflection/threads",
+    "GET ~/reflection/queue",
+    "GET ~/reflection/review",
+    "GET ~/reflection/summary",
+    "GET ~/reflection/assets",
+    "GET ~/reflection/assets/{path}",
+    "GET /accounts/search",
+    "GET /users",
+    "POST /users",
+    "POST /users/bulk",
+    "GET /users/{name}",
+    "PATCH /users/{name}",
+    "DELETE /users/{name}",
+    "DELETE /users/{name}/drafts",
+    "GET /users/{name}/writes",
+    "PUT /users/{name}/writes",
+    "POST /users/{name}/password",
+    "DELETE /users/{name}/github-link",
+    "GET /agents",
+    "POST /agents",
+    "DELETE /agents/{name}",
+    "POST /agents/{name}/tokens",
+    "DELETE /agents/{name}/tokens/{id}",
+    "GET /invites",
+    "POST /invites",
+    "DELETE /invites/{id}",
+    "POST /invites/confirm",
+    "POST /invites/redeem",
+    "GET /settings/github",
+    "GET /github/access",
+    "DELETE /settings/github",
+    "POST /settings/github/connect",
+    "POST /settings/github/token",
+    "POST /settings/github/app/manifest",
+    "GET /github/app/created",
+    "GET /github/app/setup",
+    "GET /github/domain-name",
+    "GET /me/github-identity",
+    "DELETE /me/github-identity",
+    "POST /me/github-identity/connect",
+    "PUT /me/github-identity/token",
+    "GET /me/github-link",
+    "DELETE /me/github-link",
+    "POST /me/github-link/start",
+    "GET /github/link/callback",
+    "GET /github/link/go",
+    "POST /github/webhook",
+    "PATCH /me",
+    "GET /me/mcp-tokens",
+    "POST /me/mcp-tokens",
+    "POST /me/mcp-tokens/{id}/rotate",
+    "DELETE /me/mcp-tokens/{id}",
+    "GET /me/oauth-grants",
+    "DELETE /me/oauth-grants/{id}",
+    "GET ~/draft-links",
+    "DELETE /draft-links/{id}",
+    "POST /draft-links/accept",
+    "POST /draft-links/join",
+    "POST /draft-links/leave",
+];
+
+/// The table the usage metrics are counted by, whole. The paths are compared
+/// with the spelling of the router too, which is what a request is matched
+/// under.
+#[test]
+fn every_operation_has_a_decision() {
+    let spelled = |op: &str| op.replace('~', "/domains/{domain}");
+    let decision = |op: &str| {
+        let (method, path) = op.split_once(' ').unwrap();
+        // The router marks a path that goes on over slashes.
+        let route = path
+            .replace("{permalink}", "{*permalink}")
+            .replace("{path}", "{*path}");
+        let method: axum::http::Method = method.parse().unwrap();
+        (action_of(&method, &route), route)
+    };
+    let router = include_str!("../../../rest/src/lib.rs");
+    let mut decided = std::collections::BTreeSet::new();
+    for (action, only_when_opened, ops) in COUNTED {
+        for op in *ops {
+            let op = spelled(op);
+            let (counted, route) = decision(&op);
+            let expected = Counted {
+                action: *action,
+                only_when_opened: *only_when_opened,
+            };
+            assert_eq!(counted, Some(expected), "{op}");
+            assert!(router.contains(&format!("\"{route}\"")), "{route}");
+            assert!(decided.insert(op.clone()), "{op} is named twice");
+        }
+    }
+    for op in NOT_COUNTED {
+        let op = spelled(op);
+        assert_eq!(decision(&op).0, None, "{op}");
+        assert!(decided.insert(op.clone()), "{op} is named twice");
+    }
+    let mounted: std::collections::BTreeSet<String> = crate::support::MOUNTED_OPERATIONS
+        .iter()
+        .map(|op| op.replacen("/api/v1", "", 1))
+        .collect();
+    assert_eq!(mounted, decided);
+}
+
+/// An engine with an accounts store of one editor and one viewer, served, and
+/// what they did.
+async fn serve_people(
+    opts: AuthOptions,
+) -> (
+    tempfile::TempDir,
+    std::net::SocketAddr,
+    Arc<Engine>,
+    Arc<AuthStore>,
+) {
+    let (tmp, engine) = build_engine_with(opts, &[]).await;
+    let auth = AuthStore::open(&tmp.path().join("web-auth.db")).await;
+    let auth = Arc::new(auth.unwrap());
+    for (name, role) in [("eddy", Role::Editor), ("vera", Role::Viewer)] {
+        auth.add_user(name, name, None, role, "s3cret-s3cret")
+            .await
+            .unwrap();
+    }
+    let addr = serve_test_router(engine.clone(), auth.clone());
+    (tmp, addr, engine, auth)
+}
+
+/// A person's session, to send requests with or without the header that says
+/// that they opened the page.
+struct Tab {
+    addr: std::net::SocketAddr,
+    token: String,
+    csrf: String,
+}
+
+impl Tab {
+    async fn of(addr: std::net::SocketAddr, name: &str) -> Tab {
+        let (token, csrf) = login(addr, name, "s3cret-s3cret").await;
+        Tab { addr, token, csrf }
+    }
+
+    async fn get(&self, path: &str, opened: Option<&str>) -> u16 {
+        let get = reqwest::Method::GET;
+        let mut request = as_session(self.addr, get, path, &self.token, &self.csrf);
+        if let Some(value) = opened {
+            request = request.header("X-Crystalline-Opened", value);
+        }
+        request.send().await.unwrap().status().as_u16()
+    }
+
+    async fn create(&self, title: &str) -> u16 {
+        let path = "/api/v1/domains/eng/engrams";
+        let post = reqwest::Method::POST;
+        let body = serde_json::json!({ "title": title, "content": "A line." });
+        let request = as_session(self.addr, post, path, &self.token, &self.csrf);
+        let response = request.json(&body).send().await.unwrap();
+        response.status().as_u16()
+    }
+}
+
+const ALPHA_PATH: &str = "/api/v1/domains/eng/engrams/alpha";
+
+/// Only what a person opened or changed counts: a read without the header is
+/// a tab that refreshes itself, and a miss or a refusal is nothing.
+#[tokio::test]
+async fn usage_counts_what_a_person_does_on_the_web() {
+    let (_tmp, addr, engine, auth) = serve_people(AuthOptions::default()).await;
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let (eddy, vera) = (Tab::of(addr, "eddy").await, Tab::of(addr, "vera").await);
+
+    assert_eq!(eddy.get(ALPHA_PATH, None).await, 200);
+    assert_eq!(eddy.get(ALPHA_PATH, Some("0")).await, 200);
+    let missing = "/api/v1/domains/eng/engrams/no-such-engram";
+    assert_eq!(eddy.get(missing, Some("1")).await, 404);
+    assert_eq!(vera.create("Refused").await, 403);
+    // The header says nothing where a screen loads by itself.
+    let tree = "/api/v1/domains/eng/tree";
+    assert_eq!(eddy.get(tree, Some("1")).await, 200);
+    let search = "/api/v1/search?q=rule&search_type=text";
+    assert_eq!(eddy.get(search, None).await, 200);
+
+    assert_eq!(eddy.get(ALPHA_PATH, Some("1")).await, 200);
+    assert_eq!(vera.get(search, Some("1")).await, 200);
+    assert_eq!(eddy.create("Accepted").await, 201);
+
+    assert_eq!(
+        counted.actions().await,
+        ["read web", "search web", "write web"]
+    );
+}
+
+/// Somebody without an account is no person who can be counted.
+#[tokio::test]
+async fn usage_leaves_out_an_anonymous_reader() {
+    let opts = AuthOptions {
+        anonymous: true,
+        ..AuthOptions::default()
+    };
+    let (_tmp, addr, engine, auth) = serve_people(opts).await;
+    let counted = crate::support::CountedUse::start(&engine, &auth);
+    let request = client()
+        .get(format!("http://{addr}{ALPHA_PATH}"))
+        .header("X-Crystalline-Opened", "1");
+    assert_eq!(request.send().await.unwrap().status(), 200);
+    let eddy = Tab::of(addr, "eddy").await;
+    assert_eq!(eddy.create("Accepted").await, 201);
+    assert_eq!(counted.actions().await, ["write web"]);
+}
+
+/// With the usage metrics off the header does nothing and no row is written,
+/// also while the other metrics are on.
+#[tokio::test]
+async fn usage_off_counts_nothing() {
+    let (_tmp, addr, _engine, auth) = serve_people(AuthOptions::default()).await;
+    let recording = record_all(Metrics { domains: false });
+    let eddy = Tab::of(addr, "eddy").await;
+    assert_eq!(eddy.get(ALPHA_PATH, Some("1")).await, 200);
+    assert_eq!(eddy.create("Accepted").await, 201);
+    assert!(!recording.points("http.server.request.duration").is_empty());
+    assert_eq!(recording.points("crystalline.users.actions"), []);
+    assert_eq!(auth.account_uses(0).await.unwrap(), []);
 }

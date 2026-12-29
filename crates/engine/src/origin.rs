@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 
 use crystalline_core::time::{self, Day, Stamp};
 use crystalline_remote::RemoteError;
-use crystalline_remote::changes::LocalChange;
+use crystalline_remote::changes::{LocalChange, LocalChanges};
+use crystalline_remote::digests::Digests;
 use crystalline_remote::ops::{self, OriginStatusReport, ProposeOutcome, PullReport};
 use crystalline_remote::state::{DirectRefusal, OriginState, ProposalStatus};
 use serde_json::{Value, json};
@@ -290,18 +291,16 @@ pub(crate) fn status_report_json(
 /// `generated_indexes` and named in no array, the one quiet line every surface
 /// draws for the files that ride along with a share.
 ///
-/// The sum holds because both walks count against the same base,
+/// The sum holds because it and the count use the same base,
 /// [`crystalline_remote::ops::unshared_base`] - the chain tip on the stacked
 /// path, the trunk everywhere else. Detecting against the trunk here would
 /// name files an open layer already carries beside a count that leaves them
 /// out.
 ///
-/// That sum holds for a tree nobody is writing to. This is a second walk,
-/// moments after the one the status itself made, and the origin lock excludes
-/// other origin operations but not an engram written between the two - so a
-/// report can name three files beside a count of two. The answer is a beat
-/// stale rather than wrong, which is the same thing every other offline read
-/// here promises.
+/// `changes` are the ones the status itself counted: both come from one walk,
+/// so an engram written meanwhile cannot make a report name three files beside
+/// a count of two. The answer is a beat stale rather than wrong, which is the
+/// same thing every other offline read here promises.
 ///
 /// Deletions are why this exists. A caller holding only a count goes to the
 /// filesystem to find out what actually changed, and a deleted file is not on
@@ -317,15 +316,14 @@ pub(crate) fn status_report_json(
 /// follows, and deliberately so - an empty merged list is a fact somebody
 /// measured, while an empty list here would be a walk that never happened.
 ///
-/// The cost is one walk of the domain root with a hash per file, the same walk
-/// the status itself performs, so a caller that asks for detail pays for two.
-/// That is the price of the decision recorded at [`unshared_work`]: the
-/// aggregate report carries counts, and a change list is fetched by asking
-/// rather than threaded through every reader who did not.
+/// The cost is one walk of the domain root with a hash per file. A status does
+/// not call this: it shapes the walk its own count came from, through
+/// [`changes_block_json`].
 ///
 /// `reflection` is the domain's Reflection mode in effect, the one the
 /// status count beside it and the change list use, so all three agree while
 /// a switch is pending.
+#[cfg(test)]
 pub(crate) fn local_change_detail(
     domain_root: &Path,
     state_dir: &Path,
@@ -339,6 +337,11 @@ pub(crate) fn local_change_detail(
         reflection,
     )
     .ok()?;
+    Some(changes_block_json(&detected))
+}
+
+/// The `{ added, modified, deleted, generated_indexes }` block of one walk.
+pub(crate) fn changes_block_json(detected: &LocalChanges) -> Value {
     let mut added: Vec<&str> = Vec::new();
     let mut modified: Vec<&str> = Vec::new();
     let mut deleted: Vec<&str> = Vec::new();
@@ -354,12 +357,12 @@ pub(crate) fn local_change_detail(
             LocalChange::Deleted { path } => deleted.push(path),
         }
     }
-    Some(json!({
+    json!({
         "added": added,
         "modified": modified,
         "deleted": deleted,
         "generated_indexes": generated_indexes,
-    }))
+    })
 }
 
 /// A text side above this many bytes is answered as `null` with
@@ -781,6 +784,36 @@ pub struct UnsharedWork {
 }
 
 impl UnsharedWork {
+    /// The substantive half of what one walk of the tree at `domain_root`
+    /// found.
+    pub(crate) fn of(domain_root: &Path, detected: LocalChanges) -> UnsharedWork {
+        let paths: Vec<String> = detected
+            .changes
+            .iter()
+            .filter(|change| !change.is_generated_index())
+            .map(|change| change.path().to_string())
+            .collect();
+        // Stat'ed at the spelling on disk, not the one the change is reported at:
+        // the two differ for a case-only rename, and on a case-sensitive
+        // filesystem the reported one stats nothing, which would silently drop
+        // that file's mtime out of the oldest-change answer.
+        let oldest_change = paths
+            .iter()
+            .filter_map(|path| {
+                std::fs::metadata(domain_root.join(detected.disk_path(path)))
+                    .ok()?
+                    .modified()
+                    .ok()
+            })
+            .min()
+            .and_then(Stamp::from_system_time);
+        UnsharedWork {
+            paths,
+            oldest_change,
+            disk_paths: detected.disk_paths,
+        }
+    }
+
     /// How many substantive changes are waiting.
     pub fn count(&self) -> usize {
         self.paths.len()
@@ -834,47 +867,33 @@ impl UnsharedWork {
 /// them is worth failing a status enrichment, a sweep or a Stop hook over.
 ///
 /// The cost is one walk of the domain root with a hash per file, the same walk
-/// `origin status` performs. Callers that already ran a status pay it twice;
-/// that is deliberate, because the alternative is threading a change list out
-/// through an aggregate JSON report that deliberately carries counts. A status
-/// of a domain in REVIEW mode pays for a third: the status walks, `detail` walks
-/// again when it is asked for, and the `out_of_band` list this answers walks
-/// once more, because in that mode a local change is not unshared work but work
-/// that went round review entirely.
+/// `origin status` performs. A status does not pay it twice: it takes its own
+/// list from the walk behind its count, and walks again only while a
+/// Reflection switch is pending and the two readings would differ.
+///
+/// For a process of its own, such as the CLI's hook: every file is read. The
+/// engine goes through `unshared_work_by`.
 pub fn unshared_work(domain_root: &Path, state_dir: &Path) -> Option<UnsharedWork> {
+    unshared_work_by(domain_root, state_dir, Digests::Exact)
+}
+
+/// [`unshared_work`], with the caller saying whether it reports or decides
+/// (see [`Digests`]).
+pub(crate) fn unshared_work_by(
+    domain_root: &Path,
+    state_dir: &Path,
+    digests: Digests,
+) -> Option<UnsharedWork> {
     let state = OriginState::load(state_dir).ok().flatten()?;
-    let detected = crystalline_remote::changes::detect_local_changes_against(
+    let detected = crystalline_remote::changes::detect_local_changes_by(
         domain_root,
         &crystalline_remote::ops::unshared_base(&state),
         state_dir,
         crystalline_core::ReflectionMode::declared(crystalline_core::reflection_at(domain_root)),
+        digests,
     )
     .ok()?;
-    let paths: Vec<String> = detected
-        .changes
-        .iter()
-        .filter(|change| !change.is_generated_index())
-        .map(|change| change.path().to_string())
-        .collect();
-    // Stat'ed at the spelling on disk, not the one the change is reported at:
-    // the two differ for a case-only rename, and on a case-sensitive
-    // filesystem the reported one stats nothing, which would silently drop
-    // that file's mtime out of the oldest-change answer.
-    let oldest_change = paths
-        .iter()
-        .filter_map(|path| {
-            std::fs::metadata(domain_root.join(detected.disk_path(path)))
-                .ok()?
-                .modified()
-                .ok()
-        })
-        .min()
-        .and_then(Stamp::from_system_time);
-    Some(UnsharedWork {
-        paths,
-        oldest_change,
-        disk_paths: detected.disk_paths,
-    })
+    Some(UnsharedWork::of(domain_root, detected))
 }
 
 /// Shapes [`ops::propose_preview`]'s plan for `origin_share_preview` and the

@@ -458,6 +458,25 @@ pub(crate) struct LeftBehind {
     pub reason: Option<String>,
 }
 
+impl LeftBehind {
+    /// The entry of an engram or a page whose rewrite failed with `error`.
+    /// The journal keeps the reason on disk, so it leaves out what only the
+    /// machine owner is told.
+    pub(crate) fn failed(
+        domain: String,
+        path: String,
+        references: usize,
+        error: &crate::engine::EngineError,
+    ) -> LeftBehind {
+        LeftBehind {
+            domain,
+            path,
+            references,
+            reason: Some(error.text_to_keep()),
+        }
+    }
+}
+
 /// The signed-in account a full rename acts for, as the journal keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct RenameCaller {
@@ -1231,6 +1250,25 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(parent.join("notes/file")).unwrap(),
             "kept"
+        );
+    }
+
+    /// The journal keeps the reason on disk, so the config file the owner is
+    /// told about stays out of it.
+    #[test]
+    fn a_kept_reason_does_not_name_the_config_file() {
+        let error = crate::engine::EngineError::UnknownDomain {
+            domain: "archive".to_string(),
+            registered: vec!["eng".to_string()],
+            config: Some(crate::engine::ConfigNote::Read(PathBuf::from(
+                "/home/ada/config.yaml",
+            ))),
+        };
+        assert!(error.to_string().contains("/home/ada/config.yaml"));
+        let left = LeftBehind::failed("archive".into(), "old.md".into(), 1, &error);
+        assert_eq!(
+            left.reason.as_deref(),
+            Some("domain 'archive' not registered; registered: [eng]")
         );
     }
 }

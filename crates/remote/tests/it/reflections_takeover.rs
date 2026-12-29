@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{OriginSpec, ProposalState};
 use crystalline_remote::reflections_takeover::{
-    HomeChange, change_home, note_branch, retire_branches,
+    HomeChange, HomeKey, change_home, note_branch, retire_branches,
 };
 
 use crate::mock::MockProvider;
@@ -52,7 +52,16 @@ fn edit(text: &str) -> Result<String, RemoteError> {
 }
 
 async fn change(mock: &MockProvider, direct: bool) -> Result<HomeChange, RemoteError> {
-    change_home(mock, &spec(None), "eng", BRANCH, direct, &edit).await
+    change_home(
+        mock,
+        &spec(None),
+        HomeKey::Reflection,
+        "eng",
+        BRANCH,
+        direct,
+        &edit,
+    )
+    .await
 }
 
 fn count(mock: &MockProvider, call: &str) -> usize {
@@ -110,8 +119,56 @@ async fn a_domain_that_shares_by_pull_request_gets_one_of_its_own() {
     assert_eq!(changed(&mock, &head, &commit), ["MANIFEST.md"]);
     let request = mock.proposal_request(1).unwrap();
     assert_eq!(request.title, "Move the Reflection of eng to this server");
+    assert_eq!(
+        request.body,
+        "This changes only the MANIFEST of the domain eng: the server https://new.example.com becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `crystalline/reflections`."
+    );
     assert_eq!(request.branch, BRANCH);
     assert_eq!(request.base_branch, "main");
+}
+
+#[tokio::test]
+async fn an_evolve_move_changes_only_its_line_and_says_so() {
+    const OLD_EVOLVE: &str = "evolve_home: https://old.example.com";
+    const NEW_EVOLVE: &str = "evolve_home: https://new.example.com";
+    const EVOLVE_BRANCH: &str = "crystalline/evolve-home-eng-0a1b2c3d";
+    let mock = MockProvider::new();
+    let both = |evolve: &str| manifest(&format!("{OLD}\n{evolve}"), "# Eng");
+    let head = mock.add_commit(
+        files(&[
+            ("MANIFEST.md", both(OLD_EVOLVE)),
+            ("notes/a.md", b"# A\n".to_vec()),
+        ]),
+        None,
+    );
+    mock.set_branch("main", &head);
+    let edit = |text: &str| Ok(text.replace(OLD_EVOLVE, NEW_EVOLVE));
+    let change = change_home(
+        &mock,
+        &spec(None),
+        HomeKey::Evolve,
+        "eng",
+        EVOLVE_BRANCH,
+        false,
+        &edit,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(change, HomeChange::Proposed { number: 1, .. }));
+    let commit = mock.branch_commit(EVOLVE_BRANCH).unwrap();
+    assert_eq!(changed(&mock, &head, &commit), ["MANIFEST.md"]);
+    assert_eq!(
+        mock.commit_tree(&commit).unwrap()["MANIFEST.md"],
+        both(NEW_EVOLVE)
+    );
+    let title = "Move the evolve home of eng to this server";
+    assert_eq!(mock.commit_message(&commit).unwrap(), title);
+    let request = mock.proposal_request(1).unwrap();
+    assert_eq!(request.title, title);
+    assert_eq!(
+        request.body,
+        "This changes only the MANIFEST of the domain eng: the server https://new.example.com becomes the home of its scheduled evolve runs. After the merge the old home refuses scheduled evolve runs of this domain."
+    );
 }
 
 #[tokio::test]
@@ -178,9 +235,17 @@ async fn an_unchanged_manifest_is_already_home() {
     let same = |text: &str| Ok(text.to_string());
     for direct in [true, false] {
         assert_eq!(
-            change_home(&mock, &spec(None), "eng", BRANCH, direct, &same)
-                .await
-                .unwrap(),
+            change_home(
+                &mock,
+                &spec(None),
+                HomeKey::Reflection,
+                "eng",
+                BRANCH,
+                direct,
+                &same
+            )
+            .await
+            .unwrap(),
             HomeChange::AlreadyHome
         );
     }
@@ -200,11 +265,17 @@ async fn a_subpath_is_kept_in_the_path() {
     mock.set_branch("main", &head);
     for subpath in ["kb/eng", "/kb/eng/"] {
         mock.set_branch("main", &head);
-        let HomeChange::Committed { sha } =
-            change_home(&mock, &spec(Some(subpath)), "eng", BRANCH, true, &edit)
-                .await
-                .unwrap()
-        else {
+        let HomeChange::Committed { sha } = change_home(
+            &mock,
+            &spec(Some(subpath)),
+            HomeKey::Reflection,
+            "eng",
+            BRANCH,
+            true,
+            &edit,
+        )
+        .await
+        .unwrap() else {
             panic!("expected a commit");
         };
         assert_eq!(changed(&mock, &head, &sha), ["kb/eng/MANIFEST.md"]);
@@ -214,14 +285,30 @@ async fn a_subpath_is_kept_in_the_path() {
 #[tokio::test]
 async fn a_missing_manifest_and_a_refused_edit_change_nothing() {
     let (mock, head) = forge();
-    let err = change_home(&mock, &spec(Some("kb")), "eng", BRANCH, true, &edit)
-        .await
-        .unwrap_err();
+    let err = change_home(
+        &mock,
+        &spec(Some("kb")),
+        HomeKey::Reflection,
+        "eng",
+        BRANCH,
+        true,
+        &edit,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, RemoteError::NotADomain { .. }), "{err}");
     let refuse = |_: &str| Err(RemoteError::Refused("no".to_string()));
-    let err = change_home(&mock, &spec(None), "eng", BRANCH, true, &refuse)
-        .await
-        .unwrap_err();
+    let err = change_home(
+        &mock,
+        &spec(None),
+        HomeKey::Reflection,
+        "eng",
+        BRANCH,
+        true,
+        &refuse,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, RemoteError::Refused(_)), "{err}");
     assert_eq!(mock.branch_commit("main"), Some(head));
     assert!(mock.calls().iter().all(|c| !c.starts_with("create_")));

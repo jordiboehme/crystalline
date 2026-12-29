@@ -146,7 +146,7 @@ impl CliServer {
                 .await
                 .unwrap();
             let mut engine = crystalline_service::Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
+                Arc::new(crystalline_index::StoreLock::new(store)),
                 cfg,
                 None,
                 Some(config_path),

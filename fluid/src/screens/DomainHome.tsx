@@ -30,8 +30,8 @@
 
 import { usePageTitle } from "../usePageTitle";
 import {
+  infiniteQueryOptions,
   useInfiniteQuery,
-  useMutation,
   useMutationState,
   useQuery,
   useQueryClient,
@@ -47,8 +47,8 @@ import {
   Upload,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { Fragment, useEffect, useId, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   Link,
   useLocation,
@@ -72,7 +72,7 @@ import type {
   SyncStatus,
 } from "../api/admin";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import type { ManifestView } from "../api/domain";
 import { fetchReflectionTree, reflectionTreeKey } from "../api/reflection";
@@ -91,6 +91,7 @@ import type {
 import {
   NO_FILTERS,
   domainEngramsKey,
+  domainEngramsRoot,
   fetchDomainEngrams,
   hasFilters,
   hasNextPage,
@@ -122,11 +123,20 @@ import { RenameDomainDialog } from "../components/RenameDomainDialog";
 import { Loading } from "../components/Loading";
 import { SyncCard } from "../components/SyncCard";
 import { ITEM_CLASSES } from "../components/menu";
-import { BUTTON, Chip, FOCUS_RING } from "../components/primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  SECONDARY_ACTION,
+} from "../components/primitives";
 import { slugAssigner } from "../anchors";
 import { MissingOrReflection } from "./DomainMissing";
-import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
-import { orderQuery, useEngramsOrder } from "../engramsOrder";
+import { mayEditManifestIn, useDomainRights } from "../domainRights";
+import {
+  DEFAULT_ENGRAMS_ORDER,
+  orderQuery,
+  useEngramsOrder,
+} from "../engramsOrder";
 import { frontmatterFilters } from "../filters";
 import { isWebAddress, plural } from "../format";
 import { statusLabelWords } from "../markdown/statusText";
@@ -148,9 +158,12 @@ import {
   HomeElsewhere,
   useReflectionStatus,
 } from "../components/ReflectionModeSwitch";
+import { focusPageHeading } from "../focusHeading";
 import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
-import { ProblemNotice } from "../components/ProblemNotice";
+import { PROBLEM_BOX, ProblemNotice } from "../components/ProblemNotice";
+import { useSidebarAnnounces } from "../components/sidebarState";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function DomainHome() {
   const { domain = "" } = useParams();
@@ -164,18 +177,39 @@ export default function DomainHome() {
   usePageTitle(
     isMissing(tree.error) ? null : path === "" ? domain : `${domain} / ${path}`,
   );
+  // A step into a folder or out of it takes the pressed control away.
+  const shown = useRef(path);
+  useEffect(() => {
+    if (shown.current !== path) {
+      shown.current = path;
+      if (document.activeElement === document.body) {
+        focusPageHeading();
+      }
+    }
+  }, [path]);
   if (isMissing(tree.error)) {
     return <MissingOrReflection domain={domain} />;
   }
   const folders = tree.data?.folders ?? [];
-  return path === "" ? (
-    <DomainPage
-      domain={domain}
-      folders={folders}
-      manifestPermalink={tree.data?.manifestPermalink ?? null}
-    />
-  ) : (
-    <FolderPage domain={domain} path={path} folders={folders} />
+  return (
+    <>
+      {tree.error && (
+        <ProblemNotice
+          error={tree.error}
+          message="The folders could not be read."
+          className={`mb-4 ${PROBLEM_BOX}`}
+        />
+      )}
+      {path === "" ? (
+        <DomainPage
+          domain={domain}
+          folders={folders}
+          manifestPermalink={tree.data?.manifestPermalink ?? null}
+        />
+      ) : (
+        <FolderPage domain={domain} path={path} folders={folders} />
+      )}
+    </>
   );
 }
 
@@ -252,6 +286,22 @@ function useListingState() {
   return { path, filters, browse, filtering, listingOrder, apply };
 }
 
+/** One listing of a domain, page by page, under the key `EngramList` reads. */
+function listingQuery(
+  domain: string,
+  filters: EngramFilters,
+  order: ListingOrder,
+) {
+  return infiniteQueryOptions({
+    queryKey: domainEngramsKey(domain, filters, order),
+    queryFn: ({ pageParam }) =>
+      fetchDomainEngrams(domain, filters, pageParam, order),
+    initialPageParam: 1,
+    getNextPageParam: (last: EngramPage) =>
+      hasNextPage(last) ? last.page + 1 : undefined,
+  });
+}
+
 /**
  * The domain's front page (spec 5.3): its MANIFEST, read as a page. The
  * MANIFEST's H1 is the eyebrow over the domain's name, its first paragraph
@@ -274,6 +324,7 @@ function DomainPage({
   /** The MANIFEST's permalink, off the root tree, or null for none. */
   manifestPermalink: string | null;
 }) {
+  const sidebarAnnounces = useSidebarAnnounces();
   const { capabilities } = useAuth();
   const { canWrite, canShare, canSync, domainLocked } =
     useDomainWritable(domain);
@@ -291,6 +342,9 @@ function DomainPage({
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [renamingOpen, setRenamingOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  // The menu, or the button in the banner about a shadowed name.
+  const renameOpener = useRef<HTMLElement | null>(null);
   const renameReasonId = useId();
   const bannerRenameReasonId = useId();
   const writeReasonId = useId();
@@ -345,6 +399,7 @@ function DomainPage({
   }, [domain, queryClient]);
 
   const {
+    listing,
     summary,
     members,
     own,
@@ -363,14 +418,9 @@ function DomainPage({
   });
   // The count beside the Engrams heading is the list's own total: the same
   // key the list below pages under, so one request serves both.
-  const rootListing = useInfiniteQuery({
-    queryKey: domainEngramsKey(domain, browse, listingOrder),
-    queryFn: ({ pageParam }) =>
-      fetchDomainEngrams(domain, browse, pageParam, listingOrder),
-    initialPageParam: 1,
-    getNextPageParam: (last: EngramPage) =>
-      hasNextPage(last) ? last.page + 1 : undefined,
-  });
+  const rootListing = useInfiniteQuery(
+    listingQuery(domain, browse, listingOrder),
+  );
   const engramTotal = rootListing.data?.pages[0]?.total ?? null;
   // The Reflection's page count for the rail, read only where this caller
   // reads the Reflection here: the tree the Reflection's own screens read,
@@ -499,23 +549,26 @@ function DomainPage({
       ? null
       : prose.eyebrow;
   // The MANIFEST is the page itself, so it is not listed again below it.
-  // The root tree says whether there is one, so every count on the page
-  // leaves it out the same way from the first render.
-  const hasManifest = manifestPermalink !== null;
+  // The root tree says whether the list's own total has one in it; the
+  // domain listing says it for its count itself.
   const listedTotal =
     engramTotal === null
       ? null
-      : Math.max(0, engramTotal - (hasManifest ? 1 : 0));
+      : Math.max(0, engramTotal - (manifestPermalink === null ? 0 : 1));
 
   return (
     <div
       data-print-column=""
-      className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
+      className="grid grid-cols-[minmax(0,1fr)] gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
     >
       {/* The lead sits close under the heading, as in the mockup. */}
       <div className="flex min-w-0 flex-col gap-3">
-        <header>
-          <div className="flex items-start justify-between gap-3">
+        <header className="wrap-anywhere">
+          {/*
+            On a phone the actions stand above the name, which then has the
+            full width. The document keeps the name first at every width.
+          */}
+          <div className="flex flex-col-reverse gap-x-3 gap-y-2 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               {eyebrow !== null && (
                 <p className="mb-1 text-sm font-semibold text-accent-700 dark:text-accent-300">
@@ -523,7 +576,7 @@ function DomainPage({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-display">{domain}</h1>
+                <h1 className="min-w-0 text-display wrap-anywhere">{domain}</h1>
                 {/*
                   Siblings of the heading rather than inside it: the
                   heading's accessible name stays exactly the domain's name.
@@ -536,7 +589,7 @@ function DomainPage({
                 {domainLocked && <DomainLockChip />}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 self-end sm:self-auto">
               {mayEditManifest && (
                 <EditLink
                   to={manifestEditRoute(domain)}
@@ -551,6 +604,7 @@ function DomainPage({
                 />
               )}
               <DomainActions
+                triggerRef={moreRef}
                 domain={domain}
                 mayRename={manage}
                 renameDisabledReasonId={
@@ -564,6 +618,7 @@ function DomainPage({
                   writeDisabledReason !== undefined ? writeReasonId : undefined
                 }
                 onRename={() => {
+                  renameOpener.current = moreRef.current;
                   setRenamingOpen(true);
                 }}
                 onImport={() => {
@@ -667,7 +722,7 @@ function DomainPage({
         {summary !== undefined && summary.shadowed && (
           <div
             role="status"
-            className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+            className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm wrap-anywhere text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
           >
             <p>
               {`This domain calls itself '${summary.canonicalName ?? domain}', but '${summary.canonicalName ?? domain}' is another domain here, so links that name '${summary.canonicalName ?? domain}' reach that one. Rename one of them to line them up.`}
@@ -682,13 +737,14 @@ function DomainPage({
                       : undefined
                   }
                   aria-disabled={renameDisabledReason !== undefined}
-                  onClick={() => {
+                  onClick={(event) => {
                     if (renameDisabledReason !== undefined) {
                       return;
                     }
+                    renameOpener.current = event.currentTarget;
                     setRenamingOpen(true);
                   }}
-                  className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+                  className={BUTTON.secondary}
                 >
                   Rename
                 </button>
@@ -730,6 +786,14 @@ function DomainPage({
           <DraftConflictsNotice domain={domain} />
         )}
 
+        {listing.error && (
+          <ProblemNotice
+            error={listing.error}
+            message="The domains could not be read."
+            alert={!sidebarAnnounces}
+          />
+        )}
+
         <ManifestProsePanel
           domain={domain}
           manifest={manifest.data}
@@ -749,7 +813,7 @@ function DomainPage({
           filtering={filtering}
           listingOrder={listingOrder}
           folders={folders}
-          tags={tags.data ?? []}
+          tags={tags.data ?? tags.error ?? []}
           creating={creating}
           onCreatingChange={setCreating}
           onApply={apply}
@@ -773,12 +837,12 @@ function DomainPage({
           members={members.data}
           showReviewMode={capabilities.canShare}
           showBackup={capabilities.canAdminister}
-          hasManifest={hasManifest}
         />
       </div>
 
       {renamingOpen && (
         <RenameDomainDialog
+          opener={renameOpener}
           domain={domain}
           onClose={() => {
             setRenamingOpen(false);
@@ -787,6 +851,7 @@ function DomainPage({
       )}
       {importing && (
         <ImportArchiveDialog
+          opener={moreRef}
           domain={domain}
           onClose={() => {
             setImporting(false);
@@ -915,6 +980,7 @@ function countPages(nodes: TreeNode[]): number {
  * vanishing, the trade every control on this page makes.
  */
 function DomainActions({
+  triggerRef,
   domain,
   mayRename,
   renameDisabledReasonId,
@@ -924,6 +990,7 @@ function DomainActions({
   onRename,
   onImport,
 }: {
+  triggerRef: RefObject<HTMLButtonElement | null>;
   domain: string;
   /** Owner, manager or admin: who may rename. */
   mayRename: boolean;
@@ -935,7 +1002,7 @@ function DomainActions({
   onImport: () => void;
 }) {
   return (
-    <MoreActions>
+    <MoreActions triggerRef={triggerRef}>
       {mayRename && (
         <ShutItem
           label="Rename domain"
@@ -1030,7 +1097,7 @@ function PendingRenameBanner({
 }) {
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState<Error | string | null>(null);
-  const answer = useMutation({
+  const answer = useMutationOnce({
     mutationFn: async (finish: boolean) => {
       if (finish) {
         onFinished(await finishManifestRename(domain));
@@ -1049,11 +1116,11 @@ function PendingRenameBanner({
       ),
   });
   const blocked = disabledReason !== undefined || answer.isPending;
-  const button = `${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`;
+  const button = BUTTON.secondary;
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+      className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm wrap-anywhere text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
     >
       <p>{`This domain was renamed from ${from} to ${to} in its MANIFEST.`}</p>
       <button
@@ -1094,7 +1161,7 @@ function RenameSummary({ report }: { report: RenameReport }) {
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm wrap-anywhere text-slate-700 dark:bg-slate-900 dark:text-slate-300"
     >
       <p>{`Renamed from ${report.previous}.`}</p>
       {report.manifestDraft && <p>The MANIFEST change waits for review.</p>}
@@ -1143,7 +1210,7 @@ function ManifestRenameSummary({ result }: { result: ManifestRenameResult }) {
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      className="flex flex-col gap-1 rounded bg-slate-50 px-3 py-2 text-sm wrap-anywhere text-slate-700 dark:bg-slate-900 dark:text-slate-300"
     >
       <p>{`Links now use ${result.to} instead of ${result.from}.`}</p>
       {nothing && <p>No links needed a change.</p>}
@@ -1332,7 +1399,7 @@ function ProseSection({
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2
           id={id}
-          className="scroll-mt-20 text-[21px] leading-7 font-[620] text-ink"
+          className="scroll-mt-20 text-[21px] leading-7 font-[620] wrap-anywhere text-ink"
         >
           <InlineMarkdown source={heading} />
         </h2>
@@ -1373,14 +1440,9 @@ function FolderPage({
   // filter the list below spans the domain and this is the one read of the
   // folder itself, because the count under the heading is a fact about the
   // folder whatever the list beneath it shows.
-  const folderListing = useInfiniteQuery({
-    queryKey: domainEngramsKey(domain, browse, listingOrder),
-    queryFn: ({ pageParam }) =>
-      fetchDomainEngrams(domain, browse, pageParam, listingOrder),
-    initialPageParam: 1,
-    getNextPageParam: (last: EngramPage) =>
-      hasNextPage(last) ? last.page + 1 : undefined,
-  });
+  const folderListing = useInfiniteQuery(
+    listingQuery(domain, browse, listingOrder),
+  );
   const total = folderListing.data?.pages[0]?.total ?? null;
 
   const commands = useMemo<readonly PaletteCommand[]>(
@@ -1418,7 +1480,7 @@ function FolderPage({
         filtering={filtering}
         listingOrder={listingOrder}
         folders={folders}
-        tags={tags.data ?? []}
+        tags={tags.data ?? tags.error ?? []}
         creating={creating}
         onCreatingChange={setCreating}
         onApply={apply}
@@ -1444,7 +1506,7 @@ function FolderHeading({ domain, path }: { domain: string; path: string }) {
   const segments = path.split("/");
   const link = `rounded underline underline-offset-4 hover:no-underline ${FOCUS_RING}`;
   return (
-    <h1 className="text-display">
+    <h1 className="text-display wrap-anywhere">
       <Link to={engramsRoute(domain)} className={link}>
         {domain}
       </Link>
@@ -1507,7 +1569,7 @@ function EngramsSection({
   listingOrder: ListingOrder;
   /** The subfolders of `path`, from the tree. */
   folders: string[];
-  tags: TagCount[];
+  tags: TagCount[] | Error;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   /** Change the URL, which is the whole of the listing's state. */
@@ -1577,8 +1639,16 @@ function EngramsSection({
           >
             Engrams
           </h2>
-          {total !== null && (
-            <span className="text-sm text-muted tabular-nums">{total}</span>
+          {filtering ? (
+            <FilterCount
+              domain={domain}
+              filters={filters}
+              listingOrder={listingOrder}
+            />
+          ) : (
+            total !== null && (
+              <span className="text-sm text-muted tabular-nums">{total}</span>
+            )
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1671,7 +1741,7 @@ function EngramsSection({
         answers. The order sits in the heading row, beside Filter.
       */}
       {(filtering || path !== "") && (
-        <p className="py-3 text-sm text-slate-500 dark:text-slate-400">
+        <p className="py-3 text-sm wrap-anywhere text-slate-500 dark:text-slate-400">
           {filtering
             ? "Filtered across the whole domain, every folder included."
             : `Browsing ${path}, subfolders included.`}
@@ -1713,8 +1783,125 @@ function EngramsSection({
   );
 }
 
-/** A secondary action (spec 3.1): 32px tall, a hairline border, an icon. */
-const SECONDARY_ACTION = `inline-flex h-8 items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100 aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-white aria-expanded:bg-sunken dark:border-slate-700 dark:bg-transparent dark:hover:bg-slate-800 dark:aria-disabled:hover:bg-transparent ${FOCUS_RING}`;
+/** What the count of a filtered list has read for one filter. */
+interface CountFacts {
+  /** The domain and the filter these belong to, whatever the order. */
+  of: string;
+  /** How many rows match, a MANIFEST among them included. */
+  matched: number | undefined;
+  /** How many engrams the domain has, the MANIFEST left out. */
+  all: number | undefined;
+  /** Whether the MANIFEST is one of the matching rows. */
+  listed: boolean | undefined;
+}
+
+/**
+ * How many of the domain's engrams match the filter: "12 of 72 engrams".
+ *
+ * The MANIFEST is the domain's page and not one of its engrams, so neither
+ * number counts it. A filter still finds it, and the line says so then. In a
+ * list with more pages than are loaded it may be on a later one, so then it is
+ * asked for by itself. No number stands here until all of that is known, or
+ * until a read has failed: then it says how many rows match, and no more.
+ *
+ * A new order changes none of it, so what was read before stands until the
+ * list in the new order says it again.
+ */
+function FilterCount({
+  domain,
+  filters,
+  listingOrder,
+}: {
+  domain: string;
+  filters: EngramFilters;
+  listingOrder: ListingOrder;
+}) {
+  const root = useQuery(treeQuery(domain, ""));
+  const every = useInfiniteQuery(
+    listingQuery(domain, NO_FILTERS, listingOrder),
+  );
+  const matching = useInfiniteQuery(
+    listingQuery(domain, filters, listingOrder),
+  );
+  const manifest = root.data?.manifestPermalink ?? null;
+  const pages = matching.data?.pages;
+  const isManifest = (row: EngramRow) => row.permalink === manifest;
+  const loaded = pages?.some((page) => page.hits.some(isManifest)) === true;
+  const ask =
+    manifest !== null &&
+    filters.type === null &&
+    matching.hasNextPage &&
+    !loaded;
+  const { type, status, tags, path } = filters;
+  const asked = useQuery({
+    // Not the order: the answer is the same in every one.
+    queryKey: [
+      ...domainEngramsRoot(domain),
+      "the MANIFEST",
+      status,
+      tags,
+      path,
+    ],
+    queryFn: () =>
+      fetchDomainEngrams(
+        domain,
+        { ...filters, type: "manifest" },
+        1,
+        orderQuery(DEFAULT_ENGRAMS_ORDER),
+      ),
+    enabled: ask,
+  });
+
+  const total = every.data?.pages[0]?.total;
+  const now: CountFacts = {
+    of: JSON.stringify([domain, type, status, tags, path]),
+    matched: pages?.[0]?.total,
+    all:
+      root.data === undefined || total === undefined
+        ? undefined
+        : total - (manifest === null ? 0 : 1),
+    listed:
+      root.data === undefined || pages === undefined
+        ? undefined
+        : loaded || (ask ? asked.data?.hits.some(isManifest) : false),
+  };
+  const [kept, setKept] = useState(now);
+  const before = kept.of === now.of ? kept : now;
+  const facts: CountFacts = {
+    of: now.of,
+    matched: now.matched ?? before.matched,
+    all: now.all ?? before.all,
+    listed: now.listed ?? before.listed,
+  };
+  if (
+    kept.of !== facts.of ||
+    kept.matched !== facts.matched ||
+    kept.all !== facts.all ||
+    kept.listed !== facts.listed
+  ) {
+    setKept(facts);
+  }
+
+  const { matched, all, listed } = facts;
+  // Counted by its failures, so a read that is tried again says no less.
+  const failed = [root, every, asked].some(
+    (read) => read.data === undefined && read.errorUpdateCount > 0,
+  );
+  let words = "";
+  if (matched === undefined || matching.isLoadingError) {
+    // The list is not there, or says itself what went wrong.
+  } else if (all !== undefined && listed !== undefined) {
+    words = `${String(matched - (listed ? 1 : 0))} of ${plural(all, "engram", "engrams")}${listed ? ", and the MANIFEST" : ""}`;
+  } else if (failed) {
+    words = plural(matched, "matches", "match");
+  }
+  return (
+    // Here before its words are, so a screen reader hears them arrive.
+    <p role="status" className="text-sm text-muted tabular-nums">
+      {words}
+    </p>
+  );
+}
 
 /**
  * The subfolders of the folder being browsed, each a step further in, as
@@ -1732,7 +1919,7 @@ function FolderNav({
   if (folders.length === 0) {
     return null;
   }
-  const chip = `rounded-full border px-3 py-1 text-sm ${FOCUS_RING}`;
+  const chip = `rounded-full border px-3 py-1 text-left text-sm wrap-anywhere ${FOCUS_RING}`;
   return (
     <nav aria-label="Folders" className="mb-1">
       <ul className="flex flex-wrap gap-2">
@@ -1779,7 +1966,7 @@ function FilterBar({
   onChange,
 }: {
   filters: EngramFilters;
-  tags: TagCount[];
+  tags: TagCount[] | Error;
   onChange: (next: {
     type?: string | null;
     status?: string | null;

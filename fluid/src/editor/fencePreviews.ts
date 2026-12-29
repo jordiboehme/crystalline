@@ -607,7 +607,7 @@ const previewTheme = EditorView.baseTheme({
   ".cm-table-preview": { padding: "0.25rem 0.75rem" },
   ".cm-table-preview table": { borderCollapse: "collapse" },
   ".cm-table-preview th, .cm-table-preview td": {
-    border: "1px solid var(--color-slate-300)",
+    border: "1px solid var(--hair-strong)",
     padding: "0.15rem 0.5rem",
     textAlign: "left",
   },

@@ -1128,9 +1128,9 @@ struct DomainAddArgs {
     /// the repository's default branch, asked from GitHub and recorded.
     #[arg(long)]
     branch: Option<String>,
-    /// Register only; skip indexing (run `crystalline sync` later). Applies
-    /// to file domains only; incompatible with --origin, which always
-    /// indexes what it downloads.
+    /// Register only; this command does not index. A running daemon indexes
+    /// the domain soon after. Applies to file domains only; incompatible
+    /// with --origin, which always indexes what it downloads.
     #[arg(long)]
     no_sync: bool,
     /// Register the domain private: only its owner, the accounts invited
@@ -3482,7 +3482,7 @@ async fn status_dispatch(
         let loaded = cmd::load(config.as_deref());
         let config_error = loaded.as_ref().err().map(|e| e.to_string());
         // What this shell would have started against what the daemon says
-        // it serves: one line per difference a variable set here explains.
+        // it serves: one line per difference.
         let mismatches = match (crystalline_service::instance::ask_holder().await, &loaded) {
             (Some(facts), Ok(loaded)) => crystalline_service::shaping::config_mismatches(
                 &facts,
@@ -3805,6 +3805,7 @@ async fn sync_dispatch(
     if accept_disk && domain.is_none() {
         anyhow::bail!(crystalline_index::ACCEPT_DISK_NEEDS_DOMAIN);
     }
+    desktop_state::print_private_copy_note(config.as_deref(), db.as_deref(), None).await;
     let mut cfg = cmd::load(config.as_deref())?.effective;
     let route = cmd::reach_index(
         Some(json!({
@@ -5594,12 +5595,20 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 branch,
                 readers.map(Into::into),
                 config.clone(),
-                db,
+                db.clone(),
                 no_sync,
                 json,
                 closing.as_deref(),
             )
             .await?;
+            // After the registration, so the name just added is not called
+            // missing. An add that failed says why itself.
+            desktop_state::print_private_copy_note(
+                config.as_deref(),
+                db.as_deref(),
+                Some(&chosen_name),
+            )
+            .await;
             // A domain whose access follows GitHub was made private by the
             // connect itself; its owner record is never read, so there is
             // nothing left to close.
@@ -5629,6 +5638,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             Ok(())
         }),
         DomainCommand::List { config } => on_runtime_current_thread(move || async move {
+            desktop_state::print_private_copy_note(config.as_deref(), db.as_deref(), None).await;
             cmd::domain_list(config.as_deref(), db.as_deref(), json).await
         }),
         DomainCommand::Import {
@@ -6069,7 +6079,8 @@ async fn mcp_dispatch(
 /// `domain add`: register locally (always, regardless of a running daemon),
 /// then index immediately - routed to the daemon's ctl sync when one is
 /// running, else synced directly, the same dispatch `sync` itself uses.
-/// `--no-sync` registers only. `--virtual` registers a database-backed domain
+/// `--no-sync` registers only, and a running daemon takes the domain in at its
+/// next look at the config file. `--virtual` registers a database-backed domain
 /// and scaffolds its MANIFEST into the index instead of syncing files.
 ///
 /// `name` is optional for a file domain: absent, the name is worked out from
@@ -6120,12 +6131,19 @@ async fn domain_add_dispatch(
     // Inside an app package an override keeps the registration local, and
     // the sync after it would need a local engine, which is never opened
     // there: refused before anything is registered.
-    if crystalline_service::runs_in::PackageContext::here().is_packaged()
+    if let crystalline_service::runs_in::PackageContext::Packaged { full_name } =
+        crystalline_service::runs_in::PackageContext::here()
         && !crystalline_service::use_daemon(db.as_deref(), config.as_deref())
         && !no_sync
     {
+        let (package, outside) = if crystalline_service::desktop_state::is_claude_desktop(full_name)
+        {
+            ("Claude Desktop's app package".to_string(), "Claude Desktop")
+        } else {
+            (format!("an app package ({full_name})"), "this package")
+        };
         anyhow::bail!(
-            "inside Claude Desktop's app package `domain add` with --config or --db can only register the domain, not index it. Add --no-sync, or run the command in a terminal outside Claude Desktop"
+            "inside {package} `domain add` with --config or --db can only register the domain, not index it. Add --no-sync, or run the command in a terminal outside {outside}"
         );
     }
 
@@ -6911,7 +6929,7 @@ fn run_verify(
 
     let config_override = match config_path {
         Some(p) => Some(
-            config::load_yaml(&p)
+            crystalline_service::load_yaml_without_values(&p)
                 .map_err(|e| anyhow::anyhow!("failed to load --config {}: {e}", p.display()))?,
         ),
         None => None,
@@ -8034,8 +8052,8 @@ mod tests {
                 crystalline_index::HostClaim::Acquired { token } => token,
                 other => panic!("{other:?}"),
             };
-            let store: std::sync::Arc<tokio::sync::Mutex<dyn crystalline_index::Store>> =
-                std::sync::Arc::new(tokio::sync::Mutex::new(store));
+            let store: std::sync::Arc<crystalline_index::StoreLock<dyn crystalline_index::Store>> =
+                std::sync::Arc::new(crystalline_index::StoreLock::new(store));
             (
                 store,
                 domain,

@@ -9,6 +9,8 @@
  * editing a page that now 404s.
  */
 
+import { formatInstant } from "../format";
+import { endingError } from "../keptRead";
 import { usePageTitle } from "../usePageTitle";
 import { LOST_FIELD_TEXT, settleFieldDraft } from "../editor/diagram/draws";
 import type { Extension } from "@codemirror/state";
@@ -37,7 +39,7 @@ import { heldJoin } from "../api/draftLinks";
 import { ASSETS_PREFIX, attachmentsKey, listAttachments } from "../api/files";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail, SimilarEngram } from "../api/engram";
-import { ApiProblem } from "../api/client";
+import { ApiProblem, isMissing } from "../api/client";
 import { engramDetailKey, fetchEngramDetail } from "../api/engram";
 import { NEIGHBORHOOD_DEPTH, fetchGraph, graphKey } from "../api/graph";
 import type { Vocabulary } from "../api/vocabulary";
@@ -59,8 +61,15 @@ import {
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { CopyAddress } from "../components/DetailsPanel";
 import { DraftLinkDialog } from "../components/DraftLinkDialog";
+import { EngramNotFound } from "../components/EngramNotFound";
 import { Loading } from "../components/Loading";
-import { BUTTON, FOCUS_RING, TOGGLE, Tooltip } from "../components/primitives";
+import {
+  BUTTON,
+  FOCUS_RING,
+  TOGGLE,
+  Tooltip,
+  waiting,
+} from "../components/primitives";
 import { SimilarEngramsPanel } from "../components/SimilarEngramsPanel";
 import { domainSpellings } from "../domainNames";
 import type { DocumentAdapter } from "../editor/adapter";
@@ -282,7 +291,7 @@ function SoloLine({
 }) {
   const reread = useQuery({
     queryKey: ["solo-reason", domain, permalink],
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryFn: () => fetchEngramDetail(domain, permalink, false),
     enabled: closeCode === 1006,
     retry: false,
     staleTime: Infinity,
@@ -364,19 +373,24 @@ export default function EngramEditor() {
 
   const detail = useQuery({
     queryKey: engramDetailKey(domain, permalink),
-    queryFn: () => fetchEngramDetail(domain, permalink),
+    queryFn: () => fetchEngramDetail(domain, permalink, false),
     enabled: canWrite,
     staleTime: DETAIL_STALE_MS,
   });
 
-  usePageTitle(canWrite && !detail.error ? detail.data?.title : null);
+  // A later read that fails leaves the editor and the text in it.
+  const ending = endingError(detail);
+  usePageTitle(canWrite && !ending ? detail.data?.title : null);
   if (!canWrite) {
     return <NotFound />;
   }
-  if (detail.error) {
+  if (isMissing(ending)) {
+    return <EngramNotFound domain={domain} permalink={permalink} />;
+  }
+  if (ending) {
     return (
       <ProblemNotice
-        error={detail.error}
+        error={ending}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
       />
     );
@@ -573,6 +587,7 @@ function Surface({
   // Whether the share dialog is open. Mounted only while it is, so an editor
   // nobody shares from never pays for the dialog primitive behind it.
   const [sharing, setSharing] = useState(false);
+  const shareRef = useRef<HTMLButtonElement | null>(null);
   /**
    * Whether the caret is in a table, which is what the format bar's context
    * segment is drawn from. The listener inside the buffer reports crossings
@@ -857,6 +872,13 @@ function Surface({
     // `flush` would be a Save button that silently does nothing.
     flush: collab.flush,
     live: collab.live,
+    // A room that ended has its text kept by the close handling below.
+    atRisk:
+      inRoom &&
+      !collab.closed &&
+      (collab.saveState === "failed" ||
+        collab.saveState === "conflict" ||
+        (collab.saveState === "pending" && !collab.live)),
     draftContent,
   });
 
@@ -868,6 +890,7 @@ function Surface({
   const closing = useCloseFlow(
     exit,
     {
+      text: session.viewRef,
       dirty: session.dirty,
       hardErrors: session.hardErrors,
       requestSave: session.requestSave,
@@ -1216,6 +1239,7 @@ function Surface({
               {engram.draft && !engram.draftOwner && engram.path && (
                 <Tooltip label="Share this draft with one person">
                   <button
+                    ref={shareRef}
                     type="button"
                     onClick={() => {
                       setSharing(true);
@@ -1237,7 +1261,8 @@ function Surface({
                     onBlur={() => {
                       saveFocused.current = false;
                     }}
-                    disabled={session.saving || session.hardErrors > 0}
+                    disabled={session.hardErrors > 0}
+                    {...waiting(session.saving)}
                     className={BUTTON.secondary}
                   >
                     Save
@@ -1381,6 +1406,10 @@ function Surface({
                 className="underline underline-offset-2 hover:no-underline"
                 onClick={() => {
                   const permalink = movedTo.permalink ?? engram.permalink;
+                  if (!inRoom && session.dirty) {
+                    // No room closed here, so no snapshot was taken.
+                    session.snapshotDraft();
+                  }
                   // The snapshot taken when the room closed goes to the new
                   // address, where the editor offers it when it differs.
                   moveDraft(
@@ -1431,6 +1460,9 @@ function Surface({
                 type="button"
                 className="rounded underline underline-offset-2 hover:no-underline focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none"
                 onClick={() => {
+                  // An answer refused for an earlier conflict is not about
+                  // this one.
+                  setResolveProblem(null);
                   setResolving(conflict);
                 }}
               >
@@ -1442,8 +1474,10 @@ function Surface({
             <aside role="note" className={AMBER_BANNER}>
               <span>
                 An unsaved draft of this engram from{" "}
-                {session.offeredDraft.savedAt || "an earlier session"} is on
-                this browser.
+                {session.offeredDraft.savedAt
+                  ? formatInstant(session.offeredDraft.savedAt)
+                  : "an earlier session"}{" "}
+                is on this browser.
               </span>
               <button
                 type="button"
@@ -1616,6 +1650,7 @@ function Surface({
       </div>
       {conflict !== null && resolving === conflict && (
         <CollabConflictDialog
+          text={session.viewRef}
           conflict={conflict}
           // The live buffer, in the room's own LF space: what the panes show
           // side by side is what each side would end up with.
@@ -1646,7 +1681,9 @@ function Surface({
       )}
       {closing.confirming && (
         <ConfirmLeaveDialog
+          text={session.viewRef}
           hardErrors={session.hardErrors}
+          saving={session.saving}
           onSaveAndClose={closing.saveAndClose}
           onDiscard={closing.discard}
           onKeepEditing={closing.keepEditing}
@@ -1654,6 +1691,7 @@ function Surface({
       )}
       {session.conflict && (
         <ConflictDialog
+          text={session.viewRef}
           conflict={session.conflict}
           mine={session.buffer}
           onClose={session.onConflictClose}
@@ -1663,6 +1701,7 @@ function Surface({
       )}
       {sharing && engram.path && (
         <DraftLinkDialog
+          opener={shareRef}
           domain={engram.domain}
           path={engram.path}
           onClose={() => {

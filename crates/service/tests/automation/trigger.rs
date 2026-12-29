@@ -528,6 +528,7 @@ async fn a_runs_own_writes_send_nothing() {
                 done: 1,
                 summary: "Answered one thread.".into(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &Scope::Unrestricted,
         )
@@ -919,6 +920,7 @@ async fn evolve_sends_nothing_while_held_and_sends_new_work() {
                     done: 0,
                     summary: NO_SUMMARY_AFTER_WRITES.to_string(),
                     failure_kind: Some(FailureKind::Deterministic),
+                    usage: Vec::new(),
                 },
                 &Scope::Unrestricted,
             )
@@ -1018,6 +1020,7 @@ async fn a_failed_run_waits_out_its_backoff_then_sends() {
                 done: 0,
                 summary: String::new(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &Scope::Unrestricted,
         )
@@ -1187,6 +1190,7 @@ async fn an_evolve_runs_own_fixes_send_nothing() {
                 done: 1,
                 summary: "Wired one relation.".into(),
                 failure_kind: None,
+                usage: Vec::new(),
             },
             &Scope::Unrestricted,
         )

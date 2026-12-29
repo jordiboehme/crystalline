@@ -1,17 +1,20 @@
 /**
- * Administration > Take over Reflections: one request on opening, checks and
- * starts one after another, one typed address per old server, and rows that
- * stay when their domain leaves the server's list.
+ * Administration > Move homes here, the choice "Reflections": one request on
+ * opening, checks and starts one after another, one typed address per old
+ * server, and rows that stay when their domain leaves the server's list.
  *
  * The server here keeps one takeover per domain, so a start, a cancel and a
  * finished restore change the list the way the real one does.
  */
 
 import { onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import App from "../App";
 import { ApiProblem, api } from "../api/client";
 import type { MeResponse, Role } from "../api/model";
 import type { Answer } from "../test/harness";
@@ -30,7 +33,7 @@ vi.mock("../api/client", async (importOriginal) => {
 
 const apiMock = vi.mocked(api);
 
-const PAGE = "/admin/reflections";
+const PAGE = "/admin/homes";
 const LIST = "/reflection/takeovers";
 const OLD = "https://old.example.com";
 const OLDER = "https://older.example.com";
@@ -294,6 +297,26 @@ describe("opening the page", () => {
     expect(sent()).toEqual([]);
   });
 
+  it("the old address leads to the page with its query", async () => {
+    serve();
+    let at = "";
+    function Where() {
+      const { pathname, search, hash } = useLocation();
+      at = pathname + search + hash;
+      return null;
+    }
+    render(
+      <MemoryRouter initialEntries={["/admin/reflections?keep=1#here"]}>
+        <App />
+        <Where />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Move homes here" }),
+    ).toBeVisible();
+    expect(at).toBe("/admin/homes?keep=1#here");
+  });
+
   it("sends one request, also with a takeover that runs", async () => {
     put("eng");
     put("ops", OLD, WAITING);
@@ -302,7 +325,7 @@ describe("opening the page", () => {
     expect(
       await screen.findByRole("heading", {
         level: 1,
-        name: "Take over Reflections",
+        name: "Move homes here",
       }),
     ).toBeVisible();
     await list();
@@ -646,6 +669,44 @@ describe("the confirmation", () => {
 });
 
 describe("the starts", () => {
+  it("lock the choice of what to move until the last one has its answer", async () => {
+    const first = later();
+    const second = later();
+    put("a").start = () => first.promise;
+    put("b").start = () => second.promise;
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b");
+    const locked = () =>
+      screen
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-disabled"));
+    expect(locked()).toEqual([null, null]);
+    await confirm();
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST a"]);
+    });
+    expect(locked()).toEqual(["true", "true"]);
+
+    const started = { ...NONE, step: "changing_home" };
+    await settle(() => {
+      first.resolve(started);
+    });
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST a", "POST b"]);
+    });
+    expect(locked()).toEqual(["true", "true"]);
+    await userEvent.click(screen.getByRole("radio", { name: /^Only the/ }));
+    expect(screen.getByRole("radio", { name: /^Reflections/ })).toBeChecked();
+
+    await settle(() => {
+      second.resolve(started);
+    });
+    await waitFor(() => {
+      expect(locked()).toEqual([null, null]);
+    });
+  });
+
   it("go one after another, each after its own status, and say what leaving does", async () => {
     const a = put("a");
     const answer = later();
@@ -1358,4 +1419,29 @@ describe("the keyboard alone", () => {
       expect(of("POST")).toEqual(["POST a"]);
     });
   });
+});
+
+/** Every read fails from here on, and the window comes back to ask again. */
+function failAndLookAgain(): void {
+  apiMock.mockImplementation(() =>
+    Promise.reject(new ApiProblem(500, "internal", "the read failed")),
+  );
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+}
+
+describe("a takeover list that was empty and then could not be read", () => {
+  it("claims nothing to take over", async () => {
+    serve({ list: () => ({ domains: [] }) });
+    renderApp(PAGE);
+    await screen.findByText(/^There is nothing to take over/);
+    // Nothing comes back from a backup when nothing moves.
+    expect(screen.queryByText(/^The pages come back/)).toBeNull();
+    failAndLookAgain();
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^There is nothing to take over/)).toBeNull();
+    focusManager.setFocused(undefined);
+  }, 15000);
 });

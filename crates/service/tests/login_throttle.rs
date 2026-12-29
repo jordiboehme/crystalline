@@ -17,10 +17,9 @@ use std::time::{Duration, Instant};
 use crystalline_core::config::{
     AuthConfig, GlobalConfig, LoginConfig, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::rest::{AuthStore, RestState, Role, router};
-use tokio::sync::Mutex;
 
 /// A served instance with one account and a throttle configured for the test.
 struct LoginCtx {
@@ -61,7 +60,12 @@ impl LoginCtx {
             ..GlobalConfig::default()
         };
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            None,
+        ));
         let auth = Arc::new(
             AuthStore::open(&tmp.path().join("web-auth.db"))
                 .await

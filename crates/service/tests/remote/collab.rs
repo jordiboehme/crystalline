@@ -639,3 +639,76 @@ async fn crystalline_origin_discard_on_a_mounted_domain_discards_on_the_server()
         "the second round carries the yes: {sent:?}"
     );
 }
+
+/// The recall hook looks something up at every prompt, and nobody asked for
+/// it. The daemon says so to the server, which counts nothing. The lookup of
+/// an older machine comes without the mark and is known by its shape: a
+/// person's `crystalline search` names every filter, set or not.
+#[tokio::test]
+async fn usage_leaves_out_the_lookups_of_the_recall_hook() {
+    let (server, machine) = connected("keeper").await;
+    let counted = crate::support::CountedUse::start(&server.engine, &server.auth);
+    let lookup = json!({ "query": "vent", "search_type": "hybrid", "limit": 8 });
+    let hook = json!({
+        "v": 1, "cmd": "tool", "tool": "search_engrams", "args": lookup,
+        "deadline_ms": 5000, "automatic": true,
+    });
+    let reply = ctl(&machine, hook.clone()).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let sent = tool_requests(&server, "search_engrams");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["automatic"], true, "{sent:?}");
+
+    let mut older = hook;
+    older.as_object_mut().unwrap().remove("automatic");
+    let reply = ctl(&machine, older).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let sent = tool_requests(&server, "search_engrams");
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1].get("automatic"), None, "{sent:?}");
+
+    // `crystalline search vent --limit 8`.
+    let typed = json!({
+        "query": "vent", "domains": null, "type": null, "tags": null, "status": null,
+        "after": null, "search_type": "hybrid", "min_similarity": null, "limit": 8,
+        "page": null,
+    });
+    let person = json!({ "v": 1, "cmd": "tool", "tool": "search_engrams", "args": typed });
+    let reply = ctl(&machine, person).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(counted.actions().await, ["search crystalline"]);
+}
+
+/// The pictures of an engram are fetched one by one from the server, and
+/// belong to the one read the person made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_counts_an_engram_with_its_pictures_as_one_read() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let counted = crate::support::CountedUse::start(&server.engine, &server.auth);
+    let mut wire = Wire::over(McpServer::new(machine.engine.clone()));
+    let answer = wire
+        .call(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "read_engram",
+                "arguments": {
+                    "identifier": "shot-note", "domain": "open", "include_images": true,
+                },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { "name": "codex-cli", "version": "1.4" },
+                },
+            },
+        }))
+        .await;
+    let content = answer["result"]["content"].as_array().unwrap();
+    assert!(content.iter().any(|b| b["type"] == "image"), "{answer}");
+    let files = server.ctl_requests();
+    assert!(files.iter().any(|r| r["cmd"] == "file"), "{files:?}");
+    assert_eq!(counted.actions().await, ["read codex-cli"]);
+}

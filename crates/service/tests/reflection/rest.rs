@@ -196,6 +196,14 @@ impl Session {
         }
     }
 
+    /// The same session for a page that does not know its CSRF token.
+    pub fn without_csrf(self) -> Session {
+        Session {
+            csrf: String::new(),
+            ..self
+        }
+    }
+
     pub async fn send(
         &self,
         method: reqwest::Method,
@@ -205,8 +213,10 @@ impl Session {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let mut req = client
             .request(method, format!("http://{}{path}", self.addr))
-            .header("cookie", format!("fluid_session={}", self.cookie))
-            .header("x-csrf-token", &self.csrf);
+            .header("cookie", format!("fluid_session={}", self.cookie));
+        if !self.csrf.is_empty() {
+            req = req.header("x-csrf-token", &self.csrf);
+        }
         if let Some(body) = body {
             req = req.json(&body);
         }

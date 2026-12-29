@@ -7822,6 +7822,195 @@ mod postgres {
         assert_ne!(pid, again, "the connection was not replaced");
     }
 
+    /// A database that stalls after an agent was removed holds back the
+    /// answer and the guard for two seconds at most, and the metrics keep
+    /// what they knew.
+    #[tokio::test]
+    async fn a_stalled_read_for_the_metrics_gives_up() {
+        use crystalline_core::metrics;
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "str").await;
+        let other = guard.second().await;
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let told = || recording.points("crystalline.loop.runner.last_seen").len();
+        add_test_agent(&store, "nightly").await;
+        assert_eq!(told(), 2);
+
+        other.db.begin_immediate().await.unwrap();
+        other
+            .db
+            .execute("DELETE FROM agents", vec![])
+            .await
+            .unwrap();
+        other
+            .db
+            .execute("LOCK TABLE agents IN ACCESS EXCLUSIVE MODE", vec![])
+            .await
+            .unwrap();
+        let held = store.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), store.tell_runners())
+            .await
+            .expect("the read gives up on its own");
+        drop(held);
+        assert_eq!(told(), 2, "nothing was read");
+        other.db.finish(Ok(())).await.unwrap();
+
+        assert!(store.agents().await.unwrap().is_empty());
+        assert_eq!(told(), 0, "the connection works on");
+    }
+
+    /// Two servers that note one person at the same moment, held inside the
+    /// statement of the first: the second waits for it, looks at the row
+    /// again and starts no visit. For the first use and for a later visit,
+    /// at the isolation level Postgres has by default.
+    #[tokio::test]
+    async fn a_use_that_waited_for_another_server_starts_no_visit() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usw").await;
+        let store = std::sync::Arc::new(store);
+        let other = guard.second().await;
+        use_cast(&store, &["ada"]).await;
+        let level = store
+            .db
+            .query_first("SELECT current_setting('transaction_isolation')", vec![])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell_text(&level, 0).as_deref(), Some("read committed"));
+
+        let next = USED + 31 * 60;
+        for (now, statement) in [
+            (
+                USED,
+                "INSERT INTO account_use (account, program, last_active_at, last_visit_at)
+                 VALUES ('ada', 'web', ?1, ?1)",
+            ),
+            (
+                next,
+                "UPDATE account_use SET last_active_at = ?1, last_visit_at = ?1",
+            ),
+        ] {
+            other.db.begin_immediate().await.unwrap();
+            other
+                .db
+                .execute(statement, vec![Value::Integer(now)])
+                .await
+                .unwrap();
+            let late = tokio::spawn({
+                let store = store.clone();
+                async move { note(&store, "ada", "web", now + 1).await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!late.is_finished(), "it waits for the other server");
+            other.db.finish(Ok(())).await.unwrap();
+            assert!(!late.await.unwrap(), "the other server started the visit");
+            assert_eq!(uses(&store).await, [used("ada", "web", now + 1, now)]);
+        }
+    }
+
+    /// A use noted while its account is being removed cannot see the removal
+    /// yet, so its rows stay behind. Nobody gets to read it, a new account
+    /// of the name does not inherit it, and the next prune removes it.
+    #[tokio::test]
+    async fn a_use_noted_during_the_removal_is_never_told() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usr").await;
+        let other = guard.second().await;
+        let kept = async || match store
+            .db
+            .query_first(
+                "SELECT (SELECT COUNT(*) FROM account_use)
+                      + (SELECT COUNT(*) FROM account_day)",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .get_value(0)
+            .unwrap()
+        {
+            Value::Integer(n) => n,
+            other => panic!("{other:?}"),
+        };
+        for again in [true, false] {
+            use_cast(&store, &["ada"]).await;
+            assert_eq!(kept().await, 0);
+            other.db.begin_immediate().await.unwrap();
+            other
+                .db
+                .execute("DELETE FROM users WHERE name = 'ada'", vec![])
+                .await
+                .unwrap();
+            assert!(note(&store, "ada", "web", USED).await);
+            note_days(&store, "ada", [TODAY]).await;
+            other.db.finish(Ok(())).await.unwrap();
+            assert_eq!(kept().await, 2);
+            assert_eq!(uses(&store).await, []);
+            assert!(days(&store).await.is_empty());
+            if again {
+                use_cast(&store, &["ada"]).await;
+                assert_eq!(uses(&store).await, []);
+                assert_eq!(days(&store).await, [0]);
+                store.remove_user("ada").await.unwrap();
+            } else {
+                assert_eq!(store.prune_account_uses(0, USED).await.unwrap(), 2);
+                assert_eq!(kept().await, 0);
+            }
+        }
+    }
+
+    /// A database may ask for `repeatable read` by default. The accounts
+    /// connection does not follow it: its single statements rely on looking
+    /// at a row again after they waited for it.
+    #[tokio::test]
+    async fn the_accounts_connection_reads_committed_whatever_the_default_is() {
+        let Some(url) = pg_url() else { return };
+        let joint = if url.contains('?') { '&' } else { '?' };
+        let url = format!(
+            "{url}{joint}options=-c%20default_transaction_isolation%3Drepeatable%5C%20read"
+        );
+        let (store, _guard) = pg_test_store(&url, "usi").await;
+        let level = store
+            .db
+            .query_first(
+                "SELECT current_setting('transaction_isolation'), reset_val
+                 FROM pg_settings WHERE name = 'default_transaction_isolation'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell_text(&level, 1).as_deref(), Some("repeatable read"));
+        assert_eq!(cell_text(&level, 0).as_deref(), Some("read committed"));
+    }
+
+    /// Accounts tables a 0.41.0 left at v4 gain the tables on the next open.
+    #[tokio::test]
+    async fn a_ledger_at_v4_gains_the_use_tables() {
+        let Some(url) = pg_url() else { return };
+        let (store, guard) = pg_test_store(&url, "usv").await;
+        use_cast(&store, &["ada"]).await;
+        for sql in [
+            "DROP TABLE account_use",
+            "DROP TABLE account_day",
+            "DELETE FROM auth_schema_migration WHERE version > 4",
+        ] {
+            store.db.execute(sql, vec![]).await.unwrap();
+        }
+        store.account_uses(0).await.unwrap_err();
+        let store = guard.second().await;
+        assert!(note(&store, "ada", "web", USED).await);
+        note_days(&store, "ada", [TODAY]).await;
+        assert_eq!(days(&store).await, [1]);
+        let ledger = store
+            .db
+            .query_first("SELECT MAX(version) FROM auth_schema_migration", vec![])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ledger.get_value(0).unwrap(), Value::Integer(5));
+    }
+
     /// The orphan prune runs when a store opens: a session whose account
     /// vanished is gone once another store opens the schema.
     #[tokio::test]
@@ -8244,6 +8433,96 @@ async fn a_disabled_agents_token_resolves_to_nobody() {
             .is_none()
     );
     assert!(store.agent("nightly").await.unwrap().unwrap().disabled);
+}
+
+/// The metrics know which loops have an agent after every change here. A
+/// disabled agent opens nothing, so nobody waits for its runner. A change
+/// made beside this process shows with the next listing.
+#[tokio::test]
+async fn the_metrics_know_which_loops_have_an_agent() {
+    use crystalline_core::metrics;
+    let (store, _guard) = test_store().await;
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<Vec<(&str, String)>> {
+        recording
+            .points("crystalline.loop.runner.last_seen")
+            .into_iter()
+            .map(|point| point.tags)
+            .collect()
+    };
+    let lp = |name: &str| vec![("loop", name.to_string())];
+    let both = || vec![lp("evolve"), lp("reflect")];
+    let set = async |sql: &str| store.db.execute(sql, vec![]).await.unwrap();
+
+    store
+        .add_agent("one", None, AgentLoops::Reflect, "ada", "", 86_400)
+        .await
+        .unwrap();
+    assert_eq!(told(), [lp("reflect")]);
+    store
+        .add_agent("two", None, AgentLoops::Both, "ada", "", 86_400)
+        .await
+        .unwrap();
+    assert_eq!(told(), both());
+    store
+        .set_agent_loops("two", AgentLoops::Reflect)
+        .await
+        .unwrap();
+    assert_eq!(told(), [lp("reflect")]);
+    store
+        .set_agent_loops("two", AgentLoops::Evolve)
+        .await
+        .unwrap();
+    assert_eq!(told(), both());
+    store.remove_agent("one").await.unwrap();
+    assert_eq!(told(), [lp("evolve")]);
+    store.remove_agent("one").await.unwrap_err();
+    assert_eq!(told(), [lp("evolve")]);
+
+    set("UPDATE agents SET disabled = 1").await;
+    assert_eq!(told(), [lp("evolve")], "changed beside this store");
+    store.agents().await.unwrap();
+    assert!(told().is_empty());
+    set("UPDATE agents SET disabled = 0").await;
+    store.agent("two").await.unwrap();
+    assert!(told().is_empty(), "one agent says nothing about the others");
+    store.agents().await.unwrap();
+    assert_eq!(told(), [lp("evolve")]);
+}
+
+/// A row with loops of a newer binary fails a listing here. It does not
+/// keep the metrics from hearing of the other agents.
+#[tokio::test]
+async fn an_agent_this_binary_cannot_read_hides_no_change_of_the_others() {
+    use crystalline_core::metrics;
+    let (store, _guard) = test_store().await;
+    let recording = metrics::testing::record_all(metrics::Options { domains: true });
+    let told = || -> Vec<String> {
+        recording
+            .points("crystalline.loop.runner.last_seen")
+            .into_iter()
+            .map(|point| point.tags[0].1.clone())
+            .collect()
+    };
+    store
+        .db
+        .execute(
+            "INSERT INTO agents (name, display, loops, created_at, created_by, disabled)
+             VALUES ('newer', 'newer', 'dream', '2026-12-27T00:00:00Z', 'ada', 0)",
+            vec![],
+        )
+        .await
+        .unwrap();
+    store.agents().await.unwrap_err();
+    for (name, loops) in [("one", AgentLoops::Reflect), ("two", AgentLoops::Evolve)] {
+        store
+            .add_agent(name, None, loops, "ada", "", 86_400)
+            .await
+            .unwrap();
+    }
+    assert_eq!(told(), ["evolve", "reflect"]);
+    store.remove_agent("one").await.unwrap();
+    assert_eq!(told(), ["evolve"]);
 }
 
 /// The orphan sweep covers agents: a token row whose agent is gone is
@@ -9132,4 +9411,479 @@ async fn a_link_makes_a_linked_account_for_a_new_identity() {
         level_in_team(&store, "vera-2").await,
         Some(MemberLevel::Editor)
     );
+}
+
+// ---- The last use per account and program ----
+
+/// Any time, as Unix seconds.
+const USED: i64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+
+async fn use_cast(store: &AuthStore, names: &[&str]) {
+    for name in names {
+        store
+            .add_user(name, name, None, Role::Editor, "pw12345678")
+            .await
+            .unwrap();
+    }
+}
+
+/// Note a use at `now`, with a visit ending after 30 quiet minutes.
+async fn note(store: &AuthStore, account: &str, program: &str, now: i64) -> bool {
+    store
+        .note_account_use(account, program, now, now - 30 * 60)
+        .await
+        .unwrap()
+}
+
+async fn uses(store: &AuthStore) -> Vec<AccountUse> {
+    store.account_uses(0).await.unwrap()
+}
+
+fn used(account: &str, program: &str, last_active_at: i64, last_visit_at: i64) -> AccountUse {
+    AccountUse {
+        account: account.to_string(),
+        program: program.to_string(),
+        last_active_at,
+        last_visit_at,
+    }
+}
+
+/// The first use of a program is a visit. A second server that notes the
+/// same person right after starts none.
+#[tokio::test]
+async fn a_first_use_is_a_visit_on_one_server_only() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada", "bob"]).await;
+    assert!(note(&one, "ada", "web", USED).await);
+    assert!(!note(&two, "ada", "web", USED).await);
+    assert!(
+        !note(&two, "Ada", "web", USED + 1).await,
+        "the name is folded"
+    );
+    assert!(note(&two, "ada", "glean", USED + 2).await);
+    assert!(note(&two, "bob", "web", USED + 3).await);
+    let expected = [
+        used("ada", "glean", USED + 2, USED + 2),
+        used("ada", "web", USED + 1, USED),
+        used("bob", "web", USED + 3, USED + 3),
+    ];
+    assert_eq!(uses(&one).await, expected);
+    assert_eq!(uses(&two).await, expected);
+    assert_eq!(
+        one.account_uses(USED + 2).await.unwrap(),
+        [expected[0].clone(), expected[2].clone()],
+        "from that second on"
+    );
+}
+
+/// A break of 29 minutes goes on with the visit, one of 31 starts another.
+#[tokio::test]
+async fn a_visit_starts_after_a_break_of_thirty_minutes() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    let second = USED + 29 * 60;
+    assert!(!note(&store, "ada", "web", second).await);
+    assert_eq!(uses(&store).await, [used("ada", "web", second, USED)]);
+    // The break counts from the last activity, not from the visit.
+    let third = second + 29 * 60;
+    assert!(!note(&store, "ada", "web", third).await);
+    let fourth = third + 31 * 60;
+    assert!(note(&store, "ada", "web", fourth).await);
+    assert_eq!(uses(&store).await, [used("ada", "web", fourth, fourth)]);
+}
+
+/// A server whose clock is behind moves nothing back.
+#[tokio::test]
+async fn a_clock_that_is_behind_moves_no_use_back() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada"]).await;
+    assert!(note(&one, "ada", "web", USED).await);
+    for behind in [1, 29 * 60, 31 * 60, DAY] {
+        assert!(!note(&two, "ada", "web", USED - behind).await);
+        assert_eq!(uses(&one).await, [used("ada", "web", USED, USED)]);
+    }
+}
+
+/// Several servers that note one person at the same time start one visit,
+/// for the first use and for each later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_at_the_same_moment_count_one_visit() {
+    let (first, guard) = test_store().await;
+    use_cast(&first, &["ada"]).await;
+    let mut stores = vec![std::sync::Arc::new(first)];
+    for _ in 0..3 {
+        stores.push(std::sync::Arc::new(guard.second().await));
+    }
+    for round in 0..20 {
+        let now = USED + round * 31 * 60;
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(stores.len()));
+        let noted: Vec<_> = stores
+            .iter()
+            .zip(0..)
+            .map(|(store, later)| {
+                let (store, start) = (store.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    note(&store, "ada", "web", now + later).await
+                })
+            })
+            .collect();
+        let mut visits = 0;
+        for one in noted {
+            visits += usize::from(one.await.unwrap());
+        }
+        assert_eq!(visits, 1, "round {round}");
+        let row = uses(&stores[0]).await.remove(0);
+        assert_eq!(row.last_active_at, now + 3, "the latest one is kept");
+        assert!((now..now + 4).contains(&row.last_visit_at), "{row:?}");
+    }
+}
+
+/// The uses of an account go with it, on both ways to remove one. A use
+/// noted afterwards writes nothing, and a new account of the name starts
+/// empty. A name that never was an account, as an agent's, writes nothing.
+#[tokio::test]
+async fn the_uses_of_an_account_go_with_it() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    assert!(note(&store, "bob", "web", USED).await);
+    let bob = [used("bob", "web", USED, USED)];
+    for force in [false, true] {
+        assert!(note(&store, "ada", "web", USED).await);
+        assert!(note(&store, "ada", "glean", USED).await);
+        if force {
+            store.remove_user_force("ada").await.unwrap();
+        } else {
+            store.remove_user("ada").await.unwrap();
+        }
+        assert!(!note(&store, "ada", "web", USED + 1).await);
+        // Before the prune, which would hide a row left behind.
+        use_cast(&store, &["ada"]).await;
+        assert_eq!(uses(&store).await, bob, "force: {force}");
+    }
+    add_test_agent(&store, "nightly").await;
+    assert!(!note(&store, "nightly", "web", USED).await);
+    assert_eq!(uses(&store).await, bob);
+}
+
+/// Remove the account row alone, as nothing but a stopped removal or an older
+/// binary does: its use rows stay behind.
+async fn vanish(store: &AuthStore, name: &str) {
+    store
+        .db
+        .execute(
+            "DELETE FROM users WHERE name = ?1",
+            vec![Value::Text(name.to_string())],
+        )
+        .await
+        .unwrap();
+}
+
+/// A use noted after the removal writes nothing and starts no visit, also
+/// when a row was left behind and a visit would be due.
+#[tokio::test]
+async fn a_row_left_behind_is_never_written_again() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    vanish(&store, "ada").await;
+    for later in [60, 32 * 60] {
+        assert!(!note(&store, "ada", "web", USED + later).await);
+        assert!(!note(&store, "ada", "glean", USED + later).await);
+    }
+    let rows = store
+        .db
+        .query(
+            "SELECT last_active_at, last_visit_at FROM account_use",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    for column in [0, 1] {
+        assert_eq!(rows[0].get_value(column).unwrap(), Value::Integer(USED));
+    }
+}
+
+/// A new account starts without the times an older binary left behind under
+/// its name. Making one that exists already takes nothing from it.
+#[tokio::test]
+async fn a_new_account_does_not_take_over_uses() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    assert!(note(&store, "bob", "web", USED).await);
+    let bob = [used("bob", "web", USED, USED)];
+    vanish(&store, "ada").await;
+    use_cast(&store, &["ada"]).await;
+    assert_eq!(uses(&store).await, bob);
+    let made = store.add_first_admin("bob", "Bob", "pw12345678").await;
+    assert!(!made.unwrap());
+    assert_eq!(uses(&store).await, bob);
+}
+
+/// The prune keeps an activity of 29 days ago and drops one of 31, and one
+/// whose account vanished other than through a removal.
+#[tokio::test]
+async fn old_uses_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note(&store, "ada", "old", USED - 31 * DAY).await;
+    note(&store, "ada", "web", USED - 29 * DAY).await;
+    note(&store, "bob", "web", USED).await;
+    let before = USED - 30 * DAY;
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 1);
+    let kept = USED - 29 * DAY;
+    let ada = used("ada", "web", kept, kept);
+    assert_eq!(
+        uses(&store).await,
+        [ada.clone(), used("bob", "web", USED, USED)]
+    );
+    store
+        .db
+        .execute("DELETE FROM users WHERE name = 'bob'", vec![])
+        .await
+        .unwrap();
+    assert_eq!(uses(&store).await, std::slice::from_ref(&ada));
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 1);
+    assert_eq!(store.prune_account_uses(before, USED).await.unwrap(), 0);
+    assert_eq!(uses(&store).await, [ada]);
+}
+
+/// Disabled accounts and agents are not among the accounts that are counted,
+/// and nobody is told of the uses of a disabled one. They come back with it.
+#[tokio::test]
+async fn only_enabled_accounts_are_counted() {
+    let (store, _guard) = test_store().await;
+    assert_eq!(store.enabled_account_count().await.unwrap(), 0);
+    use_cast(&store, &["ada", "bob", "cy"]).await;
+    add_test_agent(&store, "nightly").await;
+    assert_eq!(store.enabled_account_count().await.unwrap(), 3);
+    assert!(note(&store, "ada", "web", USED).await);
+    assert!(note(&store, "bob", "web", USED).await);
+    let [ada, bob] = ["ada", "bob"].map(|name| used(name, "web", USED, USED));
+    store.set_disabled("bob", true).await.unwrap();
+    assert_eq!(store.enabled_account_count().await.unwrap(), 2);
+    assert_eq!(uses(&store).await, std::slice::from_ref(&ada));
+    store.set_disabled("bob", false).await.unwrap();
+    assert_eq!(uses(&store).await, [ada, bob]);
+}
+
+/// Any day, as days since 1970.
+const TODAY: i64 = USED / DAY;
+
+async fn note_days(store: &AuthStore, account: &str, days: impl IntoIterator<Item = i64>) {
+    for day in days {
+        store.note_account_day(account, day).await.unwrap();
+    }
+}
+
+/// How many days each enabled account has, fewest first.
+async fn days(store: &AuthStore) -> Vec<u32> {
+    let mut days = store.account_days(0..=i64::MAX).await.unwrap();
+    days.sort();
+    days
+}
+
+async fn day_rows(store: &AuthStore) -> i64 {
+    let row = store
+        .db
+        .query_first("SELECT COUNT(*) FROM account_day", vec![])
+        .await
+        .unwrap()
+        .unwrap();
+    let Value::Integer(rows) = row.get_value(0).unwrap() else {
+        panic!("no number");
+    };
+    rows
+}
+
+/// A day is kept once, whoever notes it. Every enabled account has a number,
+/// and only the days that were asked for are in it.
+#[tokio::test]
+async fn the_days_of_the_accounts_are_counted() {
+    let (one, guard) = test_store().await;
+    let two = guard.second().await;
+    use_cast(&one, &["ada", "bob", "cy"]).await;
+    add_test_agent(&one, "nightly").await;
+    note_days(&one, "ada", [TODAY, TODAY, TODAY - 1, TODAY - 5]).await;
+    note_days(&two, "Ada", [TODAY, TODAY - 1]).await;
+    note_days(&two, "bob", [TODAY]).await;
+    note_days(&two, "nightly", [TODAY]).await;
+    note_days(&two, "nobody", [TODAY]).await;
+    assert_eq!(days(&one).await, [0, 1, 3]);
+    assert_eq!(day_rows(&one).await, 4);
+    let between = |days| one.account_days(days);
+    for (from, to, expected) in [
+        (TODAY - 5, TODAY, [0, 1, 3]),
+        (TODAY - 4, TODAY, [0, 1, 2]),
+        (TODAY - 5, TODAY - 1, [0, 0, 2]),
+        (TODAY + 1, TODAY + 1, [0, 0, 0]),
+    ] {
+        let mut found = between(from..=to).await.unwrap();
+        found.sort();
+        assert_eq!(found, expected, "{from} to {to}");
+    }
+    one.note_account_day("two words", TODAY).await.unwrap_err();
+
+    one.set_disabled("ada", true).await.unwrap();
+    assert_eq!(days(&one).await, [0, 1], "a disabled account");
+    one.set_disabled("ada", false).await.unwrap();
+    assert_eq!(days(&one).await, [0, 1, 3]);
+}
+
+/// Several servers that note the same day at the same time write one row,
+/// and none of them fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_at_the_same_moment_note_one_day() {
+    let (first, guard) = test_store().await;
+    use_cast(&first, &["ada"]).await;
+    let mut stores = vec![std::sync::Arc::new(first)];
+    for _ in 0..3 {
+        stores.push(std::sync::Arc::new(guard.second().await));
+    }
+    for round in 0..20 {
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(stores.len()));
+        let noted: Vec<_> = stores
+            .iter()
+            .map(|store| {
+                let (store, start) = (store.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    store.note_account_day("ada", TODAY + round).await
+                })
+            })
+            .collect();
+        for one in noted {
+            one.await.unwrap().unwrap();
+        }
+        assert_eq!(day_rows(&stores[0]).await, round + 1);
+    }
+}
+
+/// The days go with the account on both ways to remove one, and a new
+/// account of the name starts at nothing, also when an older binary left the
+/// days behind.
+#[tokio::test]
+async fn the_days_of_an_account_go_with_it() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note_days(&store, "bob", [TODAY]).await;
+    for force in [false, true] {
+        note_days(&store, "ada", [TODAY, TODAY - 1]).await;
+        assert_eq!(day_rows(&store).await, 3);
+        if force {
+            store.remove_user_force("ada").await.unwrap();
+        } else {
+            store.remove_user("ada").await.unwrap();
+        }
+        note_days(&store, "ada", [TODAY]).await;
+        assert_eq!(day_rows(&store).await, 1, "force: {force}");
+        use_cast(&store, &["ada"]).await;
+        assert_eq!(days(&store).await, [0, 1]);
+    }
+    note_days(&store, "ada", [TODAY]).await;
+    vanish(&store, "ada").await;
+    assert_eq!(days(&store).await, [1], "nobody is told of it");
+    use_cast(&store, &["ada"]).await;
+    assert_eq!(days(&store).await, [0, 1]);
+    assert_eq!(day_rows(&store).await, 1);
+}
+
+/// The prune keeps the day that holds the time and drops the one before, and
+/// it drops the days of an account that vanished.
+#[tokio::test]
+async fn old_days_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada", "bob"]).await;
+    note_days(&store, "ada", [TODAY - 31, TODAY - 30, TODAY]).await;
+    note_days(&store, "bob", [TODAY]).await;
+    for (before, left) in [
+        ((TODAY - 30) * DAY - 1, 4),
+        ((TODAY - 30) * DAY, 3),
+        ((TODAY - 29) * DAY - 1, 3),
+        ((TODAY - 29) * DAY, 2),
+    ] {
+        store.prune_account_uses(before, USED).await.unwrap();
+        assert_eq!(day_rows(&store).await, left, "before {before}");
+    }
+    vanish(&store, "bob").await;
+    assert_eq!(store.prune_account_uses(0, USED).await.unwrap(), 1);
+    assert_eq!(days(&store).await, [1]);
+}
+
+/// A server whose clock is far ahead leaves days that never were. The day
+/// after today stays: another server can be past midnight already.
+#[tokio::test]
+async fn days_after_tomorrow_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    let ahead = [TODAY, TODAY + 1, TODAY + 2, TODAY + 400];
+    note_days(&store, "ada", ahead).await;
+    let midnight = TODAY * DAY;
+    for now in [midnight + DAY - 1, midnight] {
+        store.prune_account_uses(0, now).await.unwrap();
+        assert_eq!(day_rows(&store).await, 2, "{now}");
+    }
+    assert_eq!(store.prune_account_uses(0, midnight - 1).await.unwrap(), 1);
+    assert_eq!(days(&store).await, [1]);
+}
+
+/// A use after tomorrow would count its account as active until that time
+/// came, and no visit could start there. A use of tomorrow stays.
+#[tokio::test]
+async fn uses_after_tomorrow_are_pruned() {
+    let (store, _guard) = test_store().await;
+    use_cast(&store, &["ada"]).await;
+    let midnight = TODAY * DAY;
+    let after_tomorrow = midnight + 2 * DAY;
+    note(&store, "ada", "cli", midnight).await;
+    note(&store, "ada", "web", after_tomorrow - 1).await;
+    note(&store, "ada", "ahead", after_tomorrow).await;
+    note(&store, "ada", "far-ahead", midnight + 400 * DAY).await;
+    for (now, gone) in [(midnight + DAY - 1, 2), (midnight, 0)] {
+        assert_eq!(store.prune_account_uses(0, now).await.unwrap(), gone);
+        let left: Vec<String> = uses(&store).await.into_iter().map(|u| u.program).collect();
+        assert_eq!(left, ["cli", "web"], "{now}");
+    }
+    assert!(
+        note(&store, "ada", "far-ahead", midnight).await,
+        "a visit starts there again"
+    );
+}
+
+/// A file an older build wrote gains the tables on open.
+#[tokio::test]
+async fn an_old_database_gains_the_use_table_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web-auth.db");
+    {
+        let db = Builder::new_local(&path.to_string_lossy())
+            .build()
+            .await
+            .unwrap();
+        let conn = db.connect().unwrap();
+        let mut old = SCHEMA.to_string();
+        for table in ["account_use", "account_day"] {
+            let start = old
+                .find(&format!("CREATE TABLE IF NOT EXISTS {table} ("))
+                .unwrap();
+            let end = start + old[start..].find(";\n").unwrap() + 2;
+            old.replace_range(start..end, "");
+            assert!(!old.contains(table));
+        }
+        conn.execute_batch(&old).await.unwrap();
+    }
+    let store = AuthStore::open(&path).await.unwrap();
+    use_cast(&store, &["ada"]).await;
+    assert!(note(&store, "ada", "web", USED).await);
+    note_days(&store, "ada", [TODAY]).await;
+    drop(store);
+    let again = AuthStore::open(&path).await.unwrap();
+    assert_eq!(uses(&again).await, [used("ada", "web", USED, USED)]);
+    assert_eq!(days(&again).await, [1]);
 }

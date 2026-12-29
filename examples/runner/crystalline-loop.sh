@@ -13,6 +13,8 @@ set -u
 
 loop="${1:?usage: crystalline-loop <reflect|evolve> [run flags...]}"
 shift
+# Only for the start script. `crystalline` would warn that it does not know it.
+unset CRYSTALLINE_PATH
 
 crystalline "$loop" run "$@" &
 pid=$!

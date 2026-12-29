@@ -4,23 +4,31 @@
  * are found by their lighting flag and their tint, in the recipe's own
  * local `(a, d, h)` terms. The crate carries the maker's round C and its
  * word on all four of its sides, on the top crate when it stands on a
- * stack. The console blinks its readout's pixels in one group and two
- * buttons in two more, slants its deck up to the back over a waist-high
- * pillar, and carries the dial's one needle above the pillar and the mark
- * on the pillar below the deck.
+ * stack. The console sets its two readouts in three groups that share the
+ * common pixels and two buttons in two more, slants its deck up to the back
+ * over a waist-high pillar, and carries the dial's one needle above the
+ * pillar and the mark on the pillar below the deck.
  */
 
 import { describe, expect, it } from "vitest";
 
 import type { PropKind } from "../../../world/types";
+import { GRAVITY_GROUP } from "../../blink";
 import { blinkFlag, createBuilder, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
 import { pixelRuns, textRows } from "../heroes/pixels";
 import { MARK_BLUE, MARKS } from "../marks";
+import { PROP_BANK } from "./common";
 import { buildProp } from "./index";
-import { DECK_GREY, NEEDLE, READOUT } from "./marked";
+import {
+  DECK_GREY,
+  NEEDLE,
+  READOUT,
+  READOUT_WINDOW,
+  sharedRows,
+} from "./marked";
 
 /** A prop kind's recorded parts, built once at the origin. */
 function recorded(kind: PropKind, variant: number): Part[] {
@@ -45,6 +53,22 @@ const span = (pts: readonly V3[], i: 0 | 1 | 2) => {
     mid: (Math.min(...v) + Math.max(...v)) / 2,
   };
 };
+
+describe("sharedRows", () => {
+  it("splits two pictures into what both light and what only one does, flush right", () => {
+    // Mutation caught: the narrower one set flush left, or a cell in two.
+    expect(sharedRows(["##", ".#"], ["#.#.", "..##"])).toEqual({
+      both: ["..#.", "...#"],
+      onlyA: ["...#", "...."],
+      onlyB: ["#...", "..#."],
+    });
+    expect(sharedRows(["#"], ["#"])).toEqual({
+      both: ["#"],
+      onlyA: ["."],
+      onlyB: ["."],
+    });
+  });
+});
 
 describe("the marked props' models", () => {
   it("stencils the round C and the word on all four sides of the crate, on the top crate of the stack", () => {
@@ -86,16 +110,82 @@ describe("the marked props' models", () => {
     }
   });
 
-  it("blinks the readout's pixels in group 0 and two buttons in groups 1 and 2", () => {
-    // Mutation caught: the readout drawn steady, or a button in the
-    // readout's group.
+  it("sets both readouts in one place, 1G in groups 0 and 1 and 300G in groups 0 and 2", () => {
+    // Mutations caught: 1G in a size of its own or set flush left, a pixel
+    // drawn twice (it would shimmer), or a digit in the wrong group.
     const parts = recorded("gravity-console", 0);
-    const g = (n: number) => parts.filter((p) => p.flag === blinkFlag(n));
-    expect(g(0)).toHaveLength(pixelRuns(textRows(MARKS.gravity)).length);
-    expect(g(1)).toHaveLength(1);
-    expect(g(2)).toHaveLength(1);
-    expect(parts.filter((p) => p.flag > blinkFlag(2))).toEqual([]);
-    for (const p of g(0)) expect(p.tint).toEqual(READOUT);
+    const inGroup = (n: number) => parts.filter((p) => p.flag === blinkFlag(n));
+    const G = GRAVITY_GROUP;
+    const shapes = [G.both, G.rest, G.on].map((n) =>
+      inGroup(n).map((p) => {
+        expect(p.tint).toEqual(READOUT);
+        const q = local(p);
+        return { a: span(q, 0), h: span(q, 2) };
+      }),
+    );
+    const all = shapes.flat();
+    const left = Math.min(...all.map((s) => s.a.lo));
+    const top = Math.max(...all.map((s) => s.h.hi));
+    const px = (top - Math.min(...all.map((s) => s.h.lo))) / 5;
+    const want = textRows(MARKS.gravity);
+    /** The cells some groups light, each with how often it is drawn. */
+    const cells = (groups: typeof shapes) => {
+      const seen = new Map<string, number>();
+      for (const s of groups.flat()) {
+        const row = Math.round((top - s.h.hi) / px);
+        const to = Math.round((s.a.hi - left) / px);
+        for (let c = Math.round((s.a.lo - left) / px); c < to; c++) {
+          const cell = `${String(row)},${String(c)}`;
+          seen.set(cell, (seen.get(cell) ?? 0) + 1);
+        }
+      }
+      return seen;
+    };
+    const picture = (groups: typeof shapes) => {
+      const lit = cells(groups);
+      return want.map((row, y) =>
+        [...row]
+          .map((_, x) => (lit.has(`${String(y)},${String(x)}`) ? "#" : "."))
+          .join(""),
+      );
+    };
+    const [both, rest, on] = shapes as [
+      (typeof shapes)[number],
+      (typeof shapes)[number],
+      (typeof shapes)[number],
+    ];
+    expect(picture([both, on])).toEqual(want);
+    const width = want[0]!.length;
+    expect(picture([both, rest])).toEqual(
+      textRows(MARKS.gravityRest).map((row) => row.padStart(width, ".")),
+    );
+    expect(Math.max(...cells(shapes).values())).toBe(1);
+    // The G is shared: it stands still when the console is switched.
+    expect(picture([both]).map((row) => row.slice(-3))).toEqual(textRows("G"));
+  });
+
+  it("stands the digits on a window as black as a digit that is off", () => {
+    // Mutation caught: a grey window, on which the unlit 300G shows beside
+    // the 1G.
+    expect(READOUT_WINDOW).toEqual([0, 0, 0]);
+    const windows = recorded("gravity-console", 0).filter(
+      (p) => p.tint?.every((v) => v === 0) === true,
+    );
+    expect(windows).toHaveLength(1);
+  });
+
+  it("lights the two lamp buttons in groups of their own", () => {
+    const parts = recorded("gravity-console", 0);
+    const G = GRAVITY_GROUP;
+    const lamps = [G.green, G.red].map((n) =>
+      parts.filter((p) => p.flag === blinkFlag(n)),
+    );
+    expect(lamps.map((l) => l.length)).toEqual([1, 1]);
+    const [green, red] = lamps.map((l) => l[0]!.tint!);
+    expect(green![1]).toBeGreaterThan(green![0]);
+    expect(red![0]).toBeGreaterThan(red![1]);
+    expect(parts.filter((p) => p.flag > blinkFlag(4))).toEqual([]);
+    expect(PROP_BANK["gravity-console"]).toBe("gravity");
   });
 
   it("slants the deck up to the back over a waist-high pillar, with the dial's needle above and the mark below", () => {

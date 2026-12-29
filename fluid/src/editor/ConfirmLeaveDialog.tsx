@@ -18,33 +18,85 @@
  * than being greyed out, because "this is why nothing happened" is worth more
  * than a control that cannot say why it is dead.
  *
+ * Whoever stays goes on writing, so the focus goes to the text and not to the
+ * button or the link that asked. Its caret is where it was. While Save and
+ * leave waits for its answer the focus is on the page's heading, and a refusal
+ * gives it to the text (`focusStayedText`).
+ *
  * The same Radix dialog `ConflictDialog` next door uses, drawn the same way: a
  * second dialog idiom on one screen would be two answers to the same question,
  * and both of these live in the editor's own chunk already.
  */
 
 import { Dialog } from "radix-ui";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 
 import { BUTTON } from "../components/primitives";
+import type { FocusTarget } from "../useReturnFocus";
+import { useReturnFocus } from "../useReturnFocus";
 
 export interface ConfirmLeaveDialogProps {
+  /** The text the question is about, which takes the focus when it closes. */
+  text: RefObject<FocusTarget | null>;
   /** How many hard errors hold the save back, or zero when none do. */
   hardErrors: number;
-  /** Save the buffer, and leave on the server's receipt. */
-  onSaveAndClose: () => void;
+  /**
+   * Save the buffer, and leave on the server's receipt. Left out where the
+   * buffer cannot be saved any more, and then the answer is not offered.
+   */
+  onSaveAndClose?: (() => void) | undefined;
+  /** Whether a save is on its way, which leaving cannot call back. */
+  saving?: boolean;
+  /**
+   * The question for a save that has had no answer for a long time: whether
+   * the text sent is all there is to lose ("sent"), or there is newer text
+   * beside it ("and-more"). "refused" is the same question after the save was
+   * refused under it: only the words change, so that no button moves away
+   * under a click.
+   */
+  unanswered?: "sent" | "and-more" | "refused" | undefined;
   /** Leave without saving, and take the recovery draft with it. */
   onDiscard: () => void;
   /** Stay here. The dialog closes and nothing else happens. */
   onKeepEditing: () => void;
 }
 
+const UNANSWERED_WORDS = {
+  sent: "The save has not been answered yet. Leaving now may or may not lose your text.",
+  "and-more":
+    "The save has not been answered yet. Leaving now loses what you typed after it, and may or may not lose the rest.",
+  refused:
+    "The save was refused, so your text is not saved. Leaving now loses it.",
+};
+
+/** What the two ways out do with text that is not saved. */
+function unsavedWords(saving: boolean, canSave: boolean): string {
+  if (saving) {
+    return [
+      "A save is running and will still be written.",
+      ...(canSave
+        ? ["Save and leave also writes what you typed after it."]
+        : []),
+      "Discard changes throws away only what you typed after it.",
+    ].join(" ");
+  }
+  return [
+    "Your changes are not saved yet.",
+    ...(canSave ? ["Save and leave writes them."] : []),
+    "Discard changes throws them away.",
+  ].join(" ");
+}
+
 export function ConfirmLeaveDialog({
+  text,
   hardErrors,
   onSaveAndClose,
+  saving = false,
+  unanswered,
   onDiscard,
   onKeepEditing,
 }: ConfirmLeaveDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(text);
   return (
     <Dialog.Root
       open
@@ -58,7 +110,10 @@ export function ConfirmLeaveDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           {/*
             A question rather than a statement, and deliberately not the words
             the header already carries: "Unsaved changes" is the standing line
@@ -68,12 +123,32 @@ export function ConfirmLeaveDialog({
           <Dialog.Title className="text-lg font-semibold">
             Leave the editor?
           </Dialog.Title>
-          <Dialog.Description className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            {hardErrors > 0
-              ? `${String(hardErrors)} hard ${
-                  hardErrors === 1 ? "error blocks" : "errors block"
-                } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
-              : "Your changes are not saved yet. Save and leave writes them. Discard changes throws them away."}
+          <Dialog.Description
+            aria-live="polite"
+            className="mt-1 text-sm text-slate-600 dark:text-slate-300"
+          >
+            {hardErrors > 0 ? (
+              `${String(hardErrors)} hard ${
+                hardErrors === 1 ? "error blocks" : "errors block"
+              } saving, so Save and leave keeps you here with the findings. Discard changes throws them away.`
+            ) : unanswered ? (
+              // Every sentence of this question lies in the same cell, so that
+              // a refusal under it moves no button up or down. The other ones
+              // are drawn by the style sheet and are no text of the page.
+              <span className="grid *:[grid-area:1/1]">
+                <span>{UNANSWERED_WORDS[unanswered]}</span>
+                {Object.values(UNANSWERED_WORDS).map((words) => (
+                  <span
+                    key={words}
+                    aria-hidden="true"
+                    data-words={words}
+                    className="invisible before:content-[attr(data-words)]"
+                  />
+                ))}
+              </span>
+            ) : (
+              unsavedWords(saving, onSaveAndClose !== undefined)
+            )}
           </Dialog.Description>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <button
@@ -88,16 +163,25 @@ export function ConfirmLeaveDialog({
               onClick={onDiscard}
               className={BUTTON.destructive}
             >
-              Discard changes
+              {unanswered ? "Leave now" : "Discard changes"}
             </button>
-            <button
-              type="button"
-              autoFocus
-              onClick={onSaveAndClose}
-              className={BUTTON.primary}
-            >
-              Save and leave
-            </button>
+            {onSaveAndClose && (
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  // The page goes with the save, and a second Enter would
+                  // write into the text and hold it back.
+                  if (hardErrors === 0) {
+                    openerLeaves();
+                  }
+                  onSaveAndClose();
+                }}
+                className={BUTTON.primary}
+              >
+                Save and leave
+              </button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -35,6 +35,7 @@ import {
 } from "react";
 
 import type { AssetHome } from "../api/files";
+import { accountMark } from "../api/client";
 import { reportOrphanUpload } from "../uploadNotices";
 import type { UploadProblemKind } from "./attachments";
 import { attachmentUploads, uploadAttachments } from "./attachments";
@@ -148,7 +149,12 @@ export function useAttachmentUploads(
   const attach = useCallback(
     (files: File[]) => {
       const { domain, home, place, view, onSettled } = latest.current;
+      const account = accountMark();
       const onError = (message: string | null, kind?: UploadProblemKind) => {
+        // The next person in this tab is not told about these files.
+        if (account !== accountMark()) {
+          return;
+        }
         const line =
           screen === null
             ? gone.current

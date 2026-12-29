@@ -1,4 +1,5 @@
 use super::*;
+use crystalline_core::metrics::{self, Backlog};
 use crystalline_index::{ChunkTable, EmbedErrorKind, SnapshotChoice};
 use std::time::Duration;
 
@@ -28,10 +29,7 @@ impl Engine {
     /// [`Engine::registered_domain_names`], the same set collection keys on.
     pub async fn restore_overlays(&self, domain: &str) -> Result<u64> {
         if !self.registered_domain_names().contains(domain) {
-            return Err(EngineError::UnknownDomain {
-                domain: domain.to_string(),
-                registered: self.known_domain_names(),
-            });
+            return Err(self.unknown_domain_error(domain, self.known_domain_names()));
         }
         let state_dir = self.journal_state_dir()?;
         // **A domain that reviews nothing takes nothing back.** The mirror can
@@ -985,14 +983,11 @@ impl Engine {
             .filter(|(_, entry)| entry.is_virtual())
             .map(|(name, _)| (name.clone(), json!(table.canonical(name).unwrap_or(name))))
             .collect();
-        let registered: Vec<String> = self
-            .config
-            .read()
-            .unwrap()
-            .domains
-            .keys()
-            .cloned()
-            .collect();
+        // What this engine serves, a domain it took in after its start
+        // included: `status`, `doctor` and the bridge compare with it. Only
+        // the machine owner reads this report (ctl `status`), so no name is
+        // held back here.
+        let registered = self.known_domain_names();
         let mut activity = self.activity.lock().unwrap().snapshot_json();
         if let Value::Object(map) = &mut activity {
             // Both backlogs: what the embed worker still has to do (R55).
@@ -1094,11 +1089,15 @@ impl Engine {
     /// snapshot, so it is cheap enough for the daemon's self-heal tick to
     /// poll; no per-chunk scan.
     pub async fn embedding_backlog(&self) -> Result<usize> {
-        let coverage = {
-            let store = self.store.lock().await;
-            store.embedding_coverage().await?
-        };
-        Ok(coverage.backlog_for(&self.model_id))
+        let store = self.store.lock().await;
+        let left = store
+            .embedding_coverage()
+            .await?
+            .backlog_for(&self.model_id);
+        // Under the lock, so a batch stored by an embed pass is either in
+        // this number or taken off it, never both.
+        metrics::embedding_backlog(Backlog::Engram, left);
+        Ok(left)
     }
 
     /// Reflection chunks awaiting the active model (R55): the daemon tick
@@ -1106,11 +1105,14 @@ impl Engine {
     /// engram backlog. Never read by the contradiction gate or the similar
     /// wait, which wait on engram chunks only.
     pub async fn reflection_embedding_backlog(&self) -> Result<usize> {
-        let coverage = {
-            let store = self.store.lock().await;
-            store.embedding_coverage_of(ChunkTable::Reflection).await?
-        };
-        Ok(coverage.backlog_for(&self.model_id))
+        let store = self.store.lock().await;
+        let left = store
+            .embedding_coverage_of(ChunkTable::Reflection)
+            .await?
+            .backlog_for(&self.model_id);
+        // Under the lock, as in [`Engine::embedding_backlog`].
+        metrics::embedding_backlog(Backlog::Reflection, left);
+        Ok(left)
     }
 
     /// Record what the model-cache prune removed, for `ctl status`. Called once
@@ -1468,6 +1470,7 @@ impl Engine {
             return Ok(EmbedOutcome::AlreadyRunning);
         };
         let started = tokio::time::Instant::now();
+        let _measured = crate::timing::Measured::new("embed pass", None, started);
         let backlog = self.background_embed_backlog().await;
         let page_size = page_size.max(1);
         let mut embedded = 0usize;
@@ -1628,6 +1631,13 @@ impl Engine {
                     {
                         let store = self.store.lock().await;
                         store.store_embeddings_in(table, &rows, &model).await?;
+                        // Before the lock is free and before a resumed pass
+                        // reads the backlog again, which knows this batch.
+                        let kind = match table {
+                            ChunkTable::Engram => Backlog::Engram,
+                            ChunkTable::Reflection => Backlog::Reflection,
+                        };
+                        metrics::embedding_backlog_done(kind, batch.len());
                     }
                     walk.embedded += batch.len();
                     self.embed_batch_succeeded().await;
@@ -1717,14 +1727,7 @@ impl Engine {
         let _ = self.request_embed();
         match tripped {
             crate::embed_pace::Tripped::Opened { retry_in } => {
-                let provider = self
-                    .config
-                    .read()
-                    .unwrap()
-                    .embeddings
-                    .as_ref()
-                    .map(|e| e.provider.trim().to_string())
-                    .unwrap_or_else(|| "local".to_string());
+                let provider = configured_provider(&self.config.read().unwrap());
                 let pending = self.background_embed_backlog().await;
                 tracing::warn!(
                     provider = %provider,
@@ -1938,5 +1941,59 @@ mod settle_tests {
             settle_action(&SnapshotChoice::Missing, false, false),
             SettleAction::Nothing
         );
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use crystalline_index::TursoStore;
+
+    /// A provider that is never asked, since the backlog is empty.
+    struct Idle;
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for Idle {
+        async fn embed(&self, _: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+            Ok(Vec::new())
+        }
+        fn model_id(&self) -> &str {
+            "idle"
+        }
+        fn dims(&self) -> usize {
+            1
+        }
+        fn max_input_tokens(&self) -> usize {
+            128
+        }
+    }
+
+    /// A pass is a job once it holds the gate: one that is turned away, or
+    /// that has no provider, is none.
+    #[tokio::test]
+    async fn an_embed_pass_is_measured_only_once_it_has_the_gate() {
+        let recording = metrics::testing::record_all(metrics::Options { domains: false });
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            None,
+        );
+        let jobs = || recording.points("crystalline.job.duration");
+
+        engine.embed_pending().await.unwrap();
+        assert!(jobs().is_empty(), "no provider");
+
+        engine.set_provider(Arc::new(Idle));
+        let held = EmbedPass::claim(&engine.embed_gate).unwrap();
+        engine.embed_pending().await.unwrap();
+        assert!(jobs().is_empty(), "turned away");
+
+        drop(held);
+        engine.embed_pending().await.unwrap();
+        let points = jobs();
+        assert_eq!(points.len(), 1, "{points:?}");
+        assert_eq!(points[0].tags, [("job", "embed pass".to_string())]);
     }
 }

@@ -377,16 +377,35 @@ test.describe.serial("the Reflection journeys", () => {
   }) => {
     await signIn(page, USER, PASSWORD);
     await page.goto(`${HOME}/review`);
-    // Comment, answer, resolve and reopen: four entries, so the two in the
-    // middle wait behind a button.
+    // Comment, answer, resolve and reopen: four entries. Two more answers
+    // make six, so the two after the opening wait behind a button.
     const card = page
       .getByRole("main")
       .getByRole("article")
       .filter({ hasText: "Is this still true?" });
     await expect(card.getByText("Reopened", { exact: true })).toBeVisible();
+    for (const words of ["First night went well.", "Second night too."]) {
+      await card.getByRole("button", { name: "Answer", exact: true }).click();
+      await card.getByRole("textbox", { name: "Your answer" }).fill(words);
+      await card.getByRole("button", { name: "Answer", exact: true }).click();
+      await expect(card.getByText(words, { exact: true })).toBeVisible();
+      await expect(
+        card.getByRole("textbox", { name: "Your answer" }),
+      ).toHaveCount(0);
+    }
     const more = card.getByRole("button", { name: "Show 2 earlier replies" });
     await expect(more).toHaveAttribute("aria-expanded", "false");
     await expect(card.getByText("Still true.", { exact: true })).toBeHidden();
+    await expect(
+      card.getByText("Resolved: Checked with the night shift."),
+    ).toBeHidden();
+    for (const words of [
+      "Reopened",
+      "First night went well.",
+      "Second night too.",
+    ]) {
+      await expect(card.getByText(words, { exact: true })).toBeVisible();
+    }
     await more.click();
     await expect(
       card.getByRole("button", { name: "Hide 2 earlier replies" }),
@@ -396,17 +415,25 @@ test.describe.serial("the Reflection journeys", () => {
     await card.getByRole("button", { name: "Answer", exact: true }).click();
     await card
       .getByRole("textbox", { name: "Your answer" })
-      .fill("Answered from Review.");
-    await card.getByRole("button", { name: "Answer", exact: true }).click();
+      .pressSequentially("Answered from Review.");
+    // Enter makes a line, Cmd or Ctrl+Enter sends.
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("In two lines.");
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect(
-      card.getByText("Answered from Review.", { exact: true }),
+      card.getByText("Answered from Review. In two lines.", { exact: true }),
     ).toBeVisible();
+    // Seven entries now: one more reply has moved behind the button.
+    await expect(
+      card.getByRole("button", { name: "Hide 3 earlier replies" }),
+    ).toHaveAttribute("aria-expanded", "true");
     await expect(
       card.getByRole("textbox", { name: "Your answer" }),
     ).toHaveCount(0);
-    // The time still leads to the thread on its page.
+    // The card names its section, and a link leads to the thread on its page.
+    await expect(card.getByText("On Night deploys")).toBeVisible();
     await expect(
-      card.getByRole("link").filter({ hasText: /ago|just now/ }),
+      card.getByRole("link", { name: "Open on the page" }),
     ).toHaveAttribute("href", /guides\/welcome\.md#t-/);
   });
 
@@ -1021,7 +1048,7 @@ test.describe.serial("the Reflection journeys", () => {
     await search.getByRole("button", { name: "Search", exact: true }).click();
     const hit = page.getByRole("link", { name: "Welcome: Night deploys" });
     await expect(hit).toBeVisible();
-    await expect(page.getByText(/ranked by text\./)).toBeVisible();
+    await expect(page.getByText(/ranked by words\./)).toBeVisible();
     await hit.click();
     await expect(
       page.getByRole("heading", { name: "Welcome", level: 1 }),
@@ -1176,4 +1203,75 @@ test.describe.serial("the Reflection journeys", () => {
     await expect(first).toHaveAccessibleName("Thread on the page");
     await expect(first).toContainText("Who is this page for?");
   });
+});
+
+/*
+ * On its own, outside the story above: it writes its page and removes it.
+ */
+test("a link to a section lands on it below the bar, and a tick further down stays where it is", async ({
+  page,
+}) => {
+  await signIn(page, USER, PASSWORD);
+  const file = `e2e-section-link-${String(Date.now())}.md`;
+  const at = `${BASE_PATH}/api/v1/domains/${DOMAIN}/reflections/${file}`;
+  const me = await page.request.get(`${BASE_PATH}/api/v1/auth/me`);
+  const headers = {
+    "X-CSRF-Token": ((await me.json()) as { csrf: string }).csrf,
+  };
+  const lines = (count: number): string =>
+    Array.from({ length: count }, (_, n) => `Line ${String(n)}.\n`).join("\n");
+  const steps = Array.from(
+    { length: 12 },
+    (_, n) => `  S${String(n)}[Step ${String(n)}] --> S${String(n + 1)}`,
+  ).join("\n");
+  const put = await page.request.put(at, {
+    headers,
+    data: {
+      markdown: `# Section link\n\n${lines(4)}\n## The way\n\n\`\`\`mermaid\nflowchart TD\n${steps}\n\`\`\`\n\n## What to watch for\n\n${lines(40)}\n## Checks\n\n- [ ] Look at the lamp\n\n${lines(40)}`,
+      create: true,
+    },
+  });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  try {
+    const heading = page.getByRole("heading", { name: "What to watch for" });
+    const bar = page.locator("[data-app-header]");
+    const landed = () =>
+      expect
+        .poll(async () => {
+          const top = (await heading.boundingBox())?.y ?? -1;
+          const box = await bar.boundingBox();
+          return top - ((box?.y ?? 0) + (box?.height ?? 0));
+        })
+        .toBeCloseTo(7, -1);
+
+    // The id the server gave the section.
+    const id = /## What to watch for\n<!-- r:([^ ]+) -->/.exec(
+      await pageSource(page, file),
+    )?.[1];
+    expect(id).toBeDefined();
+    await page.goto(`${HOME}/${file}#s-${id ?? ""}`);
+    // The diagram above gets its height after the page is drawn.
+    const diagram = page.locator('main svg[id^="mermaid-"]').first();
+    await expect(diagram).toBeVisible();
+    await landed();
+
+    const box = page.getByRole("checkbox", { name: "Look at the lamp" });
+    await box.scrollIntoViewIfNeeded();
+    const before = await page.evaluate(() => window.scrollY);
+    await box.click();
+    await expect.poll(() => pageSource(page, file)).toContain("- [x] Look");
+    await expect(box).toBeChecked();
+    await expect(box).toBeEnabled();
+    expect(await page.evaluate(() => window.scrollY)).toBe(before);
+
+    // "On this page" puts it at the same height and marks it.
+    const entry = page
+      .getByRole("navigation", { name: "On this page" })
+      .getByRole("link", { name: "What to watch for" });
+    await entry.click();
+    await landed();
+    await expect(entry).toHaveAttribute("aria-current", "location");
+  } finally {
+    await page.request.delete(at, { headers });
+  }
 });

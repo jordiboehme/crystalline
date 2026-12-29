@@ -11,13 +11,12 @@ use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig};
 use crystalline_core::parse_engram;
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::engine::EngineError;
 use crystalline_service::params::{EditParams, WriteParams};
 use serde_json::json;
-use tokio::sync::Mutex;
 
 const MANIFEST: &str = "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n";
 
@@ -36,7 +35,12 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
     cfg.domains
         .insert("scratch".to_string(), DomainEntry::virtual_domain());
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    let engine = Arc::new(Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        None,
+    ));
     engine.sync(None).await.unwrap();
     (tmp, engine)
 }

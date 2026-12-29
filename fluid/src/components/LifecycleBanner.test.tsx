@@ -58,6 +58,23 @@ describe("the lifecycle banner", () => {
     expect(successor).toHaveAttribute("href", "/d/eng/e/beta");
   });
 
+  it("says when what replaced a superseded engram could not be read", () => {
+    banner({ status: "Superseded", successorUnread: true });
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "What replaced it could not be read.",
+    );
+  });
+
+  it("says nothing about a successor where none is implied or one is known", () => {
+    banner({ status: "archived", successorUnread: true });
+    banner({
+      status: "superseded",
+      successorUnread: true,
+      supersededBy: [{ label: "Beta", href: null, state: "pending" }],
+    });
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+
   it("links back along the supersedes chain", () => {
     banner({
       status: "archived",

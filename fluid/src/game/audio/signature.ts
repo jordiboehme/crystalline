@@ -35,8 +35,15 @@ export const ANSWER_EVERY = 48;
 /** How long the player faces an answering console before it answers (C25). */
 export const ANSWER_WAIT_MS = 1500;
 
-/** The call's notes: their gate, the gap after each, the last one's gate. */
-const CALL = { note: 0.42, gap: 0.04, last: 0.9 } as const;
+/**
+ * The call's notes, in seconds: their gate, the gap after each and the last
+ * one's gate. The light dome behind the escape hatch
+ * (`render/outside/space.ts`) lights its lamps by them.
+ */
+export const CALL_NOTE_S = 0.42;
+export const CALL_GAP_S = 0.04;
+export const CALL_LAST_S = 0.9;
+const CALL = { note: CALL_NOTE_S, gap: CALL_GAP_S, last: CALL_LAST_S } as const;
 
 /**
  * The response's notes, and the pause before it. The plan had 0.55 s

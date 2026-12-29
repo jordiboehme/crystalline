@@ -34,7 +34,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AssetHome, AttachmentRow } from "../api/files";
 import { assetRefsIn } from "../editor/imageFormat";
 import { formatBytes } from "../format";
-import { BUTTON, Chip, FOCUS_RING, IconButton, RAIL_LABEL } from "./primitives";
+import {
+  BUTTON,
+  Chip,
+  FOCUS_RING,
+  IconButton,
+  RAIL_LABEL,
+  waiting,
+} from "./primitives";
 import { useEngramAssetHome } from "./useEngramAssetHome";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
@@ -59,7 +66,8 @@ export interface AttachmentsSectionProps {
    */
   canReplace?: boolean;
   /** Opens the owner's move dialog for a stored path. Absent, no Move. */
-  onMove?: ((path: string) => void) | undefined;
+  onMove?:
+    ((path: string, opener: RefObject<HTMLElement | null>) => void) | undefined;
   /** Called after a file is removed, for whatever else the owner refreshes. */
   onRemoved?: (path: string) => void;
 }
@@ -146,6 +154,8 @@ export function AttachmentsSection({
   });
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false);
+  /** `busy` before it is drawn, for a second press in that moment. */
+  const running = useRef(false);
   const [failure, setFailure] = useState<Error | string | null>(null);
   /** The row buttons that open a question, by {@link openerKey}. */
   const openers = useRef(new Map<string, HTMLButtonElement>());
@@ -187,6 +197,8 @@ export function AttachmentsSection({
 
   /** Runs the answered question; a failure is the server's sentence. */
   const settle = (question: Asking) => {
+    if (busy || running.current) return;
+    running.current = true;
     void (async () => {
       setBusy(true);
       setFailure(null);
@@ -207,6 +219,7 @@ export function AttachmentsSection({
       } catch (cause) {
         setFailure(cause instanceof Error ? cause : String(cause));
       } finally {
+        running.current = false;
         setBusy(false);
       }
     })();
@@ -233,6 +246,12 @@ export function AttachmentsSection({
       >
         Attachments
       </h2>
+      {attachments.error && (
+        <ProblemNotice
+          error={attachments.error}
+          message="The attachments could not be read."
+        />
+      )}
       {failure !== null && (
         <ProblemNotice
           error={failure}
@@ -305,9 +324,9 @@ export function AttachmentsSection({
                       <IconButton
                         label={`Move ${name}`}
                         icon={FolderInput}
-                        onClick={() => {
+                        onClick={(event) => {
                           setFailure(null);
-                          onMove(path);
+                          onMove(path, { current: event.currentTarget });
                         }}
                       />
                     )}
@@ -348,7 +367,7 @@ export function AttachmentsSection({
                           ? BUTTON.destructive
                           : BUTTON.primary
                       }
-                      disabled={busy}
+                      {...waiting(busy)}
                       onClick={() => {
                         settle(asking);
                       }}
@@ -358,8 +377,9 @@ export function AttachmentsSection({
                     <button
                       type="button"
                       className={BUTTON.ghost}
-                      disabled={busy}
+                      {...waiting(busy)}
                       onClick={() => {
+                        if (busy) return;
                         focusAfter.current = {
                           kind: "opener",
                           key: openerKey(asking.kind, asking.path),

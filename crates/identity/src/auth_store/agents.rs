@@ -18,7 +18,11 @@
 //! still shows it. An agent holds at most [`AGENT_LIVE_TOKENS_MAX`] live
 //! tokens at once: enough to roll one over without a gap, and no more.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, anyhow};
+use crystalline_core::automation::Loop;
+use crystalline_core::metrics;
 use crystalline_core::time::{self, Stamp};
 use turso::Value;
 
@@ -68,6 +72,10 @@ pub const AGENT_LIVE_TOKENS_MAX: i64 = 2;
 /// `crystalline doctor`, `<loop> status` and `<loop> run` warn in that
 /// window, so a runner's token is replaced before its runs are refused.
 pub const AGENT_TOKEN_WARN_SECS: i64 = 14 * 86_400;
+
+/// How long the read of the agents for the metrics may hold back the answer
+/// to a removal, and the store's guard with it.
+const TELL_RUNNERS_WAIT: Duration = Duration::from_secs(2);
 
 /// The seconds left of a token that ends at `expires_at` (RFC 3339) as of
 /// `now`: negative once it ended, `None` when the time does not read.
@@ -285,10 +293,28 @@ fn agent_from_row(row: &AuthRow) -> Result<Agent> {
         loops,
         created_at: cell_text(row, 3).unwrap_or_default(),
         created_by: cell_text(row, 4).unwrap_or_default(),
-        disabled: matches!(row.get_value(5), Ok(Value::Integer(n)) if n != 0),
+        disabled: disabled_at(row, 5),
         tokens: Vec::new(),
         name,
     })
+}
+
+/// Whether the `disabled` column at `column` is set.
+fn disabled_at(row: &AuthRow, column: usize) -> bool {
+    matches!(row.get_value(column), Ok(Value::Integer(n)) if n != 0)
+}
+
+/// Tell the metrics which loops have an agent, from the loops and the
+/// disabled flag of every agent. A disabled one opens nothing, so its runner
+/// cannot ask and nobody waits for it.
+fn tell_loops(agents: impl Iterator<Item = (AgentLoops, bool)>) {
+    let (mut reflect, mut evolve) = (false, false);
+    for (loops, disabled) in agents {
+        reflect |= !disabled && loops.reflect();
+        evolve |= !disabled && loops.evolve();
+    }
+    metrics::loop_has_agent(Loop::Reflect, reflect);
+    metrics::loop_has_agent(Loop::Evolve, evolve);
 }
 
 const TOKEN_COLUMNS: &str = "id, agent, label, created_at, expires_at, last_used, revoked_at";
@@ -466,6 +492,14 @@ impl AuthStore {
         }
         .await;
         let issued = self.db.finish(result).await?;
+        // The metrics hear of the new agent, which needs no read. Still under
+        // the guard, so two changes are told in their order.
+        if loops.reflect() {
+            metrics::loop_has_agent(Loop::Reflect, true);
+        }
+        if loops.evolve() {
+            metrics::loop_has_agent(Loop::Evolve, true);
+        }
         let agent = Agent {
             name,
             display,
@@ -652,10 +686,37 @@ impl AuthStore {
             Ok(())
         }
         .await;
-        self.db.finish(result).await
+        self.db.finish(result).await?;
+        self.tell_runners().await;
+        Ok(())
     }
 
-    /// Every agent with its tokens, by name.
+    /// Tell the metrics which loops still have an agent, after one was
+    /// removed. The change is made and answered whatever happens here: a read
+    /// that fails or takes longer than [`TELL_RUNNERS_WAIT`] leaves the
+    /// metrics as they are, and the next listing or question tells them. The
+    /// caller holds the guard, so two changes are told in their order.
+    pub(super) async fn tell_runners(&self) {
+        if !metrics::on() {
+            return;
+        }
+        let read = self.db.query("SELECT loops, disabled FROM agents", vec![]);
+        match tokio::time::timeout(TELL_RUNNERS_WAIT, read).await {
+            // Loops this binary does not know open nothing here either.
+            Ok(Ok(rows)) => tell_loops(rows.iter().filter_map(|row| {
+                let loops = AgentLoops::parse(&cell_text(row, 0).unwrap_or_default())?;
+                Some((loops, disabled_at(row, 1)))
+            })),
+            Ok(Err(e)) => {
+                tracing::debug!("the agents could not be read for the metrics: {e:#}");
+            }
+            Err(_) => tracing::debug!("reading the agents for the metrics took too long"),
+        }
+    }
+
+    /// Every agent with its tokens, by name. The metrics learn from it which
+    /// loops have an agent, so an agent the command line added or removed
+    /// beside this process shows there too.
     pub async fn agents(&self) -> Result<Vec<Agent>> {
         self.agents_where(None).await
     }
@@ -698,6 +759,7 @@ impl AuthStore {
                 ],
             )
             .await?;
+        self.tell_runners().await;
         Ok(())
     }
 
@@ -726,8 +788,13 @@ impl AuthStore {
 
     /// The agents (all, or the one named) with their tokens.
     async fn agents_where(&self, name: Option<&str>) -> Result<Vec<Agent>> {
-        let now = time::now().unix_seconds();
         let _guard = self.lock().await;
+        self.agents_locked(name).await
+    }
+
+    /// [`AuthStore::agents_where`] for a caller that holds the guard.
+    async fn agents_locked(&self, name: Option<&str>) -> Result<Vec<Agent>> {
+        let now = time::now().unix_seconds();
         let (agent_sql, token_sql, params) = match name {
             Some(name) => (
                 format!("SELECT {AGENT_COLUMNS} FROM agents WHERE name = ?1"),
@@ -765,6 +832,9 @@ impl AuthStore {
             {
                 owner.tokens.push(token);
             }
+        }
+        if name.is_none() && metrics::on() {
+            tell_loops(agents.iter().map(|agent| (agent.loops, agent.disabled)));
         }
         Ok(agents)
     }

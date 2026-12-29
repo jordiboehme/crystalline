@@ -183,6 +183,12 @@ describe("registering a domain", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "notes" }),
     ).toBeVisible();
+    // The new page has the focus, not the button in the sidebar.
+    // Radix asks for the focus in a timer after the dialog has gone.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(screen.getByRole("main")).toHaveFocus();
     // And the listing every screen reads is read again, so the sidebar holds
     // what was just registered.
     await waitFor(() => {
@@ -550,7 +556,7 @@ describe("registering a domain", () => {
     expect(screen.queryByRole("button", { name: "New domain" })).toBeNull();
     await userEvent.keyboard("{Meta>}k{/Meta}");
     await screen.findByRole("option", { name: /keyboard shortcuts/i });
-    expect(screen.queryByRole("option", { name: /create domain/i })).toBeNull();
+    expect(screen.queryByRole("option", { name: "New domain" })).toBeNull();
   });
 
   it("offers the palette entry to an admin", async () => {
@@ -560,7 +566,7 @@ describe("registering a domain", () => {
 
     await userEvent.keyboard("{Meta>}k{/Meta}");
     await userEvent.click(
-      await screen.findByRole("option", { name: /create domain/i }),
+      await screen.findByRole("option", { name: "New domain" }),
     );
 
     expect(
@@ -928,6 +934,79 @@ describe("previewing a repository's declared name", () => {
     expect(sentBody("/domains", "POST")).toEqual({
       mode: "github",
       repo: "acme/kb",
+    });
+  });
+});
+
+describe("the focus after the dialog", () => {
+  /** Press Enter on `opener`, close the dialog with Escape. */
+  async function openAndEscape(opener: HTMLElement): Promise<void> {
+    opener.focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: /new domain/i });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: /new domain/i })).toBeNull();
+  }
+
+  it("Escape gives the focus back to what opened it: the sidebar", async () => {
+    serveAs("admin");
+    renderApp("/admin/users");
+    const sidebar = within(
+      await screen.findByRole("navigation", { name: "Domains" }),
+    );
+    const opener = await sidebar.findByRole("button", { name: "New domain" });
+    await openAndEscape(opener);
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+
+  it("Escape gives the focus back to what opened it: the home screen", async () => {
+    serveAs("admin");
+    renderApp("/");
+    const opener = await within(await screen.findByRole("main")).findByRole(
+      "button",
+      { name: "New domain" },
+    );
+    await openAndEscape(opener);
+    await waitFor(() => {
+      expect(opener).toHaveFocus();
+    });
+  });
+
+  it("Escape gives the focus back to the switcher when its menu opened it", async () => {
+    serveAs("admin");
+    renderApp("/admin/users");
+    const trigger = await screen.findByRole("button", {
+      name: "All domains, switch domain",
+    });
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await openAndEscape(
+      await screen.findByRole("menuitem", { name: "New domain" }),
+    );
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+  });
+
+  it("Escape gives the focus back to where the palette was opened", async () => {
+    serveAs("admin");
+    renderApp("/");
+    const before = await within(await screen.findByRole("main")).findByRole(
+      "button",
+      { name: "New domain" },
+    );
+    before.focus();
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    await userEvent.click(
+      await screen.findByRole("option", { name: "New domain" }),
+    );
+    await screen.findByRole("dialog", { name: /new domain/i });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(before).toHaveFocus();
     });
   });
 });

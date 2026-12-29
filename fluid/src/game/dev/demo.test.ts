@@ -112,14 +112,14 @@ describe("roomWithForcedCurio", () => {
   // here. Its `engineering` dressing does draw a service trolley, though,
   // whose deck top hosts both under-desk kinds now. The two computers are
   // as wide as the laptop, so they find no host either, and the soot puffs
-  // stand only at floor level, which the trolley's deck is not. The report
-  // sheets and the radio set (0.25.1) are too wide for a desk end as well.
+  // stand only at floor level, which the trolley's deck is not. The radio
+  // set (0.25.1) is too wide for a desk end as well; so are the report
+  // sheets, which lie on the lab bench the room draws (GAME_VERSION 5).
   const NO_HOST_IN_WORKSHOP: readonly string[] = [
     "beige-laptop",
     "breadbin-computer",
     "slim-computer",
     "soot-puffs",
-    "report-sheets",
     "radio-set",
   ];
 
@@ -147,12 +147,14 @@ describe("roomWithForcedCurio", () => {
 });
 
 describe("roomWithForcedProp", () => {
-  it("forces every rare kind into the canned workshop, and leaves its heroes alone (2.6d C20, Review Focus 5)", () => {
+  it("forces every rare kind into a workshop, and leaves its heroes alone (2.6d C20, Review Focus 5)", () => {
     // Mutation caught: a forced draw that never reaches the rare step, or
-    // the mark forced without its take.
-    const base = generateRoom(CANNED_WORKSHOP);
+    // the mark forced without its take. The canned workshop itself has no
+    // place for the tower beside a desk (GAME_VERSION 5).
+    const place = { ...CANNED_WORKSHOP, permalink: "pipe-shop-0" };
+    const base = generateRoom(place);
     for (const kind of RARE_PROP_KINDS) {
-      const { room, placed } = roomWithForcedProp(CANNED_WORKSHOP, kind);
+      const { room, placed } = roomWithForcedProp(place, kind);
       expect(placed, kind).toBe(kind);
       expect(
         room.props.filter((p) => p.kind === kind),
@@ -174,7 +176,7 @@ describe("roomWithForcedProp", () => {
 describe("the neighbours in the seams (2.6f C9)", () => {
   it("lands a forced kind that a neighbour draws, and keeps the room's own skip in the seams (Review Focus 5)", () => {
     // A neighbour of the workshop draws the flying cloud raw (GAME_VERSION
-    // 4), so the workshop's own pick skips it; the forced seam must not.
+    // 5), so the workshop's own pick skips it; the forced seam must not.
     // Mutation caught: a forced draw reading near, or a seam placing the
     // curios again without the room's near.
     expect(nearFor(CANNED_WORKSHOP).heroes.has("flying-cloud")).toBe(true);
@@ -183,7 +185,10 @@ describe("the neighbours in the seams (2.6f C9)", () => {
     // `placed` reads only that a hero landed, so the kind is checked too.
     expect(cloud.room.heroes.map((h) => h.kind)).toEqual(["flying-cloud"]);
     // A lower-seeded hatch whose room draws the radar raw.
-    const mine = roomSeed("station", "pipe-shop");
+    // The workshop is the first reseeded one that draws a radar itself
+    // (GAME_VERSION 5).
+    const shop = { ...CANNED_WORKSHOP, permalink: "pipe-shop-1" };
+    const mine = roomSeed("station", shop.permalink);
     let below: string | null = null;
     for (let i = 0; i < 50000 && below === null; i++) {
       const p = `radar-${String(i)}`;
@@ -196,7 +201,7 @@ describe("the neighbours in the seams (2.6f C9)", () => {
     }
     if (below === null) throw new Error("no lower radar neighbour in 50000");
     const place: PlaceInput = {
-      ...CANNED_WORKSHOP,
+      ...shop,
       inbound: [
         ...CANNED_WORKSHOP.inbound,
         {

@@ -415,6 +415,23 @@ pub fn registry() -> Vec<HotStatement> {
             postgres_must_seek: &[],
         },
         HotStatement {
+            // Asked with every domain listing of the JSON API: one seek per
+            // domain, never a pass over the engrams.
+            issued_by: "Store::domains_with_manifest",
+            turso: || crystalline_index::DOMAINS_WITH_MANIFEST_SQL.to_string(),
+            #[cfg(feature = "postgres")]
+            postgres: || crystalline_index::DOMAINS_WITH_MANIFEST_SQL.to_string(),
+            literals: &[],
+            #[cfg(feature = "postgres")]
+            literals_pg: None,
+            scan_expected: &[],
+            #[cfg(feature = "postgres")]
+            scan_expected_pg: None,
+            turso_must_seek: &[],
+            #[cfg(feature = "postgres")]
+            postgres_must_seek: &[],
+        },
+        HotStatement {
             // Asked after every change under `reflections/`, by the check
             // that the rows follow the Reflection's mode: one seek of the
             // domain's reflection rows, stopped at the first.

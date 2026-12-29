@@ -170,10 +170,11 @@ pub(crate) struct SwitchFacts {
     /// Paths under `reflections/` the team's copy still holds (the origin
     /// base snapshot), sorted. Empty for a domain with no origin.
     pub team_copy: Vec<String>,
-    /// The origin base snapshot that exists but cannot be read, with why:
-    /// it may hold files under `reflections/`, so the switch-on is refused
-    /// (fail closed, as the pending check fails).
-    pub team_copy_unreadable: Option<String>,
+    /// The origin base snapshot exists but cannot be read: it may hold files
+    /// under `reflections/`, so the switch-on is refused (fail closed, as the
+    /// pending check fails). Where it is and why goes to the log only: a web
+    /// client, an agent and a co-editing room read the refusal.
+    pub team_copy_unreadable: bool,
 }
 
 /// How a page move onto a taken target ends its refusal, so a surface can
@@ -279,10 +280,11 @@ pub(crate) fn screen_switch(before: &str, after: &str, facts: &SwitchFacts) -> R
             held.join(". ")
         )));
     }
-    if let Some(snapshot) = &facts.team_copy_unreadable {
-        return Err(EngineError::Invalid(format!(
-            "the record of the team's copy of this domain cannot be read ({snapshot}), so it is unknown whether the team's copy still holds files in reflections/. Repair or remove that record (the next pull writes it again), then switch Reflection on"
-        )));
+    if facts.team_copy_unreadable {
+        return Err(EngineError::Invalid(
+            "the server cannot read its record of the team's copy of this domain, so it is unknown whether the team's copy still holds files in reflections/. Ask whoever runs this server to repair or remove that record (the next pull writes it again), then switch Reflection on"
+                .to_string(),
+        ));
     }
     if !facts.team_copy.is_empty() {
         return Err(EngineError::Invalid(format!(
@@ -575,9 +577,13 @@ impl Engine {
         // The base snapshot is read for a domain with an origin only, and a
         // missing or unreadable one holds nothing.
         let mut team_copy: Vec<String> = Vec::new();
-        let mut team_copy_unreadable = None;
+        let mut team_copy_unreadable = false;
         if origin && let Ok(dir) = self.origin_state_dir(domain) {
-            match crystalline_remote::state::OriginState::load(&dir) {
+            let loaded = crystalline_remote::state::OriginState::load(&dir);
+            if loaded.is_ok() {
+                self.team_record_failures.succeeded(domain);
+            }
+            match loaded {
                 Ok(Some(state)) => {
                     team_copy = state
                         .files
@@ -589,7 +595,16 @@ impl Engine {
                 }
                 // No snapshot yet: the team's copy was never pulled here.
                 Ok(None) => {}
-                Err(e) => team_copy_unreadable = Some(format!("{}: {e}", dir.display())),
+                // Through a watch: a room asks again every few seconds while
+                // the switch stands in its text.
+                Err(e) => {
+                    self.team_record_failures.failed(
+                        domain,
+                        &format!("{}: {e}", dir.join("state.json").display()),
+                        std::time::Instant::now(),
+                    );
+                    team_copy_unreadable = true;
+                }
             }
         }
         Ok(SwitchFacts {

@@ -648,6 +648,21 @@ export interface Curio {
 }
 
 /**
+ * The escape hatch of a room, at most one, in about one generated room in
+ * fifteen (`placeEscape` in `escape.ts`): a small round hatch on a wall
+ * edge nothing else uses. It is no fixture, since it leads nowhere and
+ * stands for nothing in the engram. `slot` is its wall edge. `variant` 1
+ * carries the six numbers inside the lid. `outside` is what lies behind it,
+ * an index into `OUTSIDE_IDS`. `seed` is the hatch's own seed.
+ */
+export interface EscapeHatch {
+  slot: WallSlot;
+  variant: 0 | 1;
+  outside: number;
+  seed: number;
+}
+
+/**
  * A rectangle of cells, `x1` and `y1` exclusive, in grid coordinates (the
  * same convention as a light zone).
  */
@@ -917,6 +932,13 @@ export interface RoomSpec {
    * last, after the dressing. They never collide and move nothing.
    */
   curios: Curio[];
+  /**
+   * The escape hatch, absent in most rooms and in every room with a lift
+   * or a front door: a bridge, a deck, a hangar, the airlock and the
+   * console room. Placed after the curios and before the finish, the
+   * goldens' key order.
+   */
+  escape?: EscapeHatch;
   /**
    * The room's finish (`finishFor` in `finish.ts`, 2.7 C8, C11): its
    * accent and the wall pattern of its hall, each overflow bay and its

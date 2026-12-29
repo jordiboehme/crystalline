@@ -37,7 +37,7 @@ Exit codes, so a shell `if` reads naturally:
 | `status` | something is due, or `--no-counts` | nothing is due | an error |
 | `run` | the run is done or stopped at its item cap | nothing is due, or a run already holds the lease | the run failed, or an error |
 
-A scheduler reads every code that is not 0 as a failed job. The Kubernetes and GitHub examples use a small wrapper, [`examples/kubernetes/crystalline-loop.sh`](../examples/kubernetes/crystalline-loop.sh), that turns 1 into 0 and passes SIGTERM on to the run.
+A scheduler reads every code that is not 0 as a failed job. The Kubernetes and GitHub examples use a small wrapper, [`examples/runner/crystalline-loop.sh`](../examples/runner/crystalline-loop.sh), that turns 1 into 0 and passes SIGTERM on to the run.
 
 ### A frequent poll
 
@@ -99,7 +99,7 @@ The command prints the agent's first token once: `cag_` and 64 hex characters. O
 
 `--json` prints the answer as one object, the token included where one is issued. An admin can do the same over the JSON API under `/api/v1/agents`. Names of agents and accounts share one list: a name an account holds cannot be an agent's, and the other way round. No new account or agent may have a name that starts with `agent:`.
 
-To change a token before it expires, issue a second one with `crystalline agents token`, put it in the runner's secret, then revoke the old one with `crystalline agents revoke`. An expired or revoked token gets the same `401` as any wrong token. Two weeks before a token ends, Crystalline warns: `crystalline doctor` names each live agent token that ends within 14 days and each agent with no live token (whether `auth.mcp` is on or off), `automation_status` tells an agent `token_id`, `token_expires_at` and `token_expires_in_secs` of the token it called with (on the server's clock; an account gets none of it), and `crystalline <loop> status` and `crystalline <loop> run` with an agent token print a warning line on stderr.
+To change a token before it expires, issue a second one with `crystalline agents token`, put it in the runner's secret, then revoke the old one with `crystalline agents revoke`. An expired or revoked token gets the same `401` as any wrong token. Two weeks before a token ends, Crystalline warns: `crystalline doctor` names each live agent token that ends within 14 days and each agent with no live token (whether `auth.mcp` is on or off), `automation_status` tells an agent `token_id`, `token_expires_at` and `token_expires_in_secs` of the token it called with (on the server's clock; an account gets none of it), and `crystalline <loop> status`, `run` and `watch` with an agent token print a warning line on stderr, `watch` at most once a day.
 
 What an agent of the loops may do:
 
@@ -134,7 +134,7 @@ To move such a runner to an agent of the loops:
 
 `status` without `--domain` shows only the domains the token may run the loop on.
 
-Reflect runs on one instance per domain, the domain's Reflection home (see [One home, one backup](reflection.md#one-home-one-backup)). Evolve on a team domain runs on the domain's evolve home: the instance whose `service.public_url` is the MANIFEST's `evolve_home`. The first scheduled evolve run at an instance with a `service.public_url` claims it, and its pull request carries the line (see [One evolve runner per team domain](teams.md#one-evolve-runner-per-team-domain)). Every other clone shows `runs on <home>` and is never due, and `run` refuses there. Until an instance claims the home, every clone may run evolve; the run says so, and `crystalline doctor` warns. On PostgreSQL only the active instance runs evolve (see [Run on PostgreSQL](deployment.md#run-on-postgresql)). A standby runs nothing until it takes over. After a takeover the new owner is asked for the home as before; if the home names another address than the owner has, nobody runs, so give the owner the home's `service.public_url` or move the home. A local domain has no evolve home: without a PostgreSQL database every instance with its own copy of it may run evolve.
+Reflect runs on one instance per domain, the domain's Reflection home (see [One home, one backup](reflection.md#one-home-one-backup)). Evolve on a team domain runs on the domain's evolve home: the instance whose `service.public_url` is the MANIFEST's `evolve_home`. The first scheduled evolve run at an instance with a `service.public_url` claims it, and its pull request carries the line (see [One evolve runner per team domain](teams.md#one-evolve-runner-per-team-domain)). Every other clone shows `runs on <home>` and is never due, and `run` refuses there. Until an instance claims the home, every clone may run evolve; the run says so, and `crystalline doctor` warns. On PostgreSQL only the active instance runs evolve (see [Run on PostgreSQL](deployment.md#run-on-postgresql)). A standby runs nothing until it takes over. After a takeover the new owner is asked for the home as before; if the home names another address than the owner has, nobody runs, so give the owner the home's `service.public_url` or [move the home](teams.md#one-evolve-runner-per-team-domain). A local domain has no evolve home: without a PostgreSQL database every instance with its own copy of it may run evolve.
 
 A run names its loop to the server (`--loop` locally, the header `X-Crystalline-Run-Loop` with `reflect` or `evolve` over HTTP, beside `X-Crystalline-Run-Domain`). `crystalline <loop> run` sends both. The loop binds the session: a write is noted only in that loop's lease, so a reflect run and an evolve run of one agent or one account on one domain never carry each other's writes. An agent that runs one loop is bound to it without the header. An agent with both loops and no header is noted by the path it writes: a file under `reflections/` in the reflect lease, everything else in the evolve lease, or in the reflect lease when that is the only one it holds on the domain. For an agent, a header that names no loop, or a loop the agent does not run, refuses every tool call of the session, every resource read but a skill, and every prompt; the handshake and the lists still answer. Outside a run, and with such a header, the handshake names no domain. For an account the header only narrows: a valid one binds, any other value is ignored. Custom automation for an account that names no loop has its writes noted in every lease the account holds on that domain, so give its reflect runner and its evolve runner separate tokens, or each pull request would carry the other run's writes.
 
@@ -147,7 +147,7 @@ The shipped prompts (`crystalline <loop> prompt` prints them) tell the agent tha
 - Reflect writes every page for people with the `crystalline-presentation` skill, read with the `skills` tool when it is not loaded: short plain sentences, every term explained and the shape of the content shown. The PACT's `## Presentation` wins over the skill. A section built from tentative engrams shows a status chip such as `:status[Proposed]{purple}`. A chip is text, so it stays on a page whose PACT allows only plain text and tables, unless the PACT says no chips.
 - Before its first engram change (`write_engram`, `edit_engram`, `split_engram`) a reflect run reads the `crystalline-capture` skill with the `skills` tool, so a person's change lands in engrams without a duplicate and with the right links. A run that changes no engram does not read it, and the skill does not ask the run to store insights of its own. The prompt leaves this rule out where the server does not serve the `skills` tool, and for an agent with only the reflect loop, which changes no engram. Such an agent is told to answer feedback in a thread or to settle it as kept.
 - Stop at the item cap. What it did not reach stays due for the next run.
-- End with a fixed summary block: `Done: <n>`, `Left for a person: <n>`, `Errors: <n>` and a few lines that name each item it left and why. The prompt asks the agent to name no people there, since the summary becomes the text of the pull request. The model does not always follow it, so a name or a login can still stand in the summary and in the engrams a run writes.
+- End with a fixed summary block: `Done: <n>`, `Left for a person: <n>`, `Errors: <n>` and a few lines that name each item it left and why. The prompt asks the agent to name no people there, since the summary becomes the text of the pull request, and to write into engrams what is true now and not who said it. A name that an engram already holds stays, unless the fact itself changed. A model can still miss this, so read the summary before you merge.
 - Reflect works the queue. It reads every page of it (`page` 1, then the next while `total` is larger than the items seen) before it stops, and reads again from `page` 1 after it worked them. Evolve pages through its findings the same way. A page whose freshness ran out comes as a `stale` item: the agent brings it in line with its pacts and records `write_reflection` action `reconciled`, the owned pages first and the owner last (see [Pages that keep themselves current](reflection.md#pages-that-keep-themselves-current)). Evolve asks `evolve_engrams` for `mechanical` findings only and never touches a `judgment` finding.
 - A tool answer that says the domain was renamed in its MANIFEST is left for a person and named in the summary.
 
@@ -176,7 +176,7 @@ It answers the prompt as a run of this server starts its agent with, filled in f
 
 - `max_items` is a whole number from 0 to 4294967295. Without it the cap is 20, as for `run`.
 - `disallowed_tools` are the bare MCP tool names, in order. Give exactly these to the agent's harness as the tools it may not call (for Claude Code `--disallowedTools`, with the `mcp__<server>__` prefix).
-- `checksum` is `sha256:` and the lowercase hex SHA-256 of the prompt's UTF-8 bytes, one NUL byte, then the tool names joined by a line feed, with nothing after the last one. In JavaScript: `prompt + "\0" + disallowed_tools.join("\n")`. A change to the prompt or to the tools changes it, and `version` is not part of it. A runner that adds its own rules on top can keep the last checksum and stop for a person when it changes. The prompt is filled in for the domain and the cap, so the checksum differs per domain and cap. 0.35.0 changed the reflect prompt (the reconcile of `stale` pages and the rules for pact text and page settings), so every reflect checksum changed with it. 0.35.1 changes it again (pages written for people with `crystalline-presentation`, and a status chip for a section built from tentative engrams). 0.37.0 changes it again (a page a person marked not fresh is reconciled without the shortcut). 0.38.0 changes it again (the run asks for `stale` pages itself). 0.41.0 changes it again (the capture skill before the first engram change, and no names of people in the summary, which changes every evolve checksum too), and an agent with only the reflect loop gets the reflect prompt without that rule and without the advice to take feedback into the engrams, so its checksum differs from that of an agent with both loops.
+- `checksum` is `sha256:` and the lowercase hex SHA-256 of the prompt's UTF-8 bytes, one NUL byte, then the tool names joined by a line feed, with nothing after the last one. In JavaScript: `prompt + "\0" + disallowed_tools.join("\n")`. A change to the prompt or to the tools changes it, and `version` is not part of it. A runner that adds its own rules on top can keep the last checksum and stop for a person when it changes. The prompt is filled in for the domain and the cap, so the checksum differs per domain and cap. 0.35.0 changed the reflect prompt (the reconcile of `stale` pages and the rules for pact text and page settings), so every reflect checksum changed with it. 0.35.1 changes it again (pages written for people with `crystalline-presentation`, and a status chip for a section built from tentative engrams). 0.37.0 changes it again (a page a person marked not fresh is reconciled without the shortcut). 0.38.0 changes it again (the run asks for `stale` pages itself). 0.41.0 changes it again (the capture skill before the first engram change, and no names of people in the summary, which changes every evolve checksum too), and an agent with only the reflect loop gets the reflect prompt without that rule and without the advice to take feedback into the engrams, so its checksum differs from that of an agent with both loops. 0.42.0 changes both prompts again (no names of people in the summary and in the engrams a run writes).
 - The rights are those of `automation_status` for that loop and domain: a token that may not run the loop there is refused, and a domain it may not see is answered as an unknown one. An agent token may ask for the prompt outside a run.
 
 The prompt starts by calling the `skills` tool. Where the server does not serve it (`skills.serve: false`, or `CRYSTALLINE_SKILLS_SERVE=false`), that sentence becomes "Your skills are already loaded" with the skills it names, and the runner hands the skills to its agent in another way (`crystalline <loop> run` appends them to the agent's system prompt, see [What `run` starts](#what-run-starts)). `skills_loaded: true` asks for that sentence on any server, and `skills_loaded: false` asks for the call to the `skills` tool. `crystalline <loop> run` takes its prompt and the forbidden tools from the server the same way, so a run against a newer server never misses a tool it forbids. Only a server older than the verb, which does not know it, makes the run fall back to the prompt and the list of its own binary; any other refusal ends the run with its error before it takes the lease. `--dry-run` asks too and shows the server's list.
@@ -220,9 +220,72 @@ Each domain has one lease per loop. A reflect lease and an evolve lease never bl
 
 The lease token is a bearer secret. Whoever holds it can renew, share and record for that lease. Keep it out of logs.
 
-A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), for a failed run its `failure_kind`, the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB and the pull request. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
+A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), for a failed run its `failure_kind`, the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB, the pull request and what the run used. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
+
+A runner can say what the run used, so that `status` and the [metrics](deployment.md#what-do-the-loops-do-and-what-do-they-cost) can show tokens and cost. It adds the list `usage` to the `report` it sends with `automation_run_record`, with one entry per model. `token` is the lease token that `automation_lease_take` gave back. This is the whole body of the request to `POST /api/v1/ctl`:
+
+```json
+{
+  "v": 1,
+  "cmd": "automation_run_record",
+  "loop": "reflect",
+  "domain": "eng",
+  "token": "the-lease-token",
+  "report": {
+    "started_at": "2026-10-22T06:00:00Z",
+    "outcome": "done",
+    "done": 4,
+    "summary": "Answered four threads.",
+    "usage": [
+      {
+        "model": "claude-sonnet-5-6",
+        "input": 300,
+        "output": 1200,
+        "cache_read": 60000,
+        "cache_write": 8000,
+        "cost_microusd": 12346,
+        "billing": "api"
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `model` | The model id. Needed in every entry. |
+| `input` | Input tokens, without the cached ones. |
+| `output` | Output tokens. |
+| `cache_read` | Tokens read from the cache. |
+| `cache_write` | Tokens written to the cache. |
+| `cost_microusd` | The cost in millionths of a US dollar. 12346 is 0.012346 dollars. |
+| `billing` | `api` when every call is paid. `plan` when the run used a subscription, so the cost is only the list price. |
+
+- The numbers are whole numbers from 0. Leave a field out when you do not know it. Do not send 0 for it.
+- `usage` is optional. A server before 0.42.0 ignores it, and a runner that does not send it keeps working.
+- A wrong value never loses the run record. The server leaves out only that field and writes one warning to its log with the names of the fields. An entry without a `model` is left out as a whole. Only the first 20 entries are kept.
+- A model id may have letters, digits, `.`, `_`, `:` and `-`, at most 128 characters. Every other id is stored as `other`. This includes an AWS address (`arn:aws:...`) and an id with a run of exactly 12 digits, because both can hold an account number.
+- An `expired` run has no usage, because its runner never reported.
+- `automation_status` and `automation_runs` show the list for a run that has one. The JSON API shows it as `usage` in `last_run`, only to someone who may run the loop. For everyone else it is `null`. For a run without usage it is `[]`.
+
+`crystalline <loop> run` and `watch` fill `usage` by themselves. Claude Code names the tokens and an estimated cost per model at the end of a session, and the runner puts them into the record:
+
+- The cost is Claude Code's estimate from list prices. It is not a bill. On a subscription nobody pays it.
+- When Claude Code does not name a number, it is left out. A run that was stopped before Claude Code named any has no usage.
+- When several entries of one model are added up and one of them does not name a number, that number is left out for the model.
+- The runner looks at which login variables are set to decide `billing`. It never prints or logs them. An empty variable counts as not set.
+
+| Login variables | `billing` |
+|---|---|
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or a cloud provider such as `CLAUDE_CODE_USE_BEDROCK` | `api`, also when `CLAUDE_CODE_OAUTH_TOKEN` is set, because Claude Code then does not use the subscription |
+| only `CLAUDE_CODE_OAUTH_TOKEN` | `plan` |
+| none | left out. The run record keeps the cost, but the metrics leave it out, because nobody said how it is paid. They still count the tokens |
+
+The last row is a machine where a person signed in with `/login`. The runner cannot tell there if the login is a subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) when the runs should count as `plan`.
 
 After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also while the loop is held after two runs that wrote without finishing.
+
+When Claude Code says why a session failed, the recorded summary ends with `Claude Code said:` and that message, on one line and cut to 300 bytes. At a plan limit Claude Code ends with an error such as `You've hit your session limit · resets 3:45pm`. The run is recorded as failed with that sentence, and the loop waits 5 minutes up to 6 hours as after any failed run. The runner hides three things in the message: a word with an API key that starts with `sk-`, a word with an AWS resource name (`arn:`) and a word with 12 or more digits in a row. Everything else in the message is stored as Claude Code wrote it, and everyone who may run the loop can read it. `crystalline <loop> run` also prints it on stderr. The text of the pull request does not carry the message.
 
 A stop signal (SIGTERM or Ctrl-C) stops the agent, records the run as failed and releases the lease. All of it ends within about 25 seconds, so a Kubernetes pod with the default grace period of 30 seconds records its run. A run that cannot record leaves a lease that goes stale by itself within 5 minutes.
 
@@ -254,6 +317,59 @@ PATH=/usr/local/bin:/usr/bin:/bin:/home/you/.local/bin
 
 A local run acts as the machine owner (see [Sharing as a pull request](#sharing-as-a-pull-request)), so use it on a machine only you use. On a team server, use remote mode with an agent of the loops, as [A scheduled run](reflection.md#a-scheduled-run) shows for systemd. Its run shares as the machine's own run does, so it needs no GitHub link. A runner that still uses an account needs that account's own link with a GitHub App (see [An account as runner](#an-account-as-runner)).
 
+## At home: Claude Code on your subscription
+
+[`examples/docker-claude/`](../examples/docker-claude/) runs both loops in Docker with Claude Code, on your own Claude subscription. Each loop has a container of its own, and a small proxy stands beside them. The runners' network has no way out. The proxy opens encrypted tunnels to two host names and refuses every other request:
+
+```
+                              +---->  api.anthropic.com
+ runner  ---->  proxy  -------+
+                              +---->  https address of Crystalline
+ [ network without internet ]   [ normal network ]
+```
+
+The token of a subscription is yours and for your own use (see [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) of Claude Code). A team server uses Amazon Bedrock (see [Reverie](#on-bedrock-reverie)) or an API key.
+
+You need Docker 28 or newer and a Crystalline server that answers with https on port 443 and has `auth.mcp` on. Another port does not work, because the proxy opens port 443 only.
+
+1. Get the folder. It is part of the repository, so clone it at the tag of a release: `git clone --depth 1 --branch v0.42.0 https://github.com/jordiboehme/crystalline.git`. Keep `examples/runner/` beside `examples/docker-claude/`, because the runner image is built from it.
+2. On the server, make an agent of the loops: `crystalline agents add home-runner --loops reflect,evolve`. It prints its `cag_` token once.
+3. On a machine with a browser, run `claude setup-token`. It prints a token for your subscription.
+4. In `examples/docker-claude/`, make a folder for the two tokens with `mkdir -m 700 secrets`. Save them as `secrets/crystalline-token` and `secrets/claude-token` and run `chmod 644` on both files. The user in the containers must be able to read the files, and the folder keeps the other users of the machine out.
+5. Copy `.env.example` to `.env` and set `CRYSTALLINE_HOST` to the host name of your server. When Crystalline lives under a path, set `CRYSTALLINE_PATH` too, with a slash at its start.
+6. Start it with `docker compose up -d --build`.
+
+`docker compose logs reflect` then shows the version of Claude Code and `Crystalline answers.`
+
+**The tokens.** Both tokens end. After you wrote a new one into its file, run `docker compose restart reflect evolve`, so that both runners read it. Name only the runners you use, because `restart` also starts one that you stopped.
+
+- The `cag_` token of Crystalline is valid for 90 days, or for the days you give with `--expires`, up to 365. Make a new one on the server with `crystalline agents token home-runner` and write it into `secrets/crystalline-token`. Then take the old one back with `crystalline agents revoke home-runner <id>`; `crystalline agents list` shows the id.
+- From 14 days before the end of the `cag_` token, the log of each runner has a warning at each start and then once a day. When the log says that the server `refused the token from CRYSTALLINE_REMOTE_TOKEN`, the token is wrong, expired or revoked: make a new one as above and restart the runners. `crystalline connect` does not help, because it does not work with an agent token.
+- The token from `claude setup-token` is valid for one year. Make a new one the same way and write it into `secrets/claude-token`.
+
+Anthropic documents no command to take a token of `claude setup-token` back (checked on 2026-12-28, see [Generate a long-lived token](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)). So keep the file as safe as a password.
+
+**Your plan.** The runs count against the limits of your plan, together with your own use of Claude. Both loops can run at the same time. To spare the plan, stop one with `docker compose stop evolve`. A later `docker compose up -d` starts it again, so name only the runner you use there: `docker compose up -d reflect`. When the limit is reached, the run ends as failed, and the server waits longer after each failure before it offers the work again (see [The lease and the run record](#the-lease-and-the-run-record)). The last run in Fluid shows the tokens and what they would have cost at API prices.
+
+**When it runs.** `watch` starts a run when something is due, not at a time of day. If you want a time of day for evolve, stop its container and let a scheduler such as cron start one run:
+
+```bash
+docker compose run --rm evolve sh -c \
+  'CLAUDE_CODE_OAUTH_TOKEN="$(cat /run/secrets/claude-token)" crystalline-loop evolve --runner docker'
+```
+
+**An API key.** The example passes no API key. If you add `ANTHROPIC_API_KEY` to the runners, Claude Code uses the key instead of your subscription, and every call costs money. The runner prints a warning then.
+
+**A certificate from your own CA.** Mount the root certificate into both runners and name it in `SSL_CERT_FILE` (for Crystalline) and `NODE_EXTRA_CA_CERTS` (for Claude Code). `compose.yaml` has both lines as comments.
+
+**Other sites at home.** The proxy checks only the host name of a tunnel. Through the tunnel to Crystalline a runner also reaches other sites that answer on the same address and port 443, for example behind the same reverse proxy. Read [A runner at home](security.md#a-runner-at-home) before you start it.
+
+**What was refused.** `docker compose logs proxy | grep TCP_DENIED` shows each connection the proxy refused, with the host and the port. An allowed one has `TCP_TUNNEL`.
+
+**Updates.** To update the runners to a new release, get its files in your clone with `git fetch --depth 1 origin tag v<version>` and `git checkout v<version>`. Then run `docker compose down` and `docker compose up -d --build` in `examples/docker-claude/`, or `docker compose up -d --build reflect` when you use only that one. Your `.env` and `secrets/` stay. If you changed `compose.yaml`, run `git stash` before the checkout and `git stash pop` after it. Raise the version of Claude Code only when a newer Crystalline names a newer one in [`examples/runner/Dockerfile`](../examples/runner/Dockerfile). A later Claude Code may handle the subscription token in another way.
+
+For a Docker Swarm use `stack.yaml` in the same folder. Its first lines have the steps. What the containers can reach, and what the proxy does not stop, is in [A runner at home](security.md#a-runner-at-home).
+
 ## At home: n8n
 
 [`examples/n8n/`](../examples/n8n/) has four workflows to import into n8n:
@@ -270,7 +386,7 @@ Each workflow has a note with its setup steps. In short:
 4. There is nothing to paste: the node Fetch the prompt asks the server for the prompt with `automation_prompt` at the start of every run, so after an upgrade the agent gets the new prompt at once. When the server refuses it (a token that may not run the loop, an unknown domain, a server older than 0.34.0), the node Prompt refused stops the workflow with the server's error, and no lease is taken. The node Same forbidden tools? then compares the server's `disallowed_tools` with the list the node Crystalline MCP excludes. When a later release forbids one more tool, the node Forbidden tools changed stops the workflow before a lease is taken and names the list to set on Crystalline MCP and in Same forbidden tools?.
 5. Import `renew-lease.json`, pick the credential on its HTTP Request node and pick that workflow on the node Keep the lease fresh.
 
-The MCP Client Tool leaves out the eleven tools a headless run may not call. n8n cannot set that list from the answer, so the workflow keeps it as a fixed list, and the node Same forbidden tools? compares it with the `disallowed_tools` that Fetch the prompt answers on every run. When they differ, update both lists: the excluded tools of the MCP Client Tool and the list in Same forbidden tools?. The HTTP Request nodes send the ctl verbs the CLI sends: `automation_prompt`, `automation_status`, `automation_lease_take`, `automation_lease_renew`, `automation_share` and `automation_run_record`, each a `POST /api/v1/ctl` with a body such as `{"v": 1, "cmd": "automation_status", "loop": "reflect", "domains": ["eng"]}`. The answer is `{"v": 1, "ok": true, "data": ...}`, or `ok: false` with an `error` such as `already running`.
+The MCP Client Tool leaves out the eleven tools a headless run may not call. n8n cannot set that list from the answer, so the workflow keeps it as a fixed list, and the node Same forbidden tools? compares it with the `disallowed_tools` that Fetch the prompt answers on every run. When they differ, update both lists: the excluded tools of the MCP Client Tool and the list in Same forbidden tools?. The HTTP Request nodes send the ctl verbs the CLI sends: `automation_prompt`, `automation_status`, `automation_lease_take`, `automation_lease_renew`, `automation_share` and `automation_run_record`, each a `POST /api/v1/ctl` with a body such as `{"v": 1, "cmd": "automation_status", "loop": "reflect", "domains": ["eng"]}`. The answer is `{"v": 1, "ok": true, "data": ...}`, or `ok: false` with an `error` such as `already running`. The workflows report no tokens and no cost. To add them, put `usage` into the report of the node that records the run, as [The lease and the run record](#the-lease-and-the-run-record) shows.
 
 An instance has one webhook URL (`automation.webhook.url`) for both loops and every domain whose trigger is on. So only one of the two loop workflows takes the webhook, and the other runs on its schedule. Its signature check drops an event for the other loop, and a webhook for another domain only starts a status check of the domain in Settings.
 
@@ -278,9 +394,13 @@ An n8n node cannot renew the lease while the AI Agent node works, so the renewin
 
 ## At work: a runner job
 
-[`examples/kubernetes/`](../examples/kubernetes/) has a runner image and three manifests. They run in remote mode against the team server.
+[`examples/runner/`](../examples/runner/) has the runner image that every example uses: Claude Code 2.1.355 on a Node base image, plus the `crystalline` binary copied from the published image. The published image is distroless, so nothing can be installed on top of it. The runner image is an example, not a published image. Build it with `docker build -t crystalline-runner examples/runner`. It has two scripts:
 
-- `Dockerfile`: Claude Code 2.1.355 on a Node base image, plus the `crystalline` binary copied from the published image. The published image is distroless, so nothing can be installed on top of it. The runner image is an example, not a published image.
+- `crystalline-loop <reflect|evolve>` runs the loop once and turns the exit code 1 into 0. The Kubernetes CronJobs and the GitHub example use it.
+- `crystalline-runner <reflect|evolve>` checks the login and the way to Crystalline first and then starts `crystalline <loop> watch`. It takes the token from `claude setup-token` out of the file that `CLAUDE_CODE_OAUTH_TOKEN_FILE` names, or `CLAUDE_CODE_OAUTH_TOKEN`. An Anthropic API key or a cloud provider works too. Without a login, or without a token for the server in `CRYSTALLINE_REMOTE_URL`, it stops with exit code 2. It warns when an API key or a cloud provider (such as `CLAUDE_CODE_USE_BEDROCK`) is set beside the subscription token, because Claude Code then uses that login and every call costs money.
+
+[`examples/kubernetes/`](../examples/kubernetes/) has three manifests. They run in remote mode against the team server.
+
 - `reflect-cronjob.yaml`: `crystalline reflect run --runner k8s` every 5 minutes, with `concurrencyPolicy: Forbid` and a grace period of 30 seconds. `CRYSTALLINE_REMOTE_TOKEN`, the `cag_` token of an agent of the loops, and the Anthropic credential come from a Secret by reference. Nothing due means the pod ends within seconds.
 - `evolve-cronjob.yaml`: the same shape, weekly, with its own agent.
 - `watch-deployment.yaml`: one replica of `crystalline reflect watch`, for answers within a minute instead of within 5 minutes.
@@ -391,4 +511,12 @@ n8n allows `require('crypto')` only with `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, a
 
 The Reflection home shows "Last reflected" with the time, the runner and the outcome. It also shows how many items wait for a person. The Maintenance screen shows "Last maintained" per domain and the judgment findings waiting. Nothing is shown when a loop never ran. When a reflect run started after a page fell due and ended without it, an admin sees a banner, and the Maintenance screen lists such pages under "Reflection pages a reflect run missed"; `crystalline doctor` warns about them too (see [Overdue and missed pages](reflection.md#overdue-and-missed-pages)).
 
-What you see depends on your rights. A reader sees the last run without its summary and its pull request. Someone who may run the loop also sees the summary, the pull request and the counts. A Reflection contributor without the right to the knowledge sees no "Last reflected" line. The webhook state shows only for a domain manager or an admin.
+Both screens say what the last run used, when the run reported it:
+
+- `The run used 120,000 tokens, about $0.42.` for a run paid per call, and for a run that did not say how it is paid
+- `The run used 120,000 tokens on a Claude plan (about $0.42 at API prices).` for a run on a Claude plan. Every model of the run must be on a plan for this form
+- `The run used 120,000 tokens.` or `The run used 120,000 tokens on a Claude plan.` when no cost is known
+
+The tokens are all input, output and cache tokens of all models added up. When a model did not name one kind of tokens, that kind is not in the sum. The cost is an estimate. It is shown only when every model of the run has one, and below one cent it reads "less than $0.01".
+
+What you see depends on your rights. A reader sees the last run without its summary, its pull request and what it used. Someone who may run the loop also sees the summary, the pull request, what the run used and the counts. A Reflection contributor without the right to the knowledge sees no "Last reflected" line. The webhook state shows only for a domain manager or an admin.

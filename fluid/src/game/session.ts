@@ -46,6 +46,17 @@
  * `door:<index>` keys, in the same map the renderer draws every mover's
  * fraction from.
  *
+ * Space at the room's escape hatch (`world/escape.ts`) opens and closes its
+ * lid. It ranks after a way and a police box and before what is only read.
+ * The lid moves on Space alone and belongs to the visit: a text change
+ * keeps it, and a new room, a reshape and the room gone dark shut it. Its
+ * fraction is under `ESCAPE_KEY` in the same map, for the lid and its light.
+ * The view behind it is the renderer's, painted only while the lid is open.
+ * One view is a crawl of the domain's own words: when a hatch onto that one
+ * opens, the domain listing is read (`data/crawl.ts`, the query the airlock
+ * uses) and its words handed to the renderer (`setOutside`), and to a fresh
+ * one after a lost GPU. They are taken back when the room is left.
+ *
  * With `SessionOptions.consoleRoom` (the game route only), walking through
  * a box's open doors (`boxEntry`) cuts into the console room
  * (`world/consoleRoom.ts`): instantly, with no connector, no load and no
@@ -106,11 +117,49 @@
  * room with no place reads nothing and opens nothing. Space at a computer
  * among the furniture, props, heroes and curios (`computerFocus` over the
  * use points `computersOf` gives on every entry) opens the reader with the
- * room's reading (`roomReading`): the computer comes last, only when no
- * fixture and no police box is in focus, so it never takes Space from
- * anything offered before it (spec 3a, 0.22 R13). While the CRT
- * reader is open it reads the keys itself: the session ignores its own
- * commands and all movement until the host calls `closeReader`.
+ * room's reading (`roomReading`): the computer comes last, so it never takes
+ * Space from anything offered before it (spec 3a, 0.22 R13). What Space
+ * means with several things in reach is `spaceTarget`'s to say, and the
+ * prompt is part of its answer. While the CRT reader is open it reads the
+ * keys itself: the session ignores its own commands and all movement until
+ * the host calls `closeReader`.
+ *
+ * Space at a gravity console switches 300G on and off (`heavy`): a slower
+ * walk with a deeper bob, until the console is used again or the visit
+ * ends; the blink state is told with it (`setHeavy`), so the console's
+ * readout always says which of the two holds. Space at a hoverboard
+ * (`propFocus` over the uses `propUsesOf` gives on every entry, ranked
+ * after the gravity console and before the computers) gets on it: the board
+ * is not drawn, its shadow and its box are gone (`gone`, always the same set
+ * for the renderer, the blockers and `settleSpot`), the eye rises and floats
+ * (`hoverEye`), the player glides and makes no footstep. Space at a flying
+ * cloud sends it off for the rest of the visit (`sent`): it is `gone` at once
+ * too, while it is drawn on its way out for `FLIGHT_S` (`flightPose`). Space
+ * at a lit sword draws its blade in, or out again (`blades`). Both run on the
+ * station's clock and are worked out for each frame (`extrasAt`); with
+ * reduced motion the cloud is gone and the blade switched at once, and both
+ * stay so when the setting is switched off again. Space at the big gun fires
+ * it: one soft green flash over the picture (`flashAt`, handed to each frame,
+ * weaker in a dark room) and its sound. For `FLASH_PAUSE_S` no gun is on
+ * offer, whatever place the player is in by then; a new place drops the
+ * flash and keeps the pause, both run on the station's clock, and reduced
+ * motion leaves the flash out.
+ * A new session starts with the pause. Space at a field pack or a handheld
+ * plays its start-up, and neither kind is on offer again until that sound
+ * has ended (`startedUp`, on the station's clock, kept through a change of
+ * place). A computer tower that reads the room is a computer like any other
+ * and its start-up sounds in place of the terminal's beep; one in a room
+ * with nothing to read is a prop use and only sounds. Space gets off the
+ * board again only when nothing at all is in focus, so a ride never keeps
+ * the player from a door or a terminal; no prompt says so but the notice at
+ * the start. `stopHover` is the one way off: the board is back at rest and
+ * a player who stands there is put beside it (`freeSpot`). 300G and the
+ * ride end each other. A ride belongs to one visit: a new room ends it once
+ * it is entered, so a load that fails keeps it; a text change, the dark
+ * room and a lost GPU keep it, and a reshape does while the new room has a
+ * board. It goes on under an overlay and holds still in a pause, since the
+ * float runs on the station's clock. A cloud stays away through the same; a
+ * blade is out again after a reshape.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -218,6 +267,15 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
+ * `prop` when a cloud is sent off, a blade switched or the big gun fired,
+ * placed at it. `terminal` carries `dial` at a terminal that shows a handle
+ * (`handleOf`). `escape` for each press at the escape hatch, placed at it,
+ * with `tones` when the light dome's picture starts anew; `klaxon` off when
+ * a hatch that was used is dropped (a new room, the room gone dark, the
+ * session over). A GPU that does not come back ends a ride's hum, the
+ * board's and the klaxon, since no tick follows that could.
+ * `hover` on as a ride on the hoverboard starts and off once as it ends,
+ * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
  * (`answers`, M4 C25): once per visit, after the player has faced it
  * (`focusOf`, never while modal) for `ANSWER_WAIT_MS` without looking
@@ -242,12 +300,16 @@ import {
   type Cue,
   type SoundSink,
 } from "./audio/cues";
+import { propPatch } from "./audio/effects";
+import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import { createCheatReader } from "./core/cheat";
 import { createInput } from "./core/input";
 import { createLoop, type Clock } from "./core/loop";
+import { reducedMotionQuery } from "./core/reducedMotion";
 import { concerns, movedTo, watchOf } from "./data/changes";
 import { prefetchPlace } from "./data/source";
+import { crawlLines, loadCrawl } from "./data/crawl";
 import { loadStation, type LoadedStation } from "./data/station";
 import { backbufferSize } from "./device";
 import { createContext } from "./gl/context";
@@ -261,9 +323,17 @@ import {
   sameStation,
   stationOfPlace,
 } from "./paths";
-import { BLINK_GROUPS, bankSlot, createBlink } from "./render/blink";
+import { createBlink } from "./render/blink";
+import { flashAt, FLASH_PAUSE_S } from "./render/flash";
+import { handleOf } from "./render/handles";
 import { createLights, type LightState } from "./render/lights";
-import { createRenderer, type Renderer } from "./render/renderer";
+import { poseKey } from "./render/models/common";
+import { REST_POSE, type MoverPose } from "./render/parts";
+import {
+  createRenderer,
+  type FrameExtras,
+  type Renderer,
+} from "./render/renderer";
 import {
   boxEntry,
   boxFocus,
@@ -272,6 +342,7 @@ import {
   pickExitDomain,
   stepBoxDoors,
   steppedAway,
+  type BoxDoors,
   type DomainRow,
 } from "./world/box";
 import { atConsoleExit, consoleRoom } from "./world/consoleRoom";
@@ -284,6 +355,13 @@ import {
   dipFactor,
   settleSpot,
 } from "./world/diff";
+import {
+  ESCAPE_KEY,
+  OUTSIDE_IDS,
+  escapeFocus,
+  escapeFront,
+  stepEscape,
+} from "./world/escape";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
 import {
   arrivalSpawn,
@@ -298,7 +376,9 @@ import {
   wallPoint,
   type Arrival,
   type DoorState,
+  type Interactable,
   type Travel,
+  type WallPoint,
 } from "./world/interact";
 import {
   armFault,
@@ -311,20 +391,40 @@ import {
 import {
   EYE_HEIGHT,
   MAX_PITCH,
+  ON_FOOT,
   blockersFor,
-  headBob,
+  freeSpot,
+  hoverEye,
   lookDelta,
   stepPlayer,
+  stepRideEye,
   type Player,
+  type RideEye,
 } from "./world/move";
 import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
 import { readerBody } from "./ui/crt";
+import { flightPose } from "./world/flight";
+import {
+  aimedUse,
+  bladeStretch,
+  bladesAfter,
+  boardAfter,
+  heroAfter,
+  promptOf,
+  propFocus,
+  propUsesOf,
+  switchBlade,
+  propUseKey,
+  type Blade,
+  type PropUse,
+} from "./world/propUse";
 import {
   computerFocus,
   gravityConsolesOf,
   computersOf,
   fixtureReading,
+  nearestFaced,
   roomReading,
   type ComputerPoint,
   type Reading,
@@ -353,7 +453,8 @@ export type ReaderState = Reading;
  * Where the session writes what the player sees besides the room.
  *
  * - `prompt`: the line for what the player faces (`SPACE READ Scope`, or
- *   `SPACE GRAVITY` at a gravity console), null when nothing.
+ *   `SPACE GRAVITY` at a gravity console, `SPACE RIDE` at a hoverboard,
+ *   the other props' words from `promptOf`), null when nothing.
  * - `status`: the room, its condition and the mouse hint.
  * - `frame`: the frame time and the render targets' colour format, with
  *   `BUILD <ms> MS` appended once a room has been built: the time the last
@@ -517,7 +618,8 @@ export type PlaceLoader = (
  * - `ride` rides the lift last opened to its stop `stop` (an index into
  *   the stops `onLift` was given): closes the overlay and travels there,
  *   the connector naming the stop, landing no sooner than `LIFT_RIDE_MS`
- *   after the call. An index with no stop does nothing.
+ *   after the call. An index with no stop does nothing, nor does any
+ *   while there is no renderer.
  * - `closeLift` tells the session the lift overlay was closed, which gives
  *   it the keys back.
  * - `dispose` stops everything and frees the GPU objects. It takes the
@@ -628,6 +730,9 @@ export const RECONFIGURING = "STATION RECONFIGURING";
 /** No fixture held shut. */
 const NONE_SHUT: ReadonlySet<number> = new Set();
 
+/** Every hero in its place. */
+const NONE_GONE: ReadonlySet<number> = new Set();
+
 /** The notice for a refused or missing GPU. */
 const NO_DEVICE = "?DEVICE NOT PRESENT ERROR";
 
@@ -678,13 +783,20 @@ const CLAIMED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The use key: doors, the hatch, a lift, a police box's doors, and every
- * fixture that is read.
+ * The use key: doors, the hatch, a lift, a police box's doors, the escape
+ * hatch's lid, every
+ * fixture that is read, the gravity console and the props that do something.
  */
 const USE_KEY = "Space";
 
 /** Every key that commands the session, drained while the reader is open. */
 const COMMAND_KEYS = [USE_KEY, "KeyF", "KeyI", "KeyM", "KeyN"] as const;
+
+/** A frame's extras in a room nobody touched: every prop at rest, no flash. */
+const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0, still: false };
+
+/** The same with reduced motion. */
+const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
 
 /** The renderer on a real WebGL2 context. */
 const defaultFactory: RendererFactory = (canvas, options) => {
@@ -695,6 +807,118 @@ const defaultFactory: RendererFactory = (canvas, options) => {
     color: context.caps.color,
   };
 };
+
+/**
+ * What Space means now, and what the prompt says about it: one value for
+ * both, so they never differ.
+ */
+export type SpaceTarget =
+  | { kind: "fixture"; focus: Interactable; prompt: string }
+  | { kind: "box"; index: number; prompt: string }
+  | { kind: "escape"; prompt: string }
+  | { kind: "gravity"; prompt: string }
+  | { kind: "prop"; use: PropUse; prompt: string }
+  | { kind: "computer"; computer: ComputerPoint; prompt: string }
+  | { kind: "offBoard" | "none"; prompt: null };
+
+/** The props' sounds that keep their thing busy until they have ended. */
+type StartUp = "pack" | "tower" | "handheld";
+
+/** Everything `spaceTarget` looks at. */
+export interface SpaceView {
+  room: RoomSpec;
+  player: Player;
+  /** The bulkhead doors, the failed ways and the police boxes' doors. */
+  doors: ReadonlyMap<number, DoorState>;
+  failed: ReadonlyMap<number, string>;
+  boxes: BoxDoors;
+  /** The escape hatch's lid; undefined while nobody has touched it. */
+  escape: DoorState | undefined;
+  /** The room's use points, and the keys of the uses not on offer now. */
+  consoles: readonly ComputerPoint[];
+  uses: readonly PropUse[];
+  busy: ReadonlySet<string>;
+  /** The keys of the swords whose blade is in or on its way in. */
+  retracted: ReadonlySet<string>;
+  computers: readonly ComputerPoint[];
+  /** Whether the player rides the hoverboard. */
+  riding: boolean;
+  /** The height the view is drawn from, in metres. */
+  eye: number;
+}
+
+/** Nothing for Space to do. */
+const NO_TARGET: SpaceTarget = { kind: "none", prompt: null };
+
+/**
+ * What Space means where the player stands. The first of these that is in
+ * reach and in view:
+ *
+ * 1. a way or a terminal (`focusOf`): they are what a room is for;
+ * 2. a police box;
+ * 3. the escape hatch, whose Space opens and closes its lid;
+ * 4. what is only read off a wall: a placard, a poster, a machine, a screen
+ *    (0.22 R13);
+ * 5. a gravity console: its Space is the switch, not the room's reading;
+ * 6. a prop with a use of its own, the nearest;
+ * 7. a computer that reads the room (spec 3a);
+ * 8. with nothing at all in focus, getting off the hoverboard, so a ride
+ *    never keeps the player from anything.
+ *
+ * One exception: a small prop the player looks right at (`aimedUse`) goes
+ * before a terminal and what is only read, since it lies on their desk or
+ * bench, and before the use of a large prop (the gun, a cloud, the board),
+ * whose bench or floor it can share. It never goes before a way, a police
+ * box, the escape hatch or a gravity console.
+ */
+export function spaceTarget(view: SpaceView): SpaceTarget {
+  const { room, player } = view;
+  const propTarget = (use: PropUse): SpaceTarget => ({
+    kind: "prop",
+    use,
+    prompt: promptOf(use.kind, view.retracted.has(propUseKey(use))),
+  });
+  /** The small thing looked right at, nearer to the view's middle than `rival`. */
+  const aimedAt = (rival: WallPoint): PropUse | null =>
+    aimedUse(view.uses, player, view.eye, rival, view.busy);
+  const focus = focusOf(room, player, view.doors, view.failed);
+  const reads = focus !== null && isReadingKind(focus.kind);
+  const box = boxFocus(room, player, view.boxes);
+  const hatch = escapeFocus(room, player);
+  const fixture = focus === null ? undefined : room.fixtures[focus.index];
+  if (
+    fixture !== undefined &&
+    (reads || fixture.kind === "terminal") &&
+    box === null &&
+    !hatch
+  ) {
+    const small = aimedAt(wallPoint(fixture.slot));
+    if (small !== null) return propTarget(small);
+  }
+  if (focus !== null && !reads)
+    return { kind: "fixture", focus, prompt: focus.prompt };
+  if (box !== null) return { kind: "box", ...box };
+  if (hatch)
+    return {
+      kind: "escape",
+      prompt: view.escape?.target === 1 ? "SPACE CLOSE" : "SPACE OPEN",
+    };
+  if (focus !== null) return { kind: "fixture", focus, prompt: focus.prompt };
+  if (nearestFaced(view.consoles, player) !== null)
+    return { kind: "gravity", prompt: "SPACE GRAVITY" };
+  const use = propFocus(view.uses, player, view.busy);
+  if (use !== null) {
+    // Only a large prop has no `mid`: a small thing keeps the nearest's rule.
+    const small = use.mid === null ? aimedAt(use.point) : null;
+    return propTarget(small ?? use);
+  }
+  const computer = computerFocus(view.computers, player, room.title);
+  if (computer !== null) {
+    const { point, prompt } = computer;
+    return { kind: "computer", computer: point, prompt };
+  }
+  return view.riding ? { kind: "offBoard", prompt: null } : NO_TARGET;
+}
 
 /** Reads the inverted-look choice; anything but a readable "1" is normal. */
 function readInverted(): boolean {
@@ -755,6 +979,12 @@ export function createSession(opts: SessionOptions): Session {
    * (`boxKey`).
    */
   let boxes = new Map<number, DoorState>();
+  /** The escape hatch's lid, undefined until Space first opens it. */
+  let escape: DoorState | undefined;
+  /** The words of the crawl behind it: the domain's own, none until it opens. */
+  let outsideLines: readonly string[] = [];
+  /** Counts the crawls asked for and the rooms left, so a late answer is known. */
+  let crawls = 0;
   let doorOpen = new Map<string, number>();
   let player: Player | null = null;
   let previous: Player | null = null;
@@ -768,6 +998,43 @@ export function createSession(opts: SessionOptions): Session {
   let gravityConsoles: ComputerPoint[] = [];
   /** Whether heavy gravity is on: set by a Space at a gravity console, per visit. */
   let heavy = false;
+  /** The room's prop uses (`propUsesOf`), worked out on every entry. */
+  let propUses: PropUse[] = [];
+  /** The hoverboard being ridden, by hero index; null on foot. */
+  let hovering: number | null = null;
+  /** The eye around a ride: how high it is and which bob it has (`stepRideEye`). */
+  let rideEye: RideEye = ON_FOOT;
+  /**
+   * The clouds sent off this visit, by hero index, and when, in seconds on
+   * the station's clock.
+   */
+  let sent: ReadonlyMap<number, number> = new Map();
+  /** The blades switched this visit, by curio index; any other one is out. */
+  let blades: ReadonlyMap<number, Blade> = new Map();
+  /**
+   * The big gun's last shot, in seconds on the station's clock: its pause
+   * counts from here. It is the session's, so no other gun and no other
+   * place gets round it. It starts at 0, where the clock starts: a new
+   * session cannot know when the one before it fired (a reload, the page
+   * left and opened again), so it starts with the pause.
+   */
+  let firedAt = 0;
+  /**
+   * When each start-up last sounded, in seconds on the station's clock. It
+   * is the session's: the sound goes on through a change of place, so the
+   * busy time does too, and ends with the sound.
+   */
+  const startedUp = new Map<StartUp, number>();
+  /** The shot whose flash is showing; every entry drops it. */
+  let flashFrom = -Infinity;
+  /**
+   * The heroes that are not in their place, by index (the board ridden and
+   * the clouds sent off): a new set on every change, made by `applyGone`.
+   */
+  let gone: ReadonlySet<number> = NONE_GONE;
+  /** The viewer's reduced-motion preference, read as each frame is drawn. */
+  const reducedMotion = reducedMotionQuery();
+  const keepStill = () => reducedMotion?.matches ?? false;
   let latched: number | null = null;
   let readerOpen = false;
   /** Whether the level select is open (only with `onLevels`). */
@@ -917,6 +1184,8 @@ export function createSession(opts: SessionOptions): Session {
    * clock the shader and a dip run on, so both hold still while paused.
    */
   const stationTime = () => now() - started;
+  /** The same in seconds, as the poses count it. */
+  const stationSeconds = () => stationTime() / 1000;
   /** The last `renderer.setRoom` call's time, in ms; null before the first. */
   let lastBuildMs: number | null = null;
 
@@ -944,7 +1213,9 @@ export function createSession(opts: SessionOptions): Session {
     if (document.pointerLockElement !== canvas) pause();
   };
   // A hidden tab stops the loop while the clock runs on: the answering
-  // console's wait starts over, as after the pause (M4 C25).
+  // console's wait starts over, as after the pause (M4 C25). The picture
+  // behind the escape hatch counts from the same clock, so its time runs on
+  // in a hidden tab, where its sounds stand still.
   const onVisibility = () => {
     if (document.visibilityState === "hidden") answering = null;
   };
@@ -1090,6 +1361,205 @@ export function createSession(opts: SessionOptions): Session {
     }
   };
 
+  /** The heroes away from their place while `board` is ridden and the clouds of `away` are sent off. */
+  const goneWith = (
+    board: number | null,
+    away: ReadonlyMap<number, number>,
+  ): ReadonlySet<number> =>
+    board === null && away.size === 0
+      ? NONE_GONE
+      : new Set([...(board === null ? [] : [board]), ...away.keys()]);
+
+  /**
+   * Works `gone` out from the ride and the clouds, and hands it to what must
+   * agree on it: the blockers and the contact shadow (`setRoom` paints it
+   * whole, so this runs again after every one that a ride or a sent cloud
+   * outlives). `extrasAt` hides the heroes.
+   */
+  const applyGone = () => {
+    if (room === null) return;
+    gone = goneWith(hovering, sent);
+    blockers = blockersFor(room, gone);
+    renderer?.setGone(gone);
+  };
+
+  /**
+   * Reduced motion, once a frame has seen it: what was on its way is at its
+   * end for good, so nothing comes back when the setting is switched off.
+   */
+  const stopWhatRuns = () => {
+    flashFrom = -Infinity;
+    for (const [index, since] of sent)
+      if (since !== -Infinity) sent = new Map(sent).set(index, -Infinity);
+    for (const [index, blade] of blades)
+      if (blade.from !== blade.to)
+        blades = new Map(blades).set(index, { ...blade, from: blade.to });
+  };
+
+  /** What a frame at `seconds` on the station's clock adds to the room itself. */
+  const extrasAt = (seconds: number): FrameExtras => {
+    const still = keepStill();
+    if (still) stopWhatRuns();
+    const glow = flashAt(
+      seconds - flashFrom,
+      dark || room?.condition === "derelict",
+    );
+    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
+      return still ? UNTOUCHED_STILL : UNTOUCHED;
+    const poses = new Map<string, MoverPose | null>();
+    if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
+    for (const [index, since] of sent) {
+      const cloud = room.heroes[index];
+      poses.set(
+        poseKey("heroes", index),
+        still || cloud === undefined
+          ? null
+          : flightPose(room, cloud, seconds - since),
+      );
+    }
+    for (const [index, blade] of blades)
+      poses.set(poseKey("curios", index), {
+        ...REST_POSE,
+        stretch: bladeStretch(blade, seconds, still),
+      });
+    return { poses, flash: glow, still };
+  };
+
+  /**
+   * The clouds sent off, as they are found in `next` once it is shown for
+   * the same visit. A reshape without a cloud forgets it, so one that a
+   * later reshape brings back is there again.
+   */
+  const sentAfter = (next: RoomSpec): ReadonlyMap<number, number> => {
+    const after = new Map<number, number>();
+    for (const [index, since] of sent) {
+      const cloud = heroAfter(next, "flying-cloud", index);
+      if (cloud !== null) after.set(cloud, since);
+    }
+    return after;
+  };
+
+  /** Switches heavy gravity, for the walk and for the consoles' readouts. */
+  const setHeavy = (on: boolean) => {
+    heavy = on;
+    blink.setGravity(on);
+  };
+
+  /** Gets on the hoverboard at hero `index`; 300G ends, with no cue of its own. */
+  const startHover = (index: number) => {
+    if (hovering !== null) return;
+    setHeavy(false);
+    hovering = index;
+    applyGone();
+    cue({ kind: "hover", on: true });
+    flash("SPACE GETS OFF", LOOK_NOTICE_MS);
+  };
+
+  /**
+   * Moves a player whose circle overlaps a blocker to a free point near
+   * by. Left to the next tick, the push would count as their speed, and a
+   * rider would glide on with it for metres.
+   */
+  const standFree = () => {
+    if (room === null || player === null) return;
+    const spot =
+      freeSpot(room, blockers, player.x, player.z) ??
+      settleSpot(room, player.x, player.z, gone);
+    player = { ...player, x: spot.x, z: spot.z };
+  };
+
+  /**
+   * Gets off, the one way every ride ends; on foot it does nothing. The
+   * hum stops, the board is back in its place, and a player who stands
+   * there is moved to a free point beside it. The eye sinks from tick to
+   * tick (`rideEye`).
+   */
+  const stopHover = () => {
+    if (hovering === null) return;
+    hovering = null;
+    applyGone();
+    cue({ kind: "hover", on: false });
+    standFree();
+  };
+
+  /** Sends off the cloud at hero `index`: it is out of the way at once and flies on its own. */
+  const sendOff = (index: number) => {
+    sent = new Map(sent).set(index, stationSeconds());
+    applyGone();
+  };
+
+  /** Switches the blade of the sword at curio `index`, and answers where it heads. */
+  const turnBlade = (index: number): Blade["to"] => {
+    const blade = switchBlade(blades.get(index), stationSeconds(), keepStill());
+    blades = new Map(blades).set(index, blade);
+    return blade.to;
+  };
+
+  /**
+   * Fires the big gun: the pause starts, and the flash. With reduced motion
+   * the next frame drops the flash before it draws it (`stopWhatRuns`).
+   */
+  const fire = () => {
+    firedAt = stationSeconds();
+    flashFrom = firedAt;
+  };
+
+  /** Whether `sound` still plays: until its patch has ended. */
+  const startingUp = (sound: StartUp): boolean =>
+    stationSeconds() - (startedUp.get(sound) ?? -Infinity) <
+    patchLength(propPatch(sound));
+
+  /** Sends the start-up of `sound` from `from`, and keeps it busy. */
+  const startUp = (sound: StartUp, from: WallPoint) => {
+    if (player === null) return;
+    startedUp.set(sound, stationSeconds());
+    cue({ kind: "prop", sound, ...placeCue(player, from.x, from.z) });
+  };
+
+  /** Sets the words of the crawl behind the escape hatch. */
+  const setOutside = (lines: readonly string[]) => {
+    outsideLines = lines;
+    renderer?.setOutside(lines);
+  };
+
+  /**
+   * Fills the crawl when a hatch onto it opens, from the domain listing this
+   * session may read: the domain's name at once, its routing bullets when
+   * the listing is there. An answer that comes after the room was left, or
+   * after a later one was asked for, is dropped, and a listing that cannot
+   * be read changes nothing. Any other view asks for
+   * nothing.
+   */
+  const fillCrawl = () => {
+    if (room?.escape === undefined) return;
+    if (OUTSIDE_IDS[room.escape.outside] !== "crawl") return;
+    const domain = current === null ? room.domain : domainOf(current);
+    if (outsideLines.length === 0) setOutside(crawlLines(null, domain ?? ""));
+    if (client === null || domain === null) return;
+    const mine = ++crawls;
+    // A session that is over has no renderer left to hand them to.
+    void loadCrawl(client, domain).then((lines) => {
+      if (lines !== null && mine === crawls) setOutside(lines);
+    });
+  };
+
+  /** Forgets the crawl's words, and an answer still on its way. */
+  const dropCrawl = () => {
+    crawls++;
+    if (outsideLines.length > 0) setOutside([]);
+  };
+
+  /**
+   * Forgets the hatch's lid and the words behind it. An open hatch's klaxon
+   * ends with it, and so does the thud of one just shut, so every hatch that
+   * was used says so.
+   */
+  const dropEscape = () => {
+    if (escape !== undefined) cue({ kind: "klaxon", on: false });
+    escape = undefined;
+    dropCrawl();
+  };
+
   /**
    * Enters a generated room: hands it to the renderer and resets everything
    * that belongs to the room before it. `next` is the place the room was
@@ -1105,8 +1575,11 @@ export function createSession(opts: SessionOptions): Session {
    * (the cut in sets both again once it has entered). `landing` is the
    * landing the room was entered with (`land`'s), kept with `arrival` for
    * the re-check (F35); every entry leaves the dark room behind unless
-   * `darkNow` enters the darkened one (C19). Every entry sends a `room`
-   * cue with the room's ambience.
+   * `darkNow` enters the darkened one (C19). `sameVisit` (`keep` unless
+   * given, true for a reshape) keeps a ride on the hoverboard and the eye's
+   * height, as long as `built` has a board (`boardAfter`), and a cloud that
+   * was sent off away; the blades keep their state with `keep` alone. Every
+   * entry sends a `room` cue with the room's ambience.
    *
    * The renderer is asked first. When it refuses the room, nothing of the
    * session has changed yet: the player stays in the room they were in,
@@ -1124,6 +1597,7 @@ export function createSession(opts: SessionOptions): Session {
     spawn?: { x: number; z: number; yaw: number },
     landing: "box" | null = null,
     darkNow = false,
+    sameVisit = keep,
   ): boolean => {
     if (!present(built)) {
       fail(LOAD_ERROR);
@@ -1131,6 +1605,10 @@ export function createSession(opts: SessionOptions): Session {
     }
     input.dropPresses();
     place = next;
+    flashFrom = -Infinity;
+    sent = sameVisit ? sentAfter(built) : new Map();
+    blades =
+      keep && room !== null ? bladesAfter(blades, room, built) : new Map();
     room = built;
     blockers = blockersFor(room);
     lights = createLights(room.lights);
@@ -1143,18 +1621,34 @@ export function createSession(opts: SessionOptions): Session {
       player = { ...at, vx: 0, vz: 0, pitch: 0, bob: 0 };
       doors = new Map();
       boxes = new Map();
+      dropEscape();
       doorOpen = new Map();
       failed = new Map();
       faults = new Map();
       faultNow = new Map();
     }
+    // The room gone dark has no hatch, so its lid is forgotten too.
+    if (room.escape === undefined) dropEscape();
     previous = player;
     prefetched = new Set();
     computers = computersOf(room, place);
     gravityConsoles = gravityConsolesOf(room);
     // Heavy gravity ends with the visit; a reshape of the same room keeps
     // it only while the console is still there.
-    if (!keep || gravityConsoles.length === 0) heavy = false;
+    if (!keep || gravityConsoles.length === 0) setHeavy(false);
+    propUses = propUsesOf(room, computers);
+    rideEye = sameVisit ? { ...rideEye, before: rideEye.lift } : ON_FOOT;
+    const board =
+      hovering !== null && sameVisit ? boardAfter(room, hovering) : null;
+    if (hovering !== null && board === null) {
+      stopHover();
+      previous = player;
+    } else {
+      hovering = board;
+      // `setRoom` and `blockersFor` have every hero in its place.
+      if (board === null && sent.size === 0) gone = NONE_GONE;
+      else applyGone();
+    }
     latched = null;
     boxLatched = null;
     exitLatched = false;
@@ -1538,9 +2032,17 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Opens the CRT reader with `reading`, or does nothing for null: the
    * session goes modal, forgets the keys held, releases the pointer lock,
-   * clears the prompt and beeps.
+   * clears the prompt and beeps; with `dial`, at a terminal that shows a
+   * handle, the beep may come with a dial. At a computer tower, with `tower`
+   * its use
+   * point, its start-up sounds in place of the beep, and while that still
+   * plays the screen comes up with no sound of its own.
    */
-  const openReading = (reading: Reading | null) => {
+  const openReading = (
+    reading: Reading | null,
+    tower?: WallPoint,
+    dial = false,
+  ) => {
     if (reading === null) return;
     readerOpen = true;
     input.clear();
@@ -1549,7 +2051,9 @@ export function createSession(opts: SessionOptions): Session {
       document.exitPointerLock?.();
     }
     setPrompt(null);
-    cue({ kind: "terminal" });
+    if (tower === undefined)
+      cue({ kind: "terminal", ...(dial ? { dial } : {}) });
+    else if (!startingUp("tower")) startUp("tower", tower);
     hud.reader(reading);
   };
 
@@ -1686,10 +2190,11 @@ export function createSession(opts: SessionOptions): Session {
    * `LIFT_RIDE_MS` (`settle`). A failed stop is a notice only (C29): no
    * `travelling`, so no way is marked. Picking the stop the lift already
    * stands at (`stop.here`) just closes the overlay: no ride, no reload of
-   * the room the player is already standing in.
+   * the room the player is already standing in. Without a renderer nobody
+   * sets out: no tick would land the ride and end its hum.
    */
   const rideLift = (index: number) => {
-    if (disposed) return;
+    if (disposed || renderer === null) return;
     const lift = liftAt === null ? undefined : room?.fixtures[liftAt];
     const stop = lift?.kind === "lift" ? lift.stops[index] : undefined;
     if (stop === undefined) return;
@@ -1832,11 +2337,13 @@ export function createSession(opts: SessionOptions): Session {
       // spot the player kept may now be inside one: they step to the
       // nearest free floor, their view kept (as a reshape's swap does).
       if (player !== null && room !== null) {
-        const spot = settleSpot(room, player.x, player.z);
+        const spot = settleSpot(room, player.x, player.z, gone);
         if (spot.x !== player.x || spot.z !== player.z) {
           player = { ...player, x: spot.x, z: spot.z, vx: 0, vz: 0 };
           previous = player;
         }
+        // A point can be free and the gap round it still too narrow to walk.
+        standFree();
       }
       dark = true;
       placeNotice = FAILED[loaded.kind];
@@ -1891,14 +2398,22 @@ export function createSession(opts: SessionOptions): Session {
    * The dip's swap (C17): enters the rebuilt room with the player where
    * they stand, or on the nearest free floor (`settleSpot`), their view
    * kept; the doors start shut and the malfunctions are cleared, since
-   * the fixtures' indices changed. A lift overlay opened during the dip
-   * closes: its stops belong to the room replaced, as with a `go`.
+   * the fixtures' indices changed. A ride goes on when the new room has a
+   * hoverboard, whose place is then free floor, as a sent cloud's is. A lift
+   * overlay opened during the dip closes: its stops belong to the room
+   * replaced, as with a `go`.
    */
   const swapIn = (built: ReturnType<typeof roomFor>) => {
     const was = player;
     if (was === null) return;
     closeLift();
-    const spot = settleSpot(built.room, was.x, was.z);
+    const board = hovering === null ? null : boardAfter(built.room, hovering);
+    const spot = settleSpot(
+      built.room,
+      was.x,
+      was.z,
+      goneWith(board, sentAfter(built.room)),
+    );
     // A reshape is the same visit: the weight stays while a console does.
     const wasHeavy = heavy;
     if (
@@ -1910,12 +2425,15 @@ export function createSession(opts: SessionOptions): Session {
         false,
         { x: spot.x, z: spot.z, yaw: was.yaw },
         entryLanding,
+        false,
+        true,
       )
     )
       return;
-    heavy = wasHeavy && gravityConsoles.length > 0;
+    setHeavy(wasHeavy && gravityConsoles.length > 0);
     if (player !== null) {
       player = { ...player, pitch: was.pitch };
+      standFree();
       previous = player;
     }
     lastReshape = now();
@@ -1995,6 +2513,8 @@ export function createSession(opts: SessionOptions): Session {
         if (room !== null) {
           const t0 = now();
           renderer.setRoom(room);
+          if (gone.size > 0) renderer.setGone(gone);
+          if (outsideLines.length > 0) renderer.setOutside(outsideLines);
           lastBuildMs = now() - t0;
         }
         sizeCanvas();
@@ -2007,6 +2527,12 @@ export function createSession(opts: SessionOptions): Session {
     if (made === null) {
       renderer = null;
       deviceNotice = NO_DEVICE;
+      // No tick follows that could end them: every held sound but the
+      // room's own drone ends here, and a lift's open stops close.
+      closeLift();
+      arrive();
+      stopHover();
+      dropEscape();
       showStanding();
       return false;
     }
@@ -2062,6 +2588,77 @@ export function createSession(opts: SessionOptions): Session {
     answering = null;
     const w = wallPoint(fixture.slot);
     cue({ kind: "answer", ...placeCue(player, w.x, w.z) });
+  };
+
+  /** Whether the use is not on offer now. */
+  const isBusy = (use: PropUse): boolean => {
+    switch (use.kind) {
+      case "board":
+        return hovering !== null;
+      case "cloud":
+        return sent.has(use.index);
+      case "gun":
+        return stationSeconds() - firedAt < FLASH_PAUSE_S;
+      case "pack":
+      case "tower":
+      case "handheld":
+        return startingUp(use.kind);
+      case "sword":
+        return false;
+    }
+  };
+
+  /**
+   * The prop uses not on offer now: a cloud that left, every gun for a
+   * while after a shot, every pack, tower or handheld while the start-up of
+   * its kind still plays, and to a rider every board.
+   */
+  const busyUses = (): ReadonlySet<string> =>
+    new Set(propUses.filter(isBusy).map(propUseKey));
+
+  /** The swords whose blade is in or on its way in. */
+  const retracted = (): ReadonlySet<string> =>
+    new Set(
+      propUses
+        .filter((u) => u.kind === "sword" && blades.get(u.index)?.to === 0)
+        .map(propUseKey),
+    );
+
+  /** The height the view of `p` is drawn from at the clock's `t`, the eye at `lift` (`rideEye`). */
+  const eyeAt = (p: Player, lift: number, t: number): number =>
+    EYE_HEIGHT +
+    hoverEye(p, lift, (t - started) / 1000, keepStill(), rideEye.weight);
+
+  /** Does what the prop of `use` does. */
+  const startUse = (use: PropUse) => {
+    if (player === null) return;
+    const at = placeCue(player, use.point.x, use.point.z);
+    // A kind with no case here does not compile.
+    switch (use.kind) {
+      case "board":
+        startHover(use.index);
+        break;
+      case "cloud":
+        sendOff(use.index);
+        cue({ kind: "prop", sound: "cloud", ...at });
+        break;
+      case "sword": {
+        const out = turnBlade(use.index) === 1;
+        cue({ kind: "prop", sound: out ? "blade-out" : "blade-in", ...at });
+        break;
+      }
+      case "gun":
+        fire();
+        cue({ kind: "prop", sound: "gun", ...at });
+        break;
+      case "pack":
+      case "tower":
+      case "handheld":
+        startUp(use.kind, use.point);
+        break;
+      default:
+        use.kind satisfies never;
+    }
   };
 
   const tick = () => {
@@ -2160,6 +2757,7 @@ export function createSession(opts: SessionOptions): Session {
         lookDy: lookDelta(look.dy, inverted),
         run,
         heavy,
+        hover: hovering !== null,
       },
       room,
       blockers,
@@ -2171,54 +2769,102 @@ export function createSession(opts: SessionOptions): Session {
       }
     }
 
-    // Today's fixture offers first, then a police box, then the reading
-    // offers (0.22 R13): a placard, a poster, a machine or a screen never
-    // takes Space from a box the player faces.
-    const offered = modal() ? null : focusOf(room, player, doors, failed);
-    const reads = offered !== null && isReadingKind(offered.kind);
-    const boxAt =
-      modal() || (offered !== null && !reads)
-        ? null
-        : boxFocus(room, player, boxes);
-    const focus = reads && boxAt !== null ? null : offered;
-    // A computer comes last (spec 3a): only with no fixture and no box in
-    // focus.
-    // A gravity console comes first of the two: its Space is the switch,
-    // not the room's reading.
-    const gravityAt =
-      modal() || focus !== null || boxAt !== null
-        ? null
-        : computerFocus(gravityConsoles, player, room.title);
-    const computerAt =
-      modal() || focus !== null || boxAt !== null || gravityAt !== null
-        ? null
-        : computerFocus(computers, player, room.title);
+    // What the player faces, for the key and for the prompt alike.
+    const space = modal()
+      ? NO_TARGET
+      : spaceTarget({
+          room,
+          player,
+          doors,
+          failed,
+          boxes,
+          escape,
+          consoles: gravityConsoles,
+          uses: propUses,
+          busy: busyUses(),
+          retracted: retracted(),
+          computers,
+          riding: hovering !== null,
+          eye: eyeAt(player, rideEye.lift, now()),
+        });
+    const focus = space.kind === "fixture" ? space.focus : null;
     let pressedDoor: number | null = null;
     let pressedWay: number | null = null;
     let pressedBox: number | null = null;
-    const used = !still && input.pressed(USE_KEY);
-    if (used && focus !== null) {
-      if (isBrokenWay(room, focus.index, failed)) pressedWay = focus.index;
-      if (focus.kind === "terminal" || isReadingKind(focus.kind)) {
-        openReading(fixtureReading(room, focus.index, place));
-      } else if (focus.kind === "door") {
-        pressedDoor = focus.index;
-      } else if (focus.kind === "hatch") {
-        // A failed hatch carries no one: `hatchTravel` reads `failed`.
-        const travel = hatchTravel(room, focus.index, failed);
-        if (travel !== null) takeTravel(travel);
-      } else if (focus.kind === "lift" && !failed.has(focus.index)) {
-        openLift(focus.index);
+    if (!still && input.pressed(USE_KEY)) {
+      switch (space.kind) {
+        case "fixture": {
+          const { kind, index } = space.focus;
+          if (isBrokenWay(room, index, failed)) pressedWay = index;
+          if (kind === "terminal" || isReadingKind(kind)) {
+            const fixture = room.fixtures[index];
+            openReading(
+              fixtureReading(room, index, place),
+              undefined,
+              fixture !== undefined && handleOf(fixture) !== null,
+            );
+          } else if (kind === "door") {
+            pressedDoor = index;
+          } else if (kind === "hatch") {
+            // A failed hatch carries no one: `hatchTravel` reads `failed`.
+            const travel = hatchTravel(room, index, failed);
+            if (travel !== null) takeTravel(travel);
+          } else if (kind === "lift" && !failed.has(index)) {
+            openLift(index);
+          }
+          break;
+        }
+        case "box":
+          pressedBox = space.index;
+          break;
+        case "escape": {
+          // The picture behind starts anew only from a lid fully shut.
+          const fromShut = (escape?.open ?? 0) === 0;
+          const opens = escape?.target !== 1;
+          escape = { open: escape?.open ?? 0, target: opens ? 1 : 0 };
+          if (opens) fillCrawl();
+          if (room.escape === undefined) break;
+          const w = escapeFront(room.escape);
+          cue({
+            kind: "escape",
+            open: opens,
+            tones:
+              opens &&
+              fromShut &&
+              OUTSIDE_IDS[room.escape.outside] === "light-dome",
+            ...placeCue(player, w.x, w.z),
+          });
+          break;
+        }
+        case "gravity":
+          // On the board it is always the way to 300G: a ride is never
+          // heavy.
+          stopHover();
+          setHeavy(!heavy);
+          cue({ kind: "gravity", on: heavy });
+          flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
+          break;
+        case "prop":
+          startUse(space.use);
+          break;
+        case "computer": {
+          const { list, index, point } = space.computer;
+          const tower =
+            list === "props" && room.props[index]?.kind === "designer-tower";
+          openReading(roomReading(room, place), tower ? point : undefined);
+          break;
+        }
+        case "offBoard":
+          stopHover();
+          break;
+        case "none":
+          break;
+        default:
+          space satisfies never;
       }
-    } else if (used && boxAt !== null) {
-      pressedBox = boxAt.index;
-    } else if (used && gravityAt !== null) {
-      heavy = !heavy;
-      cue({ kind: "gravity", on: heavy });
-      flash(heavy ? "GRAVITY 300G" : "GRAVITY 1G", LOOK_NOTICE_MS);
-    } else if (used && computerAt !== null) {
-      openReading(roomReading(room, place));
     }
+    // After the use, so that the bob switches with the press.
+    rideEye = stepRideEye(rideEye, hovering !== null, heavy);
     // The way's latch holds until the player has once stood
     // `UP_LATCH_CLEAR` from its wall point (M3 C28, 0.22 R1).
     if (wayLatched !== null) {
@@ -2236,6 +2882,7 @@ export function createSession(opts: SessionOptions): Session {
     const faultsBefore = faults;
     doors = stepDoors(room, player, doors, pressedDoor, failed, shut);
     boxes = stepBoxDoors(room, boxes, pressedBox);
+    escape = stepEscape(escape);
     for (const c of doorCues(room, player, targetsBefore, doorTargets()))
       cue(c);
     faults = stepFaults(room, player, faults, failed, pressedWay, doors);
@@ -2245,6 +2892,7 @@ export function createSession(opts: SessionOptions): Session {
     for (const [index, state] of doors)
       doorOpen.set(doorKey(index), state.open);
     for (const [index, state] of boxes) doorOpen.set(boxKey(index), state.open);
+    if (escape !== undefined) doorOpen.set(ESCAPE_KEY, escape.open);
     // The walk-in latch holds until the player has stepped
     // `BOX_LATCH_CLEAR` away from the latched box's front, whatever its
     // doors do meanwhile, so a player who steps out of the arrival box
@@ -2276,15 +2924,7 @@ export function createSession(opts: SessionOptions): Session {
         return;
       }
     }
-    setPrompt(
-      modal() || loading
-        ? null
-        : (focus?.prompt ??
-            boxAt?.prompt ??
-            (gravityAt === null ? null : "SPACE GRAVITY") ??
-            computerAt?.prompt ??
-            null),
-    );
+    setPrompt(modal() || loading ? null : space.prompt);
     listenForAnswer(loading ? null : focus);
 
     if (!loading && !modal()) {
@@ -2315,9 +2955,6 @@ export function createSession(opts: SessionOptions): Session {
     }
     lights?.tick();
     blink.tick();
-    // The console's red lamp (blink group 2 of the status bank) stays lit
-    // while the player is heavy.
-    if (heavy) blink.gains[bankSlot("status") * BLINK_GROUPS + 2] = 1;
   };
 
   /**
@@ -2361,7 +2998,7 @@ export function createSession(opts: SessionOptions): Session {
           {
             eye: [
               lerp(previous.x, player.x),
-              EYE_HEIGHT + headBob(player, heavy),
+              eyeAt(player, lerp(rideEye.before, rideEye.lift), t),
               lerp(previous.z, player.z),
             ],
             yaw: lerp(previous.yaw, player.yaw),
@@ -2372,6 +3009,7 @@ export function createSession(opts: SessionOptions): Session {
           doorOpen,
           faultNow,
           blink.gains,
+          extrasAt((t - started) / 1000),
         );
       },
     },
@@ -2448,8 +3086,12 @@ export function createSession(opts: SessionOptions): Session {
       opts.onLift?.(null);
       opts.onPause?.(false);
       hud.connector(false, loadingLabel);
+      // Before `disposed`, which drops every cue: neither the hum nor the
+      // klaxon may outlast the session.
+      stopHover();
+      dropEscape();
       disposed = true;
-      heavy = false;
+      setHeavy(false);
       generation++;
       controller?.abort();
       controller = null;

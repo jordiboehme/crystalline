@@ -6,9 +6,8 @@
 
 use std::sync::Arc;
 
-use crystalline_index::{ReflectionReconcile, Store, TursoStore};
+use crystalline_index::{ReflectionReconcile, Store, StoreLock, TursoStore};
 use crystalline_service::engine::{PageReconcile, ReconcileOutcome};
-use tokio::sync::Mutex;
 
 use crate::docs::{person, write};
 use crate::fixture::{Fx, engram, fixture_on, manifest};
@@ -16,9 +15,9 @@ use crate::fixture::{Fx, engram, fixture_on, manifest};
 const PAGE: &str = "# A\n\n## One\n\nFirst.\n";
 
 /// `eng` with its Reflection on, over a store the test keeps a handle to.
-async fn reflecting_on() -> (Fx, Arc<Mutex<dyn Store>>) {
-    let store: Arc<Mutex<dyn Store>> =
-        Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+async fn reflecting_on() -> (Fx, Arc<StoreLock<dyn Store>>) {
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let fx = fixture_on(
         store.clone(),
         &[
@@ -49,7 +48,7 @@ fn file(fx: &Fx, rel: &str) -> Option<String> {
 }
 
 /// The modified time of the page's index row.
-async fn row_modified(store: &Arc<Mutex<dyn Store>>, path: &str) -> String {
+async fn row_modified(store: &Arc<StoreLock<dyn Store>>, path: &str) -> String {
     let store = store.lock().await;
     let id = store.domain_id("eng").await.unwrap().unwrap();
     store

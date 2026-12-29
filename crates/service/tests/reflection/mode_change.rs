@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
-use crystalline_index::{AssetTable, Store};
+use crystalline_index::{AssetTable, Store, StoreLock};
 use crystalline_service::Scope;
 use crystalline_service::params::DiscussParams;
 use crystalline_service::{ReflectionCaller, ReflectionState};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::fixture::{Fx, delete_params, engram, fixture, fixture_on, manifest, move_params, page};
 
@@ -37,7 +36,7 @@ async fn fx_with(manifest_extra: &str, more: &[(&str, &str)]) -> Fx {
 
 /// [`fx_with`] over `store` (`None`: an in-memory Turso index).
 async fn fx_in(
-    store: Option<Arc<Mutex<dyn Store>>>,
+    store: Option<Arc<StoreLock<dyn Store>>>,
     manifest_extra: &str,
     more: &[(&str, &str)],
 ) -> Fx {
@@ -384,7 +383,7 @@ async fn a_switch_by_hand_makes_the_index_whole_both_ways_on_postgres() {
     let store = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
         .await
         .expect("open the postgres test schema");
-    let fx = fx_in(Some(Arc::new(Mutex::new(store))), "", &[]).await;
+    let fx = fx_in(Some(Arc::new(StoreLock::new(store))), "", &[]).await;
     assert_engrams(&fx).await;
     std::fs::write(fx.root.join("MANIFEST.md"), manifest("reflection: on\n")).unwrap();
     fx.engine

@@ -11,9 +11,11 @@
  */
 
 import { useState } from "react";
+import { X } from "lucide-react";
 import { Toast } from "radix-ui";
 
 import { useAuth } from "../auth/AuthContext";
+import { IconButton } from "./primitives";
 
 /** The build this bundle was made from, frozen in at build time. */
 const BUILD_VERSION = import.meta.env.VITE_APP_VERSION;
@@ -37,9 +39,9 @@ export function VersionSkewToast() {
             setDismissed(true);
           }
         }}
-        className="flex items-start gap-3 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm shadow-lg dark:border-amber-800 dark:bg-amber-950"
+        className="flex flex-wrap items-start gap-3 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm shadow-lg dark:border-amber-800 dark:bg-amber-950"
       >
-        <div className="flex flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
           <Toast.Title className="font-medium text-amber-900 dark:text-amber-100">
             Fluid {BUILD_VERSION} is talking to Crystalline {serverVersion}
           </Toast.Title>
@@ -54,11 +56,8 @@ export function VersionSkewToast() {
         >
           Reload
         </Toast.Action>
-        <Toast.Close
-          aria-label="Dismiss"
-          className="rounded px-1 text-amber-900 hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:outline-none dark:text-amber-100 dark:hover:bg-amber-900"
-        >
-          <span aria-hidden="true">x</span>
+        <Toast.Close asChild>
+          <IconButton label="Dismiss" icon={X} className="-my-1 -mr-1" />
         </Toast.Close>
       </Toast.Root>
       {/* Placed by the notice corner in `App.tsx`, below the upload notices. */}

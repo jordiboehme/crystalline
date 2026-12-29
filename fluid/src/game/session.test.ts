@@ -16,7 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProblem, api } from "../api/client";
 import type { ChangeEvent, EngramChange } from "../api/events";
 import { COALESCE_MS } from "../events/ChangeStreamProvider";
-import type { Cue, SoundSink } from "./audio/cues";
+import {
+  placeCue,
+  type Cue,
+  type PropSound,
+  type SoundSink,
+} from "./audio/cues";
+import { propPatch } from "./audio/effects";
+import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import type { Answer } from "../test/harness";
 import { answersFor, domainsResponse } from "../test/harness";
@@ -36,6 +43,7 @@ import {
 import {
   BLINK_CHANNELS,
   BLINK_GROUPS,
+  GRAVITY_GROUP,
   bankSlot,
   createBlink,
 } from "./render/blink";
@@ -55,6 +63,8 @@ import {
   type RendererFactory,
   type Session,
   type SessionOptions,
+  spaceTarget,
+  type SpaceView,
 } from "./session";
 import { boxFocus, boxFront, type DomainRow } from "./world/box";
 import { airlockRoom } from "./world/airlock";
@@ -69,6 +79,8 @@ import {
   CANNED_WORKSHOP,
   galleryRoom,
   heroHallRoom,
+  liftsHallRoom,
+  variantsHallRoom,
 } from "./world/canned";
 import { generateDeck, type DeckRow } from "./world/deck";
 import { ACCESS_DENIED, NOT_FOUND, generateRoom } from "./world/generate";
@@ -77,18 +89,47 @@ import {
   ARRIVAL_DISTANCE,
   REACH,
   focusOf,
+  isReadingKind,
   wallFacingSpawn,
   wallPoint,
 } from "./world/interact";
-import { computerFocus, computersOf, roomReading } from "./world/reading";
-import { wallAnchor } from "./world/sites";
+import {
+  computerFocus,
+  computersOf,
+  gravityConsolesOf,
+  heroPoint,
+  roomReading,
+  type ComputerPoint,
+} from "./world/reading";
+import { FLIGHT_S } from "./world/flight";
+import { propUsesOf } from "./world/propUse";
+import { poseKey } from "./render/models/common";
+import { FLASH_PAUSE_S, FLASH_PEAK, FLASH_PEAK_DARK } from "./render/flash";
+import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
+import { dressingSites, wallAnchor } from "./world/sites";
+import {
+  ESCAPE_KEY,
+  OUTSIDE_IDS,
+  escapeFits,
+  type OutsideId,
+} from "./world/escape";
+import { handleOf } from "./render/handles";
+import { spotView } from "./dev/spots";
 import { faultSeed, planRun, type FaultFrame } from "./world/malfunction";
 import {
+  EYE_HEIGHT,
+  HOVER_LIFT,
   MAX_PITCH,
   PLAYER_RADIUS,
   blockersFor,
+  freeSpot,
+  headBob,
+  spawnPlayer,
+  stepPlayer,
+  type Intent,
   type Player,
 } from "./world/move";
+import { isFloor } from "./world/layout";
 import {
   DIP_SWAP_MS,
   FLICKER_MS,
@@ -143,6 +184,24 @@ vi.mock("./world/station", async (importOriginal) => {
             };
       if (facing.edit === null) return faced;
       return { ...faced, room: facing.edit(faced.room) };
+    },
+  };
+});
+
+/** The player and the weight of the heavy bob the last frame was drawn with. */
+const eyeCall = vi.hoisted(() => ({
+  player: null as Player | null,
+  weight: 0,
+}));
+
+vi.mock("./world/move", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./world/move")>();
+  return {
+    ...actual,
+    hoverEye: (...args: Parameters<typeof actual.hoverEye>) => {
+      eyeCall.player = args[0];
+      eyeCall.weight = args[4] ?? 0;
+      return actual.hoverEye(...args);
     },
   };
 });
@@ -232,6 +291,8 @@ function deferred<T>() {
 function stubRenderer() {
   return {
     setRoom: vi.fn<Renderer["setRoom"]>(),
+    setGone: vi.fn<Renderer["setGone"]>(),
+    setOutside: vi.fn<Renderer["setOutside"]>(),
     resize: vi.fn<Renderer["resize"]>(),
     draw: vi.fn<Renderer["draw"]>(),
     dispose: vi.fn<Renderer["dispose"]>(),
@@ -473,6 +534,130 @@ const engramAt = (domain: string, permalink: string): StationAddress => ({
 /** The domain of the address the session stands at, null for none. */
 const domainNow = (session: Session): string | null =>
   session.current === null ? null : domainOf(session.current);
+
+/** `room` with a hoverboard `ahead` metres in front of its spawn. */
+function withBoard(room: RoomSpec, ahead = 1.2): RoomSpec {
+  const board: Hero = {
+    kind: "hoverboard",
+    variant: 0,
+    x: room.spawn.x + 0.5 - (Math.sin(room.spawn.yaw) * ahead) / CELL,
+    y: room.spawn.y + 0.5 - (Math.cos(room.spawn.yaw) * ahead) / CELL,
+    turn: 0,
+    seed: 1,
+  };
+  return { ...room, heroes: [...room.heroes, board] };
+}
+
+/** The index of the last hoverboard of `room`: the one `withBoard` added. */
+const boardOf = (room: RoomSpec) =>
+  room.heroes.findLastIndex((h) => h.kind === "hoverboard");
+
+/** Every `hover` cue of `cues` in order: on is true. */
+const hovers = (cues: readonly Cue[]) =>
+  cues.flatMap((c) => (c.kind === "hover" ? [c.on] : []));
+
+/** Space pressed and released over one tick. */
+function tapSpace() {
+  key("keydown", "Space");
+  frames(1);
+  key("keyup", "Space");
+}
+
+/**
+ * Glides the rider about 0.8 m ahead (three ticks of W, then the long
+ * glide) and waits until they as good as stand: from `ON_BOARD` metres in
+ * front of it to right over the board's own place.
+ */
+function glideOver() {
+  key("keydown", "KeyW");
+  frames(3);
+  key("keyup", "KeyW");
+  frames(100);
+}
+
+/** How far ahead `withBoard` puts the board for `glideOver` to reach it. */
+const ON_BOARD = 0.85;
+
+/** The eye's height in the last frame drawn. */
+const eyeHeight = () => lastCamera().eye[1];
+
+/** The heroes that were gone the last time the renderer was told. */
+const lastGone = () => [...(renderer.setGone.mock.calls.at(-1)?.[0] ?? [])];
+
+/** Whether the last frame left hero `index` out (a null pose), or posed it. */
+const poseOf = (index: number) =>
+  renderer.draw.mock.calls.at(-1)?.[6].poses.get(`heroes:${String(index)}`);
+
+/** The pose of curio `index` in the last frame: undefined at rest. */
+const bladeOf = (index: number) =>
+  renderer.draw.mock.calls.at(-1)?.[6].poses.get(`curios:${String(index)}`);
+
+/** The gain of `group` of the gravity bank in the last frame. */
+const gravityGain = (group: number) =>
+  renderer.draw.mock.calls.at(-1)?.[5][
+    bankSlot("gravity") * BLINK_GROUPS + group
+  ];
+
+/** What the gravity consoles' readouts said in the last frame. */
+const readout = () => {
+  const [both, rest, on] = [
+    GRAVITY_GROUP.both,
+    GRAVITY_GROUP.rest,
+    GRAVITY_GROUP.on,
+  ].map(gravityGain);
+  if (both !== 1 || rest === on) return "neither";
+  return on === 1 ? "300G" : "1G";
+};
+
+/** Every `prop` cue of `cues` in order, by its sound. */
+const propSounds = (cues: readonly Cue[]) =>
+  cues.flatMap((c) => (c.kind === "prop" ? [c.sound] : []));
+
+/** `room` with a flying cloud `ahead` metres in front of its spawn, behind it when below 0. */
+function withCloud(room: RoomSpec, ahead = 1.8): RoomSpec {
+  const cloud: Hero = {
+    kind: "flying-cloud",
+    variant: 0,
+    x: room.spawn.x + 0.5 - (Math.sin(room.spawn.yaw) * ahead) / CELL,
+    y: room.spawn.y + 0.5 - (Math.cos(room.spawn.yaw) * ahead) / CELL,
+    turn: 0,
+    seed: 1,
+  };
+  return { ...room, heroes: [...room.heroes, cloud] };
+}
+
+/** The index of the cloud of `room`. */
+const cloudOf = (room: RoomSpec) =>
+  room.heroes.findIndex((h) => h.kind === "flying-cloud");
+
+/** Turns the player round by the keys: 37 ticks at 3 radians a second. */
+function turnRound() {
+  key("keydown", "ArrowLeft");
+  frames(37);
+  key("keyup", "ArrowLeft");
+}
+
+/** A media query that asks for reduced motion while `state.on`. */
+function stubReducedMotion(state: { on: boolean }) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return query.includes("reduced-motion") && state.on;
+    },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+}
+
+/** Whether the player's circle at (x, z) overlaps a blocker of `room`. */
+const inBlocker = (room: RoomSpec, [x, z]: readonly [number, number]) =>
+  blockersFor(room).some(
+    (b) =>
+      Math.hypot(
+        x - Math.max(b.x0, Math.min(x, b.x1)),
+        z - Math.max(b.z0, Math.min(z, b.z1)),
+      ) <
+      PLAYER_RADIUS - 1e-6,
+  );
 
 /** The door fractions the last frame was drawn with. */
 const lastDoors = () =>
@@ -812,6 +997,689 @@ describe("a room the renderer refuses", () => {
   });
 });
 
+/** `room` with the player where `?at=escape:0` puts them. */
+const atHatch = (room: RoomSpec): RoomSpec => {
+  const at = spotView(room, "escape:0");
+  if (at === null) throw new Error("no hatch");
+  return { ...room, spawn: at.spawn };
+};
+
+/**
+ * A built room with nothing but a way (a terminal or a lift) and a hatch on
+ * the next edge but one, the player between them, facing the wall.
+ */
+const besideHatch =
+  (overlay: "reader" | "lift") =>
+  (r: RoomSpec): RoomSpec => {
+    const bare: RoomSpec = {
+      ...r,
+      fixtures: [],
+      props: [],
+      curios: [],
+      heroes: [],
+      decor: [],
+      scaffold: [],
+      decals: [],
+    };
+    const run = dressingSites(bare).runs.find(
+      (edges) => edges.length > 3 && edges[0]?.side === "w",
+    );
+    const [first, second] = run?.slice(1) ?? [];
+    if (first === undefined || second === undefined)
+      throw new Error("no wall for the two");
+    const terminal = r.fixtures.find((f) => f.kind === "terminal");
+    const lift = liftsHallRoom().fixtures.find((f) => f.kind === "lift");
+    const way = overlay === "reader" ? terminal : lift;
+    if (way === undefined) throw new Error(`no way for the ${overlay}`);
+    const from = wallPoint(first);
+    const to = wallPoint(second);
+    const at = (k: number) => ({
+      x: from.x + from.inward[0] * 1.6 + (to.x - from.x) * k,
+      z: from.z + from.inward[1] * 1.6 + (to.z - from.z) * k,
+    });
+    const { x, z } = at(0.5);
+    return {
+      ...bare,
+      fixtures: [{ ...way, slot: first }],
+      escape: { slot: second, variant: 0, outside: 0, seed: 1 },
+      spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: Math.PI / 2 },
+    };
+  };
+
+/** The lid's fraction in the last frame drawn, undefined while untouched. */
+const lidOpen = () => lastDoors().get(ESCAPE_KEY);
+
+describe("the escape hatch", () => {
+  const hall = galleryRoom();
+  /** A session in the gallery, in front of its hatch. */
+  const stand = (options: Parameters<typeof start>[0] = {}) => {
+    const session = start({ client: null, ...options });
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    return session;
+  };
+
+  it("opens and closes on Space, and only on Space", () => {
+    // Mutation caught: the press drained by nothing, the lid's key not in
+    // the door map, or a lid that opens or falls shut by itself.
+    stand();
+    frames(60);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    expect(lidOpen()).toBeGreaterThan(0);
+    frames(5);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+    expect(lidOpen()).toBeLessThan(1);
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    key("keydown", "ArrowDown");
+    frames(60);
+    key("keyup", "ArrowDown");
+    expect(lidOpen()).toBe(1);
+    key("keydown", "ArrowUp");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE CLOSE";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowUp");
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(0);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("turns back halfway when pressed again", () => {
+    stand();
+    tapSpace();
+    frames(5);
+    const half = lidOpen() ?? 0;
+    expect(half).toBeLessThan(1);
+    tapSpace();
+    expect(lidOpen()).toBeLessThan(half);
+    frames(60);
+    expect(lidOpen()).toBe(0);
+  });
+
+  it("stays as it is while the game is paused", () => {
+    // Mutation caught: a press under a modal overlay that opens it.
+    const session = stand();
+    session.pause();
+    tapSpace();
+    frames(20);
+    expect(lidOpen()).toBeUndefined();
+    session.resume();
+    frames(20);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    expect(lidOpen()).toBeGreaterThan(0);
+  });
+
+  for (const overlay of ["reader", "lift"] as const)
+    it(`does nothing while the ${overlay === "reader" ? "reader is" : "lift's stops are"} open`, async () => {
+      // Space at a terminal or a lift while sidling past it: the overlay
+      // opens and the player glides on, out of its reach and in front of
+      // the hatch on the next edge. Mutation caught: a press taken there
+      // under the overlay, or kept for the moment it closes.
+      facing.edit = besideHatch(overlay);
+      const onLift = vi.fn();
+      const session = start({
+        load: () =>
+          Promise.resolve({
+            kind: "engram",
+            place: CANNED_WORKSHOP,
+            folder: "",
+          }),
+        onLift,
+      });
+      session.go(engramAt("station", "workshop"));
+      await flush();
+      frames(1);
+      const opened = () =>
+        overlay === "reader"
+          ? hud.reader.mock.calls.filter(([r]) => r !== null).length
+          : onLift.mock.calls.filter(([l]) => l !== null).length;
+      const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+      key("keydown", past ? "KeyA" : "KeyD");
+      frames(2);
+      key("keydown", "Space");
+      frames(1);
+      key("keyup", "Space");
+      key("keyup", past ? "KeyA" : "KeyD");
+      expect(opened()).toBe(1);
+      frames(20);
+      for (let i = 0; i < 3; i++) {
+        tapSpace();
+        frames(3);
+      }
+      expect(opened()).toBe(1);
+      expect(lidOpen()).toBeUndefined();
+      if (overlay === "reader") session.closeReader();
+      else session.closeLift();
+      frames(20);
+      // The hatch was in front of the player all the while.
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      expect(lidOpen()).toBeUndefined();
+      tapSpace();
+      expect(lidOpen()).toBeGreaterThan(0);
+    });
+
+  it("is shut again in the next room, also when that has a hatch", () => {
+    // Mutation caught: the lid's state carried through a door.
+    const session = stand();
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    session.showRoom(atHatch(hall), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(lidOpen()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("works from the hoverboard", () => {
+    // Mutation caught: Space on the board that always gets off it.
+    const session = start({ client: null });
+    const at = atHatch(hall);
+    session.showRoom(
+      {
+        ...withBoard({
+          ...at,
+          spawn: { ...at.spawn, yaw: at.spawn.yaw + Math.PI },
+        }),
+        props: [],
+        curios: [],
+      },
+      undefined,
+      HALL_ADDRESS,
+    );
+    frames(2);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    frames(20);
+    key("keydown", "ArrowLeft");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE OPEN";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowLeft");
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    tapSpace();
+    frames(60);
+    expect(lidOpen()).toBe(1);
+    expect(eyeHeight()).toBeGreaterThan(1.8);
+  });
+});
+
+describe("the escape hatch's sounds", () => {
+  const hall = galleryRoom();
+  /** The gallery with view `id` behind its hatch, the player in front of it. */
+  const withView = (id: OutsideId): RoomSpec => {
+    const room = atHatch(hall);
+    return {
+      ...room,
+      escape: { ...room.escape!, outside: OUTSIDE_IDS.indexOf(id) },
+    };
+  };
+  const hatchCues = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "escape" || c.kind === "klaxon");
+  /** `open` and `tones` of every press at the hatch. */
+  const presses = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "escape" ? [[c.open, c.tones]] : []));
+  const offs = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "klaxon").length;
+  const OFF = { kind: "klaxon", on: false };
+
+  function stand(room = withView("garden"), options = {}) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, undefined, HALL_ADDRESS);
+    frames(1);
+    cues.length = 0;
+    return { session, cues };
+  }
+
+  it("sends one cue for every press, placed at the hatch", () => {
+    // Mutation caught: a cue on every tick the lid moves or Space is held,
+    // or a latch that sounds from nowhere.
+    const room = withView("garden");
+    const { cues } = stand(room);
+    key("keydown", "Space");
+    frames(40);
+    key("keyup", "Space");
+    const camera = lastCamera();
+    const w = wallPoint(room.escape!.slot);
+    const at = placeCue(
+      {
+        x: camera.eye[0],
+        z: camera.eye[2],
+        yaw: camera.yaw,
+        pitch: 0,
+        vx: 0,
+        vz: 0,
+        bob: 0,
+      },
+      w.x,
+      w.z,
+    );
+    expect(hatchCues(cues)).toEqual([
+      { kind: "escape", open: true, tones: false, ...at },
+    ]);
+    cues.length = 0;
+    tapSpace();
+    frames(20);
+    expect(hatchCues(cues)).toEqual([
+      { kind: "escape", open: false, tones: false, ...at },
+    ]);
+  });
+
+  it("asks for the tones only as the light dome's picture starts anew", () => {
+    // Mutation caught: tones at every view, at a close, or on a lid opened
+    // again while it was still closing, whose lamps go on where they were.
+    const dome = stand(withView("light-dome"));
+    tapSpace();
+    frames(30);
+    tapSpace();
+    frames(4);
+    expect(lidOpen()).toBeGreaterThan(0);
+    tapSpace();
+    frames(30);
+    tapSpace();
+    frames(30);
+    expect(lidOpen()).toBe(0);
+    tapSpace();
+    expect(presses(dome.cues)).toEqual([
+      [true, true],
+      [false, false],
+      [true, false],
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it("ends the klaxon once when the room is left, and only a used hatch's", () => {
+    // Mutation caught: a klaxon that follows the player through a door, or an
+    // off for every room left.
+    const { session, cues } = stand();
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(offs(cues)).toBe(0);
+    tapSpace();
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
+    frames(1);
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    expect(hatchCues(cues).slice(-1)).toEqual([OFF]);
+    expect(offs(cues)).toBe(1);
+  });
+
+  it("ends the sound of a lid that was just shut when the room is left", () => {
+    // Mutation caught: the thud, which comes a moment after the press,
+    // sounding in the next room.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(1);
+    tapSpace();
+    session.showRoom(heroHallRoom(), undefined, HALL_ADDRESS);
+    expect(hatchCues(cues).slice(-1)).toEqual([OFF]);
+    expect(offs(cues)).toBe(1);
+  });
+
+  it("ends it through a door and with the session", async () => {
+    const { cues, sink } = recordSound();
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    tapSpace();
+    session.go(engramAt("station", "workshop"));
+    // The klaxon sounds on while the next room loads.
+    expect(offs(cues)).toBe(0);
+    await flush();
+    expect(offs(cues)).toBe(1);
+    session.showRoom(withView("garden"), undefined, HALL_ADDRESS);
+    frames(1);
+    tapSpace();
+    session.dispose();
+    expect(offs(cues)).toBe(2);
+  });
+
+  it("ends it when a lift takes the player away", async () => {
+    facing.edit = besideHatch("lift");
+    const { cues, sink } = recordSound();
+    const onLift =
+      vi.fn<(open: { stops: { here?: boolean }[] } | null) => void>();
+    const session = start({
+      sound: sink,
+      onLift,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+    key("keydown", past ? "KeyA" : "KeyD");
+    frames(2);
+    tapSpace();
+    key("keyup", past ? "KeyA" : "KeyD");
+    const stops = onLift.mock.calls.at(-1)![0]!.stops;
+    session.closeLift();
+    frames(20);
+    tapSpace();
+    frames(20);
+    expect(lidOpen()).toBe(1);
+    expect(offs(cues)).toBe(0);
+    session.ride(stops.findIndex((s) => s.here !== true));
+    await flush();
+    frames(Math.ceil(LIFT_RIDE_MS / TICK_MS) + 5);
+    expect(offs(cues)).toBe(1);
+    expect(lidOpen()).toBeUndefined();
+  });
+
+  it("sends nothing at a pause", () => {
+    const { session, cues } = stand(withView("garden"), { onPause: vi.fn() });
+    tapSpace();
+    frames(20);
+    cues.length = 0;
+    session.pause();
+    frames(20);
+    session.resume();
+    frames(20);
+    expect(hatchCues(cues)).toEqual([]);
+  });
+});
+
+describe("the dial at a terminal", () => {
+  const seeds = Array.from({ length: 400 }, (_, i) => i + 1);
+  type Terminal = Extract<Fixture, { kind: "terminal" }>;
+  const shows = (terminal: Terminal, seed: number) =>
+    handleOf({ ...terminal, seed }) !== null;
+
+  /** A session at a terminal whose screen shows a handle, or does not. */
+  async function atTerminal(handle: boolean) {
+    facing.edit = (r) => {
+      const terminal = r.fixtures.find(
+        (f): f is Terminal => f.kind === "terminal",
+      )!;
+      const seed = seeds.find((s) => shows(terminal, s) === handle)!;
+      return {
+        ...r,
+        fixtures: [{ ...terminal, seed }],
+        props: [],
+        curios: [],
+        heroes: [],
+        decor: [],
+        spawn: wallFacingSpawn(terminal.slot),
+      };
+    };
+    const { cues, sink } = recordSound();
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    cues.length = 0;
+    tapSpace();
+    expect(hud.reader).toHaveBeenCalled();
+    return cues.filter((c) => c.kind === "terminal");
+  }
+
+  it("is asked for where the screen shows a handle, and nowhere else", async () => {
+    // Mutation caught: a dial at every screen, or at none.
+    expect(await atTerminal(true)).toEqual([{ kind: "terminal", dial: true }]);
+    expect(await atTerminal(false)).toEqual([{ kind: "terminal" }]);
+  });
+});
+
+describe("the crawl behind the escape hatch", () => {
+  const ENG: StationAddress = engramAt("eng", "alpha");
+  /** The gallery with view `id` behind its hatch, the player in front of it. */
+  const roomWith = (id: OutsideId): RoomSpec => {
+    const room = atHatch(galleryRoom());
+    return {
+      ...room,
+      escape: { ...room.escape!, outside: OUTSIDE_IDS.indexOf(id) },
+    };
+  };
+  const NAMED = {
+    "/domains": () => ({
+      behavior: [],
+      domains: [
+        {
+          name: "eng",
+          kind: "file",
+          aliases: ["engineering"],
+          when_to_use: ["Route here for builds"],
+        },
+        { name: "pay", kind: "file", when_to_use: ["Salaries"] },
+      ],
+    }),
+  };
+  const WORDS = ["ENG", "ROUTE HERE FOR BUILDS"];
+  /** Opens the hatch onto `id` in `at`, and hands back the session. */
+  const open = (id: OutsideId, at = ENG, options = {}) => {
+    const session = start(options);
+    session.showRoom(roomWith(id), undefined, at);
+    frames(1);
+    tapSpace();
+    return session;
+  };
+  const words = () => renderer.setOutside.mock.calls.at(-1)?.[0];
+
+  it("reads the listing once when it opens, and shows the domain's own words", async () => {
+    // Mutation caught: a fetch before the hatch is opened, on each frame or
+    // on closing it.
+    serve(NAMED);
+    const session = start();
+    session.showRoom(roomWith("crawl"), undefined, ENG);
+    frames(5);
+    await flush();
+    expect(apiMock).not.toHaveBeenCalled();
+    tapSpace();
+    // Until the answer is there, the name alone.
+    expect(words()).toEqual(["ENG"]);
+    frames(30);
+    await flush();
+    expect(words()).toEqual(WORDS);
+    tapSpace();
+    frames(30);
+    tapSpace();
+    await flush();
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(["/domains"]);
+    expect(words()).toEqual(WORDS);
+  });
+
+  it("finds the domain by an alias, and never shows another's words", async () => {
+    serve(NAMED);
+    open("crawl", engramAt("engineering", "alpha"));
+    await flush();
+    expect(words()).toEqual(WORDS);
+    open("crawl", engramAt("secret", "alpha"));
+    await flush();
+    expect(words()).toEqual(["SECRET"]);
+    for (const [lines] of renderer.setOutside.mock.calls)
+      expect(lines.join(" ")).not.toContain("SALARIES");
+  });
+
+  it("asks for nothing behind any other view", async () => {
+    // Mutation caught: the listing read for every hatch.
+    serve(NAMED);
+    for (const id of OUTSIDE_IDS) {
+      if (id === "crawl") continue;
+      open(id);
+      frames(20);
+      await flush();
+      expect(lidOpen()).toBe(1);
+    }
+    expect(apiMock).not.toHaveBeenCalled();
+    for (const [lines] of renderer.setOutside.mock.calls)
+      expect(lines).toEqual([]);
+  });
+
+  it("shows the name alone when the listing fails, and without a client", async () => {
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "Error", "down");
+      },
+    });
+    open("crawl");
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(words()).toEqual(["ENG"]);
+    open("crawl", ENG, { client: null });
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(words()).toEqual(["ENG"]);
+  });
+
+  it("keeps the words it shows when the listing fails the next time", async () => {
+    // Mutation caught: the bullets gone once the hatch is opened again while
+    // the server is down.
+    serve(NAMED);
+    open("crawl");
+    frames(30);
+    await flush();
+    expect(words()).toEqual(WORDS);
+    serve({
+      "/domains": () => {
+        throw new ApiProblem(500, "Error", "down");
+      },
+    });
+    await client.invalidateQueries();
+    tapSpace();
+    frames(30);
+    tapSpace();
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(2);
+    expect(words()).toEqual(WORDS);
+  });
+
+  it("drops an answer that comes after the room was left, and its words with it", async () => {
+    // Mutation caught: one domain's words behind the hatch of another.
+    const slow = deferred<unknown>();
+    serve({ "/domains": () => slow.promise });
+    const session = open("crawl");
+    session.showRoom(roomWith("crawl"), undefined, engramAt("pay", "x"));
+    frames(1);
+    expect(words()).toEqual([]);
+    slow.resolve(NAMED["/domains"]());
+    await flush();
+    expect(words()).toEqual([]);
+    tapSpace();
+    await flush();
+    expect(words()).toEqual(["PAY", "SALARIES"]);
+  });
+
+  it("drops an answer that comes after the session is over", async () => {
+    const slow = deferred<unknown>();
+    serve({ "/domains": () => slow.promise });
+    const session = open("crawl");
+    session.dispose();
+    const count = renderer.setOutside.mock.calls.length;
+    slow.resolve(NAMED["/domains"]());
+    await flush();
+    expect(renderer.setOutside.mock.calls).toHaveLength(count);
+  });
+
+  it("hands the words over again after the GPU was lost, with the lid still open", async () => {
+    // Mutation caught: a crawl without words on the fresh renderer.
+    serve(NAMED);
+    open("crawl");
+    frames(20);
+    await flush();
+    const second = stubRenderer();
+    const canvas = lastCanvas!;
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    renderer = second;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(second.setOutside.mock.calls).toEqual([[WORDS]]);
+    frames(2);
+    expect(lidOpen()).toBe(1);
+  });
+
+  it("draws nothing while the page is paused or the GPU is away", () => {
+    // Mutation caught: a loop that runs on without a renderer, or one that
+    // draws under the pause.
+    const session = open("garden", ENG, { client: null, onPause: vi.fn() });
+    frames(20);
+    session.pause();
+    renderer.draw.mockClear();
+    frames(20);
+    expect(renderer.draw).not.toHaveBeenCalled();
+    session.resume();
+    frames(1);
+    expect(renderer.draw).toHaveBeenCalled();
+    expect(lidOpen()).toBe(1);
+    const canvas = lastCanvas!;
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    renderer.draw.mockClear();
+    frames(20);
+    expect(renderer.draw).not.toHaveBeenCalled();
+    expect(pending).toBeNull();
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    frames(1);
+    expect(renderer.draw).toHaveBeenCalled();
+    expect(lidOpen()).toBe(1);
+  });
+});
+
+describe("the frame's extras", () => {
+  it("hands the renderer no pose and no flash while nothing is used", () => {
+    // Mutation caught: the last argument left out (the renderer would read
+    // a pose of undefined) or a prop posed in an untouched room.
+    start({ client: null }).showCanned(CANNED_BRIDGE);
+    frames(1);
+    const call = renderer.draw.mock.calls.at(-1);
+    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0, still: false });
+  });
+
+  it("tells the renderer to hold still with reduced motion, used things or not", () => {
+    // Mutation caught: the untouched room's extras handed on without it, or
+    // the flag left out once something is used.
+    const motion = { on: true };
+    stubReducedMotion(motion);
+    try {
+      const room = heroHallRoom();
+      start({ client: null }).showRoom(
+        withBoard({ ...room, heroes: [], decor: [], curios: [], props: [] }),
+        undefined,
+        HALL_ADDRESS,
+      );
+      const still = () => renderer.draw.mock.calls.at(-1)?.[6].still;
+      frames(2);
+      expect(still()).toBe(true);
+      tapSpace();
+      frames(2);
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(1);
+      expect(still()).toBe(true);
+      motion.on = false;
+      frames(2);
+      expect(still()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("the blink banks", () => {
   it("hands the renderer one session-wide blink state, ticked once per tick", () => {
     start({ client: null }).showCanned(CANNED_BRIDGE);
@@ -887,6 +1755,131 @@ describe("the GPU context", () => {
     expect(second.draw).toHaveBeenCalled();
     expect(first.draw).not.toHaveBeenCalled();
     expect(session.current).toEqual(engramAt("station", "manifest"));
+  });
+});
+
+describe("a GPU that does not come back", () => {
+  /** A canvas whose renderer is made once and never again, and its loss. */
+  function losing() {
+    const canvas = document.createElement("canvas");
+    const factory = vi.fn<RendererFactory>(() => ({
+      renderer,
+      color: "rgba8",
+    }));
+    const { cues, sink } = recordSound();
+    const lose = () => {
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      // It may still come back, and then all goes on.
+      expect(heldOffs(cues)).toEqual([]);
+      factory.mockImplementation(() => null);
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+    };
+    return { options: { canvas, factory, sound: sink }, cues, lose };
+  }
+  /** The kinds of the cues that end a held sound. */
+  const heldOffs = (cues: readonly Cue[]) =>
+    cues.flatMap((c) =>
+      c.kind === "klaxon" ||
+      (c.kind === "hover" && !c.on) ||
+      (c.kind === "ride" && c.phase === "arrive")
+        ? [c.kind]
+        : [],
+    );
+
+  it("ends the klaxon and the board's hum, once", () => {
+    // Mutation caught: either sounding on for good over the notice, or once
+    // more ended with the session.
+    const { options, cues, lose } = losing();
+    const session = start({ client: null, ...options });
+    const at = atHatch(galleryRoom());
+    const spawn = { ...at.spawn, yaw: at.spawn.yaw + Math.PI };
+    session.showRoom(
+      { ...withBoard({ ...at, spawn }), props: [], curios: [] },
+      undefined,
+      HALL_ADDRESS,
+    );
+    frames(2);
+    tapSpace();
+    frames(20);
+    key("keydown", "ArrowLeft");
+    for (
+      let i = 0;
+      i < 200 && hud.prompt.mock.calls.at(-1)?.[0] !== "SPACE OPEN";
+      i++
+    )
+      frames(1);
+    key("keyup", "ArrowLeft");
+    tapSpace();
+    frames(20);
+    expect(hovers(cues)).toEqual([true]);
+    expect(cues.filter((c) => c.kind === "escape")).toHaveLength(1);
+    lose();
+    expect(heldOffs(cues).sort()).toEqual(["hover", "klaxon"]);
+    session.dispose();
+    expect(heldOffs(cues)).toHaveLength(2);
+  });
+
+  /** Stands at a lift with its stops open; `pick` rides to one that is not here. */
+  async function atOpenLift() {
+    facing.edit = besideHatch("lift");
+    const { options, cues, lose } = losing();
+    const onLift =
+      vi.fn<(open: { stops: { here?: boolean }[] } | null) => void>();
+    const session = start({
+      ...options,
+      onLift,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt("station", "workshop"));
+    await flush();
+    frames(1);
+    const past = lastRoom()!.escape!.slot.y > lastRoom()!.fixtures[0]!.slot.y;
+    key("keydown", past ? "KeyA" : "KeyD");
+    frames(2);
+    tapSpace();
+    key("keyup", past ? "KeyA" : "KeyD");
+    const stops = onLift.mock.calls.at(-1)![0]!.stops;
+    const pick = () => session.ride(stops.findIndex((s) => s.here !== true));
+    return { options, cues, lose, onLift, pick };
+  }
+
+  it("ends the hum of a lift ride, which no tick will land", async () => {
+    // Mutation caught: the ride's hum left on, since its landing is a tick's.
+    const { cues, lose, pick } = await atOpenLift();
+    pick();
+    expect(cues.at(-1)).toEqual({ kind: "ride", phase: "depart" });
+    lose();
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+    expect(heldOffs(cues)).toEqual(["ride"]);
+  });
+
+  it("closes a lift's open stops and rides to none of them", async () => {
+    // Mutations caught: the stops left open over the notice, a pick that
+    // sets out all the same, whose hum no tick ever ends.
+    const { cues, lose, onLift, pick } = await atOpenLift();
+    lose();
+    expect(onLift).toHaveBeenLastCalledWith(null);
+    pick();
+    await flush();
+    expect(cues.filter((c) => c.kind === "ride")).toEqual([]);
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+  });
+
+  it("leaves the stops open while the GPU may still come back, and rides once it has", async () => {
+    // Mutation caught: a ride that sets out with no screen, or stops that a
+    // short loss closes.
+    const { options, cues, onLift, pick } = await atOpenLift();
+    options.canvas.dispatchEvent(
+      new Event("webglcontextlost", { cancelable: true }),
+    );
+    pick();
+    expect(onLift).not.toHaveBeenLastCalledWith(null);
+    expect(cues.filter((c) => c.kind === "ride")).toEqual([]);
+    options.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    pick();
+    expect(onLift).toHaveBeenLastCalledWith(null);
+    expect(cues.at(-1)).toEqual({ kind: "ride", phase: "depart" });
   });
 });
 
@@ -5136,21 +6129,179 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(session.current).toEqual(ROOM_AT);
     });
 
+    /** The keys that take the player somewhere: the farthest they get. */
+    function farthest(): number {
+      const from = eyeAt();
+      let far = 0;
+      for (const code of ["KeyW", "KeyA", "KeyS", "KeyD"]) {
+        key("keydown", code);
+        for (let i = 0; i < 90; i++) {
+          frames(1);
+          const at = eyeAt();
+          far = Math.max(far, Math.hypot(at[0] - from[0], at[1] - from[1]));
+        }
+        key("keyup", code);
+      }
+      return far;
+    }
+
+    it("puts a player on foot clear of a prop that came up in their corner", async () => {
+      // Mutation caught: only a rider put clear. The point is free, but the
+      // gap between the prop and the wall is too narrow for the player, and
+      // the walk's push-out gives up in it on every tick.
+      const a = built(placeOf());
+      const lit = blockersFor(a);
+      const empty = (cx: number, cy: number) =>
+        lit.every(
+          (b) =>
+            b.x1 <= cx * CELL ||
+            b.x0 >= (cx + 1) * CELL ||
+            b.z1 <= cy * CELL ||
+            b.z0 >= (cy + 1) * CELL,
+        );
+      /** A corner cell, and the sides its two walls stand on. */
+      let corner: { x: number; y: number; sx: number; sy: number } | null =
+        null;
+      for (let y = 0; y < a.depth && corner === null; y++)
+        for (let x = 0; x < a.width; x++)
+          for (const sx of [-1, 1])
+            for (const sy of [-1, 1])
+              if (
+                isFloor(a.grid, x, y) &&
+                !isFloor(a.grid, x + sx, y) &&
+                !isFloor(a.grid, x, y + sy) &&
+                empty(x, y)
+              )
+                corner = { x, y, sx, sy };
+      if (corner === null) throw new Error("no empty corner");
+      const { x, y, sx, sy } = corner;
+      const session = standAt({
+        x: (x + 0.5) * CELL + sx * 0.6,
+        z: (y + 0.5) * CELL + sy * 0.6,
+      });
+      const spot = eyeAt();
+      facing.edit = (r) => ({
+        ...r,
+        props: [
+          ...r.props,
+          {
+            kind: "potted-tree",
+            variant: 0,
+            anchor: "floor",
+            x: x + 0.5,
+            y: y + 0.5,
+            turn: 0,
+            seed: 1,
+          },
+        ],
+      });
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(inBlocker(shown(), spot)).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(farthest()).toBeGreaterThan(1);
+    });
+
+    it("puts a player on foot clear of a prop when the room goes dark", async () => {
+      // Mutation caught: as above, in the dark room.
+      const ahead: Intent = {
+        forward: 1,
+        strafe: 0,
+        turn: 0,
+        lookDx: 0,
+        lookDy: 0,
+        run: false,
+      };
+      const stuckIn = (r: RoomSpec, x: number, z: number) => {
+        const blockers = blockersFor(r);
+        return (
+          inBlocker(r, [x, z]) &&
+          [0, 1, 2, 3, 4, 5, 6, 7].every((turn) => {
+            const yaw = (turn * Math.PI) / 4;
+            let p: Player = { ...spawnPlayer(r), x, z, yaw };
+            for (let i = 0; i < 40; i++) p = stepPlayer(p, ahead, r, blockers);
+            return Math.hypot(p.x - x, p.z - z) < 0.1;
+          })
+        );
+      };
+      let found: {
+        place: PlaceInput;
+        room: RoomSpec;
+        x: number;
+        z: number;
+      } | null = null;
+      for (const base of [CANNED_WORKSHOP, CANNED_HUB]) {
+        for (let i = 0; i < 200 && found === null; i++) {
+          const place = {
+            ...base,
+            domain: "station",
+            permalink: `p${String(i)}`,
+          };
+          const room = built(place);
+          const dark = darkened(room, "station");
+          for (const b of blockersFor(dark)) {
+            for (const [x, z] of [
+              [b.x0 - 0.1, b.z0 - 0.1],
+              [b.x0 - 0.1, (b.z0 + b.z1) / 2],
+              [b.x0 - 0.1, b.z1 + 0.1],
+              [b.x1 + 0.1, b.z0 - 0.1],
+              [b.x1 + 0.1, (b.z0 + b.z1) / 2],
+              [b.x1 + 0.1, b.z1 + 0.1],
+              [(b.x0 + b.x1) / 2, b.z0 - 0.1],
+              [(b.x0 + b.x1) / 2, b.z1 + 0.1],
+            ] as const) {
+              const free = [room, dark].every((r) => {
+                const s = settleSpot(r, x, z);
+                return s.x === x && s.z === z;
+              });
+              if (!free || inBlocker(room, [x, z]) || !stuckIn(dark, x, z))
+                continue;
+              const clear = freeSpot(room, blockersFor(room), x, z);
+              if (clear?.x !== x || clear.z !== z) continue;
+              found = { place, room, x, z };
+              break;
+            }
+            if (found !== null) break;
+          }
+        }
+      }
+      if (found === null) throw new Error("no such corner");
+      const { place, room, x, z } = found;
+      const session = start({ load: liveLoad });
+      session.showRoom(
+        { ...room, spawn: { x: x / CELL - 0.5, y: z / CELL - 0.5, yaw: 0.7 } },
+        { pitch: 0 },
+        engramAt("station", place.permalink),
+      );
+      frames(2);
+      session.changed(frameOf({ permalink: place.permalink, kind: "deleted" }));
+      await run(1000);
+      expect(inBlocker(shown(), [x, z])).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(farthest()).toBeGreaterThan(1);
+    });
+
     it("moves the player to the nearest free cell when their spot is blocked", async () => {
       const a = built(placeOf());
-      // The fewest new doors whose re-dressing covers a spot of `a`'s free
-      // floor with a blocker.
-      const doors = [1, 2, 3, 4].find(
-        (n) => blockedInB(a, built(redoored(n))) !== null,
-      );
-      if (doors === undefined)
+      // The first change whose re-dressing covers a spot of `a`'s free
+      // floor with a blocker: a few new doors, or another type, whose room
+      // has other furniture (no count of doors does since GAME_VERSION 5).
+      const changed = [
+        ...[1, 2, 3, 4].map((n) => redoored(n)),
+        ...["decision", "runbook", "reference", "guide"].map((type) =>
+          placeOf({ type }),
+        ),
+      ].find((p) => blockedInB(a, built(p)) !== null);
+      if (changed === undefined)
         throw new Error("no spot blocked in the new room only");
-      const b = built(redoored(doors));
+      const b = built(changed);
+      expect(diffRooms(a, b)).toBe("shape");
       const spot = blockedInB(a, b);
       if (spot === null)
         throw new Error("no spot blocked in the new room only");
       const session = standAt(spot);
-      answers.set("hall", engramOf(redoored(doors)));
+      answers.set("hall", engramOf(changed));
       session.changed(frameOf());
       await run(2000);
       expect(shown()).toEqual(b);
@@ -5263,6 +6414,104 @@ describe("live changes (M4 C13 to C19)", () => {
     expect(notices.some((n) => n.text === RECONFIGURING)).toBe(false);
   });
 
+  describe("the escape hatch across a re-check", () => {
+    /** Stands in the hall with a hatch in every room built, its lid open. */
+    async function openLid(extra: Parameters<typeof start>[0] = {}) {
+      facing.edit = (r) => {
+        // The dark room: `roomFor` built it without one, and it stays so.
+        if (r.title === NOT_FOUND) return r;
+        const bare = { ...r, props: [], curios: [], heroes: [], decals: [] };
+        const slot = dressingSites(bare).runs.flat().find(escapeFits(bare));
+        if (slot === undefined) throw new Error("no edge for a hatch");
+        return atHatch({
+          ...bare,
+          escape: {
+            slot,
+            variant: 0,
+            outside: OUTSIDE_IDS.indexOf("crawl"),
+            seed: 1,
+          },
+        });
+      };
+      const session = await standIn(undefined, { client: null, ...extra });
+      frames(2);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      tapSpace();
+      frames(60);
+      expect(lidOpen()).toBe(1);
+      return session;
+    }
+
+    it("stays open through a text change", async () => {
+      // Mutation caught: the lid falling shut each time somebody saves.
+      const session = await openLid();
+      const count = rooms.length;
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(rooms.length).toBeGreaterThan(count);
+      expect(shown().escape).toBeDefined();
+      expect(lidOpen()).toBe(1);
+      // The words behind it stay too: the last call set them.
+      expect(renderer.setOutside.mock.calls.at(-1)?.[0]).toEqual(["STATION"]);
+    });
+
+    it("is shut after a reshape", async () => {
+      // Mutation caught: an open lid on a hatch that hangs somewhere else.
+      const session = await openLid();
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(shown().escape).toBeDefined();
+      expect(lidOpen() ?? 0).toBe(0);
+    });
+
+    /** Every klaxon cue sent from now on. */
+    const klaxons = async (
+      act: () => void,
+      frame: Partial<EngramChange> = {},
+    ) => {
+      const { cues, sink } = recordSound();
+      const session = await openLid({ sound: sink });
+      cues.length = 0;
+      act();
+      session.changed(frameOf(frame));
+      await run(2000);
+      return cues.filter((c) => c.kind === "klaxon" || c.kind === "escape");
+    };
+
+    it("sounds on through a text change", async () => {
+      // Mutation caught: the klaxon stopped by the `room` cue's company.
+      expect(
+        await klaxons(() => answers.set("hall", engramOf(retexted()))),
+      ).toEqual([]);
+    });
+
+    it("is silenced once by a reshape", async () => {
+      expect(
+        await klaxons(() => answers.set("hall", engramOf(redoored()))),
+      ).toEqual([{ kind: "klaxon", on: false }]);
+    });
+
+    it("is silenced once when the room goes dark", async () => {
+      expect(
+        await klaxons(() => answers.delete("hall"), { kind: "deleted" }),
+      ).toEqual([{ kind: "klaxon", on: false }]);
+    });
+
+    it("is gone with its lid when the room goes dark", async () => {
+      // Mutation caught: the lid's fraction kept for a room without one.
+      const session = await openLid();
+      answers.delete("hall");
+      session.changed(frameOf({ kind: "deleted" }));
+      await run(2000);
+      expect(hud.notice).toHaveBeenLastCalledWith(NOT_FOUND);
+      expect(shown().escape).toBeUndefined();
+      expect(lidOpen()).toBeUndefined();
+      expect(hud.prompt.mock.calls.at(-1)?.[0]).not.toBe("SPACE CLOSE");
+    });
+  });
+
   describe("the gravity console across a reshape", () => {
     /** The room with a console 1.2 m ahead of its spawn. */
     const withConsole = (r: RoomSpec): RoomSpec => {
@@ -5284,10 +6533,7 @@ describe("live changes (M4 C13 to C19)", () => {
         ],
       };
     };
-    const lampGain = () =>
-      renderer.draw.mock.calls.at(-1)?.[5][
-        bankSlot("status") * BLINK_GROUPS + 2
-      ];
+    const lampGain = () => gravityGain(GRAVITY_GROUP.red);
     /** How many distinct lamp gains the next 60 frames show. */
     const lampLevels = () => {
       const seen = new Set<number | undefined>();
@@ -5322,15 +6568,531 @@ describe("live changes (M4 C13 to C19)", () => {
       // the console, so nothing could ever switch it off.
       await reshaped(false);
       expect(notices.map((n) => n.text)).not.toContain("GRAVITY 1G");
+      expect(readout()).toBe("1G");
       expect(lampLevels().size).toBeGreaterThan(1);
     });
+
+    /**
+     * A heavy walker's session, with a console in the first room only, and
+     * no poster there: the dark room needs a free wall for its hatch, or it
+     * is not dressed again and keeps the console.
+     */
+    async function heavyWalker() {
+      let builds = 0;
+      facing.edit = (r) =>
+        ++builds === 1
+          ? withConsole({
+              ...r,
+              fixtures: r.fixtures.filter((f) => f.kind !== "poster"),
+            })
+          : r;
+      const session = await standIn();
+      frames(2);
+      tapSpace();
+      key("keydown", "KeyA");
+      frames(3);
+      expect(eyeCall.weight).toBe(1);
+      expect(eyeHeight()).toBe(EYE_HEIGHT + headBob(eyeCall.player!, true));
+      return session;
+    }
+
+    it.each([
+      ["a reshape", () => engramOf(redoored())],
+      ["the dark room", (): LoadedStation => ({ kind: "missing" })],
+    ])(
+      "gives a heavy walker the plain bob at once when %s takes the console away",
+      async (_what, answer) => {
+        // Mutation caught: the heavy bob faded out over half a second, as
+        // around a ride, for a walker who never rode.
+        const session = await heavyWalker();
+        answers.set("hall", answer());
+        session.changed(frameOf());
+        const count = rooms.length;
+        for (let i = 0; i < 100 && rooms.length === count; i++) await run(30);
+        expect(rooms).toHaveLength(count + 1);
+        expect(
+          rooms.at(-1)?.room.props.some((p) => p.kind === "gravity-console"),
+        ).toBe(false);
+        frames(2);
+        expect(eyeCall.weight).toBe(0);
+        expect(eyeHeight()).toBe(EYE_HEIGHT + headBob(eyeCall.player!));
+        key("keyup", "KeyA");
+      },
+    );
 
     it("keeps the player heavy through a reshape that keeps the console", async () => {
       // Mutation caught: heavy cleared on every reshape.
       await reshaped(true);
       const seen = lampLevels();
       expect([...seen]).toEqual([1]);
+      expect(readout()).toBe("300G");
       expect(notices.map((n) => n.text)).not.toContain("GRAVITY 1G");
+    });
+  });
+
+  describe("the cloud and the swords across a re-check", () => {
+    /** What the rooms after the first have of the cloud, the board and the sword. */
+    type Later = "cloud" | "cloud first" | "no cloud";
+
+    /**
+     * In `station/hall` with a cloud 1.8 m ahead, a board behind the player
+     * when `ride`, and the cloud sent off; `later` says what of the cloud
+     * the rooms built after the first have.
+     */
+    async function cloudless(later: Later, ride = false) {
+      const { cues, sink } = recordSound();
+      let mine: Hero[] | undefined;
+      facing.edit = (r) => {
+        const others = r.heroes.filter(
+          (h) => h.kind !== "hoverboard" && h.kind !== "flying-cloud",
+        );
+        if (mine === undefined) {
+          const first = withCloud({ ...r, heroes: [] });
+          mine = ride ? withBoard(first, -1.2).heroes : first.heroes;
+          return { ...r, heroes: [...others, ...mine] };
+        }
+        if (later === "no cloud")
+          return {
+            ...r,
+            heroes: [
+              ...others,
+              ...mine.filter((h) => h.kind !== "flying-cloud"),
+            ],
+          };
+        const heroes =
+          later === "cloud first"
+            ? [...mine].reverse().concat(others)
+            : [...others, ...mine];
+        return { ...r, heroes };
+      };
+      const session = await standIn(placeOf(), { sound: sink });
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE SEND OFF");
+      tapSpace();
+      if (ride) {
+        turnRound();
+        expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+        tapSpace();
+      }
+      return { session, cues };
+    }
+
+    const goneAfterRoom = () =>
+      (renderer.setGone.mock.invocationCallOrder.at(-1) ?? 0) >
+      (renderer.setRoom.mock.invocationCallOrder.at(-1) ?? 0);
+
+    it.each(["cloud", "cloud first"] as const)(
+      "keeps a cloud away through a reshape (%s)",
+      async (later) => {
+        // Mutations caught: the cloud back at its place after a reshape, its
+        // shadow painted again, another hero hidden in its stead.
+        const { session, cues } = await cloudless(later);
+        await run(FLIGHT_S * 1000 + 200);
+        const count = rooms.length;
+        answers.set("hall", engramOf(redoored()));
+        session.changed(frameOf());
+        await run(3000);
+        expect(rooms.length).toBe(count + 1);
+        expect(lastGone()).toEqual([cloudOf(shown())]);
+        expect(goneAfterRoom()).toBe(true);
+        expect(poseOf(cloudOf(shown()))).toBeNull();
+        expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(1);
+        expect(hud.prompt).not.toHaveBeenLastCalledWith("SPACE SEND OFF");
+        expect(propSounds(cues)).toEqual(["cloud"]);
+        // Its place is free floor: the player walks through it.
+        const from = eyeAt();
+        key("keydown", "KeyW");
+        await run(20 * TICK_MS);
+        key("keyup", "KeyW");
+        expect(
+          Math.hypot(eyeAt()[0] - from[0], eyeAt()[1] - from[1]),
+        ).toBeGreaterThan(1.2);
+      },
+    );
+
+    it("leaves a player who stands where the cloud was in their place", async () => {
+      // Mutation caught: the free spot of a reshape looked for among the
+      // cloud's box, which pushes the player aside.
+      const { session } = await cloudless("cloud");
+      key("keydown", "KeyW");
+      for (let i = 0; i < 60 && !inBlocker(shown(), eyeAt()); i++) frames(1);
+      frames(2);
+      key("keyup", "KeyW");
+      frames(30);
+      const [x, z] = eyeAt();
+      expect(inBlocker(shown(), [x, z])).toBe(true);
+      const count = rooms.length;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(rooms.length).toBe(count + 1);
+      expect(eyeAt()[0]).toBeCloseTo(x, 3);
+      expect(eyeAt()[1]).toBeCloseTo(z, 3);
+    });
+
+    it("lets a cloud in flight fly on through a reshape", async () => {
+      const { session } = await cloudless("cloud");
+      answers.set("hall", engramOf(redoored()));
+      const count = rooms.length;
+      session.changed(frameOf());
+      for (let i = 0; i < 100 && rooms.length === count; i++) await run(30);
+      await run(2 * TICK_MS);
+      expect(rooms.length).toBe(count + 1);
+      expect(lastGone()).toEqual([cloudOf(shown())]);
+      expect(poseOf(cloudOf(shown()))?.offset[1]).toBeGreaterThan(0.1);
+      await run(FLIGHT_S * 1000);
+      expect(poseOf(cloudOf(shown()))).toBeNull();
+    });
+
+    it.each(["cloud", "cloud first"] as const)(
+      "keeps the ride and the cloud apart through a reshape (%s)",
+      async (later) => {
+        const { session, cues } = await cloudless(later, true);
+        const from = lastGone();
+        expect(from).toHaveLength(2);
+        answers.set("hall", engramOf(redoored()));
+        session.changed(frameOf());
+        await run(8000);
+        const [board, cloud] = [boardOf(shown()), cloudOf(shown())];
+        expect(lastGone().sort()).toEqual([board, cloud].sort());
+        expect(goneAfterRoom()).toBe(true);
+        expect(poseOf(board)).toBeNull();
+        expect(poseOf(cloud)).toBeNull();
+        expect(hovers(cues)).toEqual([true]);
+        // Off the board, where nothing else is on offer: the cloud stays
+        // away.
+        const offers = () => hud.prompt.mock.calls.at(-1)?.[0] != null;
+        key("keydown", "ArrowLeft");
+        for (let i = 0; i < 75 && offers(); i++) frames(1);
+        key("keyup", "ArrowLeft");
+        expect(offers()).toBe(false);
+        tapSpace();
+        expect(hovers(cues)).toEqual([true, false]);
+        expect(lastGone()).toEqual([cloud]);
+        expect(poseOf(board)).toBeUndefined();
+        expect(poseOf(cloud)).toBeNull();
+      },
+    );
+
+    it("flashes the big gun at half the strength once the room has gone dark", async () => {
+      // Mutation caught: only the room's condition asked, which stays as it
+      // was when the room goes dark in place.
+      facing.edit = (r) => withGun({ ...r, heroes: [] });
+      const session = await standIn(placeOf());
+      const peak = async () => {
+        await run(FLASH_PAUSE_S * 1000 + 100);
+        expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+        const from = renderer.draw.mock.calls.length;
+        tapSpace();
+        await run(1000);
+        const shown = renderer.draw.mock.calls.slice(from);
+        return Math.max(...shown.map((c) => c[6].flash));
+      };
+      expect(await peak()).toBeGreaterThan(0.3);
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(2000);
+      const dark = await peak();
+      expect(dark).toBeGreaterThan(0.15);
+      expect(dark).toBeLessThanOrEqual(FLASH_PEAK_DARK);
+    });
+
+    it("forgets the cloud when the reshape has none", async () => {
+      // Mutation caught: whatever stands at the cloud's index hidden.
+      const { session } = await cloudless("no cloud");
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(cloudOf(shown())).toBe(-1);
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+      const said = renderer.setGone.mock.invocationCallOrder.at(-1) ?? 0;
+      const built = renderer.setRoom.mock.invocationCallOrder.at(-1) ?? 0;
+      expect(said).toBeGreaterThan(0);
+      expect(said).toBeLessThan(built);
+    });
+
+    it.each([
+      ["a text change", (): LoadedStation => engramOf(retexted())],
+      ["the dark room", (): LoadedStation => ({ kind: "missing" })],
+    ])("keeps a cloud away through %s", async (_what, answer) => {
+      const { session } = await cloudless("cloud");
+      const count = rooms.length;
+      answers.set("hall", answer());
+      session.changed(frameOf());
+      await run(3000);
+      expect(rooms.length).toBe(count + 1);
+      expect(lastGone()).toEqual([cloudOf(shown())]);
+      expect(goneAfterRoom()).toBe(true);
+      expect(poseOf(cloudOf(shown()))).toBeDefined();
+    });
+
+    /** In `station/hall` with the gun's bench 1.6 m ahead, just fired. */
+    async function fired(extra: Parameters<typeof start>[0] = {}) {
+      const { cues, sink } = recordSound();
+      let gun: Hero | undefined;
+      facing.edit = (r) => {
+        gun ??= {
+          kind: "gun-bench",
+          variant: 0,
+          x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * 1.6) / CELL,
+          y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * 1.6) / CELL,
+          turn: 0,
+          seed: 1,
+        };
+        return { ...r, curios: [], heroes: [gun] };
+      };
+      const session = await standIn(placeOf(), { sound: sink, ...extra });
+      await run(FLASH_PAUSE_S * 1000 + 100);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+      tapSpace();
+      expect(propSounds(cues)).toEqual(["gun"]);
+      return { session, cues };
+    }
+
+    /** Still paused 1.5 s on, and on offer again once the pause is over. */
+    async function stillPaused(cues: readonly Cue[]) {
+      await run(500);
+      expect(hud.prompt).not.toHaveBeenLastCalledWith("SPACE FIRE");
+      tapSpace();
+      expect(propSounds(cues)).toEqual(["gun"]);
+      await run(FLASH_PAUSE_S * 1000);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    }
+
+    it.each([
+      ["a reshape", redoored],
+      ["a text change", retexted],
+    ])("keeps the gun's pause through %s", async (_what, changed) => {
+      // Mutation caught: a room entered again that forgets the shot.
+      const { session, cues } = await fired();
+      const count = rooms.length;
+      answers.set("hall", engramOf(changed()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(rooms.length).toBe(count + 1);
+      await stillPaused(cues);
+    });
+
+    it("keeps the gun's pause through a restored GPU", async () => {
+      const canvas = document.createElement("canvas");
+      const factory = vi.fn<RendererFactory>(() => ({
+        renderer,
+        color: "rgba8",
+      }));
+      const { cues } = await fired({ canvas, factory });
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(factory).toHaveBeenCalledTimes(2);
+      await run(1000);
+      await stillPaused(cues);
+    });
+
+    /** In `station/hall` with a sword 1.2 m ahead, its blade drawn in. */
+    async function bladeless() {
+      let sword: Curio | undefined;
+      facing.edit = (r) => {
+        const lit = galleryRoom().curios.find(
+          (c) => c.kind === "light-sword" && c.variant > 0,
+        )!;
+        sword ??= {
+          ...lit,
+          x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * 1.2) / CELL,
+          y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * 1.2) / CELL,
+          h: 0.8,
+        };
+        return { ...r, curios: [sword] };
+      };
+      const session = await standIn();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RETRACT");
+      tapSpace();
+      frames(20);
+      expect(bladeOf(0)?.stretch).toBe(0);
+      return session;
+    }
+
+    it("keeps a blade in through a text change", async () => {
+      const session = await bladeless();
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(bladeOf(0)?.stretch).toBe(0);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE EXTEND");
+    });
+
+    it("puts the blades out again with a reshape", async () => {
+      const session = await bladeless();
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(bladeOf(0)).toBeUndefined();
+    });
+  });
+
+  describe("the hoverboard across a re-check", () => {
+    /**
+     * On the board in `station/hall`, the board standing `ahead` metres
+     * from the spawn; the rooms built after the first have it in the very
+     * same place when `keep`, else none.
+     */
+    async function riding(keep: boolean, ahead = 1.2) {
+      const { cues, sink } = recordSound();
+      let board: Hero | undefined;
+      facing.edit = (r) => {
+        if (board === undefined) {
+          const first = withBoard(r, ahead);
+          board = first.heroes.at(-1);
+          return first;
+        }
+        const others = r.heroes.filter((h) => h.kind !== "hoverboard");
+        return { ...r, heroes: keep ? [...others, board] : others };
+      };
+      const session = await standIn(placeOf(), { sound: sink });
+      tapSpace();
+      frames(30);
+      expect(hovers(cues)).toEqual([true]);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      if (ahead === ON_BOARD) {
+        glideOver();
+        expect(inBlocker(shown(), eyeAt())).toBe(true);
+      }
+      return { session, cues };
+    }
+
+    /** How far the rider is from `spot`, in metres. */
+    const movedFrom = (spot: readonly [number, number]) =>
+      Math.hypot(eyeAt()[0] - spot[0], eyeAt()[1] - spot[1]);
+
+    /** The order in which the renderer was handed its last room and its last gone set. */
+    const goneAfterRoom = () =>
+      (renderer.setGone.mock.invocationCallOrder.at(-1) ?? 0) >
+      (renderer.setRoom.mock.invocationCallOrder.at(-1) ?? 0);
+
+    /** What a ride that goes on looks like, one tick later. */
+    const expectRiding = (cues: readonly Cue[]) => {
+      frames(1);
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(boardOf(shown()))).toBeNull();
+      expect(lastGone()).toEqual([boardOf(shown())]);
+      // `setRoom` paints every shadow again: the set must come after it.
+      expect(goneAfterRoom()).toBe(true);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+    };
+
+    it("keeps the ride through a text change", async () => {
+      // Mutation caught: the ride ended by every entry, or the board's
+      // shadow back on the floor after the room was built again.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      const count = rooms.length;
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(rooms).toHaveLength(count + 1);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+    });
+
+    it("keeps the ride when the room goes dark, over the board's own place", async () => {
+      // Mutation caught: the dark room's floor looked at with the board in
+      // its place, which moves the player who floats there.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(2000);
+      expect(notices.map((n) => n.text)).toContain(NOT_FOUND);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+    });
+
+    it("keeps the ride through a reshape with a board, at the same height", async () => {
+      // Mutation caught: the ride ended and begun again (two swells), the
+      // eye back on the floor for half a second, the player put off the
+      // board's own place.
+      const { session, cues } = await riding(true, ON_BOARD);
+      const spot = eyeAt();
+      const count = rooms.length;
+      const from = drawn.length;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(rooms).toHaveLength(count + 1);
+      expectRiding(cues);
+      expect(movedFrom(spot)).toBeLessThan(0.01);
+      for (const d of drawn.slice(from))
+        expect(d.camera.eye[1]).toBeGreaterThan(1.9);
+      // The ride can still be ended, and the board is back then.
+      tapSpace();
+      frames(2);
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+    });
+
+    it("puts a rider clear of a thing the reshape stood too near, without launching them", async () => {
+      // Mutation caught: the push-out of the next tick kept as speed, which
+      // on the board is a glide of metres.
+      const { sink } = recordSound();
+      let first: RoomSpec["spawn"] | null = null;
+      facing.edit = (r) => {
+        const next = withBoard(r);
+        if (first === null) {
+          first = r.spawn;
+          return next;
+        }
+        const crate: Prop = {
+          kind: "crate",
+          variant: 0,
+          anchor: "floor",
+          x: first.x + 0.5 + 0.55 / CELL,
+          y: first.y + 0.5,
+          turn: 0,
+          seed: 1,
+        };
+        return { ...next, props: [...next.props, crate] };
+      };
+      const session = await standIn(placeOf(), { sound: sink });
+      tapSpace();
+      frames(30);
+      const spot = eyeAt();
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(inBlocker(shown(), spot)).toBe(true);
+      expect(inBlocker(shown(), eyeAt())).toBe(false);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      expect(movedFrom(spot)).toBeLessThan(0.4);
+    });
+
+    it("ends the ride on a reshape without a board, with no notice of its own", async () => {
+      // Mutation caught: a hum with no board left to get off.
+      const { session, cues } = await riding(false);
+      const said = notices.length;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(boardOf(shown())).toBe(-1);
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(lastGone()).toEqual([]);
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+      expect(eyeHeight()).toBeCloseTo(1.6, 6);
+      expect(new Set(notices.slice(said).map((n) => n.text))).toEqual(
+        new Set([RECONFIGURING, null]),
+      );
+    });
+
+    it("keeps the ride when the renderer refuses the new room", async () => {
+      // Mutation caught: the ride put aside before the room was taken.
+      const { session, cues } = await riding(false);
+      const index = boardOf(shown());
+      renderer.setRoom.mockImplementation(() => {
+        throw new Error("no");
+      });
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(2000);
+      expect(notices.map((n) => n.text)).toContain("?LOAD ERROR");
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(index)).toBeNull();
+      expect(eyeHeight()).toBeGreaterThan(1.9);
     });
   });
 
@@ -6244,9 +8006,8 @@ describe("the gravity console (spec D-9)", () => {
     return walked;
   }
 
-  /** The red lamp's gain (group 2 of the status bank) of the last frame. */
-  const lamp = () =>
-    renderer.draw.mock.calls.at(-1)?.[5][bankSlot("status") * BLINK_GROUPS + 2];
+  /** The red lamp's gain in the last frame. */
+  const lamp = () => gravityGain(GRAVITY_GROUP.red);
 
   it("switches heavy gravity on and off with Space, with a notice, a cue and the lamp", () => {
     // Mutation caught: Space at the console read as the room's reading,
@@ -6255,16 +8016,27 @@ describe("the gravity console (spec D-9)", () => {
     const session = start({ client: null, sound: sink });
     session.showRoom(withProp("gravity-console"));
     frames(1);
+    expect(readout()).toBe("1G");
     tapSpace();
+    expect(readout()).toBe("300G");
     expect(hud.notice).toHaveBeenLastCalledWith("GRAVITY 300G");
     expect(cues.filter((c) => c.kind === "gravity")).toEqual([
       { kind: "gravity", on: true },
     ]);
     expect(hud.reader.mock.calls.filter(([r]) => r !== null)).toEqual([]);
-    for (let i = 0; i < 40; i++) {
+    const others = new Set<number | undefined>();
+    for (let i = 0; i < 60; i++) {
       frames(1);
       expect(lamp()).toBe(1);
+      expect(readout()).toBe("300G");
+      others.add(
+        renderer.draw.mock.calls.at(-1)?.[5][
+          bankSlot("status") * BLINK_GROUPS + 2
+        ],
+      );
     }
+    // The other things on the status bank strobe on.
+    expect(others.size).toBeGreaterThan(1);
     tapSpace();
     expect(hud.notice).toHaveBeenLastCalledWith("GRAVITY 1G");
     expect(cues.filter((c) => c.kind === "gravity").at(-1)).toEqual({
@@ -6275,8 +8047,22 @@ describe("the gravity console (spec D-9)", () => {
     for (let i = 0; i < 60; i++) {
       frames(1);
       unlit.add(lamp());
+      expect(readout()).toBe("1G");
     }
     expect(unlit.size).toBeGreaterThan(1);
+  });
+
+  it("switches the bob with the press, both ways", () => {
+    // Mutation caught: the bob eased for a player who never rode, or a tick
+    // late.
+    const session = start({ client: null });
+    session.showRoom(withProp("gravity-console"));
+    frames(1);
+    expect(eyeCall.weight).toBe(0);
+    tapSpace();
+    expect(eyeCall.weight).toBe(1);
+    tapSpace();
+    expect(eyeCall.weight).toBe(0);
   });
 
   it("makes the walk slower while heavy and plain again after the second Space", () => {
@@ -6311,7 +8097,9 @@ describe("the gravity console (spec D-9)", () => {
     tapSpace();
     hud.notice.mockClear();
     session.showRoom(bridge);
-    frames(4);
+    frames(1);
+    expect(readout()).toBe("1G");
+    frames(3);
     // A heavy walk covers about half; a plain one (give or take a tick of
     // the camera's lag) more than 0.9 of the baseline.
     expect(strafed(12) / light).toBeGreaterThan(0.9);
@@ -6530,5 +8318,2008 @@ describe("the gravity console (spec D-9)", () => {
       expect.objectContaining({ title: CANNED_WORKSHOP.title }),
     );
     expect(gravityCues(cues)).toEqual([]);
+  });
+});
+
+describe("riding the hoverboard", () => {
+  /** An open hall: its only hero a board 1.2 m north of the player. */
+  const hall = heroHallRoom();
+  const open = (ahead = 1.2, spawn = { x: 11, y: 14, yaw: 0 }): RoomSpec =>
+    withBoard(
+      { ...hall, spawn, heroes: [], decor: [], curios: [], props: [] },
+      ahead,
+    );
+
+  /** `room` with its spawn turned round, and a board in front of the player then. */
+  const turnedAway = (room: RoomSpec): RoomSpec =>
+    withBoard({
+      ...room,
+      spawn: { ...room.spawn, yaw: room.spawn.yaw + Math.PI },
+    });
+
+  /** Shows `room` with the player on its board, the eye fully up. */
+  function ride(
+    room: RoomSpec,
+    options: Parameters<typeof start>[0] = {},
+    at: StationAddress = HALL_ADDRESS,
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, undefined, at);
+    frames(2);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    frames(20);
+    expect(hovers(cues)).toEqual([true]);
+    return { session, cues };
+  }
+
+  /** Off the board and back on the floor, one hum stopped. */
+  const expectEnded = (cues: readonly Cue[]) => {
+    expect(hovers(cues)).toEqual([true, false]);
+    frames(1);
+    expect(eyeHeight()).toBeCloseTo(1.6, 1);
+    expect(eyeHeight()).toBeLessThan(1.7);
+    expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rides on Space", () => {
+    // Mutation caught: the board drawn, or its shadow left, under the
+    // rider; the eye on the floor; footsteps on the board; a prompt that
+    // stands for the whole ride.
+    const room = open();
+    const i = boardOf(room);
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    session.showRoom(room);
+    frames(1);
+    expect(poseOf(i)).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    expect(hud.notice).toHaveBeenLastCalledWith("SPACE GETS OFF");
+    expect(poseOf(i)).toBeNull();
+    expect(lastGone()).toEqual([i]);
+    const heights = [eyeHeight()];
+    for (let t = 0; t < 19; t++) {
+      frames(1);
+      heights.push(eyeHeight());
+    }
+    // It rises evenly enough to be a rise, not a jump.
+    expect(heights[0]).toBeCloseTo(1.6, 2);
+    expect(heights[9]).toBeGreaterThan(1.7);
+    expect(heights[9]).toBeLessThan(1.85);
+    expect(heights.at(-1)).toBeGreaterThan(1.91);
+    expect(heights.at(-1)).toBeLessThan(1.99);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    // Straight over the board's own place, farther than a walk would get.
+    const from = eyeAt()[1];
+    key("keydown", "KeyW");
+    frames(35);
+    key("keyup", "KeyW");
+    expect(from - eyeAt()[1]).toBeGreaterThan(3);
+    expect(cues.filter((c) => c.kind === "step")).toEqual([]);
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("gets off on Space when nothing is in focus", () => {
+    const room = open();
+    const { cues } = ride(room);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(poseOf(boardOf(room))).toBeUndefined();
+    expect(lastGone()).toEqual([]);
+    frames(20);
+    expect(eyeHeight()).toBe(1.6);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    // And on again, with one more hum.
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false, true]);
+  });
+
+  it("aims at a small thing from the eye's own height", () => {
+    // A handheld on a terminal's desk, 2.1 m off and the view all the way
+    // down: right under a rider's view, too low in a walker's. Mutations
+    // caught: the eye of a walker used on the board; a handheld that is
+    // never on offer.
+    const gallery = galleryRoom();
+    const handheld = gallery.curios.find((c) => c.kind === "pocket-console")!;
+    const [hx, hz] = [handheld.x * CELL, handheld.y * CELL];
+    const desk = gallery.fixtures
+      .filter((f) => f.kind === "terminal")
+      .map((f) => wallPoint(f.slot))
+      .find((w) => Math.hypot(w.x - hx, w.z - hz) < 1)!;
+    // From the desk's other half, so the terminal is in reach as well.
+    const side = Math.sign(
+      (hx - desk.x) * desk.along[0] + (hz - desk.z) * desk.along[1],
+    );
+    const x = desk.x + desk.inward[0] * 1.9 - desk.along[0] * side * 0.8;
+    const z = desk.z + desk.inward[1] * 1.9 - desk.along[1] * side * 0.8;
+    const room: RoomSpec = {
+      ...gallery,
+      heroes: [],
+      decor: [],
+      props: [],
+      spawn: {
+        x: x / CELL - 0.5,
+        y: z / CELL - 0.5,
+        yaw: Math.atan2(x - hx, z - hz),
+      },
+    };
+    const prompt = () => hud.prompt.mock.calls.at(-1)?.[0];
+    const down = { pitch: -MAX_PITCH };
+    const walker = start({ client: null });
+    walker.showRoom(room, down);
+    frames(2);
+    expect(prompt()).toMatch(/^SPACE READ/);
+    walker.dispose();
+    const rider = start({ client: null });
+    rider.showRoom(turnedAway(room), down);
+    frames(2);
+    expect(prompt()).toBe("SPACE RIDE");
+    tapSpace();
+    turnRound();
+    expect(prompt()).toBe("SPACE START");
+    rider.dispose();
+  });
+
+  it("turns the eye round soon after a quick second Space", () => {
+    // Mutation caught: the eye going all the way up before it sinks.
+    for (const up of [1, 5, 10, 15]) {
+      const { cues, sink } = recordSound();
+      const session = start({ client: null, sound: sink });
+      session.showRoom(open());
+      midTick();
+      frames(1);
+      tapSpace();
+      let last = smooth(up - 1, 0);
+      key("keydown", "Space");
+      last = smooth(1, last);
+      key("keyup", "Space");
+      expect(hovers(cues)).toEqual([true, false]);
+      last = smooth(6, last);
+      expect(last).toBeLessThan(up === 1 ? 1e-9 : 0);
+      smooth(20, last);
+      expect(eyeHeight()).toBe(EYE_HEIGHT);
+      session.dispose();
+    }
+  });
+
+  it("opens a terminal in focus and rides on", async () => {
+    // Mutation caught: getting off ranked before what the player faces.
+    const { cues, sink } = recordSound();
+    facing.kind = "terminal";
+    facing.edit = turnedAway;
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt(CANNED_WORKSHOP.domain, CANNED_WORKSHOP.permalink));
+    await flush();
+    // The terminal pushes the player a little off the cell's middle first.
+    frames(20);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    tapSpace();
+    turnRound();
+    expect(hud.prompt.mock.calls.at(-1)?.[0]).toMatch(/^SPACE READ/);
+    tapSpace();
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(hovers(cues)).toEqual([true]);
+    frames(30);
+    expect(eyeHeight()).toBeGreaterThan(1.9);
+    session.closeReader();
+    // Facing nothing, the same key gets off.
+    turnRound();
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("does not get off again while Space is held down", () => {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    session.showRoom(open());
+    frames(1);
+    key("keydown", "Space");
+    for (let t = 0; t < 40; t++) {
+      frames(1);
+      key("keydown", "Space", true);
+    }
+    expect(hovers(cues)).toEqual([true]);
+    key("keyup", "Space");
+    frames(5);
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("gets off at another board, and never changes boards in one press", () => {
+    // Mutation caught: a second board offered to a rider (two starts).
+    const { cues } = ride(withBoard(open(), 1.8));
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("puts the board back under a player who stands there", () => {
+    // Mutation caught: the board's box back with the player inside it.
+    for (const turn of [0, 1])
+      for (const aside of [0, 0.1, 0.4]) {
+        const placed = open(ON_BOARD);
+        const room = {
+          ...placed,
+          heroes: placed.heroes.map((h) => ({ ...h, turn })),
+          spawn: { ...placed.spawn, x: placed.spawn.x + aside / CELL },
+        };
+        const { session } = ride(room);
+        glideOver();
+        const spot = eyeAt();
+        expect(inBlocker(room, spot)).toBe(true);
+        tapSpace();
+        frames(2);
+        expect(inBlocker(room, eyeAt())).toBe(false);
+        // Beside it, and standing there: the way out is no push that sends
+        // the player on.
+        const beside = freeSpot(room, blockersFor(room), spot[0], spot[1])!;
+        frames(20);
+        expect(eyeAt()[0]).toBeCloseTo(beside.x, 2);
+        expect(eyeAt()[1]).toBeCloseTo(beside.z, 2);
+        session.dispose();
+      }
+  });
+
+  /** The open hall with a gravity console `dx` east and `dz` south of the player, behind them unless given. */
+  const withConsole = (dx = 0, dz = 1.2): RoomSpec => {
+    const room = open();
+    const console_: Prop = {
+      kind: "gravity-console",
+      variant: 0,
+      anchor: "floor",
+      x: room.spawn.x + 0.5 + dx / CELL,
+      y: room.spawn.y + 0.5 + dz / CELL,
+      turn: 0,
+      seed: 1,
+    };
+    return { ...room, props: [console_] };
+  };
+  const gravities = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "gravity" ? [c.on] : []));
+
+  /**
+   * Half a tick on, so every frame after it is drawn between two ticks. On
+   * the tick itself rounding decides whether a frame gets one, and the bob,
+   * which is not drawn between ticks, would then make a double step.
+   */
+  function midTick() {
+    now += TICK_MS / 2;
+    const cb = pending;
+    pending = null;
+    cb?.(now);
+  }
+
+  /**
+   * Runs `n` ticks and checks the eye never jumps: how much one tick's move
+   * differs from the one before it stays under 1 cm. `last` is the move
+   * before, as the call before this one answered it.
+   */
+  function smooth(n: number, last: number): number {
+    for (let t = 0; t < n; t++) {
+      const before = eyeHeight();
+      frames(1);
+      const moved = eyeHeight() - before;
+      expect(Math.abs(moved - last)).toBeLessThan(0.01);
+      last = moved;
+    }
+    return last;
+  }
+
+  it("ends the ride by 300G, the eye going over into the heavy bob without a jump", () => {
+    // Mutation caught: both at once, a hum left over, the heavy bob taken
+    // whole while the board sinks.
+    // The console stands to the left, out of view until the player turns a
+    // little, so it can be used while the board still rises.
+    for (const up of [7, 9, 12, 16]) {
+      const { cues, sink } = recordSound();
+      const session = start({ client: null, sound: sink });
+      const room = withConsole(-1.93, -0.52);
+      session.showRoom(room);
+      midTick();
+      frames(1);
+      key("keydown", "KeyA");
+      frames(1);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+      tapSpace();
+      key("keyup", "KeyA");
+      key("keydown", "ArrowLeft");
+      let last = smooth(up, 0);
+      key("keyup", "ArrowLeft");
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE GRAVITY");
+      key("keydown", "KeyS");
+      key("keydown", "Space");
+      last = smooth(1, last);
+      key("keyup", "Space");
+      smooth(30, last);
+      key("keyup", "KeyS");
+      expect(hud.notice).toHaveBeenLastCalledWith("GRAVITY 300G");
+      expect(hovers(cues)).toEqual([true, false]);
+      expect(gravities(cues)).toEqual([true]);
+      expect(poseOf(boardOf(room))).toBeUndefined();
+      session.dispose();
+      expect(hovers(cues)).toEqual([true, false]);
+    }
+  });
+
+  it("ends 300G by riding, with no gravity cue and no jump of the eye", () => {
+    // Mutation caught: the heavy step or the lit lamp kept on the board,
+    // the heavy bob cut off at once (seen at the crest of the stride, where
+    // it is 3 cm over the light one).
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink });
+    const room = withConsole();
+    session.showRoom({ ...room, spawn: { ...room.spawn, yaw: Math.PI } });
+    midTick();
+    frames(1);
+    tapSpace();
+    expect(gravities(cues)).toEqual([true]);
+    turnRound();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RIDE");
+    key("keydown", "KeyD");
+    for (let t = 0; t < 12 && eyeHeight() < 1.65; t++) frames(1);
+    const before = eyeHeight();
+    expect(before).toBeGreaterThan(1.65);
+    frames(1);
+    let last = eyeHeight() - before;
+    key("keydown", "Space");
+    last = smooth(1, last);
+    key("keyup", "Space");
+    smooth(30, last);
+    key("keyup", "KeyD");
+    expect(hud.notice).toHaveBeenLastCalledWith("SPACE GETS OFF");
+    expect(gravities(cues)).toEqual([true]);
+    expect(hovers(cues)).toEqual([true]);
+    const lamps = new Set<number | undefined>();
+    for (let t = 0; t < 60; t++) {
+      frames(1);
+      lamps.add(gravityGain(GRAVITY_GROUP.red));
+    }
+    expect(lamps.size).toBeGreaterThan(1);
+    // Off again: a plain walk, not the heavy one.
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(gravities(cues)).toEqual([true]);
+  });
+
+  describe("ends the ride with the room", () => {
+    it("through a door, once its room is entered", async () => {
+      // Mutation caught: the ride ended as the load starts, or carried
+      // into the next room.
+      const gallery = galleryRoom();
+      const door = gallery.fixtures.find(
+        (f) => f.kind === "door" && f.style === "sliding" && f.address !== null,
+      );
+      if (door === undefined) throw new Error("no sliding door");
+      const load = deferred<LoadedStation>();
+      const { cues } = ride(
+        turnedAway({
+          ...gallery,
+          heroes: [],
+          props: [],
+          decor: [],
+          curios: [],
+          spawn: wallFacingSpawn(door.slot),
+        }),
+        { load: () => load.promise },
+      );
+      turnRound();
+      key("keydown", "KeyW");
+      const up = () => hud.connector.mock.calls.at(-1)?.[0] === true;
+      for (let t = 0; t < 80 && !up(); t++) frames(1);
+      key("keyup", "KeyW");
+      expect(up()).toBe(true);
+      frames(10);
+      expect(hovers(cues)).toEqual([true]);
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+      load.resolve(
+        await stationLoad(HALL_ADDRESS, new AbortController().signal),
+      );
+      await flush();
+      expectEnded(cues);
+    });
+
+    it("through a lift, once it has landed", async () => {
+      const deck = generateDeck(CANNED_DECK, 0);
+      const lift = deck.fixtures.find((f) => f.kind === "lift");
+      if (lift?.kind !== "lift") throw new Error("no lift");
+      const { session, cues } = ride(
+        turnedAway({
+          ...deck,
+          heroes: [],
+          props: [],
+          decor: [],
+          curios: [],
+          spawn: wallFacingSpawn(lift.slot),
+        }),
+        { load: stationLoad, onLift: () => undefined },
+        { kind: "deck", domain: CANNED_DECK.domain, folder: "", section: 0 },
+      );
+      turnRound();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE LIFT");
+      tapSpace();
+      session.ride(lift.stops.findIndex((s) => s.to.kind === "bridge"));
+      await flush();
+      frames(5);
+      expect(hovers(cues)).toEqual([true]);
+      frames(Math.ceil(LIFT_RIDE_MS / TICK_MS) + 1);
+      expect(session.current?.kind).toBe("bridge");
+      expectEnded(cues);
+    });
+
+    it("by the level select's jump", async () => {
+      const { session, cues } = ride(open(), { load: stationLoad });
+      session.jump("ops");
+      expect(hovers(cues)).toEqual([true]);
+      await flush();
+      expect(domainNow(session)).toBe("ops");
+      expectEnded(cues);
+    });
+
+    it("into the police box", () => {
+      const front = boxFront(
+        hall.heroes[hall.heroes.findIndex((h) => h.kind === "police-box")]!,
+      );
+      const dist = REACH - 0.4;
+      const box = hall.heroes.filter((h) => h.kind === "police-box");
+      const { cues } = ride(
+        turnedAway({
+          ...hall,
+          heroes: box,
+          decor: [],
+          curios: [],
+          spawn: {
+            x: (front.x + front.inward[0] * dist) / CELL - 0.5,
+            y: (front.z + front.inward[1] * dist) / CELL - 0.5,
+            yaw: Math.atan2(front.inward[0], front.inward[1]),
+          },
+        }),
+        {
+          load: okBridge,
+          consoleRoom: { domains: () => Promise.resolve([row(HALL)]) },
+        },
+      );
+      turnRound();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      walkIn();
+      expect(isConsole(lastRoom())).toBe(true);
+      expectEnded(cues);
+    });
+  });
+
+  it("keeps the ride when the load fails", async () => {
+    // Mutation caught: the ride ended by `leave` instead of by the entry.
+    const answers: (() => Promise<LoadedStation>)[] = [
+      () => Promise.resolve({ kind: "missing" }),
+      () => Promise.resolve({ kind: "offline" }),
+      () => Promise.reject(new Error("boom")),
+      () => stationLoad(HALL_ADDRESS, new AbortController().signal),
+    ];
+    let next = 0;
+    const room = open();
+    const { session, cues } = ride(room, { load: () => answers[next++]!() });
+    for (let i = 0; i < answers.length; i++) {
+      // The last one is a room the renderer refuses.
+      if (i === answers.length - 1)
+        renderer.setRoom.mockImplementation(() => {
+          throw new Error("no");
+        });
+      session.go(engramAt("eng", `n${String(i)}`));
+      await flush();
+      frames(3);
+      expect(hud.connector).toHaveBeenLastCalledWith(false, expect.anything());
+      expect(hovers(cues)).toEqual([true]);
+      expect(poseOf(boardOf(room))).toBeNull();
+      expect(eyeHeight()).toBeGreaterThan(1.9);
+    }
+    expect(next).toBe(answers.length);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+  });
+
+  it("holds the ride in a pause", () => {
+    // Mutation caught: the float run on the wall clock, so the eye jumps by
+    // up to 6 cm on resume.
+    const { session, cues } = ride(open(), { onPause: () => undefined });
+    // Up to the top of the float, where half a period more is the bottom.
+    let best = 0;
+    for (let t = 0; t < 120 && eyeHeight() >= best; t++) {
+      best = eyeHeight();
+      frames(1);
+    }
+    const before = eyeHeight();
+    const seen = cues.length;
+    session.pause();
+    now += 1600;
+    frames(20);
+    now += 3200 * 4 - 20 * TICK_MS;
+    session.resume();
+    frames(1);
+    expect(Math.abs(eyeHeight() - before)).toBeLessThan(0.003);
+    expect(cues).toHaveLength(seen);
+  });
+
+  it("leaves the float out with reduced motion, read as it changes", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    ride(open());
+    const spread = () => {
+      const seen: number[] = [];
+      for (let t = 0; t < 115; t++) {
+        frames(1);
+        seen.push(eyeHeight());
+      }
+      return Math.max(...seen) - Math.min(...seen);
+    };
+    expect(spread()).toBe(0);
+    expect(eyeHeight()).toBeCloseTo(1.95, 9);
+    reduced.on = false;
+    expect(spread()).toBeGreaterThan(0.05);
+    reduced.on = true;
+    expect(spread()).toBe(0);
+  });
+
+  it("tells a restored GPU which board is gone", () => {
+    // Mutation caught: the shadow back on the floor under a rider after a
+    // lost context.
+    const canvas = document.createElement("canvas");
+    const factory = vi.fn<RendererFactory>(() => ({
+      renderer,
+      color: "rgba8",
+    }));
+    const room = open();
+    const { cues } = ride(room, { canvas, factory });
+    const second = stubRenderer();
+    factory.mockImplementation(() => ({ renderer: second, color: "rgba8" }));
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(second.setGone).toHaveBeenCalledTimes(1);
+    expect([...second.setGone.mock.calls[0]![0]]).toEqual([boardOf(room)]);
+    expect(second.setGone.mock.invocationCallOrder[0]).toBeGreaterThan(
+      second.setRoom.mock.invocationCallOrder[0]!,
+    );
+    renderer = second;
+    frames(2);
+    expect(poseOf(boardOf(room))).toBeNull();
+    expect(hovers(cues)).toEqual([true]);
+  });
+
+  it("stops the hum on dispose, once", () => {
+    // Mutation caught: the last cue sent after `disposed` is set (dropped).
+    const { session, cues } = ride(open());
+    session.dispose();
+    session.dispose();
+    expect(hovers(cues)).toEqual([true, false]);
+    const { session: walker, cues: none } = (() => {
+      const { cues: c, sink } = recordSound();
+      const s = start({ client: null, sound: sink });
+      s.showRoom(open());
+      return { session: s, cues: c };
+    })();
+    frames(2);
+    walker.dispose();
+    expect(hovers(none)).toEqual([]);
+  });
+});
+
+describe("the flying cloud", () => {
+  /** An open hall: its only hero a cloud 1.8 m north of the player. */
+  const hall = heroHallRoom();
+  const empty: RoomSpec = {
+    ...hall,
+    spawn: { x: 11, y: 14, yaw: 0 },
+    heroes: [],
+    decor: [],
+    curios: [],
+    props: [],
+  };
+  const open = withCloud(empty);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Shows `room` and sends off the cloud in front of the player. */
+  function sendOff(
+    room: RoomSpec = open,
+    options: Parameters<typeof start>[0] = {},
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room);
+    frames(2);
+    expect(poseOf(cloudOf(room))).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE SEND OFF");
+    tapSpace();
+    return { session, cues };
+  }
+
+  it("flies off once and is offered no more", () => {
+    // Mutations caught: the cloud hidden as it leaves instead of flown, its
+    // shadow or its prompt left behind, a second start.
+    const { cues } = sendOff();
+    expect(cues.filter((c) => c.kind === "prop")).toEqual([
+      {
+        kind: "prop",
+        sound: "cloud",
+        pan: expect.closeTo(0, 6) as number,
+        gain: expect.closeTo(1 / (1 + 1.8 / 6), 6) as number,
+      },
+    ]);
+    expect(lastGone()).toEqual([0]);
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    frames(34);
+    expect(poseOf(0)?.offset[1]).toBeGreaterThan(1.6);
+    const before = poseOf(0)!;
+    frames(1);
+    expect(poseOf(0)).not.toEqual(before);
+    tapSpace();
+    frames(5 * 35 - 60);
+    expect(poseOf(0)).not.toBeNull();
+    frames(30);
+    expect(poseOf(0)).toBeNull();
+    tapSpace();
+    frames(300);
+    expect(poseOf(0)).toBeNull();
+    expect(propSounds(cues)).toEqual(["cloud"]);
+    expect(renderer.setGone).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between two ticks too", () => {
+    // Mutation caught: the pose worked out once a tick, which stutters on
+    // a screen faster than 35 frames a second.
+    sendOff();
+    frames(10);
+    const at = poseOf(0)!.offset[1];
+    now += TICK_MS / 3;
+    const cb = pending;
+    pending = null;
+    cb?.(now);
+    expect(poseOf(0)!.offset[1]).toBeGreaterThan(at);
+  });
+
+  it("leaves its place free to walk through", () => {
+    // Mutation caught: the box left where the cloud was.
+    const walked = () => {
+      const from = eyeAt()[1];
+      key("keydown", "KeyW");
+      frames(30);
+      key("keyup", "KeyW");
+      return from - eyeAt()[1];
+    };
+    const session = start({ client: null });
+    session.showRoom(open);
+    frames(1);
+    expect(walked()).toBeLessThan(1.8);
+    session.dispose();
+    sendOff();
+    expect(walked()).toBeGreaterThan(4);
+  });
+
+  it("hangs in the air through a pause", () => {
+    // Mutation caught: the flight timed on the wall clock.
+    const { session } = sendOff(open, { onPause: () => undefined });
+    frames(60);
+    const before = poseOf(0)!;
+    session.pause();
+    frames(20);
+    now += 60_000;
+    session.resume();
+    frames(1);
+    const after = poseOf(0)!;
+    expect(after).not.toBeNull();
+    for (const i of [0, 1, 2] as const)
+      expect(Math.abs(after.offset[i] - before.offset[i])).toBeLessThan(0.4);
+    frames(5 * 35);
+    expect(poseOf(0)).toBeNull();
+  });
+
+  it("is gone on the tick with reduced motion, also when asked for in flight", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    const { session, cues } = sendOff();
+    expect(poseOf(0)).toBeNull();
+    expect(lastGone()).toEqual([0]);
+    expect(propSounds(cues)).toEqual(["cloud"]);
+    session.dispose();
+    reduced.on = false;
+    sendOff();
+    frames(20);
+    expect(poseOf(0)).not.toBeNull();
+    reduced.on = true;
+    frames(1);
+    expect(poseOf(0)).toBeNull();
+  });
+
+  it("stays gone once reduced motion has seen it", () => {
+    // Mutation caught: the pose worked out again from the start time when the
+    // setting is switched off, so the cloud is back in mid air.
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    sendOff();
+    frames(20);
+    reduced.on = true;
+    frames(1);
+    reduced.on = false;
+    frames(1);
+    expect(poseOf(0)).toBeNull();
+    expect(lastGone()).toEqual([0]);
+  });
+
+  it("is back on the next visit", () => {
+    const { session } = sendOff();
+    frames(10);
+    session.showRoom(open);
+    frames(1);
+    expect(poseOf(0)).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE SEND OFF");
+    // And its box with it.
+    key("keydown", "KeyW");
+    frames(30);
+    key("keyup", "KeyW");
+    expect(open.spawn.y * CELL + CELL / 2 - eyeAt()[1]).toBeLessThan(1.8);
+    tapSpace();
+    frames(1);
+    expect(poseOf(0)).not.toBeNull();
+    expect(poseOf(0)).toBeDefined();
+  });
+
+  describe("together with the hoverboard", () => {
+    /** The board in front of the player, the cloud behind them. */
+    const room = withCloud(withBoard(empty), -1.8);
+    const [board, cloud] = [boardOf(room), cloudOf(room)];
+
+    /** Shows `room` and uses both, in either order; the player rides then. */
+    function both(cloudFirst: boolean, options = {}) {
+      const { cues, sink } = recordSound();
+      const session = start({ client: null, sound: sink, ...options });
+      const { spawn } = room;
+      session.showRoom({
+        ...room,
+        spawn: cloudFirst ? { ...spawn, yaw: Math.PI } : spawn,
+      });
+      frames(1);
+      const [first, second] = cloudFirst
+        ? ["SPACE SEND OFF", "SPACE RIDE"]
+        : ["SPACE RIDE", "SPACE SEND OFF"];
+      expect(hud.prompt).toHaveBeenLastCalledWith(first);
+      tapSpace();
+      turnRound();
+      expect(hud.prompt).toHaveBeenLastCalledWith(second);
+      tapSpace();
+      expect(hovers(cues)).toEqual([true]);
+      expect(propSounds(cues)).toEqual(["cloud"]);
+      return { session, cues };
+    }
+
+    it.each([true, false])(
+      "keeps each as it is while the other changes (cloud first: %s)",
+      (cloudFirst) => {
+        // Mutations caught: getting on or off that puts the cloud back, a
+        // cloud sent off that puts the board back under the rider.
+        const { cues } = both(cloudFirst);
+        expect(lastGone().sort()).toEqual([board, cloud].sort());
+        expect(poseOf(board)).toBeNull();
+        expect(poseOf(cloud)?.offset[1]).toBeGreaterThanOrEqual(0);
+        frames(5 * 35 + 3);
+        expect(poseOf(board)).toBeNull();
+        expect(poseOf(cloud)).toBeNull();
+        tapSpace();
+        expect(hovers(cues)).toEqual([true, false]);
+        expect(lastGone()).toEqual([cloud]);
+        expect(poseOf(board)).toBeUndefined();
+        expect(poseOf(cloud)).toBeNull();
+      },
+    );
+
+    it.each([true, false])(
+      "tells a restored GPU about both (cloud first: %s)",
+      (cloudFirst) => {
+        const canvas = document.createElement("canvas");
+        const factory = vi.fn<RendererFactory>(() => ({
+          renderer,
+          color: "rgba8",
+        }));
+        both(cloudFirst, { canvas, factory });
+        const second = stubRenderer();
+        factory.mockImplementation(() => ({
+          renderer: second,
+          color: "rgba8",
+        }));
+        canvas.dispatchEvent(
+          new Event("webglcontextlost", { cancelable: true }),
+        );
+        canvas.dispatchEvent(new Event("webglcontextrestored"));
+        renderer = second;
+        expect(second.setGone).toHaveBeenCalledTimes(1);
+        expect(lastGone().sort()).toEqual([board, cloud].sort());
+        frames(2);
+        expect(poseOf(board)).toBeNull();
+        expect(poseOf(cloud)?.offset[1]).toBeGreaterThan(0);
+      },
+    );
+  });
+});
+
+/**
+ * `room` with a gun `ahead` metres north of its spawn, a rack turned so
+ * that its front faces the player, behind them when `ahead` is below 0.
+ */
+function withGun(
+  room: RoomSpec,
+  ahead = 1.6,
+  kind: "gun-rack" | "gun-bench" = "gun-rack",
+): RoomSpec {
+  const gun = {
+    kind,
+    variant: 0,
+    x: room.spawn.x + 0.5,
+    y: room.spawn.y + 0.5 - ahead / CELL,
+    seed: 1,
+  };
+  const toPlayer = Math.sign(ahead);
+  const turn = [0, 1, 2, 3].find(
+    (turn) => heroPoint({ ...gun, turn }, true)!.inward[1] * toPlayer > 0.5,
+  )!;
+  return { ...room, heroes: [...room.heroes, { ...gun, turn }] };
+}
+
+describe("the big gun", () => {
+  const hall = heroHallRoom();
+  const empty: RoomSpec = {
+    ...hall,
+    spawn: { x: 11, y: 14, yaw: 0 },
+    heroes: [],
+    decor: [],
+    curios: [],
+    props: [],
+  };
+
+  const gunRoom = withGun(empty);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The flash in the last frame drawn. */
+  const flash = () => renderer.draw.mock.calls.at(-1)?.[6].flash;
+  const shots = (cues: readonly Cue[]) =>
+    propSounds(cues).filter((s) => s === "gun").length;
+
+  /**
+   * Shows `room` in a new session and, unless `young`, lets the pause every
+   * session starts with pass.
+   */
+  function stand(
+    room: RoomSpec = gunRoom,
+    options: Parameters<typeof start>[0] = {},
+    young = false,
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room);
+    frames(young ? 1 : FLASH_PAUSE_S * 35 + 1);
+    return { session, cues, sink };
+  }
+
+  it("offers no shot in a new session until the pause has passed", () => {
+    // Mutation caught: a pause that a reload, or leaving the page and coming
+    // back, starts over at nothing.
+    now = 500_000;
+    const { cues } = stand(gunRoom, {}, true);
+    expect(hud.prompt).not.toHaveBeenCalledWith("SPACE FIRE");
+    tapSpace();
+    frames(FLASH_PAUSE_S * 35 - 5);
+    tapSpace();
+    expect(hud.prompt).not.toHaveBeenCalledWith("SPACE FIRE");
+    expect(shots(cues)).toBe(0);
+    frames(4);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+  });
+
+  it.each(["gun-rack", "gun-bench"] as const)(
+    "fires at the %s: one flash up and down, and its sound at the gun",
+    (kind) => {
+      // Mutations caught: no flash handed on, one that stays, the sound not
+      // placed, the prompt left up while the gun is busy.
+      const { cues } = stand(withGun(empty, 1.6, kind));
+      expect(flash()).toBe(0);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+      tapSpace();
+      expect(cues.filter((c) => c.kind === "prop")).toEqual([
+        {
+          kind: "prop",
+          sound: "gun",
+          pan: expect.closeTo(0, 6) as number,
+          gain: expect.any(Number) as number,
+        },
+      ]);
+      let peak = 0;
+      for (let t = 0; t < 6; t++) {
+        frames(1);
+        peak = Math.max(peak, flash()!);
+      }
+      expect(peak).toBeGreaterThan(0.3);
+      expect(peak).toBeLessThanOrEqual(FLASH_PEAK);
+      expect(hud.prompt).toHaveBeenLastCalledWith(null);
+      frames(36);
+      expect(flash()).toBe(0);
+      frames(70);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+      // Nothing of the room is gone or posed.
+      expect(renderer.setGone).not.toHaveBeenCalled();
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+    },
+  );
+
+  it("flashes at half the strength in a dark room", () => {
+    // Mutation caught: the flash of a bright room in the dark, where the
+    // same green is much brighter than the room.
+    const peakIn = (condition: RoomSpec["condition"]) => {
+      const { session } = stand({ ...gunRoom, condition });
+      tapSpace();
+      let peak = 0;
+      for (let t = 0; t < 40; t++) {
+        frames(1);
+        peak = Math.max(peak, flash()!);
+      }
+      session.dispose();
+      return peak;
+    };
+    for (const lit of ["clean", "construction", "dim"] as const) {
+      const peak = peakIn(lit);
+      expect(peak).toBeGreaterThan(0.3);
+      expect(peak).toBeLessThanOrEqual(FLASH_PEAK);
+    }
+    const dark = peakIn("derelict");
+    expect(dark).toBeGreaterThan(0.15);
+    expect(dark).toBeLessThanOrEqual(FLASH_PEAK_DARK);
+  });
+
+  it("fires at most four times in 10 s of Space, never sooner than 3 s apart", () => {
+    // Mutation caught: no pause, or one that a press restarts.
+    const { cues, sink } = stand();
+    // When each shot's cue arrived.
+    const fired: number[] = [];
+    sink.cue.mockImplementation((c) => {
+      cues.push(c);
+      if (c.kind === "prop" && c.sound === "gun") fired.push(now);
+    });
+    const from = now;
+    while (now - from < 10_000) {
+      // A press every second tick, more than ten a second, so that a pause
+      // a tenth short would show.
+      tapSpace();
+      frames(1);
+    }
+    expect(fired).toHaveLength(4);
+    for (let i = 1; i < fired.length; i++)
+      expect(fired[i]! - fired[i - 1]!).toBeGreaterThanOrEqual(
+        FLASH_PAUSE_S * 1000 - 1e-6,
+      );
+  });
+
+  it("keeps the pause into another room with a gun, and drops the flash", () => {
+    // Mutations caught: the pause kept by the gun or the room, a flash that
+    // goes on into the next place.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(4);
+    expect(flash()).toBeGreaterThan(0);
+    session.showRoom(withGun(empty, 1.6, "gun-bench"));
+    frames(1);
+    expect(flash()).toBe(0);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+    frames(FLASH_PAUSE_S * 35);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    tapSpace();
+    expect(shots(cues)).toBe(2);
+  });
+
+  it("holds the flash and the pause through a pause", () => {
+    // Mutation caught: either of them timed on the wall clock.
+    const { session, cues } = stand(gunRoom, { onPause: () => undefined });
+    tapSpace();
+    frames(10);
+    const mid = flash()!;
+    expect(mid).toBeGreaterThan(0.1);
+    session.pause();
+    frames(5);
+    now += 60_000;
+    session.resume();
+    frames(1);
+    expect(Math.abs(flash()! - mid)).toBeLessThan(0.05);
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+  });
+
+  it("sends its sound and no flash with reduced motion", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    const { cues } = stand();
+    tapSpace();
+    for (let t = 0; t < 10; t++) {
+      frames(1);
+      expect(flash()).toBe(0);
+    }
+    expect(shots(cues)).toBe(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    // Nor does it show up when the setting is switched off.
+    reduced.on = false;
+    frames(1);
+    expect(flash()).toBe(0);
+  });
+
+  it("does not come back once reduced motion has seen it", () => {
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    stand();
+    tapSpace();
+    frames(3);
+    reduced.on = true;
+    frames(1);
+    expect(flash()).toBe(0);
+    reduced.on = false;
+    frames(1);
+    expect(flash()).toBe(0);
+  });
+
+  it("lets a rider off behind a busy gun, as if it were not there", () => {
+    // Mutation caught: the busy gun still taking Space.
+    const room = withBoard(gunRoom, -1.2);
+    const { cues } = stand({ ...room, spawn: { ...room.spawn, yaw: Math.PI } });
+    tapSpace();
+    turnRound();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE FIRE");
+    tapSpace();
+    expect(shots(cues)).toBe(1);
+    expect(hovers(cues)).toEqual([true]);
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith(null);
+    tapSpace();
+    expect(hovers(cues)).toEqual([true, false]);
+    expect(shots(cues)).toBe(1);
+  });
+});
+
+describe("the swords", () => {
+  const gallery = galleryRoom();
+  const found = gallery.curios.find((c) => c.kind === "light-sword")!;
+  const hall = heroHallRoom();
+  /** An open hall with one sword on nothing, 1.5 m north of the player. */
+  const withSword = (variant: number): RoomSpec => {
+    const spawn = { x: 11, y: 14, yaw: 0 };
+    return {
+      ...hall,
+      spawn,
+      heroes: [],
+      decor: [],
+      props: [],
+      curios: [
+        {
+          ...found,
+          variant,
+          x: spawn.x + 0.5,
+          y: spawn.y + 0.5 - 1.5 / CELL,
+          h: 0.8,
+        },
+      ],
+    };
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stand(variant = 1, options: Parameters<typeof start>[0] = {}) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(withSword(variant));
+    frames(1);
+    return { session, cues };
+  }
+  const stretch = () => bladeOf(0)?.stretch;
+
+  it.each([1, 2])("draws the blade of variant %i in and out again", (v) => {
+    // Mutations caught: the prompt the wrong way round, the wrong sound, a
+    // blade that jumps or stops short.
+    const { cues } = stand(v);
+    expect(bladeOf(0)).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RETRACT");
+    tapSpace();
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE EXTEND");
+    let last = stretch()!;
+    expect(last).toBeGreaterThan(0.8);
+    for (let t = 0; t < 14; t++) {
+      frames(1);
+      expect(stretch()!).toBeLessThan(last);
+      last = stretch()!;
+    }
+    frames(2);
+    expect(stretch()).toBe(0);
+    frames(50);
+    expect(stretch()).toBe(0);
+    tapSpace();
+    frames(5);
+    expect(stretch()!).toBeGreaterThan(0.2);
+    expect(stretch()!).toBeLessThan(0.7);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RETRACT");
+    frames(10);
+    expect(bladeOf(0)?.stretch ?? 1).toBe(1);
+    const placed = {
+      pan: expect.closeTo(0, 6) as number,
+      gain: expect.closeTo(0.8, 6) as number,
+    };
+    expect(cues.filter((c) => c.kind === "prop")).toEqual([
+      { kind: "prop", sound: "blade-in", ...placed },
+      { kind: "prop", sound: "blade-out", ...placed },
+    ]);
+    // Only the blade moves: nothing of the room is gone.
+    expect(renderer.setGone).not.toHaveBeenCalled();
+  });
+
+  it("turns round where it is on a press in the middle", () => {
+    // Mutation caught: a press that lets the blade finish first, or starts
+    // from one of its ends.
+    const { cues } = stand();
+    tapSpace();
+    frames(7);
+    const mid = stretch()!;
+    expect(mid).toBeGreaterThan(0.4);
+    expect(mid).toBeLessThan(0.65);
+    // The press may fall on the next frame's tick.
+    tapSpace();
+    frames(1);
+    const turned = stretch()!;
+    expect(Math.abs(turned - mid)).toBeLessThan(0.15);
+    frames(2);
+    expect(stretch()!).toBeGreaterThan(turned + 0.1);
+    expect(stretch()!).toBeLessThan(1);
+    frames(8);
+    expect(bladeOf(0)?.stretch ?? 1).toBe(1);
+    expect(propSounds(cues)).toEqual(["blade-in", "blade-out"]);
+  });
+
+  it("switches at once with reduced motion", () => {
+    stubReducedMotion({ on: true });
+    stand();
+    tapSpace();
+    expect(stretch()).toBe(0);
+    tapSpace();
+    expect(bladeOf(0)?.stretch ?? 1).toBe(1);
+  });
+
+  it("does not run again once reduced motion has seen it", () => {
+    // Mutation caught: the stretch worked out again from the start time when
+    // the setting is switched off, in mid run or right after a press.
+    const reduced = { on: false };
+    stubReducedMotion(reduced);
+    stand();
+    tapSpace();
+    frames(5);
+    reduced.on = true;
+    frames(1);
+    reduced.on = false;
+    frames(1);
+    expect(stretch()).toBe(0);
+    // A press under it, drawn once (the press may fall on the next tick).
+    reduced.on = true;
+    tapSpace();
+    frames(1);
+    reduced.on = false;
+    frames(1);
+    expect(bladeOf(0)?.stretch ?? 1).toBe(1);
+  });
+
+  it("holds still in a pause", () => {
+    const { session } = stand(1, { onPause: () => undefined });
+    tapSpace();
+    frames(6);
+    const mid = stretch()!;
+    session.pause();
+    now += 10_000;
+    session.resume();
+    frames(1);
+    expect(Math.abs(stretch()! - mid)).toBeLessThan(0.1);
+    // And a press after it starts from where the blade is.
+    frames(20);
+    tapSpace();
+    frames(3);
+    expect(stretch()!).toBeGreaterThan(0.1);
+    expect(stretch()!).toBeLessThan(0.7);
+  });
+
+  it("is out again on the next visit", () => {
+    const { session } = stand();
+    tapSpace();
+    frames(30);
+    expect(stretch()).toBe(0);
+    session.showRoom(withSword(1));
+    frames(1);
+    expect(bladeOf(0)).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE RETRACT");
+  });
+
+  it("offers nothing at a sword without a blade", () => {
+    const { cues } = stand(0);
+    expect(hud.prompt).not.toHaveBeenCalledWith(
+      expect.stringMatching(/^SPACE/),
+    );
+    tapSpace();
+    expect(propSounds(cues)).toEqual([]);
+    expect(renderer.draw.mock.calls.at(-1)?.[6].poses.size).toBe(0);
+  });
+});
+
+describe("the start-ups", () => {
+  const hall = heroHallRoom();
+  const spawn = { x: 11, y: 14, yaw: 0 };
+  /** An open hall with nothing in it, the player looking north. */
+  const bare: RoomSpec = {
+    ...hall,
+    spawn,
+    fixtures: [],
+    heroes: [],
+    decor: [],
+    props: [],
+    curios: [],
+  };
+  const pocket = galleryRoom().curios.find((c) => c.kind === "pocket-console")!;
+  /** The place `ahead` metres in front of the spawn, `side` metres to its right. */
+  const spot = (ahead: number, side = 0) => ({
+    x: spawn.x + 0.5 + side / CELL,
+    y: spawn.y + 0.5 - ahead / CELL,
+    turn: 0,
+    seed: 1,
+  });
+  const withPack: RoomSpec = {
+    ...bare,
+    heroes: [{ ...spot(1.5), kind: "field-pack", variant: 1 }],
+  };
+  const handheld = (side: number): Curio => ({
+    ...pocket,
+    ...spot(1.5, side),
+    h: 0.8,
+  });
+  const withHandheld: RoomSpec = { ...bare, curios: [handheld(0)] };
+  const tower: Prop = {
+    ...spot(1.5),
+    kind: "designer-tower",
+    variant: 0,
+    anchor: "floor",
+  };
+  const withTower: RoomSpec = { ...bare, props: [tower] };
+
+  /** How many frames outlast `sound`, a few over for the press's own tick. */
+  const over = (sound: PropSound) =>
+    Math.ceil(patchLength(propPatch(sound)) * 35) + 3;
+  const lastPrompt = () => hud.prompt.mock.calls.at(-1)?.[0];
+  const terminals = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "terminal").length;
+
+  function stand(
+    room: RoomSpec,
+    options: Parameters<typeof start>[0] = {},
+    pitch = -0.4,
+  ) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(room, { pitch });
+    frames(1);
+    return { session, cues };
+  }
+
+  const CASES = [
+    ["pack", withPack, "SPACE POWER"],
+    ["handheld", withHandheld, "SPACE START"],
+    ["tower", withTower, "SPACE START"],
+  ] as const;
+
+  it.each(CASES)(
+    "starts the %s with one placed sound, and not again until it ended",
+    (sound, room, prompt) => {
+      // Mutations caught: no sound, one not placed, a start-up that can be
+      // laid over itself, a thing busy for ever or for a shorter time than
+      // its patch.
+      const { cues } = stand(room);
+      expect(lastPrompt()).toBe(prompt);
+      tapSpace();
+      expect(cues.filter((c) => c.kind === "prop")).toEqual([
+        {
+          kind: "prop",
+          sound,
+          pan: expect.closeTo(0, 6) as number,
+          gain: expect.any(Number) as number,
+        },
+      ]);
+      frames(1);
+      expect(lastPrompt()).toBeNull();
+      const length = patchLength(propPatch(sound));
+      frames(Math.floor(length * 35) - 4);
+      tapSpace();
+      expect(propSounds(cues)).toEqual([sound]);
+      frames(8);
+      expect(lastPrompt()).toBe(prompt);
+      tapSpace();
+      expect(propSounds(cues)).toEqual([sound, sound]);
+      // Nothing is read, and nothing of the room moves.
+      expect(hud.reader).not.toHaveBeenCalledWith(expect.anything());
+      expect(terminals(cues)).toBe(0);
+      expect(renderer.setGone).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shares one start-up between two handhelds", () => {
+    // Mutation caught: a busy time per thing, so two of them sound at once.
+    const room = { ...bare, curios: [handheld(-0.25), handheld(0.25)] };
+    const { cues } = stand(room);
+    tapSpace();
+    frames(2);
+    expect(lastPrompt()).toBeNull();
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["handheld"]);
+  });
+
+  it("keeps the pack busy into the next room, and no longer than its sound", () => {
+    // Mutations caught: a new place that lays a second start-up over the one
+    // still playing, or that leaves the pack busy for good.
+    const { session, cues } = stand(withPack);
+    tapSpace();
+    session.showRoom(withPack, { pitch: -0.4 });
+    frames(1);
+    expect(lastPrompt()).toBeNull();
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["pack"]);
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  it("holds the busy time through a pause", () => {
+    // Mutation caught: timed on the wall clock, while the sound stands still.
+    const { session, cues } = stand(withPack, { onPause: () => undefined });
+    tapSpace();
+    frames(5);
+    session.pause();
+    now += 60_000;
+    session.resume();
+    frames(1);
+    tapSpace();
+    expect(propSounds(cues)).toEqual(["pack"]);
+    expect(lastPrompt()).toBeNull();
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  it("shows the same prompts with no sound to play", () => {
+    // Mutation caught: the busy time taken from a sound that was played.
+    const session = start({ client: null });
+    session.showRoom(withPack, { pitch: -0.4 });
+    frames(1);
+    tapSpace();
+    frames(1);
+    expect(lastPrompt()).toBeNull();
+    frames(over("pack"));
+    expect(lastPrompt()).toBe("SPACE POWER");
+  });
+
+  /** The workshop with `kind` standing in front of the player. */
+  async function standInPlace(edit: (room: RoomSpec) => RoomSpec) {
+    const { cues, sink } = recordSound();
+    facing.edit = edit;
+    const session = start({
+      sound: sink,
+      load: () =>
+        Promise.resolve({ kind: "engram", place: CANNED_WORKSHOP, folder: "" }),
+    });
+    session.go(engramAt(CANNED_WORKSHOP.domain, CANNED_WORKSHOP.permalink));
+    await flush();
+    frames(1);
+    return { session, cues };
+  }
+
+  /** `built` with nothing but its spawn's surroundings and `more` in it. */
+  const only =
+    (more: (built: RoomSpec) => Partial<RoomSpec>) =>
+    (built: RoomSpec): RoomSpec => ({
+      ...built,
+      fixtures: [],
+      heroes: [],
+      decor: [],
+      props: [],
+      curios: [],
+      ...more(built),
+    });
+  /** The place 0.8 m ahead of the spawn of `built`. */
+  const ahead = (built: RoomSpec) => ({
+    x: built.spawn.x + 0.5 - (Math.sin(built.spawn.yaw) * 0.8) / CELL,
+    y: built.spawn.y + 0.5 - (Math.cos(built.spawn.yaw) * 0.8) / CELL,
+    turn: 0,
+    seed: 1,
+  });
+
+  it("reads the room at a tower, with its start-up in place of the beep", async () => {
+    // Mutations caught: the terminal's beep, or both sounds; a tower that is
+    // also a prop use, so it opens nothing; a start-up laid over itself; a
+    // tower not on offer while it sounds, so the room cannot be read.
+    const { session, cues } = await standInPlace(
+      only((built) => ({ props: [{ ...tower, ...ahead(built) }] })),
+    );
+    expect(lastPrompt()).toMatch(/^SPACE READ/);
+    tapSpace();
+    frames(1);
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(propSounds(cues)).toEqual(["tower"]);
+    expect(terminals(cues)).toBe(0);
+    // (The press may fall on the next frame's tick.)
+    session.closeReader();
+    frames(2);
+    // Still starting: it reads again, without a second start-up.
+    expect(lastPrompt()).toMatch(/^SPACE READ/);
+    hud.reader.mockClear();
+    tapSpace();
+    frames(1);
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(propSounds(cues)).toEqual(["tower"]);
+    expect(terminals(cues)).toBe(0);
+    session.closeReader();
+    frames(over("tower"));
+    tapSpace();
+    frames(1);
+    expect(propSounds(cues)).toEqual(["tower", "tower"]);
+    expect(terminals(cues)).toBe(0);
+  });
+
+  it("keeps the terminal's beep at every other computer", async () => {
+    // Mutation caught: every computer sounding as the tower.
+    const { cues } = await standInPlace(
+      only((built) => ({
+        curios: [
+          {
+            ...ahead(built),
+            kind: "beige-laptop",
+            variant: 0,
+            h: 0,
+          },
+        ],
+      })),
+    );
+    tapSpace();
+    expect(hud.reader).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: CANNED_WORKSHOP.title }),
+    );
+    expect(terminals(cues)).toBe(1);
+    expect(propSounds(cues)).toEqual([]);
+  });
+});
+
+describe("what Space means", () => {
+  const gallery = galleryRoom();
+  const NO_KEYS: ReadonlySet<string> = new Set();
+  /** Eye heights: on foot and up on the board. */
+  const EYES = [EYE_HEIGHT, EYE_HEIGHT + HOVER_LIFT] as const;
+
+  /**
+   * `room` as `spaceTarget` sees it in the session, with everything in it
+   * on offer; `place` is what an engram's room was made from.
+   */
+  const viewOf = (
+    room: RoomSpec,
+    player: Player,
+    eye: number = EYE_HEIGHT,
+    place: PlaceInput | null = null,
+  ): SpaceView => {
+    const computers = computersOf(room, place);
+    return {
+      room,
+      player,
+      eye,
+      doors: new Map(),
+      failed: new Map(),
+      boxes: new Map(),
+      consoles: gravityConsolesOf(room),
+      uses: propUsesOf(room, computers),
+      busy: NO_KEYS,
+      retracted: NO_KEYS,
+      computers,
+      escape: undefined,
+      riding: false,
+    };
+  };
+
+  /** A player at (x, z) with the view on the point (tx, ty, tz), as far as it tilts. */
+  const looking = (
+    [x, z]: readonly [number, number],
+    [tx, ty, tz]: readonly [number, number, number],
+    eye: number,
+  ): Player => ({
+    x,
+    z,
+    vx: 0,
+    vz: 0,
+    bob: 0,
+    yaw: Math.atan2(x - tx, z - tz),
+    pitch: Math.max(
+      -MAX_PITCH,
+      Math.min(MAX_PITCH, Math.atan2(ty - eye, Math.hypot(tx - x, tz - z))),
+    ),
+  });
+
+  describe("in one spot with everything in reach", () => {
+    /** The wall the player faces, 2 m off, and the player, looking level. */
+    const slot = { x: 8, y: 8, side: "n" } as const;
+    const w = wallPoint(slot);
+    const player = looking([w.x, w.z + 2], [w.x, 0, w.z], 0);
+    const empty: RoomSpec = {
+      ...gallery,
+      fixtures: [],
+      heroes: [],
+      props: [],
+      curios: [],
+      decor: [],
+    };
+    const fixture = (kind: Fixture["kind"]): Fixture => {
+      const found = [
+        gallery,
+        airlockRoom({ domains: CANNED_DOMAINS, here: null }),
+      ]
+        .flatMap((r) => r.fixtures)
+        .find(
+          (f) =>
+            f.kind === kind && (f.kind !== "door" || f.style !== "sliding"),
+        );
+      if (found === undefined) throw new Error(`no ${kind}`);
+      return { ...found, slot };
+    };
+    /** A police box whose front is 1.6 m off and faces the player. */
+    const box = ((): Hero => {
+      const hall = heroHallRoom();
+      const found = hall.heroes.find((h) => h.kind === "police-box")!;
+      for (const turn of [0, 1, 2, 3]) {
+        const h = { ...found, turn };
+        const f = boxFront(h);
+        if (f.inward[1] < 0.5) continue;
+        return {
+          ...h,
+          x: h.x + (w.x - f.x) / CELL,
+          y: h.y + (w.z + 0.4 - f.z) / CELL,
+        };
+      }
+      throw new Error("no turn faces south");
+    })();
+    const near = (dz: number) => ({
+      x: w.x / CELL,
+      y: (w.z + dz) / CELL,
+      turn: 0,
+      seed: 1,
+    });
+    const console_: Prop = {
+      ...near(0.9),
+      kind: "gravity-console",
+      variant: 0,
+      anchor: "floor",
+    };
+    const board: Hero = { ...near(1.2), kind: "hoverboard", variant: 0 };
+    const cloud: Hero = { ...board, kind: "flying-cloud" };
+    const laptop: ComputerPoint = {
+      list: "curios",
+      index: 0,
+      point: { ...w, z: w.z + 1.5 },
+      wall: false,
+    };
+
+    const gun: Hero = { ...board, kind: "gun-bench" };
+    /** A lit sword that a level look takes in. */
+    const blade: Curio = {
+      ...near(0.3),
+      kind: "light-sword",
+      variant: 1,
+      h: 0.78,
+    };
+
+    /** Everything there is, the first in the order the farthest away. */
+    const PARTS = {
+      way: (v: SpaceView) => with_(v, { fixtures: [fixture("door")] }),
+      lift: (v: SpaceView) => with_(v, { fixtures: [fixture("lift")] }),
+      terminal: (v: SpaceView) => with_(v, { fixtures: [fixture("terminal")] }),
+      box: (v: SpaceView) => with_(v, { heroes: [box] }),
+      escape: (v: SpaceView) =>
+        with_(v, { escape: { slot, variant: 0, outside: 0, seed: 1 } }),
+      reading: (v: SpaceView) => with_(v, { fixtures: [fixture("machine")] }),
+      gravity: (v: SpaceView) => with_(v, { props: [console_] }),
+      prop: (v: SpaceView) => with_(v, { heroes: [board] }),
+      cloud: (v: SpaceView) => with_(v, { heroes: [cloud] }),
+      gun: (v: SpaceView) => with_(v, { heroes: [gun] }),
+      blade: (v: SpaceView) => with_(v, { curios: [blade] }),
+      computer: (v: SpaceView) => ({ ...v, computers: [laptop] }),
+      ride: (v: SpaceView) => ({ ...v, riding: true }),
+    } satisfies Record<string, (v: SpaceView) => SpaceView>;
+
+    /** `v` with the things of `more` added to its room. */
+    function with_(v: SpaceView, more: Partial<RoomSpec>): SpaceView {
+      const room: RoomSpec = {
+        ...v.room,
+        fixtures: [...v.room.fixtures, ...(more.fixtures ?? [])],
+        heroes: [...v.room.heroes, ...(more.heroes ?? [])],
+        props: [...v.room.props, ...(more.props ?? [])],
+        curios: [...v.room.curios, ...(more.curios ?? [])],
+        ...(more.escape === undefined ? {} : { escape: more.escape }),
+      };
+      return {
+        ...v,
+        room,
+        consoles: gravityConsolesOf(room),
+        uses: propUsesOf(room, v.computers),
+      };
+    }
+    const targetOf = (...parts: (keyof typeof PARTS)[]) =>
+      spaceTarget(
+        parts.reduce((v, part) => PARTS[part](v), viewOf(empty, player)),
+      );
+
+    it.each([
+      ["way", "box", "fixture", /^SPACE OPEN/, "box"],
+      ["lift", "box", "fixture", /^SPACE LIFT$/, "box"],
+      ["terminal", "box", "fixture", /^SPACE READ/, "box"],
+      ["way", "escape", "fixture", /^SPACE OPEN/, "escape"],
+      ["terminal", "escape", "fixture", /^SPACE READ/, "escape"],
+      ["box", "escape", "box", /^SPACE OPEN$/, "escape"],
+      ["box", "reading", "box", /^SPACE OPEN$/, "fixture"],
+      ["escape", "reading", "escape", /^SPACE OPEN$/, "fixture"],
+      ["escape", "gravity", "escape", /^SPACE OPEN$/, "gravity"],
+      ["escape", "blade", "escape", /^SPACE OPEN$/, "prop"],
+      ["reading", "gravity", "fixture", /^SPACE READ/, "gravity"],
+      ["gravity", "prop", "gravity", /^SPACE GRAVITY$/, "prop"],
+      ["gravity", "blade", "gravity", /^SPACE GRAVITY$/, "prop"],
+      ["blade", "prop", "prop", /^SPACE RETRACT$/, "prop"],
+      ["blade", "cloud", "prop", /^SPACE RETRACT$/, "prop"],
+      ["blade", "gun", "prop", /^SPACE RETRACT$/, "prop"],
+      ["prop", "computer", "prop", /^SPACE RIDE$/, "computer"],
+      ["cloud", "computer", "prop", /^SPACE SEND OFF$/, "computer"],
+      ["computer", "ride", "computer", /^SPACE READ/, "offBoard"],
+    ] as const)("%s goes before %s", (first, next, kind, prompt, nextKind) => {
+      // Mutation caught, one a row: the two swapped, in either order of the
+      // room's lists; the loser is always the nearer one.
+      for (const both of [
+        [first, next],
+        [next, first],
+      ] as const) {
+        const won = targetOf(...both);
+        expect(won.kind).toBe(kind);
+        expect(won.prompt).toMatch(prompt);
+      }
+      expect(targetOf(next).kind).toBe(nextKind);
+    });
+
+    it("offers what is behind a busy gun as if the gun were not there", () => {
+      // Mutation caught: a busy gun that still keeps the computer or the
+      // way off the board from Space.
+      const gun: Hero = { ...near(1.2), kind: "gun-bench", variant: 0 };
+      const target = (busy: boolean, ...parts: (keyof typeof PARTS)[]) => {
+        const v = parts.reduce(
+          (all, part) => PARTS[part](all),
+          with_(viewOf(empty, player), { heroes: [gun] }),
+        );
+        return spaceTarget({
+          ...v,
+          busy: busy ? new Set([poseKey("heroes", 0)]) : NO_KEYS,
+        }).kind;
+      };
+      expect(target(false, "computer", "ride")).toBe("prop");
+      expect(target(true, "computer", "ride")).toBe("computer");
+      expect(target(true, "ride")).toBe("offBoard");
+      expect(target(true)).toBe("none");
+    });
+
+    it("is nothing on foot with nothing in focus", () => {
+      expect(targetOf()).toEqual({ kind: "none", prompt: null });
+      expect(targetOf("ride")).toEqual({ kind: "offBoard", prompt: null });
+    });
+
+    it("words the hatch by where its lid is going", () => {
+      // Mutation caught: the prompt read off the fraction, so a press while
+      // the lid moves says the opposite of what the next one does.
+      const v = PARTS.escape(viewOf(empty, player));
+      const at = (open: number, target: 0 | 1) =>
+        spaceTarget({ ...v, escape: { open, target } });
+      expect(spaceTarget(v)).toEqual({ kind: "escape", prompt: "SPACE OPEN" });
+      expect(at(0.1, 1).prompt).toBe("SPACE CLOSE");
+      expect(at(1, 1).prompt).toBe("SPACE CLOSE");
+      expect(at(0.9, 0).prompt).toBe("SPACE OPEN");
+    });
+
+    it("keeps a way, the hatch and the police box from a small thing looked right at", () => {
+      // Mutation caught: the exception for small things taken before the
+      // ways, or before the box, also with a terminal in front of the box.
+      const handheld: Curio = {
+        ...near(0.3),
+        kind: "pocket-console",
+        variant: 0,
+        h: 0.78,
+      };
+      const aimed = (...parts: (keyof typeof PARTS)[]) => {
+        const v = parts.reduce(
+          (all, part) => PARTS[part](all),
+          with_(viewOf(empty, player), { curios: [handheld] }),
+        );
+        const at = [w.x, curioMid(handheld), w.z + 0.3] as const;
+        const eyed = looking([player.x, player.z], at, EYE_HEIGHT);
+        return spaceTarget({ ...v, player: eyed }).kind;
+      };
+      expect(aimed("terminal")).toBe("prop");
+      expect(aimed("reading")).toBe("prop");
+      for (const way of ["way", "lift"] as const)
+        expect(aimed(way)).toBe("fixture");
+      expect(aimed("box")).toBe("box");
+      expect(aimed("box", "reading")).toBe("box");
+      expect(aimed("box", "terminal")).toBe("fixture");
+      expect(aimed("escape")).toBe("escape");
+      expect(aimed("escape", "reading")).toBe("escape");
+      expect(aimed("escape", "terminal")).toBe("fixture");
+      // The exception is for what hangs on a wall: the switch stays first.
+      expect(aimed("gravity")).toBe("gravity");
+    });
+  });
+
+  it("gives a lit sword on the gun's bench to who looks at it, the gun to who looks at that", () => {
+    // Mutation caught: the nearer use point taking Space, so the bench's
+    // gun is fired at by a player who looks right at the sword beside it.
+    const bench = heroHallRoom().heroes.find((h) => h.kind === "gun-bench")!;
+    const bare: RoomSpec = {
+      ...gallery,
+      fixtures: [],
+      heroes: [bench],
+      props: [],
+      curios: [],
+      decor: [],
+    };
+    const top = hostSurfaces(bare).find((s) => s.cls === "bench")!;
+    const sword: Curio = {
+      ...gallery.curios.find((c) => c.kind === "light-sword")!,
+      variant: 1,
+      x: (top.box.x0 + top.box.x1) / 2 / CELL,
+      y: (top.box.z0 + top.box.z1) / 2 / CELL,
+      h: top.h,
+    };
+    const room = { ...bare, curios: [sword] };
+    const gun = propUsesOf(room).find((u) => u.kind === "gun")!;
+    const { x, z, inward } = gun.point;
+    // In front of the middle of the bench: the gun's use point is nearer.
+    const spot = [x + inward[0] * 1.5, z + inward[1] * 1.5] as const;
+    const seen = (at: readonly [number, number, number]) =>
+      spaceTarget(viewOf(room, looking(spot, at, EYE_HEIGHT))).prompt;
+    expect(seen([sword.x * CELL, curioMid(sword), sword.y * CELL])).toBe(
+      "SPACE RETRACT",
+    );
+    expect(seen([x, 1.2, z])).toBe("SPACE FIRE");
+  });
+
+  it("finds a sword by its hilt, the blade in or out, beside a terminal", () => {
+    // Mutations caught: the hilt left out, taken only once the blade is in,
+    // or instead of the middle of the whole sword.
+    const terminal: Fixture = {
+      ...gallery.fixtures.find((f) => f.kind === "terminal")!,
+      slot: { x: 8, y: 8, side: "n" },
+    };
+    const w = wallPoint(terminal.slot);
+    const sword: Curio = {
+      ...gallery.curios.find((c) => c.kind === "light-sword")!,
+      variant: 1,
+      x: (w.x + w.inward[0] * 0.3) / CELL,
+      y: (w.z + w.inward[1] * 0.3) / CELL,
+      h: 0.78,
+    };
+    const room: RoomSpec = {
+      ...gallery,
+      fixtures: [terminal],
+      heroes: [],
+      props: [],
+      curios: [sword],
+      decor: [],
+    };
+    const spot = [w.x + w.inward[0] * 1.5, w.z + w.inward[1] * 1.5] as const;
+    const seen = (height: number, retracted: ReadonlySet<string>) => {
+      const at = [sword.x * CELL, height, sword.y * CELL] as const;
+      const player = looking(spot, at, EYE_HEIGHT);
+      return spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+    };
+    const hilt = sword.h + SWORD_HILT_MID;
+    const drawn = new Set([poseKey("curios", 0)]);
+    expect(seen(hilt, drawn)).toBe("SPACE EXTEND");
+    expect(seen(curioMid(sword), drawn)).toBe("SPACE EXTEND");
+    expect(seen(hilt, NO_KEYS)).toBe("SPACE RETRACT");
+    expect(seen(curioMid(sword), NO_KEYS)).toBe("SPACE RETRACT");
+  });
+
+  it("offers a sword all the way down its length, and the screen beside it to who looks at that", () => {
+    // Mutations caught: a gap between the hilt and the middle of the sword,
+    // where the terminal takes the Space; a sword that takes the terminal's.
+    const terminal: Fixture = {
+      ...gallery.fixtures.find((f) => f.kind === "terminal")!,
+      slot: { x: 8, y: 8, side: "n" },
+    };
+    const w = wallPoint(terminal.slot);
+    /** `out` metres in front of the terminal and `aside` metres beside it. */
+    const by = (out: number, aside: number) =>
+      [
+        w.x + w.inward[0] * out + w.along[0] * aside,
+        w.z + w.inward[1] * out + w.along[1] * aside,
+      ] as const;
+    // Where the generator puts one on a terminal's desk.
+    const [x, z] = by(0.35, 0.55);
+    const sword: Curio = {
+      ...gallery.curios.find((c) => c.kind === "light-sword")!,
+      variant: 2,
+      x: x / CELL,
+      y: z / CELL,
+      h: 0.78,
+    };
+    const room: RoomSpec = {
+      ...gallery,
+      fixtures: [terminal],
+      heroes: [],
+      props: [],
+      curios: [sword],
+      decor: [],
+    };
+    const spot = by(0.35 + 1.1, 0.55);
+    for (const [retracted, words] of [
+      [NO_KEYS, "SPACE RETRACT"],
+      [new Set([poseKey("curios", 0)]), "SPACE EXTEND"],
+    ] as const) {
+      const seen = (player: Player) =>
+        spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+      const ahead = looking(spot, [x, EYE_HEIGHT, z], EYE_HEIGHT);
+      for (let down = 3; down <= 30; down += 0.5)
+        expect(
+          seen({ ...ahead, pitch: (-down * Math.PI) / 180 }),
+          `${String(down)} degrees down`,
+        ).toBe(words);
+      for (const height of [1, 1.15, 1.3, 1.45])
+        expect(
+          seen(looking(spot, [w.x, height, w.z], EYE_HEIGHT)),
+          `the screen at ${String(height)} m`,
+        ).toMatch(/^SPACE READ/);
+    }
+  });
+
+  it.each([
+    ["handheld", "terminal"],
+    ["sword", "machine"],
+  ] as const)(
+    "gives a %s on its host to who looks at it, and the %s to who looks ahead",
+    (small, host) => {
+      // Mutation caught: the thing never on offer, or always.
+      const use = propUsesOf(gallery).find((u) => u.kind === small)!;
+      const at = [use.point.x, use.mid!, use.point.z] as const;
+      const index = gallery.fixtures.findIndex(
+        (f) =>
+          f.kind === host &&
+          Math.hypot(
+            wallPoint(f.slot).x - use.point.x,
+            wallPoint(f.slot).z - use.point.z,
+          ) < 1,
+      );
+      const w = wallPoint(gallery.fixtures[index]!.slot);
+      const spot = [w.x + w.inward[0] * 1.8, w.z + w.inward[1] * 1.8] as const;
+      for (const eye of EYES) {
+        const ahead = { ...looking(spot, [w.x, 0, w.z], eye), pitch: 0 };
+        expect(spaceTarget(viewOf(gallery, ahead, eye))).toMatchObject({
+          kind: "fixture",
+          focus: { kind: host, index },
+        });
+        const down = looking(spot, at, eye);
+        expect(spaceTarget(viewOf(gallery, down, eye))).toMatchObject({
+          kind: "prop",
+          use,
+        });
+      }
+    },
+  );
+
+  it("can offer every small thing, also where a terminal or a reading wants Space too", () => {
+    // Mutation caught: the exception for small things taken out, so their
+    // host always takes Space. Where a terminal or a reading has it from a
+    // player looking level, at the thing or a little beside it (a lit blade
+    // is as high as the eye), only such spots count; a thing nothing of the
+    // kind competes with must be on offer from some free spot too.
+    const engrams: PlaceInput[] = [
+      CANNED_BRIDGE,
+      CANNED_WORKSHOP,
+      CANNED_HUB,
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ...CANNED_WORKSHOP,
+        permalink: `small-${String(i)}`,
+      })),
+    ];
+    const rooms: readonly (readonly [RoomSpec, PlaceInput | null])[] = [
+      [gallery, null],
+      [heroHallRoom(), null],
+      [liftsHallRoom(), null],
+      [variantsHallRoom(), null],
+      [generateDeck(CANNED_DECK, 0), null],
+      ...engrams.map((place) => [generateRoom(place), place] as const),
+    ];
+    const seen: string[] = [];
+    const alone: string[] = [];
+    for (const [r, [room, place]] of rooms.entries()) {
+      const blockers = blockersFor(room);
+      for (const use of propUsesOf(room, computersOf(room, place))) {
+        if (use.mid === null) continue;
+        /** What Space means at `spot` with `pitch`, `aside` radians beside the thing. */
+        const targetAt = (
+          spot: readonly [number, number],
+          pitch: number,
+          aside = 0,
+        ) => {
+          const at = looking(spot, [use.point.x, 0, use.point.z], 0);
+          return spaceTarget(
+            viewOf(
+              room,
+              { ...at, yaw: at.yaw + aside, pitch },
+              EYE_HEIGHT,
+              place,
+            ),
+          );
+        };
+        const contested: [number, number][] = [];
+        const spots: [number, number][] = [];
+        for (const out of [0.8, 1.2, 1.6, 2])
+          for (let turn = 0; turn < 24; turn++) {
+            const a = (turn / 24) * 2 * Math.PI;
+            const x = use.point.x + Math.cos(a) * out;
+            const z = use.point.z + Math.sin(a) * out;
+            const free = freeSpot(room, blockers, x, z);
+            if (free?.x !== x || free.z !== z) continue;
+            spots.push([x, z]);
+            const wanted = [0, 0.35, -0.35].some((aside) => {
+              const level = targetAt([x, z], 0, aside);
+              return (
+                level.kind === "fixture" &&
+                (level.focus.kind === "terminal" ||
+                  isReadingKind(level.focus.kind))
+              );
+            });
+            if (wanted) contested.push([x, z]);
+          }
+        const name = `${use.kind} ${String(use.index)} in room ${String(r)}`;
+        (contested.length > 0 ? seen : alone).push(name);
+        const from = contested.length > 0 ? contested : spots;
+        const offers = from.some((spot) => {
+          for (let deg = -30; deg <= 30; deg += 2) {
+            const target = targetAt(spot, (deg * Math.PI) / 180);
+            if (target.kind === "prop" && target.use.index === use.index)
+              return true;
+          }
+          return false;
+        });
+        expect(offers, name).toBe(true);
+      }
+    }
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    // Mutation caught: the handheld not a use, so no room is looked at for it.
+    expect([...seen, ...alone].some((n) => n.startsWith("handheld "))).toBe(
+      true,
+    );
+    expect(alone.length).toBeGreaterThanOrEqual(3);
   });
 });

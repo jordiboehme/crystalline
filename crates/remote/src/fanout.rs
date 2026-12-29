@@ -16,7 +16,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::server_client::{RemoteFailure, seconds};
+use crate::server_client::{RemoteFailure, TOKEN_REFUSED_WORDS, seconds};
 
 /// The reciprocal rank fusion constant.
 pub const RRF_K: f64 = 60.0;
@@ -77,6 +77,9 @@ pub fn missing_from(source: &str, failure: &RemoteFailure) -> Missing {
         RemoteFailure::SignInAgain { url } => {
             format!("needs a new sign-in (run crystalline connect {url} again)")
         }
+        RemoteFailure::TokenRefused { .. } => format!(
+            "{TOKEN_REFUSED_WORDS} (it is wrong, expired or revoked; it needs a new one)"
+        ),
         RemoteFailure::Expired { url } => {
             format!("needs its access renewed (run crystalline connect {url} again if this stays)")
         }
@@ -1407,6 +1410,16 @@ mod tests {
         assert_eq!(
             sign_in.reason,
             "needs a new sign-in (run crystalline connect https://kb.acme.com again)"
+        );
+        let refused = missing_from(
+            "acme",
+            &RemoteFailure::TokenRefused {
+                url: "https://kb.acme.com".into(),
+            },
+        );
+        assert_eq!(
+            refused.reason,
+            "refused the token from CRYSTALLINE_REMOTE_TOKEN (it is wrong, expired or revoked; it needs a new one)"
         );
         let expired = missing_from(
             "acme",

@@ -75,7 +75,8 @@ export default function DiagramToolbar({
   fullWindowRef,
 }: DiagramToolbarProps): ReactElement {
   return (
-    <div
+    // A span: over an image it stands in a paragraph, where no div may go.
+    <span
       // `pointer-events-none` until it is revealed: an invisible element is
       // still a hit target, and two 32px squares over the drawing's top-right
       // corner would otherwise swallow clicks on whatever is under them - a
@@ -105,6 +106,6 @@ export default function DiagramToolbar({
         onClick={onOpenFullWindow}
         buttonRef={fullWindowRef}
       />
-    </div>
+    </span>
   );
 }

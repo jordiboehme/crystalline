@@ -28,12 +28,11 @@ use crystalline_core::config::{
     AuthConfig, DomainEntry, GitHubConfig, GlobalConfig, OriginConfig, ResponseFormat,
     ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::Scope;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AgentLoops, AuthStore, Role};
-use tokio::sync::Mutex;
 
 /// A real temp-directory domain synced into an in-memory store, with
 /// `auth.mcp` set to `mcp_auth`, `auth.proxy_headers` to `proxy_headers`,
@@ -92,10 +91,15 @@ async fn build_engine_with(
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            // `remove_domain` sweeps the overlay journal under the state
-            // directory, and that sweep removes a folder tree.
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        // `remove_domain` sweeps the overlay journal under the state
+        // directory, and that sweep removes a folder tree.
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     (tmp, engine)
@@ -218,8 +222,13 @@ async fn serve_reviewed_domain_with_mcp_auth_off()
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(root.join("state")),
+        Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(root.join("state")),
     );
     engine.sync(None).await.unwrap();
     let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
@@ -285,7 +294,7 @@ async fn serve_personal_share_with_mcp_auth()
     mock.set_branch("main", &commit);
     let subscribing = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg.clone(),
             None,
             Some(config_path.clone()),
@@ -319,7 +328,7 @@ async fn serve_personal_share_with_mcp_auth()
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let engine = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(config_path),
@@ -1633,12 +1642,17 @@ async fn mcp_ctx_built(
     } else {
         TursoStore::open_in_memory().await.unwrap()
     };
-    let mut built = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-        // An empty temp directory, so nothing here ever reads the developer's
-        // real OS keychain looking for a GitHub credential.
-        .with_token_store_dir(root.join("tokens"))
-        // Origin state under the test's own folder, never the machine's.
-        .with_origins_dir(root.join("origins"));
+    let mut built = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    )
+    // An empty temp directory, so nothing here ever reads the developer's
+    // real OS keychain looking for a GitHub credential.
+    .with_token_store_dir(root.join("tokens"))
+    // Origin state under the test's own folder, never the machine's.
+    .with_origins_dir(root.join("origins"));
     if let Some(mock) = &mock {
         built = built.with_origin_provider(mock.clone());
     }

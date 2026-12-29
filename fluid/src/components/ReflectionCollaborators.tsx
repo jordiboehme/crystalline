@@ -12,7 +12,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import {
   membersKey,
@@ -20,10 +20,12 @@ import {
   setReflectionCollaborator,
 } from "../api/members";
 import type { ReflectionGrant } from "../api/model";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatDay } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
-import { BUTTON, FIELD, Field } from "./primitives";
+import { BUTTON, CONTROL_HEIGHT, FIELD, Field, waiting } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 import { PersonName } from "./PersonName";
 import { ProblemNotice } from "./ProblemNotice";
 
@@ -42,11 +44,12 @@ export function ReflectionCollaborators({
 }): ReactElement {
   const queryClient = useQueryClient();
   const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
 
-  const grant = useMutation({
+  const granting = {
     mutationFn: ({ account, level }: { account: string; level: GrantLevel }) =>
       setReflectionCollaborator(domain, account, level),
     onSuccess: () => {
@@ -56,12 +59,16 @@ export function ReflectionCollaborators({
     onError: (error: Error) => {
       setProblem(error);
     },
-  });
+  };
+  const grant = useMutation(granting);
+  // The form's own, so a change in a row does not hold it back.
+  const add = useMutationOnce(granting);
   const remove = useMutation({
     mutationFn: (account: string) =>
       removeReflectionCollaborator(domain, account),
-    onSuccess: () => {
+    onSuccess: (_void, account) => {
       setProblem(null);
+      focusAfterRemoval(grantRowId(account), heading.current);
       void invalidate();
     },
     onError: (error: Error) => {
@@ -71,7 +78,12 @@ export function ReflectionCollaborators({
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <h3 id={headingId} className="text-sm font-semibold">
+      <h3
+        ref={heading}
+        id={headingId}
+        tabIndex={-1}
+        className="scroll-mt-20 text-sm font-semibold focus:outline-none"
+      >
         Reflection collaborators
       </h3>
       <p className="text-sm text-ink-3">
@@ -92,7 +104,8 @@ export function ReflectionCollaborators({
         <div className="overflow-x-auto">
           <table
             aria-labelledby={headingId}
-            className="w-full text-left text-sm"
+            // Tighter on a phone, so that Remove is in view.
+            className="w-full text-left text-sm max-sm:[&_:is(td,th)]:px-1 max-sm:[&_:is(td,th):first-child]:pl-0 max-sm:[&_:is(td,th):last-child]:pr-0 max-sm:[&_select]:px-1"
           >
             <thead className="text-caption font-semibold text-slate-500 dark:text-slate-400">
               <tr>
@@ -102,7 +115,7 @@ export function ReflectionCollaborators({
                 <th scope="col" className="px-2 py-2">
                   Reflection
                 </th>
-                <th scope="col" className="px-2 py-2">
+                <th scope="col" className="px-2 py-2 max-sm:hidden">
                   Added
                 </th>
                 <th scope="col" className="px-2 py-2">
@@ -136,15 +149,20 @@ export function ReflectionCollaborators({
         </div>
       )}
       <AddCollaborator
-        pending={grant.isPending}
+        pending={add.isPending}
         disabledReason={disabledReason}
-        onAdd={(account, level) => {
+        onAdd={(account, level, onDone) => {
           setProblem(null);
-          return grant.mutateAsync({ account, level });
+          add.mutate({ account, level }, { onSuccess: onDone });
         }}
       />
     </section>
   );
+}
+
+/** The row, for the focus when it goes. */
+function grantRowId(account: string): string {
+  return `collaborator-row-${account}`;
 }
 
 function GrantRow({
@@ -162,8 +180,11 @@ function GrantRow({
 }): ReactElement {
   const selectId = useId();
   return (
-    <tr className="align-top">
-      <th scope="row" className="px-2 py-2 font-normal">
+    <tr id={grantRowId(row.account)} className="align-top">
+      <th
+        scope="row"
+        className="px-2 py-2 font-normal max-sm:min-w-14 max-sm:wrap-anywhere"
+      >
         <PersonName
           login={row.account}
           display={row.account_display}
@@ -177,11 +198,13 @@ function GrantRow({
         <select
           id={selectId}
           value={row.level}
-          disabled={pending || disabledReason !== undefined}
+          disabled={disabledReason !== undefined}
+          {...waiting(pending)}
           onChange={(event) => {
+            if (pending) return;
             onLevel(event.target.value as GrantLevel);
           }}
-          className={FIELD}
+          className={`${FIELD} aria-disabled:cursor-default aria-disabled:opacity-50`}
         >
           {GRANT_LEVELS.map((level) => (
             <option key={level} value={level}>
@@ -190,7 +213,9 @@ function GrantRow({
           ))}
         </select>
       </td>
-      <td className="px-2 py-2 tabular-nums">{formatDay(row.added_at)}</td>
+      <td className="px-2 py-2 tabular-nums max-sm:hidden">
+        {formatDay(row.added_at)}
+      </td>
       <td className="px-2 py-2">
         <DestructiveAction
           label="Remove"
@@ -213,7 +238,8 @@ function AddCollaborator({
 }: {
   pending: boolean;
   disabledReason?: string | undefined;
-  onAdd: (account: string, level: GrantLevel) => Promise<unknown>;
+  /** `onDone` runs once the server has taken it: a refused name stays. */
+  onAdd: (account: string, level: GrantLevel, onDone: () => void) => void;
 }): ReactElement {
   const [account, setAccount] = useState("");
   const [level, setLevel] = useState<GrantLevel>("reader");
@@ -229,14 +255,9 @@ function AddCollaborator({
         if (trimmed === "" || disabled) {
           return;
         }
-        onAdd(trimmed, level)
-          .then(() => {
-            setAccount("");
-          })
-          .catch(() => {
-            // Refused: the section shows the server's words, and the typed
-            // name stays so it can be fixed.
-          });
+        onAdd(trimmed, level, () => {
+          setAccount("");
+        });
       }}
     >
       <Field id={nameField} label="Collaborator">
@@ -246,7 +267,7 @@ function AddCollaborator({
           autoComplete="off"
           placeholder="login name"
           value={account}
-          readOnly={disabledReason !== undefined}
+          readOnly={disabled}
           onChange={(event) => {
             setAccount(event.target.value);
           }}
@@ -273,7 +294,7 @@ function AddCollaborator({
       <button
         type="submit"
         aria-disabled={disabled}
-        className={`${BUTTON.secondary} aria-disabled:opacity-50`}
+        className={`${CONTROL_HEIGHT} ${BUTTON.secondary}`}
       >
         Add collaborator
       </button>

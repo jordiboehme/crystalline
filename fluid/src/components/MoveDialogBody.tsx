@@ -27,7 +27,7 @@
  * keeps its own list.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
@@ -37,6 +37,7 @@ import { domainTreeKey } from "../api/domain";
 import { engramDetailKey } from "../api/engram";
 import type { MoveReceipt } from "../api/writes";
 import { moveEngram } from "../api/writes";
+import { FOLLOWS_MOVE } from "../opened";
 import { engramRoute } from "../paths";
 import {
   defaultMovedPermalink,
@@ -46,23 +47,20 @@ import {
 } from "../permalink";
 import type { MoveDialogProps, MovedState } from "./MoveDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useReturnFocus } from "../useReturnFocus";
+import { BUTTON, FIELD, waiting } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
-
-const FIELD_CLASSES =
-  "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
-
-const LABEL_CLASSES =
-  "text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400";
-
-const BUTTON_CLASSES =
-  "rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 export default function MoveDialogBody({
   engram,
   domains,
+  domainsError,
   reviewing = false,
+  opener,
   onClose,
 }: MoveDialogProps): ReactElement {
+  const { onCloseAutoFocus, skip } = useReturnFocus(opener);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   // The file, not the permalink: the two differ exactly when a permalink has
@@ -102,6 +100,11 @@ export default function MoveDialogBody({
 
   /** Leave the dialog, refresh what the move changed and follow the engram. */
   const settle = (receipt: MoveReceipt): void => {
+    const to = engramRoute(receipt.domain, receipt.permalink);
+    // An engram that keeps its address keeps its page, and the menu on it.
+    if (to !== engramRoute(engram.domain, engram.permalink)) {
+      skip();
+    }
     onClose();
     void refreshAfterWrite(queryClient, {
       queryKey: engramDetailKey(engram.domain, engram.permalink),
@@ -123,24 +126,23 @@ export default function MoveDialogBody({
     void refreshAfterWrite(queryClient, {
       queryKey: engramDetailKey(receipt.domain, receipt.permalink),
     });
-    const state: MovedState | undefined =
-      receipt.referencesRewritten > 0
+    const state: Partial<MovedState> = {
+      ...FOLLOWS_MOVE,
+      ...(receipt.referencesRewritten > 0
         ? {
             moved: {
               references: receipt.referencesRewritten,
               engrams: receipt.linksRewritten,
             },
           }
-        : undefined;
+        : {}),
+    };
     // A replace: the old address answers nothing after the move, so leaving
     // it in history would make Back land on a page that only forwards here.
-    void navigate(engramRoute(receipt.domain, receipt.permalink), {
-      state,
-      replace: true,
-    });
+    void navigate(to, { state, replace: true });
   };
 
-  const move = useMutation({
+  const move = useMutationOnce({
     mutationFn: () =>
       moveEngram(engram.domain, {
         permalink: engram.permalink,
@@ -189,7 +191,10 @@ export default function MoveDialogBody({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-4rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <Dialog.Title className="text-lg font-semibold">
             Move {engram.title}
           </Dialog.Title>
@@ -258,7 +263,7 @@ export default function MoveDialogBody({
                   onClick={() => {
                     settle(warned);
                   }}
-                  className={BUTTON_CLASSES}
+                  className={BUTTON.primary}
                 >
                   Continue to the engram
                 </button>
@@ -282,9 +287,9 @@ export default function MoveDialogBody({
                 />
               )}
               <label className="flex flex-col gap-1 text-sm">
-                <span className={LABEL_CLASSES}>Destination path</span>
+                <span>Destination path</span>
                 <input
-                  className={FIELD_CLASSES}
+                  className={`w-full ${FIELD}`}
                   value={destination}
                   onChange={(event) => {
                     setDestination(event.target.value);
@@ -292,11 +297,17 @@ export default function MoveDialogBody({
                   autoFocus
                 />
               </label>
+              {domainsError && (
+                <ProblemNotice
+                  error={domainsError}
+                  message="The domains could not be read."
+                />
+              )}
               {domains.length > 1 && (
                 <label className="flex flex-col gap-1 text-sm">
-                  <span className={LABEL_CLASSES}>Into domain</span>
+                  <span>Into domain</span>
                   <select
-                    className={FIELD_CLASSES}
+                    className={`w-full ${FIELD}`}
                     value={targetDomain}
                     onChange={(event) => {
                       setTargetDomain(event.target.value);
@@ -329,9 +340,7 @@ export default function MoveDialogBody({
               */}
               {ownPermalink !== "" && (
                 <p className="text-sm text-slate-600 dark:text-slate-300">
-                  <span className={LABEL_CLASSES}>
-                    Permalink after the move
-                  </span>{" "}
+                  Permalink after the move:{" "}
                   <code className="break-all">{resulting}</code>
                 </p>
               )}
@@ -339,14 +348,15 @@ export default function MoveDialogBody({
                 <button
                   type="button"
                   onClick={onClose}
-                  className={BUTTON_CLASSES}
+                  className={BUTTON.secondary}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={destFile === "" || changesNothing || move.isPending}
-                  className={BUTTON_CLASSES}
+                  disabled={destFile === "" || changesNothing}
+                  {...waiting(move.isPending)}
+                  className={BUTTON.primary}
                 >
                   Move engram
                 </button>

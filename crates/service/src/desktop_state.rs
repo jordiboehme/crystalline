@@ -53,6 +53,10 @@ impl DesktopState {
 /// alone ([`shares_a_file`]).
 pub const STATE_FILES: [&str; 3] = ["config.yaml", "index.db", "service.json"];
 
+/// How the name of Claude Desktop's package starts, family and full name
+/// alike.
+const CLAUDE_FAMILY: &str = "Claude_";
+
 /// Every private state folder under `local_appdata` that holds state (a
 /// `config.yaml` or an `index.db`), sorted by path. With `real` set, a
 /// folder that is only a view of the real state folder ([`is_view_of`]) is
@@ -66,7 +70,7 @@ pub fn scan(local_appdata: Option<&Path>, real: Option<&Path>) -> Vec<DesktopSta
     };
     let mut found: Vec<DesktopState> = entries
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().starts_with("Claude_"))
+        .filter(|e| e.file_name().to_string_lossy().starts_with(CLAUDE_FAMILY))
         .map(|e| {
             e.path()
                 .join("LocalCache")
@@ -237,9 +241,98 @@ pub fn packaged_read_line() -> Option<String> {
     let private = crystalline_core::config::local_appdata()
         .map(|local| private_folder_of(full_name, &local).display().to_string())
         .unwrap_or_else(|| "the package's LocalCache folder".to_string());
-    Some(format!(
+    Some(read_line(full_name, &private))
+}
+
+/// Whether the package `full_name` is Claude Desktop's. Any other one, such
+/// as a terminal from the Microsoft Store, is not to be called by its name.
+pub fn is_claude_desktop(full_name: &str) -> bool {
+    full_name
+        .get(..CLAUDE_FAMILY.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(CLAUDE_FAMILY))
+}
+
+/// [`packaged_read_line`] for the package `full_name` and its folder.
+/// Claude Desktop is the one package known to redirect; any other one, such
+/// as a terminal from the Microsoft Store, is not called by its name.
+fn read_line(full_name: &str, private: &str) -> String {
+    if !is_claude_desktop(full_name) {
+        return format!(
+            "This command runs inside an app package ({full_name}), so what it reads from the Crystalline state folder can come from the package's private copy ({private}). Run it in a terminal outside this package for this machine's own view."
+        );
+    }
+    format!(
         "This command runs inside Claude Desktop's app package ({full_name}), so what it reads from the Crystalline state folder comes from the package's private copy first ({private}). Run it in a terminal outside Claude Desktop for this machine's own view."
+    )
+}
+
+/// The one of `states` that is the private copy of the package `full_name`,
+/// compared without the case of a letter, as Windows compares folders.
+fn own_of(
+    states: Vec<DesktopState>,
+    full_name: &str,
+    local_appdata: &Path,
+) -> Option<DesktopState> {
+    let folded = |folder: &Path| folder.to_string_lossy().to_lowercase();
+    let own = folded(&private_folder_of(full_name, local_appdata));
+    states
+        .into_iter()
+        .find(|state| folded(&state.folder) == own)
+}
+
+/// The private state this process itself reads: the one of the package it
+/// runs in. `None` outside a package, in a package that is not Claude
+/// Desktop and in one that keeps no state of its own.
+pub fn own_private_state() -> Option<DesktopState> {
+    let crate::runs_in::PackageContext::Packaged { full_name } =
+        crate::runs_in::PackageContext::here()
+    else {
+        return None;
+    };
+    own_of(
+        scan_here(),
+        full_name,
+        &crystalline_core::config::local_appdata()?,
+    )
+}
+
+/// What a command inside Claude Desktop's package says when the private copy
+/// it reads registers domains the daemon does not serve: what it reads,
+/// which domains, that nothing is lost and what to run where. `registered`
+/// are the names the daemon answers for. `None` without an own private state
+/// ([`own_private_state`]) and when the daemon serves every domain in it.
+/// The one text for `domain list`, `sync` and `domain add`.
+pub fn private_copy_note(registered: &[String]) -> Option<String> {
+    let mut state = own_private_state()?;
+    state.compare_with(registered);
+    unserved_words(&packaged_read_line()?, &state)
+}
+
+/// [`private_copy_note`]'s text for a compared `state`, after `reads`.
+fn unserved_words(reads: &str, state: &DesktopState) -> Option<String> {
+    let mut unserved = state.unserved.clone().unwrap_or_default();
+    unserved.sort_unstable();
+    if unserved.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{reads} The private copy registers {} domain{} the daemon does not serve: {}. {}",
+        unserved.len(),
+        if unserved.len() == 1 { "" } else { "s" },
+        unserved.join(", "),
+        way_out(unserved.len()),
     ))
+}
+
+/// Why nobody has to worry about `domains` domains only the private copy
+/// registers, and what brings them to the daemon.
+pub fn way_out(domains: usize) -> String {
+    let one = domains == 1;
+    format!(
+        "Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain{}. To add {} to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop.",
+        if one { "" } else { "s" },
+        if one { "it" } else { "them" },
+    )
 }
 
 #[cfg(test)]
@@ -312,6 +405,68 @@ mod tests {
         let mut state = scan(Some(local.path()), None).remove(0);
         state.compare_with(&["work".to_string()]);
         assert_eq!(state.unserved, Some(vec!["notes".to_string()]));
+    }
+
+    /// Only the package a process runs in decides whose private copy it
+    /// reads: another package's folder says nothing about it.
+    #[test]
+    fn the_own_private_state_is_the_one_of_the_own_package() {
+        let local = tempfile::tempdir().unwrap();
+        let notes = "domains:\n  notes:\n    path: /n\n";
+        plant(local.path(), "Claude_aaa", notes);
+        let own = plant(local.path(), "Claude_pzs8sxrjxfjjc", notes);
+        let of = |full_name: &str| {
+            own_of(scan(Some(local.path()), None), full_name, local.path()).map(|s| s.folder)
+        };
+        assert_eq!(of("Claude_1.0.0.0_x64__pzs8sxrjxfjjc"), Some(own.clone()));
+        assert_eq!(
+            of("claude_1.0.0.0_x64__PZS8SXRJXFJJC"),
+            Some(own),
+            "Windows does not tell the case of a folder apart"
+        );
+        assert_eq!(of("Claude_1.0.0.0_x64__other"), None);
+        assert_eq!(
+            of("Microsoft.WindowsTerminal_1.24.0.0_x64__8wekyb3d8bbwe"),
+            None
+        );
+    }
+
+    /// A terminal from the Microsoft Store is an app package as well, and
+    /// not Claude Desktop.
+    #[test]
+    fn another_package_is_not_called_claude_desktop() {
+        assert_eq!(
+            read_line("Claude_1.0.0.0_x64__pzs8sxrjxfjjc", "/p"),
+            "This command runs inside Claude Desktop's app package (Claude_1.0.0.0_x64__pzs8sxrjxfjjc), so what it reads from the Crystalline state folder comes from the package's private copy first (/p). Run it in a terminal outside Claude Desktop for this machine's own view."
+        );
+        assert_eq!(
+            read_line("Term_1.0.0.0_x64__8wekyb3d8bbwe", "/p"),
+            "This command runs inside an app package (Term_1.0.0.0_x64__8wekyb3d8bbwe), so what it reads from the Crystalline state folder can come from the package's private copy (/p). Run it in a terminal outside this package for this machine's own view."
+        );
+    }
+
+    #[test]
+    fn the_private_copy_note_says_what_happened_and_what_to_run() {
+        let local = tempfile::tempdir().unwrap();
+        plant(
+            local.path(),
+            "Claude_x",
+            "domains:\n  work:\n    path: /w\n  notes:\n    path: /n\n",
+        );
+        let mut state = scan(Some(local.path()), None).remove(0);
+        assert!(unserved_words("Read.", &state).is_none(), "not compared");
+        state.compare_with(&["work".to_string()]);
+        assert_eq!(
+            unserved_words("Read.", &state).unwrap(),
+            "Read. The private copy registers 1 domain the daemon does not serve: notes. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domain. To add it to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop."
+        );
+        state.compare_with(&[]);
+        assert_eq!(
+            unserved_words("Read.", &state).unwrap(),
+            "Read. The private copy registers 2 domains the daemon does not serve: notes, work. Nothing is lost: Crystalline deletes neither the private copy nor the files of the domains. To add them to this machine's own state, quit Claude Desktop and run `crystalline doctor --fix --merge-desktop-state` in a terminal outside Claude Desktop."
+        );
+        state.compare_with(&["notes".to_string(), "work".to_string()]);
+        assert!(unserved_words("Read.", &state).is_none(), "all served");
     }
 
     #[test]

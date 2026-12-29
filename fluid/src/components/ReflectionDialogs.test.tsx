@@ -148,6 +148,13 @@ describe("creating, moving and deleting pages", () => {
       await screen.findByRole("button", { name: "New page" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "New page" });
+    // The title is what a page needs; the folder may stay empty and says so.
+    expect(
+      within(dialog).getByRole("textbox", { name: "Title" }),
+    ).toHaveFocus();
+    expect(
+      within(dialog).getByRole("textbox", { name: "Folder" }),
+    ).toHaveAccessibleDescription("Optional");
     await userEvent.type(
       within(dialog).getByRole("textbox", { name: "Folder" }),
       "guides",
@@ -221,6 +228,34 @@ describe("creating, moving and deleting pages", () => {
         "a reflection already lives at 'guides/a.md'",
       ),
     ).toBeVisible();
+  });
+
+  it("keeps the title of a new page while it is being made", async () => {
+    let refuse = () => {};
+    serve("edit", {
+      "/domains/eng/reflections/a.md": () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(409, "conflict", "it is taken"));
+          };
+        }),
+    });
+    renderApp("/d/eng/reflection");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New page" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "New page" });
+    const title = within(dialog).getByRole("textbox", { name: "Title" });
+    const folder = within(dialog).getByRole("textbox", { name: "Folder" });
+    await userEvent.type(title, "A{Enter}");
+    await waitFor(() => {
+      expect(title).toHaveAttribute("readonly");
+    });
+    // The page opens at the address that these two name.
+    expect(folder).toHaveAttribute("readonly");
+    refuse();
+    expect(await within(dialog).findByText("it is taken")).toBeVisible();
+    expect(title).not.toHaveAttribute("readonly");
   });
 
   it("moves a page and follows it, and says when somebody is editing it", async () => {

@@ -62,7 +62,7 @@ use crate::support::write_provisioned_skill;
 use crystalline_core::config::{
     DomainEntry, GlobalConfig, Provision, ResponseFormat, ServiceConfig,
 };
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::engine::ConfigureAction;
 use crystalline_service::mcp::McpServer;
@@ -73,7 +73,6 @@ use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService, Subsc
 use rmcp::{ClientHandler, RoleClient, RoleServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::Mutex;
 
 /// A client that records the notifications rmcp delivers outside any
 /// subscription stream, which is where an unsolicited server push lands.
@@ -157,9 +156,14 @@ impl Harness {
         std::fs::create_dir_all(&token_store).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store)
-                .with_state_dir(root.join("state")),
+            Engine::new(
+                Arc::new(StoreLock::new(store)),
+                cfg,
+                None,
+                Some(config_path),
+            )
+            .with_token_store_dir(token_store)
+            .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         Harness { _tmp: tmp, engine }

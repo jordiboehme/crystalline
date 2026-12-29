@@ -23,7 +23,7 @@ export function BackupCard({
 }: {
   domain: string;
   /** Open the import dialog, which the screen owns because its palette row opens it too. */
-  onImport: () => void;
+  onImport: (opener: HTMLElement) => void;
   /**
    * Whether this caller may write into the domain. False on a locked domain
    * or off the caller's write list: Import archive is not offered then, and
@@ -67,13 +67,13 @@ export function BackupCard({
             aria-describedby={
               disabledReason !== undefined ? reasonId : undefined
             }
-            onClick={() => {
+            onClick={(event) => {
               if (disabledReason !== undefined) {
                 return;
               }
-              onImport();
+              onImport(event.currentTarget);
             }}
-            className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent`}
+            className={BUTTON.secondary}
           >
             Import archive
           </button>

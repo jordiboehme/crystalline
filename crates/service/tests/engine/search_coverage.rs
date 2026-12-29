@@ -5,12 +5,11 @@
 use std::sync::Arc;
 
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::params::{SearchParams, WriteParams};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::{DomainAccess, Engine, Scope};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 const RETRY: &str = "The retry queue doubles its backoff on every failure.\nA dead-letter ttl bounds how long a retry waits.";
 
@@ -24,7 +23,7 @@ async fn engine_with(
     provider: Arc<dyn crystalline_index::EmbeddingProvider>,
 ) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
-    let store = Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
+    let store = Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
     let mut cfg = GlobalConfig::default();
     cfg.domains
         .insert("open".to_string(), DomainEntry::virtual_domain());

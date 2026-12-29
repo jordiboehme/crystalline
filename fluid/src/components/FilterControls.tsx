@@ -30,15 +30,12 @@ import type { ReactNode } from "react";
 
 import type { TagCount } from "../api/vocabulary";
 import { SUGGESTED_STATUSES, SUGGESTED_TYPES } from "../filters";
-import { BUTTON, FOCUS_RING } from "./primitives";
-
-/** The classes every text-ish input and select in a filter bar shares. */
-export const FIELD_CLASSES =
-  "h-8 rounded border border-slate-300 bg-white px-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
+import { BUTTON, FIELD, FOCUS_RING } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The classes every chip shares, on or off. */
 const CHIP_CLASSES =
-  "flex items-baseline gap-1 rounded-full border px-2 py-0.5 text-xs focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none";
+  "flex items-baseline gap-1 rounded-full border px-2 py-0.5 text-xs wrap-anywhere focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none";
 const CHIP_ON =
   "border-accent-600 bg-accent-50 text-accent-800 dark:bg-accent-950 dark:text-accent-200";
 const CHIP_OFF =
@@ -107,7 +104,7 @@ export function FilterFields({
           onChange={(event) => {
             setType(event.target.value);
           }}
-          className={`w-40 ${FIELD_CLASSES}`}
+          className={`w-40 ${FIELD}`}
         />
         <datalist id="filter-types">
           {SUGGESTED_TYPES.map((value) => (
@@ -123,7 +120,7 @@ export function FilterFields({
           onChange={(event) => {
             setStatus(event.target.value);
           }}
-          className={`w-40 ${FIELD_CLASSES}`}
+          className={`w-40 ${FIELD}`}
         />
         <datalist id="filter-statuses">
           {SUGGESTED_STATUSES.map((value) => (
@@ -140,7 +137,7 @@ export function FilterFields({
             onChange={(event) => {
               setAfter(event.target.value);
             }}
-            className={`w-40 ${FIELD_CLASSES}`}
+            className={`w-40 ${FIELD}`}
           />
         </Field>
       )}
@@ -266,16 +263,18 @@ export const MAX_VISIBLE_TAGS = 12;
  * their chips.
  */
 export function TagChips({
-  tags,
+  tags: read,
   chosen,
   onChange,
 }: {
-  tags: TagCount[];
+  /** The tags in use, or why they are not known. */
+  tags: TagCount[] | Error;
   chosen: string[];
   onChange: (tags: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
   const box = useRef<HTMLInputElement>(null);
+  const tags = Array.isArray(read) ? read : [];
 
   const needle = filter.trim().toLowerCase();
   const narrowing = needle !== "";
@@ -303,6 +302,9 @@ export function TagChips({
   const overflowing = tags.length > MAX_VISIBLE_TAGS;
   const hidden = tags.length - shown.length;
 
+  if (read instanceof Error) {
+    return <ProblemNotice error={read} message="The tags could not be read." />;
+  }
   if (tags.length === 0) {
     return null;
   }
@@ -324,7 +326,7 @@ export function TagChips({
                   onChange={(event) => {
                     setFilter(event.target.value);
                   }}
-                  className="h-6 w-36 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  className={`h-6 w-36 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-900 ${FOCUS_RING}`}
                 />
                 {!narrowing && hidden > 0 && (
                   <button

@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use crystalline_core::metrics::{self, DbSystem, Pool, PoolWatch};
 use turso::{Builder, Connection, Database, Row, Value};
 
 use crate::reader::{
@@ -69,7 +70,9 @@ use crate::store::{
     reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
     spelled_references_sql, spelling_plan,
 };
-use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
+use crate::store::{
+    AutomationLease, AutomationRun, LeaseClaim, LeaseHolder, usage_from_cell, usage_to_cell,
+};
 use crate::sweep::{SpelledRef, UnresolvedRef};
 use crystalline_core::time;
 
@@ -125,6 +128,9 @@ pub struct TursoStore {
     // The read connections beside this writer, `None` on a reader, on an
     // in-memory store and with read connections turned off.
     readers: Option<Arc<ReadPool<TursoStore>>>,
+    // Counts the read connections for the metrics while this store lives.
+    // `None` without readers and with metrics off.
+    _counted: Option<PoolWatch>,
     // The unreadable database this store was opened beside, when
     // `open_resilient` found one and moved it out of the way. `None` for every
     // ordinary open, which is every open but that one.
@@ -216,6 +222,7 @@ impl TursoStore {
             let pool = ReadPool::new(slots).map_err(|e| {
                 IndexError::db(format!("could not start the read connections: {e}"))
             })?;
+            store._counted = pool.watch();
             store.readers = Some(Arc::new(pool));
         }
         Ok(store)
@@ -242,6 +249,7 @@ impl TursoStore {
             coverage: self.coverage.clone(),
             reader_generation: Some(AtomicU64::new(0)),
             readers: None,
+            _counted: None,
             set_aside: None,
         })
     }
@@ -393,6 +401,7 @@ impl TursoStore {
             coverage: Arc::new(CoverageCache::default()),
             reader_generation: None,
             readers: None,
+            _counted: None,
             set_aside: None,
         })
     }
@@ -1286,6 +1295,7 @@ fn automation_run_of(r: &Row) -> Result<AutomationRun> {
             None => Vec::new(),
         },
         failure_kind: cell_text(r, 12),
+        usage: usage_from_cell(cell_text(r, 13)),
     })
 }
 
@@ -3292,6 +3302,13 @@ impl ReadStore for TursoStore {
         Ok(rows.iter().filter_map(|r| cell_text(r, 0)).collect())
     }
 
+    async fn domains_with_manifest(&self) -> Result<Vec<String>> {
+        let rows = query_all(&self.conn, crate::store::DOMAINS_WITH_MANIFEST_SQL, vec![]).await?;
+        let mut names: Vec<String> = rows.iter().filter_map(|r| cell_text(r, 0)).collect();
+        names.sort();
+        Ok(names)
+    }
+
     async fn vocabulary(&self, domain: Option<&str>, actor: Option<&str>) -> Result<Vocabulary> {
         // Six grouped scans: engram tags, observation tags, observation
         // categories, relation types and the engram `type` and `status` columns.
@@ -3600,7 +3617,8 @@ impl ReadStore for TursoStore {
         let rows = query_all(
             &self.conn,
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind, model_usage \
+             FROM automation_run \
              WHERE domain_id=?1 AND loop_kind=?2 ORDER BY id DESC LIMIT ?3",
             vec![
                 Value::Integer(domain.0),
@@ -5216,8 +5234,8 @@ impl Store for TursoStore {
             .execute(
                 "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
                  account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
-                 due_at_start, failure_kind) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 due_at_start, failure_kind, model_usage) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 vec![
                     Value::Integer(domain.0),
                     Value::Text(loop_kind.to_string()),
@@ -5234,6 +5252,7 @@ impl Store for TursoStore {
                     Value::Text(left_items),
                     Value::Text(due_at_start),
                     opt_text(&run.failure_kind),
+                    opt_text(&usage_to_cell(&run.usage)?),
                 ],
             )
             .await?;
@@ -5708,10 +5727,11 @@ impl Store for TursoStore {
         if !self.conn.is_autocommit() {
             return Err(IndexError::db("a transaction is already open"));
         }
+        let used = metrics::pool_use(Pool::Write, DbSystem::Turso);
         self.conn.execute("BEGIN", ()).await?;
         self.coverage.began();
         crate::reader::txn::opened();
-        Ok(Tx::new(self))
+        Ok(Tx::new(self, Some(used)))
     }
 
     async fn commit_open(&self, _: TxKey) -> Result<()> {
@@ -5825,6 +5845,10 @@ impl ReaderBackend for TursoStore {
 
     fn blocking(&self) -> bool {
         true
+    }
+
+    fn system(&self) -> DbSystem {
+        DbSystem::Turso
     }
 }
 

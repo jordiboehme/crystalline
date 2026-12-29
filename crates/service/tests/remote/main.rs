@@ -13,6 +13,7 @@ mod assets;
 mod automation;
 mod client;
 mod collab;
+mod config_file;
 mod connect;
 mod ctl;
 mod facts;

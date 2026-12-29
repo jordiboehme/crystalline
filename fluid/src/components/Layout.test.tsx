@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
 import { ApiProblem, api, setCsrfToken } from "../api/client";
+import { leaveGate } from "../backGates";
 import { FOCUS_HEADING } from "../focusHeading";
 import { defined } from "../test/assert";
 import {
@@ -328,6 +329,51 @@ describe("the layout", () => {
     expect(document.activeElement).not.toBe(screen.getByRole("main"));
   });
 
+  it("offers Skip to content as the first stop, which moves the focus to the page", async () => {
+    serveSignedIn();
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const user = userEvent.setup();
+    await user.tab();
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    expect(skip).toHaveFocus();
+    // Out of sight above the window until the keyboard is on it, and then
+    // above the bar (z-40).
+    expect(skip).toHaveClass("-translate-y-20", "focus:translate-y-0", "z-50");
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("main")).toHaveFocus();
+    // The next stop is in the page, not in the frame.
+    await user.tab();
+    expect(screen.getByRole("main")).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+  });
+
+  it("gives Skip to content the address of the page it is on", async () => {
+    // Not a bare hash: the base tag would make that the app's front page.
+    serveInDomain();
+    renderApp("/d/eng/engrams?path=notes");
+    expect(
+      await screen.findByRole("link", { name: "Skip to content" }),
+    ).toHaveAttribute("href", "/d/eng/engrams?path=notes#:main");
+  });
+
+  it("finds New domain in the palette under the name it has everywhere", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "admin" }) }),
+      "/domains": domainsResponse,
+    });
+    renderApp("/");
+    await screen.findByRole("heading", { name: "Home" });
+    const user = userEvent.setup();
+    await user.keyboard("{Meta>}k{/Meta}");
+    await user.type(await screen.findByRole("combobox"), "new");
+    expect(
+      await screen.findByRole("option", { name: "New domain" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("option", { name: "Create domain" })).toBeNull();
+  });
+
   it("lists the instance's domains in the sidebar", async () => {
     serveSignedIn();
 
@@ -370,6 +416,37 @@ describe("the layout", () => {
         "No domains are registered on this instance yet.",
       ),
     ).toBeNull();
+    // Listed as the switcher lists it: to its Reflection, in name order.
+    expect(
+      await within(domains).findByRole("link", { name: /^eng/ }),
+    ).toHaveAttribute("href", "/d/eng/reflection");
+  });
+
+  it("lists the domains of both listings in one order, each one once", async () => {
+    const row = (domain: string, engrams_visible: boolean) => ({
+      domain,
+      state: "on",
+      right: "edit",
+      engrams_visible,
+      home: "here",
+      home_url: null,
+      open_threads: 0,
+    });
+    serveSignedIn({
+      "/domains": twoDomainsResponse,
+      "/reflection/domains": () => ({
+        domains: [row("eng", true), row("lab", false)],
+      }),
+    });
+    renderApp("/");
+    const domains = await screen.findByRole("navigation", { name: "Domains" });
+    await within(domains).findByRole("link", { name: /^lab/ });
+    await within(domains).findByRole("link", { name: /^eng/ });
+    expect(
+      within(domains)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(["/d/eng", "/d/lab/reflection", "/d/ops"]);
   });
 
   it("badges a private domain in the sidebar and leaves a shared one plain", async () => {
@@ -599,9 +676,9 @@ describe("the layout", () => {
     // arriving by keyboard or by screen reader has to go on.
     expect(screen.getByRole("button", { name: "Domains" })).toHaveAttribute(
       "aria-controls",
-      "domain-sidebar",
+      ":sidebar",
     );
-    // The GitHub connection is reached through the identity menu's Administration group;
+    // The GitHub connection is reached through the avatar menu's Administration row;
     // the top bar carries no separate door to the same screen.
     expect(
       screen.queryByRole("link", { name: "GitHub connection" }),
@@ -672,22 +749,24 @@ describe("the layout", () => {
     expect(
       screen.getByRole("menuitem", { name: "Maintenance" }),
     ).toHaveAttribute("href", "/maintenance");
-    // Then the two screens this session may reach, then the way out.
-    expect(
-      await screen.findByRole("menuitem", { name: "Users" }),
-    ).toHaveAttribute("href", "/admin/users");
-    // Under a heading of its own, so it reads as the instance's settings
-    // rather than the signed-in person's.
-    expect(
-      screen.getByRole("group", { name: "Administration" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("menuitem", { name: "GitHub connection" }),
-    ).toHaveAttribute("href", "/admin/github");
+    // One door to the instance's pages, not some of them.
+    const administration = screen.getByRole("menuitem", {
+      name: "Administration",
+    });
+    expect(administration).toHaveAttribute("href", "/admin");
+    for (const inside of ["Users", "GitHub connection"]) {
+      expect(screen.queryByRole("menuitem", { name: inside })).toBeNull();
+    }
+    // Every role has Maintenance, so a line keeps it apart from that door.
+    const line = administration.nextElementSibling;
+    expect(line).toHaveAttribute("role", "separator");
+    expect(line?.nextElementSibling).toBe(
+      screen.getByRole("menuitem", { name: "Maintenance" }),
+    );
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeVisible();
   });
 
-  it("offers no accounts row to a session that may not administer", async () => {
+  it("offers no Administration row to a session that may not administer", async () => {
     serveSignedIn();
 
     renderApp("/");
@@ -696,19 +775,17 @@ describe("the layout", () => {
     const user = userEvent.setup();
     await openAvatar(user);
 
-    // The editor's own identity, and the way out. The screens behind Users and
-    // GitHub connection both refuse anyone but an admin, and the frame offers no door
+    // The editor's own identity, and the way out. The pages of
+    // Administration refuse anyone but an admin, and the frame offers no door
     // that will not open.
     expect(
       await screen.findByText("Editor on this instance", { exact: false }),
     ).toBeVisible();
     expect(screen.getByRole("menuitem", { name: "Maintenance" })).toBeVisible();
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeVisible();
-    expect(screen.queryByRole("menuitem", { name: "Users" })).toBeNull();
     expect(
-      screen.queryByRole("menuitem", { name: "GitHub connection" }),
+      screen.queryByRole("menuitem", { name: "Administration" }),
     ).toBeNull();
-    expect(screen.queryByRole("group", { name: "Administration" })).toBeNull();
   });
 
   it("writes the chosen theme onto the document", async () => {
@@ -724,6 +801,199 @@ describe("the layout", () => {
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");
     });
+  });
+
+  it("asks the page with unsaved text before it logs out", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture(), csrf: "sess" }),
+      "/auth/logout": () => ({ ok: true }),
+      "/domains": domainsResponse,
+    });
+    const asked: (() => void)[] = [];
+    leaveGate.ask = (go) => {
+      asked.push(go);
+    };
+
+    renderApp("/");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ada Lovelace" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    const loggedOut = () =>
+      apiMock.mock.calls.some((call) => call[0] === "/auth/logout");
+    expect(asked).toHaveLength(1);
+    expect(loggedOut()).toBe(false);
+    act(() => {
+      asked[0]?.();
+    });
+    expect(loggedOut()).toBe(true);
+    leaveGate.ask = null;
+  });
+
+  it("says that a log out failed, and takes another try", async () => {
+    let tries = 0;
+    let signedIn = true;
+    serve({
+      "/auth/me": () =>
+        signedIn
+          ? meResponse({ user: userFixture(), csrf: "sess" })
+          : meResponse(),
+      "/auth/logout": () => {
+        tries += 1;
+        if (tries === 1) throw new ApiProblem(0, "network error", "no answer");
+        signedIn = false;
+        return { ok: true };
+      },
+      "/domains": domainsResponse,
+    });
+
+    renderApp("/");
+    const user = userEvent.setup();
+    await openAvatar(user);
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+
+    // The menu is open again, with the words beside the way to try again.
+    const said = "The log out did not work. You may still be logged in.";
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent(said);
+    expect(menu).not.toContainElement(screen.getByRole("alert"));
+    // It is said once: the menu that a person opens later is the plain one.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(said)).toBeNull();
+    await openAvatar(user);
+    expect(screen.queryByText(said)).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+    expect(await screen.findByLabelText("Name")).toBeVisible();
+    expect(tries).toBe(2);
+  });
+
+  it("a log out that fails late interrupts nobody who writes on", async () => {
+    let tries = 0;
+    let refuse = () => {};
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture(), csrf: "sess" }),
+      "/auth/logout": () => {
+        tries += 1;
+        return new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(0, "network error", "no answer"));
+          };
+        });
+      },
+      "/domains": domainsResponse,
+      "/activity": () => new Promise<never>(() => {}),
+    });
+    const text = document.createElement("textarea");
+    text.setAttribute("aria-label", "Text");
+    document.body.append(text);
+    try {
+      renderApp("/");
+      const user = userEvent.setup();
+      await openAvatar(user);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Log out" }),
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      await user.type(text, "one ");
+      act(() => {
+        refuse();
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The log out did not work. You may still be logged in.",
+      );
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(text).toHaveFocus();
+      await user.keyboard("two{Escape}");
+      expect(text).toHaveValue("one two");
+      // Escape in the text is the text's, the note stays.
+      expect(screen.getByRole("alert")).toBeVisible();
+
+      // Closed, the focus is back in the text.
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(text).toHaveFocus();
+
+      // And once more, now trying again from the note.
+      await openAvatar(user);
+      await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      await user.click(text);
+      act(() => {
+        refuse();
+      });
+      await user.click(
+        await screen.findByRole("button", { name: "Try again" }),
+      );
+      await waitFor(() => {
+        expect(tries).toBe(3);
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Ada Lovelace" }),
+      ).toHaveFocus();
+    } finally {
+      text.remove();
+    }
+  });
+
+  it("a log out that fails stands clear of the open update note", async () => {
+    let refuse = () => {};
+    serve({
+      "/auth/me": () =>
+        meResponse({
+          user: userFixture({ role: "admin" }),
+          csrf: "sess",
+          update_available: "99.0.0",
+        }),
+      "/auth/logout": () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(0, "network error", "no answer"));
+          };
+        }),
+      "/domains": domainsResponse,
+      "/activity": () => new Promise<never>(() => {}),
+    });
+    renderApp("/");
+    const user = userEvent.setup();
+    await openAvatar(user);
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    await openAvatar(user);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /available/ }),
+    );
+    const update = await screen.findByRole("dialog", { name: /available/ });
+    act(() => {
+      refuse();
+    });
+
+    // Both hang at the avatar: the second one goes to the foot of the window.
+    const note = (await screen.findByRole("alert")).parentElement;
+    expect(note).toHaveClass("top-(--low)");
+    expect(update).toBeVisible();
+
+    // A press in the note leaves the update note open: closing it would move
+    // the note away from under the pointer.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Try again" }));
+    expect(update).toBeVisible();
+    expect(note).toHaveClass("top-(--low)");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /available/ })).toBeNull();
+    });
+    expect(note).toBeVisible();
+    expect(note).toHaveClass("top-16");
   });
 
   it("ends the session and asks who you are again", async () => {
@@ -1185,7 +1455,7 @@ describe("the sidebar inside a domain", () => {
     // Slanted and in a lighter ink, not faded by opacity: the fade took the
     // row under 4.5:1.
     expect(retired.className).toContain("italic");
-    expect(retired.className).not.toContain("opacity-60");
+    expect(retired.className).not.toContain("opacity-");
   });
 
   it("keeps the MANIFEST out of the tree, and pins no row for it", async () => {
@@ -1274,7 +1544,7 @@ describe("the sidebar's own width", () => {
     expect(collapse).toHaveAttribute("aria-expanded", "true");
     // The same element the top bar's own disclosure names, so the two
     // controls of one sidebar say so in the same words.
-    expect(collapse).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(collapse).toHaveAttribute("aria-controls", ":sidebar");
 
     await user.click(collapse);
 
@@ -1285,7 +1555,7 @@ describe("the sidebar's own width", () => {
       name: "Expand the sidebar",
     });
     expect(expand).toHaveAttribute("aria-expanded", "false");
-    expect(expand).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(expand).toHaveAttribute("aria-controls", ":sidebar");
     // What survives the fold is the way home, named for the keyboard and the
     // screen reader as much as for the eye.
     expect(
@@ -1489,7 +1759,7 @@ describe("the sidebar's own width", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).not.toHaveAttribute("aria-controls");
     await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(toggle).toHaveAttribute("aria-controls", ":sidebar");
     const nav = await screen.findByRole("navigation", { name: "Domains" });
     expect(
       await within(nav).findByRole("link", { name: /^eng/ }),
@@ -1497,6 +1767,23 @@ describe("the sidebar's own width", () => {
     expect(
       screen.queryByRole("button", { name: "Expand the sidebar" }),
     ).toBeNull();
+  });
+
+  it("heads the drawer with all domains when the address has none behind it", async () => {
+    stubNarrowWindow();
+    serveInDomain({
+      "/domains/nope/tree": () => {
+        throw new ApiProblem(404, "not found", "domain 'nope' not registered");
+      },
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/d/nope");
+    await screen.findByRole("heading", { name: "Domain not found" });
+    await userEvent.click(screen.getByRole("button", { name: "Domains" }));
+    expect(
+      await screen.findByRole("dialog", { name: "All domains" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "nope" })).toBeNull();
   });
 
   it("opens the phone drawer as a modal dialog headed by the domain", async () => {
@@ -2410,7 +2697,7 @@ describe("the avatar menu", () => {
       within(menu).getByRole("menuitem", { name: /^Handbook/ }),
     ).toBeVisible();
     // And nothing that needs an account.
-    for (const gone of ["Profile", "Users", "GitHub connection", "Log out"]) {
+    for (const gone of ["Profile", "Administration", "Log out"]) {
       expect(within(menu).queryByRole("menuitem", { name: gone })).toBeNull();
     }
   });
@@ -2708,5 +2995,208 @@ describe("the top bar on a phone", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(icon).toHaveFocus();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("a domain list that could not be read", () => {
+  async function openSwitcher(): Promise<HTMLElement> {
+    await userEvent.click(
+      await screen.findByRole("button", { name: /switch domain$/ }),
+    );
+    return screen.findByRole("menu");
+  }
+
+  it("says the domain list could not be read", async () => {
+    serveSignedIn({
+      "/domains": broken,
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const menu = await openSwitcher();
+    expect(await within(menu).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The domains could not be read.",
+    );
+    expect(within(menu).queryByText("No domain matches.")).toBeNull();
+    expect(
+      within(menu).getByRole("menuitem", { name: /^All domains/ }),
+    ).not.toHaveTextContent("0");
+  });
+
+  it("keeps the rows from before when a later read fails", async () => {
+    let fail = false;
+    serveSignedIn({
+      "/domains": () => (fail ? broken() : twoDomainsResponse()),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    let menu = await openSwitcher();
+    await within(menu).findByRole("menuitem", { name: /^ops/ });
+    await userEvent.keyboard("{Escape}");
+    fail = true;
+    menu = await openSwitcher();
+    expect(await within(menu).findByRole("alert", {}, LATE)).toHaveTextContent(
+      "The domains could not be read.",
+    );
+    expect(within(menu).getByRole("menuitem", { name: /^ops/ })).toBeVisible();
+  });
+
+  it("says an instance with no domain has none, not that nothing matches", async () => {
+    serveSignedIn({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const menu = await openSwitcher();
+    expect(
+      await within(menu).findByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeVisible();
+    expect(within(menu).queryByText("No domain matches.")).toBeNull();
+  });
+});
+
+describe("a sidebar list that was empty and then could not be read", () => {
+  it("claims no empty instance", async () => {
+    let fail = false;
+    serveSignedIn({
+      "/domains": () => (fail ? broken() : { behavior: [], domains: [] }),
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/");
+    const bar = await sidebar();
+    await within(bar).findByText(
+      "No domains are registered on this instance yet.",
+    );
+    fail = true;
+    await userEvent.click(
+      screen.getByRole("button", { name: /switch domain$/ }),
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(await within(bar).findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(
+      within(bar).queryByText(
+        "No domains are registered on this instance yet.",
+      ),
+    ).toBeNull();
+  }, 15000);
+});
+
+describe("the domain switcher on an instance with no local domain", () => {
+  it("does not say there is none before the Reflections are read", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const waiting = new Promise((resolve) => {
+      answer = resolve;
+    });
+    apiMock.mockImplementation(
+      answersFor({
+        "/auth/me": () => meResponse({ user: userFixture() }),
+        "/domains": () => ({ behavior: [], domains: [] }),
+        "/reflection/domains": () => waiting,
+      }),
+    );
+    renderApp("/");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: /all domains/i }),
+    );
+    const menu = await screen.findByRole("menu");
+    // The listing has answered once the count shows.
+    await within(menu).findByText("0");
+    expect(within(menu).queryByText(/No domains are registered/)).toBeNull();
+    answer({ domains: [] });
+    expect(
+      await within(menu).findByText(/No domains are registered/),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("the sidebar at an address with no domain behind it", () => {
+  const noTree = () => {
+    throw new ApiProblem(
+      404,
+      "not found",
+      "domain 'nope' not registered; registered: [eng, ops]",
+    );
+  };
+
+  it("lists the domains there are, with no error beside the clear answer", async () => {
+    serveInDomain({
+      "/domains/nope/tree": noTree,
+      "/reflection/domains": () => ({ domains: [] }),
+    });
+    renderApp("/d/nope");
+    expect(
+      await screen.findByRole("heading", { name: "Domain not found" }),
+    ).toBeVisible();
+    const nav = await screen.findByRole("navigation", { name: "Domains" });
+    expect(await within(nav).findByRole("link", { name: /eng/ })).toBeVisible();
+    expect(within(nav).getByRole("link", { name: /ops/ })).toBeVisible();
+    expect(within(nav).queryByRole("link", { name: "Overview" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/HTTP 404/)).toBeNull();
+    expect(
+      within(screen.getByRole("main")).getByRole("link", {
+        name: "All domains",
+      }),
+    ).toHaveAttribute("href", "/");
+  });
+
+  it("still shows any other failure of the tree", async () => {
+    serveInDomain({
+      "/domains/eng/tree": () => {
+        throw new ApiProblem(403, "forbidden", "the tree is shut");
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const nav = await screen.findByRole("navigation", { name: "Domain eng" });
+    expect(await within(nav).findByRole("alert")).toHaveTextContent(
+      "the tree is shut",
+    );
+    expect(within(nav).getByText(/HTTP 403/)).toBeVisible();
+  });
+
+  it("shows a 404 that is not the server's own as the failure it is", async () => {
+    serveInDomain({
+      "/domains/eng/tree": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    renderApp("/d/eng");
+    const nav = await screen.findByRole("navigation", { name: "Domain eng" });
+    // The page's own read of the tree can redraw the column once.
+    await waitFor(() => {
+      expect(
+        within(nav).getByText("the proxy knows no such path"),
+      ).toBeVisible();
+    });
+    expect(screen.queryByText("Domain not found")).toBeNull();
+  });
+});
+
+describe("the menu of an account without a role", () => {
+  it("says there is no role", async () => {
+    serveSignedIn({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "none" }) }),
+    });
+    renderApp("/");
+    await openAvatar(userEvent.setup());
+    expect(
+      await screen.findByText("No role on this instance", { exact: false }),
+    ).toBeVisible();
   });
 });

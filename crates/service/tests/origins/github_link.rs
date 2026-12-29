@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
 use crystalline_core::time::{self, Delta};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_remote::UserTokenGrant;
 use crystalline_service::Scope;
 use crystalline_service::engine::{EngineError, GithubUnlink, ShareActor};
@@ -24,7 +24,6 @@ use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::scope::DomainRight;
 use crystalline_service::{DomainAccess, Engine, EnvOverlay};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use super::github_app::{
     Forge, INSTANCE_TOKEN, PEM, bearer, connect, engram, repo_with_manifest, spawn_forge,
@@ -103,7 +102,7 @@ async fn engine_and_auth(
     )
     .unwrap();
     let eng = Engine::new(
-        Arc::new(Mutex::new(store)),
+        Arc::new(StoreLock::new(store)),
         cfg,
         None,
         Some(tmp.join("config.yaml")),

@@ -1450,12 +1450,17 @@ impl Engine {
                     // save, which is a miss rather than a server fault - the
                     // same reading `save_manifest` takes of its own file.
                     // (`Swap::Expect` never answers `Exists`.)
+                    // A web client and an agent read this text as it is, so
+                    // it names the path in the domain; the log has the file.
                     Err(SwapRefused::Missing | SwapRefused::Exists) => {
+                        tracing::debug!(
+                            domain = %desc.domain,
+                            file = %abs.display(),
+                            "a save found no file"
+                        );
                         return Err(EngineError::NotFound(format!(
                             "engram '{}' in domain '{}' has no file at {}",
-                            desc.permalink,
-                            desc.domain,
-                            abs.display()
+                            desc.permalink, desc.domain, desc.path
                         )));
                     }
                 };
@@ -2825,7 +2830,12 @@ mod landing_race_tests {
             .domains
             .insert("notes".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
 
         // Hold the lock the overwrite will wait on.
@@ -2903,7 +2913,7 @@ mod landing_race_tests {
         config.domains.insert("notes".to_string(), entry);
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
                 .with_state_dir(tmp.path().join("state")),
         );
         engine.sync(None).await.unwrap();
@@ -3006,7 +3016,12 @@ mod landing_race_tests {
             .domains
             .insert("notes".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
 
         let slug = "conventions/code-review-standards.md";
@@ -3107,7 +3122,12 @@ mod on_disk_name_tests {
             .domains
             .insert("kb".to_string(), DomainEntry::file(root.to_path_buf()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
         for (rel, text) in late {
             put(root, rel, text);
@@ -3211,7 +3231,12 @@ mod on_disk_name_tests {
             .domains
             .insert("kb".to_string(), DomainEntry::virtual_domain());
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine
             .write_engram(&create("gamma", "notes"))
             .await

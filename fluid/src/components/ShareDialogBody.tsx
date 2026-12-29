@@ -72,7 +72,7 @@
  * them they got.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -115,13 +115,15 @@ import { ChangeList } from "./ChangeList";
 import { ConflictDialog } from "./ConflictDialog";
 import { DiffPane } from "./DiffPaneLazy";
 import { DiscardConfirm } from "./DiscardConfirm";
+import { useReturnFocus } from "../useReturnFocus";
 import type { ShareDialogProps } from "./ShareDialog";
 import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
 import { preselect, substantive } from "./changes";
-import { BUTTON, FOCUS_RING, Field } from "./primitives";
+import { BUTTON, FOCUS_RING, Field, waiting } from "./primitives";
 import { useShareIdentity } from "./useShareIdentity";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -137,10 +139,14 @@ const ALERT_CLASSES =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
 export default function ShareDialogBody({
+  opener,
   domain,
   onClose,
   only,
 }: ShareDialogProps): ReactElement {
+  const { onCloseAutoFocus, openerLeaves } = useReturnFocus(opener);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const settleOpener = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   // Whose work the boxes open ticked for. The session's own account, which is
   // what the engine records as `human:<name>` when this person writes an
@@ -477,7 +483,7 @@ export default function ShareDialogBody({
     refetchInterval: following ? SHARE_POLL_MS : false,
   });
 
-  const share = useMutation({
+  const share = useMutationOnce({
     // Never retried: the app's default retries an error the server did not
     // decide, a 504 among them, and a second POST of a share that is still
     // running on the server is exactly what this dialog must not send.
@@ -548,7 +554,7 @@ export default function ShareDialogBody({
    * says they are gone, and the refetch the effect below fires is what confirms
    * it against the engine.
    */
-  const discard = useMutation({
+  const discard = useMutationOnce({
     mutationFn: (targets: { path: string; sha: string | null }[]) =>
       discardChanges(domain, targets),
     onSuccess: (result) => {
@@ -688,6 +694,18 @@ export default function ShareDialogBody({
             and the form is a column of fields; back to the form's own width
             the moment the pane closes. */}
         <Dialog.Content
+          onCloseAutoFocus={(event) => {
+            // The change of one page is shared now, so its chip can go.
+            if (
+              only !== undefined &&
+              outcome !== null &&
+              outcome.conflicts === undefined &&
+              outcome.offerProposal !== true
+            ) {
+              openerLeaves();
+            }
+            onCloseAutoFocus(event);
+          }}
           className={`fixed top-1/2 left-1/2 z-50 ${
             pane === null
               ? "w-[min(28rem,calc(100vw-2rem))]"
@@ -712,7 +730,7 @@ export default function ShareDialogBody({
             }
           }}
         >
-          <Dialog.Title className="text-lg font-semibold">
+          <Dialog.Title ref={heading} className="text-lg font-semibold">
             Share changes
           </Dialog.Title>
           {/*
@@ -791,7 +809,8 @@ export default function ShareDialogBody({
                         <button
                           key={conflict.id}
                           type="button"
-                          onClick={() => {
+                          onClick={(event) => {
+                            settleOpener.current = event.currentTarget;
                             setSettling(conflict);
                           }}
                           className={`font-mono underline underline-offset-2 hover:no-underline ${FOCUS_RING}`}
@@ -809,8 +828,9 @@ export default function ShareDialogBody({
                   <button
                     type="button"
                     autoFocus
-                    disabled={share.isPending}
+                    {...waiting(share.isPending)}
                     onClick={() => {
+                      if (share.isPending) return;
                       setProblem(null);
                       share.mutate(true);
                     }}
@@ -912,6 +932,14 @@ export default function ShareDialogBody({
                   {receiptLine(receipt)}
                 </p>
               )}
+              {status.error &&
+                !status.data &&
+                plan.data?.sharing !== "direct" && (
+                  <ProblemNotice
+                    error={status.error}
+                    message="The open proposals could not be read."
+                  />
+                )}
               {/* No layer to choose on a direct domain: a proposal is never
                   the target. */}
               {openLayers.length > 0 && plan.data?.sharing !== "direct" && (
@@ -1024,7 +1052,8 @@ export default function ShareDialogBody({
                   const conflict = conflictAt.get(path);
                   return conflict === undefined
                     ? undefined
-                    : () => {
+                    : (from) => {
+                        settleOpener.current = from;
                         setSettling(conflict);
                       };
                 }}
@@ -1152,10 +1181,10 @@ export default function ShareDialogBody({
                 {mayDiscard && (
                   <button
                     type="button"
-                    disabled={
-                      nothingPicked || real.length === 0 || discard.isPending
-                    }
+                    disabled={nothingPicked || real.length === 0}
+                    {...waiting(discard.isPending)}
                     onClick={(event) => {
+                      if (discard.isPending) return;
                       setDiscardProblem(null);
                       setArming({
                         targets: real
@@ -1194,10 +1223,10 @@ export default function ShareDialogBody({
                     disabled={
                       !shareable ||
                       nothingPicked ||
-                      share.isPending ||
                       identity.asking ||
                       domainLocked
                     }
+                    {...waiting(share.isPending)}
                     {...(domainLocked
                       ? { "aria-describedby": lockedReasonId }
                       : {})}
@@ -1213,6 +1242,8 @@ export default function ShareDialogBody({
           )}
           {settling !== null && (
             <ConflictDialog
+              opener={settleOpener}
+              otherwise={heading}
               domain={domain}
               conflictId={settling.id}
               draft={{

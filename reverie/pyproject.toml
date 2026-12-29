@@ -4,11 +4,11 @@ version = "0.1.0"
 description = "Runs Crystalline's reflect and evolve loops against a Crystalline server with Pydantic AI on Amazon Bedrock."
 requires-python = ">=3.15,<3.16"
 dependencies = [
-    "pydantic-ai-slim[bedrock,mcp]==2.84.0",
-    "mcp==2.3.0",
-    "httpx2==2.18.1",
-    "boto3==1.45.5",
-    "botocore==1.45.5",
+    "pydantic-ai-slim[bedrock,mcp]==2.85.0",
+    "mcp==2.4.1",
+    "httpx2==2.18.4",
+    "boto3==1.45.9",
+    "botocore==1.45.9",
     "cronsim==2.9",
 ]
 

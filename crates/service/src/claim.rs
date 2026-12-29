@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crystalline_core::config::{AccountsLocation, GlobalConfig};
-use crystalline_index::Store;
+use crystalline_index::{Store, StoreLock};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::rest::AuthStore;
@@ -494,7 +494,7 @@ pub(crate) async fn open_store_as(
     cfg: &GlobalConfig,
     db: Option<&Path>,
     resilient: bool,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     #[cfg(feature = "postgres")]
     if let Some(claim) = claim {
         let store = crystalline_index::open_store_with(
@@ -521,7 +521,7 @@ pub async fn open_store_for_command(
     cfg: &GlobalConfig,
     db: Option<&Path>,
     resilient: bool,
-) -> anyhow::Result<Arc<TokioMutex<dyn Store>>> {
+) -> anyhow::Result<Arc<StoreLock<dyn Store>>> {
     let claim = claim_for_this_command(cfg).await?;
     open_store_as(claim.as_ref(), cfg, db, resilient).await
 }

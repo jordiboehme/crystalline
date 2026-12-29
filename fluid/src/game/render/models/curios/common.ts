@@ -40,8 +40,14 @@ import { fit, pixelRuns, textRows } from "../heroes/pixels";
 
 /**
  * One curio kind's recipe: builds `variant` of `kind` with `k` in
- * `frameAt([0, 0, 0], 0)`, centred on the origin. Pure in kind, variant
- * and look.
+ * `frameAt([0, 0, 0], 0)`, centred on the origin. Pure in kind, variant,
+ * look and `movers`.
+ *
+ * `movers` says where the kind's moving parts go, as a hero's does (only
+ * the lit light sword has one, its blade): true builds them in place, as
+ * part of the one mesh, which is what the model checks look at; false leaves
+ * them out, because `buildCurioMovers` (`curios/index.ts`) builds them as
+ * movers of their own.
  */
 export type CurioRecipe = (r: {
   k: Kit;
@@ -50,6 +56,7 @@ export type CurioRecipe = (r: {
   look: Look;
   variant: number;
   kind: CurioKind;
+  movers: boolean;
 }) => void;
 
 /**

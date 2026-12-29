@@ -28,7 +28,7 @@ pub mod state;
 /// (the engine's two verbs, the archive screen and `crystalline import`).
 pub const REFLECTION_NOT_IMPORTED: &str = "under reflections/, which a Reflection keeps; a Reflection is restored from its backup branch, never imported as engrams";
 
-pub use anchors::anchor_state;
+pub use anchors::{anchor_section, anchor_state};
 pub use assets::{
     AssetTarget, classify_target, engram_attachment_embeds, reflection_asset_refs,
     reflection_page_refs, refuse_engram_attachments,

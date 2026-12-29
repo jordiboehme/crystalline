@@ -219,6 +219,15 @@ pub async fn list(
     params(
         ("domain" = String, Path, description = "The domain."),
         ("id" = String, Path, description = "The id from the listing."),
+        (
+            "X-Crystalline-Opened" = Option<String>,
+            Header,
+            description = "`1` when a person opened this text, left out \
+                           when a client only loads it again. It is read for \
+                           the usage metrics and changes nothing about the \
+                           answer.",
+            example = "1",
+        ),
     ),
     responses(
         (status = 200, description = "The entry and its text.", body = KeptTextResponse),

@@ -12,13 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::engine::{WriteBlock, as_mcp_call};
 use crystalline_service::rest::{AuthStore, Role};
 use crystalline_service::scope::{DomainRight, ReflectionCaller};
 use crystalline_service::{DomainAccess, Engine, EnvOverlay, Scope};
 use serde_json::json;
-use tokio::sync::Mutex;
 
 use super::github_app::{Forge, app_env, connect, repo_with_manifest, spawn_forge};
 
@@ -70,7 +69,7 @@ async fn setup(
     .unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(tmp.join("config.yaml")),
@@ -395,7 +394,7 @@ async fn blocked_app_engine(tmp: &Path) -> (Arc<Engine>, std::sync::mpsc::Sender
     let store = TursoStore::open_in_memory().await.unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             cfg,
             None,
             Some(tmp.join("config.yaml")),
@@ -658,7 +657,7 @@ async fn closed_setup(tmp: &Path, installed: bool) -> (Arc<Forge>, Arc<Engine>) 
     .unwrap();
     let eng = Arc::new(
         Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             cfg,
             None,
             Some(tmp.join("config.yaml")),

@@ -18,9 +18,15 @@
  * silences is counted under the queue whether or not anybody asks to see it.
  */
 
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
 import { defined } from "../test/assert";
@@ -402,7 +408,7 @@ async function open(routes: Record<string, Answer> = {}): Promise<void> {
   serve(routes);
   renderApp("/maintenance");
   await screen.findByRole("heading", {
-    name: "Maintenance - what the knowledge needs next",
+    name: "Maintenance",
   });
 }
 
@@ -579,10 +585,11 @@ describe("the maintenance screen", () => {
     });
     // Folded away, the heading is as unreadable as the paragraph under it.
     // The catalog says the rule in the same words the row's finding line does,
-    // so the one copy a reader can see is the row's own.
-    const [onTheRow, inThePanel] = within(temporal).getAllByText(
+    // and the heading of the rule's group says them too.
+    const [overTheGroup, onTheRow, inThePanel] = within(temporal).getAllByText(
       "supersedes target still current",
     );
+    expect(overTheGroup).toBeVisible();
     expect(onTheRow).toBeVisible();
     expect(inThePanel).not.toBeVisible();
 
@@ -597,16 +604,26 @@ describe("the maintenance screen", () => {
     ).toBeVisible();
   });
 
-  it("says the engine's guidance once, above the queue", async () => {
+  it("keeps the engine's guidance behind one button above the queue", async () => {
     await open();
     await section(/^Temporal/);
 
     // The legend the class chips are shorthand for. It belongs to the sweep
     // rather than to a row, so it is said once rather than on every finding -
     // `getByText` is the assertion that it is exactly once.
-    expect(
-      screen.getByText("This queue changes nothing by itself."),
-    ).toBeVisible();
+    const guidance = screen.getByText("This queue changes nothing by itself.");
+    expect(guidance).not.toBeVisible();
+    const disclose = screen.getByRole("button", {
+      name: "How to work this: the whole queue",
+    });
+    expect(disclose).toHaveAttribute("aria-expanded", "false");
+    expect(panelOf(disclose)).toContainElement(guidance);
+
+    await userEvent.click(disclose);
+
+    expect(disclose).toHaveAttribute("aria-expanded", "true");
+    expect(guidance).toBeVisible();
+    expect(disclose).toHaveFocus();
   });
 
   it("re-sweeps the server when a domain is chosen", async () => {
@@ -683,6 +700,37 @@ describe("the maintenance screen", () => {
       .getAllByRole("option")
       .map((option) => option.textContent);
     expect(options).toEqual(["Every domain", "archive", "eng", "ops"]);
+  });
+
+  it("lets the domain select shrink below its longest option", async () => {
+    await open();
+    await section(/^Temporal/);
+
+    expect(domainFilter()).toHaveClass("min-w-0", "flex-1");
+    expect(domainFilter().parentElement).toHaveClass("min-w-0", "max-w-full");
+  });
+
+  it("breaks a long domain name and every other word of a finding", async () => {
+    const name = "harbormasterlogbook".repeat(4).slice(0, 64);
+    const [first] = evolvePayload().queue;
+    await open({
+      "/evolve": () =>
+        evolvePayload({
+          guidance: name,
+          truncations: [name],
+          queue: [{ ...first, domain: name, evidence: `about ${name}` }],
+        }),
+    });
+    const temporal = await section(/^Temporal/);
+    const caption = within(temporal).getByText(name);
+    expect(caption.closest("li")).toHaveClass("wrap-anywhere");
+    // The guidance, which is folded.
+    expect(screen.getByText(name, { selector: "p" })).toHaveClass(
+      "wrap-anywhere",
+    );
+    expect(screen.getByText(/^Some domains were capped/)).toHaveClass(
+      "wrap-anywhere",
+    );
   });
 
   it("re-sweeps the server when a family is chosen", async () => {
@@ -873,7 +921,7 @@ describe("working the queue from the keyboard", () => {
 
     // The rule and its subject, in the families' own order: three names, all
     // different, each one enough to choose by.
-    expect(names).toEqual([
+    expect(names.filter((name) => name !== null)).toEqual([
       "How to work this: V005 on The old way",
       "How to work this: V101 on Alpha",
       "How to work this: V201 on Restarting the daemon",
@@ -1141,14 +1189,14 @@ describe("acknowledging a finding", () => {
     const row = defined(rows(await section(/^Temporal/))[0], "the first row");
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await userEvent.type(
       within(row).getByLabelText(/why is this intentional/i),
       "the lineage citation is deliberate",
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1176,10 +1224,10 @@ describe("acknowledging a finding", () => {
     const row = defined(rows(await section(/^Temporal/))[0], "the first row");
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1207,14 +1255,14 @@ describe("acknowledging a finding", () => {
     expect(row).toHaveTextContent("twin: eng/second");
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await userEvent.type(
       within(row).getByLabelText(/why is this intentional/i),
       "distinct, linked",
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1272,10 +1320,10 @@ describe("acknowledging a finding", () => {
     expect(within(row).getByText("0.91")).toBeInTheDocument();
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await waitFor(() => {
       expect(acks).toHaveLength(1);
@@ -1304,7 +1352,7 @@ describe("acknowledging a finding", () => {
     );
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Unacknowledge" }),
+      within(row).getByRole("button", { name: /^Unacknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1327,10 +1375,10 @@ describe("acknowledging a finding", () => {
     const row = defined(rows(await section(/^Temporal/))[0], "the first row");
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Acknowledge" }),
+      within(row).getByRole("button", { name: /^Acknowledge: / }),
     );
 
     expect(await within(row).findByRole("alert")).toHaveTextContent(
@@ -1388,8 +1436,12 @@ describe("the acknowledged findings", () => {
     const structure = await section(/^Structure/);
     const row = rowOf(await within(structure).findByText("Beta"));
     expect(row).toHaveTextContent("a deliberate island");
+    // The chip and the ground say it, and nothing on the row is faded.
+    expect(within(row).getByText("acknowledged")).toBeVisible();
+    expect(row).toHaveClass("bg-sunken");
+    expect(row.className).not.toContain("opacity-");
     expect(
-      within(row).getByRole("button", { name: "Unacknowledge" }),
+      within(row).getByRole("button", { name: /^Unacknowledge: / }),
     ).toBeVisible();
     // The tally counts what is drawn, and everything is drawn: no prefix.
     expect(
@@ -1418,7 +1470,7 @@ describe("the acknowledged findings", () => {
     const before = sweeps().length;
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Unacknowledge" }),
+      within(row).getByRole("button", { name: /^Unacknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1465,7 +1517,7 @@ describe("an acknowledgment that no longer matches", () => {
     const row = defined(rows(await section(/^Structure/))[0], "the stale row");
 
     await userEvent.click(
-      within(row).getByRole("button", { name: "Re-acknowledge" }),
+      within(row).getByRole("button", { name: /^Re-acknowledge: / }),
     );
     // The note it was given with is the note to keep or to correct, so it is
     // offered rather than asked for again.
@@ -1473,7 +1525,7 @@ describe("an acknowledgment that no longer matches", () => {
       "lineage citation, keep",
     );
     await userEvent.click(
-      within(row).getByRole("button", { name: "Re-acknowledge" }),
+      within(row).getByRole("button", { name: /^Re-acknowledge: / }),
     );
 
     await waitFor(() => {
@@ -1513,7 +1565,7 @@ describe("the way to the maintenance screen", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "Maintenance - what the knowledge needs next",
+        name: "Maintenance",
       }),
     ).toBeVisible();
   });
@@ -1589,11 +1641,1096 @@ describe("the last maintenance runs", () => {
     );
   });
 
+  it("says what a run used on a line of its own", async () => {
+    const used = ran(0);
+    await open({
+      "/domains/eng/automation": () => ran(0),
+      "/domains/ops/automation": () => ({
+        ...used,
+        evolve: {
+          ...used.evolve,
+          last_run: {
+            ...used.evolve.last_run,
+            usage: [
+              {
+                model: "claude-sonnet-5-6",
+                input: 100_000,
+                output: 20_000,
+                cost_microusd: 420_000,
+                billing: "api",
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const list = await screen.findByRole("list", {
+      name: "Last maintenance runs",
+    });
+    const items = within(list).getAllByRole("listitem");
+    // What it used stands beside the run, before what waits for a person.
+    expect(items[1]).toHaveTextContent(
+      /Last maintained 5 hours ago by n8n: done\. The run used 120,000 tokens, about \$0\.42\.( \d|$)/,
+    );
+    // A run without usage says nothing about it.
+    expect(items[0]).not.toHaveTextContent(/token/);
+  });
+
   it("shows nothing when no domain was ever maintained", async () => {
     await open();
     await section(/^Temporal/);
     expect(
       screen.queryByRole("list", { name: "Last maintenance runs" }),
     ).toBeNull();
+  });
+});
+
+/** A read the server could not answer. */
+function broken(): never {
+  throw new ApiProblem(500, "internal", "the read failed");
+}
+
+/** Long enough for the one retry a 500 gets. */
+const LATE = { timeout: 4000 };
+
+describe("maintenance reads that failed", () => {
+  it("says the domain list could not be read", async () => {
+    await open({ "/domains": broken });
+    const main = screen.getByRole("main");
+    // The sidebar beside it announces the same failure.
+    expect(
+      await within(main).findByText("The domains could not be read.", {}, LATE),
+    ).not.toHaveAttribute("role");
+  });
+
+  it("claims nothing about a clean sweep once the sweep failed", async () => {
+    let fail = false;
+    await open({ "/evolve": () => (fail ? broken() : cleanPayload()) });
+    await screen.findByText(/nothing is waiting/i);
+    fail = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("alert", {}, LATE)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing is waiting/i)).toBeNull();
+  });
+
+  it("says calmly that an account without a domain has nothing to look after", async () => {
+    await open({
+      "/domains": () => ({ behavior: [], domains: [] }),
+      "/evolve": () => {
+        throw new ApiProblem(
+          404,
+          "not found",
+          "no domain here is visible to this account, so there is nothing to sweep",
+        );
+      },
+    });
+    expect(
+      await screen.findByText(
+        "You have no domain here, so there is nothing to look after.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/HTTP 404/)).toBeNull();
+  });
+
+  it("keeps the error for a domain in the filter that is gone", async () => {
+    await open({
+      "/evolve": (path) => {
+        if (path.includes("domains=")) {
+          throw new ApiProblem(404, "not found", "domain 'ops' not registered");
+        }
+        return evolvePayload();
+      },
+    });
+    await section(/^Temporal/);
+    await userEvent.selectOptions(domainFilter(), "ops");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "domain 'ops' not registered",
+    );
+    expect(screen.queryByText(/You have no domain here/)).toBeNull();
+  });
+
+  it("shows a 404 that is not the server's own as an error", async () => {
+    await open({
+      "/evolve": () => {
+        throw new ApiProblem(
+          404,
+          "Not Found",
+          "the proxy knows no such path",
+          {},
+          false,
+        );
+      },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the proxy knows no such path",
+    );
+    expect(screen.queryByText(/You have no domain here/)).toBeNull();
+  });
+
+  it("drops the old findings when a refresh says there is no domain any more", async () => {
+    let gone = false;
+    await open({
+      "/evolve": () => {
+        if (gone) {
+          throw new ApiProblem(404, "not found", "no domain here is visible");
+        }
+        return evolvePayload();
+      },
+    });
+    await section(/^Temporal/);
+    gone = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await screen.findByText(/You have no domain here/, {}, LATE),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: /^Temporal/ })).toBeNull();
+    expect(screen.queryByLabelText("Domain")).toBeNull();
+  });
+});
+
+/** `count` findings of one rule on engrams called `<name> 1`, `<name> 2`. */
+function findingsOf(
+  rule: string,
+  count: number,
+  name: string,
+  over: Record<string, unknown> = {},
+) {
+  return Array.from({ length: count }, (_, index) => ({
+    priority: 60,
+    rule,
+    class: "mechanical",
+    domain: "eng",
+    permalink: `${name.toLowerCase()}-${String(index + 1)}`,
+    title: `${name} ${String(index + 1)}`,
+    line: null,
+    finding: "a reference without a target",
+    evidence: "links_to eng/nowhere",
+    fix: "repoint it",
+    ...over,
+  }));
+}
+
+/** A sweep of exactly these findings, ranked in the order given. */
+function sweepOf(
+  findings: readonly object[],
+  over: Record<string, unknown> = {},
+) {
+  return evolvePayload({
+    total: findings.length,
+    count: findings.length,
+    families: [{ family: "structure", findings: findings.length }],
+    queue: findings.map((finding, index) => ({ n: index + 1, ...finding })),
+    actions: [
+      { rule: "V102", summary: "broken reference", instruction: "Repoint it." },
+      { rule: "V104", summary: "orphan", instruction: "Link it." },
+    ],
+    ...over,
+  });
+}
+
+/** The findings of one rule, in the list its heading names. */
+function ruleRows(name: RegExp): HTMLElement[] {
+  return within(screen.getByRole("list", { name })).getAllByRole("listitem");
+}
+
+/** What the drawn findings of a rule are about, in order. */
+function ruleTitles(name: RegExp): (string | null)[] {
+  return ruleRows(name).map(
+    (row) => within(row).getAllByRole("link")[0]?.textContent ?? null,
+  );
+}
+
+const BROKEN = /^V102 broken reference/;
+
+describe("a long queue", () => {
+  it("groups the findings of a family by rule, five of each", async () => {
+    await open({
+      "/evolve": () =>
+        sweepOf([
+          ...findingsOf("V102", 12, "Beta"),
+          ...findingsOf("V104", 2, "Gamma"),
+        ]),
+    });
+    const structure = await section(/^Structure/);
+
+    const headings = within(structure).getAllByRole("heading", { level: 3 });
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "V102 broken reference 12 findings",
+      "V104 orphan 2 findings",
+    ]);
+    expect(ruleTitles(BROKEN)).toEqual([1, 2, 3, 4, 5].map((n) => `Beta ${n}`));
+    expect(ruleRows(/^V104/)).toHaveLength(2);
+    // A group that fits has nothing to open.
+    expect(
+      within(structure).getAllByRole("button", { name: /^Show/ }),
+    ).toHaveLength(1);
+  });
+
+  it("opens a group and puts the focus on the first finding that was folded", async () => {
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 12, "Beta")) });
+    const toggle = await screen.findByRole("button", {
+      name: "Show all 12: V102 broken reference",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document.getElementById(toggle.getAttribute("aria-controls") ?? ""),
+    ).toBe(screen.getByRole("list", { name: BROKEN }));
+
+    await userEvent.click(toggle);
+
+    expect(ruleRows(BROKEN)).toHaveLength(12);
+    // Its place on the page: where the button was, the sixth finding is now.
+    expect(ruleRows(BROKEN)[5]).toHaveFocus();
+
+    const less = screen.getByRole("button", {
+      name: "Show the first 5: V102 broken reference",
+    });
+    expect(less).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(less);
+    expect(ruleRows(BROKEN)).toHaveLength(5);
+    expect(less).toHaveFocus();
+  });
+
+  it("keeps a group open when the list is read again", async () => {
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 7, "Beta")) });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Show all 7/ }),
+    );
+    const before = sweeps().length;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(sweeps().length).toBeGreaterThan(before);
+    });
+    expect(ruleRows(BROKEN)).toHaveLength(7);
+  });
+
+  it("says when only the first findings are shown", async () => {
+    await open({
+      "/evolve": () => sweepOf(findingsOf("V102", 100, "Beta"), { total: 101 }),
+    });
+    const note = await screen.findByText(
+      "The first 100 findings are shown, and a group counts only these. Choose a domain or a family to see what comes after them.",
+    );
+    // Over the groups, because it is about their numbers.
+    expect(
+      note.compareDocumentPosition(await section(/^Structure/)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The advice names only what can still narrow the queue.
+    await userEvent.selectOptions(domainFilter(), "eng");
+    expect(
+      await screen.findByText(/these\. Choose a family to see/),
+    ).toBeVisible();
+    await userEvent.click(familyChip("Structure"));
+    expect(
+      await screen.findByText(
+        "The first 100 findings are shown, and a group counts only these. The rest follows as these are settled.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("says nothing of the kind when all of them are there", async () => {
+    await open();
+    await section(/^Temporal/);
+    expect(screen.queryByText(/^The first/)).toBeNull();
+  });
+
+  it("has the switch for acknowledged findings above the queue", async () => {
+    await open({ "/evolve": suppressedPayload });
+    const toggle = await screen.findByRole("button", { name: "Show them" });
+    const first = await section(/^Temporal/);
+    expect(
+      toggle.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
+describe("long evidence", () => {
+  /** Give every element three visible lines of `height` px of text. */
+  function layOut(height: number) {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(48);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(
+      height,
+    );
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is three lines with a button for the rest", async () => {
+    layOut(400);
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 1, "Beta")) });
+    const evidence = await screen.findByText("links_to eng/nowhere");
+    expect(evidence).toHaveClass("line-clamp-3");
+
+    const toggle = screen.getByRole("button", {
+      name: "Show all evidence: V102 on Beta 1",
+    });
+    expect(toggle).toHaveTextContent(/^Show all$/);
+    expect(toggle).toHaveAttribute("aria-controls", evidence.id);
+    await userEvent.click(toggle);
+    expect(evidence).not.toHaveClass("line-clamp-3");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveFocus();
+    await userEvent.click(toggle);
+    expect(evidence).toHaveClass("line-clamp-3");
+  });
+
+  it("has no button when it fits", async () => {
+    layOut(48);
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 1, "Beta")) });
+    await screen.findByText("links_to eng/nowhere");
+    expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
+  });
+});
+
+/** A promise and the call that settles it. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open = () => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+/** What a settled finding leaves on the page until the queue is read again. */
+describe("a settled finding", () => {
+  const acknowledge = (title: string) =>
+    screen.getByRole("button", { name: `Acknowledge: V102 on ${title}` });
+  const link = (title: string) => screen.queryByRole("link", { name: title });
+  /** Two findings, and reads that wait once the first one is acknowledged. */
+  function slow(count = 2) {
+    let done = false;
+    const later = gate();
+    const all = findingsOf("V102", count, "Beta");
+    return {
+      later,
+      routes: {
+        "/evolve": async (path: string) => {
+          if (done) await later.wait;
+          const shown = path.includes("include_acknowledged=true");
+          const left = all.filter(
+            (finding) => !done || finding.permalink !== "beta-1",
+          );
+          return shown
+            ? sweepOf(
+                all.map((finding) => ({
+                  ...finding,
+                  acknowledged: done && finding.permalink === "beta-1",
+                })),
+                { acknowledged: { total: 1, by_family: {} } },
+              )
+            : left.length === 0
+              ? cleanPayload()
+              : sweepOf(left, { acknowledged: { total: 1, by_family: {} } });
+        },
+        "/domains/eng/evolve/ack": () => {
+          done = true;
+          return undefined;
+        },
+      } satisfies Record<string, Answer>,
+    };
+  }
+
+  it("stays away while a new filter is on its way", async () => {
+    const server = slow();
+    await open(server.routes);
+    await section(/^Structure/);
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // The rows of the old filter stand in until the new one answers.
+    await userEvent.selectOptions(domainFilter(), "eng");
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("stays away in a filter that was read before", async () => {
+    const server = slow();
+    await open(server.routes);
+    await section(/^Structure/);
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await waitFor(() => {
+      expect(lastSweep()).toContain("eng");
+    });
+    await waitFor(() => {
+      expect(link("Beta 1")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // The older answer for every domain is still kept, and still holds it.
+    await userEvent.selectOptions(domainFilter(), "");
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("is not brought back by a read that began before the write", async () => {
+    const all = findingsOf("V102", 2, "Beta");
+    const before = gate();
+    let written = false;
+    await open({
+      "/evolve": async (path) => {
+        const read = written ? all.slice(1) : all;
+        // The read of one domain takes its time.
+        if (path.includes("eng")) await before.wait;
+        return sweepOf(read);
+      },
+      "/domains/eng/evolve/ack": () => {
+        written = true;
+        return undefined;
+      },
+    });
+    await section(/^Structure/);
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await userEvent.selectOptions(domainFilter(), "");
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(link("Beta 1")).toBeNull();
+    });
+
+    // Now it lands, with the finding still in it.
+    await act(async () => {
+      before.open();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await userEvent.selectOptions(domainFilter(), "eng");
+    await waitFor(() => {
+      expect(link("Beta 2")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    expect(link("Beta 2")).toBeVisible();
+    expect(link("Beta 1")).toBeNull();
+  });
+
+  it("is off the count of the last runs too", async () => {
+    const later = gate();
+    let written = false;
+    const all = findingsOf("V102", 2, "Beta", { class: "judgment" });
+    await open({
+      "/evolve": async () => {
+        if (written) await later.wait;
+        return sweepOf(all);
+      },
+      "/domains/eng/evolve/ack": () => {
+        written = true;
+        return undefined;
+      },
+      "/domains/eng/automation": () => ({
+        reflect: null,
+        evolve: {
+          last_run: {
+            started_at: "2026-10-01T10:00:00Z",
+            ended_at: "2026-10-01T10:00:00Z",
+            runner: "n8n",
+            account: null,
+            outcome: "done",
+            done: 2,
+            left: 0,
+            judgment_waiting: 2,
+            summary: "",
+            pr_url: null,
+          },
+        },
+      }),
+    });
+    expect(await screen.findByText(/2 findings wait for/)).toBeVisible();
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText(/1 finding waits for/)).toBeVisible();
+    expect(screen.getByText(/swept, 1 finding\./)).toBeVisible();
+  });
+
+  it("is back when a later read still has it", async () => {
+    await open({
+      // A read takes longer than the clock's smallest step.
+      "/evolve": async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return sweepOf(findingsOf("V102", 2, "Beta"));
+      },
+      "/domains/eng/evolve/ack": () => undefined,
+    });
+    await section(/^Structure/);
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    // The read after it says what is waiting, whatever was pressed.
+    expect(await screen.findByRole("link", { name: "Beta 1" })).toBeVisible();
+  });
+
+  it("is off the tally at once, and the last one leaves a line", async () => {
+    const server = slow(1);
+    await open(server.routes);
+    await section(/^Structure/);
+    expect(screen.getByText(/1 finding\. Structure 1/)).toBeVisible();
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+
+    expect(
+      await screen.findByText(
+        "Every finding shown here is settled. The queue is being read again.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/swept, 0 findings\.$/)).toBeVisible();
+    act(() => {
+      server.later.open();
+    });
+    expect(await screen.findByText(/^Nothing is waiting/)).toBeVisible();
+    expect(screen.queryByText(/^Every finding shown here/)).toBeNull();
+  });
+
+  it("is marked at once while acknowledged findings are shown", async () => {
+    const server = slow();
+    await open(server.routes);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await waitFor(() => {
+      expect(lastSweep()).toContain("include_acknowledged=true");
+    });
+    await waitFor(() => {
+      expect(link("Beta 1")?.closest("[aria-busy=true]")).toBeNull();
+    });
+    await userEvent.click(acknowledge("Beta 1"));
+    await userEvent.keyboard("on purpose{Enter}");
+
+    // No read has answered since.
+    expect(
+      await screen.findByText("Ruled intentional: on purpose"),
+    ).toBeVisible();
+    const row = rowOf(screen.getByRole("link", { name: "Beta 1" }));
+    expect(within(row).getByText("acknowledged")).toBeVisible();
+    expect(
+      within(row).getByRole("button", {
+        name: "Unacknowledge: V102 on Beta 1",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: BROKEN })).toHaveTextContent(
+      "2 findings, 1 acknowledged",
+    );
+  });
+});
+
+describe("a question about a finding", () => {
+  it("is not answered by the held key that asked it", async () => {
+    let written = 0;
+    await open({
+      "/evolve": orphanPayload,
+      "/domains/eng/evolve/ack": () => {
+        written += 1;
+        return undefined;
+      },
+      "/domains/eng/files/assets/2026/08/orphan.png": () => {
+        written += 1;
+        return undefined;
+      },
+    });
+    await section(/^Structure/);
+    // jsdom sends no click for a repeated key by itself, so what counts is
+    // that the browser is told to do nothing with it.
+    const held = () =>
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Enter",
+        repeat: true,
+      });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete attachment" }),
+    );
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    expect(held()).toBe(false);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V101 on Alpha" }),
+    );
+    const note = screen.getByLabelText(/why is this intentional/i);
+    expect(note).toHaveFocus();
+    expect(held()).toBe(false);
+    // A held letter still writes.
+    expect(fireEvent.keyDown(note, { key: "a", repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(note, { key: "Enter" })).toBe(true);
+    expect(written).toBe(0);
+  });
+
+  it("keeps its finding on the page when the group folds or its rank falls", async () => {
+    const all = findingsOf("V102", 8, "Beta");
+    let ranked = all;
+    await open({ "/evolve": () => sweepOf(ranked) });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Show all 8/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 7" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText(/why is this intentional/i),
+      "half a",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+    expect(ruleTitles(BROKEN)).toEqual(
+      [1, 2, 3, 4, 5, 7].map((n) => `Beta ${n}`),
+    );
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveValue(
+      "half a",
+    );
+
+    // Opening goes to the first one that was folded, the sixth.
+    await userEvent.click(screen.getByRole("button", { name: /^Show all 8/ }));
+    expect(rowOf(screen.getByRole("link", { name: "Beta 6" }))).toHaveFocus();
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+
+    // Given up, it stays until the group is folded again: the focus is on it.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const asked = screen.getByRole("button", {
+      name: "Acknowledge: V102 on Beta 7",
+    });
+    expect(asked).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: /^Show all 8/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Show the first 5/ }),
+    );
+    expect(ruleRows(BROKEN)).toHaveLength(5);
+
+    // And one of the first five falls behind them in the next read.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 1" }),
+    );
+    ranked = [...all.slice(1), ...all.slice(0, 1)];
+    act(() => {
+      screen.getByRole("button", { name: "Refresh" }).click();
+    });
+    await waitFor(() => {
+      expect(ruleTitles(BROKEN)).toEqual(
+        [2, 3, 4, 5, 6, 1].map((n) => `Beta ${n}`),
+      );
+    });
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
+  });
+
+  it("does not offer to fold a group whose open question keeps all of it", async () => {
+    await open({ "/evolve": () => sweepOf(findingsOf("V102", 6, "Beta")) });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Show all 6/ }),
+    );
+    const fold = screen.getByRole("button", { name: /^Show the first 5/ });
+    expect(fold).toHaveAttribute("aria-disabled", "false");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Acknowledge: V102 on Beta 6" }),
+    );
+    // The question keeps the sixth, so there is nothing to fold.
+    expect(fold).toHaveAttribute("aria-disabled", "true");
+    expect(fold).toHaveAccessibleDescription(
+      "Answer or cancel the open question first.",
+    );
+    // On the page too, not only for a screen reader.
+    expect(
+      screen.getByText("Answer or cancel the open question first."),
+    ).not.toHaveClass("sr-only");
+    fold.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(ruleRows(BROKEN)).toHaveLength(6);
+    expect(fold).toHaveFocus();
+    expect(screen.queryByRole("button", { name: /^Show all 6/ })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(fold).toHaveAttribute("aria-disabled", "false");
+    await userEvent.click(fold);
+    expect(ruleRows(BROKEN)).toHaveLength(5);
+    expect(screen.getByRole("button", { name: /^Show all 6/ })).toHaveFocus();
+  });
+
+  it("names the other half of a pair", async () => {
+    await open({ "/evolve": twinPayload });
+    await section(/^Meaning/);
+    for (const name of [
+      "Acknowledge: V301 on Hub with eng/first",
+      "Acknowledge: V301 on Hub with eng/second",
+      "How to work this: V301 on Hub with eng/first",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+    }
+  });
+
+  it("names the other engram of a contradiction by its title", async () => {
+    await open({ "/evolve": contradictionPayload });
+    expect(
+      await screen.findByRole("button", {
+        name: "Acknowledge: V302 on CI runtime with Node version",
+      }),
+    ).toBeVisible();
+  });
+});
+
+/**
+ * Working down a group with the keyboard: the focus never falls to the page.
+ */
+describe("the focus while findings are acknowledged", () => {
+  /** A server that forgets a finding once it is acknowledged. */
+  function working(findings: Record<string, unknown>[]) {
+    let left = findings;
+    let hold: Promise<void> | null = null;
+    let release = () => {};
+    return {
+      holdReads() {
+        hold = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+      release() {
+        hold = null;
+        release();
+      },
+      drop(permalink: string) {
+        left = left.filter((finding) => finding.permalink !== permalink);
+      },
+      routes: {
+        "/evolve": async () => {
+          if (hold) await hold;
+          return left.length === 0 ? cleanPayload() : sweepOf(left);
+        },
+        "/domains/eng/evolve/ack": (_path: string, init?: RequestInit) => {
+          const body = sentBody(init) as { permalink: string };
+          left = left.filter((f) => f.permalink !== body.permalink);
+          return undefined;
+        },
+      } satisfies Record<string, Answer>,
+    };
+  }
+
+  const ackButton = (title: string) =>
+    screen.getByRole("button", { name: `Acknowledge: V102 on ${title}` });
+  const row = (title: string) =>
+    rowOf(screen.getByRole("link", { name: title }));
+
+  it("starts in the note, sends with Enter and goes on to the next finding", async () => {
+    const server = working(findingsOf("V102", 3, "Beta"));
+    await open(server.routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 1"));
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
+    await userEvent.keyboard("on purpose{Enter}");
+
+    await waitFor(() => {
+      expect(row("Beta 2")).toHaveFocus();
+    });
+    expect(screen.queryByRole("link", { name: "Beta 1" })).toBeNull();
+    // And the next read, which ranks the rest anew, does not take it away.
+    await waitFor(() => {
+      expect(screen.getByText(/2 findings\. Structure 2/)).toBeVisible();
+    });
+    expect(row("Beta 2")).toHaveFocus();
+  });
+
+  it("gives the focus back on Cancel and on Escape", async () => {
+    await open(working(findingsOf("V102", 2, "Beta")).routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ackButton("Beta 1")).toHaveFocus();
+
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByLabelText(/why is this intentional/i)).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(ackButton("Beta 1")).toHaveFocus();
+  });
+
+  it("goes to the finding that moves up into a folded group", async () => {
+    const server = working(findingsOf("V102", 7, "Beta"));
+    await open(server.routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 5"));
+    // The sweep is slow: the finding goes at once and the sixth moves up.
+    server.holdReads();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(row("Beta 6")).toHaveFocus();
+    });
+    expect(ruleTitles(BROKEN)).toEqual([1, 2, 3, 4, 6].map((n) => `Beta ${n}`));
+
+    // The one after it while the first read still runs.
+    await userEvent.click(ackButton("Beta 6"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(row("Beta 7")).toHaveFocus();
+    });
+    act(() => {
+      server.release();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/5 findings\. Structure 5/)).toBeVisible();
+    });
+    expect(row("Beta 7")).toHaveFocus();
+  });
+
+  it("goes past a finding that is gone when the list is read again", async () => {
+    const server = working(findingsOf("V102", 3, "Beta"));
+    await open(server.routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 1"));
+    // Somebody else settles the second one in the meantime.
+    server.drop("beta-2");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Beta 2" })).toBeNull();
+    });
+    await waitFor(() => {
+      expect(row("Beta 3")).toHaveFocus();
+    });
+  });
+
+  it("goes on when a read takes the row away before its write answers", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const server = working(findingsOf("V102", 3, "Beta"));
+    await open({
+      ...server.routes,
+      "/domains/eng/evolve/ack": async (path, init) => {
+        // Written at once, and the answer takes its time.
+        server.routes["/domains/eng/evolve/ack"](path, init);
+        await answered;
+      },
+    });
+    await section(/^Structure/);
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    // Not a person's press: the read of the finding before this one.
+    act(() => {
+      refresh.click();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Beta 1" })).toBeNull();
+    });
+    act(() => {
+      answer();
+    });
+    await waitFor(() => {
+      expect(row("Beta 2")).toHaveFocus();
+    });
+  });
+
+  it("goes to the group's heading after the last one of the group", async () => {
+    await open(working(findingsOf("V102", 3, "Beta")).routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 3"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: BROKEN })).toHaveFocus();
+    });
+  });
+
+  it("goes to the family's heading when the group is empty", async () => {
+    await open(
+      working([
+        ...findingsOf("V102", 1, "Beta"),
+        ...findingsOf("V104", 1, "Gamma"),
+      ]).routes,
+    );
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /^Structure/ })).toHaveFocus();
+    });
+  });
+
+  it("goes to the page's heading when nothing is left", async () => {
+    await open(working(findingsOf("V102", 1, "Beta")).routes);
+    await section(/^Structure/);
+
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    await screen.findByText(/nothing is waiting/i);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+  });
+
+  it("leaves the focus with somebody who went on", async () => {
+    let land = () => {};
+    const landed = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const server = working(findingsOf("V102", 2, "Beta"));
+    await open({
+      ...server.routes,
+      "/domains/eng/evolve/ack": async (path, init) => {
+        await landed;
+        return server.routes["/domains/eng/evolve/ack"](path, init);
+      },
+    });
+    await section(/^Structure/);
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("{Enter}");
+    domainFilter().focus();
+    act(() => {
+      land();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Beta 1" })).toBeNull();
+    });
+    expect(domainFilter()).toHaveFocus();
+  });
+
+  it("sends once, and keeps the focus in the form of a refused one", async () => {
+    let sent = 0;
+    let refuse = () => {};
+    await open({
+      "/evolve": () => sweepOf(findingsOf("V102", 2, "Beta")),
+      "/domains/eng/evolve/ack": () => {
+        sent += 1;
+        return new Promise((_resolve, reject) => {
+          refuse = () => {
+            reject(new ApiProblem(409, "Conflict", "it changed"));
+          };
+        });
+      },
+    });
+    await section(/^Structure/);
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("why{Enter}{Enter}");
+    expect(sent).toBe(1);
+    act(() => {
+      refuse();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("it changed");
+    const note = screen.getByLabelText(/why is this intentional/i);
+    expect(note).toHaveValue("why");
+    expect(note).toHaveFocus();
+  });
+
+  it("stays on a finding that is taken back", async () => {
+    let acknowledged = true;
+    await open({
+      "/evolve": (path) =>
+        path.includes("include_acknowledged=true")
+          ? sweepOf(findingsOf("V102", 2, "Beta", { acknowledged }), {
+              acknowledged: { total: acknowledged ? 2 : 0, by_family: {} },
+            })
+          : cleanPayload({ acknowledged: { total: 2, by_family: {} } }),
+      "/domains/eng/evolve/ack": () => {
+        acknowledged = false;
+        return undefined;
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Unacknowledge: V102 on Beta 1",
+      }),
+    );
+    await waitFor(() => {
+      expect(ackButton("Beta 1")).toBeVisible();
+    });
+    expect(row("Beta 1")).toHaveFocus();
+  });
+
+  it("can be answered again at once after a finding is taken back", async () => {
+    let written = 0;
+    const later = gate();
+    await open({
+      "/evolve": async (path) => {
+        if (written > 0) await later.wait;
+        return path.includes("include_acknowledged=true")
+          ? sweepOf(findingsOf("V102", 2, "Beta", { acknowledged: true }), {
+              acknowledged: { total: 2, by_family: {} },
+            })
+          : cleanPayload({ acknowledged: { total: 2, by_family: {} } });
+      },
+      "/domains/eng/evolve/ack": () => {
+        written += 1;
+        return undefined;
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Unacknowledge: V102 on Beta 1",
+      }),
+    );
+    // The queue is still being read, and the new question works.
+    await waitFor(() => {
+      expect(ackButton("Beta 1")).toBeVisible();
+    });
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText(/why is this intentional/i)).toBeNull();
+    await userEvent.click(ackButton("Beta 1"));
+    await userEvent.keyboard("again{Enter}");
+    expect(await screen.findByText("Ruled intentional: again")).toBeVisible();
+    expect(written).toBe(2);
+  });
+
+  it("opens the group for the next finding while acknowledged ones are shown", async () => {
+    const all = findingsOf("V102", 7, "Beta");
+    const done = new Set<string>();
+    await open({
+      "/evolve": () =>
+        sweepOf(
+          all.map((finding) => ({
+            ...finding,
+            acknowledged: done.has(finding.permalink),
+          })),
+          { acknowledged: { total: 1, by_family: {} } },
+        ),
+      "/domains/eng/evolve/ack": (_path, init) => {
+        done.add((sentBody(init) as { permalink: string }).permalink);
+        return undefined;
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show them" }),
+    );
+    await userEvent.click(ackButton("Beta 5"));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(row("Beta 6")).toHaveFocus();
+    });
+    expect(row("Beta 5")).toHaveTextContent("acknowledged");
+    expect(ruleRows(BROKEN)).toHaveLength(7);
+  });
+
+  it("moves on after an attachment is deleted, and back when it is kept", async () => {
+    let gone = false;
+    await open({
+      "/evolve": () => (gone ? evolvePayload() : orphanPayload()),
+      "/domains/eng/files/assets/2026/08/orphan.png": () => {
+        gone = true;
+        return undefined;
+      },
+    });
+    await section(/^Structure/);
+    const opener = () =>
+      screen.getByRole("button", { name: "Delete attachment" });
+    await userEvent.click(opener());
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(opener()).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /^Structure/ })).toHaveFocus();
+    });
   });
 });

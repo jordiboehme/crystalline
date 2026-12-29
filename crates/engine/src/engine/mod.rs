@@ -2,7 +2,7 @@
 //!
 //! Every data operation (the MCP tools, the CLI data commands and the ctl
 //! sync and reindex) runs through one [`Engine`]. It owns a single boxed
-//! [`Store`] (`dyn Store`) behind a [`tokio::sync::Mutex`] so the backend's
+//! [`Store`] (`dyn Store`) behind a [`StoreLock`] so the backend's
 //! single-connection model is honoured across the daemon's many tasks, the
 //! optional embedding provider (built once), the resolved config and the chunk
 //! parameters. The concrete backend is chosen at open time by the store factory
@@ -50,7 +50,7 @@ use crystalline_index::{
     EMBED_PAGE_SIZE, EdgeKind, EmbeddingProvider, EngramDescriptor, EngramFacts, EngramId,
     EngramRecord, EngramSummary, FactObservation, Family, FileStamp, Finding, GraphNode,
     GraphSlice, HostClaim, InboundQuery, IndexError, PathChange, RULES, RebuildKind, RecentFilter,
-    ReindexHooks, SearchMode, SearchOrder, SearchQuery, ShareFacts, Store, StoredEngram,
+    ReindexHooks, SearchMode, SearchOrder, SearchQuery, ShareFacts, Store, StoreLock, StoredEngram,
     SweepInput, SweepOptions, SweepReport, SyncReport, apply_scan, chunk_engram,
     configured_model_id, detect, is_retired_status, lookup_in_domain, order_jobs_for_batching,
     parse_metadata_filters, provider_from_config, rank, reindex_domains, resolve_forward_refs,
@@ -64,15 +64,16 @@ use crystalline_remote::{
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 
 use crate::changes::{
     Change, ChangeKind, DomainAudience, DomainChanged, EngramChanged, MovedFrom,
     ReflectionChangeKind, change_label,
 };
 use crate::collab::session::AgentPeer;
+use crate::config_read::{ConfigFile, ConfigReadError, ConfigReader};
 use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
+use crate::measured_provider::MeasuredProvider;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
 use crate::params::*;
@@ -349,13 +350,18 @@ fn env_secs_from(raw: Option<&str>, default: i64) -> i64 {
 /// An error from an engine operation, mapped to actionable tool errors.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// A referenced domain is not registered.
-    #[error("domain '{domain}' not registered; registered: [{}]", .registered.join(", "))]
+    /// A referenced domain is not registered. The one variant for every
+    /// unknown name: another one would tell a hidden domain from a name
+    /// nobody registered. The engine builds it with
+    /// `Engine::unknown_domain_error` only.
+    #[error("{}", unknown_domain_text(.domain, .registered, .config.as_ref()))]
     UnknownDomain {
         /// The requested domain.
         domain: String,
         /// The registered domain names.
         registered: Vec<String>,
+        /// What the config file says to it, for the machine owner only.
+        config: Option<ConfigNote>,
     },
     /// The engram or section was not found.
     #[error("{0}")]
@@ -369,6 +375,11 @@ pub enum EngineError {
     /// The request was malformed.
     #[error("{0}")]
     Invalid(String),
+    /// A configuration write was refused because the file cannot be read. It
+    /// is classed as an [`EngineError::Invalid`] everywhere. The path and the
+    /// reason are there for the machine owner only.
+    #[error("{}", configure::config_unreadable_text(.0.as_ref()))]
+    ConfigUnreadable(Option<ConfigReadError>),
     /// A content mutation was attempted against a read-only instance.
     #[error("this instance is read-only; content mutations are disabled")]
     ReadOnly,
@@ -456,6 +467,53 @@ pub enum EngineError {
     /// `SettingsError`'s conversions in this file.
     #[error("{0}")]
     Remote(crystalline_remote::RemoteError),
+}
+
+/// What an [`EngineError::UnknownDomain`] tells the machine owner about the
+/// config file the engine looked the name up in. It names a path of this
+/// machine, so nobody else gets one ([`crate::owner_call`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigNote {
+    /// The file was read and does not hold the name.
+    Read(PathBuf),
+    /// There is no file at this path.
+    Missing(PathBuf),
+    /// The file cannot be read, so whether it holds the name is not known.
+    Unreadable(ConfigReadError),
+}
+
+/// The text of an [`EngineError::UnknownDomain`].
+fn unknown_domain_text(domain: &str, registered: &[String], config: Option<&ConfigNote>) -> String {
+    let names = registered.join(", ");
+    let unknown = format!("domain '{domain}' not registered; registered: [{names}]");
+    match config {
+        None => unknown,
+        Some(ConfigNote::Read(path)) => format!("{unknown}; config file: {}", path.display()),
+        Some(ConfigNote::Missing(path)) => {
+            format!(
+                "{unknown}; config file: {} (does not exist)",
+                path.display()
+            )
+        }
+        Some(ConfigNote::Unreadable(error)) => {
+            format!("domain '{domain}' cannot be looked up: {error}; known domains: [{names}]")
+        }
+    }
+}
+
+impl EngineError {
+    /// The text of this error for a place where it is kept and somebody else
+    /// reads it later (the last result of a pull, of a restore): without what
+    /// only the machine owner is told.
+    pub(crate) fn text_to_keep(&self) -> String {
+        match self {
+            EngineError::UnknownDomain {
+                domain, registered, ..
+            } => unknown_domain_text(domain, registered, None),
+            EngineError::ConfigUnreadable(_) => configure::config_unreadable_text(None),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl From<crystalline_remote::RemoteError> for EngineError {
@@ -634,6 +692,41 @@ impl From<crystalline_index::IndexError> for EngineError {
                 EngineError::Busy(busy.to_string())
             }
             other => EngineError::Internal(other.to_string()),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod temp_write_tests {
+    use super::*;
+
+    /// A write that cannot make its temporary file names the file the caller
+    /// asked for, in the same words at every try.
+    #[test]
+    fn a_failed_write_names_the_file_and_not_its_temporary_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("eng");
+        std::fs::create_dir(&dir).unwrap();
+        let page = dir.join("alpha.md");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let modified = std::time::SystemTime::now();
+        let errors = [
+            write_file(&page, "a").unwrap_err().to_string(),
+            write_file(&page, "a").unwrap_err().to_string(),
+            write_file_keeping_modified(&page, "a", modified)
+                .unwrap_err()
+                .to_string(),
+        ];
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for error in errors {
+            assert_eq!(
+                error,
+                format!(
+                    "io error at {}: Permission denied (os error 13)",
+                    page.display()
+                )
+            );
         }
     }
 }
@@ -945,7 +1038,7 @@ struct RoomScreenGate {
 
 /// The shared service engine.
 pub struct Engine {
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     // The reads that need no writer guard: the store's read connections, or
     // the writer under its lock when it has none. See `Engine::reader`.
     reader: Arc<dyn ReadStore>,
@@ -971,6 +1064,10 @@ pub struct Engine {
     // registered after startup (`domain add` only ever touches the file on
     // disk) can be found by re-reading the same file. See `refresh_domain`.
     config_path: Option<PathBuf>,
+    // Reads that file again after the start, for every caller that goes on
+    // without it on an error, and keeps the log of its failures. Behind an
+    // `Arc` for the reads that run on the blocking pool.
+    config_reader: Arc<ConfigReader>,
     // Where `persist_config` writes. `None` is the config file at
     // `config_path` (or the default global path), as it always was; a
     // `PersistedConfig::Document` keeps `file_config` in a database document
@@ -986,6 +1083,10 @@ pub struct Engine {
     // added mid-session is served from the database, not mistaken for a file
     // domain with an empty root.
     discovered_domains: std::sync::RwLock<HashMap<String, DomainEntry>>,
+    // The names that were freed here since the last look at the config file.
+    // `None` until a look is started, so nothing collects them where none
+    // runs; each look empties it. See `Engine::note_freed_name`.
+    freed_names: std::sync::Mutex<Option<HashSet<String>>>,
     // Told about domains discovered this way so the daemon's watcher can pick
     // them up without a restart. `None` outside the daemon.
     watch_tx: Option<tokio::sync::mpsc::UnboundedSender<WatchEvent>>,
@@ -1091,7 +1192,11 @@ pub struct Engine {
     model_cache_pruned: std::sync::RwLock<Vec<(String, u64)>>,
     // Swappable so the daemon can build the (possibly downloading) provider in the
     // background without blocking readiness or text search.
+    // Always a `MeasuredProvider`, so every call is measured.
     provider: std::sync::RwLock<Option<Arc<dyn EmbeddingProvider>>>,
+    // The provider's configured name for the metrics. Fixed at construction
+    // like `model_id`: a changed setting needs a restart.
+    provider_name: String,
     model_id: String,
     chunk_params: ChunkParams,
     // When true the content-mutating methods refuse early with
@@ -1292,6 +1397,11 @@ pub struct Engine {
     // finish last and write an older listing. See `refresh_index_files`.
     index_memos:
         std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<crate::index_files::ListingMemo>>>>,
+    // The digests of each team domain's files by domain name, so a status
+    // reads only what changed since the last walk. In memory only: the first
+    // walk after a start reads every file. See `walks_of`.
+    digest_memories:
+        std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
     // `origin_status` against each other for one domain, so a connect and a
     // pull racing on the same domain never interleave. Created lazily, one
@@ -1380,8 +1490,10 @@ pub struct Engine {
     origin_poll_failures: FailureWatch,
     backup_failures: FailureWatch,
     restore_failures: FailureWatch,
+    move_failures: FailureWatch,
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
+    team_record_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
     // broken file warns once while it stays broken, not on every sync
     // (`SyncReport::log_failed`).
@@ -1576,6 +1688,9 @@ pub struct Engine {
     // router built over one engine keeps the first store rather than silently
     // swapping the authority mid-flight.
     domain_access: std::sync::OnceLock<Arc<crate::scope::DomainAccess>>,
+    // Counts the people who use this server. Only the daemon installs it, and
+    // only while the usage metrics are on.
+    usage: std::sync::OnceLock<Arc<crystalline_identity::usage::Usage>>,
     // The accounts a rename moves records in when no resolver is installed:
     // on Postgres a standalone command hands the database's accounts here
     // before it finishes a rename an earlier run left half done, because the
@@ -1686,6 +1801,12 @@ pub struct Engine {
     // And a hold on the next adoption between its plan and its renames.
     #[cfg(any(test, feature = "testing"))]
     adoption_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next take-in of a look at the config file.
+    #[cfg(any(test, feature = "testing"))]
+    take_in_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next removal of a domain, after one of its steps.
+    #[cfg(any(test, feature = "testing"))]
+    removal_hold: std::sync::Mutex<Option<(RemovalStep, Arc<crate::rename::RenameHold>)>>,
     #[cfg(any(test, feature = "testing"))]
     rename_hold:
         std::sync::Mutex<Option<(crate::rename::RenameStep, Arc<crate::rename::RenameHold>)>>,
@@ -2741,7 +2862,7 @@ async fn hold_the_load(
 /// when it has some, else [`LockedReader`] over the writer. The store was
 /// just opened, so nothing holds its lock; a lock held anyway reads through
 /// the writer.
-fn reader_for(store: &Arc<Mutex<dyn Store>>) -> Arc<dyn ReadStore> {
+fn reader_for(store: &Arc<StoreLock<dyn Store>>) -> Arc<dyn ReadStore> {
     if let Ok(guard) = store.try_lock()
         && let Some(pool) = guard.read_pool()
     {
@@ -2758,12 +2879,13 @@ impl Engine {
     /// startup snapshot; pass `None` when the caller never re-reads (a
     /// one-shot standalone CLI command already sees a fresh config).
     pub fn new(
-        store: Arc<Mutex<dyn Store>>,
+        store: Arc<StoreLock<dyn Store>>,
         config: GlobalConfig,
         provider: Option<Arc<dyn EmbeddingProvider>>,
         config_path: Option<PathBuf>,
     ) -> Engine {
         let model_id = configured_model_id(config.embeddings.as_ref());
+        let provider_name = configured_provider(&config);
         let chunk_params = ChunkParams::for_model(model_id.clone());
         // No overlay yet: file and effective start identical, so an engine
         // built without `with_env_overlay` behaves exactly as before the split.
@@ -2786,6 +2908,7 @@ impl Engine {
             persisted: None,
             config_base: None,
             discovered_domains: std::sync::RwLock::new(HashMap::new()),
+            freed_names: std::sync::Mutex::new(None),
             watch_tx: None,
             embed_tx: None,
             embed_gate: Arc::default(),
@@ -2821,7 +2944,10 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             contradiction_today_override: std::sync::Mutex::new(None),
             model_cache_pruned: std::sync::RwLock::new(Vec::new()),
-            provider: std::sync::RwLock::new(provider),
+            provider: std::sync::RwLock::new(
+                provider.map(|provider| MeasuredProvider::around(provider, &provider_name)),
+            ),
+            provider_name,
             model_id,
             chunk_params,
             read_only: false,
@@ -2891,6 +3017,7 @@ impl Engine {
             stale_secs: crystalline_index::stale_secs(),
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
+            digest_memories: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
             share_jobs: std::sync::Mutex::new(HashMap::new()),
             share_wait: share_job::SHARE_WAIT,
@@ -2912,11 +3039,14 @@ impl Engine {
             restore_errors: Default::default(),
             restore_settled: Default::default(),
             takeovers: Default::default(),
+            config_reader: Arc::new(ConfigReader::new()),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),
+            move_failures: FailureWatch::new("evolve home move"),
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
+            team_record_failures: FailureWatch::new("team record read"),
             unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
@@ -2956,6 +3086,7 @@ impl Engine {
             join_fence: tokio::sync::RwLock::new(()),
             collab: std::sync::OnceLock::new(),
             domain_access: std::sync::OnceLock::new(),
+            usage: std::sync::OnceLock::new(),
             rename_accounts: std::sync::OnceLock::new(),
             domain_access_unavailable: std::sync::OnceLock::new(),
             domain_access_absent: std::sync::OnceLock::new(),
@@ -2987,6 +3118,10 @@ impl Engine {
             join_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             adoption_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            take_in_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            removal_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             rename_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -3722,6 +3857,18 @@ impl Engine {
         let _ = self.domain_access.set(access);
     }
 
+    /// Count the people who use this server with `usage`. A second call is
+    /// ignored.
+    pub fn set_usage(&self, usage: Arc<crystalline_identity::usage::Usage>) {
+        let _ = self.usage.set(usage);
+    }
+
+    /// Where a surface says that an account did something, or `None` while
+    /// the usage metrics are off: then nothing is counted, stored or read.
+    pub fn usage(&self) -> Option<&crystalline_identity::usage::Usage> {
+        self.usage.get().map(Arc::as_ref)
+    }
+
     /// Hand a rename the accounts it moves records in, without installing
     /// them as the resolver: what a standalone command on Postgres does
     /// before it finishes a rename an earlier run left half done. The
@@ -4405,6 +4552,14 @@ impl Engine {
         let mut memos = self.index_memos.lock().unwrap();
         if let Some(memo) = memos.remove(old) {
             memos.insert(new.to_string(), memo);
+        }
+    }
+
+    /// The same for the digests of `old`'s files, which know their root too.
+    pub(crate) fn rekey_digest_memory(&self, old: &str, new: &str) {
+        let mut memories = self.digest_memories.lock().unwrap();
+        if let Some(memory) = memories.remove(old) {
+            memories.insert(new.to_string(), memory);
         }
     }
 
@@ -5606,7 +5761,7 @@ impl Engine {
     }
 
     /// The shared store handle, for the daemon's watcher and embed loop.
-    pub fn store(&self) -> Arc<Mutex<dyn Store>> {
+    pub fn store(&self) -> Arc<StoreLock<dyn Store>> {
         self.store.clone()
     }
 
@@ -5631,6 +5786,7 @@ impl Engine {
     /// Install (or replace) the embedding provider. Used by the daemon after it
     /// builds the provider in the background.
     pub fn set_provider(&self, provider: Arc<dyn EmbeddingProvider>) {
+        let provider = MeasuredProvider::around(provider, &self.provider_name);
         *self.provider.write().unwrap() = Some(provider);
     }
 
@@ -9199,19 +9355,19 @@ impl Engine {
     /// discovered overlay, then a fresh re-read of the config from disk (a
     /// `domain add` only ever edits the file, never this in-memory snapshot).
     fn domain_entry(&self, name: &str) -> Result<DomainEntry> {
+        self.find_domain_entry(name)
+            .ok_or_else(|| self.unknown_domain_error(name, self.known_domain_names()))
+    }
+
+    /// [`Engine::domain_entry`] without the error for an unknown name.
+    fn find_domain_entry(&self, name: &str) -> Option<DomainEntry> {
         if let Some(entry) = self.config.read().unwrap().domains.get(name) {
-            return Ok(entry.clone());
+            return Some(entry.clone());
         }
         if let Some(entry) = self.discovered_domains.read().unwrap().get(name) {
-            return Ok(entry.clone());
+            return Some(entry.clone());
         }
-        if let Some(entry) = self.refresh_domain(name) {
-            return Ok(entry);
-        }
-        Err(EngineError::UnknownDomain {
-            domain: name.to_string(),
-            registered: self.known_domain_names(),
-        })
+        self.refresh_domain(name)
     }
 
     /// [`Engine::domain_entry`] for a scoped read: a domain the caller may not
@@ -9225,12 +9381,8 @@ impl Engine {
         if hidden.contains(name) {
             return Err(self.unknown_domain(name, hidden));
         }
-        match self.domain_entry(name) {
-            Err(EngineError::UnknownDomain { domain, .. }) => {
-                Err(self.unknown_domain(&domain, hidden))
-            }
-            other => other,
-        }
+        self.find_domain_entry(name)
+            .ok_or_else(|| self.unknown_domain(name, hidden))
     }
 
     /// The [`EngineError::UnknownDomain`] a scoped caller gets: the registered
@@ -9238,38 +9390,50 @@ impl Engine {
     /// name nobody ever registered produce the same bytes, which is the point -
     /// existence is the secret being kept.
     fn unknown_domain(&self, name: &str, hidden: &HashSet<String>) -> EngineError {
+        let registered = self
+            .known_domain_names()
+            .into_iter()
+            .filter(|known| !hidden.contains(known))
+            .collect();
+        self.unknown_domain_error(name, registered)
+    }
+
+    /// The one place this engine builds an [`EngineError::UnknownDomain`].
+    /// The machine owner is told which config file the name was looked up in,
+    /// and why it cannot be read when it cannot; the file is read once more
+    /// for that. Everybody else, and an unattended run, gets the error without
+    /// it and without that read, so neither the text nor the time tells them
+    /// anything ([`crate::owner_call`]). In document mode the file does not
+    /// decide, so it is not named.
+    fn unknown_domain_error(&self, name: &str, registered: Vec<String>) -> EngineError {
         EngineError::UnknownDomain {
             domain: name.to_string(),
-            registered: self
-                .known_domain_names()
-                .into_iter()
-                .filter(|known| !hidden.contains(known))
-                .collect(),
+            registered,
+            config: self.config_note(),
         }
     }
 
-    /// Re-read the global config from disk looking for a domain registered
-    /// after this engine started. A hit is cached in `discovered_domains` and,
-    /// for a file domain on the daemon, reported over `watch_tx` so the watcher
-    /// starts watching its root without a restart. A virtual domain has no root,
-    /// so it is cached but never watched.
-    fn refresh_domain(&self, name: &str) -> Option<DomainEntry> {
-        let fresh = self.reread_config()?;
-        let entry = fresh.domains.get(name)?.clone();
-        // Before the domain is served: kept texts left under its name
-        // belong to an earlier domain of that name.
-        self.set_aside_kept_for_discovered(name);
-        self.discovered_domains
-            .write()
-            .unwrap()
-            .insert(name.to_string(), entry.clone());
-        self.mark_names_stale();
-        if let Some(tx) = &self.watch_tx
-            && let Some(root) = entry.file_path()
-            && !entry.is_virtual()
-        {
-            let _ = tx.send(WatchEvent::Add(name.to_string(), root));
+    fn config_note(&self) -> Option<ConfigNote> {
+        if !crate::owner_call::may_name_files() || self.config_in_document() {
+            return None;
         }
+        let path = self.config_file_path()?;
+        Some(match self.config_reader.read(&path) {
+            Ok(ConfigFile::Read(_)) => ConfigNote::Read(path),
+            Ok(ConfigFile::Missing) => ConfigNote::Missing(path),
+            Err(error) => ConfigNote::Unreadable(error),
+        })
+    }
+
+    /// Re-read the global config from disk looking for a domain registered
+    /// after this engine started. A hit is served from now on and, for a file
+    /// domain on the daemon, watched ([`Engine::take_in`]). `None` when the
+    /// file could not be read, too: the name is not found, the log has the
+    /// reason, and [`Engine::unknown_domain_error`] tells the machine owner.
+    fn refresh_domain(&self, name: &str) -> Option<DomainEntry> {
+        let fresh = self.reread_config().ok()?;
+        let entry = fresh.domains.get(name)?.clone();
+        self.take_in(name, &entry, true);
         Some(entry)
     }
 
@@ -9277,18 +9441,26 @@ impl Engine {
     /// engine persists to (its `--config` override, else the default global
     /// path) with the environment overlay layered back on, so a post-startup
     /// re-read sees what a fresh load would, environment overrides included.
-    /// `None` when the path cannot be resolved or the file cannot be read.
+    /// No file is the overlay over the default configuration.
+    ///
+    /// An error says that the file is there and cannot be read, and why; it is
+    /// in the log already ([`ConfigReader`]). When the path cannot be resolved
+    /// at all (no home folder) there is no file to speak of, so the answer is
+    /// the configuration in memory: no further registrations and no error.
     ///
     /// Shared by [`Engine::refresh_domain`], which caches what it finds and
     /// arms a watch for it, and [`Engine::diagnostic_file_domains`], which
     /// deliberately does neither. Keep the two together: they read the same
     /// file the same way and only differ in what they do with the answer.
-    fn reread_config(&self) -> Option<GlobalConfig> {
+    fn reread_config(&self) -> std::result::Result<GlobalConfig, ConfigReadError> {
         if self.config_in_document() {
             // The document lives in memory; nothing else writes it.
-            return Some(self.config());
+            return Ok(self.config());
         }
-        reread_config_at(self.config_file_path(), &self.overlay)
+        match self.config_file_path() {
+            Some(path) => reread_config_at(&self.config_reader, &path, &self.overlay),
+            None => Ok(self.config()),
+        }
     }
 
     /// The `--config` override this engine started with, `None` for the
@@ -9321,7 +9493,7 @@ impl Engine {
     /// run inside an app package, whose own read of the config file can
     /// open the package's private copy.
     pub fn routing_config(&self) -> (GlobalConfig, Vec<String>) {
-        let mut cfg = self.reread_config().unwrap_or_else(|| self.config());
+        let mut cfg = self.reread_config().unwrap_or_else(|_| self.config());
         cfg.domains = self.registered_domain_entries();
         cfg.database = None;
         let env = self
@@ -9436,11 +9608,14 @@ impl Drop for PendingAnnouncements<'_> {
     }
 }
 
-/// [`Engine::reread_config`] over its two inputs, so the read can run where the
+/// [`Engine::reread_config`] over its inputs, so the read can run where the
 /// engine cannot be borrowed (the blocking pool).
-fn reread_config_at(path: Option<PathBuf>, overlay: &EnvOverlay) -> Option<GlobalConfig> {
-    let file = overlay::load_file(&path?).ok()?;
-    Some(overlay.apply(&file))
+fn reread_config_at(
+    reader: &ConfigReader,
+    path: &Path,
+    overlay: &EnvOverlay,
+) -> std::result::Result<GlobalConfig, ConfigReadError> {
+    Ok(overlay.apply(&reader.read(path)?.into_config()))
 }
 
 /// [`Engine::registered_domain_entries`] over its three tiers: the startup
@@ -9478,7 +9653,9 @@ impl Engine {
     /// behind the reader's back. A diagnosis only reads.
     fn diagnostic_file_domains(&self, only: Option<&str>) -> Result<Vec<(String, PathBuf)>> {
         let mut targets = self.sync_targets(None)?;
-        let fresh = self.reread_config();
+        // A file that cannot be read adds nothing: the diagnosis covers what
+        // this engine knows.
+        let fresh = self.reread_config().ok();
         if let Some(fresh) = &fresh {
             for (name, entry) in &fresh.domains {
                 if targets.iter().any(|(n, _)| n == name) {
@@ -9493,10 +9670,7 @@ impl Engine {
             let registered = self.known_domain_names().iter().any(|n| n == name)
                 || fresh.is_some_and(|c| c.domains.contains_key(name));
             if !registered {
-                return Err(EngineError::UnknownDomain {
-                    domain: name.to_string(),
-                    registered: self.known_domain_names(),
-                });
+                return Err(self.unknown_domain_error(name, self.known_domain_names()));
             }
             targets.retain(|(n, _)| n == name);
         }
@@ -9539,16 +9713,16 @@ impl Engine {
     /// nothing found here is cached or watched.
     ///
     /// **This is what a listing iterates.** The CLI's `domain add` registers a
-    /// domain by editing the config file from another process and, with a
-    /// daemon running, only asks it to sync the new name; the daemon's
-    /// snapshot never learns of it. A listing drawn from the snapshot alone
+    /// domain by editing the config file from another process, and a daemon
+    /// that runs takes it in at its next look ([`Engine::look_at_config`]),
+    /// never into its snapshot. A listing drawn from the snapshot alone
     /// therefore omitted a domain every named verb resolved and every search
     /// hit, until the daemon restarted - which is what Fluid's home screen and
     /// the `list_domains` tool showed a user who had just added one.
     fn registered_domain_entries(&self) -> IndexMap<String, DomainEntry> {
         let snapshot = self.config.read().unwrap().domains.clone();
         let discovered = self.discovered_domains.read().unwrap().clone();
-        union_registrations(snapshot, &discovered, self.reread_config())
+        union_registrations(snapshot, &discovered, self.reread_config().ok())
     }
 
     /// [`Engine::registered_domain_names`] for the one caller that may not
@@ -9562,10 +9736,11 @@ impl Engine {
     /// that anything is absent from it - and a file that is not there at all
     /// is indistinguishable from one in which every domain was just removed.
     /// So a missing file is `None` here as surely as an unparseable one, even
-    /// though [`overlay::load_file`] reads a missing file as an empty
-    /// configuration (which is the right answer for every other caller: an
-    /// installation configured entirely by environment variables has no file
-    /// and is not misconfigured).
+    /// though every other reader ([`overlay::load_file`] at the start,
+    /// [`ConfigReader`] after it) takes a missing file for an empty
+    /// configuration (which is right for them: an installation configured
+    /// entirely by environment variables has no file and is not
+    /// misconfigured).
     ///
     /// Still the union of all three tiers, never the file alone: the file is
     /// not a superset of the startup snapshot, and a domain registered in the
@@ -9602,28 +9777,24 @@ impl Engine {
         self.known_domain_names_where(|_| true)
     }
 
-    /// The names of [`Engine::known_domain_names`] that `keep` accepts: the
-    /// one place that reads its two tiers, so [`Engine::knows_domain`] can
-    /// never disagree with it.
+    /// The names of [`Engine::known_domain_names`] that `keep` accepts, each
+    /// once: a settings change can bring a discovered domain into the snapshot
+    /// as well. The one place that reads the two tiers, so
+    /// [`Engine::knows_domain`] can never disagree with it.
     fn known_domain_names_where(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .config
-            .read()
-            .unwrap()
+        let config = self.config.read().unwrap();
+        let discovered = self.discovered_domains.read().unwrap();
+        config
             .domains
             .keys()
+            .chain(
+                discovered
+                    .keys()
+                    .filter(|name| !config.domains.contains_key(*name)),
+            )
             .filter(|name| keep(name))
             .cloned()
-            .collect();
-        names.extend(
-            self.discovered_domains
-                .read()
-                .unwrap()
-                .keys()
-                .filter(|name| keep(name))
-                .cloned(),
-        );
-        names
+            .collect()
     }
 
     /// Forget a domain removed by `domain remove` while this engine is live:
@@ -9643,14 +9814,18 @@ impl Engine {
         self.backup_failures.forget(name);
         self.host_renew_failures.forget(name);
         self.coedit_save_failures.forget(name);
+        self.team_record_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
+        self.digest_memories.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
         self.discovered_domains.write().unwrap().remove(name);
         self.mark_names_stale();
         if let Some(tx) = &self.watch_tx {
             let _ = tx.send(WatchEvent::Remove(name.to_string()));
         }
+        // Last: a look that hears of it finds everything above done.
+        self.note_freed_name(name);
     }
 
     /// Resolve an identifier to a descriptor and the content source to read
@@ -10162,6 +10337,104 @@ mod domain_lookup_tests {
             "no engram 'eng/Guide' in domain 'eng'. An identifier without crystalline:// is domain-relative - retry with 'Guide'"
         );
     }
+
+    fn unknown(config: Option<ConfigNote>) -> EngineError {
+        EngineError::UnknownDomain {
+            domain: "x".into(),
+            registered: vec!["eng".into(), "ideas".into()],
+            config,
+        }
+    }
+
+    #[test]
+    fn an_unknown_domain_says_what_the_config_file_says_to_it() {
+        let path = PathBuf::from("/srv/config.yaml");
+        let plain = "domain 'x' not registered; registered: [eng, ideas]";
+        let unreadable = ConfigNote::Unreadable(ConfigReadError {
+            path: path.clone(),
+            reason: "it is not a file".into(),
+        });
+        for (config, text) in [
+            (None, plain.to_string()),
+            (
+                Some(ConfigNote::Read(path.clone())),
+                format!("{plain}; config file: /srv/config.yaml"),
+            ),
+            (
+                Some(ConfigNote::Missing(path)),
+                format!("{plain}; config file: /srv/config.yaml (does not exist)"),
+            ),
+            (
+                Some(unreadable),
+                "domain 'x' cannot be looked up: the config file /srv/config.yaml cannot be \
+                 read: it is not a file; known domains: [eng, ideas]"
+                    .to_string(),
+            ),
+        ] {
+            let error = unknown(config);
+            assert_eq!(error.to_string(), text);
+            assert_eq!(error.text_to_keep(), plain, "nothing of it is kept");
+        }
+    }
+
+    /// Every lookup of the engine names the file to the owner, and to nobody
+    /// else. Without a file it says that there is none.
+    #[tokio::test]
+    async fn a_lookup_names_the_config_file_to_the_owner_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            Some(path.clone()),
+        )
+        .with_state_dir(tmp.path().join("state"));
+        let nobody = HashSet::new();
+        let lookups = || {
+            [
+                engine.domain_entry("x").map(drop),
+                engine.domain_entry_scoped("x", &nobody).map(drop),
+                engine.diagnostic_file_domains(Some("x")).map(drop),
+            ]
+            .map(|answer| answer.unwrap_err().to_string())
+        };
+        let plain = "domain 'x' not registered; registered: []";
+
+        assert_eq!(lookups(), [plain; 3]);
+        let missing = format!("{plain}; config file: {} (does not exist)", path.display());
+        let said = crate::owner_call::within(async { lookups() }).await;
+        assert_eq!(said, [missing.as_str(); 3]);
+
+        std::fs::write(&path, "domains: {}\n").unwrap();
+        assert_eq!(lookups(), [plain; 3]);
+        let read = format!("{plain}; config file: {}", path.display());
+        let said = crate::owner_call::within(async { lookups() }).await;
+        assert_eq!(said, [read.as_str(); 3]);
+    }
+
+    /// The error of a failed restore is kept and read by an admin over HTTP
+    /// later, whoever's call it failed in.
+    #[tokio::test]
+    async fn a_kept_restore_error_does_not_name_the_config_file() {
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            GlobalConfig::default(),
+            None,
+            None,
+        );
+        let failed = unknown(Some(ConfigNote::Read(PathBuf::from("/srv/config.yaml"))));
+        engine.settle_restore_attempt("x", &Err(failed), std::time::Instant::now());
+        let kept = engine.reflection_restore_progress("x").to_string();
+        assert!(kept.contains("not registered"), "{kept}");
+        assert!(!kept.contains("/srv/config.yaml"), "{kept}");
+    }
 }
 
 // The `impl Engine` sections, one file each; FILES in the split script
@@ -10179,6 +10452,8 @@ mod backup_editors;
 pub use backup_editors::DisplayNames;
 mod close_folders;
 pub use close_folders::FolderProbe;
+mod config_look;
+pub use config_look::{ConfigLook, RemovalStep};
 mod configure;
 mod content_frontmatter;
 mod context;
@@ -11023,6 +11298,7 @@ pub fn set_domain_provision(
         return Err(EngineError::UnknownDomain {
             domain: name.to_string(),
             registered: file.domains.keys().cloned().collect(),
+            config: None,
         });
     };
     if entry.is_virtual() {
@@ -11299,7 +11575,7 @@ pub async fn open_standalone(
 /// fence), which this crate does not know about.
 pub async fn open_standalone_with_store(
     loaded: LoadedConfig,
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     want_embeddings: bool,
 ) -> anyhow::Result<Engine> {
     // A configuration document the caller attached is where this engine
@@ -11387,6 +11663,15 @@ pub async fn open_standalone_with_store(
         }
     }
     Ok(engine)
+}
+
+/// The name of the configured embedding provider, `local` without a block.
+fn configured_provider(config: &GlobalConfig) -> String {
+    config
+        .embeddings
+        .as_ref()
+        .map(|e| e.provider.trim().to_string())
+        .unwrap_or_else(|| "local".to_string())
 }
 
 /// Build the configured embedding provider, tolerating failure (the daemon logs
@@ -11634,7 +11919,7 @@ pub const REFUSED_ANONYMOUS_WALK: &str = "this process does not sync file domain
 /// A host lock a command without a daemon claimed, kept until the process
 /// gives it back ([`release_command_locks_everywhere`]).
 struct CommandLease {
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     domain: DomainId,
     instance_id: String,
     lease: crystalline_index::HostLease,
@@ -11650,7 +11935,7 @@ static COMMAND_LEASES: std::sync::Mutex<Vec<CommandLease>> = std::sync::Mutex::n
 /// of the process end's give-back. Not for production code.
 #[doc(hidden)]
 pub fn note_command_lock(
-    store: Arc<Mutex<dyn Store>>,
+    store: Arc<StoreLock<dyn Store>>,
     domain: DomainId,
     instance_id: &str,
     lease: crystalline_index::HostLease,
@@ -12244,6 +12529,23 @@ pub(crate) fn text_read_error(abs: &Path, source: std::io::Error) -> EngineError
     }
 }
 
+/// The error of a write to `tmp`, the temporary file beside `abs`. It names
+/// `abs`, the file the caller asked for: the temporary name is new at every
+/// try, so it would tell the reader nothing and make each repeat of one
+/// failure look like another one. The log keeps the temporary name.
+fn temp_io_error(abs: &Path, tmp: &Path, source: std::io::Error) -> EngineError {
+    tracing::debug!(
+        path = %abs.display(),
+        temp = %tmp.display(),
+        error = %source,
+        "writing the temporary file failed"
+    );
+    EngineError::Io {
+        path: abs.display().to_string(),
+        source,
+    }
+}
+
 /// Write an engram, a MANIFEST or any other domain text file: always as UTF-8
 /// with LF line endings, the whole file, whatever the text it was given held.
 /// Attachments, whose bytes are never text to convert, go through
@@ -12261,20 +12563,14 @@ fn write_file_keeping_modified(
     modified: std::time::SystemTime,
 ) -> Result<()> {
     let tmp = crystalline_core::path::hidden_temp_path(abs, "tmp");
-    let file = std::fs::File::create(&tmp).map_err(|source| EngineError::Io {
-        path: tmp.display().to_string(),
-        source,
-    })?;
+    let file = std::fs::File::create(&tmp).map_err(|source| temp_io_error(abs, &tmp, source))?;
     let written =
         std::io::Write::write_all(&mut &file, crystalline_core::to_lf(contents).as_bytes())
             .and_then(|()| file.set_modified(modified));
     drop(file);
     if let Err(source) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(EngineError::Io {
-            path: tmp.display().to_string(),
-            source,
-        });
+        return Err(temp_io_error(abs, &tmp, source));
     }
     std::fs::rename(&tmp, abs).map_err(|source| EngineError::Io {
         path: abs.display().to_string(),
@@ -12296,10 +12592,7 @@ fn write_bytes(abs: &Path, contents: &[u8]) -> Result<()> {
     // writes to one file inside one process apart: the pid alone would give
     // both the same temp path and they would interleave their bytes there.
     let tmp = crystalline_core::path::hidden_temp_path(abs, "tmp");
-    std::fs::write(&tmp, contents).map_err(|source| EngineError::Io {
-        path: tmp.display().to_string(),
-        source,
-    })?;
+    std::fs::write(&tmp, contents).map_err(|source| temp_io_error(abs, &tmp, source))?;
     std::fs::rename(&tmp, abs).map_err(|source| EngineError::Io {
         path: abs.display().to_string(),
         source,
@@ -14371,7 +14664,7 @@ mod lock_tests {
                 DomainEntry::file(format!("/roots/{name}")),
             );
         }
-        Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
     }
 
     /// The single-domain origin operations take a caller-supplied name, so an
@@ -14607,7 +14900,12 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(root));
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
         engine
     }
@@ -14756,7 +15054,7 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(&root));
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
             .with_instance_id("inst-a".to_string());
         engine.sync(None).await.unwrap();
         assert!(engine.hosted.read().unwrap().contains_key("eng"));
@@ -15424,7 +15722,12 @@ mod lock_tests {
         config
             .domains
             .insert("eng".to_string(), DomainEntry::file(&root));
-        let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
+        let engine = Arc::new(Engine::new(
+            Arc::new(StoreLock::new(store)),
+            config,
+            None,
+            None,
+        ));
         engine.sync(None).await.unwrap();
 
         let abs = root.join("alpha.md");
@@ -15595,7 +15898,7 @@ mod share_actor_tests {
             ..GlobalConfig::default()
         };
         Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             config,
             None,
             Some(tmp.path().join("config.yaml")),
@@ -15660,7 +15963,7 @@ mod share_actor_tests {
         )])
         .unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap())),
             GlobalConfig::default(),
             None,
             Some(tmp.path().join("config.yaml")),
@@ -16724,7 +17027,7 @@ mod announce_tests {
     async fn pending_announcements_are_made_on_an_early_return() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16754,7 +17057,7 @@ mod announce_tests {
     async fn a_listing_in_a_report_is_dropped_and_the_rest_is_announced() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16792,7 +17095,7 @@ mod announce_tests {
     async fn thirty_two_paths_announce_each_and_thirty_three_collapse() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16823,7 +17126,7 @@ mod announce_tests {
     async fn a_large_batch_of_draft_drops_collapses_to_one_domain_event() {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -16870,7 +17173,7 @@ mod hidden_copy_tests {
         config
             .domains
             .insert("notes".to_string(), DomainEntry::file(root));
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None);
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None);
         let remote = dir.join("remote");
         crystalline_remote::update_sources(&remote, |file| {
             file.upsert(SourceRecord {
@@ -16956,7 +17259,7 @@ mod manifest_skill_tests {
             .domains
             .insert("notes".to_string(), DomainEntry::file(root.clone()));
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
             .with_state_dir(tmp.path().join("state"));
         engine.sync(Some("notes")).await.unwrap();
         let view = DomainView::for_actor(&engine, "notes", &HashSet::new(), "ada").unwrap();
@@ -17014,7 +17317,7 @@ mod pending_cache_tests {
         std::fs::write(root.join("MANIFEST.md"), "---\ntitle: eng\n---\n").unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -17072,7 +17375,7 @@ mod pending_cache_tests {
         std::fs::write(root.join("MANIFEST.md"), "---\ntitle: eng\n---\n").unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Engine::new(
-            Arc::new(Mutex::new(store)),
+            Arc::new(StoreLock::new(store)),
             GlobalConfig::default(),
             None,
             None,
@@ -17138,8 +17441,13 @@ mod pending_cache_tests {
         let cfg = GlobalConfig::default();
         let config_path = tmp.path().join("config.yaml");
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-        let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-            .with_state_dir(tmp.path().join("state"));
+        let engine = Engine::new(
+            Arc::new(StoreLock::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_state_dir(tmp.path().join("state"));
         engine.pending_cache.lock().unwrap().insert(
             "gone".to_string(),
             entry(&root, false, std::time::Duration::ZERO),

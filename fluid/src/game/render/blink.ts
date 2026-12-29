@@ -7,11 +7,12 @@
  * that bank in its flag (`FLAG.blink + group`, `blinkFlag` in
  * `geometry.ts`). The shader reads the light's gain from one uniform array,
  * `uBlink[slot * BLINK_GROUPS + group]`, and multiplies only its signal
- * formula by it (and by `uGain`, as every exit is). There are seven banks
+ * formula by it (and by `uGain`, as every exit is). There are eight banks
  * of eight groups:
  *
- * - `steady` (slot 0): every group at 1. The static room, the movers and
- *   the props all read slot 0, so they are unchanged.
+ * - `steady` (slot 0): every group at 1. The static room and the steady
+ *   props read slot 0, so they are unchanged. A mover carries its own slot
+ *   (`Mover.bank`), 0 for every mover but a lit blade.
  * - `breathe`: the classic glow special at level 255, one cycle recorded once
  *   from `createLights` (`GLOW_CYCLE`); each group reads it at its own
  *   seeded phase, since the glow itself draws no random numbers and would
@@ -28,10 +29,15 @@
  *   level: a light that breathes softly and never dims far, for a glow set
  *   just under the bloom threshold that must still read lit at its lowest
  *   (the console room's glowing roundels, 2.6e C26).
+ * - `gravity`: the gravity console's own (`GRAVITY_GROUP`). It is the one
+ *   bank with a state: `setGravity` says whether 300G is on. The readout's
+ *   digits are steady, on or off; the lamps strobe as groups 1 and 2 of
+ *   `status` do, the red one steady while 300G is on.
  *
  * A low group reads `BLINK_LOW`, a lit one 1; the special-driven banks
  * move between their special's low level and 255, divided by 255, and
- * never below `BLINK_LOW`.
+ * never below `BLINK_LOW`. Only a digit of the gravity readout that is not
+ * shown is 0.
  *
  * Like the light specials (`lights.ts`), all of this runs on the CPU once
  * per 35 Hz tick, counted in ticks and seeded by names, so the
@@ -53,6 +59,7 @@ export const BLINK_BANKS = [
   "swap",
   "chase",
   "soft",
+  "gravity",
 ] as const;
 /** One bank's name. */
 export type BlinkBank = (typeof BLINK_BANKS)[number];
@@ -74,6 +81,19 @@ export const CHASE_TICS = 5;
  * a light on it never falls more than a tenth under its peak.
  */
 export const SOFT_FLOOR = 0.9;
+
+/**
+ * The groups of the gravity bank: the pixels both readouts light, the ones
+ * only `1G` does and the ones only `300G` does, then the green lamp and the
+ * red one.
+ */
+export const GRAVITY_GROUP = {
+  both: 0,
+  rest: 1,
+  on: 2,
+  green: 3,
+  red: 4,
+} as const;
 
 /**
  * The light special behind each bank run as light zones: the strobe and the
@@ -125,6 +145,8 @@ export function bankSlot(bank: BlinkBank): number {
 export interface BlinkState {
   readonly gains: Float32Array;
   tick(): void;
+  /** Says whether 300G is on; the gravity bank shows it at once. */
+  setGravity(on: boolean): void;
 }
 
 /**
@@ -132,7 +154,8 @@ export interface BlinkState {
  * the phase `seedFor("blink", "breathe", group)` gives it; the status and
  * twinkle banks as light zones of level 255, one per group, each with its
  * own seed (so the groups of a bank are out of step), run by
- * `createLights`; the swap and chase banks counted from the ticks.
+ * `createLights`; the swap and chase banks counted from the ticks; the
+ * gravity bank at rest until `setGravity`.
  */
 export function createBlink(): BlinkState {
   const gains = new Float32Array(BLINK_CHANNELS).fill(1);
@@ -142,6 +165,8 @@ export function createBlink(): BlinkState {
   const swap = base("swap");
   const chase = base("chase");
   const soft = base("soft");
+  const status = base("status");
+  const gravity = base("gravity");
   const phases = Array.from(
     { length: BLINK_GROUPS },
     (_, g) => seedFor("blink", "breathe", g) % GLOW_CYCLE.length,
@@ -163,6 +188,17 @@ export function createBlink(): BlinkState {
   );
   const lights = createLights(zones);
   let ticks = 0;
+  let heavy = false;
+  /** The gravity bank, from the status bank's strobes: call it after them. */
+  const fillGravity = () => {
+    const set = (group: number, gain: number) => {
+      gains[gravity + group] = gain;
+    };
+    set(GRAVITY_GROUP.rest, heavy ? 0 : 1);
+    set(GRAVITY_GROUP.on, heavy ? 1 : 0);
+    set(GRAVITY_GROUP.green, gains[status + 1] ?? 1);
+    set(GRAVITY_GROUP.red, heavy ? 1 : (gains[status + 2] ?? 1));
+  };
   const fill = () => {
     // The classic flicker and strobe low level is round(0.15 * 255) = 38,
     // and 38 / 255 is 0.149, a hair under BLINK_LOW: every special's gain is
@@ -187,6 +223,7 @@ export function createBlink(): BlinkState {
       gains[swap + g] = g < BLINK_GROUPS / 2 === first ? 1 : BLINK_LOW;
       gains[chase + g] = g === lit ? 1 : BLINK_LOW;
     }
+    fillGravity();
   };
   fill();
   return {
@@ -195,6 +232,10 @@ export function createBlink(): BlinkState {
       ticks++;
       lights.tick();
       fill();
+    },
+    setGravity(on) {
+      heavy = on;
+      fillGravity();
     },
   };
 }

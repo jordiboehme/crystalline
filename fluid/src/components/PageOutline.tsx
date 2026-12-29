@@ -5,10 +5,11 @@
  */
 
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useActiveHeading } from "../useActiveHeading";
 import { worthAnOutline } from "../useBodyHeadings";
+import { focusSection, landOn } from "../useHashTarget";
 import { FOCUS_RING, RAIL_LABEL } from "./primitives";
 
 export interface OutlineHeading {
@@ -34,6 +35,21 @@ export function PageOutline({
     id: string;
     at: string | null;
   } | null>(null);
+  // In a drawer or a sheet the focus can leave only when it has closed, which
+  // takes this outline away. Closing hands the focus back to its button in a
+  // timer of its own, and this one comes after it.
+  const afterClose = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      const id = afterClose.current;
+      if (id !== null) {
+        setTimeout(() => {
+          focusSection(document.getElementById(id));
+        });
+      }
+    },
+    [],
+  );
   if (!worthAnOutline(headings)) {
     return null;
   }
@@ -55,7 +71,12 @@ export function PageOutline({
                 const target = document.getElementById(heading.id);
                 if (target) {
                   event.preventDefault();
-                  target.scrollIntoView({ block: "start" });
+                  landOn(heading.id, target.closest("article"));
+                  if (event.currentTarget.closest("[role=dialog]")) {
+                    afterClose.current = heading.id;
+                  } else {
+                    focusSection(target);
+                  }
                   setPicked({ id: heading.id, at: active });
                 }
                 onNavigate?.();

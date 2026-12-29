@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use crystalline_core::automation::{ModelUsage, read_usage};
 pub use crystalline_core::config::DomainKind;
+use crystalline_core::metrics::PoolUse;
 use crystalline_core::time::Day;
 use crystalline_core::{Engram, slugify};
 use serde::{Deserialize, Serialize};
@@ -220,6 +222,14 @@ pub(crate) enum ReferenceCandidates<'a> {
     /// without the base fallback that is already stored in `to_id`.
     DraftsOnly { screen: &'a str },
 }
+
+/// The domains with a base row at `MANIFEST.md`, behind
+/// [`ReadStore::domains_with_manifest`]. It binds nothing, so both backends run
+/// the same text; the methods sort the names, whatever the collation. A probe
+/// per domain and not a join: turso walks every engram for the join.
+#[doc(hidden)]
+pub const DOMAINS_WITH_MANIFEST_SQL: &str = "SELECT d.name FROM domain d WHERE EXISTS \
+     (SELECT 1 FROM engram e WHERE e.domain_id=d.id AND e.path='MANIFEST.md' AND e.actor = '')";
 
 /// The resolve pass over one reference table: bind every row whose `to_id` is
 /// still NULL to the engram its bracket text names.
@@ -2536,6 +2546,61 @@ pub struct AutomationRun {
     /// run recorded without one, which counts as transient.
     #[serde(default)]
     pub failure_kind: Option<String>,
+    /// What the run used, one entry per model, the model ids cleaned; empty
+    /// for a run that reported none and for one from before 0.42.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<ModelUsage>,
+}
+
+/// What a run used as its row keeps it (`automation_run.model_usage`): the
+/// list as JSON text, `None` for none.
+pub(crate) fn usage_to_cell(usage: &[ModelUsage]) -> Result<Option<String>> {
+    if usage.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(usage)?))
+}
+
+/// [`usage_to_cell`] read back, field by field as a report is: a cell that
+/// does not read costs only itself, never the run.
+pub(crate) fn usage_from_cell(cell: Option<String>) -> Vec<ModelUsage> {
+    cell.and_then(|text| serde_json::from_str(&text).ok())
+        .map(|value| read_usage(&value).0)
+        .unwrap_or_default()
+}
+
+/// Records two runs like `old` beside it, one that used something and one
+/// that used nothing, and reads them back: the shared half of both backends'
+/// migration tests.
+#[cfg(test)]
+pub(crate) async fn usage_cell_cases(store: &dyn Store, domain: DomainId, old: &AutomationRun) {
+    let used = AutomationRun {
+        summary: "used".to_string(),
+        usage: vec![ModelUsage {
+            model: "m".to_string(),
+            input: Some(u64::MAX),
+            output: Some(0),
+            cache_read: None,
+            cache_write: None,
+            cost_microusd: Some(12_346),
+            billing: None,
+        }],
+        ..old.clone()
+    };
+    let nothing = AutomationRun {
+        summary: "nothing".to_string(),
+        ..old.clone()
+    };
+    for run in [&used, &nothing] {
+        store
+            .record_automation_run(domain, "reflect", run, 50)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.automation_runs(domain, "reflect", 50).await.unwrap(),
+        [nothing, used, old.clone()]
+    );
 }
 
 /// The rows of a file domain that the last complete walk did not see on
@@ -3577,6 +3642,11 @@ pub trait ReadStore: Send + Sync {
     /// every read, and a domain name is all it wants.
     async fn domain_names(&self) -> Result<Vec<String>>;
 
+    /// The names of the domains whose shared rows hold a `MANIFEST.md`, sorted.
+    /// A MANIFEST that stands only in somebody's draft does not count, as
+    /// [`ReadStore::domain_stats`] does not count that draft either.
+    async fn domains_with_manifest(&self) -> Result<Vec<String>>;
+
     /// The vocabulary in use: tag, observation-category, relation-type, engram
     /// `type` and engram `status` usage counts, for one domain or (when
     /// `domain` is `None`) across every domain.
@@ -3774,7 +3844,7 @@ pub trait Store: ReadStore {
     /// no row, is [`crate::IndexError::Invalid`] and changes nothing.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn replace_domain_spellings(
         &self,
         spellings: &[(String, DomainId)],
@@ -3786,7 +3856,7 @@ pub trait Store: ReadStore {
     /// were bound and are not any more.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`]. The resolve passes that follow it are the caller's
+    /// [`Tx::commit`]. The resolve passes that follow it are the caller's
     /// to wrap, as [`crate::resolve_forward_refs`] does.
     async fn reset_references_to_spellings(&self, spellings: &[String]) -> Result<u64>;
 
@@ -3800,7 +3870,7 @@ pub trait Store: ReadStore {
     /// just registered, which holds no drafts and no tombstones yet.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn resolve_references_to_spellings(&self, spellings: &[String]) -> Result<u64>;
 
     /// Bind the pending relation and link rows in every domain but `domain`
@@ -3813,7 +3883,7 @@ pub trait Store: ReadStore {
     /// answers to.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn resolve_references_to(
         &self,
         domain: DomainId,
@@ -3843,7 +3913,7 @@ pub trait Store: ReadStore {
     /// [`crate::IndexError::Constraint`] naming both.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn rename_domain_row(&self, old: &str, new: &str) -> Result<()>;
 
     /// Drop the domain row named `name` when it holds nothing: no engram row
@@ -3860,7 +3930,7 @@ pub trait Store: ReadStore {
     /// guarantees that nothing with content is ever dropped.
     ///
     /// Opens its own transaction: never call it between [`Store::begin`] and
-    /// [`Store::commit`].
+    /// [`Tx::commit`].
     async fn drop_empty_domain_row(&self, name: &str) -> Result<bool>;
 
     /// Insert or update one engram, replacing its observations, relations, links
@@ -4615,14 +4685,20 @@ pub struct TxKey(());
 pub struct Tx<'a> {
     store: &'a dyn Store,
     settled: bool,
+    /// The use of the connection, measured until this guard is gone; what a
+    /// dropped guard still has to roll back is not part of it. `None` while
+    /// metrics are off.
+    _used: Option<PoolUse>,
 }
 
 impl<'a> Tx<'a> {
-    /// The guard over a transaction `store` has just opened.
-    pub(crate) fn new(store: &'a dyn Store) -> Tx<'a> {
+    /// The guard over a transaction `store` has just opened. `used` is the
+    /// use of its connection, which ends with the guard.
+    pub(crate) fn new(store: &'a dyn Store, used: Option<PoolUse>) -> Tx<'a> {
         Tx {
             store,
             settled: false,
+            _used: used,
         }
     }
 

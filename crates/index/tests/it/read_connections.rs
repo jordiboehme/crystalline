@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use crystalline_index::{DomainKind, ReadStore, Store, TursoStore};
 
+use crate::db_metrics::{WAIT, record_all};
+
 /// How long a reader may take beside an open write transaction before the
 /// test calls it waiting.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -227,4 +229,180 @@ async fn a_cancelled_postgres_read_does_not_stall_the_only_reader() {
         .expect("the next read does not wait for a leaked transaction")
         .unwrap();
     assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+}
+
+/// How `connections` shows a pool.
+fn counted(pool: &str, idle: u32, used: u32) -> [(String, u32); 2] {
+    [
+        (format!("{pool} idle"), idle),
+        (format!("{pool} used"), used),
+    ]
+}
+
+#[tokio::test]
+async fn a_turso_read_is_one_wait_and_one_use() {
+    let recording = record_all();
+    let dir = tempfile::tempdir().unwrap();
+    let store = TursoStore::open_with_readers(&dir.path().join("index.db"), 2)
+        .await
+        .unwrap();
+    let reader = store.read_pool().unwrap();
+    reader.domain_names().await.unwrap();
+    reader.domain_names().await.unwrap();
+    assert_eq!(recording.uses(2).await, ["read turso"; 2]);
+    assert_eq!(recording.pools(WAIT), ["read turso"; 2]);
+}
+
+/// Also while somebody still holds the readers.
+#[tokio::test]
+async fn a_closed_store_is_no_longer_counted() {
+    let recording = record_all();
+    let dir = tempfile::tempdir().unwrap();
+    let store = TursoStore::open_with_readers(&dir.path().join("index.db"), 2)
+        .await
+        .unwrap();
+    assert_eq!(recording.connections(), counted("read turso", 2, 0));
+    let reader = store.read_pool().unwrap();
+    std::mem::drop(store);
+    assert_eq!(recording.connections(), []);
+    std::mem::drop(reader);
+    assert_eq!(recording.connections(), []);
+}
+
+#[tokio::test]
+async fn a_store_opened_with_metrics_off_is_not_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = TursoStore::open_with_readers(&dir.path().join("index.db"), 2)
+        .await
+        .unwrap();
+    let recording = record_all();
+    assert_eq!(recording.connections(), []);
+}
+
+#[cfg(feature = "postgres")]
+mod measured_on_postgres {
+    use crystalline_index::PostgresStore;
+    use sqlx::{AssertSqlSafe, Connection};
+
+    use super::*;
+    use crate::db_metrics::{USE, WRITE_POOL_SIZE, starts_to_wait};
+
+    const READ: &str = "read postgresql";
+
+    async fn open(scratch: &crystalline_index::ScratchSchema, readers: usize) -> PostgresStore {
+        PostgresStore::open_in_schema_with_readers(scratch.url(), scratch.name(), readers)
+            .await
+            .unwrap()
+    }
+
+    /// The read's own connection is no use of the write pool, and it is not
+    /// measured a second time when the read opens its transaction.
+    #[tokio::test]
+    async fn a_postgres_read_is_one_wait_and_one_use() {
+        let Some(scratch) = crate::pg::scratch("rmo") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch, 2).await;
+        store.read_pool().unwrap().domain_names().await.unwrap();
+        assert_eq!(recording.uses(1).await, [READ]);
+        assert_eq!(recording.pools(WAIT), [READ]);
+    }
+
+    /// The first read of a pool of one waits for a lock, the second for the
+    /// first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_second_read_waits_as_long_as_the_first_one_reads() {
+        let Some(scratch) = crate::pg::scratch("rmw") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch, 1).await;
+        let reader = store.read_pool().unwrap();
+        let mut locker = sqlx::PgConnection::connect(scratch.url()).await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "BEGIN; LOCK TABLE \"{}\".domain IN ACCESS EXCLUSIVE MODE",
+            scratch.name()
+        )))
+        .execute(&mut locker)
+        .await
+        .unwrap();
+
+        let mut first = std::pin::pin!(reader.domain_names());
+        let mut second = std::pin::pin!(reader.domain_names());
+        starts_to_wait(first.as_mut()).await;
+        starts_to_wait(second.as_mut()).await;
+        let both_wait = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let waited = both_wait.elapsed().as_secs_f64();
+        sqlx::raw_sql("COMMIT").execute(&mut locker).await.unwrap();
+        first.await.unwrap();
+        second.await.unwrap();
+
+        assert_eq!(recording.uses(2).await, [READ; 2]);
+        let waits = recording.seconds(WAIT);
+        assert_eq!(waits.len(), 2, "{waits:?}");
+        assert!(waits[0] < waited && waits[1] >= waited, "{waits:?}");
+        assert!(recording.seconds(USE)[0] >= waited);
+    }
+
+    /// The connections that are open, not the ones that could be: the write
+    /// pool opens more when it needs them, and the read pool starts empty.
+    #[tokio::test]
+    async fn the_open_connections_of_both_pools_are_counted() {
+        let Some(scratch) = crate::pg::scratch("rmc") else {
+            return;
+        };
+        let recording = record_all();
+        let store = open(&scratch, 2).await;
+        let counts = || {
+            let now = recording.connections();
+            let names: Vec<&str> = now.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "read postgresql idle",
+                    "read postgresql used",
+                    "write postgresql idle",
+                    "write postgresql used"
+                ]
+            );
+            [now[0].1, now[1].1, now[2].1, now[3].1]
+        };
+        // A connection goes back to its pool on a task of its own.
+        let all_idle = async || {
+            for _ in 0..500 {
+                if counts()[3] == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            counts()
+        };
+        // The open takes a connection twice, and the second one is new when
+        // the first is not back yet.
+        let opened = all_idle().await[2];
+        assert!((1..=2).contains(&opened), "{opened}");
+        assert_eq!(counts(), [0, 0, opened, 0]);
+
+        let mut claims = Vec::new();
+        for used in 1..=WRITE_POOL_SIZE {
+            claims.push(store.try_work_claim(&format!("{used}")).await.unwrap());
+            assert_eq!(counts(), [0, 0, opened.saturating_sub(used), used]);
+        }
+        for claim in claims {
+            claim.unwrap().release().await;
+        }
+        assert_eq!(all_idle().await, [0, 0, WRITE_POOL_SIZE, 0]);
+
+        let reader = store.read_pool().unwrap();
+        reader.domain_names().await.unwrap();
+        let [idle, used, ..] = counts();
+        assert_eq!(idle + used, 1);
+
+        std::mem::drop(store);
+        assert_eq!(recording.connections(), []);
+        reader.domain_names().await.unwrap();
+        assert_eq!(recording.connections(), []);
+    }
 }

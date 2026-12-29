@@ -652,7 +652,7 @@ mod tests {
             .domains
             .insert("eng".to_string(), DomainEntry::file(root.clone()));
         let engine = Arc::new(
-            Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
                 .with_state_dir(tmp.join("state"))
                 .with_origins_dir(tmp.join("origins")),
         );

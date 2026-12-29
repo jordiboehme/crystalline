@@ -17,12 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use crystalline_core::config::{AuthConfig, GlobalConfig, ResponseFormat, ServiceConfig};
-use crystalline_index::TursoStore;
+use crystalline_index::{StoreLock, TursoStore};
 use crystalline_service::Engine;
 use crystalline_service::daemon::http_router;
 use crystalline_service::rest::{AuthStore, RestState, Role, router};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 /// A realistic token: 32 hex characters, the shape `serve` prints. Long enough
 /// that "the refusal does not echo the token" is a meaningful assertion, which
@@ -80,7 +79,8 @@ async fn instance(opts: &Options) -> (Arc<Engine>, Arc<AuthStore>, tempfile::Tem
     // `service.read_only` is resolved by the daemon rather than by the engine's
     // constructor, so the fixture applies it the way `serve` does.
     let engine = Arc::new(
-        Engine::new(Arc::new(Mutex::new(store)), cfg, None, None).with_read_only(opts.read_only),
+        Engine::new(Arc::new(StoreLock::new(store)), cfg, None, None)
+            .with_read_only(opts.read_only),
     );
     let auth = Arc::new(
         AuthStore::open(&tmp.path().join("web-auth.db"))

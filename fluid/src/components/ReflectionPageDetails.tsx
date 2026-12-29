@@ -33,7 +33,7 @@
  * ({@link RetiredBanner}) with Restore and Delete.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -60,10 +60,14 @@ import {
   CHROME_LINK,
   FIELD,
   FOCUS_RING,
+  PHONE_TARGET,
   RAIL_LABEL,
+  readiness,
+  waiting,
 } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
 import { useGithubHistory } from "./useGithubHistory";
+import { useMutationOnce } from "../query/useMutationOnce";
 
 /** The freshness presets the panel offers, as the server reads them. */
 const PRESETS: readonly { value: string; label: string }[] = [
@@ -82,7 +86,7 @@ export const CUSTOM_FRESHNESS_HELP =
 const STEP = `rounded underline-offset-[3px] ${CHROME_LINK} ${FOCUS_RING}`;
 
 /** A small text action beside a heading or a value: Edit, Create. */
-const SMALL_ACTION = `rounded text-caption underline underline-offset-[3px] disabled:opacity-50 ${CHROME_LINK} ${FOCUS_RING}`;
+const SMALL_ACTION = `rounded text-caption underline underline-offset-[3px] disabled:opacity-50 ${PHONE_TARGET} ${CHROME_LINK} ${FOCUS_RING}`;
 
 /** What the view and the form say for a page that follows no page. */
 const NO_FOLLOWS = "No page, only PACT.md";
@@ -275,7 +279,7 @@ function Row({
   return (
     <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-3 py-1.5">
       <dt className="text-muted">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere">{children}</dd>
     </div>
   );
 }
@@ -361,7 +365,7 @@ function SettingsForm({
   };
   const pending = settingsChanges(base, wanted);
   const dirty = Object.keys(pending).length > 0;
-  const save = useMutation({
+  const save = useMutationOnce({
     mutationFn: () => setReflectionSettings(domain, path, pending),
     onSuccess: (receipt) => {
       // The view shows the stored settings at once; the refetch below
@@ -456,6 +460,12 @@ function SettingsForm({
         </div>
       )}
       <div className="flex flex-col gap-1">
+        {tree.error && (
+          <ProblemNotice
+            error={tree.error}
+            message="The pages could not be read."
+          />
+        )}
         <label htmlFor={followsId} className="text-muted">
           Follows
         </label>
@@ -478,18 +488,19 @@ function SettingsForm({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="submit"
-          aria-disabled={!dirty || save.isPending}
-          className={`${BUTTON.secondary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+          {...readiness(!dirty, save.isPending)}
+          className={BUTTON.primary}
         >
           Save
         </button>
         <button
           type="button"
-          disabled={save.isPending}
+          {...waiting(save.isPending)}
           onClick={() => {
+            if (save.isPending) return;
             onDone(false);
           }}
-          className={BUTTON.secondary}
+          className={BUTTON.ghost}
         >
           Cancel
         </button>
@@ -510,7 +521,7 @@ function Findings({ page }: { page: PageView }): ReactElement | null {
     return null;
   }
   return (
-    <ul className="flex flex-col gap-1 text-caption text-amber-800 dark:text-amber-300">
+    <ul className="flex flex-col gap-1 text-caption wrap-anywhere text-amber-800 dark:text-amber-300">
       {page.findings.map((f) => (
         <li key={`${f.page}\u0000${f.key}`}>
           {`${f.key}: ${f.value}. ${f.reason}`}
@@ -538,7 +549,7 @@ function PactValue({
 }): ReactElement {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const create = useMutation({
+  const create = useMutationOnce({
     mutationFn: () =>
       saveReflection(domain, page.pact.path, `# Pact for ${title}\n`, {
         create: true,
@@ -563,8 +574,9 @@ function PactValue({
           <button
             type="button"
             aria-label="Create the page pact"
-            disabled={create.isPending}
+            {...waiting(create.isPending)}
             onClick={() => {
+              if (create.isPending) return;
               create.mutate();
             }}
             className={SMALL_ACTION}
@@ -618,7 +630,7 @@ function PageLifecycle({
     restoreRef.current?.focus();
     onRestoreFocused?.();
   }, [focusRestore, onRestoreFocused]);
-  const restore = useMutation({
+  const restore = useMutationOnce({
     mutationFn: (owner: string | undefined) =>
       restoreReflection(domain, path, owner),
     onSuccess: () => {
@@ -633,8 +645,9 @@ function PageLifecycle({
         <button
           ref={restoreRef}
           type="button"
-          disabled={restore.isPending}
+          {...waiting(restore.isPending)}
           onClick={() => {
+            if (restore.isPending) return;
             restore.mutate(undefined);
           }}
           className={BUTTON.secondary}
@@ -644,8 +657,9 @@ function PageLifecycle({
         {owner?.exists === true && (
           <button
             type="button"
-            disabled={restore.isPending}
+            {...waiting(restore.isPending)}
             onClick={() => {
+              if (restore.isPending) return;
               restore.mutate(owner.path);
             }}
             className={BUTTON.secondary}

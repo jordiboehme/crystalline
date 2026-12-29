@@ -17,8 +17,9 @@
  * centre of the nearest floor cell whose centre is inside no blocker.
  *
  * `darkened` is the room whose engram went (a 404 or a 403 on a re-check):
- * the same room with every light zone at a quarter of its level and
- * failing, and a hatch to the domain's bridge on the first wall edge in
+ * the same room without its escape hatch, with every light zone at a
+ * quarter of its level and failing, and a hatch to the domain's bridge on
+ * the first wall edge in
  * `wallSlots` order that `freeEdgeTest` (`bridge.ts`) passes and whose
  * arrival point (`ARRIVAL_DISTANCE` in front of the wall) lies in no
  * blocker; the props, curios and decals are then re-dressed round it as
@@ -134,7 +135,8 @@ function clearOf(x: number, z: number, blockers: readonly Box[]): boolean {
 /**
  * Where the player stands after a reshape (M4 C17): `(x, z)` itself when
  * the cell under it is floor and the point is inside no box of
- * `blockersFor(room)`; else the centre of the floor cell, its centre
+ * `blockersFor(room, gone)`, `gone` the indices of the heroes that are not
+ * in their place (none by default); else the centre of the floor cell, its centre
  * inside no blocker, nearest `(x, z)`, ties broken by row, then column.
  * A room with no such cell at all gives its spawn cell's centre.
  */
@@ -142,8 +144,9 @@ export function settleSpot(
   room: RoomSpec,
   x: number,
   z: number,
+  gone: ReadonlySet<number> = new Set(),
 ): { x: number; z: number } {
-  const blockers = blockersFor(room);
+  const blockers = blockersFor(room, gone);
   if (
     isFloor(room.grid, Math.floor(x / CELL), Math.floor(z / CELL)) &&
     clearOf(x, z, blockers)
@@ -185,7 +188,8 @@ function arrivalClear(slot: WallSlot, blockers: readonly Box[]): boolean {
 
 /**
  * The room gone dark in place, with a hatch to the bridge (M4 C19): a new
- * room, `room` itself untouched. Every light zone at `round(level / 4)`,
+ * room, `room` itself untouched. No escape hatch; every light zone at
+ * `round(level / 4)`,
  * `failing`; the hatch labelled `LIFT_WORDS.bridge`, addressed to the
  * MANIFEST of `domain` (the domain's bridge), seeded
  * `seedFor(room.seed, "dark-hatch")`, on the first free wall edge, then the
@@ -193,6 +197,7 @@ function arrivalClear(slot: WallSlot, blockers: readonly Box[]): boolean {
  */
 export function darkened(room: RoomSpec, domain: string): RoomSpec {
   const dark: RoomSpec = structuredClone(room);
+  delete dark.escape;
   dark.lights = dark.lights.map((zone) => ({
     ...zone,
     level: Math.round(zone.level / 4),

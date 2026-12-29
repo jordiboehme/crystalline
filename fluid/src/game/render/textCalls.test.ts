@@ -39,6 +39,7 @@ import { buildMachine } from "./models/machines";
 import { buildProp } from "./models/props";
 import { VARIANT_COUNTS } from "../world/variants";
 import { buildDecals } from "./models/decals";
+import { buildEscape } from "./models/escape";
 import { MARKS } from "./models/marks";
 import { galleryRoom } from "../world/canned";
 import type { Decal } from "../world/types";
@@ -139,6 +140,25 @@ function buildEverything(): void {
       },
     );
 }
+
+describe("the escape hatch's text", () => {
+  it("sets its two words and the six numbers, and nothing else", () => {
+    // Mutation caught: a word of the hatch's own spelled past `MARKS`, or
+    // the numbers on the lid of variant 0.
+    const words = ([0, 1] as const).map((variant) => {
+      recorded.length = 0;
+      const slot = { x: 3, y: 4, side: "n" } as const;
+      buildEscape(fresh(), { slot, variant, outside: 0, seed: 1 }, LOOK, 0);
+      return [...recorded];
+    });
+    // `markLines` sets its text inside its own module, past this wrapper,
+    // so of the words only the numbers are recorded here; `marks.test.ts`
+    // and `escape.test.ts` read the words themselves.
+    expect(words).toEqual([[], [...MARKS.numbers]]);
+    for (const t of [...MARKS.numbers, MARKS.escapeWord, MARKS.quarantineWord])
+      expect(readable().has(t), t).toBe(true);
+  });
+});
 
 describe("readable text set while the recipes build", () => {
   it("reads a non-empty allowlist holding the station's titles", () => {

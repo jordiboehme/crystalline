@@ -231,6 +231,18 @@ beforeEach(() => {
 });
 
 describe("importing an archive", () => {
+  it("gives the focus back to the menu it was opened from", async () => {
+    serve();
+    await openWithFile();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "More actions" }),
+      ).toHaveFocus();
+    });
+  });
+
   it("previews before it commits", async () => {
     serve({ "/domains/eng/archive/preview": () => previewReport() });
 
@@ -498,9 +510,9 @@ describe("importing an archive", () => {
     );
     gate.release();
     // The superseded dry run has landed and settled by the time the button it
-    // was disabling comes back.
+    // was holding back is free again.
     await waitFor(() => {
-      expect(preview).toBeEnabled();
+      expect(preview).not.toHaveAttribute("aria-disabled");
     });
 
     // Nothing of the first archive reaches the screen, and nothing arms the

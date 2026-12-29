@@ -9,7 +9,7 @@
  * to see what it says before choosing what to do with it.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
@@ -22,10 +22,12 @@ import {
   keptTextKey,
 } from "../api/kept";
 import { formatInstant } from "../format";
+import { isOpening } from "../opened";
 import { Loading } from "./Loading";
 import { useSaid } from "./useSaid";
 import { BUTTON } from "./primitives";
 import { ProblemNotice } from "./ProblemNotice";
+import { useKeyAnswersOnce } from "../useReturnFocus";
 
 export function KeptTextDialog({
   domain,
@@ -36,9 +38,12 @@ export function KeptTextDialog({
   entry: KeptTextEntry;
   onClose: () => void;
 }): ReactElement {
+  useKeyAnswersOnce();
+  const queryClient = useQueryClient();
+  const key = keptTextKey(domain, entry.id);
   const text = useQuery({
-    queryKey: keptTextKey(domain, entry.id),
-    queryFn: () => fetchKeptText(domain, entry.id),
+    queryKey: key,
+    queryFn: () => fetchKeptText(domain, entry.id, isOpening(queryClient, key)),
     retry: false,
   });
   const comment = entry.kind === "comment";

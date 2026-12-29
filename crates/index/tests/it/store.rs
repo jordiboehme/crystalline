@@ -1678,7 +1678,7 @@ parity!(
 
 /// A record for an engram that lands without a resolve pass of its own, as a
 /// base write's row does before the cross-domain bind runs.
-fn titled_record(path: &str, permalink: &str, title: &str) -> EngramRecord {
+pub fn titled_record(path: &str, permalink: &str, title: &str) -> EngramRecord {
     EngramRecord {
         title: title.to_string(),
         ..record(path, permalink, &format!("# {title}\n"), "sha")
@@ -6537,6 +6537,209 @@ async fn names_and_stats_describe_the_same_domains(store: &dyn Store) {
 parity!(
     domain_names_matches_domain_stats,
     names_and_stats_describe_the_same_domains
+);
+
+/// A domain has a MANIFEST when its shared rows hold one: a domain without it
+/// and a domain that has it only as a draft are not named.
+async fn a_manifest_counts_only_as_a_shared_row(store: &dyn Store) {
+    assert!(store.domains_with_manifest().await.unwrap().is_empty());
+    let manifest = engram("Manifest", "manifest", "manifest", "", "## Scope\n\n- s\n");
+    for (name, path) in [
+        ("ops", "MANIFEST.md"),
+        ("Eng", "MANIFEST.md"),
+        ("bare", "notes/MANIFEST.md"),
+        ("drafted", "a.md"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), path, &manifest);
+        sync_domain(store, name, dir.path()).await.unwrap();
+    }
+    let drafted = store.domain_id("drafted").await.unwrap().unwrap();
+    draft(store, drafted, "ada", "MANIFEST.md", &manifest).await;
+    assert_eq!(
+        store.domains_with_manifest().await.unwrap(),
+        vec!["Eng".to_string(), "ops".to_string()],
+        "in byte order, on both backends"
+    );
+}
+parity!(
+    domains_with_manifest_reads_the_shared_rows,
+    a_manifest_counts_only_as_a_shared_row
+);
+
+/// The excerpt of a row that no search word is marked in starts with the text:
+/// not with the title the row shows already, and not with the frontmatter a
+/// draft row holds, because it holds the whole file.
+async fn an_excerpt_starts_with_the_text(store: &dyn Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = engram("Night Shift", "night", "engram", "", "The crew checks.\n");
+    write(dir.path(), "night.md", &text);
+    sync_domain(store, "eng", dir.path()).await.unwrap();
+    let domain = store.domain_id("eng").await.unwrap().unwrap();
+    let whole = engram(
+        "Day Shift",
+        "day",
+        "engram",
+        "resource: harbourmaster\n",
+        "The crew paints.\n",
+    );
+    let mut day = record("day.md", "day", &whole, "day");
+    day.title = "Day Shift".to_string();
+    let day = store.upsert_overlay(domain, "ada", &day).await.unwrap();
+    let excerpts = |page: crystalline_index::Page<crystalline_index::SearchHit>| {
+        let mut out: Vec<(String, String)> = page
+            .items
+            .into_iter()
+            .map(|hit| (hit.permalink, hit.snippet))
+            .collect();
+        out.sort();
+        out
+    };
+    let want = vec![
+        ("day".to_string(), "The crew paints.".to_string()),
+        ("night".to_string(), "The crew checks.".to_string()),
+    ];
+
+    // The filter-only listing, newest first and by path.
+    for order in [SearchOrder::RecordedDesc, SearchOrder::PathAsc] {
+        let page = store
+            .search(&SearchQuery {
+                engram_type: Some("engram".to_string()),
+                actor: Some("ada".to_string()),
+                order,
+                limit: 50,
+                page: 1,
+                ..SearchQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(excerpts(page), want, "{order:?}");
+    }
+
+    // A hit by meaning has no word to mark either.
+    let night = store.lookup_id("eng", "night").await.unwrap().unwrap();
+    for (id, text) in [(night, "crew checks"), (day, "crew paints")] {
+        let chunk = NewChunk {
+            seq: 0,
+            text: text.to_string(),
+            text_hash: format!("hash-{}", id.0),
+        };
+        store.replace_chunks(id, &[chunk]).await.unwrap();
+    }
+    let jobs = store
+        .chunks_needing_embedding("m8", None, EMBED_PAGE_SIZE, None)
+        .await
+        .unwrap();
+    let embedded: Vec<EmbeddingRow> = jobs
+        .iter()
+        .map(|j| EmbeddingRow {
+            chunk_id: j.chunk_id,
+            embedding: embed_one(&j.text, 8),
+            dims: 8,
+        })
+        .collect();
+    store.store_embeddings(&embedded, "m8").await.unwrap();
+    let page = store
+        .search(&SearchQuery {
+            actor: Some("ada".to_string()),
+            limit: 50,
+            ..semantic_query("crew", 8, "m8")
+        })
+        .await
+        .unwrap();
+    assert_eq!(excerpts(page), want, "by meaning");
+
+    // A word that stands only in the frontmatter still shows its place.
+    let page = store
+        .search(&SearchQuery {
+            actor: Some("ada".to_string()),
+            ..SearchQuery::text("harbourmaster")
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert!(
+        page.items[0].snippet.contains("resource: harbourmaster"),
+        "{}",
+        page.items[0].snippet
+    );
+}
+parity!(
+    a_lead_excerpt_has_no_title_and_no_frontmatter,
+    an_excerpt_starts_with_the_text
+);
+
+/// The excerpt of a hit that a word found shows the text: the title and the
+/// permalink stand on the row already, so the frontmatter lines that repeat
+/// them are no excerpt. A word that stands only in another line of the
+/// frontmatter still shows its place. A file row, whose content has no
+/// frontmatter, and a draft row, which holds the whole file, answer alike.
+async fn a_word_shows_the_text_around_it(store: &dyn Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = |title: &str, permalink: &str| {
+        engram(
+            title,
+            permalink,
+            "engram",
+            "resource: harbourmaster\n",
+            "The crew checks the pumps at night.\n",
+        )
+    };
+    write(
+        dir.path(),
+        "rounds/a-file.md",
+        &whole("Night Shift", "rounds/a-file"),
+    );
+    sync_domain(store, "eng", dir.path()).await.unwrap();
+    let domain = store.domain_id("eng").await.unwrap().unwrap();
+    let text = whole("Night Shift", "rounds/a-draft");
+    let mut row = record("rounds/a-draft.md", "rounds/a-draft", &text, "d");
+    row.title = "Night Shift".to_string();
+    store.upsert_overlay(domain, "ada", &row).await.unwrap();
+
+    let ask = |text: &str, mode: SearchMode| SearchQuery {
+        actor: Some("ada".to_string()),
+        mode,
+        limit: 50,
+        ..SearchQuery::text(text)
+    };
+    for (word, mode) in [
+        // In the title and in the text.
+        ("night", SearchMode::Text),
+        // Only in the title.
+        ("shift", SearchMode::Text),
+        ("shift", SearchMode::Title),
+        // Only in the permalink.
+        ("rounds", SearchMode::Permalink),
+    ] {
+        let page = store.search(&ask(word, mode)).await.unwrap();
+        assert_eq!(page.total, 2, "{word} {mode:?}");
+        for hit in page.items {
+            assert_eq!(
+                hit.snippet, "The crew checks the pumps at night.",
+                "{word} {mode:?} {}",
+                hit.permalink
+            );
+        }
+    }
+    let page = store
+        .search(&ask("harbourmaster", SearchMode::Text))
+        .await
+        .unwrap();
+    let hit = page
+        .items
+        .iter()
+        .find(|hit| hit.permalink == "rounds/a-draft")
+        .unwrap();
+    assert!(
+        hit.snippet.contains("resource: harbourmaster"),
+        "{}",
+        hit.snippet
+    );
+}
+parity!(
+    a_word_hit_shows_the_text_and_not_the_frontmatter,
+    a_word_shows_the_text_around_it
 );
 
 async fn wipe_clears(store: &dyn Store) {
@@ -12845,7 +13048,7 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
         census.failures.join("\n")
     );
     assert_eq!(
-        census.sites, 193,
+        census.sites, 194,
         "the engram statement census moved; every new one needs a predicate or a waiver. \
          79 per backend in mod.rs (`HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, is the newest, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
          `ENGRAM_ROWS_UNDER_REFLECTIONS_SQL` and `HAS_ENGRAM_ROWS_SQL`, are the newest, \
@@ -12860,8 +13063,8 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
          pair write, waived by id; before them the emptiness probe of \
          `drop_empty_domain_row`, waived because a draft keeps the row too; before it the URL half \
          of `engrams_referencing_domains`, the move's `readdress_engram` and \
-         `engrams_mentioning`, all three on the base rows), 9 per backend in search.rs, 17 in the shared \
-         statement builders in store.rs: the `NOT EXISTS` of the unbind a base write runs for a \
+         `engrams_mentioning`, all three on the base rows), 9 per backend in search.rs, 18 in the shared \
+         statements in store.rs: `DOMAINS_WITH_MANIFEST_SQL`, the newest, on the base rows; the `NOT EXISTS` of the unbind a base write runs for a \
          title holding a `#` (`unbind_shadowed_by_title_sql`, waived), the reference-resolution expression's six \
          arms (the whole-title arm for a link whose title holds a `#` is the newest, \
          before it the path arm for a relative note link), the three engram hops of each of the two graph frontiers, the two \
