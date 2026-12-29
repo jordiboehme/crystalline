@@ -9,6 +9,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx2
+
 from reverie.contract import Loop
 from reverie.log import Secret, register_secret
 from reverie.schedule import Schedule, parse
@@ -271,6 +273,16 @@ def load_settings(env: Mapping[str, str]) -> Settings:
             f"CRYSTALLINE_REMOTE_URL must be an http or https URL, got {shown!r}"
         )
     _hide_login(url)
+    try:
+        host = httpx2.URL(url).host
+    except httpx2.InvalidURL:
+        host = ""
+    if not host:
+        # A request to it raises `InvalidURL`, which would read as a bug and not as a setting.
+        raise ConfigError(
+            "CRYSTALLINE_REMOTE_URL must be a URL with a host name and, when there is one, a "
+            f"port number, got {shown!r}"
+        )
     url = url.rstrip("/")
 
     region = _get(env, "AWS_REGION")

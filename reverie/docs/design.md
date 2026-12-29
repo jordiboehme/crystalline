@@ -220,7 +220,7 @@ The values that differ per loop live in one table in the code, with the version 
 - Prompt caching on for the system prompt, the tool definitions and the messages.
 - `UsageLimits`: `request_limit = max_turns`, always passed. Reaching it is a failed run (D7).
 - The cost cap is checked by the runner after each model response, not by Pydantic AI's `cost_limit`, which only warns
-  when it has no price for the model (checked at Pydantic AI 2.84.0). Reaching it is a failed run (D7).
+  when it has no price for the model (checked at Pydantic AI 2.85.0). Reaching it is a failed run (D7).
 - The cost cap needs a price for the model. When Pydantic AI's price data does not know `model_id`, the prices come from
   `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK` (USD per million tokens; cache reads and
   writes at the model family's usual ratios, stated in the code). With a cap set and no price known, the runner refuses to
@@ -308,7 +308,8 @@ else the shared one, else the default.
 | `REVERIE_TRANSCRIPT` | `false` | `true` prints a per-run transcript to stdout for debugging (D12), still without tokens. |
 
 Values are checked at start, and a bad one stops the process with the variable's name: booleans are `true` or `false`
-exactly; cost values (`MAX_COST_USD`, the prices) are finite numbers, not negative, and a cost cap is above zero; a token
+exactly; `CRYSTALLINE_REMOTE_URL` names a host; cost values (`MAX_COST_USD`, the prices) are finite numbers, not negative,
+and a cost cap is above zero; a token
 (`CRYSTALLINE_REMOTE_TOKEN`, `REVERIE_<LOOP>_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`) has at least 8 characters, because
 every token is cut out of every log line and a shorter one would cut plain words. A token file is read only when a loop
 uses it.

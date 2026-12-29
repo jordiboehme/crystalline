@@ -417,6 +417,15 @@ async def test_every_request_error_is_unreachable(
         await make_client(boom).verb("x", Loop.REFLECT)
 
 
+@pytest.mark.parametrize("url", ["http://:8080", "http://host:port"])
+async def test_an_address_no_request_can_use_is_unreachable(url: str) -> None:
+    """`InvalidURL` is no `RequestError`; the settings refuse such an address before."""
+    async with httpx2.AsyncClient() as http:
+        client = CtlClient(url, Secret("t"), http)
+        with pytest.raises(CtlUnreachable, match="InvalidURL"):
+            await client.verb("x", Loop.REFLECT)
+
+
 async def test_a_garbled_compressed_answer_is_unreachable() -> None:
     def garbled(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(

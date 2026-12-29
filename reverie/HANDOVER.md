@@ -102,10 +102,10 @@ needs the newer server.
 | uv | 0.14.0, image `ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f` | `Dockerfile`, CI `setup-uv` |
 | Build stage base | `debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979` (resolved 2026-12-21) | `Dockerfile` |
 | Final image base | `gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd` (resolved 2026-12-18) | `Dockerfile` |
-| pydantic-ai-slim[bedrock,mcp] | 2.84.0 | `pyproject.toml`, `uv.lock` |
-| mcp | 2.3.0 | `pyproject.toml`, `uv.lock` |
-| httpx2 | 2.18.1 | `pyproject.toml`, `uv.lock` |
-| boto3 / botocore | 1.45.5 / 1.45.5 | `pyproject.toml`, `uv.lock` |
+| pydantic-ai-slim[bedrock,mcp] | 2.85.0 | `pyproject.toml`, `uv.lock` |
+| mcp | 2.4.1 | `pyproject.toml`, `uv.lock` |
+| httpx2 | 2.18.4 | `pyproject.toml`, `uv.lock` |
+| boto3 / botocore | 1.45.9 / 1.45.9 | `pyproject.toml`, `uv.lock` |
 | cronsim | 2.9 | `pyproject.toml`, `uv.lock` |
 | uv_build (build backend) | `>=0.14.0,<0.15`, a range that `uv.lock` does not lock | `pyproject.toml` (`[build-system]`) |
 | pydantic (through pydantic-ai) | 2.14.4 | `uv.lock` |

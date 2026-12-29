@@ -1,42 +1,42 @@
 """The agent of a run (design D5): Claude on Amazon Bedrock over Crystalline's MCP tools only.
 
-Names read in the installed source of pydantic-ai-slim 2.84.0 (site-packages paths):
+Names read in the installed source of pydantic-ai-slim 2.85.0 (site-packages paths):
 
-- `pydantic_ai/mcp.py:952` `MCPToolset`; `:1149` its `__init__(client, *, id=..., headers=...)`
-  (`headers` at `:1181`, `include_instructions=False` at `:1162`); `:1458` `instructions`, what the
-  server sent, gone once the session closed; `:1773` `list_tools()`. A toolset keeps using a
+- `pydantic_ai/mcp.py:953` `MCPToolset`; `:1153` its `__init__(client, *, id=..., headers=...)`
+  (`headers` at `:1185`, `include_instructions=False` at `:1166`); `:1462` `instructions`, what the
+  server sent, gone once the session closed; `:1782` `list_tools()`. A toolset keeps using a
   session the server dropped (pydantic-ai issue #13456), so a run builds a fresh one.
-- `pydantic_ai/mcp.py:1757` `get_instructions`: with `include_instructions=True` (reflect only)
+- `pydantic_ai/mcp.py:1766` `get_instructions`: with `include_instructions=True` (reflect only)
   the server's instructions become an instruction part. `toolsets/wrapper.py:49` passes a wrapped
   toolset's instructions on, so `filtered` and `LoggedCalls` need nothing of their own. The part
   is sent in a `<pyai:context id="toolset:crystalline">` element with one sentence of the
-  library's behind it (`messages.py:4041`). An empty one is not sent at all.
-- `pydantic_ai/toolsets/abstract.py:332` `AbstractToolset.filtered(filter_func)`, `filter_func(ctx,
+  library's behind it (`messages.py:4098`). An empty one is not sent at all.
+- `pydantic_ai/toolsets/abstract.py:344` `AbstractToolset.filtered(filter_func)`, `filter_func(ctx,
   tool_def)`; no `prefixed`, so tool names stay Crystalline's.
-- `pydantic_ai/models/bedrock.py:947` `BedrockConverseModel(model_name, *, provider, settings)`;
-  `:814` `BedrockModelSettings`; `:1964` a `SystemPromptPart` becomes a system block as it is;
-  `:1943` a conversation without messages gets a synthetic user turn `.`, with instructions or
-  without, so the server's prompt is the system prompt and nothing of ours is added; `:1937` the
-  instructions are system blocks after the system prompt; `:2252` one cache point goes after the
+- `pydantic_ai/models/bedrock.py:968` `BedrockConverseModel(model_name, *, provider, settings)`;
+  `:835` `BedrockModelSettings`; `:2015` a `SystemPromptPart` becomes a system block as it is;
+  `:1994` a conversation without messages gets a synthetic user turn `.`, with instructions or
+  without, so the server's prompt is the system prompt and nothing of ours is added; `:1988` the
+  instructions are system blocks after the system prompt; `:2303` one cache point goes after the
   last of them, or after the system prompt when there are none.
 - `Agent(system_prompt=...)`, not `instructions=`: instructions are stripped of leading and
-  trailing whitespace (`pydantic_ai/_instructions.py:296`), a system prompt is kept verbatim.
-- `pydantic_ai/providers/bedrock.py:951` `BedrockProvider(region_name=..., api_key=...)`; `:991`
+  trailing whitespace (`pydantic_ai/_instructions.py:304`), a system prompt is kept verbatim.
+- `pydantic_ai/providers/bedrock.py:955` `BedrockProvider(region_name=..., api_key=...)`; `:995`
   without `api_key` it still reads `AWS_BEARER_TOKEN_BEDROCK`, and only without either does it use
   the credential chain.
-- `pydantic_ai/settings.py:761` `ModelSettings.cache` (`True`: cache points after the tool
+- `pydantic_ai/settings.py:770` `ModelSettings.cache` (`True`: cache points after the tool
   definitions, the instructions and the messages).
 - `pydantic_ai/usage.py:560` `UsageLimits`, `:578` `request_limit`; its `cost_limit` only warns
   when genai-prices has no price, so the cost cap is ours (`CostCapReached`).
-- `pydantic_ai/_agent_graph.py:9436` `capture_run_messages()` (keeps the messages when the run
-  raises); `pydantic_ai/agent/abstract.py:2586` `Agent.is_call_tools_node` (the node after each model
+- `pydantic_ai/_agent_graph.py:9488` `capture_run_messages()` (keeps the messages when the run
+  raises); `pydantic_ai/agent/abstract.py:2638` `Agent.is_call_tools_node` (the node after each model
   response, before its tools run).
 - `pydantic_ai/exceptions.py:594` `UsageLimitExceeded`; `:896` `ModelConnectionError`; `:141`
   `ToolFailed` (with `tool_error_behavior="failed"`, a tool error uses no retry); `:673`
   `ToolRetriesExceeded`, raised by `pydantic_ai/tool_manager.py:741` once a tool's retries (also
   for an unknown tool name, `:1109`) reach `Agent(retries={"tools": n})`
   (`pydantic_ai/agent/abstract.py:121` `AgentRetries`; the default is 1).
-- `pydantic_ai/models/function.py:58` `FunctionModel`; `pydantic_ai/models/__init__.py:4385`
+- `pydantic_ai/models/function.py:58` `FunctionModel`; `pydantic_ai/models/__init__.py:4699`
   `ALLOW_MODEL_REQUESTS` (tests only).
 """
 
@@ -86,7 +86,7 @@ from reverie.log import Secret, redact
 TOOLSET_ID = "crystalline"
 
 # How long a server may take for the MCP handshake; the library's own default is 5 s
-# (pydantic_ai/mcp.py:1322). A server with many domains on a database over the network can need
+# (pydantic_ai/mcp.py:1326). A server with many domains on a database over the network can need
 # longer. FastMCP opens with `server/discover` and, after 10 s without an answer, sends
 # `initialize` beside it.
 MCP_INIT_LIMIT_S = 60
@@ -123,7 +123,7 @@ class SessionWatch(httpx2.Auth):
     """Sees every HTTP answer of one MCP session, and gives each request an id.
 
     The MCP client turns a 401 or a gateway's 502 into `Server returned an error response`
-    without the status (mcp/client/streamable_http.py:398), so it is kept here. An `Auth` is the
+    without the status (mcp/client/streamable_http.py:433), so it is kept here. An `Auth` is the
     one hook that needs no HTTP client of our own; it adds no credentials.
     """
 
@@ -190,7 +190,7 @@ def session_failure(e: BaseException, watch: SessionWatch) -> Failure:
     return Failure(log.error_text(leaf(e)), {**fields, "cause": "other"})
 
 
-# What the MCP client says of an HTTP status it does not tell (mcp/client/streamable_http.py:426
+# What the MCP client says of an HTTP status it does not tell (mcp/client/streamable_http.py:468
 # and before): the session broke, whatever the code of the error.
 _NO_ANSWER = frozenset(
     {"Not Found", "Session terminated", "Server returned an error response"}
@@ -333,7 +333,7 @@ def crystalline_toolset(
         auth=watch,
         init_timeout=MCP_INIT_LIMIT_S,
         # A tool's error is shown to the model and uses no retry (ToolFailed), as Claude Code
-        # shows it and carries on (pydantic_ai/exceptions.py:141, mcp.py:1908).
+        # shows it and carries on (pydantic_ai/exceptions.py:141, mcp.py:1922).
         tool_error_behavior="failed",
         include_instructions=routing,
     )
