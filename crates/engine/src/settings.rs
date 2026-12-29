@@ -411,7 +411,7 @@ pub fn registry() -> &'static [SettingSpec] {
         },
         SettingSpec {
             key: "search.salience_weight",
-            doc: "How strongly a salient engram is lifted in hybrid ranking, 0.0 to 1.0 (default 0.15); a soft prior that reorders within a relevance band and never filters",
+            doc: "How strongly a salient engram is lifted in hybrid ranking, 0.0 to 1.0 (default 0.15); a hit found only by meaning, not by its words, gets a smaller share; a soft prior that reorders within a relevance band and never filters",
             kind: SettingKind::F64,
             startup_effective: false,
             secret: false,

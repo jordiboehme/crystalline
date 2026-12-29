@@ -1544,9 +1544,10 @@ pub struct SearchQuery {
     pub min_similarity: Option<f32>,
     /// The salience-prior weight for hybrid ranking; `None` uses the store
     /// default (`DEFAULT_SALIENCE_WEIGHT`). The maximum lift a fully-salient
-    /// engram receives on the normalized relevance score. A soft additive
-    /// prior, never a filter: it can reorder within a relevance band but never
-    /// excludes a result.
+    /// engram receives on the normalized relevance score; a hit only the
+    /// semantic half found gets a share of it (`rank::hybrid_score`). A soft
+    /// additive prior, never a filter: it can reorder within a relevance band
+    /// but never excludes a result.
     pub salience_weight: Option<f64>,
     /// The multiplicative retired-status fade weight, in `[0, 1]`; `None` uses
     /// the store default (`DEFAULT_RETIRED_WEIGHT`). A soft reorder, never a
@@ -1733,14 +1734,18 @@ const SALIENCE_SCALE: f64 = 10.0;
 /// The default salience-prior weight when a query does not override it: the
 /// maximum lift a fully-salient engram gets on the normalized `[0,1]` relevance
 /// score. Small on purpose so relevance dominates and the prior only reorders
-/// within a relevance band, never filters.
+/// within a relevance band, never filters. A hit only the semantic half found
+/// scores in a much narrower range, so `rank::hybrid_score` scales the prior
+/// down to that range (about 0.028 at most with the defaults).
 pub const DEFAULT_SALIENCE_WEIGHT: f64 = 0.15;
 
 /// The bounded, non-negative salience prior added to a normalized relevance
 /// score. `salience` is the raw frontmatter value (`None` or non-positive means
 /// no lift); `weight` is the maximum lift. The result is never negative and
 /// never exceeds `weight`, so it can reorder within a relevance band but can
-/// never exclude a result. build_context ranking is the other consumer: it
+/// never exclude a result. Hybrid search adds it through `rank::hybrid_score`,
+/// which scales it down for a hit only the semantic half found. build_context
+/// ranking is the other consumer: it
 /// multiplies a neighbor's propagated mass by `1 + prior`, so the same
 /// bounded [0, weight] contract holds there too.
 pub fn salience_prior(salience: Option<f64>, weight: f64) -> f64 {

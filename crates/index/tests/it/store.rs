@@ -13812,6 +13812,170 @@ parity!(
     hybrid_search_blends_its_two_signals
 );
 
+/// One engram of a salience ranking case: its title, its salience, how often
+/// its body says "zebra", and its cosine to the query vector (`None` stores a
+/// vector at a right angle, which the semantic half never finds).
+struct SalienceCase {
+    title: String,
+    salience: Option<u8>,
+    zebras: usize,
+    cosine: Option<f32>,
+}
+
+impl SalienceCase {
+    fn new(title: &str, salience: Option<u8>, zebras: usize, cosine: Option<f32>) -> Self {
+        SalienceCase {
+            title: title.to_string(),
+            salience,
+            zebras,
+            cosine,
+        }
+    }
+}
+
+/// Hybrid search for "zebra" over `cases` with the default salience weight and
+/// the default similarity floor: the titles and scores of the first ten hits,
+/// and the total.
+async fn salience_ranking(
+    store: &dyn Store,
+    cases: &[SalienceCase],
+) -> (Vec<(String, f64)>, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for case in cases {
+        let permalink = case.title.to_lowercase();
+        let salience = case
+            .salience
+            .map(|s| format!("salience: {s}\n"))
+            .unwrap_or_default();
+        let body = format!("words {}", vec!["zebra"; case.zebras].join(" "));
+        write(
+            root,
+            &format!("{permalink}.md"),
+            &engram(&case.title, &permalink, "engram", &salience, &body),
+        );
+    }
+    sync_domain(store, "d", root).await.unwrap();
+
+    let jobs = store
+        .chunks_needing_embedding("fake", None, 100, None)
+        .await
+        .unwrap();
+    let batch: Vec<EmbeddingRow> = jobs
+        .iter()
+        .map(|job| {
+            let case = cases
+                .iter()
+                .find(|c| job.text.contains(&c.title))
+                .expect("every chunk names its engram");
+            let mut embedding = vec![0f32; 8];
+            match case.cosine {
+                Some(cos) => {
+                    embedding[0] = cos;
+                    embedding[1] = (1.0 - cos * cos).sqrt();
+                }
+                None => embedding[2] = 1.0,
+            }
+            EmbeddingRow {
+                chunk_id: job.chunk_id,
+                embedding,
+                dims: 8,
+            }
+        })
+        .collect();
+    assert_eq!(batch.len(), cases.len(), "one chunk per engram: {jobs:?}");
+    store.store_embeddings(&batch, "fake").await.unwrap();
+
+    let mut query_vector = vec![0f32; 8];
+    query_vector[0] = 1.0;
+    let page = store
+        .search(&SearchQuery {
+            text: Some("zebra".into()),
+            mode: SearchMode::Hybrid,
+            query_embedding: Some(query_vector),
+            active_model: Some("fake".into()),
+            limit: 10,
+            page: 1,
+            ..SearchQuery::default()
+        })
+        .await
+        .unwrap();
+    let hits = page.items.into_iter().map(|h| (h.title, h.score)).collect();
+    (hits, page.total)
+}
+
+/// Each `(title, score)` of `want`, in order, is what `got` starts with.
+fn assert_ranked(got: &[(String, f64)], want: &[(&str, f64)]) {
+    for (i, (title, score)) in want.iter().enumerate() {
+        assert_eq!(got[i].0, *title, "{got:?}");
+        assert!(
+            (got[i].1 - score).abs() < 1e-4,
+            "{title} scores {}, not {score}: {got:?}",
+            got[i].1
+        );
+    }
+}
+
+/// The lexical half finds nothing, and one engram leads clearly by meaning
+/// (cosine 0.897, no salience) over twelve weaker ones (0.825 and below) with
+/// salience 8. The lead decides: 0.897 * 0.85 = 0.7625 against
+/// 0.825 * 0.85 + 0.12 * 0.85 * 0.22 = 0.7237. With the whole prior on top the
+/// second one reached 0.821 and the first was not on the page at all.
+async fn salience_does_not_outrank_a_clear_semantic_lead(store: &dyn Store) {
+    let mut cases = vec![SalienceCase::new("Meaning", None, 0, Some(0.897))];
+    for i in 0..12u8 {
+        cases.push(SalienceCase::new(
+            &format!("Salient{}", char::from(b'A' + i)),
+            Some(8),
+            0,
+            Some(0.825 - 0.003 * f32::from(i)),
+        ));
+    }
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 13, "salience never filters: {got:?}");
+    assert_ranked(&got, &[("Meaning", 0.76245), ("SalientA", 0.72369)]);
+}
+parity!(
+    salience_does_not_outrank_a_clear_semantic_lead_on_both_backends,
+    salience_does_not_outrank_a_clear_semantic_lead
+);
+
+/// Between two hits only the semantic half found, at nearly the same cosine,
+/// salience still decides: 0.875 * 0.85 + 0.12 * 0.85 * 0.22 = 0.7662 against
+/// 0.880 * 0.85 = 0.7480.
+async fn salience_decides_between_near_equal_semantic_hits(store: &dyn Store) {
+    let cases = [
+        SalienceCase::new("Plain", None, 0, Some(0.880)),
+        SalienceCase::new("Salient", Some(8), 0, Some(0.875)),
+    ];
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 2);
+    assert_ranked(&got, &[("Salient", 0.76619), ("Plain", 0.748)]);
+}
+parity!(
+    salience_decides_between_near_equal_semantic_hits_on_both_backends,
+    salience_decides_between_near_equal_semantic_hits
+);
+
+/// A hit the lexical half found keeps the whole prior, with a semantic hit
+/// beside it or without one. `Lexical`: 0.85 + 0.15 = 1.0. `Both`: "zebra" 4
+/// of 5 times and cosine 0.80, 0.4 * 0.8 + 0.6 * 0.8 + 0.15 = 0.95. `Plain`:
+/// 0.85.
+async fn salience_lifts_a_lexical_hit_in_full(store: &dyn Store) {
+    let cases = [
+        SalienceCase::new("Plain", None, 5, None),
+        SalienceCase::new("Lexical", Some(10), 5, None),
+        SalienceCase::new("Both", Some(10), 4, Some(0.80)),
+    ];
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 3);
+    assert_ranked(&got, &[("Lexical", 1.0), ("Both", 0.95), ("Plain", 0.85)]);
+}
+parity!(
+    salience_lifts_a_lexical_hit_in_full_on_both_backends,
+    salience_lifts_a_lexical_hit_in_full
+);
+
 /// A host lock records the instance's name as its label: the first instance
 /// under a name keeps it bare, a second one under the same name adds the
 /// start of its id, and that stays so on every later claim. A lock written
