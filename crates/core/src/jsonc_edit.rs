@@ -1264,6 +1264,123 @@ mod tests {
         }
     }
 
+    /// The layouts a JSONC editor gets wrong most easily when it adds or
+    /// removes an entry: commas, indents, line ends and comments over more
+    /// than one line. Every file comes back byte for byte.
+    #[test]
+    fn hard_layouts_come_back_byte_for_byte() {
+        let cases = [
+            (
+                "multi-line comment above the last entry",
+                "{\n  \"mcpServers\": {\n    /* one\n       two */\n    \"other\": {}\n  }\n}\n",
+            ),
+            (
+                "multi-line comment after the last entry",
+                "{\n  \"mcpServers\": {\n    \"other\": {} /* one\n       two */\n  }\n}\n",
+            ),
+            (
+                "trailing comma, then a comment",
+                "{\n  \"mcpServers\": {\n    \"other\": {}, // keep, this\n  },\n}\n",
+            ),
+            (
+                "comment before the trailing comma",
+                "{\n  \"mcpServers\": {\n    \"other\": {} /* a, b */,\n  }\n}\n",
+            ),
+            (
+                "comment on the opening line",
+                "{ // mine\n  \"mcpServers\": { // servers\n    \"other\": {}\n  }\n}\n",
+            ),
+            (
+                "crlf with comments and trailing commas",
+                "{\r\n  // one\r\n  \"mcpServers\": {\r\n    /* two\r\n       three */\r\n    \"other\": {}, // four\r\n  },\r\n}\r\n",
+            ),
+            (
+                "byte order mark, tabs and crlf",
+                "\u{feff}{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": {} // keep\r\n\t}\r\n}\r\n",
+            ),
+            (
+                "container on one line",
+                "{\n  \"mcpServers\": { \"other\": {} }\n}\n",
+            ),
+            (
+                "container on one line, trailing comma",
+                "{\n  \"mcpServers\": { \"other\": {}, }\n}\n",
+            ),
+            (
+                "whole file on one line",
+                "{\"a\":1,\"mcpServers\":{\"other\":{}}}",
+            ),
+            ("whole file on one line, no container", "{ \"a\": 1, }"),
+            (
+                "empty container that holds a comment",
+                "{\n  \"mcpServers\": {\n    // none yet\n  }\n}\n",
+            ),
+        ];
+        for (name, original) in cases {
+            let installed = install(Some(original));
+            assert_eq!(
+                get(
+                    &installed,
+                    &[Seg::Key("mcpServers"), Seg::Key("crystalline")]
+                )
+                .unwrap(),
+                Some(ours("gemini").to_value()),
+                "{name}: entry readable"
+            );
+            if original.contains("\r\n") {
+                assert!(
+                    !installed.replace("\r\n", "").contains('\n'),
+                    "{name}: only CRLF: {installed:?}"
+                );
+            }
+            assert_eq!(uninstall(&installed), original, "{name}: byte for byte");
+        }
+    }
+
+    /// An entry the person moved between their own takes only itself away:
+    /// the comments, commas and line ends around it stay.
+    #[test]
+    fn removing_an_entry_between_comments_leaves_the_comments() {
+        let cases = [
+            (
+                "multi-line comments on both sides",
+                "{\n  \"mcpServers\": {\n    /* a\n       a */\n    \"a\": {},\n    \"crystalline\": {},\n    /* b\n       b */\n    \"b\": {}\n  }\n}\n",
+                "{\n  \"mcpServers\": {\n    /* a\n       a */\n    \"a\": {},\n    /* b\n       b */\n    \"b\": {}\n  }\n}\n",
+            ),
+            (
+                "first, crlf and tabs",
+                "{\r\n\t\"mcpServers\": {\r\n\t\t\"crystalline\": {},\r\n\t\t\"b\": {}, // b\r\n\t},\r\n}\r\n",
+                "{\r\n\t\"mcpServers\": {\r\n\t\t\"b\": {}, // b\r\n\t},\r\n}\r\n",
+            ),
+            (
+                "last, with a trailing comma",
+                "{\n  \"mcpServers\": {\n    \"a\": {}, // a\n    \"crystalline\": {},\n  }\n}\n",
+                "{\n  \"mcpServers\": {\n    \"a\": {}, // a\n  }\n}\n",
+            ),
+            (
+                "in the middle of one line",
+                "{ \"mcpServers\": { \"a\": {}, \"crystalline\": {}, \"b\": {} } }",
+                "{ \"mcpServers\": { \"a\": {}, \"b\": {} } }",
+            ),
+        ];
+        for (name, original, want) in cases {
+            assert_eq!(uninstall(original), want, "{name}");
+        }
+    }
+
+    /// A tab typed as it is inside a string is no valid JSON, but editors
+    /// that read JSONC take it, so such a file works for the person. Install
+    /// must not refuse it. jsonc-parser 0.35.0 does ("Unexpected control
+    /// character in string literal"), so we stay on 0.34 until this passes.
+    #[test]
+    fn a_raw_tab_in_a_persons_string_does_not_stop_install_or_uninstall() {
+        let original =
+            "{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"run\tit\" }\n  }\n}\n";
+        let installed = install(Some(original));
+        assert!(installed.contains("\"run\tit\""), "{installed:?}");
+        assert_eq!(uninstall(&installed), original);
+    }
+
     /// Our entry first, in the middle or last: removing it leaves the others
     /// exactly as written, commas included.
     #[test]
