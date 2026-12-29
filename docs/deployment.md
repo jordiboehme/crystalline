@@ -1334,7 +1334,7 @@ Both are kept for 30 days. The rows of an account are deleted with the account. 
 | What do they do? | `crystalline.users.actions` (counter) | `action` (`search`, `read`, `write`, `discuss` or `share`), `access` | Only actions that worked |
 | How many could use it? | `crystalline.users.accounts` (gauge) | none | Accounts that are not disabled |
 
-- **`access`** is `web` for the web UI, or the name a program gives itself over MCP. `unknown` gave no name, and `crystalline` is another Crystalline that is connected to this server. A name that holds the login or a part of the display name of its user is sent as `other`. Not every such name is noticed, for example another spelling or the name of a colleague. At most 20 names are sent, and the rest is `other`.
+- **`access`** is `web` for the web UI, or the name a program gives itself over MCP. `unknown` gave no name, and `crystalline` is another Crystalline that is connected to this server. A name that holds the login or a part of the display name of its user is sent as `other`. Not every such name is noticed, for example another spelling or the name of a colleague. At most 20 names are sent, and the rest is `other`. `active` chooses the names anew at each count, but `visits` and `actions` keep their first 20 until the server restarts. So after months a program can have its name in `active` and be `other` in the two counters.
 - **A person** is an account. An account that several people share counts as one person.
 - **What counts:** a page or a search that a person opened in the web UI, reloading it included, and every tool call an agent makes for a person. An open tab does not count. Over MCP the listing tools, settings and checks do not count.
 - **What does not count:** runs of the loops, the lookups of the recall hook, visitors without an account, and agents on the server's own machine that connect over stdio.
@@ -1350,7 +1350,7 @@ Two texts come from outside:
 - The model id in the cost and the tokens of a run is sent as the runner reports it, also with the default settings. An id that could hold an account number is sent as `other`.
 - The name of a program is sent only with the usage option. A program that is named after a colleague of its user is sent with that name, see `access` above.
 
-Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
+Every sending names the service, its version (`service.version`) and an id of this instance (`service.instance.id`), which keeps two servers apart. The id is a file in the state folder, so a container without a volume gets a new one each time it is replaced, and a monitoring system that uses it as a tag then starts new series: keep the state folder on a volume, or leave this attribute out in the receiver. Crystalline adds no host name. What you write into `OTEL_RESOURCE_ATTRIBUTES` is sent as you wrote it, a `host.name` there too. Only the version and the instance id always come from Crystalline.
 
 #### Variables
 
