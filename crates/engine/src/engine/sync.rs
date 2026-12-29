@@ -31,6 +31,22 @@ impl Drop for ReparseRunning<'_> {
     }
 }
 
+/// What the walks of one sync did, and what the reparse after them needs.
+#[derive(Default)]
+struct WalkedDomains {
+    /// Each file domain this run applied, by name and folder.
+    domains: Vec<(String, PathBuf)>,
+    /// The same domains in the same order, with the report their apply
+    /// produced, for the reparse and the final cross-domain resolution. A
+    /// domain that was skipped (hosted elsewhere) or failed to scan wrote
+    /// nothing and is not in the list at all.
+    applied: Vec<(DomainId, SyncReport)>,
+    skipped: Vec<Value>,
+    failed: Vec<Value>,
+    /// Whether a reparse rewrote a row.
+    reparsed: bool,
+}
+
 impl Engine {
     // --- sync / reindex (ctl + CLI) ------------------------------------------
 
@@ -159,20 +175,24 @@ impl Engine {
         let walked = self.sync_walk(only, take_over, accept_disk).await;
         // A one-shot command gives back the locks it took, success or not.
         self.release_taken_hosts().await;
-        // A walk may have moved the skills a subscriber is served (a skill
-        // folder or a MANIFEST changed). Recomputed only when it could have:
-        // the walk changed a row, failed, or a skill folder on disk is not
-        // what it was at the last sync. A periodic sync that found nothing
-        // re-reads no skill.
+        self.announce_skills_after(walked.as_ref().map_or(true, |(_, changed)| *changed))
+            .await;
+        walked.map(|(value, _)| value)
+    }
+
+    /// A walk may have moved the skills a subscriber is served (a skill
+    /// folder or a MANIFEST changed). Recomputed only when it could have: the
+    /// walk `changed` a row or failed, or a skill folder on disk is not what
+    /// it was at the last sync. A periodic sync that found nothing re-reads
+    /// no skill.
+    async fn announce_skills_after(&self, changed: bool) {
         if self.list_subscribers().has_scoped() {
-            let changed = walked.as_ref().map_or(true, |(_, changed)| *changed);
             let stamp = self.skill_folder_stamp().await;
             let folders_moved = self.list_subscribers().folder_stamp_moved(stamp);
             if changed || folders_moved {
                 self.announce_skills_changed().await;
             }
         }
-        walked.map(|(value, _)| value)
     }
 
     /// The body of [`Engine::sync_with`], and whether it changed a row.
@@ -183,18 +203,113 @@ impl Engine {
         accept_disk: bool,
     ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
+        let mut run = self.walk_domains(only, take_over, accept_disk).await?;
+        // Every walk is in and everybody can work with it; now the rows an
+        // older parser derived.
+        self.reparse_walked(only, &mut run).await?;
+        self.bind_across_domains(&mut run.applied).await?;
+        let reports: Vec<SyncReport> = run.applied.into_iter().map(|(_, report)| report).collect();
+        let changed =
+            !run.failed.is_empty() || run.reparsed || reports.iter().any(changed_anything);
+        Ok((
+            json!({
+                "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
+                "skipped": run.skipped,
+                "failed": run.failed,
+            }),
+            changed,
+        ))
+    }
+
+    /// The first sync of a daemon or an embedded server, with what follows
+    /// it. Returns once every domain is walked and applied, the references
+    /// between them are bound and the names are settled, so the caller goes
+    /// on with the embedding provider. What takes long on a large domain runs
+    /// beside that in tasks of its own: the reparse after a parser change
+    /// (`reparse_after_walks`), whose end the answer waits for, and
+    /// the memo of the index files, so neither an embed pass nor a first
+    /// write waits for them.
+    ///
+    /// The names are settled before the reparse starts, because a rename
+    /// waits for a reparse of its domain.
+    pub async fn first_sync(self: &Arc<Self>, take_over: bool) -> tokio::task::JoinHandle<()> {
+        let walked = {
+            let _activity = ActivityState::begin(&self.activity, "sync", None);
+            let walked = async {
+                let mut run = self.walk_domains(None, take_over, false).await?;
+                self.bind_across_domains(&mut run.applied).await?;
+                Ok::<_, EngineError>(run)
+            }
+            .await;
+            self.release_taken_hosts().await;
+            let changed = walked.as_ref().map_or(true, |run| {
+                !run.failed.is_empty()
+                    || run
+                        .applied
+                        .iter()
+                        .any(|(_, report)| changed_anything(report))
+            });
+            self.announce_skills_after(changed).await;
+            walked
+        };
+        let run = match walked {
+            Ok(run) => Some(run),
+            Err(err) => {
+                tracing::warn!("initial sync failed: {err}");
+                None
+            }
+        };
+        // The one-time catch-up for a configuration from before 0.20.0, any
+        // `domain_name` a MANIFEST gained while nothing ran, and one resolve
+        // pass over every domain for what an index upgrade left pending.
+        self.settle_after_initial_sync().await;
+        let engine = self.clone();
+        tokio::spawn(async move { engine.warm_index_files().await });
+        let engine = self.clone();
+        tokio::spawn(async move {
+            if let Some(run) = run {
+                engine.reparse_after_walks(run).await;
+            }
+        })
+    }
+
+    /// The reparse a [`Engine::first_sync`] left for after its walks: the file
+    /// domains it applied, then the virtual ones. When a row changed, what
+    /// ran after the walks runs again: the references between the domains,
+    /// the names, and what is pending in virtual domains and drafts.
+    async fn reparse_after_walks(&self, mut run: WalkedDomains) {
+        let _activity = ActivityState::begin(&self.activity, "sync", None);
+        if let Err(err) = self.reparse_walked(None, &mut run).await {
+            tracing::warn!("the reparse after the initial sync stopped: {err}");
+        }
+        if run.reparsed {
+            if let Err(err) = self.bind_across_domains(&mut run.applied).await {
+                tracing::warn!("the reparse after the initial sync: {err}");
+            }
+            self.resolve_pending_after_startup().await;
+            self.announce_skills_after(true).await;
+        }
+        // An embed pass that ran beside this stores nothing for a chunk that
+        // was replaced meanwhile, so the worker is asked for what is left. Not
+        // only when an engram changed: a Reflection page has chunks too.
+        let engrams = self.embedding_backlog().await.unwrap_or(0);
+        let pages = self.reflection_embedding_backlog().await.unwrap_or(0);
+        if engrams + pages > 0 {
+            self.nudge_embed();
+        }
+    }
+
+    /// Walk and apply the file domains in scope, one after another.
+    async fn walk_domains(
+        &self,
+        only: Option<&str>,
+        take_over: bool,
+        accept_disk: bool,
+    ) -> Result<WalkedDomains> {
         let targets = self.sync_targets(only)?;
-        let mut failed = Vec::new();
+        let mut run = WalkedDomains::default();
         let collab = !self.instance_id.is_empty();
         let anonymous = self.walks_no_file_domain().await;
-        // Each domain this run applied, paired with the report its apply
-        // produced, for the final cross-domain resolution pass. A domain that
-        // was skipped (hosted elsewhere) or failed to scan wrote nothing and is
-        // not in the list at all.
-        let mut applied: Vec<(DomainId, SyncReport)> = Vec::new();
-        // The same domains by name and folder, in the same order.
-        let mut walked: Vec<(&str, &Path)> = Vec::new();
-        let mut skipped = Vec::new();
         // Two short store-lock windows per domain with the scan in between, so the
         // walk-and-hash pass of a large domain no longer blocks every concurrent
         // read behind the mutex. The first window claims the host, resolves the
@@ -212,20 +327,23 @@ impl Engine {
             // Held for the whole pass, so a rename waits for a pass already
             // running.
             let Some(_pass) = self.try_enter_sync(name) else {
-                skipped.push(json!({ "domain": name, "renaming": true }));
+                run.skipped
+                    .push(json!({ "domain": name, "renaming": true }));
                 continue;
             };
             // Nor while its Reflection folder is replaced: a page that is
             // missing for a moment would lose its row. The swap syncs after.
             let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
-                skipped.push(json!({ "domain": name, "restoring": true }));
+                run.skipped
+                    .push(json!({ "domain": name, "restoring": true }));
                 continue;
             };
             if let Some(reason) = &anonymous {
                 if only.is_some() {
                     return Err(EngineError::Conflict(reason.clone()));
                 }
-                skipped.push(json!({ "domain": name, "reason": reason }));
+                run.skipped
+                    .push(json!({ "domain": name, "reason": reason }));
                 continue;
             }
             let (domain, snapshot) = {
@@ -242,7 +360,7 @@ impl Engine {
                             // instance hosts: DEBUG, or one line per domain
                             // per tick fills the log.
                             tracing::debug!("sync skipped: {reason}");
-                            skipped.push(json!({
+                            run.skipped.push(json!({
                                 "domain": name,
                                 "hosted_by": host.instance_id,
                                 "heartbeat_at": host.heartbeat_at,
@@ -273,7 +391,8 @@ impl Engine {
                     // sweep; its error is carried in the result and the
                     // daemon log, and the next sync retries it.
                     tracing::warn!("sync of '{name}' skipped: {e}");
-                    failed.push(json!({ "domain": name, "error": e.to_string() }));
+                    run.failed
+                        .push(json!({ "domain": name, "error": e.to_string() }));
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -300,7 +419,7 @@ impl Engine {
                         return Err(EngineError::Conflict(why));
                     }
                     tracing::warn!("{why}");
-                    failed.push(json!({ "domain": name, "error": why }));
+                    run.failed.push(json!({ "domain": name, "error": why }));
                     continue;
                 }
                 Err(e) => {
@@ -332,21 +451,25 @@ impl Engine {
                 // after a minute without another one.
                 self.mark_reflection_dirty(name, crate::reflection_backup::BackupCause::Edit);
             }
-            applied.push((domain, report));
-            walked.push((name, root));
+            run.applied.push((domain, report));
+            run.domains.push((name.clone(), root.clone()));
         }
         // A full run has claimed every file domain this instance can host,
         // which the off switch of the contradiction check waits for.
         if only.is_none() {
             self.file_hosting_claimed();
         }
-        // Every walk is in and everybody can work with it; now the rows an
-        // older parser derived, in steps that leave room between them. After
-        // the walks, so a small domain never waits for the comparison of a
-        // large one. A reparse that fails keeps what it wrote and is tried
-        // again by the next sync, so it is reported beside the walk's report
-        // and never holds up the others.
-        for ((name, root), (domain, report)) in walked.into_iter().zip(&mut applied) {
+        Ok(run)
+    }
+
+    /// Reparse the domains a walk applied, and the virtual domains in scope,
+    /// where an older parser derived the rows, in steps that leave room
+    /// between them. After the walks, so a small domain never waits for the
+    /// comparison of a large one. A reparse that fails keeps what it wrote
+    /// and is tried again by the next sync, so it is reported beside the
+    /// walk's report and never holds up the others.
+    async fn reparse_walked(&self, only: Option<&str>, run: &mut WalkedDomains) -> Result<()> {
+        for ((name, root), (domain, report)) in run.domains.iter().zip(&mut run.applied) {
             // The domain was free between its walk and now: one that is being
             // renamed or restored, or that is another one or lies elsewhere
             // by now, is left to the sync that follows such a change.
@@ -359,30 +482,33 @@ impl Engine {
             if !self.is_still(name, *domain, root).await? {
                 continue;
             }
+            self.take_reparse_hold().await;
             let (reparsed, failure) = self.reparse_domain(name, *domain, Some(root)).await;
+            run.reparsed |= changed_anything(&reparsed);
             report.add_reparse(reparsed);
             if let Some(why) = failure {
-                failed.push(json!({ "domain": name, "error": why }));
+                run.failed.push(json!({ "domain": name, "error": why }));
             }
         }
         // The virtual domains have no files to walk; theirs is the content
         // the database stores.
-        failed.append(&mut self.reparse_virtual_domains(only).await?);
-        // Every domain of this run is in now, so the references that pointed
-        // forward into a domain the loop had not reached yet can resolve. A
-        // single-domain run is a no-op inside the pass.
+        self.reparse_virtual_domains(only, run).await
+    }
+
+    /// Bind what one domain's own pass could not: the references that point
+    /// into a domain of the same run that came later, and the names.
+    async fn bind_across_domains(&self, applied: &mut [(DomainId, SyncReport)]) -> Result<()> {
+        // A single-domain run is a no-op inside the pass.
         {
             let store = self.store.lock().await;
-            resolve_forward_refs(&*store, &mut applied)
-                .await
-                .map_err(|e| {
-                    EngineError::Internal(format!("resolving forward references failed: {e}"))
-                })?;
+            resolve_forward_refs(&*store, applied).await.map_err(|e| {
+                EngineError::Internal(format!("resolving forward references failed: {e}"))
+            })?;
         }
         // A reference bound late changes no engram's text but does change
         // what the reading page, the backlinks and the graph show, and the
         // pass names no engram, so the domain is announced whole.
-        for (_, report) in &applied {
+        for (_, report) in applied.iter() {
             if report.relations_resolved_late + report.links_resolved_late > 0 {
                 self.announce_domain(&report.domain, None, None);
             }
@@ -390,16 +516,7 @@ impl Engine {
         // A synced MANIFEST may declare a new name, and a domain synced for
         // the first time has just been given the row its spellings hang on.
         self.refresh_names().await;
-        let reports: Vec<SyncReport> = applied.into_iter().map(|(_, report)| report).collect();
-        let changed = !failed.is_empty() || reports.iter().any(changed_anything);
-        Ok((
-            json!({
-                "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
-                "skipped": skipped,
-                "failed": failed,
-            }),
-            changed,
-        ))
+        Ok(())
     }
 
     /// Sync only the given relative paths of one file domain: the targeted path
@@ -855,7 +972,11 @@ impl Engine {
     /// logged and answered as a `failed` entry of the sync, never as the
     /// sync's error, so one virtual domain that cannot be reparsed never
     /// stops the rest.
-    async fn reparse_virtual_domains(&self, only: Option<&str>) -> Result<Vec<Value>> {
+    async fn reparse_virtual_domains(
+        &self,
+        only: Option<&str>,
+        run: &mut WalkedDomains,
+    ) -> Result<()> {
         let names: Vec<String> = match only {
             Some(name) => match self.content_source(name)? {
                 ContentSource::Virtual => vec![name.to_string()],
@@ -878,9 +999,8 @@ impl Engine {
                     "reparse of the virtual domains after a parser change is left to a writable instance of this database"
                 )
             });
-            return Ok(Vec::new());
+            return Ok(());
         }
-        let mut failed = Vec::new();
         for name in names {
             let domain = self.store.lock().await.domain_id(&name).await;
             let domain = match domain {
@@ -888,11 +1008,13 @@ impl Engine {
                 Ok(None) => continue,
                 Err(e) => {
                     tracing::warn!(domain = name.as_str(), error = %e, "reparse of '{name}' skipped: {e}");
-                    failed.push(json!({ "domain": name, "error": e.to_string() }));
+                    run.failed
+                        .push(json!({ "domain": name, "error": e.to_string() }));
                     continue;
                 }
             };
             let (report, failure) = self.reparse_domain(&name, domain, None).await;
+            run.reparsed |= changed_anything(&report);
             // The walk lists its own failed files; a virtual domain has no
             // walk, so what kept a row back is said here, in the log too: the
             // domain is stamped, so no later sync names it again.
@@ -912,10 +1034,10 @@ impl Engine {
                 ))
             });
             if let Some(why) = failure {
-                failed.push(json!({ "domain": name, "error": why }));
+                run.failed.push(json!({ "domain": name, "error": why }));
             }
         }
-        Ok(failed)
+        Ok(())
     }
 
     /// Whether the file domain `name` still is the one a walk saw: the same
