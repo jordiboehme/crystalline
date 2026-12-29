@@ -118,15 +118,15 @@ class Meter:
 
     def report(self, model_id: str) -> list[dict[str, Any]]:
         """The `usage` of the run record: an entry for the run's one model, none without an
-        answer. `input` is without the cached tokens. When no answer had token counts, they
-        are left out: they are unknown, not zero. The cost is in millionths of a US dollar,
-        left out when it is unknown.
+        answer. `input` is without the cached tokens. When one answer had no token counts, the
+        tokens are left out, as `crystalline` does it: a part of a sum would look like the
+        whole one. The cost is in millionths of a US dollar, left out when it is unknown.
         """
         if self.requests == 0:
             return []
         # Bedrock is paid per call.
         entry: dict[str, Any] = {"model": model_id, "billing": "api"}
-        if self.unmeasured < self.requests:
+        if self.unmeasured == 0:
             read, written = self.cache_read_tokens, self.cache_write_tokens
             entry["input"] = max(self.input_tokens - read - written, 0)
             entry["output"] = self.output_tokens

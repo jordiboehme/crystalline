@@ -183,11 +183,9 @@ def test_an_answer_that_told_no_usage_makes_the_cost_unknown():
     assert meter.requests == 1
     assert meter.cost_error == "no token counts in the answer"
     assert meter.report(KNOWN) == [{"model": KNOWN, "billing": "api"}]
-    # One answer with counts: the sum of what is known is sent.
+    # One answer with counts: its tokens are not the whole sum, so none are sent.
     meter.add(RequestUsage(input_tokens=1000, output_tokens=50), price)
-    [entry] = meter.report(KNOWN)
-    assert (entry["input"], entry["output"]) == (1000, 50)
-    assert "cost_microusd" not in entry
+    assert meter.report(KNOWN) == [{"model": KNOWN, "billing": "api"}]
 
 
 def test_a_price_that_fails_names_the_types_and_never_the_text(
