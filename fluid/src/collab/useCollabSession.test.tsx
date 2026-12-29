@@ -406,8 +406,11 @@ describe("useCollabSession", () => {
     expect(session().conflict?.theirs).toBeNull();
   });
 
-  it("says their text is unknown rather than guessing when the read fails", async () => {
-    detailMock.mockRejectedValue(new ApiProblem(500, "boom", "the disk went"));
+  it.each([
+    new ApiProblem(500, "boom", "the disk went"),
+    new ApiProblem(404, "not found", "from a proxy", {}, false),
+  ])("says their text is unknown when the read fails: $detail", async (why) => {
+    detailMock.mockRejectedValue(why);
     joinRoom({ save_state: "conflict" });
     await act(async () => {
       await Promise.resolve();

@@ -3,7 +3,7 @@
  * server refuses everyone else, and the screen never renders for them.
  */
 
-import { ApiProblem, api, encodeSegment } from "./client";
+import { api, encodeSegment, isMissing } from "./client";
 import type {
   BulkBody,
   BulkResult,
@@ -132,7 +132,7 @@ export async function fetchUser(name: string): Promise<AccountDetail | null> {
       loaded: true,
     };
   } catch (error) {
-    if (error instanceof ApiProblem && error.status === 404) return null;
+    if (isMissing(error)) return null;
     throw error;
   }
 }

@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
-import { ApiProblem } from "../api/client";
+import { isMissing } from "../api/client";
 import { fetchEngramDetail } from "../api/engram";
 import { writeDraft } from "../editor/drafts";
 import { presenceColor } from "./colors";
@@ -626,18 +626,17 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
           detail: joinedEditDetail(noun),
         };
       } catch (error) {
-        derived =
-          error instanceof ApiProblem && error.status === 404
-            ? {
-                kind: "deleted",
-                theirs: null,
-                detail: joinedDeletedDetail(noun),
-              }
-            : {
-                kind: "edit",
-                theirs: null,
-                detail: joinedUnreadableDetail(noun),
-              };
+        derived = isMissing(error)
+          ? {
+              kind: "deleted",
+              theirs: null,
+              detail: joinedDeletedDetail(noun),
+            }
+          : {
+              kind: "edit",
+              theirs: null,
+              detail: joinedUnreadableDetail(noun),
+            };
       }
       // Judged as the room stands NOW, not as it stood when the read was
       // asked for: somebody else may have resolved the whole thing while this
