@@ -11,12 +11,13 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactElement } from "react";
-import { useState } from "react";
+import type { ReactElement, RefObject } from "react";
+import { useId, useState } from "react";
 
 import type { KeptTextEntry } from "../api/kept";
 import { dropKeptText, keptKey, keptQuery, keptTextKey } from "../api/kept";
 import { useAuth } from "../auth/AuthContext";
+import { focusAfterRemoval } from "../focusLeft";
 import { formatInstant } from "../format";
 import { DestructiveAction } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
@@ -29,13 +30,17 @@ const ACTION = `rounded text-link underline decoration-(--link-line) underline-o
 export function KeptComments({
   domain,
   path,
+  heading,
 }: {
   domain: string;
   /** The page's path inside `reflections/`. */
   path: string;
+  /** The heading of the column, which takes the focus of a dropped row. */
+  heading: RefObject<HTMLElement | null>;
 }): ReactElement | null {
   const { user, capabilities } = useAuth();
   const queryClient = useQueryClient();
+  const ids = useId();
   const listing = useQuery(keptQuery(domain, user !== null));
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
   const [problem, setProblem] = useState<Error | string | null>(null);
@@ -43,6 +48,7 @@ export function KeptComments({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
       setProblem(null);
+      focusAfterRemoval(`${ids}-row-${id}`, heading.current);
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
@@ -81,7 +87,11 @@ export function KeptComments({
       </p>
       <ul className="flex flex-col gap-2">
         {mine.map((entry) => (
-          <li key={entry.id} className="flex flex-wrap items-center gap-3">
+          <li
+            key={entry.id}
+            id={`${ids}-row-${entry.id}`}
+            className="flex flex-wrap items-center gap-3"
+          >
             <span className="text-caption text-ink-3">
               {formatInstant(entry.kept_at)}
             </span>

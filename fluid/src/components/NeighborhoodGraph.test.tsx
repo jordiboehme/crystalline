@@ -386,6 +386,19 @@ describe("the neighborhood graph", () => {
     expect(alert).toHaveTextContent("the index is rebuilding");
   });
 
+  it("does not call an engram missing for a proxy's 404", async () => {
+    apiMock.mockImplementation(() => {
+      throw new ApiProblem(404, "not found", "from the proxy", {}, false);
+    });
+
+    mount();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "from the proxy",
+    );
+    expect(screen.queryByText(/no engram at/i)).toBeNull();
+  });
+
   it("says an anchor nobody wrote is a wrong address rather than a failure", async () => {
     apiMock.mockImplementation(() => {
       throw new ApiProblem(404, "not found", "no engram 'alpha' in 'eng'");

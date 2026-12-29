@@ -25,6 +25,7 @@ import { Link } from "react-router";
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { hasNextPage as envelopeHasNext } from "../api/engrams";
 import { formatDayLong } from "../format";
+import { endingError } from "../keptRead";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramRoute } from "../paths";
 import { ENGRAM_PREFETCH } from "../prefetch";
@@ -231,9 +232,10 @@ export function EngramList({
     return <Loading compact label="Loading engrams" className="py-6" />;
   }
 
-  // Only without any answer: a later failure keeps the rows read before.
-  if (query.error && data === undefined) {
-    return <ListProblem error={query.error} />;
+  // A later failure keeps the rows read before, unless it refuses the list.
+  const ending = endingError(query);
+  if (ending) {
+    return <ListProblem error={ending} />;
   }
 
   const envelope = data?.pages[0];

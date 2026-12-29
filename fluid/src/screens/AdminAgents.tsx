@@ -817,7 +817,7 @@ function AgentCard({
           ref={issueButton}
           type="submit"
           aria-label={`Issue a token for ${agent.name}`}
-          aria-disabled={issueDisabled}
+          {...readiness(readOnly, issue.isPending)}
           className={SECONDARY}
         >
           Issue token

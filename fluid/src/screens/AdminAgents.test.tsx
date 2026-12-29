@@ -1117,6 +1117,17 @@ describe("a shown token stays with what it is about", () => {
     expect(screen.getByDisplayValue("cag_ada")).toBeVisible();
   });
 
+  it("Issue token looks off where nothing may change, as Add agent does", async () => {
+    serve({}, {}, true);
+    renderApp("/admin/agents");
+    const card = await cardFor("Nightly runner");
+    const issue = within(card).getByRole("button", {
+      name: "Issue a token for nightly",
+    });
+    expect(issue).toHaveAttribute("aria-disabled", "true");
+    expect(issue).toHaveAttribute("data-off", "true");
+  });
+
   it("two tokens of one agent stay apart, and a revoke takes only its own", async () => {
     live();
     renderApp("/admin/agents");

@@ -128,8 +128,15 @@ describe("the users api module", () => {
     });
     apiMock.mockRejectedValueOnce(new ApiProblem(404, "not found", "no"));
     expect(await fetchUser("ghost")).toBeNull();
-    apiMock.mockRejectedValueOnce(new ApiProblem(500, "internal", "boom"));
-    await expect(fetchUser("ada")).rejects.toThrow();
+    // A 404 the server did not describe is a proxy's: it says nothing about
+    // the account.
+    for (const other of [
+      new ApiProblem(500, "internal", "boom"),
+      new ApiProblem(404, "not found", "nginx", {}, false),
+    ]) {
+      apiMock.mockRejectedValueOnce(other);
+      await expect(fetchUser("ada")).rejects.toBe(other);
+    }
   });
 
   it("puts a whole write list, or null to remove it", async () => {

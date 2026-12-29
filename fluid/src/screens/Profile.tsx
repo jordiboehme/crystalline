@@ -150,7 +150,7 @@ const DATE_CELL = `${CELL} whitespace-nowrap`;
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
 export default function Profile() {
-  const { user, capabilities } = useAuth();
+  const { user, lastAccount, capabilities } = useAuth();
   const location = useLocation();
   usePageTitle(user ? "Profile" : null);
   // A profile is an account's, and an anonymous session has none. The address
@@ -165,6 +165,7 @@ export default function Profile() {
           pathname: location.pathname,
           search: location.search,
           hash: location.hash,
+          ...(lastAccount === null ? {} : { account: lastAccount }),
         },
       };
       return <Navigate to="/login" replace state={state} />;

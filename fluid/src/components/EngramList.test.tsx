@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ApiProblem } from "../api/client";
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { ENGRAM_ROW_HEIGHT, EngramList } from "./EngramList";
 import { RETIRED_CLASS } from "../lifecycle";
@@ -707,6 +708,24 @@ describe("a later read of the engram list that failed", () => {
       "the read failed",
     );
     expect(screen.getByRole("link", { name: /Alpha 0/ })).toBeInTheDocument();
+  });
+
+  it("keeps no rows when a refresh is refused", async () => {
+    let fail = false;
+    const { client } = mount(
+      list((page) =>
+        fail
+          ? Promise.reject(new ApiProblem(403, "forbidden", "not for you"))
+          : Promise.resolve(numberedPage(page, 20)),
+      ),
+    );
+    await screen.findByRole("link", { name: /Alpha 0/ });
+
+    fail = true;
+    await act(() => client.refetchQueries());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("not for you");
+    expect(screen.queryByRole("link", { name: /Alpha 0/ })).toBeNull();
   });
 
   it("claims no empty list when a refresh fails", async () => {

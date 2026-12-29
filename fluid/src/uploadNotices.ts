@@ -110,6 +110,15 @@ export function dismissUploadNotice(id: number): void {
   emit();
 }
 
+/** Take every notice down: they name the files of an account that is gone. */
+export function clearUploadNotices(): void {
+  if (notices.length === 0) {
+    return;
+  }
+  notices = [];
+  emit();
+}
+
 export function subscribeUploadNotices(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

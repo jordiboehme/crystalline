@@ -10,8 +10,8 @@
  * the level picked (the server keeps that level within the maker's own). An
  * admin who wants a wider role makes the link in Administration > Invites.
  *
- * The made link is shown once, with a copy button, and lives only in this
- * component's state. The list under it is the caller's own pending links to
+ * A made link is shown once, with a copy button, and lives only in this
+ * component's state, until Done or its revoke. The list under it is the caller's own pending links to
  * this domain, each with a revoke behind the two-step confirm. An admin's
  * other links live in Administration > Invites.
  */
@@ -53,6 +53,14 @@ function inviteName(invite: Invite): string {
   return invite.label ? invite.label : `link ${invite.id}`;
 }
 
+/** A link shown once, and the invite it belongs to. */
+interface ShownLink {
+  id: number;
+  /** Says which link it is beside another one: two can have one label. */
+  name: string;
+  link: string;
+}
+
 export function DomainInvites({
   domain,
   myName,
@@ -69,7 +77,8 @@ export function DomainInvites({
 }) {
   const ids = useId();
   const queryClient = useQueryClient();
-  const [link, setLink] = useState<string | null>(null);
+  // The links still shown, the newest first.
+  const [links, setLinks] = useState<ShownLink[]>([]);
   const [problem, setProblem] = useState<Error | string | null>(null);
   const [level, setLevel] = useState<MemberLevel>("viewer");
   const [label, setLabel] = useState("");
@@ -103,7 +112,15 @@ export function DomainInvites({
         label: label.trim() === "" ? null : label.trim(),
         expires_in_days: Number(days),
       });
-      setLink(completeServerLink(made.link, made.relative));
+      const { id } = made.invite;
+      const one: ShownLink = {
+        id,
+        name: made.invite.label
+          ? `${made.invite.label}, link ${String(id)}`
+          : `link ${String(id)}`,
+        link: completeServerLink(made.link, made.relative),
+      };
+      setLinks((old) => [one, ...old]);
       return made.invite.id;
     },
     onSuccess: () => {
@@ -121,6 +138,7 @@ export function DomainInvites({
     mutationFn: (invite: Invite) => revokeInvite(invite.id),
     onSuccess: (_void, invite) => {
       setProblem(null);
+      setLinks((old) => old.filter((one) => one.id !== invite.id));
       focusAfterRemoval(`${ids}-row-${String(invite.id)}`, heading.current);
       void refresh();
     },
@@ -161,23 +179,27 @@ export function DomainInvites({
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
         />
       )}
-      {link !== null && (
+      {links.map((one) => (
         <ShownOnce
-          key={link}
-          label="Invite link"
-          copyLabel="Copy the invite link"
-          value={link}
+          key={one.id}
+          label={links.length > 1 ? `Invite link (${one.name})` : "Invite link"}
+          copyLabel={
+            links.length > 1
+              ? `Copy the invite link (${one.name})`
+              : "Copy the invite link"
+          }
+          value={one.link}
           note={
             <p className="text-sm">
               Hand it over yourself. Crystalline sends no mail.
             </p>
           }
           onDone={() => {
-            setLink(null);
+            setLinks((old) => old.filter((other) => other !== one));
             heading.current?.focus();
           }}
         />
-      )}
+      ))}
       {formOpen ? (
         <form
           aria-label="Make an invite link"

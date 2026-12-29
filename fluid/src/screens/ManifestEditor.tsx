@@ -690,6 +690,7 @@ function EditorSurface({
         <ConfirmLeaveDialog
           text={session.viewRef}
           hardErrors={session.hardErrors}
+          saving={session.saving}
           onSaveAndClose={closing.saveAndClose}
           onDiscard={closing.discard}
           onKeepEditing={closing.keepEditing}

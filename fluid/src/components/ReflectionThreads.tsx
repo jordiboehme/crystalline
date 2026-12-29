@@ -1671,7 +1671,7 @@ export function ReflectionThreads({
           />
         </span>
       </div>
-      <KeptComments domain={domain} path={path} />
+      <KeptComments domain={domain} path={path} heading={threadsHeading} />
       {mayComment && drafting === null && (
         <button
           ref={pageButton}

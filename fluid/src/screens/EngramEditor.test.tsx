@@ -41,6 +41,7 @@ import { LAYOUT_WIDTH_KEY } from "../layoutWidth";
 import {
   answersFor,
   domainsResponse,
+  heldAnswer,
   meResponse,
   renderApp,
   soloCollabSession,
@@ -1610,6 +1611,31 @@ describe("the engram editor", () => {
     ).toBeInTheDocument();
     expect(put).not.toHaveBeenCalled();
     expect(screen.queryByText("Leave the editor?")).not.toBeInTheDocument();
+  });
+
+  it("Done during a save says that the save is still written", async () => {
+    const held = heldAnswer();
+    serveEditor({
+      "/domains/eng/engrams/alpha": async (_path, init) => {
+        if (init?.method === "PUT") await held.answer;
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    const editor = await openBuffer();
+    typeAtEnd(editor, "One.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(
+        apiMock.mock.calls.some(([, init]) => init?.method === "PUT"),
+      ).toBe(true);
+    });
+    typeAtEnd(editor, "Two.");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "A save is running and will still be written.",
+    );
+    held.release();
   });
 
   it("Save and leave writes the buffer and then leaves for the reading page", async () => {

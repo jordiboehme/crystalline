@@ -15,7 +15,7 @@
 
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 
-import { ApiProblem } from "../api/client";
+import { AccountChanged, ApiProblem } from "../api/client";
 import { ME_QUERY_KEY } from "../auth/keys";
 
 /** How often a failed request is tried again before the screen hears about it. */
@@ -24,7 +24,8 @@ const RETRIES = 1;
 /** Whether this failure is the server's decision rather than a mishap. */
 function isDecided(error: unknown): boolean {
   return (
-    error instanceof ApiProblem && error.status >= 400 && error.status < 500
+    error instanceof AccountChanged ||
+    (error instanceof ApiProblem && error.status >= 400 && error.status < 500)
   );
 }
 

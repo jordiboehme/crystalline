@@ -666,7 +666,8 @@ export function Layout() {
   const location = useLocation();
   const at = `${location.pathname}${location.search}`;
   // The whole address: under the page's base tag a bare hash is the front page.
-  const skipHref = useHref(`${at}#fluid-main`);
+  // The frame's ids start with a colon, which no id of a heading does.
+  const skipHref = useHref(`${at}#:main`);
   const [navAt, setNavAt] = useState(at);
   if (navAt !== at) {
     setNavAt(at);
@@ -1076,7 +1077,7 @@ export function Layout() {
             that scrolls here does not put the heading under it.
           */}
                     <main
-                      id="fluid-main"
+                      id=":main"
                       ref={mainRef}
                       tabIndex={-1}
                       data-width={fullWidth ? "full" : undefined}
@@ -1268,7 +1269,7 @@ function TopBar({
           aria-expanded={navOpen}
           // The drawer exists only while open below the breakpoint, so the
           // reference is made only when there is something to point at.
-          aria-controls={navOpen || wide ? "domain-sidebar" : undefined}
+          aria-controls={navOpen || wide ? ":sidebar" : undefined}
           className="md:hidden"
         />
 
@@ -1472,7 +1473,7 @@ function SearchBox() {
         void navigate(searchRoute(trimmed));
       }}
     >
-      <label htmlFor="topbar-search" className="sr-only">
+      <label htmlFor=":search" className="sr-only">
         Search
       </label>
       {/*
@@ -1489,7 +1490,7 @@ function SearchBox() {
           className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
         />
         <input
-          id="topbar-search"
+          id=":search"
           type="search"
           name="q"
           value={query}
@@ -1747,7 +1748,7 @@ function DomainSidebar({
               />
             </div>
             <nav
-              id="domain-sidebar"
+              id=":sidebar"
               aria-label={label}
               className="min-h-0 flex-1 overflow-y-auto px-3 py-4"
             >
@@ -1790,7 +1791,7 @@ function DomainSidebar({
         />
       )}
       <nav
-        id="domain-sidebar"
+        id=":sidebar"
         aria-label={label}
         className="sticky top-14 flex h-[calc(100dvh-3.5rem)] flex-col"
       >
@@ -1813,7 +1814,7 @@ function DomainSidebar({
             label={rail ? "Expand the sidebar" : "Collapse the sidebar"}
             icon={rail ? PanelLeftOpen : PanelLeftClose}
             aria-expanded={!rail}
-            aria-controls="domain-sidebar"
+            aria-controls=":sidebar"
             onClick={fold}
           />
         </div>

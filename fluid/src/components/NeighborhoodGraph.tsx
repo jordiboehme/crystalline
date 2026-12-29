@@ -27,7 +27,7 @@ import type { ReactNode } from "react";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { isMissing, problemDetail } from "../api/client";
 import { crystallineAddress } from "../api/engram";
 import type { GraphNode } from "../api/graph";
 import { fetchGraph, graphKey } from "../api/graph";
@@ -86,7 +86,7 @@ export function NeighborhoodGraph({
   if (graph.isPending) {
     return <Quiet>Reading the neighborhood</Quiet>;
   }
-  if (graph.error instanceof ApiProblem && graph.error.status === 404) {
+  if (isMissing(graph.error)) {
     return (
       <Quiet>
         No engram at {crystallineAddress(domain, permalink)}, so there is no

@@ -34,7 +34,7 @@ import {
   setCsrfToken,
 } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { confirmInvite, redeemInvite } from "../api/invites";
+import { INVITE_OFFER_KEY, confirmInvite, redeemInvite } from "../api/invites";
 import type { InviteOffer, MemberLevel, RedeemResponse } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "../auth/card";
@@ -109,7 +109,7 @@ export default function InviteRedeem() {
 
   const offer = useQuery({
     // No token in the key: the cache holds nothing that opens the link.
-    queryKey: ["invite-offer"],
+    queryKey: INVITE_OFFER_KEY,
     queryFn: () => confirmInvite(token ?? ""),
     enabled: token !== null,
     retry: false,

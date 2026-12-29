@@ -355,7 +355,7 @@ describe("the layout", () => {
     renderApp("/d/eng/engrams?path=notes");
     expect(
       await screen.findByRole("link", { name: "Skip to content" }),
-    ).toHaveAttribute("href", "/d/eng/engrams?path=notes#fluid-main");
+    ).toHaveAttribute("href", "/d/eng/engrams?path=notes#:main");
   });
 
   it("finds New domain in the palette under the name it has everywhere", async () => {
@@ -676,7 +676,7 @@ describe("the layout", () => {
     // arriving by keyboard or by screen reader has to go on.
     expect(screen.getByRole("button", { name: "Domains" })).toHaveAttribute(
       "aria-controls",
-      "domain-sidebar",
+      ":sidebar",
     );
     // The GitHub connection is reached through the avatar menu's Administration row;
     // the top bar carries no separate door to the same screen.
@@ -1544,7 +1544,7 @@ describe("the sidebar's own width", () => {
     expect(collapse).toHaveAttribute("aria-expanded", "true");
     // The same element the top bar's own disclosure names, so the two
     // controls of one sidebar say so in the same words.
-    expect(collapse).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(collapse).toHaveAttribute("aria-controls", ":sidebar");
 
     await user.click(collapse);
 
@@ -1555,7 +1555,7 @@ describe("the sidebar's own width", () => {
       name: "Expand the sidebar",
     });
     expect(expand).toHaveAttribute("aria-expanded", "false");
-    expect(expand).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(expand).toHaveAttribute("aria-controls", ":sidebar");
     // What survives the fold is the way home, named for the keyboard and the
     // screen reader as much as for the eye.
     expect(
@@ -1759,7 +1759,7 @@ describe("the sidebar's own width", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).not.toHaveAttribute("aria-controls");
     await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-controls", "domain-sidebar");
+    expect(toggle).toHaveAttribute("aria-controls", ":sidebar");
     const nav = await screen.findByRole("navigation", { name: "Domains" });
     expect(
       await within(nav).findByRole("link", { name: /^eng/ }),

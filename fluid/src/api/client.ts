@@ -118,6 +118,41 @@ export function isMissing(error: unknown): boolean {
   return error instanceof ApiProblem && error.status === 404 && error.described;
 }
 
+/**
+ * An answer that came after somebody else signed in, or after a log out. It
+ * belongs to the earlier account, so nobody gets it. It is never tried again:
+ * the second try would go out as the new account.
+ */
+export class AccountChanged extends ApiProblem {
+  constructor(context: ProblemContext) {
+    super(
+      0,
+      "account changed",
+      "The account changed before the answer came.",
+      {},
+      false,
+      context,
+    );
+    this.name = "AccountChanged";
+  }
+}
+
+/** Counts the accounts this page has let go of, see {@link dropLateAnswers}. */
+let accountTurn = 0;
+
+/**
+ * From now on no answer to a request already on its way reaches its caller,
+ * except the sign-in's own. See `auth/forgetAccount.ts`.
+ */
+export function dropLateAnswers(): void {
+  accountTurn += 1;
+}
+
+/** Which account this is, by count: another number later is another account. */
+export function accountMark(): number {
+  return accountTurn;
+}
+
 /** Where and when a failure happened, for {@link ApiProblem}. */
 export interface ProblemContext {
   method?: string | null;
@@ -251,9 +286,25 @@ export function engramPath(domain: string, permalink: string): string {
  * Resolves with the parsed JSON body, or `undefined` when the response carries
  * none. Rejects with an {@link ApiProblem} for every failure: one the server
  * described in problem+json, one the network never delivered, and one wearing a
- * success status while carrying a body this client cannot read.
+ * success status while carrying a body this client cannot read. An answer that
+ * comes after the account changed is an {@link AccountChanged}.
  */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const turn = accountTurn;
+  try {
+    const answer = await send<T>(path, init);
+    if (turn === accountTurn || path.startsWith("/auth/")) return answer;
+  } catch (error) {
+    if (turn === accountTurn || path.startsWith("/auth/")) throw error;
+  }
+  throw new AccountChanged({
+    method: (init.method ?? "GET").toUpperCase(),
+    path: shownPath(path),
+  });
+}
+
+/** One request and its answer, for {@link api}. */
+async function send<T>(path: string, init: RequestInit): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (!SAFE_METHODS.has(method)) {
