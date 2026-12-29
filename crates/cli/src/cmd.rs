@@ -3043,25 +3043,17 @@ async fn sync_targets(
     // Each domain this run applied, paired with the report its apply produced,
     // for the final cross-domain resolution pass below.
     let mut applied: Vec<(crystalline_index::DomainId, crystalline_index::SyncReport)> = Vec::new();
+    // The same domains by name and folder, in the same order, and the virtual
+    // ones.
+    let mut walked = Vec::new();
+    let mut virtuals = Vec::new();
     for (name, entry) in targets {
         // Virtual domains have no files to sync, but a parser change leaves
         // their stored rows behind, and the daemon's own reparse is not here
         // to catch it up.
         let Some(path) = resolve_domain_path(&entry) else {
-            let Some(domain) = store.lock().await.domain_id(&name).await? else {
-                continue;
-            };
-            let mut report = crystalline_index::SyncReport::default();
-            let run = direct_reparse(store, &name, domain, None, &params, None)
-                .await
-                .run(&mut report)
-                .await
-                .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
-            if let Some(run) = run.filter(|_| !json) {
-                print_reparsed(&name, run);
-            }
-            for (path, why) in &report.failed {
-                eprintln!("not reparsed: {path} of '{name}': {why}");
+            if let Some(domain) = store.lock().await.domain_id(&name).await? {
+                virtuals.push((name, domain));
             }
             continue;
         };
@@ -3106,7 +3098,7 @@ async fn sync_targets(
             let store = store.lock().await;
             apply_scan(&*store, domain, scan).await
         };
-        let mut report = match applied_scan {
+        let report = match applied_scan {
             Ok(report) => report,
             // Another instance took the domain over while this walk ran:
             // nothing was written. A named sync fails, a full one goes on.
@@ -3119,8 +3111,15 @@ async fn sync_targets(
             }
             Err(e) => bail!("sync of '{name}' failed: {e}"),
         };
+        applied.push((domain, report));
+        walked.push((name, path));
+    }
+
+    // Every walk is in; now the rows an older parser derived. After the
+    // walks, so a small domain never waits for the comparison of a large one.
+    for ((name, path), (domain, report)) in walked.iter().zip(&mut applied) {
         let mut reparsed = crystalline_index::SyncReport::default();
-        let run = direct_reparse(store, &name, domain, Some(&path), &params, host)
+        let run = direct_reparse(store, name, *domain, Some(path), &params, host)
             .await
             .run(&mut reparsed)
             .await;
@@ -3128,7 +3127,7 @@ async fn sync_targets(
         match run {
             Ok(run) => {
                 if let Some(run) = run.filter(|_| !json) {
-                    print_reparsed(&name, run);
+                    print_reparsed(name, run);
                 }
             }
             // The walk is in, the rest of the comparison is the new host's.
@@ -3137,7 +3136,20 @@ async fn sync_targets(
             }
             Err(e) => bail!("sync of '{name}' failed: {e}"),
         }
-        applied.push((domain, report));
+    }
+    for (name, domain) in &virtuals {
+        let mut report = crystalline_index::SyncReport::default();
+        let run = direct_reparse(store, name, *domain, None, &params, None)
+            .await
+            .run(&mut report)
+            .await
+            .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+        if let Some(run) = run.filter(|_| !json) {
+            print_reparsed(name, run);
+        }
+        for (path, why) in &report.failed {
+            eprintln!("not reparsed: {path} of '{name}': {why}");
+        }
     }
 
     // Every domain of this run is in now, so a reference that pointed forward

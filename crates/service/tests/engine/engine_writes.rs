@@ -2934,9 +2934,9 @@ async fn the_sync_after_a_parser_change_reparses_file_and_virtual_domains_once()
     );
 }
 
-/// A virtual domain whose reparse leaves a row out never holds up the sync: the failure
-/// is reported under `failed`, the domain stays behind so the next sync tries
-/// again, and the file domains are synced as on any other day. The failure is
+/// A virtual domain whose reparse leaves a row out never holds up the sync: the
+/// row is reported under `failed`, the domain is stamped all the same, so the
+/// next sync is quiet, and the file domains are synced as on any other day. The failure is
 /// a stored row whose document claims a permalink another row owns, which the
 /// index refuses.
 #[tokio::test]
@@ -3007,12 +3007,117 @@ async fn a_failing_virtual_reparse_does_not_stop_the_sync() {
     let store = store.lock().await;
     assert_eq!(
         store.parse_generation(scratch).await.unwrap(),
-        0,
-        "behind, so the next sync tries again"
+        crystalline_core::PARSE_GENERATION,
+        "a refused row does not hold the domain back"
     );
     assert!(
         store.find_engram("eng", "beta").await.unwrap().is_some(),
         "the file domain was synced"
+    );
+    drop(store);
+    let result = engine.sync(None).await.unwrap();
+    assert_eq!(result["failed"], serde_json::json!([]), "said once");
+}
+
+/// A sync over all domains walks and applies every file domain before it
+/// compares the first one after a parser change, so a small domain never waits
+/// for a large one, and the virtual domains come last. Read from the order of
+/// the announcements; the report of each domain holds walk and reparse.
+#[tokio::test]
+async fn a_sync_walks_every_domain_before_it_reparses_one() {
+    let (tmp, first) = engine_fixture().await;
+    drop(first);
+    let text = |name: &str| {
+        format!(
+            "---\ntype: engram\ntitle: {name}\npermalink: {name}\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n- [fact] the purge runs before every mix swap,\n  which is why the swap waits for night #purge\n- relates_to [[two:late]]\n"
+        )
+    };
+    let mut cfg = GlobalConfig::default();
+    for name in ["one", "two"] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("staged.md"), text("staged")).unwrap();
+        cfg.domains.insert(name.to_string(), DomainEntry::file(dir));
+    }
+    cfg.domains
+        .insert("notes".to_string(), DomainEntry::virtual_domain());
+    let config_path = tmp.path().join("two-domains.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Engine::new(
+        Arc::new(StoreLock::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    );
+    engine.sync(None).await.unwrap();
+    {
+        let store = engine.store();
+        let store = store.lock().await;
+        for name in ["one", "two"] {
+            let domain = store.domain_id(name).await.unwrap().unwrap();
+            stage_fragment(&*store, domain, "staged.md", &text("staged"), false).await;
+        }
+        let notes = store
+            .upsert_domain("notes", None, crystalline_index::DomainKind::Virtual)
+            .await
+            .unwrap();
+        let text = text("staged");
+        let stamp = crystalline_index::FileStamp {
+            mtime: 1_700_000_000,
+            size: text.len() as u64,
+            sha256: {
+                use sha2::Digest;
+                crystalline_index::hex_lower(&sha2::Sha256::digest(text.as_bytes()))
+            },
+        };
+        let mut record = crystalline_index::EngramRecord::from_engram(
+            &crystalline_core::parse_engram(&text).unwrap(),
+            "staged.md",
+            stamp,
+        );
+        record.content = text.clone();
+        store.upsert_engram(notes, &record).await.unwrap();
+        stage_fragment(&*store, notes, "staged.md", &text, true).await;
+    }
+    for name in ["one", "two"] {
+        std::fs::write(tmp.path().join(name).join("late.md"), text("late")).unwrap();
+    }
+    let mut rx = engine.changes().subscribe();
+
+    let result = engine.sync(None).await.unwrap();
+
+    let mut announced = Vec::new();
+    while let Ok(envelope) = rx.try_recv() {
+        if let crystalline_service::changes::Change::Engram(change) = envelope.change {
+            announced.push(format!("{}/{}", change.domain, change.permalink));
+        }
+    }
+    assert_eq!(
+        announced,
+        [
+            "one/late",
+            "two/late",
+            "one/staged",
+            "two/staged",
+            "notes/staged"
+        ]
+    );
+    assert_eq!(result["failed"], serde_json::json!([]));
+    let reports = result["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2, "{result}");
+    for report in reports {
+        assert_eq!(report["added"], 1, "{report}");
+        assert_eq!(report["updated"], 1, "{report}");
+    }
+    // The cross-domain pass at the end saw every rewritten row.
+    let store = engine.store();
+    let store = store.lock().await;
+    let staged = store.lookup_id("one", "staged").await.unwrap().unwrap();
+    let refs = store.outbound_refs(staged, None).await.unwrap();
+    assert!(
+        !refs.is_empty() && refs.iter().all(|r| r.resolved),
+        "{refs:?}"
     );
 }
 

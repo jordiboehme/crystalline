@@ -2779,3 +2779,70 @@ fn a_sync_without_a_daemon_reparses_a_virtual_domain() {
     let row = rows.iter().find(|r| r.permalink == "wrapped").unwrap();
     assert_eq!(row.sha256, stored.1);
 }
+
+/// A sync without a daemon walks every file domain before it compares the
+/// first one after a parser change. Both streams go into one file, so the
+/// order of the lines is the order of the work.
+#[test]
+fn a_sync_without_a_daemon_walks_every_domain_before_it_reparses_one() {
+    use crystalline_index::{ReadStore, Store, TursoStore};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    let db = work.path().join("state/index.db");
+    let mut domains = "domains:\n".to_string();
+    for name in ["one", "two"] {
+        let root = work.path().join(name);
+        write(
+            &root,
+            "note.md",
+            "---\ntype: engram\ntitle: Note\npermalink: note\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\nA note.\n",
+        );
+        domains += &format!("  {name}:\n    path: '{}'\n", root.display());
+    }
+    std::fs::write(&config, domains).unwrap();
+    // Runs a sync and answers what it said, both streams in one.
+    let sync = || {
+        let said = work.path().join("said.txt");
+        let file = std::fs::File::create(&said).unwrap();
+        let status = crate::common::crystalline_std()
+            .arg("sync")
+            .arg("--config")
+            .arg(&config)
+            .arg("--db")
+            .arg(&db)
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let text = std::fs::read_to_string(&said).unwrap();
+        assert!(status.success(), "{text}");
+        text
+    };
+    sync();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let store = TursoStore::open(&db).await.unwrap();
+        for name in ["one", "two"] {
+            let domain = store.domain_id(name).await.unwrap().unwrap();
+            store.set_parse_generation(domain, 0).await.unwrap();
+        }
+    });
+
+    let text = sync();
+    let at = |line: &str| {
+        text.find(line)
+            .unwrap_or_else(|| panic!("`{line}` is missing: {text}"))
+    };
+    assert!(
+        at("syncing two") < at("of 'one' after a parser change"),
+        "{text}"
+    );
+    assert!(
+        at("of 'one' after a parser change") < at("of 'two' after a parser change"),
+        "{text}"
+    );
+}

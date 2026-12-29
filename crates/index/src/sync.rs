@@ -1919,7 +1919,9 @@ pub trait ReindexHooks: Send + Sync {
         Ok(true)
     }
 
-    /// Called after a domain's apply committed, with no store lock held.
+    /// Called after a domain's apply committed, with no store lock held, and
+    /// once more with the report of its reparse when that changed something
+    /// ([`crate::reparse`]).
     async fn after_apply(&self, _name: &str, _report: &SyncReport) {}
 
     /// Called, with no store lock held, when a walk of `name` was not
@@ -1988,6 +1990,8 @@ pub async fn reindex_domains(
     // for the final cross-domain resolution pass. A domain a hook skipped wrote
     // nothing and is not in the list at all.
     let mut applied: Vec<(DomainId, SyncReport)> = Vec::new();
+    // The same domains by name and folder, in the same order.
+    let mut walked: Vec<(&String, &PathBuf)> = Vec::new();
 
     for (name, root) in targets {
         let Some((domain, snapshot, stamped)) = ({
@@ -2042,7 +2046,7 @@ pub async fn reindex_domains(
         if let Some(walker) = hooks.walker() {
             scan.walked_by(&walker);
         }
-        let mut report = {
+        let report = {
             let store = store.lock().await;
             match apply_scan(&*store, domain, scan).await {
                 Ok(report) => report,
@@ -2066,36 +2070,44 @@ pub async fn reindex_domains(
                 Err(e) => return Err(in_domain("reindex", name, e)),
             }
         };
-        // A forced walk parsed every file. After an incremental one a domain
-        // an older parser derived is compared, as after a sync.
-        let reparse = if force {
-            Ok(())
-        } else {
-            let mut reparsed = SyncReport::default();
+        hooks.after_apply(name, &report).await;
+        applied.push((domain, report));
+        walked.push((name, root));
+    }
+
+    // A forced walk parsed every file. After an incremental one a domain an
+    // older parser derived is compared, as after a sync: once every domain is
+    // walked, so none waits for the comparison of a large one.
+    if !force {
+        for ((name, root), (domain, report)) in walked.into_iter().zip(&mut applied) {
+            let mut reparsed = SyncReport {
+                domain: name.clone(),
+                ..SyncReport::default()
+            };
             let walker = hooks.walker();
             let run = Reparse {
                 store: ReparseStore::locked(store).await,
                 name,
-                domain,
+                domain: *domain,
                 root: Some(root),
                 chunk_params,
                 walker: walker.as_deref(),
             }
             .run(&mut reparsed)
             .await;
-            report.add_reparse(reparsed);
-            run.map(|_| ())
-        };
-        // The walk is applied whatever became of the reparse.
-        hooks.after_apply(name, &report).await;
-        match reparse {
-            Ok(()) => {}
-            Err(e @ IndexError::NotHost(_)) => {
-                hooks.not_applied(name, &e.to_string(), true).await;
+            // What it wrote is in the index, also when it stopped.
+            if !reparsed.changes.is_empty() || !reparsed.reflection_changes.is_empty() {
+                hooks.after_apply(name, &reparsed).await;
             }
-            Err(e) => return Err(in_domain("reindex", name, e)),
+            report.add_reparse(reparsed);
+            match run {
+                Ok(_) => {}
+                Err(e @ IndexError::NotHost(_)) => {
+                    hooks.not_applied(name, &e.to_string(), true).await;
+                }
+                Err(e) => return Err(in_domain("reindex", name, e)),
+            }
         }
-        applied.push((domain, report));
     }
 
     // A reindex rebuilds every domain in one run, so it has exactly the

@@ -18,7 +18,12 @@
 //! since it was read is left to the write that changed it (which used this
 //! parser), and one deleted or renamed meanwhile stays gone.
 //!
-//! The generation is stamped at the end, when no row was left out. A run that
+//! The generation is stamped at the end, when every text could be read. A row
+//! the index refuses, because another engram owns the permalink its text
+//! claims, is tried once more after the last batch: the owner may have given
+//! the permalink up in a batch of its own. One refused again keeps its rows
+//! and is reported, and does not hold the stamp back, since comparing the
+//! domain again would refuse it again. A run that
 //! stops before leaves the old generation and what it has written; the next
 //! one compares again, finds those rows right and writes only the rest.
 //!
@@ -138,8 +143,8 @@ pub struct Reparsed {
     pub checked: usize,
     /// Engrams whose rows differed and were written.
     pub rewritten: usize,
-    /// Whether the domain is at the current generation now. Not when a row
-    /// was left out for an error: the next sync tries again.
+    /// Whether the domain is at the current generation now. Not when a text
+    /// could not be read: the next sync tries again.
     pub stamped: bool,
 }
 
@@ -232,47 +237,71 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             rewritten: 0,
             stamped: false,
         };
-        let mut left_out = 0;
-        for (n, paths) in paths.chunks(batch.max(1)).enumerate() {
-            let rows = read!(&self.store, derived_rows(self.domain, paths))?;
-            seam(ReparseStep::Read(n)).await;
-            run.checked += rows.len();
-            let mut rewrites = Vec::new();
-            for (path, compared) in self.compare(rows).await? {
-                match compared {
-                    Compared::Same => {}
-                    Compared::Differs(rewrite) => rewrites.push(*rewrite),
-                    Compared::NoText => tracing::debug!(
-                        domain = self.name,
-                        path = path.as_str(),
-                        "reparse: an engram without a text keeps its rows"
-                    ),
-                    Compared::Unparsed(error) if self.root.is_some() => {
-                        report.failed.push((path, error));
-                    }
-                    Compared::Unparsed(error) => tracing::debug!(
-                        domain = self.name,
-                        path = path.as_str(),
-                        error,
-                        "reparse: an engram that no longer parses keeps its rows"
-                    ),
-                    Compared::Unread(error) => {
-                        report.failed.push((path, error));
-                        report.unread += 1;
-                        left_out += 1;
+        let mut unread = 0;
+        let mut refused = Vec::new();
+        let mut n = 0;
+        // The second round holds the rows the index refused in the first.
+        for again in [false, true] {
+            if again {
+                paths = std::mem::take(&mut refused)
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
+            }
+            for paths in paths.chunks(batch.max(1)) {
+                let rows = read!(&self.store, derived_rows(self.domain, paths))?;
+                seam(ReparseStep::Read(n)).await;
+                if !again {
+                    run.checked += rows.len();
+                }
+                let mut rewrites = Vec::new();
+                for (path, compared) in self.compare(rows).await? {
+                    match compared {
+                        Compared::Same => {}
+                        Compared::Differs(rewrite) => rewrites.push(*rewrite),
+                        Compared::NoText => tracing::debug!(
+                            domain = self.name,
+                            path = path.as_str(),
+                            "reparse: an engram without a text keeps its rows"
+                        ),
+                        Compared::Unparsed(error) if self.root.is_some() => {
+                            report.failed.push((path, error));
+                        }
+                        Compared::Unparsed(error) => tracing::debug!(
+                            domain = self.name,
+                            path = path.as_str(),
+                            error,
+                            "reparse: an engram that no longer parses keeps its rows"
+                        ),
+                        Compared::Unread(error) => {
+                            report.failed.push((path, error));
+                            report.unread += 1;
+                            unread += 1;
+                        }
                     }
                 }
+                if !rewrites.is_empty() {
+                    rewrites.sort_unstable_by(|a, b| a.record.path.cmp(&b.record.path));
+                    let mut written = self.write(rewrites, report).await?;
+                    run.rewritten += written.rewritten;
+                    refused.append(&mut written.refused);
+                }
+                seam(ReparseStep::Done(n)).await;
+                n += 1;
             }
-            if !rewrites.is_empty() {
-                rewrites.sort_unstable_by(|a, b| a.record.path.cmp(&b.record.path));
-                let written = self.write(rewrites, report).await?;
-                run.rewritten += written.rewritten;
-                left_out += written.refused;
-            }
-            seam(ReparseStep::Done(n)).await;
         }
+        let refused_twice = refused.len();
+        report.failed.append(&mut refused);
         self.reflections(report).await?;
-        if left_out == 0 {
+        // A folder that is gone answers for every file as a deleted one does,
+        // so nothing was compared.
+        if let Some(root) = self.root {
+            std::fs::metadata(root).map_err(|source| IndexError::Io {
+                path: root.display().to_string(),
+                source,
+            })?;
+        }
+        if unread == 0 {
             self.stamp().await?;
             run.stamped = true;
         }
@@ -280,7 +309,8 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
             domain = self.name,
             checked = run.checked,
             rewritten = run.rewritten,
-            left_out,
+            refused = refused_twice,
+            unread,
             duration_ms = duration_ms(started.elapsed()),
             "checked {} engram(s) of '{}' after a parser change, {} rewritten",
             run.checked,
@@ -332,7 +362,6 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                 tx.commit().await?;
                 report.updated += written.rewritten;
                 report.changes.append(&mut written.changes);
-                report.failed.append(&mut written.failed);
                 report.relations_resolved += written.relations_resolved;
                 report.links_resolved += written.links_resolved;
                 Ok(written)
@@ -369,8 +398,7 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
                     continue;
                 }
                 Err(IndexError::Constraint(why)) => {
-                    written.failed.push((record.path, why));
-                    written.refused += 1;
+                    written.refused.push((record.path, why));
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -484,10 +512,9 @@ impl<S: Store + ?Sized> Reparse<'_, S> {
 #[derive(Default)]
 struct Written {
     rewritten: usize,
-    /// Rows the index refused (a permalink another row owns).
-    refused: usize,
+    /// The rows the index refused (a permalink another row owns), and why.
+    refused: Vec<(String, String)>,
     changes: Vec<PathChange>,
-    failed: Vec<(String, String)>,
     relations_resolved: u64,
     links_resolved: u64,
 }

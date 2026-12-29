@@ -184,12 +184,7 @@ impl Engine {
     ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
         let targets = self.sync_targets(only)?;
-        // The virtual domains have no files to walk, but an older parser may
-        // have derived their rows too: they are reparsed from the content the
-        // database stores, once, before the file domains are walked. A domain
-        // whose reparse fails is reported and retried on the next sync; it
-        // never holds up the others or the file domains.
-        let mut failed = self.reparse_virtual_domains(only).await?;
+        let mut failed = Vec::new();
         let collab = !self.instance_id.is_empty();
         let anonymous = self.walks_no_file_domain().await;
         // Each domain this run applied, paired with the report its apply
@@ -197,6 +192,8 @@ impl Engine {
         // was skipped (hosted elsewhere) or failed to scan wrote nothing and is
         // not in the list at all.
         let mut applied: Vec<(DomainId, SyncReport)> = Vec::new();
+        // The same domains by name and folder, in the same order.
+        let mut walked: Vec<(&str, &Path)> = Vec::new();
         let mut skipped = Vec::new();
         // Two short store-lock windows per domain with the scan in between, so the
         // walk-and-hash pass of a large domain no longer blocks every concurrent
@@ -286,7 +283,7 @@ impl Engine {
                 let store = self.store.lock().await;
                 apply_scan(&*store, domain, scan).await
             };
-            let mut report = match outcome {
+            let report = match outcome {
                 Ok(report) => report,
                 // Another instance took the domain over while this walk ran:
                 // nothing was written. A full sweep reports it and goes on, a
@@ -335,22 +332,42 @@ impl Engine {
                 // after a minute without another one.
                 self.mark_reflection_dirty(name, crate::reflection_backup::BackupCause::Edit);
             }
-            // The walk is in and everybody can work with it; now the rows an
-            // older parser derived, in steps that leave room between them. A
-            // reparse that fails keeps what it wrote and is tried again by
-            // the next sync, so it is reported beside the walk's own report.
-            let (reparsed, failure) = self.reparse_domain(name, domain, Some(root)).await;
-            report.add_reparse(reparsed);
-            if let Some(why) = failure {
-                failed.push(json!({ "domain": name, "error": why }));
-            }
             applied.push((domain, report));
+            walked.push((name, root));
         }
         // A full run has claimed every file domain this instance can host,
         // which the off switch of the contradiction check waits for.
         if only.is_none() {
             self.file_hosting_claimed();
         }
+        // Every walk is in and everybody can work with it; now the rows an
+        // older parser derived, in steps that leave room between them. After
+        // the walks, so a small domain never waits for the comparison of a
+        // large one. A reparse that fails keeps what it wrote and is tried
+        // again by the next sync, so it is reported beside the walk's report
+        // and never holds up the others.
+        for ((name, root), (domain, report)) in walked.into_iter().zip(&mut applied) {
+            // The domain was free between its walk and now: one that is being
+            // renamed or restored, or that is another one or lies elsewhere
+            // by now, is left to the sync that follows such a change.
+            let Some(_pass) = self.try_enter_sync(name) else {
+                continue;
+            };
+            let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
+                continue;
+            };
+            if !self.is_still(name, *domain, root).await? {
+                continue;
+            }
+            let (reparsed, failure) = self.reparse_domain(name, *domain, Some(root)).await;
+            report.add_reparse(reparsed);
+            if let Some(why) = failure {
+                failed.push(json!({ "domain": name, "error": why }));
+            }
+        }
+        // The virtual domains have no files to walk; theirs is the content
+        // the database stores.
+        failed.append(&mut self.reparse_virtual_domains(only).await?);
         // Every domain of this run is in now, so the references that pointed
         // forward into a domain the loop had not reached yet can resolve. A
         // single-domain run is a no-op inside the pass.
@@ -877,7 +894,16 @@ impl Engine {
             };
             let (report, failure) = self.reparse_domain(&name, domain, None).await;
             // The walk lists its own failed files; a virtual domain has no
-            // walk, so what kept a row back is said here.
+            // walk, so what kept a row back is said here, in the log too: the
+            // domain is stamped, so no later sync names it again.
+            for (path, why) in &report.failed {
+                tracing::warn!(
+                    domain = name.as_str(),
+                    path = path.as_str(),
+                    error = why.as_str(),
+                    "an engram was not reparsed after a parser change"
+                );
+            }
             let failure = failure.or_else(|| {
                 let (path, why) = report.failed.first()?;
                 Some(format!(
@@ -890,6 +916,16 @@ impl Engine {
             }
         }
         Ok(failed)
+    }
+
+    /// Whether the file domain `name` still is the one a walk saw: the same
+    /// index row and the same folder.
+    async fn is_still(&self, name: &str, domain: DomainId, root: &Path) -> Result<bool> {
+        let here = matches!(
+            self.content_source(name),
+            Ok(ContentSource::File { root: now }) if now == root
+        );
+        Ok(here && self.reader.domain_id(name).await? == Some(domain))
     }
 
     /// Reparse one domain when an older parser derived its rows, and announce

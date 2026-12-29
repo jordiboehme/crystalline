@@ -317,11 +317,11 @@ async fn a_virtual_domain_behind_is_reparsed_from_its_stored_content(
     );
 }
 
-/// A row the index refuses is left as it is and named, and it keeps the domain
-/// at the old generation, so the next sync tries again. The refusal is a
+/// A row the index refuses is left as it is and named once, and the domain is
+/// stamped: comparing it again would refuse it again. The refusal is a
 /// permalink collision: the wrapped engram's stored document claims the other
 /// engram's permalink, which its stored row (written by hand) did not.
-async fn a_refused_row_keeps_the_domain_behind(store: Arc<StoreLock<dyn Store>>) {
+async fn a_refused_row_does_not_hold_the_stamp(store: Arc<StoreLock<dyn Store>>) {
     let store = store.lock().await;
     let domain = store
         .upsert_domain("v", None, DomainKind::Virtual)
@@ -351,29 +351,76 @@ async fn a_refused_row_keeps_the_domain_behind(store: Arc<StoreLock<dyn Store>>)
     store.set_parse_generation(domain, 0).await.unwrap();
 
     let (run, report) = reparse_virtual(&*store, domain).await;
-    assert_eq!(
-        run,
-        Some(Reparsed {
-            checked: 2,
-            rewritten: 0,
-            stamped: false
-        })
-    );
+    assert_eq!(run, done(2, 0), "{report:?}");
     assert_eq!(report.failed.len(), 1, "{report:?}");
     assert_eq!(report.failed[0].0, "b-wrapped.md");
-    assert_eq!(generation(&*store, domain).await, 0, "nothing was stamped");
+    assert_eq!(report.unread, 0, "{report:?}");
+    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
     assert_eq!(
         wrapped_counts(&*store, "v").await,
         (0, 0),
         "the rows are the ones from before the run"
     );
+    assert_eq!(
+        reparse_virtual(&*store, domain).await.0,
+        None,
+        "the next sync compares nothing"
+    );
+}
 
-    // The collision is gone (the first engram retired), so the next run
-    // finishes.
-    store.delete_engram(domain, "a-first.md").await.unwrap();
-    assert_eq!(reparse_virtual(&*store, domain).await.0, done(1, 1));
-    assert_eq!(wrapped_counts(&*store, "v").await.0, 1);
-    assert_eq!(generation(&*store, domain).await, PARSE_GENERATION);
+/// A collision that is a matter of order: the first engram's text claims the
+/// permalink the last one's row still holds and gives up in a later batch. The
+/// refused row is tried again after the last batch and is right then.
+async fn a_refused_row_is_tried_again(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let domain = store
+        .upsert_domain("v", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    for (path, permalink, stored) in [
+        ("a.md", "wanted", "a-old"),
+        ("b.md", "b", "b"),
+        ("c.md", "c", "wanted"),
+    ] {
+        let text = WRAPPED.replace("permalink: wrapped", &format!("permalink: {permalink}"));
+        let stamp = FileStamp {
+            mtime: 1_700_000_000,
+            size: text.len() as u64,
+            sha256: sha256(&text),
+        };
+        let mut record = EngramRecord::from_engram(&parse_engram(&text).unwrap(), path, stamp);
+        record.permalink = stored.to_string();
+        record.content = text;
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    store.set_parse_generation(domain, 0).await.unwrap();
+
+    let mut report = SyncReport::default();
+    let run = reparse(&*store, "v", domain, None, &params())
+        .run_with(&mut report, 1, &|_| Box::pin(async {}))
+        .await
+        .unwrap();
+    assert_eq!(run, done(3, 2), "{report:?}");
+    assert_eq!(report.failed, [], "{report:?}");
+    for (permalink, path) in [("wanted", "a.md"), ("b", "b.md"), ("c", "c.md")] {
+        let found = store.find_engram("v", permalink).await.unwrap().unwrap();
+        assert_eq!(found.path, path);
+    }
+}
+
+/// A folder that is gone reads like a domain whose every file was deleted, so
+/// nothing was compared and nothing is stamped.
+async fn a_folder_that_is_gone_is_not_stamped(store: Arc<StoreLock<dyn Store>>) {
+    let store = store.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("d");
+    let domain = staged_file_domain(&*store, &root).await;
+    std::fs::rename(&root, tmp.path().join("aside")).unwrap();
+    reparse(&*store, "d", domain, Some(&root), &params())
+        .run(&mut SyncReport::default())
+        .await
+        .expect_err("there is nothing to compare with");
+    assert_eq!(generation(&*store, domain).await, 0);
 }
 
 // --- generation 10: heading fragments ---------------------------------------------
@@ -539,8 +586,13 @@ parity!(
     a_virtual_domain_behind_is_reparsed_from_its_stored_content
 );
 parity!(
-    refused_row_keeps_the_domain_behind,
-    a_refused_row_keeps_the_domain_behind
+    refused_row_does_not_hold_the_stamp,
+    a_refused_row_does_not_hold_the_stamp
+);
+parity!(refused_row_is_tried_again, a_refused_row_is_tried_again);
+parity!(
+    folder_that_is_gone_is_not_stamped,
+    a_folder_that_is_gone_is_not_stamped
 );
 parity!(
     heading_fragment_link_resolves_after_the_reparse,
@@ -1380,13 +1432,19 @@ parity!(reflection_page_is_cut_again, a_reflection_page_is_cut_again);
 
 /// Three wrapped engrams of a file domain, all staged as fragments.
 async fn three_staged(store: &dyn Store, root: &Path) -> DomainId {
+    three_staged_as(store, "d", root).await
+}
+
+async fn three_staged_as(store: &dyn Store, domain_name: &str, root: &Path) -> DomainId {
     std::fs::create_dir_all(root).unwrap();
     let text = |name: &str| WRAPPED.replace("permalink: wrapped", &format!("permalink: {name}"));
     for name in ["a", "b", "c"] {
         std::fs::write(root.join(format!("{name}.md")), text(name)).unwrap();
     }
-    sync_domain_with(store, "d", root, &params()).await.unwrap();
-    let domain = store.domain_id("d").await.unwrap().unwrap();
+    sync_domain_with(store, domain_name, root, &params())
+        .await
+        .unwrap();
+    let domain = store.domain_id(domain_name).await.unwrap().unwrap();
     let stamps = store.file_stamps(domain).await.unwrap();
     for name in ["a", "b", "c"] {
         let path = format!("{name}.md");
@@ -1394,7 +1452,7 @@ async fn three_staged(store: &dyn Store, root: &Path) -> DomainId {
         store.upsert_engram(domain, &record).await.unwrap();
     }
     store.set_parse_generation(domain, 0).await.unwrap();
-    assert_eq!(wrapped_counts(store, "d").await.0, 0);
+    assert_eq!(wrapped_counts(store, domain_name).await.0, 0);
     domain
 }
 
@@ -1620,3 +1678,53 @@ async fn a_domain_another_instance_hosts_is_left_alone() {
     let run = as_walker("theirs").run(&mut report).await.unwrap();
     assert_eq!(run, done(2, 1), "the host does it");
 }
+
+/// What a reindex told its caller, in order: the domain and the paths.
+#[derive(Default)]
+struct Told(std::sync::Mutex<Vec<(String, Vec<String>)>>);
+
+#[async_trait::async_trait]
+impl crystalline_index::ReindexHooks for Told {
+    async fn after_apply(&self, name: &str, report: &SyncReport) {
+        assert_eq!(report.domain, name);
+        let paths = report.changes.iter().map(|c| c.path.clone()).collect();
+        self.0.lock().unwrap().push((name.to_string(), paths));
+    }
+}
+
+/// An incremental reindex walks and applies every domain before it compares
+/// the first one, and each domain's report still holds what its reparse did.
+async fn a_reindex_walks_every_domain_first(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut targets = Vec::new();
+    for name in ["one", "two"] {
+        let root = tmp.path().join(name);
+        let store = store.lock().await;
+        let domain = three_staged_as(&*store, name, &root).await;
+        assert_eq!(generation(&*store, domain).await, 0);
+        std::fs::write(root.join("new.md"), OTHER).unwrap();
+        targets.push((name.to_string(), root));
+    }
+    let told = Told::default();
+    let reports = crystalline_index::reindex_domains(&*store, &targets, &params(), None, &told)
+        .await
+        .unwrap();
+    let staged = ["a.md", "b.md", "c.md"].map(str::to_string).to_vec();
+    let new = vec!["new.md".to_string()];
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [
+            ("one".to_string(), new.clone()),
+            ("two".to_string(), new),
+            ("one".to_string(), staged.clone()),
+            ("two".to_string(), staged),
+        ]
+    );
+    for report in reports {
+        assert_eq!((report.added, report.updated), (1, 3), "{report:?}");
+    }
+}
+parity!(
+    reindex_walks_every_domain_first,
+    a_reindex_walks_every_domain_first
+);
