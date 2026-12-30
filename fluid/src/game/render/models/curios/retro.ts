@@ -32,10 +32,11 @@
  *   headphones: two thin dark earcups with thick orange foam pads, joined
  *   by a thin wire band lying on the surface, and a thin cable from one
  *   cup to a jack.
- * - The video tape is a black brick in a plain cardboard sleeve open at
- *   one short end, its spine and blank white label showing there (v0), or
- *   lying bare beside its empty sleeve (v1) with two reel windows showing
- *   tan tape on light hubs, a lighter front flap and the spine label.
+ * - The video tape is a black brick in a white card sleeve with a blue end
+ *   and four slanted coloured bars, open at one short end where the tape
+ *   looks out (v0), or lying bare beside its empty sleeve (v1): a lined
+ *   label between two clear windows with a full and a nearly empty reel, and
+ *   a label with the same bars on its long side.
  * - The laptop is a thick beige base with bevelled edges, a raised band at
  *   the back holding two dark drive slots either side of a small latch, a
  *   dark key well with 52 chunky light keys in five rows (the front row
@@ -90,7 +91,14 @@ import {
   textRows,
 } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, flatText, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facet,
+  facetTint,
+  flatText,
+  smoothLathe,
+  type CurioRecipe,
+} from "./common";
 
 /** A point of a side profile: depth `d`, height `h`. */
 type DH = readonly [d: number, h: number];
@@ -809,49 +817,72 @@ const tapePlayer: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
 
 // --- Video tape ------------------------------------------------------------
 
-/** The sleeve: plain brown cardboard. */
-const TAPE_SLEEVE: Rgb = [0.72, 0.6, 0.42];
+/** The sleeve: white card. */
+const TAPE_SLEEVE: Rgb = [0.94, 0.93, 0.9];
+
+/** The sleeve's printed end: a strong blue. */
+export const TAPE_BLUE: Rgb = [0.05, 0.22, 0.6];
+
+/** The coloured bars beside the blue, from it outwards. */
+export const TAPE_BARS: readonly Rgb[] = [
+  [0.9, 0.08, 0.06],
+  [1.0, 0.42, 0.04],
+  [1.0, 0.8, 0.08],
+  [0.1, 0.6, 0.35],
+];
 
 /** The tape's shell: black plastic. */
-const TAPE_BLACK: Rgb = [0.04, 0.04, 0.04];
+const TAPE_BLACK: Rgb = [0.05, 0.05, 0.055];
 
-/** The blank spine label: an off white. */
-const TAPE_LABEL: Rgb = [0.92, 0.9, 0.85];
+/** The labels: white paper. */
+export const TAPE_LABEL: Rgb = [0.95, 0.95, 0.92];
 
-/** The tape wound on the reels: tan. */
-export const TAPE_REEL: Rgb = [0.6, 0.55, 0.5];
+/** The lines to write on: a pale grey. */
+const TAPE_LINE: Rgb = [0.5, 0.52, 0.56];
 
-/** The front flap: a black a shade lighter than the shell. */
-const TAPE_FLAP: Rgb = [0.08, 0.08, 0.08];
+/** The tape wound on the reels: a dark brown. */
+export const TAPE_REEL: Rgb = [0.16, 0.1, 0.08];
 
-/** The reel windows: a smoky dark grey. */
-const TAPE_WINDOW: Rgb = [0.16, 0.16, 0.18];
+/** The flap over the tape along the back: a black a shade lighter than the shell. */
+const TAPE_FLAP: Rgb = [0.13, 0.13, 0.14];
 
-/** The reels' hubs: a light grey-white. */
-const TAPE_HUB: Rgb = [0.85, 0.85, 0.82];
+/** The clear windows over the reels: a smoky grey. */
+const TAPE_WINDOW: Rgb = [0.42, 0.43, 0.47];
+
+/** The reels' hubs: white. */
+const TAPE_HUB: Rgb = [0.95, 0.95, 0.93];
 
 /**
  * The video tape's sizes in metres: the tape (`length` along `a`, `depth`
- * along `d`, `height`), the sleeve round it (`sleeveLength`,
- * `sleeveDepth`; its height is the curio's top) and the cardboard's
- * thickness (`wall`).
+ * along `d`, `height`), the sleeve round it (`sleeveLength`, `sleeveDepth`;
+ * its height is the curio's top), the cardboard's thickness (`wall`), how
+ * far a print stands out (`print`), and the print on the sleeve: the blue's
+ * reach along the back and the front edge and a bar's width and step.
  */
 const VIDEO = {
   length: 0.187,
   depth: 0.103,
   height: 0.025,
-  sleeveLength: 0.195,
+  sleeveLength: 0.184,
   sleeveDepth: 0.108,
   wall: 0.0015,
+  print: 0.0006,
+  blue: [0.03, 0.062],
+  bar: 0.006,
+  step: 0.0085,
 } as const;
 
 /**
  * An empty sleeve from `a0` to `a0 + sleeveLength`, lying flat, `top`
  * tall, open at its `open` end (`1` the `+a` end, `-1` the `-a` end): a
- * bottom, a top, two long sides and the closed end.
+ * bottom, a top, two long sides and the closed end. Its print runs over the
+ * top and down both long sides: blue at the `-a` end, cut off on a slant,
+ * four coloured bars along the slant, and on the white a blue bar over two
+ * grey lines in place of the writing.
  */
 function sleeve(
   k: Kit,
+  kitAt: KitAt,
   s: Surfaces,
   a0: number,
   top: number,
@@ -862,87 +893,179 @@ function sleeve(
   const dh = V.sleeveDepth / 2;
   const w = V.wall;
   const card = s.tinted(TAPE_SLEEVE);
+  const h1 = top - V.print;
   k.box(a0, a1, -dh, dh, 0, w, card);
-  k.box(a0, a1, -dh, dh, top - w, top, card);
-  k.box(a0, a1, -dh, -dh + w, w, top - w, card);
-  k.box(a0, a1, dh - w, dh, w, top - w, card);
+  k.box(a0, a1, -dh, dh, h1 - w, h1, card);
+  k.box(a0, a1, -dh, -dh + w, w, h1 - w, card);
+  k.box(a0, a1, dh - w, dh, w, h1 - w, card);
   const shut = open === 1 ? a0 : a1 - w;
-  k.box(shut, shut + w, -dh + w, dh - w, w, top - w, card);
+  k.box(shut, shut + w, -dh + w, dh - w, w, h1 - w, card);
+  // One printed strip: from `x0` to `x1` along the back edge and as far
+  // apart along the front edge, over the top and down both sides.
+  const [back, front] = V.blue;
+  const strip = (x0: number, x1: number, tint: Rgb, slant0 = true) => {
+    const near = front - back;
+    const ink = s.tinted(tint);
+    const f0 = slant0 ? x0 + near : x0;
+    facet(
+      kitAt,
+      [
+        [a0 + x0, -dh, top],
+        [a0 + x1, -dh, top],
+        [a0 + x1 + near, dh, top],
+        [a0 + f0, dh, top],
+      ],
+      [a0, 0, 0],
+      facetTint(s, tint),
+    );
+    k.box(a0 + x0, a0 + x1, -dh - V.print, -dh, 0, top, ink);
+    k.box(a0 + f0, a0 + x1 + near, dh, dh + V.print, 0, top, ink);
+  };
+  strip(0, back, TAPE_BLUE, false);
+  if (open === 1) k.box(a0 - V.print, a0, -dh, dh, 0, h1, s.tinted(TAPE_BLUE));
+  TAPE_BARS.forEach((tint, i) => {
+    const x = back + V.step - V.bar + i * V.step;
+    strip(x, x + V.bar, tint);
+  });
+  // The writing's place, on the top and on the front's long side.
+  const line = (
+    x0: number,
+    x1: number,
+    d: number,
+    width: number,
+    tint: Rgb,
+  ) => {
+    k.box(a1 - x0, a1 - x1, d, d + width, h1, top, s.tinted(tint));
+  };
+  line(0.062, 0.012, -0.036, 0.013, TAPE_BLUE);
+  line(0.062, 0.012, -0.016, 0.003, TAPE_LINE);
+  line(0.062, 0.026, -0.009, 0.003, TAPE_LINE);
+  k.box(
+    a1 - 0.062,
+    a1 - 0.012,
+    dh,
+    dh + V.print,
+    0.01,
+    0.019,
+    s.tinted(TAPE_BLUE),
+  );
 }
 
 /**
- * The blank label on a tape's short end at `a` (facing `+a` when `face`
- * is 1, `-a` when -1): a thin white box 0.8 mm proud of the end, with no
- * print. A box rather than a lifted decal, so it stays inside the sleeve's
- * opening.
+ * The bare cassette from `t0` on at height `h0`: a black brick with the flap
+ * along its back, a white label with lines between two clear windows, in
+ * each a reel of brown tape on a white hub, the left one full and the right
+ * one nearly empty, and on its long front side a white label with the
+ * sleeve's coloured bars.
  */
-function spineLabel(
+function cassette(
   k: Kit,
+  kitAt: KitAt,
   s: Surfaces,
-  a: number,
-  face: 1 | -1,
+  t0: number,
   h0: number,
 ): void {
-  k.box(
-    a,
-    a + face * 0.0008,
-    -0.035,
-    0.035,
-    h0 + 0.005,
-    h0 + 0.02,
-    s.tinted(TAPE_LABEL),
-  );
-}
-
-/**
- * The video tape: in its sleeve with its spine and label showing at the
- * open `+a` end (v0), or lying bare at the `-a` end beside its empty
- * sleeve, whose open end faces it (v1). The bare tape shows two reel
- * windows on its top with tan tape wound on light hubs, and a lighter
- * flap along its front edge.
- */
-const videoTape: CurioRecipe = ({ k, s, variant, kind }) => {
-  const { hw, top } = curioHalf(kind, variant);
   const V = VIDEO;
-  const tape = s.tinted(TAPE_BLACK);
   const dh = V.depth / 2;
-  if (variant === 0) {
-    const a0 = -V.sleeveLength / 2;
-    sleeve(k, s, a0, top, 1);
-    const spine = a0 + V.sleeveLength - 0.001;
-    k.box(spine - V.length, spine, -dh, dh, V.wall, V.wall + V.height, tape);
-    spineLabel(k, s, spine, 1, V.wall);
-    return;
-  }
-  const t0 = -hw + 0.002;
+  const h = h0 + V.height;
   const t1 = t0 + V.length;
-  k.box(t0, t1, -dh, dh, 0, V.height, tape);
-  spineLabel(k, s, t0, -1, 0);
+  const mid = (t0 + t1) / 2;
+  k.box(t0, t1, -dh, dh, h0, h, s.tinted(TAPE_BLACK));
   k.box(
-    t0 + 0.012,
-    t1 - 0.012,
-    dh,
-    dh + 0.001,
-    0.003,
-    0.022,
+    t0 + 0.002,
+    t1 - 0.002,
+    -dh,
+    -dh + 0.017,
+    h,
+    h + 0.0008,
     s.tinted(TAPE_FLAP),
   );
-  const mid = (t0 + t1) / 2;
-  const h = V.height;
-  for (const a of [mid - 0.047, mid + 0.047]) {
+  for (const [side, wound] of [
+    [-1, 0.0225],
+    [1, 0.0135],
+  ] as const) {
+    const a = mid + side * 0.054;
     k.box(
-      a - 0.027,
-      a + 0.027,
-      -0.03,
-      0.022,
+      a - 0.0255,
+      a + 0.0255,
+      -0.024,
+      0.03,
       h,
       h + 0.0005,
       s.tinted(TAPE_WINDOW),
     );
-    k.cylinder(a, -0.004, h + 0.0005, h + 0.001, 0.02, 10, s.tinted(TAPE_REEL));
-    k.cylinder(a, -0.004, h + 0.001, h + 0.0015, 0.008, 8, s.tinted(TAPE_HUB));
+    const disc = (r: number, d0: number, d1: number, tint: Rgb, n: number) => {
+      smoothLathe(
+        kitAt,
+        a,
+        0.003,
+        [
+          [r, h + d0],
+          [r, h + d1],
+          [0, h + d1],
+        ],
+        n,
+        facetTint(s, tint),
+      );
+    };
+    disc(wound, 0.0005, 0.001, TAPE_REEL, 18);
+    disc(0.0095, 0.001, 0.0015, TAPE_HUB, 12);
+    disc(0.005, 0.0015, 0.002, TAPE_BLACK, 6);
   }
-  sleeve(k, s, hw - 0.002 - V.sleeveLength, top, -1);
+  // The label between the windows: a blue head and lines to write on.
+  const label = (d0: number, d1: number, lift: number, tint: Rgb, in_ = 0) => {
+    k.box(
+      mid - 0.026 + in_,
+      mid + 0.026 - in_,
+      d0,
+      d1,
+      h,
+      h + lift,
+      s.tinted(tint),
+    );
+  };
+  label(-0.024, 0.03, 0.0008, TAPE_LABEL);
+  label(-0.024, -0.013, 0.0013, TAPE_BLUE);
+  for (const d of [-0.002, 0.008, 0.018])
+    label(d, d + 0.0012, 0.0013, TAPE_LINE, 0.004);
+  // The label on the long side.
+  const side = (a0: number, a1: number, z: number, c: Rgb, y0: number) => {
+    k.box(a0, a1, dh, dh + z, h0 + y0, h0 + 0.021, s.tinted(c));
+  };
+  side(t0 + 0.02, t1 - 0.02, 0.0008, TAPE_LABEL, 0.004);
+  TAPE_BARS.forEach((tint, i) => {
+    const x = t0 + 0.024 + i * 0.0085;
+    side(x, x + 0.006, 0.0014, tint, 0.004);
+  });
+}
+
+/**
+ * The video tape: a little way out of its printed sleeve (v0), or lying bare
+ * at the `-a` end beside its empty sleeve, whose open end faces it (v1).
+ */
+const videoTape: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
+  const { hw, top } = curioHalf(kind, variant);
+  const V = VIDEO;
+  if (variant === 0) {
+    sleeve(k, kitAt, s, -hw + V.print, top, 1);
+    const dh = V.depth / 2;
+    const spine = hw - 0.0008;
+    const black = s.tinted(TAPE_BLACK);
+    k.box(spine - V.length, spine, -dh, dh, V.wall, V.wall + V.height, black);
+    // A label on the short end.
+    k.box(
+      spine,
+      hw,
+      -0.03,
+      0.04,
+      V.wall + 0.005,
+      V.wall + 0.02,
+      s.tinted(TAPE_LABEL),
+    );
+    return;
+  }
+  cassette(k, kitAt, s, -hw + 0.002, 0);
+  sleeve(k, kitAt, s, hw - 0.002 - V.sleeveLength, top, -1);
 };
 
 // --- Beige laptop ----------------------------------------------------------

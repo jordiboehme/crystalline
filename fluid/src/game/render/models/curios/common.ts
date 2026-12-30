@@ -233,9 +233,16 @@ const world = ([a, d, h]: Point): V3 => [
 const FACET_UNIT = 0.0005;
 const SEAM_TONE = 0.82;
 
-/** The surface of a facet in `tint`, brightened by what the seam takes. */
+/** The tint a facet is drawn in to look `tint`: brightened by what the seam takes. */
+export const facetRgb = (tint: Rgb): Rgb => [
+  tint[0] / SEAM_TONE,
+  tint[1] / SEAM_TONE,
+  tint[2] / SEAM_TONE,
+];
+
+/** The surface of a facet in `tint`. */
 export const facetTint = (s: Surfaces, tint: Rgb): Surface =>
-  s.tinted([tint[0] / SEAM_TONE, tint[1] / SEAM_TONE, tint[2] / SEAM_TONE]);
+  s.tinted(facetRgb(tint));
 
 /** One triangle, seen from the side `p q r` runs counter-clockwise on. */
 function triangle(kitAt: KitAt, p: Point, q: Point, r: Point, s: Surface) {

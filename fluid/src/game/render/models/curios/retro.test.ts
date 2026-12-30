@@ -39,7 +39,7 @@ import {
 import { MARK_PROUD, pixelRuns, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import { buildCurio, buildCurioMesh } from ".";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb } from "./common";
 import {
   CONSOLE_BADGE_INK,
   CONSOLE_LED,
@@ -62,6 +62,7 @@ import {
   PLAYER_LABEL,
   PLAYER_ORANGE,
   PLAYER_SMOKE,
+  TAPE_BARS,
   TAPE_REEL,
 } from "./retro";
 
@@ -453,9 +454,25 @@ describe("retro curio models", () => {
       }
     });
 
+    it("prints the sleeve's coloured bars on its top and both long sides", () => {
+      for (const v of [0, 1])
+        for (const tint of TAPE_BARS) {
+          const bars = partsOf("video-tape", v)
+            .filter((p) => inTint(p, tint))
+            .map(bounds);
+          // One on each long side; the top's lie flat between them.
+          expect(bars.some((b) => b.lo[1] > 0.05)).toBe(true);
+          expect(bars.some((b) => b.hi[1] < -0.05)).toBe(true);
+          const flat = partsOf("video-tape", v).filter((p) =>
+            inTint(p, facetRgb(tint)),
+          );
+          expect(flat.length).toBeGreaterThan(0);
+        }
+    });
+
     it("shows two reels on the bare tape", () => {
       const reels = partsOf("video-tape", 1).filter((p) =>
-        inTint(p, TAPE_REEL),
+        inTint(p, facetRgb(TAPE_REEL)),
       );
       expect(reels).toHaveLength(2);
       const [a, b] = reels.map(bounds);
