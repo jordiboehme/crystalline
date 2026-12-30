@@ -3,11 +3,11 @@
  * orange one with stars inside and the red-and-white catch ball) and the
  * two under-desk curios (the trap box with its pedal and the fuel case).
  *
- * The balls are lathe spheres over one latitude profile (`sphereArc`). The
- * catch ball's two hemispheres are kept apart at the equator so the two
- * colours never share a triangle (no z-fighting seam).
- * Every proud decal (a hazard stripe, the fuel case's red band, label
- * and sticker, and the marks on them) sits a few millimetres inside its
+ * The balls are lathe spheres (`smoothLathe`) over one latitude profile
+ * (`sphereArc`): the star ball's stars are flat faces bent round it, the
+ * catch ball is two hemispheres that meet under a black band.
+ * Every proud decal (a hazard stripe, the fuel case's labels and sticker,
+ * and the marks on them) sits a few millimetres inside its
  * curio's catalogue box, so the body it decorates is built a little
  * short of the box on every side that carries one, leaving room for the
  * decal to stand proud without ever leaving the envelope the model tests
