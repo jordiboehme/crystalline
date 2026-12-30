@@ -123,11 +123,11 @@ const BADGE_FIELD: Rgb = [0.16, 0.15, 0.14];
 const LIGHT_RING: Rgb = [0.05, 0.05, 0.05];
 
 /** The slim computer's off-white case. */
-const SLIM_CASE: Rgb = [0.9, 0.88, 0.82];
+const SLIM_CASE: Rgb = [0.84, 0.81, 0.71];
 /** The slim computer's light cream keys. */
-const SLIM_KEY: Rgb = [0.86, 0.84, 0.78];
+const SLIM_KEY: Rgb = [0.95, 0.94, 0.9];
 /** The slim computer's function keys: a darker warm grey, as the original's. */
-const SLIM_FUNCTION: Rgb = [0.64, 0.61, 0.56];
+const SLIM_FUNCTION: Rgb = [0.55, 0.52, 0.47];
 /** The slim computer's vent lines across its back. */
 const SLIM_VENT: Rgb = [0.5, 0.49, 0.46];
 /** The slim computer's recess floor: a dark grey. */
@@ -592,14 +592,16 @@ const breadbinComputer: CurioRecipe = ({ k, kitAt, s }) => {
   powerLight(k, s, wall + 0.0012 - 0.0005, BREAD_LIGHT_A, mid);
 };
 
+/** The slim computer's back face, so far inside the box that its sockets fit. */
+const SLIM_BACK = -0.1235;
 /** The slim computer's side profile: a thin front, one long slope, a flat angular back. */
 const SLIM_PROFILE: Profile = [
   [0.1235, 0],
   [0.1235, 0.018],
   [0.08, 0.03],
   [-0.07, 0.062],
-  [-0.125, 0.07],
-  [-0.125, 0],
+  [SLIM_BACK, 0.07],
+  [SLIM_BACK, 0],
 ];
 /** The slim computer's recess back wall. */
 const SLIM_WALL = -0.042;
@@ -630,6 +632,7 @@ const slimComputer: CurioRecipe = ({ k, kitAt, s }) => {
   const vent = s.tinted(SLIM_VENT);
   for (const d of SLIM_VENTS)
     strip(kitAt, SLIM_PROFILE, d, 0.0016, -VENT_HW, VENT_HW, vent);
+  sockets(kitAt, s, SLIM_BACK, SLIM_VENT);
   // The badge, dark grey on the case front, low on the right.
   const letters = s.tinted(BADGE_TEXT["slim-computer"]);
   pixelPanel(
