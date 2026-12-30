@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PropKind } from "../../../world/types";
 import { blinkFlag, createBuilder, FLAG, type V3 } from "../../geometry";
-import { frameAt } from "../../kit";
+import { DECAL_LIFT, frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
 import { pixelRuns, textRows } from "../heroes/pixels";
@@ -24,10 +24,13 @@ import {
   BADGE_GREY,
   CAPTION_WHITE,
   CLOCK_RED,
+  CONTROL_GREY,
+  DEFRAG_PANE,
   LABEL_DARK,
   LID_DARK,
   PIN_METAL,
   SAUCER_PICTURE,
+  TUBE_DARK,
 } from "./rare";
 
 /** A prop kind's recorded parts, built once at the origin. */
@@ -174,25 +177,87 @@ describe("the rare props' models", () => {
     expect(frontAt(0.1, 0.3)).toBeGreaterThan(frontAt(0.58, 0.62) + 0.03);
   });
 
-  it("stands variant 1's tower at the +a end, whole, and one box for the table at the -a end", () => {
+  /** Variant 1's parts: the tower's, at the `+a` end, and the table's with its monitor. */
+  const monitorParts = () => {
+    const parts = recorded("designer-tower", 1);
+    const beside = parts.filter((p) => span(local(p), 0).mid < 0.1);
+    return { parts, beside, tower: parts.filter((p) => !beside.includes(p)) };
+  };
+
+  it("stands variant 1's tower at the +a end, whole, and the table at the -a end", () => {
     // Mutation caught: the table on the desk's side (`dress.ts` turns the
     // `+a` end to the desk), or the two standing in each other.
-    const parts = recorded("designer-tower", 1);
+    const { beside, tower } = monitorParts();
     const bare = recorded("designer-tower", 0);
-    expect(parts).toHaveLength(bare.length + 1);
-    const table = parts.filter((p) => span(local(p), 2).hi > 0.9);
-    expect(table).toHaveLength(1);
-    const box = table.flatMap(local);
-    const tower = parts.filter((p) => !table.includes(p)).flatMap(local);
+    expect(tower).toHaveLength(bare.length);
+    const box = beside.flatMap(local);
+    const own = tower.flatMap(local);
     expect(span(box, 0).lo).toBeCloseTo(-0.475, 6);
-    expect(span(box, 2).hi).toBeCloseTo(0.95, 6);
-    expect(span(tower, 0).lo).toBeGreaterThan(span(box, 0).hi);
-    expect(span(tower, 0).hi).toBeLessThanOrEqual(0.475 + 1e-6);
+    expect(span(own, 0).lo).toBeGreaterThan(span(box, 0).hi + 0.1);
     const alone = bare.flatMap(local);
     for (const i of [0, 1, 2] as const)
-      expect(span(tower, i).hi - span(tower, i).lo).toBeCloseTo(
+      expect(span(own, i).hi - span(own, i).lo).toBeCloseTo(
         span(alone, i).hi - span(alone, i).lo,
         6,
       );
+  });
+
+  it("keeps variant 1 inside its footprint and under its top, the same floats twice", () => {
+    // Mutation caught: a foot or a control that sticks out of the envelope
+    // `world/footprints.ts` fixes.
+    const once = monitorParts().parts.flatMap(local);
+    expect(monitorParts().parts.flatMap(local)).toEqual(once);
+    for (const [i, half] of [
+      [0, 0.475],
+      [1, 0.225],
+    ] as const) {
+      expect(span(once, i).lo).toBeGreaterThanOrEqual(-half - 1e-6);
+      expect(span(once, i).hi).toBeLessThanOrEqual(half + 1e-6);
+    }
+    expect(span(once, 2).lo).toBeCloseTo(0, 6);
+    expect(span(once, 2).hi).toBeLessThanOrEqual(0.95 + 1e-6);
+    expect(span(once, 2).hi).toBeGreaterThan(0.88);
+  });
+
+  it("sets the picture in front of the tube's face and behind the bezel's front, with nothing before it", () => {
+    // Mutation caught: a picture that stands out of the case, one inside the
+    // tube, or a bezel that covers a corner of it.
+    const { beside } = monitorParts();
+    const pane = DEFRAG_PANE;
+    const picture = pane.d + DECAL_LIFT;
+    const tube = beside.filter((p) => p.tint?.join() === TUBE_DARK.join());
+    expect(tube).toHaveLength(1);
+    const face = local(tube[0]!);
+    expect(span(face, 1).hi).toBeCloseTo(pane.d, 6);
+    expect(span(face, 0).lo).toBeLessThan(pane.a0);
+    expect(span(face, 0).hi).toBeGreaterThan(pane.a1);
+    expect(span(face, 2).lo).toBeLessThan(pane.h0);
+    expect(span(face, 2).hi).toBeGreaterThan(pane.h1);
+    const front = span(beside.flatMap(local), 1).hi;
+    expect(front).toBeGreaterThan(picture + 0.003);
+    // No corner of a part that reaches past the picture lies over it.
+    for (const p of beside)
+      for (const [a, d, h] of local(p))
+        if (d > pane.d + 1e-6)
+          expect(
+            a > pane.a0 && a < pane.a1 && h > pane.h0 && h < pane.h1,
+            `${String(a)} ${String(d)} ${String(h)}`,
+          ).toBe(false);
+  });
+
+  it("gives the monitor one green lamp, five controls and no badge", () => {
+    // Mutation caught: the lamp unlit, or a maker's name on a case that has
+    // none yet.
+    const { beside } = monitorParts();
+    const lamps = beside.filter((p) => p.flag === FLAG.signal);
+    expect(lamps).toHaveLength(1);
+    const [r, g] = lamps[0]?.tint ?? [1, 0];
+    expect(g).toBeGreaterThan(r * 2);
+    expect(
+      beside.filter((p) => p.tint?.join() === CONTROL_GREY.join()),
+    ).toHaveLength(5);
+    expect(
+      beside.filter((p) => p.tint?.join() === BADGE_GREY.join()),
+    ).toHaveLength(0);
   });
 });

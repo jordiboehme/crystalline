@@ -35,7 +35,7 @@ const PICTURES: Record<
   (ctx: CanvasRenderingContext2D, t: number, state: ScreenState) => void
 > = { defrag, snow };
 
-const STILL_AT: Record<ScreenId, number> = { defrag: 0, snow: 0 };
+const STILL_AT: Record<ScreenId, number> = { defrag: 62.5, snow: 0 };
 
 /** The time a screen is drawn at when it must hold still. */
 export function screenStillAt(id: ScreenId): number {

@@ -304,3 +304,39 @@ export const HAMMER_RUNES: readonly string[] = [
   "#...#.#...#.#.",
   "#...#.##.#..#.",
 ];
+
+/**
+ * The words of the block map screen (0.43.0, `screens/defrag.ts`), drawn as
+ * plain text on a grid of 40 columns by 16 rows. They are neutral words of
+ * the station's own, each exactly as long as the word that may take its
+ * place, so a swap here moves nothing on the screen. `corner` is the last
+ * line's right end, 16 letters wide: it stays empty until its word is
+ * approved.
+ */
+export const BLOCK_MAP_WORDS = {
+  menu: "Disk Map",
+  help: "Running",
+  status: "Report",
+  legend: "Blocks",
+  cluster: "Section",
+  elapsed: "Runtime:",
+  task: "Sorting all files",
+  used: "Full",
+  unused: "Vacant",
+  read: "Load",
+  write: "Store",
+  bad: "Off",
+  unmovable: "Stays put",
+  drive: "Volume A",
+  reading: "Loading...",
+  writing: "Storing...",
+  corner: "",
+} as const;
+
+/** The block map's letters, each alone in its block: being read, being written, bad, unmovable. */
+export const BLOCK_MAP_LETTERS = {
+  read: "r",
+  write: "W",
+  bad: "B",
+  unmovable: "X",
+} as const;

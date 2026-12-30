@@ -236,6 +236,27 @@ const READABLE = new Set([
   "DO NOT OPEN!",
   // The one letter that stencil draws in a shape of its own.
   "N",
+  // The block map screen's words and its two capital letters ("B" is
+  // above); its small "r" is a lone lower-case letter (0.43.0).
+  "Disk Map",
+  "Running",
+  "Report",
+  "Blocks",
+  "Section",
+  "Runtime:",
+  "Sorting all files",
+  "Full",
+  "Vacant",
+  "Load",
+  "Store",
+  "Off",
+  "Stays put",
+  "Volume A",
+  "Loading...",
+  "Storing...",
+  "W",
+  "X",
+  "r",
 ]);
 
 /**
@@ -322,6 +343,22 @@ const MARKS_ONLY = [
   "ARMY INTEL",
   "9906753",
   "DO NOT OPEN!",
+  "Disk Map",
+  "Running",
+  "Report",
+  "Blocks",
+  "Section",
+  "Runtime:",
+  "Sorting all files",
+  "Full",
+  "Vacant",
+  "Load",
+  "Store",
+  "Off",
+  "Stays put",
+  "Volume A",
+  "Loading...",
+  "Storing...",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */

@@ -47,7 +47,9 @@
  *   carries the maker's name (`MARKS.towerBadge`) with the designer's
  *   signature squiggle (`SIGNATURE`) under it. The lights and the digits
  *   are steady `s.signal` lights; the bank is `steady`. Variant 1 stands
- *   a small table with a monitor beside it (`WITH_TABLE`).
+ *   a small white table beside it with a tube monitor in the tower's own
+ *   plastic (`tubeMonitor`), whose glass shows the block map
+ *   (`DEFRAG_PANE`, `screens/defrag.ts`).
  *
  * Every string, and every picture that is a logo or a badge, comes from
  * `../marks.ts` (C16); the saucer's photograph (`SAUCER_PICTURE`) is
@@ -717,35 +719,280 @@ function onFacade(
 /**
  * Where variant 1 stands its two parts across its footprint, in metres: the
  * tower's middle at the `+a` end, which `world/dress.ts` turns to the desk,
- * and the table and its monitor over `a0..a1` at the `-a` end.
+ * and the table over `a0..a1` at the `-a` end.
  */
 const WITH_TABLE = {
   tower: 0.35,
-  table: { a0: -0.475, a1: 0.075, d0: -0.21, d1: 0.21, top: 0.95 },
+  table: { a0: -0.475, a1: 0.075, d0: -0.21, d1: 0.21, top: 0.52 },
 } as const;
 
-/** The monitor's glass, over the middle of variant 1's table. */
+/** The table's white, brighter than the monitor's plastic on it. */
+const TABLE_WHITE: Rgb = [0.98, 0.98, 0.97];
+
+/** The unlit edge of the tube round its picture. */
+export const TUBE_DARK: Rgb = [0.04, 0.04, 0.05];
+
+/** The five controls under the monitor's screen. */
+export const CONTROL_GREY: Rgb = [0.5, 0.5, 0.49];
+
+/**
+ * The monitor on the table, in metres: the middle of its width `a`, the front
+ * frame's half width and heights, its depth from `back` to `front`, and how
+ * far its outer edges are cut (`cut`).
+ */
+const FRAME = {
+  a: (WITH_TABLE.table.a0 + WITH_TABLE.table.a1) / 2,
+  half: 0.18,
+  h0: 0.565,
+  h1: 0.895,
+  back: 0.1,
+  front: 0.19,
+  cut: 0.008,
+} as const;
+
+/**
+ * The opening in the front frame: its middle height, its half width and half
+ * height at the tube (`w`, `t`), how much wider it is at the front (`flare`),
+ * how deep its sloped walls go (`d`), the radius of its corners and how far
+ * out the corners' faces stand.
+ */
+const OPENING = {
+  h: 0.748,
+  w: 0.142,
+  t: 0.107,
+  flare: 0.012,
+  d: 0.165,
+  corner: 0.03,
+  cornerFront: 0.183,
+} as const;
+
+/** The monitor's glass: the picture's size and the front of the tube. */
 export const DEFRAG_PANE: ScreenPane = {
-  a0: -0.335,
-  a1: -0.065,
-  h0: 0.64,
-  h1: 0.84,
-  d: WITH_TABLE.table.d1,
+  a0: FRAME.a - 0.135,
+  a1: FRAME.a + 0.135,
+  h0: OPENING.h - 0.1,
+  h1: OPENING.h + 0.1,
+  d: 0.175,
 };
 
 /**
  * The designer tower: variant 0 the tower alone, variant 1 the tower with a
- * table and a monitor beside it, for now one plain box for both.
+ * table and a monitor beside it.
  */
 const designerTower: PropRecipe = (r) => {
   if (r.variant === 0) {
     towerCase(r, ORIGIN);
     return;
   }
-  const { a0, a1, d0, d1, top } = WITH_TABLE.table;
-  r.k.bevelBox(a0, a1, d0, d1, 0, top, 0.02, r.s.body);
+  sideTable(r);
+  tubeMonitor(r);
   towerCase(r, yawed(ORIGIN, WITH_TABLE.tower, 0, 0));
 };
+
+/** Variant 1's table: a slab on an apron and four square legs. */
+function sideTable({ k, s }: Parameters<PropRecipe>[0]): void {
+  const { a0, a1, d0, d1, top } = WITH_TABLE.table;
+  const white = s.tinted(TABLE_WHITE);
+  k.bevelBox(a0, a1, d0, d1, top - 0.03, top, 0.006, white);
+  k.box(
+    a0 + 0.03,
+    a1 - 0.03,
+    d0 + 0.03,
+    d1 - 0.03,
+    top - 0.08,
+    top - 0.02,
+    white,
+  );
+  const leg = 0.04;
+  for (const a of [a0 + 0.015, a1 - 0.015 - leg])
+    for (const d of [d0 + 0.015, d1 - 0.015 - leg])
+      k.box(a, a + leg, d, d + leg, 0, top - 0.02, white);
+}
+
+/**
+ * The monitor: a deep front frame with cut edges and a sloped, round-cornered
+ * opening, the tube's dark face in it, a narrower housing behind with vents in
+ * its top, a round neck on a flat foot, and five controls and a green lamp
+ * under the screen, the lower left corner left bare.
+ */
+function tubeMonitor({ k, kitAt, s }: Parameters<PropRecipe>[0]): void {
+  const white = s.tinted(TOWER_WHITE);
+  const dark = s.tinted(SLOT_DARK);
+  const { a, half, h0, h1, back, front, cut } = FRAME;
+  const { h, w, t, flare, d, corner, cornerFront } = OPENING;
+  // The top and the bottom of the frame, each one piece with its slope.
+  const flat = half - cut;
+  for (const up of [1, -1] as const) {
+    const edge = up === 1 ? h1 : h0;
+    profileAlong(
+      kitAt,
+      ORIGIN,
+      [
+        [back, edge],
+        [front - cut, edge],
+        [front, edge - up * cut],
+        [front, h + up * (t + flare)],
+        [d, h + up * t],
+        [back, h + up * t],
+      ],
+      a - flat,
+      a + flat,
+      white,
+    );
+  }
+  for (const side of [1, -1] as const) {
+    const at = (x: number) => a + side * x;
+    // The side of the frame between them, and the strip outside all three.
+    k.box(
+      at(w + flare),
+      at(flat),
+      back,
+      front,
+      h - t - flare,
+      h + t + flare,
+      white,
+    );
+    k.box(at(flat), at(half), back, front - cut, h0 + cut, h1 - cut, white);
+    // The side's slope and its cut edge: slabs turned about the vertical.
+    const slab = (
+      [x0, y0]: readonly [number, number],
+      [x1, y1]: readonly [number, number],
+      low: number,
+      high: number,
+    ) => {
+      const [along, out] = [side * (x1 - x0), y1 - y0];
+      kitAt(yawed(ORIGIN, at(x0), y0, Math.atan2(out, along))).box(
+        0,
+        Math.hypot(along, out),
+        0,
+        -0.006 * side,
+        low,
+        high,
+        white,
+      );
+    };
+    slab([w, d], [w + flare, front], h - t - flare, h + t + flare);
+    slab(
+      [flat, front],
+      [half, front - cut],
+      h0 + cut + 0.002,
+      h1 - cut - 0.002,
+    );
+    // The opening's round corners.
+    for (const up of [1, -1] as const) {
+      const [ca, ch] = [w + 0.008 - corner, t + 0.008 - corner];
+      const arc = Array.from({ length: 7 }, (_, i): [number, number] => {
+        const turn = (i / 6) * (Math.PI / 2);
+        return [
+          at(ca + corner * Math.cos(turn)),
+          h + up * (ch + corner * Math.sin(turn)),
+        ];
+      });
+      k.extrude(
+        [...arc, [at(w + 0.008), h + up * (t + 0.008)]],
+        d,
+        cornerFront,
+        white,
+      );
+    }
+  }
+  k.box(
+    a - w - 0.006,
+    a + w + 0.006,
+    0.12,
+    DEFRAG_PANE.d,
+    h - t - 0.006,
+    h + t + 0.006,
+    s.tinted(TUBE_DARK),
+  );
+  // The board that closes the frame's back, then the housing behind it.
+  k.box(
+    a - half + 0.004,
+    a + half - 0.004,
+    back - 0.01,
+    back + 0.01,
+    h0 + 0.004,
+    h1 - 0.004,
+    white,
+  );
+  // Its bottom rises to the back, as the tube narrows.
+  const top = h1 - 0.025;
+  profileAlong(
+    kitAt,
+    ORIGIN,
+    [
+      [back + 0.005, h0 + 0.02],
+      [-0.03, h0 + 0.02],
+      [-0.19, h0 + 0.09],
+      [-0.19, top - 0.04],
+      [-0.165, top],
+      [back + 0.005, top],
+    ],
+    a - 0.15,
+    a + 0.15,
+    white,
+  );
+  for (let i = 0; i < 9; i++) {
+    const at = 0.05 - 0.024 * i;
+    k.box(
+      a - 0.11,
+      a + 0.11,
+      at - 0.005,
+      at + 0.005,
+      top - 0.01,
+      top + 0.003,
+      dark,
+    );
+  }
+  // The neck and the foot, on the table.
+  const table = WITH_TABLE.table.top;
+  k.bevelBox(
+    a - 0.13,
+    a + 0.13,
+    -0.11,
+    0.15,
+    table - 0.01,
+    table + 0.018,
+    0.008,
+    white,
+  );
+  k.lathe(
+    a,
+    0.02,
+    [
+      [0, table + 0.01],
+      [0.1, table + 0.01],
+      [0.1, table + 0.028],
+      [0.075, h0 + 0.045],
+      [0, h0 + 0.045],
+    ],
+    16,
+    white,
+  );
+  // The controls and the lamp, on the front under the screen's right half.
+  const row = (h0 + (h - t - flare)) / 2;
+  for (let i = 0; i < 5; i++) {
+    const at = a - 0.02 + 0.027 * i;
+    k.box(
+      at - 0.008,
+      at + 0.008,
+      front - 0.01,
+      front + 0.005,
+      row - 0.005,
+      row + 0.005,
+      s.tinted(CONTROL_GREY),
+    );
+  }
+  k.box(
+    a + 0.128,
+    a + 0.14,
+    front - 0.01,
+    front + 0.003,
+    row - 0.004,
+    row + 0.004,
+    s.signal(POWER_GREEN),
+  );
+}
 
 /**
  * The tower in frame `at`: box, curved facade, slots, button, lights,
