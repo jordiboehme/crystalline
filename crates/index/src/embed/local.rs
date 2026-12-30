@@ -39,7 +39,9 @@ use super::models::{
 };
 use super::modernbert::{Config as ModernBertConfig, ModernBert};
 use super::{DEFAULT_MODEL_ID, EmbeddingProvider};
-use crate::device::{DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate, load_on_best};
+use crate::device::{
+    Candidate, CpuReason, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate, load_on_best,
+};
 use crate::error::{IndexError, Result};
 use crate::hub::{HubFiles, HubRepo, cache_client, ensure_files, models_cache_dir, pad_id, read};
 
@@ -409,25 +411,24 @@ async fn build_on_blocking(
     tokio::task::spawn_blocking(move || {
         let config_text = check_files(&files, model)?;
         let build = |device: &Device| build_encoder(&files, &config_text, model, device);
-        let mut candidates = Vec::new();
-        // Held until the model ran once, so that no other model is the first
-        // one on the card at the same time.
+        let candle = candle_candidate(EMBEDDING_MODEL, &build);
+        let last = || build(&Device::Cpu);
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
-        let _gate = {
-            let addon =
-                || crate::onnx::runtime::runtime().map(|r| r as &dyn crate::onnx::gpu::AddOn);
-            let gate = &crate::onnx::gpu::CARD_GATE;
-            let found = onnx::candidate(EMBEDDING_MODEL, addon, gate, &files, &config_text, model);
-            candidates.extend(found.candidate);
-            found.gate
-        };
-        candidates.extend(candle_candidate(EMBEDDING_MODEL, &build));
-        let (encoder, report) = load_on_best(
+        let loaded = onnx::load(
             EMBEDDING_MODEL,
-            candidates,
-            || build(&Device::Cpu),
-            |encoder, _| embed_texts(encoder, &["warm-up".to_string()]).map(|_| ()),
-        )?;
+            || crate::onnx::runtime::runtime().map(|r| r as &dyn crate::onnx::gpu::AddOn),
+            &crate::onnx::gpu::CARD_GATE,
+            onnx::Source {
+                files: &files,
+                config_text: &config_text,
+                model,
+            },
+            candle,
+            last,
+        );
+        #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
+        let loaded = first_that_works(EMBEDDING_MODEL, candle, last);
+        let (encoder, report) = loaded?;
         Ok(ModelSlot::new(
             EMBEDDING_MODEL,
             encoder,
@@ -438,6 +439,18 @@ async fn build_on_blocking(
     })
     .await
     .map_err(|e| IndexError::Embedding(format!("model load task failed: {e}")))?
+}
+
+/// The encoder from the first of these ways that works, or from `last`, and
+/// what it runs on. A way works when it embeds a text.
+fn first_that_works<'a>(
+    what: &str,
+    ways: impl IntoIterator<Item = std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
+    last: impl Fn() -> Result<Encoder>,
+) -> Result<(Encoder, DeviceReport)> {
+    load_on_best(what, ways.into_iter().collect(), last, |encoder, _| {
+        embed_texts(encoder, &["warm-up".to_string()]).map(|_| ())
+    })
 }
 
 /// The model's tokenizer, set up for [`embed_texts`]. `config_text` is the
@@ -689,8 +702,10 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 /// The model through ONNX Runtime from the GPU add-on.
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::*;
-    use crate::device::{Candidate, CpuReason, failed_at_runtime};
+    use crate::device::{failed_at_runtime, panic_text};
     use crate::embed::models::{OnnxFile, sha256_file};
     use crate::onnx::gpu::{AddOn, CardGate, Gate, OpenGate, TokenModel};
 
@@ -700,6 +715,31 @@ mod onnx {
 
     /// The video memory a card must have for this model.
     const CARD_MEMORY_MB: u64 = 2048;
+
+    /// What a build of the model reads.
+    #[derive(Clone, Copy)]
+    pub(super) struct Source<'a> {
+        pub(super) files: &'a HubFiles,
+        pub(super) config_text: &'a str,
+        pub(super) model: &'a LocalModel,
+    }
+
+    /// [`first_that_works`] with the graphics card before `candle`.
+    pub(super) fn load<'a>(
+        what: &str,
+        addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
+        gate: &Gate,
+        source: Source<'a>,
+        candle: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
+        last: impl Fn() -> Result<Encoder>,
+    ) -> Result<(Encoder, DeviceReport)> {
+        let found = candidate(what, addon, gate, source);
+        let loaded = first_that_works(what, found.candidate.into_iter().chain(candle), last);
+        // Only now, after the model ran once: no other model may be the first
+        // one on the card at the same time.
+        drop(found.gate);
+        loaded
+    }
 
     /// What [`candidate`] found.
     pub(super) struct Found<'a, 'g> {
@@ -712,18 +752,43 @@ mod onnx {
 
     /// The model on the graphics card, for the list of [`load_on_best`].
     ///
-    /// Loads the add-on, then looks at the model's file, and asks `gate` last,
-    /// directly before the session. Downloads nothing: `crystalline gpu
-    /// install` brings the file. A model that gave up the card earlier in this
-    /// process does not ask at all, because the loader would skip the card.
+    /// Loads the add-on, asks `gate`, reads the model's file, and asks the
+    /// gate again for what can have changed: the file is large, so it is read
+    /// only when the gate is open, and that takes a while. Downloads nothing:
+    /// `crystalline gpu install` brings the file. A model that gave up the
+    /// card earlier in this process does not ask at all, because the loader
+    /// would skip the card.
+    ///
+    /// A panic is a reason too. Out of here it would read as a corrupt cache,
+    /// and the model would be deleted and downloaded again.
     pub(super) fn candidate<'a, 'g>(
         what: &str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
         gate: &'g Gate,
-        files: &'a HubFiles,
-        config_text: &'a str,
-        model: &LocalModel,
+        source: Source<'a>,
     ) -> Found<'a, 'g> {
+        catch_unwind(AssertUnwindSafe(|| find(what, addon, gate, source))).unwrap_or_else(
+            |payload| Found {
+                candidate: Some(Err(CpuReason::Fallback(format!(
+                    "looking for the graphics card panicked: {}",
+                    panic_text(payload.as_ref())
+                )))),
+                gate: None,
+            },
+        )
+    }
+
+    fn find<'a, 'g>(
+        what: &str,
+        addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
+        gate: &'g Gate,
+        source: Source<'a>,
+    ) -> Found<'a, 'g> {
+        let Source {
+            files,
+            config_text,
+            model,
+        } = source;
         let without = |candidate| Found {
             candidate,
             gate: None,
@@ -734,14 +799,17 @@ mod onnx {
         if failed_at_runtime(what).is_some() {
             return without(None);
         }
-        let ready = addon().and_then(|addon| Ok((addon, model_file(files, onnx)?)));
-        let (addon, file) = match ready {
+        let ready = addon().and_then(|addon| {
+            let open = match gate.open(addon, CARD_MEMORY_MB) {
+                CardGate::Open(open) => open,
+                CardGate::Closed(reason) => return Err(reason),
+            };
+            let file = model_file(files, onnx)?;
+            Ok((addon, file, open.ask_again(addon)?))
+        });
+        let (addon, file, open) = match ready {
             Ok(ready) => ready,
             Err(reason) => return without(Some(Err(reason))),
-        };
-        let open = match gate.open(addon, CARD_MEMORY_MB) {
-            CardGate::Open(open) => open,
-            CardGate::Closed(reason) => return without(Some(Err(reason))),
         };
         let card = open.card.clone();
         Found {
@@ -794,7 +862,9 @@ mod onnx {
         cls_vectors(&shape, &numbers, rows)
     }
 
-    /// [`cls_pool`] and [`normalize_l2`] on plain numbers.
+    /// [`cls_pool`] and [`normalize_l2`] on plain numbers. Zeros and what is
+    /// no number are an error, so that the model leaves the card and no such
+    /// vector is stored.
     pub(super) fn cls_vectors(
         shape: &[usize],
         numbers: &[f32],
@@ -804,12 +874,20 @@ mod onnx {
             &[batch, len, hidden]
                 if batch == rows && len * hidden > 0 && numbers.len() == batch * len * hidden =>
             {
-                let normalized = |row: &[f32]| {
-                    let cls = &row[..hidden];
+                let normalized = |(row, tokens): (usize, &[f32])| {
+                    let cls = &tokens[..hidden];
                     let norm = cls.iter().map(|x| x * x).sum::<f32>().sqrt();
-                    cls.iter().map(|x| x / norm).collect()
+                    if norm > 0.0 && norm.is_finite() {
+                        Ok(cls.iter().map(|x| x / norm).collect())
+                    } else {
+                        Err(format!("row {row} of the output has no direction"))
+                    }
                 };
-                Ok(numbers.chunks_exact(len * hidden).map(normalized).collect())
+                numbers
+                    .chunks_exact(len * hidden)
+                    .enumerate()
+                    .map(normalized)
+                    .collect()
             }
             _ => Err(format!(
                 "the output has the shape {shape:?} for {rows} rows"
@@ -1588,21 +1666,29 @@ mod tests {
     }
 
     /// The model through the GPU add-on, with a test's own add-on.
-    mod add_on {
+    mod onnx_add_on {
+        use std::cell::Cell;
         use std::path::Path;
+        use std::sync::LazyLock;
+        use std::sync::atomic::Ordering;
 
-        use candle_core::{Device, Tensor};
+        use candle_core::{DType, Device, Tensor};
+        use candle_nn::VarBuilder;
 
-        use super::super::onnx::{CARD_ATTENTION_BUDGET, Found, candidate, cls_vectors};
-        use super::super::{
-            ATTENTION_BUDGET, Encoder, MAX_INPUT_TOKENS, cls_pool, embed_texts, hub_repo,
-            normalize_l2, plan_passes,
+        use super::super::onnx::{
+            CARD_ATTENTION_BUDGET, Found, Source, candidate, cls_vectors, load,
         };
-        use crate::device::{CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, load_on_best};
+        use super::super::{
+            ATTENTION_BUDGET, Encoder, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
+            embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
+        };
+        use crate::device::{
+            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, load_on_best,
+        };
         use crate::embed::models::{LOCAL_MODELS, LocalModel, OnnxFile, lookup_local_model};
         use crate::error::{IndexError, Result};
         use crate::hub::HubFiles;
-        use crate::onnx::gpu::tests::FakeAddOn;
+        use crate::onnx::gpu::tests::{FakeAddOn, Recorder, is_free};
         use crate::onnx::gpu::{AddOn, Gate};
         use crate::onnx::guard::DeveloperMode;
 
@@ -1612,18 +1698,23 @@ mod tests {
             "post_processor": null, "decoder": null, "model": {"type": "WordLevel",
             "vocab": {"[PAD]": 0, "[UNK]": 1, "one": 2, "two": 3, "three": 4},
             "unk_token": "[UNK]"}}"#;
-        const CONFIG: &str = r#"{"model_type": "modernbert", "pad_token_id": 0}"#;
+        const CONFIG: &str = r#"{"model_type": "modernbert", "pad_token_id": 0, "vocab_size": 5,
+            "hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 2,
+            "intermediate_size": 16, "max_position_embeddings": 512, "layer_norm_eps": 1e-5,
+            "global_attn_every_n_layers": 3, "global_rope_theta": 160000.0,
+            "local_attention": 128, "local_rope_theta": 10000.0, "hidden_activation": "silu"}"#;
 
         /// A granite whose file for ONNX Runtime is the letter x.
-        fn small_granite() -> LocalModel {
-            LocalModel {
+        fn small_granite() -> &'static LocalModel {
+            static GRANITE: LazyLock<LocalModel> = LazyLock::new(|| LocalModel {
                 onnx: Some(OnnxFile {
                     path: "onnx/model.onnx",
                     sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
                     download_mb: 1,
                 }),
                 ..*lookup_local_model("granite-embedding-97m-multilingual-r2").unwrap()
-            }
+            });
+            &GRANITE
         }
 
         /// The model's files in a cache at `root`, and `onnx` as the content
@@ -1641,20 +1732,49 @@ mod tests {
             files
         }
 
+        /// Weights for [`CONFIG`], random ones, so that candle can load these
+        /// files too.
+        fn write_weights(files: &HubFiles) {
+            let weights = candle_nn::VarMap::new();
+            let vb = VarBuilder::from_varmap(&weights, DType::F32, &Device::Cpu);
+            ModernBert::load(vb, &parse_config(CONFIG).unwrap()).unwrap();
+            weights.save(files.weights().unwrap()).unwrap();
+        }
+
+        /// The model of these files with candle on the CPU.
+        fn on_candle(files: &HubFiles) -> Result<Encoder> {
+            build_encoder(files, CONFIG, small_granite(), &Device::Cpu)
+        }
+
         fn found<'a, 'g>(
             what: &str,
             addon: &'a FakeAddOn,
             gate: &'g Gate,
             files: &'a HubFiles,
         ) -> Found<'a, 'g> {
-            candidate(
-                what,
-                || Ok(addon as &dyn AddOn),
-                gate,
+            let source = Source {
                 files,
-                CONFIG,
-                &small_granite(),
-            )
+                config_text: CONFIG,
+                model: small_granite(),
+            };
+            candidate(what, || Ok(addon as &dyn AddOn), gate, source)
+        }
+
+        /// The whole load as the process does it, with candle on the CPU as
+        /// the only other way.
+        fn loaded(
+            what: &str,
+            addon: &FakeAddOn,
+            gate: &Gate,
+            files: &HubFiles,
+        ) -> (Encoder, DeviceReport) {
+            let source = Source {
+                files,
+                config_text: CONFIG,
+                model: small_granite(),
+            };
+            let addon = || Ok(addon as &dyn AddOn);
+            load(what, addon, gate, source, None, || on_candle(files)).unwrap()
         }
 
         /// The reason there is no way to the card.
@@ -1703,7 +1823,7 @@ mod tests {
             // One pass, shortest row first and padded on the right: what
             // candle gets as `u32`.
             assert_eq!(
-                *addon.model.0.lock().unwrap(),
+                *addon.model.runs.lock().unwrap(),
                 [(
                     vec![3, 0, 0, 4, 2, 0, 2, 3, 4],
                     vec![1, 0, 0, 1, 1, 0, 1, 1, 1],
@@ -1711,9 +1831,12 @@ mod tests {
                     3
                 )]
             );
-            // The stand-in's first position is the id and a zero, so every
-            // vector is that of its own row.
-            assert_eq!(vectors, vec![vec![1.0, 0.0]; 3]);
+            // The stand-in's first position is the id and a one, so every
+            // vector shows the first word of its own row.
+            for (vector, id) in vectors.iter().zip([2.0f32, 3.0, 4.0]) {
+                assert_eq!(vector.len(), 2);
+                assert!((vector[0] / vector[1] - id).abs() < 1e-5, "{vectors:?}");
+            }
         }
 
         #[test]
@@ -1753,7 +1876,7 @@ mod tests {
                 reason.to_string(),
                 "fallback: the model file for the add-on is missing, run crystalline gpu install"
             );
-            assert!(addon.asked.borrow().is_empty(), "the gate was not asked");
+            assert!(addon.sessions.borrow().is_empty());
             let folder = files.snapshot_dir().unwrap().join("onnx");
             assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
         }
@@ -1767,7 +1890,212 @@ mod tests {
                 refused(found("onnx test digest", &addon, &gate, &files)),
                 CpuReason::Fallback(why) if why.contains("run crystalline gpu install")
             ));
-            assert!(addon.asked.borrow().is_empty(), "the gate was not asked");
+            assert!(addon.sessions.borrow().is_empty());
+        }
+
+        /// A file with the wrong content shows whether it was read: then the
+        /// reason would be the file.
+        #[test]
+        fn a_closed_gate_is_the_reason_before_the_file_is_read() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("y"));
+            let bad_ends = FakeAddOn {
+                ended_badly: true,
+                ..FakeAddOn::default()
+            };
+            let no_device = FakeAddOn {
+                devices: Vec::new(),
+                ..FakeAddOn::default()
+            };
+            let no_proof = FakeAddOn {
+                can_prove: false,
+                ..FakeAddOn::default()
+            };
+            for addon in [bad_ends, no_device, no_proof] {
+                let gate = Gate::new();
+                for time in ["first", "remembered"] {
+                    let reason = refused(found("onnx test closed", &addon, &gate, &files));
+                    assert!(
+                        !matches!(reason, CpuReason::Fallback(_)),
+                        "{time}: {reason}"
+                    );
+                }
+            }
+        }
+
+        /// Reading the file takes a while, so the last question before the
+        /// session is asked after it.
+        #[test]
+        fn developer_mode_switched_on_while_the_file_is_read_closes_the_gate() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            addon.next_developer_mode.set(Some(DeveloperMode::On));
+            for _ in 0..2 {
+                assert_eq!(
+                    refused(found("onnx test switched on", &addon, &gate, &files)),
+                    CpuReason::DeveloperMode(DeveloperModeWhy::On)
+                );
+                // It stays closed when the mode is off again.
+                addon.developer_mode.set(DeveloperMode::Off);
+            }
+            assert!(addon.sessions.borrow().is_empty());
+        }
+
+        #[test]
+        fn a_panic_on_the_way_to_the_card_is_a_reason_and_the_model_loads_on_the_cpu() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            for question in ["bad ends", "developer mode", "devices", "proof"] {
+                let addon = FakeAddOn {
+                    panics_at: Some(question),
+                    ..FakeAddOn::default()
+                };
+                let gate = Gate::new();
+                let (_, report) = loaded("onnx test panic", &addon, &gate, &files);
+                assert_eq!(
+                    report.to_string(),
+                    format!(
+                        "cpu (fallback: looking for the graphics card panicked: \
+                         no answer to {question})"
+                    )
+                );
+                assert!(is_free(&gate));
+            }
+            // The same for the add-on itself.
+            let source = Source {
+                files: &files,
+                config_text: CONFIG,
+                model: small_granite(),
+            };
+            let nobody = || panic!("no add-on");
+            let gate = Gate::new();
+            let found = candidate("onnx test panic", nobody, &gate, source);
+            assert_eq!(
+                refused(found),
+                CpuReason::Fallback(
+                    "looking for the graphics card panicked: no add-on".to_string()
+                )
+            );
+        }
+
+        /// The card comes before candle's own GPU, and the gate is held while
+        /// the model runs for the first time.
+        #[test]
+        fn the_card_is_tried_first_and_the_gate_is_held_during_the_warm_up() {
+            static GATE: Gate = Gate::new();
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            let addon = FakeAddOn {
+                model: Recorder {
+                    gate: Some(&GATE),
+                    ..Recorder::default()
+                },
+                ..FakeAddOn::default()
+            };
+            let candles = Cell::new(0);
+            let load = |addon: &FakeAddOn| {
+                let source = Source {
+                    files: &files,
+                    config_text: CONFIG,
+                    model: small_granite(),
+                };
+                let candle = Candidate {
+                    report: DeviceReport::metal(),
+                    build: Box::new(|| {
+                        candles.set(candles.get() + 1);
+                        on_candle(&files)
+                    }),
+                };
+                let nobody = || panic!("one of the two works");
+                let addon = || Ok(addon as &dyn AddOn);
+                load(
+                    "onnx test order",
+                    addon,
+                    &GATE,
+                    source,
+                    Some(Ok(candle)),
+                    nobody,
+                )
+                .unwrap()
+            };
+            let (encoder, report) = load(&addon);
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
+            assert_eq!(encoder.pass_budget, CARD_ATTENTION_BUDGET);
+            assert_eq!(candles.get(), 0);
+            assert_eq!(addon.model.runs.lock().unwrap().len(), 1, "the warm-up");
+            assert_eq!(*addon.model.gate_was_free.lock().unwrap(), [false]);
+            assert!(is_free(&GATE));
+
+            // Without the card it is candle's turn.
+            write_weights(&files);
+            addon.developer_mode.set(DeveloperMode::On);
+            let (encoder, report) = load(&addon);
+            assert_eq!(report, DeviceReport::metal());
+            assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
+            assert_eq!(candles.get(), 1);
+        }
+
+        #[test]
+        fn a_vector_without_a_direction_is_an_error() {
+            let good = [1.0f32, 2.0, 9.0, 9.0, 3.0, 4.0, 9.0, 9.0];
+            let shape = [2, 2, 2];
+            assert!(cls_vectors(&shape, &good, 2).is_ok());
+            for bad in [
+                [0.0, 0.0],
+                [f32::NAN, 1.0],
+                [1.0, f32::INFINITY],
+                [f32::NEG_INFINITY, 1.0],
+                [f32::MAX, f32::MAX],
+            ] {
+                let mut numbers = good;
+                numbers[4..6].copy_from_slice(&bad);
+                let error = cls_vectors(&shape, &numbers, 2).err();
+                assert_eq!(
+                    error.as_deref(),
+                    Some("row 1 of the output has no direction"),
+                    "{bad:?}"
+                );
+            }
+            // Only the first position counts.
+            let mut numbers = good;
+            numbers[2] = f32::NAN;
+            assert!(cls_vectors(&shape, &numbers, 2).is_ok());
+        }
+
+        #[test]
+        fn a_card_that_gives_no_numbers_loses_the_model_to_the_cpu() {
+            const WHAT: &str = "onnx test no numbers";
+            let tmp = tempfile::tempdir().unwrap();
+            let rebuilt = files(tmp.path(), Some("x"));
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            let texts = ["one two three", "two"].map(String::from);
+            let expected = embed_texts(&on_candle(&files).unwrap(), &texts).unwrap();
+
+            let (encoder, report) = loaded(WHAT, &addon, &gate, &files);
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
+            let slot = ModelSlot::new(WHAT, encoder, report, IndexError::Embedding, move || {
+                on_candle(&rebuilt)
+            });
+            addon.model.broken.store(true, Ordering::Relaxed);
+            let vectors = slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+            assert_eq!(vectors, expected);
+            assert_eq!(
+                slot.report().to_string(),
+                "cpu (webgpu failed at runtime: embedding error: inference: \
+                 row 0 of the output has no direction)"
+            );
+
+            // The same at the warm-up: the card never gets the model.
+            let (_, report) = loaded("onnx test no warm-up", &addon, &gate, &files);
+            assert_eq!(
+                report.to_string(),
+                "cpu (fallback: webgpu failed: embedding error: inference: \
+                 row 0 of the output has no direction)"
+            );
         }
 
         fn developer_mode_closes_the_gate(mode: DeveloperMode, why: DeveloperModeWhy) {
@@ -1797,7 +2125,12 @@ mod tests {
             let bge = LOCAL_MODELS.iter().find(|m| m.onnx.is_none()).unwrap();
             let nobody = || panic!("the add-on was asked for");
             let gate = Gate::new();
-            let found = candidate("onnx test none", nobody, &gate, &files, CONFIG, bge);
+            let source = Source {
+                files: &files,
+                config_text: CONFIG,
+                model: bge,
+            };
+            let found = candidate("onnx test none", nobody, &gate, source);
             assert!(found.candidate.is_none() && found.gate.is_none());
         }
 
@@ -1849,6 +2182,7 @@ mod tests {
                 items: Vec<Item>,
                 long_items: Vec<Item>,
                 padded_batch: Vec<Item>,
+                edge_items: Vec<Item>,
             }
             #[derive(serde::Deserialize)]
             struct Item {
@@ -1860,7 +2194,7 @@ mod tests {
                 crystalline_core::config::models_dir_is_user_provided(),
                 "CRYSTALLINE_MODELS_DIR names no folder"
             );
-            let name = "embed::local::tests::add_on::\
+            let name = "embed::local::tests::onnx_add_on::\
                         granite_parity_holds_through_onnx_runtime_on_the_cpu";
             with_the_add_on(name, |runtime| {
                 let granite = &LOCAL_MODELS[0];
@@ -1883,6 +2217,24 @@ mod tests {
                 calls.extend(fixture.long_items.iter().map(|item| vec![item]));
                 calls.push(fixture.items.iter().collect());
                 calls.push(fixture.padded_batch.iter().collect());
+                // A text that is cut at the limit and an empty one, alone and
+                // together.
+                calls.extend(fixture.edge_items.iter().map(|item| vec![item]));
+                calls.push(fixture.edge_items.iter().collect());
+                // Sixteen long rows in one pass, the most a card gets at once.
+                let long: Vec<&Item> = fixture
+                    .long_items
+                    .iter()
+                    .chain(&fixture.edge_items[..1])
+                    .cycle()
+                    .take(16)
+                    .collect();
+                let texts: Vec<String> = long.iter().map(|item| item.text.clone()).collect();
+                let encodings = encoder.tokenizer.encode_batch(texts, true).unwrap();
+                let lengths: Vec<usize> = encodings.iter().map(|e| e.len()).collect();
+                assert_eq!(lengths.iter().max(), Some(&MAX_INPUT_TOKENS));
+                assert_eq!(plan_passes(&lengths, encoder.pass_budget).len(), 1);
+                calls.push(long);
                 for call in calls {
                     let texts: Vec<String> = call.iter().map(|item| item.text.clone()).collect();
                     let vectors = embed_texts(&encoder, &texts).unwrap();

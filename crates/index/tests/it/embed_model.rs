@@ -251,6 +251,7 @@ async fn the_vendored_modernbert_reproduces_the_onnx_reference_vectors() {
         items: Vec<Item>,
         long_items: Vec<Item>,
         padded_batch: Vec<Item>,
+        edge_items: Vec<Item>,
     }
     #[derive(serde::Deserialize)]
     struct Tolerance {
@@ -316,6 +317,7 @@ async fn the_vendored_modernbert_reproduces_the_onnx_reference_vectors() {
     let calls = fixture
         .long_items
         .chunks(1)
+        .chain(fixture.edge_items.chunks(1))
         .chain([fixture.padded_batch.as_slice()]);
     for call in calls {
         let texts: Vec<String> = call.iter().map(|i| i.text.clone()).collect();

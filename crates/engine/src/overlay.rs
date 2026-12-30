@@ -755,8 +755,13 @@ impl EnvOverlay {
         // The load refused a block the variables cannot make, so this only
         // fails when the file changed under a running process. Then the
         // file's own block stays, as if the variables were not there.
-        if let Ok(embeddings) = self.embeddings_over(effective.embeddings.as_ref()) {
-            effective.embeddings = embeddings;
+        // Over the file's own block, as the load checked it: the variable for
+        // `acceleration` is a setting, applied above, and its value stays.
+        if !self.embeddings.set.is_empty()
+            && let Ok(Some(mut block)) = self.embeddings_over(file.embeddings.as_ref())
+        {
+            block.acceleration = effective.embeddings.and_then(|e| e.acceleration);
+            effective.embeddings = Some(block);
         }
         for (name, env_domain) in &self.domains {
             effective
@@ -797,7 +802,7 @@ impl EnvOverlay {
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
-                acceleration: Default::default(),
+                acceleration: None,
             },
             (None, _, _) => {
                 return Err(OverlayError(format!(
@@ -830,6 +835,19 @@ impl EnvOverlay {
         block
             .check()
             .map_err(|e| OverlayError(format!("invalid environment {}: {e}", env.named())))?;
+        // A block that names no model and holds `acceleration` may have been
+        // made by that key alone, so it cannot carry a remote provider by
+        // itself. One without the key is taken as it always was.
+        if file.is_some_and(|f| f.names_no_model() && f.acceleration.is_some())
+            && block.provider != "local"
+            && block.model.is_empty()
+        {
+            return Err(OverlayError(format!(
+                "invalid environment {}: embeddings.model is not set, so CRYSTALLINE_EMBEDDINGS_MODEL must name a model for the provider {}",
+                env.named(),
+                block.provider
+            )));
+        }
         Ok(Some(block))
     }
 
@@ -3176,6 +3194,82 @@ mod tests {
         let file = bedrock_file_block();
         let e = ov.embeddings_over(Some(&file)).unwrap().unwrap();
         assert_eq!(e.model, "us.cohere.embed-v4:0");
+    }
+
+    /// The block that names no model, as a file of 0.42.1 has it, alone and
+    /// with `embeddings.acceleration` beside it.
+    fn unnamed_blocks() -> [config::EmbeddingsConfig; 2] {
+        ["", "acceleration: off\n"].map(|more| {
+            serde_yaml_ng::from_str(&format!("provider: local\nmodel: ''\n{more}")).unwrap()
+        })
+    }
+
+    /// Nothing that started before is refused: each variable alone lands on
+    /// such a block, and what the block holds stays.
+    #[test]
+    fn one_variable_alone_lands_on_a_block_that_names_no_model() {
+        for block in unnamed_blocks() {
+            for (var, value) in [
+                ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "local"),
+                ("CRYSTALLINE_EMBEDDINGS_MODEL", "bge-small-en-v1.5"),
+                (
+                    "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                    "10",
+                ),
+                ("CRYSTALLINE_EMBEDDINGS_ENDPOINT", "http://localhost:1"),
+                ("CRYSTALLINE_EMBEDDINGS_REGION", "eu-central-1"),
+                ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "512"),
+            ] {
+                let merged = overlay(&[(var, value)])
+                    .unwrap()
+                    .embeddings_over(Some(&block))
+                    .unwrap_or_else(|e| panic!("{var} over {block:?}: {e}"))
+                    .unwrap();
+                assert_eq!(merged.acceleration, block.acceleration, "{var}");
+            }
+        }
+    }
+
+    /// Only a block that already holds `acceleration` can be one that never
+    /// named a provider or a model, so only there a remote provider without
+    /// a model is refused. No block at all is refused as before.
+    #[test]
+    fn a_remote_provider_without_a_model_is_refused_only_beside_acceleration() {
+        let alone = overlay(&[("CRYSTALLINE_EMBEDDINGS_PROVIDER", "openai-compatible")]).unwrap();
+        let [plain, chosen] = unnamed_blocks();
+        let merged = alone.embeddings_over(Some(&plain)).unwrap().unwrap();
+        assert_eq!(merged.provider, "openai-compatible");
+        let msg = alone
+            .embeddings_over(Some(&chosen))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("CRYSTALLINE_EMBEDDINGS_MODEL") && msg.contains("openai-compatible"),
+            "{msg}"
+        );
+        assert!(!msg.contains("no embeddings block"), "{msg}");
+        let msg = alone.embeddings_over(None).unwrap_err().to_string();
+        assert!(msg.contains("no embeddings block"), "{msg}");
+    }
+
+    /// The variable for acceleration does not make the start check and the
+    /// merged configuration disagree.
+    #[test]
+    fn the_acceleration_variable_does_not_drop_another_embeddings_variable() {
+        let env = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_ACCELERATION", "off"),
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "openai-compatible"),
+        ])
+        .unwrap();
+        let [plain, _] = unnamed_blocks();
+        env.embeddings_over(Some(&plain)).unwrap();
+        let file = GlobalConfig {
+            embeddings: Some(plain),
+            ..Default::default()
+        };
+        let effective = env.apply(&file);
+        assert!(effective.acceleration_off());
+        assert_eq!(effective.embeddings.unwrap().provider, "openai-compatible");
     }
 
     /// The merged block goes through the file's checks, and a refusal names

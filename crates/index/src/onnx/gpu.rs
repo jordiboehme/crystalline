@@ -59,7 +59,18 @@ pub(crate) enum CardGate<'a> {
 /// dropped, so keep it until the model ran for the first time.
 pub(crate) struct OpenGate<'a> {
     pub(crate) card: Card,
-    _alone: MutexGuard<'a, Option<Result<Card, CpuReason>>>,
+    decided: MutexGuard<'a, Option<Result<Card, CpuReason>>>,
+}
+
+impl OpenGate<'_> {
+    /// Asks again for what can change and would end the process. For a caller
+    /// that did something else after [`Gate::open`]. Make the session directly
+    /// after this.
+    pub(crate) fn ask_again(mut self, addon: &dyn AddOn) -> Result<Self, CpuReason> {
+        let decision = decide(addon, Some(self.card.clone()));
+        *self.decided = Some(decision.clone());
+        decision.map(|_| self)
+    }
 }
 
 /// The gate, with the decision once there is one.
@@ -80,13 +91,15 @@ impl Gate {
     /// says; only the memory is compared for each model. What would end the
     /// process is asked again each time, because the plug-in opens the card
     /// anew when a session starts and no other one is left. Once that closed
-    /// the gate, it stays closed. Make the session directly after this.
+    /// the gate, it stays closed. Make the session directly after this, or
+    /// after [`OpenGate::ask_again`].
     ///
     /// Waits while another model has the gate open, so never call it on an
     /// async thread.
     pub(crate) fn open(&self, addon: &dyn AddOn, need_mb: u64) -> CardGate<'_> {
         let mut decided = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let decision = match decided.take() {
+        // Not taken out: a question can panic, and the answer stays then.
+        let decision = match decided.clone() {
             Some(Err(reason)) => Err(reason),
             Some(Ok(card)) => decide(addon, Some(card)),
             None => decide(addon, None),
@@ -97,10 +110,7 @@ impl Gate {
             Err(reason) => return CardGate::Closed(reason),
         };
         match card.fits(need_mb) {
-            Ok(()) => CardGate::Open(OpenGate {
-                card,
-                _alone: decided,
-            }),
+            Ok(()) => CardGate::Open(OpenGate { card, decided }),
             Err(why) => CardGate::Closed(CpuReason::NoCard(why.to_string())),
         }
     }
@@ -137,7 +147,8 @@ fn decide(addon: &dyn AddOn, earlier: Option<Card>) -> Result<Card, CpuReason> {
 pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, TryLockError};
 
     use super::super::card::WEBGPU_PROVIDER;
     use super::*;
@@ -145,10 +156,23 @@ pub(crate) mod tests {
     /// One run of a [`Recorder`]: ids, mask, rows and length.
     pub(crate) type Run = (Vec<i64>, Vec<i64>, usize, usize);
 
+    /// Whether a model could pass this gate now without waiting.
+    pub(crate) fn is_free(gate: &Gate) -> bool {
+        !matches!(gate.0.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
     /// A model that remembers what it was given. Every token's output is its
-    /// id and its place in the row.
+    /// id and its place in the row, counted from one, so the direction shows
+    /// which token it is.
     #[derive(Clone, Default)]
-    pub(crate) struct Recorder(pub(crate) Arc<Mutex<Vec<Run>>>);
+    pub(crate) struct Recorder {
+        pub(crate) runs: Arc<Mutex<Vec<Run>>>,
+        /// The output is no number any more.
+        pub(crate) broken: Arc<AtomicBool>,
+        /// A gate to look at in every run, and whether it was free.
+        pub(crate) gate: Option<&'static Gate>,
+        pub(crate) gate_was_free: Arc<Mutex<Vec<bool>>>,
+    }
 
     impl TokenModel for Recorder {
         fn run(
@@ -160,11 +184,16 @@ pub(crate) mod tests {
             len: usize,
         ) -> Result<Output, String> {
             let run = (ids.to_vec(), mask.to_vec(), rows, len);
-            self.0.lock().unwrap().push(run);
+            self.runs.lock().unwrap().push(run);
+            let free = self.gate.map(is_free);
+            self.gate_was_free.lock().unwrap().extend(free);
+            if self.broken.load(Ordering::Relaxed) {
+                return Ok((vec![rows, len, 2], vec![f32::NAN; rows * len * 2]));
+            }
             let numbers = ids
                 .iter()
                 .enumerate()
-                .flat_map(|(at, id)| [*id as f32, (at % len) as f32])
+                .flat_map(|(at, id)| [*id as f32, (at % len + 1) as f32])
                 .collect();
             Ok((vec![rows, len, 2], numbers))
         }
@@ -174,8 +203,12 @@ pub(crate) mod tests {
     pub(crate) struct FakeAddOn {
         pub(crate) devices: Vec<ListedDevice>,
         pub(crate) developer_mode: Cell<DeveloperMode>,
+        /// What the mode is after it was read once.
+        pub(crate) next_developer_mode: Cell<Option<DeveloperMode>>,
         pub(crate) ended_badly: bool,
         pub(crate) can_prove: bool,
+        /// The question that ends in a panic.
+        pub(crate) panics_at: Option<&'static str>,
         pub(crate) model: Recorder,
         /// Every question that was asked, in order.
         pub(crate) asked: RefCell<Vec<&'static str>>,
@@ -188,8 +221,10 @@ pub(crate) mod tests {
             FakeAddOn {
                 devices: vec![dedicated("Big Card", 7, 8192)],
                 developer_mode: Cell::new(DeveloperMode::Off),
+                next_developer_mode: Cell::default(),
                 ended_badly: false,
                 can_prove: true,
+                panics_at: None,
                 model: Recorder::default(),
                 asked: RefCell::default(),
                 sessions: RefCell::default(),
@@ -197,25 +232,38 @@ pub(crate) mod tests {
         }
     }
 
+    impl FakeAddOn {
+        fn ask(&self, question: &'static str) {
+            self.asked.borrow_mut().push(question);
+            if self.panics_at == Some(question) {
+                panic!("no answer to {question}");
+            }
+        }
+    }
+
     impl AddOn for FakeAddOn {
         fn devices(&self) -> &[ListedDevice] {
-            self.asked.borrow_mut().push("devices");
+            self.ask("devices");
             &self.devices
         }
         fn developer_mode(&self) -> DeveloperMode {
-            self.asked.borrow_mut().push("developer mode");
-            self.developer_mode.get()
+            self.ask("developer mode");
+            let now = self.developer_mode.get();
+            if let Some(next) = self.next_developer_mode.take() {
+                self.developer_mode.set(next);
+            }
+            now
         }
         fn ended_badly(&self) -> bool {
-            self.asked.borrow_mut().push("bad ends");
+            self.ask("bad ends");
             self.ended_badly
         }
         fn can_prove_the_card(&self) -> bool {
-            self.asked.borrow_mut().push("proof");
+            self.ask("proof");
             self.can_prove
         }
         fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String> {
-            self.asked.borrow_mut().push("session");
+            self.ask("session");
             self.sessions
                 .borrow_mut()
                 .push((card.luid, file.to_path_buf()));
@@ -352,12 +400,12 @@ pub(crate) mod tests {
         let gate = Gate::new();
         let first = gate.open(&FakeAddOn::default(), 0);
         assert!(matches!(first, CardGate::Open(_)));
-        assert!(gate.0.try_lock().is_err());
+        assert!(!is_free(&gate));
         drop(first);
-        assert!(gate.0.try_lock().is_ok());
+        assert!(is_free(&gate));
         // A closed gate holds nobody up.
         let closed = gate.open(&FakeAddOn::default(), u64::MAX);
         assert!(matches!(closed, CardGate::Closed(_)));
-        assert!(gate.0.try_lock().is_ok());
+        assert!(is_free(&gate));
     }
 }
