@@ -517,6 +517,35 @@ describe("the modelling kit", () => {
     expect(build([0, 0, 0], [1, 0, 0], [1, 0, 0]).count).toBe(0);
   });
 
+  it("gives a facet its own plane as uv, or the one fixed uv it is told", () => {
+    // Mutation caught: the fixed uv dropped or given to the first corner
+    // only, or a facet without one no longer mapped in metres.
+    const uvs = (uv?: readonly [number, number]) => {
+      const b = createBuilder();
+      createKit(b, frameAt([0, 0, 0], 0)).facet(
+        [0, 0, 0],
+        [2, 0, 0],
+        [0, 0, 1],
+        S,
+        uv,
+      );
+      const m = b.build();
+      return [0, 1, 2].map((i) => {
+        const o = i * FLOATS_PER_VERTEX + 6;
+        return [...m.vertices.slice(o, o + 2)];
+      });
+    };
+    expect(uvs([0.25, 0.5])).toEqual([
+      [0.25, 0.5],
+      [0.25, 0.5],
+      [0.25, 0.5],
+    ]);
+    const own = uvs();
+    [0, 0, 2, 0, 0, 1].forEach((x, i) =>
+      expect(own[Math.floor(i / 2)]?.[i % 2]).toBeCloseTo(x, 6),
+    );
+  });
+
   it("faces a panel straight into the room", () => {
     for (const [, f] of FRAMES) {
       const m = emitIn(f, (k) => {

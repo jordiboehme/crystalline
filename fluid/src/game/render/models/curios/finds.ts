@@ -46,7 +46,7 @@ import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   leaf,
   pixelRects,
@@ -197,7 +197,7 @@ const treasureRadar: CurioRecipe = ({ k, kitAt, s }) => {
     line(-half, half, RADAR_D + o - w, RADAR_D + o + w);
   }
   // Where the holder stands: a red triangle in the middle.
-  facet(
+  flatFace(
     kitAt,
     [
       [0, RADAR_D - 0.0042, MARKER_H],
@@ -583,7 +583,7 @@ const reactorCase: CurioRecipe = ({ k, kitAt, s }) => {
     k.extrude(wedge(r0, r1, c0, c1), 0.004, 0.0125, s.tinted(COPPER));
     for (const f of [0.3, 0.62]) {
       const r = r0 + f * (r1 - r0);
-      facet(
+      flatFace(
         kitAt,
         wedge(r, r + 0.0018, c0, c1).map(([a, h]): Point => [a, 0.013, h]),
         [0, 0, REACTOR_H],

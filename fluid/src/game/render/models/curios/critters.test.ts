@@ -53,7 +53,7 @@ const span = (pts: readonly V3[], i: 0 | 1 | 2) => {
   };
 };
 
-/** Whether a part is a facet in `tint`. */
+/** Whether a part is a flat face in `tint` (`facetTint`). */
 const isTint = (p: Part, tint: Rgb) =>
   p.tint?.join() === facetTint(surfaces(LOOK), tint).tint.join();
 

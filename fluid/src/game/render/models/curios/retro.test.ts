@@ -246,7 +246,7 @@ describe("retro curio models", () => {
       const { hd } = curioHalf("tape-drive", 0);
       const front = partsOf("tape-drive")
         // The case's own skin, up to its bevelled edge.
-        .filter((p) => p.method === "lathe")
+        .filter((p) => p.method === "facet")
         .flatMap((p) => p.points)
         .filter((q) => hd - q[1] < 0.0031);
       expect(front.length).toBeGreaterThan(0);

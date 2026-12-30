@@ -46,7 +46,7 @@ import { MARK_PROUD, markLines } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   flatText,
   leaf,
@@ -227,7 +227,7 @@ const penguinFigure: CurioRecipe = ({ k, kitAt, s }) => {
     c: Surface,
   ) => {
     rim.forEach((q, i) => {
-      facet(kitAt, [q, rim[(i + 1) % rim.length] ?? q, over], inside, c);
+      flatFace(kitAt, [q, rim[(i + 1) % rim.length] ?? q, over], inside, c);
     });
   };
   const b = p.beak;
@@ -256,7 +256,7 @@ const penguinFigure: CurioRecipe = ({ k, kitAt, s }) => {
     fan(rim, at(...f.over), heart, feet);
     rim.forEach((q, i) => {
       const r = rim[(i + 1) % rim.length] ?? q;
-      facet(kitAt, [q, r, [r[0], r[1], 0], [q[0], q[1], 0]], heart, feet);
+      flatFace(kitAt, [q, r, [r[0], r[1], 0], [q[0], q[1], 0]], heart, feet);
     });
   }
   // The wings: from the shoulder out and down to a blunt tip.

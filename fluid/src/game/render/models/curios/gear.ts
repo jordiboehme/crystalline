@@ -64,7 +64,7 @@ import {
 import {
   CURIO_BANK,
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   type CurioRecipe,
   type Point,
@@ -308,7 +308,7 @@ export function hilt(
     const e = T.e[0] + i * pitch;
     const line = (x: number, de: number) => place(e + de, x, face + 0.0004);
     const w = T.half - 0.0012;
-    facet(
+    flatFace(
       kitAt,
       [line(-w, -0.0008), line(w, -0.0008), line(w, 0.0008), line(-w, 0.0008)],
       place(e, 0, 0),
@@ -714,7 +714,7 @@ function skin(
       const face = [p0, p1, q1, q0];
       const over = (k: 0 | 1 | 2) =>
         face.reduce((sum, c) => sum + c[k], 0) / 2 - mid[k];
-      facet(kitAt, face, hollow ? [over(0), over(1), over(2)] : mid, s);
+      flatFace(kitAt, face, hollow ? [over(0), over(1), over(2)] : mid, s);
     });
   });
 }
@@ -738,7 +738,7 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   skin(kitAt, P.skin, body);
   const [front, tail] = [P.skin[0], P.skin[P.skin.length - 1] ?? P.skin[0]];
   const [fa, fh, fw, ft, , lean] = front;
-  facet(kitAt, corners(tail), [0, 0, 0.08], body);
+  flatFace(kitAt, corners(tail), [0, 0, 0.08], body);
   // The recess: the rim round it, its walls and its floor.
   const R = P.recess;
   const mouth: Section = [fa, fh, fw - R.rim, ft - R.rim, 0.001, lean];
@@ -746,7 +746,7 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const [rim, hole] = [corners(front), corners(mouth)];
   rim.forEach((p0, j) => {
     const n = (j + 1) % rim.length;
-    facet(
+    flatFace(
       kitAt,
       [p0, rim[n] ?? p0, hole[n] ?? p0, hole[j] ?? p0],
       [0, 0, fh],
@@ -755,7 +755,7 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   });
   const inner = facetTint(s, PISTOL_DARK);
   skin(kitAt, [mouth, floor], inner, true);
-  facet(kitAt, corners(floor), [0, 0, fh], inner);
+  flatFace(kitAt, corners(floor), [0, 0, fh], inner);
   // The lenses, on the recess's floor and just behind its mouth.
   const L = P.lens;
   for (const side of [-1, 0, 1]) {
@@ -1222,7 +1222,7 @@ const wingMeter: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
       const j = (i + 1) % outline.length;
       const q = outline[j] ?? p;
       const [u, v] = [shrunk[i] ?? p, shrunk[j] ?? q];
-      facet(
+      flatFace(
         kitAt,
         [
           [p[0], dir * D.side, p[1]],
@@ -1234,7 +1234,7 @@ const wingMeter: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
         edge,
       );
     });
-    facet(
+    flatFace(
       kitAt,
       shrunk.map(([a, h]): Point => [a, dir * D.face, h]),
       [0, 0, mid],
@@ -1259,7 +1259,7 @@ const wingMeter: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     out: number,
     c: Surface,
   ) => {
-    facet(
+    flatFace(
       kitAt,
       [
         slope(a0, f0, out),

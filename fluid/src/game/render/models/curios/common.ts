@@ -229,65 +229,31 @@ export type Point = readonly [a: number, d: number, h: number];
 /** The frame every curio is built in. */
 const ORIGIN = frameAt([0, 0, 0], 0);
 
-/** A point or a way in a curio's terms, in the world's. */
-const world = ([a, d, h]: Point): V3 => [
-  ORIGIN.along[0] * a + ORIGIN.inward[0] * d,
-  h,
-  ORIGIN.along[2] * a + ORIGIN.inward[2] * d,
-];
-
 /**
- * How large a facet is in its own frame, which is how much of the panel
- * texture runs over it: so little that it lies inside one seam and has one
- * even tone, `SEAM_TONE` times as bright as a plate.
+ * Where on the panel texture every flat face lies: all of it at one point
+ * on an upright seam, away from where seams cross, so it has one even tone,
+ * `SEAM_TONE` times as bright as a plate.
  */
-const FACET_UNIT = 0.0005;
+const SEAM_UV = [0, 0.2] as const;
 const SEAM_TONE = 0.82;
 
-/** The tint a facet is drawn in to look `tint`: brightened by what the seam takes. */
+/** The tint a flat face is drawn in to look `tint`: brightened by what the seam takes. */
 export const facetRgb = (tint: Rgb): Rgb => [
   tint[0] / SEAM_TONE,
   tint[1] / SEAM_TONE,
   tint[2] / SEAM_TONE,
 ];
 
-/** The surface of a facet in `tint`. */
+/** The surface of a flat face in `tint`. */
 export const facetTint = (s: Surfaces, tint: Rgb): Surface =>
   s.tinted(facetRgb(tint));
-
-/** One triangle, seen from the side `p q r` runs counter-clockwise on. */
-function triangle(kitAt: KitAt, p: Point, q: Point, r: Point, s: Surface) {
-  const mid = (i: 0 | 1 | 2) => (p[i] + q[i] + r[i]) / 3;
-  const c: Point = [mid(0), mid(1), mid(2)];
-  const way = (from: Point, to: Point, k: number) =>
-    world([
-      (to[0] - from[0]) * k,
-      (to[1] - from[1]) * k,
-      (to[2] - from[2]) * k,
-    ]);
-  kitAt({
-    origin: world(c),
-    along: way(q, r, 1 / Math.sqrt(3) / FACET_UNIT),
-    inward: way(c, p, 1 / FACET_UNIT),
-  }).lathe(
-    0,
-    0,
-    [
-      [0, 0.2],
-      [0, 0],
-      [FACET_UNIT, 0],
-    ],
-    3,
-    s,
-  );
-}
 
 /**
  * One flat face at any slope through `points` (a convex outline, either way
  * round), which the kit's upright primitives cannot lay: a fan of triangles
- * seen from the side away from `inside`. Three kit triangles each.
+ * seen from the side away from `inside`. Pass a `facetTint`.
  */
-export function facet(
+export function flatFace(
   kitAt: KitAt,
   points: readonly Point[],
   inside: Point,
@@ -295,6 +261,7 @@ export function facet(
 ): void {
   const [p, ...rest] = points;
   if (p === undefined) return;
+  const k = kitAt(ORIGIN);
   rest.slice(1).forEach((r, i) => {
     const q = rest[i] ?? p;
     // In the right-handed (a, h, d).
@@ -304,13 +271,13 @@ export function facet(
       (u[1] * v[2] - u[2] * v[1]) * (p[0] - inside[0]) +
       (u[2] * v[0] - u[0] * v[2]) * (p[2] - inside[2]) +
       (u[0] * v[1] - u[1] * v[0]) * (p[1] - inside[1]);
-    if (out >= 0) triangle(kitAt, p, q, r, s);
-    else triangle(kitAt, p, r, q, s);
+    if (out >= 0) k.facet(p, q, r, s, SEAM_UV);
+    else k.facet(p, r, q, s, SEAM_UV);
   });
 }
 
 /**
- * A flat print looking up at height `h`: draws a rectangle of it, six
+ * A flat print looking up at height `h`: draws a rectangle of it, two
  * triangles where a box takes twelve and shows no more of them, in terms
  * turned by `yaw` (radians, as `yawed` turns). Pass a `facetTint`.
  */
@@ -323,7 +290,7 @@ export const leaf =
       a * z + d * c,
       h,
     ];
-    facet(
+    flatFace(
       kitAt,
       [at(a0, d0), at(a1, d0), at(a1, d1), at(a0, d1)],
       [0, 0, h - 1],

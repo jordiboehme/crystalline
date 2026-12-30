@@ -33,7 +33,7 @@ import { fit, MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   pixelRects,
   smoothLathe,
@@ -153,7 +153,7 @@ const starBall: CurioRecipe = ({ kitAt, s, variant, kind }) => {
         );
       };
       for (let i = 0; i < 10; i += 2)
-        facet(
+        flatFace(
           kitAt,
           [
             at(0, 0),
@@ -391,7 +391,7 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
         d1 - 0.002,
       );
       if (piece.length > 2)
-        facet(
+        flatFace(
           kitAt,
           piece.map(([a, d]): Point => [a, d, T.door + 0.001]),
           [0, 0, 0],
@@ -821,7 +821,7 @@ const fuelCase: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   );
   // The lid's diamond: the same one lying flat behind the handle.
   const flat = (half: number, h: number, c: Rgb) => {
-    facet(
+    flatFace(
       kitAt,
       discOutline(0, 0, half, 4).map(([a, d]): Point => [a, d - 0.068, h]),
       [0, 0, 0],

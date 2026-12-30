@@ -227,13 +227,16 @@ export interface Kit {
   /**
    * One flat triangle through three `[a, d, h]` points, counter-clockwise
    * seen from outside, for the bent shells no other primitive draws. One
-   * with no area gives nothing. 3 vertices.
+   * with no area gives nothing. `uv` gives all three corners that one
+   * texture coordinate, for a part in one even tone; without it the uv is
+   * the facet's own plane in metres. 3 vertices.
    */
   facet(
     p: readonly [a: number, d: number, h: number],
     q: readonly [a: number, d: number, h: number],
     r: readonly [a: number, d: number, h: number],
     s: Surface,
+    uv?: readonly [u: number, v: number],
   ): void;
 }
 
@@ -775,8 +778,8 @@ export function createKit(builder: Builder, frame: Frame): Kit {
       });
     },
 
-    facet(p, q, r, s) {
-      face([p, q, r], s);
+    facet(p, q, r, s, uv) {
+      face([p, q, r], s, uv && [uv, uv, uv]);
     },
 
     loft(rings, s) {

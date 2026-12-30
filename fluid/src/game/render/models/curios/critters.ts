@@ -33,7 +33,7 @@ import type { Rgb } from "../../looks";
 import { discOutline, yawed, type KitAt } from "../common";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   type CurioRecipe,
   type Point,
@@ -195,7 +195,7 @@ function eighth(
     DRONE_MID + sh * h * REACH,
   ];
   const lay = (points: readonly Point[], inside: Point, s: Surface) => {
-    facet(kitAt, points.map(at), at(inside), s);
+    flatFace(kitAt, points.map(at), at(inside), s);
   };
   const deep = ([a, , h]: Point): Point => [a, WALL_IN, h];
   // The upper point.
@@ -289,7 +289,7 @@ const hoverDrone: CurioRecipe = ({ k, kitAt, s }) => {
           at(q, BAND_HALF),
           at(p, BAND_HALF),
         ];
-        facet(kitAt, side, at([0.68, 0.45], 0), surf.dark);
+        flatFace(kitAt, side, at([0.68, 0.45], 0), surf.dark);
       });
   // The eye: a grey barrel out of the core, the black glass in it, the
   // steady blue diamond on the glass and the breathing one on that, each proud of the one behind, so no two share a plane.
@@ -493,7 +493,7 @@ function hair(kitAt: KitAt, p: Puff, n: number, top: number, s: Surface): void {
       (tip[2] + heart[2] + up * TUFT.foot * r) / 2,
     ];
     foot.forEach((q, j) => {
-      facet(kitAt, [q, foot[(j + 1) % 3] ?? q, tip], mid, s);
+      flatFace(kitAt, [q, foot[(j + 1) % 3] ?? q, tip], mid, s);
     });
   }
 }

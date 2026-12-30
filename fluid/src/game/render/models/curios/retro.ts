@@ -95,7 +95,7 @@ import {
 import { MARKS } from "../marks";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   flatText,
   leaf,
@@ -675,7 +675,7 @@ const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
       const [b, e] = plan[j] ?? [a, d];
       const low = at(d) - D.edge;
       const lowNext = at(e) - D.edge;
-      facet(
+      flatFace(
         kitAt,
         [
           [a, d, 0],
@@ -688,9 +688,9 @@ const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
       );
       const [p, q] = [inner[i], inner[j]];
       if (p && q)
-        facet(kitAt, [[a, d, low], [b, e, lowNext], q, p], heart, skin);
+        flatFace(kitAt, [[a, d, low], [b, e, lowNext], q, p], heart, skin);
     });
-    facet(kitAt, inner, heart, skin);
+    flatFace(kitAt, inner, heart, skin);
   };
   const c = D.corner;
   moulded(roundedBox(-hw, hw, back, D.lidFront, [0.001, 0.001, c, c]), lidH);
@@ -1080,7 +1080,7 @@ function sleeve(
     const near = front - back;
     const ink = s.tinted(tint);
     const f0 = slant0 ? x0 + near : x0;
-    facet(
+    flatFace(
       kitAt,
       [
         [a0 + x0, -dh, top],

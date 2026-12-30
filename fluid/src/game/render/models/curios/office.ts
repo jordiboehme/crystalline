@@ -66,7 +66,7 @@ import { MARK_PROUD, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
-  facet,
+  flatFace,
   facetTint,
   flatText,
   leaf,
@@ -326,7 +326,7 @@ function lidPicture(
     up: number,
     c: Surface,
   ) => {
-    facet(
+    flatFace(
       kitAt,
       pts.map(([x, y]) => at(x, y, up)),
       below,
@@ -601,14 +601,14 @@ const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     return [T.sun.a + r * Math.cos(t), band - r * Math.sin(t), top];
   };
   const under: Point = [0, 0, -1];
-  facet(
+  flatFace(
     kitAt,
     [0, 36, 72, 108, 144, 180].map((deg) => at(T.sun.r, deg)),
     under,
     sun,
   );
   for (const deg of [12, 38, 64, 90, 116, 142, 168])
-    facet(
+    flatFace(
       kitAt,
       [
         at(T.sun.r + 0.001, deg - 9),

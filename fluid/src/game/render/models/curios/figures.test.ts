@@ -133,9 +133,9 @@ describe("the penguin figurine", () => {
     }
   });
 
-  it("keeps the penguin under 1100 triangles", () => {
+  it("keeps the penguin under 900 triangles", () => {
     // Mutation caught: the skin made rounder than the budget allows.
-    expect(triangles("penguin-figure")).toBeLessThan(1100);
+    expect(triangles("penguin-figure")).toBeLessThan(900);
   });
 });
 
