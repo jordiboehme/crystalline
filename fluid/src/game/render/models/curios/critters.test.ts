@@ -211,8 +211,19 @@ describe("the critters' models", () => {
       );
       expect(crumbs.length, `crumbs ${String(v)}`).toBeGreaterThanOrEqual(3);
       const whites = parts.filter((p) => p.tint?.join() === EYE_WHITE.join());
-      for (const w of whites)
-        expect(span(local(w), 1).mid, "eyes face the front").toBeGreaterThan(0);
+      for (const w of whites) {
+        const a = span(local(w), 0).mid;
+        const own = [...bodies].sort(
+          (x, y) =>
+            Math.abs(span(local(x), 0).mid - a) -
+            Math.abs(span(local(y), 0).mid - a),
+        )[0];
+        if (!own) throw new Error("no body");
+        expect(
+          span(local(w), 1).mid - span(local(own), 1).mid,
+          "eyes on the front of their own body",
+        ).toBeGreaterThan(0.01);
+      }
     }
   });
 });

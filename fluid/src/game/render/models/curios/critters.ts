@@ -19,13 +19,10 @@
  *   blue: the eye never reads dark. The bottom points are the lift and the
  *   top points the curio's top.
  * - The soot puffs huddle on the floor, three in v0 and five in v1
- *   (`PUFFS`). Each is one lathe in `SOOT_BLACK`: a ball whose radius
- *   alternates between the ball's own and `TUFT` times it at every step
- *   up its profile, so its fuzz is rings of low-poly ridges. Two crossed
- *   star plates in a near black (`FUZZ`) give each ball a spiky outline
- *   from the front and from the side. On its front at two thirds of its
- *   height, two big `EYE_WHITE` eyes set into the fuzz, each with a
- *   `PUPIL_BLACK` pupil. A few `CRUMB` specks lie on the floor round the
+ *   (`PUFFS`). Each is a small round body in `SOOT_BLACK` under pointed
+ *   tufts of hair (`FUZZ`) that stand out on all sides of it. On its front
+ *   two big round `EYE_WHITE` eyes look out, a little turned apart, each
+ *   with a small `PUPIL_BLACK` pupil. A few `CRUMB` specks lie on the floor round the
  *   huddle. No glow.
  */
 
@@ -352,8 +349,8 @@ const hoverDrone: CurioRecipe = ({ k, kitAt, s }) => {
 /** The puffs' bodies: a sooty black. */
 export const SOOT_BLACK: Rgb = [0.04, 0.04, 0.05];
 
-/** The fuzz plates round each body: a black a hair lighter, so its spikes catch a little light. */
-const FUZZ: Rgb = [0.06, 0.06, 0.07];
+/** The hair round each body: a black a little lighter, so its tufts catch some light. */
+const FUZZ: Rgb = [0.085, 0.085, 0.095];
 
 /** The eyes' whites. */
 export const EYE_WHITE: Rgb = [0.95, 0.95, 0.92];
@@ -364,29 +361,38 @@ export const PUPIL_BLACK: Rgb = [0.02, 0.02, 0.02];
 /** The crumbs on the floor. */
 export const CRUMB: Rgb = [0.08, 0.08, 0.09];
 
-/** How far a ridge of fuzz reaches out, as a share of the ball's radius. */
-const TUFT = 1.25;
-
-/** The body lathe's facets and its profile's steps from bottom to top. */
+/** The body's outline as `[radius, height]` in shares of the puff's radius, and its facets. */
+const PUFF_BODY = [
+  [0, 0],
+  [0.55, 0.12],
+  [0.86, 0.6],
+  [0.86, 1.15],
+  [0.55, 1.6],
+  [0, 1.76],
+] as const;
 const PUFF_SIDES = 7;
-const PUFF_STEPS = 6;
 
-/** The spikes of a fuzz plate, and their reach as a share of the ball's radius. */
-const SPIKES = 9;
-const SPIKE_REACH = 1.3;
-const SPIKE_ROOT = 0.85;
+/** The tufts of hair on a puff, by variant: the smaller huddle has more. */
+const TUFTS = [30, 17] as const;
 
-/** A fuzz plate's half thickness. */
-const FUZZ_HALF = 0.004;
+/**
+ * A tuft: how far from the middle its foot sits and its shortest and
+ * longest tip, and its foot's radius, all in shares of the puff's radius.
+ */
+const TUFT = { foot: 0.62, tip: [1.12, 1.42], wide: 0.27 } as const;
 
-/** An eye's side, how far apart the two eyes stand, and a pupil's side. */
-const EYE_SIDE = 0.014;
-const EYE_APART = 0.0085;
-const PUPIL = 0.006;
-
-/** How far an eye's white stands in front of its ball's radius, and how deep it is set in. */
-const EYE_OUT = 0.003;
-const EYE_DEEP = 0.01;
+/**
+ * An eye: its radius, how far it is turned out from the front, its height,
+ * where its white starts and ends in front of the middle; and the pupil's
+ * radius, all in shares of the puff's radius (the turn in radians).
+ */
+const PUFF_EYE = {
+  r: 0.31,
+  turn: 0.41,
+  h: 1.12,
+  d: [0.4, 0.93],
+  pupil: 0.1,
+} as const;
 
 /**
  * One puff: its centre `(a, d)`, its radius, its yaw (a small turn so
@@ -443,32 +449,60 @@ const CRUMBS: readonly (readonly (readonly [number, number, number])[])[] = [
 const CRUMB_H = 0.004;
 
 /**
- * A spiky star outline in the `(a, h)` plane round `(0, r)`: `SPIKES`
- * points reaching `SPIKE_REACH * r` between roots at `SPIKE_ROOT * r`,
- * kept between 3 mm over the floor and `top`, so the fuzz never dips
- * under the floor or past the curio's top. With `bareFront` the points
- * on the upper front (`+a` of the plate, where the side plate's `a` is
- * the puff's front) stay at the root, so no spike stands before the eyes.
+ * A puff's hair: `n` pointed tufts spread evenly over its ball, each a
+ * thin three-sided spike of its own length, leaning a little. None stands
+ * before the eyes, none dips under the floor or over `top`, and the one on
+ * the crown ends at the puff's own top.
  */
-function fuzzOutline(
-  r: number,
-  top: number,
-  turn: number,
-  bareFront: boolean,
-): [number, number][] {
-  return Array.from({ length: 2 * SPIKES }, (_, i) => {
-    const t = turn + (Math.PI * i) / SPIKES;
-    const face = bareFront && Math.cos(t) > 0.2 && Math.sin(t) > -0.2;
-    const reach = (i % 2 === 0 && !face ? SPIKE_REACH : SPIKE_ROOT) * r;
-    const h = Math.min(top, Math.max(0.003, r + reach * Math.sin(t)));
-    return [reach * Math.cos(t), h] as [number, number];
-  });
+function hair(kitAt: KitAt, p: Puff, n: number, top: number, s: Surface): void {
+  const { r } = p;
+  const heart: Point = [p.a, p.d, r];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const up = i === 0 ? 1 : 1 - (1.72 * i) / n;
+    const out = Math.sqrt(Math.max(0, 1 - up * up));
+    const t = i * golden + p.a * 40;
+    const [x, y] = [out * Math.cos(t), out * Math.sin(t)];
+    if (y > 0.5 && up > -0.45 && up < 0.6) continue;
+    const [lo, hi] = TUFT.tip;
+    const reach = (lo + (hi - lo) * ((i * 0.618) % 1)) * r;
+    const tip: Point =
+      i === 0
+        ? [p.a + 0.12 * r, p.d, Math.min(top, 2 * r)]
+        : [
+            p.a + (x + 0.12 * y) * reach,
+            p.d + (y - 0.12 * x) * reach,
+            Math.min(top, Math.max(0.0015, r + (up + 0.1) * reach)),
+          ];
+    // Two directions across the tuft: one level, one square to both.
+    const u = out < 1e-6 ? [1, 0, 0] : [-y / out, x / out, 0];
+    const v = out < 1e-6 ? [0, 1, 0] : [(-x * up) / out, (-y * up) / out, out];
+    const foot = [0, 1, 2].map((j): Point => {
+      const g = (2 * Math.PI * j) / 3 + i;
+      const [c, z] = [Math.cos(g) * TUFT.wide * r, Math.sin(g) * TUFT.wide * r];
+      const at = (axis: 0 | 1 | 2, n: number) =>
+        heart[axis] +
+        n * TUFT.foot * r +
+        c * (u[axis] ?? 0) +
+        z * (v[axis] ?? 0);
+      return [at(0, x), at(1, y), Math.max(0.0015, at(2, up))];
+    });
+    const mid: Point = [
+      (tip[0] + heart[0] + x * TUFT.foot * r) / 2,
+      (tip[1] + heart[1] + y * TUFT.foot * r) / 2,
+      (tip[2] + heart[2] + up * TUFT.foot * r) / 2,
+    ];
+    foot.forEach((q, j) => {
+      facet(kitAt, [q, foot[(j + 1) % 3] ?? q, tip], mid, s);
+    });
+  }
 }
 
-/** One puff in its own yawed frame: its body, its fuzz, its eyes and pupils. */
+/** One puff: its body, its hair and, in frames turned out, its two eyes. */
 function puff(
   kitAt: KitAt,
   p: Puff,
+  tufts: number,
   top: number,
   surf: {
     body: Surface;
@@ -477,41 +511,30 @@ function puff(
     pupil: Surface;
   },
 ): void {
-  const k: Kit = kitAt(yawed(ORIGIN, p.a, p.d, p.yaw));
   const { r } = p;
-  // The body: a ball whose radius steps between its own and a ridge's.
-  const profile: [number, number][] = [[0, 0]];
-  for (let i = 1; i < PUFF_STEPS; i++) {
-    const t = -Math.PI / 2 + (Math.PI * i) / PUFF_STEPS;
-    const ridge = i % 2 === 1 ? TUFT : 1;
-    profile.push([ridge * r * Math.cos(t), r + r * Math.sin(t)]);
-  }
-  profile.push([0, 2 * r]);
-  k.lathe(0, 0, profile, PUFF_SIDES, surf.body);
-  // The fuzz: two crossed spiky plates, one facing the front, one the side.
-  k.extrude(fuzzOutline(r, top, 0.1, false), -FUZZ_HALF, FUZZ_HALF, surf.fuzz);
-  kitAt(yawed(ORIGIN, p.a, p.d, p.yaw + Math.PI / 2)).extrude(
-    fuzzOutline(r, top, 0.25, true),
-    -FUZZ_HALF,
-    FUZZ_HALF,
-    surf.fuzz,
+  kitAt(yawed(ORIGIN, p.a, p.d, p.yaw)).lathe(
+    0,
+    0,
+    PUFF_BODY.map(([x, h]) => [x * r, h * r] as const),
+    PUFF_SIDES,
+    surf.body,
   );
-  // The eyes, at two thirds of its height, set into the fuzz.
-  const h = (4 * r) / 3;
-  const e = EYE_SIDE / 2;
-  const wf = r + EYE_OUT;
+  hair(kitAt, p, tufts, top, surf.fuzz);
+  const e = PUFF_EYE.r * r;
+  const [d0, d1] = [PUFF_EYE.d[0] * r, PUFF_EYE.d[1] * r];
   for (const side of [-1, 1]) {
-    const a = side * EYE_APART;
-    k.box(a - e, a + e, wf - EYE_DEEP, wf, h - e, h + e, surf.white);
-    const pa = a + p.look[0] * (e - PUPIL / 2);
-    const ph = h + p.look[1] * (e - PUPIL / 2);
-    k.box(
-      pa - PUPIL / 2,
-      pa + PUPIL / 2,
-      wf - 0.001,
-      wf + 0.0015,
-      ph - PUPIL / 2,
-      ph + PUPIL / 2,
+    const k: Kit = kitAt(yawed(ORIGIN, p.a, p.d, p.yaw + side * PUFF_EYE.turn));
+    k.extrude(discOutline(0, PUFF_EYE.h * r, e, 9), d0, d1, surf.white);
+    const room = e - PUFF_EYE.pupil * r - 0.0012;
+    k.extrude(
+      discOutline(
+        p.look[0] * room,
+        PUFF_EYE.h * r + p.look[1] * room,
+        PUFF_EYE.pupil * r,
+        5,
+      ),
+      d1 - 0.001,
+      d1 + 0.001,
       surf.pupil,
     );
   }
@@ -521,11 +544,12 @@ const sootPuffs: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const surf = {
     body: s.tinted(SOOT_BLACK),
-    fuzz: s.tinted(FUZZ),
+    fuzz: facetTint(s, FUZZ),
     white: s.tinted(EYE_WHITE),
     pupil: s.tinted(PUPIL_BLACK),
   };
-  for (const p of PUFFS[variant] ?? []) puff(kitAt, p, top, surf);
+  const tufts = variant === 0 ? TUFTS[0] : TUFTS[1];
+  for (const p of PUFFS[variant] ?? []) puff(kitAt, p, tufts, top, surf);
   const crumb = s.tinted(CRUMB);
   for (const [a, d, side] of CRUMBS[variant] ?? [])
     k.box(
