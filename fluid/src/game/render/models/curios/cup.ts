@@ -3,9 +3,13 @@
  * ripples to a far thud.
  *
  * The cup is drawn by its edges alone, thin pale bars: a hoop at the rim, one
- * at the foot and four uprights that end inside both. The water is one closed
- * body, so it is seen from the side too: dark there, as water is that is
- * looked through, and pale on top, in three rings of shade side by side.
+ * at the foot and four uprights that end inside both. The uprights stand on
+ * the axes: a cup is placed in quarter turns, so two of them always run down
+ * its two edges. The foot is empty, as clear plastic is. The water over it is
+ * one closed body, so it is seen from the side too: nearly the tone of the
+ * desk behind it there, as water is that is looked through, and a shade
+ * lighter on top, in three rings of shade side by side. A pale line runs
+ * where its surface meets the wall.
  *
  * The rings are a mover. They are ridges with sloped sides, not flat rings: a
  * flat one a millimetre over the water would flicker through it from a few
@@ -42,16 +46,17 @@ const SIDES = 16;
 
 /**
  * The cup's measures, in metres: the hoops' middle radius and half thickness
- * at the rim and the foot, an upright's half width, the bright clear foot
- * (its radius and top), the water's radius at its bottom and at its surface,
- * and where the rings' feet lie at rest.
+ * at the rim, the foot and the line round the water, an upright's half width,
+ * the water's bottom (its radius and height) and its radius at its surface,
+ * and where the rings' feet lie at rest. A bar thinner than an upright here
+ * is under a pixel wide from standing height, and breaks into dashes.
  */
 export const CUP = {
   rim: { r: 0.0375, tube: 0.0018 },
   foot: { r: 0.0275, tube: 0.002 },
-  barHalf: 0.0008,
-  base: { r: 0.0245, top: 0.011 },
-  waterLow: 0.0265,
+  line: { r: 0.0336, tube: 0.0012 },
+  barHalf: 0.0013,
+  waterLow: { r: 0.0274, h: 0.017 },
   waterR: 0.0325,
   ringFoot: WATER_TOP - 0.0085,
 } as const;
@@ -80,16 +85,16 @@ const RING_HALF = { foot: 0.0021, crest: 0.0012 } as const;
  */
 const PLAIN = LAYER.decal;
 /** The water from the side, and its surface from the wall to the middle. */
-const WATER_SIDE: Rgb = [0.31, 0.4, 0.47];
+export const WATER_SIDE: Rgb = [0.46, 0.53, 0.58];
 const WATER_SHADES: readonly Rgb[] = [
-  [0.43, 0.54, 0.61],
-  [0.46, 0.57, 0.64],
-  [0.49, 0.6, 0.67],
+  [0.53, 0.61, 0.66],
+  [0.555, 0.635, 0.685],
+  [0.58, 0.66, 0.71],
 ];
 /** Where one shade of the surface ends and the next begins, as a part of its radius. */
 const SHADE_EDGES = [1, 0.68, 0.36, 0] as const;
-/** The cup's thick clear foot. */
-const FOOT: Rgb = [0.62, 0.73, 0.8];
+/** The line where the surface meets the wall: found by the tests, so no other part shares it. */
+export const LINE_TINT: Rgb = [0.84, 0.92, 0.95];
 /** The rings: paler than the water. */
 export const RING_TINT: Rgb = [0.88, 0.95, 0.98];
 
@@ -115,13 +120,14 @@ function rings(k: Kit, s: Surfaces, foot: number): void {
 const waterCup: CurioRecipe = ({ k, kitAt, s, variant, kind, movers }) => {
   const { top } = curioHalf(kind, variant);
   const glass = s.tinted(GLASS_EDGE, PLAIN);
-  const { rim, foot, base } = CUP;
+  const { rim, foot, line, waterLow } = CUP;
   const [rimH, footH] = [top - rim.tube, foot.tube];
   k.ring(0, 0, rimH, rim.r, rim.tube, 4, SIDES, glass, "up");
   k.ring(0, 0, footH, foot.r, foot.tube, 4, SIDES, glass, "up");
-  // The uprights stand over the hoops' corners and end in their middle.
+  // The uprights stand over the hoops' corners, end in their middle and run
+  // down both edges of the cup from every quarter turn.
   for (let i = 0; i < 4; i++) {
-    const at = yawed(frameAt([0, 0, 0], 0), 0, 0, (i + 0.5) * (Math.PI / 2));
+    const at = yawed(frameAt([0, 0, 0], 0), 0, 0, i * (Math.PI / 2));
     const b = CUP.barHalf;
     profileAlong(
       kitAt,
@@ -141,25 +147,23 @@ const waterCup: CurioRecipe = ({ k, kitAt, s, variant, kind, movers }) => {
     0,
     0,
     [
-      [0, 0],
-      [base.r, 0],
-      [base.r, base.top],
-      [0, base.top],
-    ],
-    SIDES,
-    s.tinted(FOOT, PLAIN),
-  );
-  // The water starts inside the foot, so no two faces share a plane.
-  k.lathe(
-    0,
-    0,
-    [
-      [0, base.top - 0.003],
-      [CUP.waterLow, base.top - 0.003],
+      [0, waterLow.h],
+      [waterLow.r, waterLow.h],
       [CUP.waterR, WATER_TOP],
     ],
     SIDES,
     s.tinted(WATER_SIDE, PLAIN),
+  );
+  k.ring(
+    0,
+    0,
+    WATER_TOP,
+    line.r,
+    line.tube,
+    4,
+    SIDES,
+    s.tinted(LINE_TINT, PLAIN),
+    "up",
   );
   WATER_SHADES.forEach((tint, i) => {
     k.lathe(

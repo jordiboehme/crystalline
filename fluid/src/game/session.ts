@@ -285,9 +285,9 @@
  * console room's exit lands on a bridge with the arrival box standing.
  * `prop` when a cloud is sent off, a blade switched, the big gun fired or
  * the snow screen starts to read its line, placed at it, and for a far thud
- * that ripples the water in the room's cup, placed at the cup. `terminal` carries
- * `dial` at a terminal that shows a handle (`handleOf`). `escape` for each
- * press at the escape hatch, placed at it, with `tones` when the light
+ * that ripples the water in the room's cup, placed at the cup. `terminal`
+ * carries `dial` at a terminal that shows a handle (`handleOf`). `escape` for
+ * each press at the escape hatch, placed at it, with `tones` when the light
  * dome's picture starts anew; `klaxon` off when a hatch that was used is
  * dropped (a new room, the room gone dark, the session over). A GPU that
  * does not come back ends a ride's hum, the board's and the klaxon, since
@@ -354,7 +354,7 @@ import {
   type Renderer,
 } from "./render/renderer";
 import { NO_SCREEN_STATE, type ScreenState } from "./render/screens";
-import { ringPhase, thudAt } from "./ripple";
+import { lastThud, ringPhase } from "./ripple";
 import {
   boxEntry,
   boxFocus,
@@ -1242,6 +1242,12 @@ export function createSession(opts: SessionOptions): Session {
   const stationTime = () => now() - started;
   /** The same in seconds, as the poses count it. */
   const stationSeconds = () => stationTime() / 1000;
+  /**
+   * The same for what can come under a pause: the clock is only put right for
+   * a pause as it ends, so this takes the pause so far out of it.
+   */
+  const pausedSeconds = () =>
+    stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
   /** The last `renderer.setRoom` call's time, in ms; null before the first. */
   let lastBuildMs: number | null = null;
 
@@ -1471,9 +1477,10 @@ export function createSession(opts: SessionOptions): Session {
       struck = null;
       return null;
     }
-    const last = thudAt(seconds - enteredAt, cup.seed);
-    if (last !== thudAt(before - enteredAt, cup.seed)) {
-      struck = (seconds - before) * 1000 > MAX_FRAME_MS ? null : last;
+    const last = lastThud(seconds - enteredAt, cup.seed);
+    if (last === null) return null;
+    if (last.ago < seconds - before) {
+      struck = (seconds - before) * 1000 > MAX_FRAME_MS ? null : last.index;
       if (struck !== null)
         cue({
           kind: "prop",
@@ -1481,8 +1488,8 @@ export function createSession(opts: SessionOptions): Session {
           ...placeCue(player, cup.x * CELL, cup.y * CELL),
         });
     }
-    if (struck !== last) return null;
-    const phase = ringPhase(seconds - enteredAt, cup.seed);
+    if (struck !== last.index) return null;
+    const phase = ringPhase(last.ago);
     return phase > 0 ? { index, phase } : null;
   };
 
@@ -1707,7 +1714,7 @@ export function createSession(opts: SessionOptions): Session {
     flashFrom = -Infinity;
     if (!sameVisit) {
       lineFrom = lineUntil = -Infinity;
-      enteredAt = thudAsked = stationSeconds();
+      enteredAt = thudAsked = pausedSeconds();
       struck = null;
     }
     sent = sameVisit ? sentAfter(built) : new Map();
@@ -2565,8 +2572,7 @@ export function createSession(opts: SessionOptions): Session {
     const set = room?.heroes.find((h) => h.kind === "snow-screen");
     const from = set === undefined ? null : heroPoint(set, true);
     if (player === null || from === null) return;
-    // The clock is only put right for a pause as it ends.
-    const at = stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
+    const at = pausedSeconds();
     if (at < lineUntil) {
       lineUntil = Math.min(at + SNOW_LINE_S, lineFrom + SNOW_LINE_MAX_S);
       return;

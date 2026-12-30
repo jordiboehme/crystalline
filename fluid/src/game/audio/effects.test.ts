@@ -310,15 +310,36 @@ describe("effects", () => {
     expect(all).toBeLessThan(0.6 * beep);
   });
 
-  // Mutations caught: a click at the start, a pitch that a speaker sings, a
-  // hiss over the thud, or one as loud as the hatch lid's.
-  it("thuds from far away: a low falling sine under a little dull noise", () => {
+  // Mutations caught: a thud that small speakers cannot play, overtones out
+  // of tune or louder than what they stand on, a click at the start, a hiss,
+  // or one as loud as the hatch lid's.
+  it("thuds from far away: a low falling sine, its overtones and dull noise", () => {
     const thud = propPatch("thud");
     expect(thud.loop).not.toBe(true);
-    expect(thud.voices.map((v) => v.wave)).toEqual(["sine", "noise"]);
-    const [low, dull] = thud.voices as [Voice, Voice];
+    const sines = thud.voices.filter((v) => v.wave === "sine");
+    const [dull] = thud.voices.filter((v) => v.wave === "noise") as [Voice];
+    expect(thud.voices).toHaveLength(sines.length + 1);
+    const [low] = sines as [Voice];
     expect(valueAt(low.pitch, 0)).toBe(48);
     expect(valueAt(low.pitch, 0.35)).toBeCloseTo(34, 6);
+    sines.forEach((v, i) => {
+      for (const t of [0, 0.1, 0.35])
+        expect(valueAt(v.pitch, t)).toBeCloseTo(
+          (i + 1) * valueAt(low.pitch, t),
+          3,
+        );
+      if (i > 0) expect(v.gain).toBeLessThan(sines[i - 1]!.gain);
+    });
+    // A small speaker plays from about 120 Hz up: a sine and the noise reach
+    // over that for the whole of the hit, at half the low sine's gain and more.
+    const heard = sines.filter((v) => valueAt(v.pitch, 0.1) > 120);
+    expect(heard.length).toBeGreaterThan(0);
+    // From 0.055 on it is louder than the lid there (measured).
+    for (const v of heard) expect(v.gain).toBeLessThan(0.055);
+    expect(valueAt(dull.filter!.cutoff, 0.1)).toBeGreaterThan(180);
+    expect(heard.reduce((sum, v) => sum + v.gain, dull.gain)).toBeGreaterThan(
+      low.gain / 2,
+    );
     for (const v of thud.voices) {
       expect(v.at).toBe(0);
       expect(v.env.a).toBe(0.015);
@@ -326,11 +347,10 @@ describe("effects", () => {
     }
     expect(dull.filter?.type).toBe("lowpass");
     for (const step of dull.filter!.cutoff)
-      expect(step.value).toBeLessThanOrEqual(200);
-    expect(dull.gain).toBeLessThan(low.gain);
+      expect(step.value).toBeLessThanOrEqual(400);
     expect(patchLength(thud)).toBeLessThan(0.8);
-    const sine = escapePatch(false).voices.find((v) => v.wave === "sine")!;
-    expect(low.gain / sine.gain).toBeCloseTo(1 / 3, 6);
+    const loud = (p: Patch) => p.voices.reduce((sum, v) => sum + v.gain, 0);
+    expect(loud(thud)).toBeLessThan(0.8 * loud(escapePatch(false)));
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

@@ -1,19 +1,26 @@
 import { describe, expect, it } from "vitest";
 
-import { RING_S, THUD_GAP_S, ringPhase, thudAt } from "./ripple";
+import { RING_S, THUD_GAP_S, lastThud, ringPhase } from "./ripple";
 
 const SEEDS = [0, 1, 7, 42, 90210, 123456789];
 /** The step the times are read at, in seconds: finer than a frame. */
 const STEP = 0.01;
 
-/** When each thud of the first `seconds` falls, by its index. */
-function thuds(seed: number, seconds = 600): number[] {
+/**
+ * When each thud of `seconds` seconds from `from` falls. Throws when a thud's
+ * index goes back, or when the time since it is not the time since it.
+ */
+function thuds(seed: number, seconds = 600, from = 0): number[] {
   const at: number[] = [];
-  for (let i = 0; i * STEP < seconds; i++) {
-    const n = thudAt(i * STEP, seed);
-    if (n === at.length) at.push(i * STEP);
-    else if (n !== at.length - 1)
-      throw new Error(`thud ${String(n)} at ${String(i * STEP)}`);
+  let index = lastThud(from, seed)?.index ?? -1;
+  for (let i = 1; i * STEP < seconds; i++) {
+    const t = from + i * STEP;
+    const last = lastThud(t, seed);
+    if (last === null || last.index === index) continue;
+    if (last.index < index || last.ago < 0 || last.ago > 1.01 * STEP)
+      throw new Error(`thud ${String(last.index)} at ${String(t)}`);
+    index = last.index;
+    at.push(t);
   }
   return at;
 }
@@ -34,10 +41,8 @@ describe("the far thuds", () => {
     // Mutation caught: a generator that keeps its state between two calls.
     for (const seed of SEEDS) {
       const times = [300, 12, 77.7, 12, 300];
-      const first = times.map((t) => [thudAt(t, seed), ringPhase(t, seed)]);
-      expect(times.map((t) => [thudAt(t, seed), ringPhase(t, seed)])).toEqual(
-        first,
-      );
+      const first = times.map((t) => lastThud(t, seed));
+      expect(times.map((t) => lastThud(t, seed))).toEqual(first);
       expect(first[0]).toEqual(first[4]);
     }
     expect(new Set(SEEDS.map((s) => thuds(s, 60)[0])).size).toBeGreaterThan(3);
@@ -45,10 +50,9 @@ describe("the far thuds", () => {
 
   it("is silent for the first 8 s in a room, and not for much longer", () => {
     for (const seed of SEEDS) {
-      expect(thudAt(-1, seed)).toBe(-1);
-      expect(thudAt(7.99, seed)).toBe(-1);
-      expect(ringPhase(7.99, seed)).toBe(0);
-      expect(thudAt(21, seed)).toBeGreaterThanOrEqual(0);
+      expect(lastThud(-1, seed)).toBeNull();
+      expect(lastThud(7.99, seed)).toBeNull();
+      expect(lastThud(21, seed)?.index).toBeGreaterThanOrEqual(0);
     }
   });
 
@@ -76,20 +80,29 @@ describe("the far thuds", () => {
     expect([...lengths].sort()).toEqual([4, 5, 6]);
   });
 
+  it("goes on the same after a day in the room, at no more cost", () => {
+    // Mutation caught: a walk from the first run on, which grows with the
+    // time in the room (this many calls would take minutes).
+    const day = 24 * 3600;
+    for (const seed of SEEDS)
+      expect(runs(thuds(seed, 300, day)).length).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < 20000; i++) lastThud(1000 * day + i, 7);
+  });
+
   it("lets the rings die away in their time and keeps the water flat until the next thud", () => {
     // Mutation caught: rings that stand on, jump back, or never reach their end.
     for (const seed of SEEDS)
       for (const t of thuds(seed, 90)) {
         let last = 0;
         for (let s = 0.02; s < RING_S - 0.02; s += 0.02) {
-          const phase = ringPhase(t + s, seed);
+          const phase = ringPhase(lastThud(t + s, seed)!.ago);
           expect(phase).toBeGreaterThan(last);
           expect(phase).toBeLessThanOrEqual(1);
           last = phase;
         }
         expect(last).toBeGreaterThan(0.85);
         for (let s = RING_S; s < THUD_GAP_S - 0.02; s += 0.05)
-          expect(ringPhase(t + s, seed)).toBe(0);
+          expect(ringPhase(lastThud(t + s, seed)!.ago)).toBe(0);
       }
   });
 });

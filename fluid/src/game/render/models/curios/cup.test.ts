@@ -17,7 +17,15 @@ import {
   positions,
 } from "../../modelChecks";
 import { poseKey } from "../common";
-import { CUP, RING_TINT, WATER_TOP, cupMovers, ripplePose } from "./cup";
+import {
+  CUP,
+  LINE_TINT,
+  RING_TINT,
+  WATER_SIDE,
+  WATER_TOP,
+  cupMovers,
+  ripplePose,
+} from "./cup";
 import { GLASS_EDGE } from "./finds";
 
 const parts = curioPartsOf("water-cup");
@@ -64,6 +72,70 @@ describe("the water cup", () => {
       const high = u.points.filter((q) => q[1] > 0.09).map(r);
       expect(Math.min(...high)).toBeGreaterThan(Math.max(...low));
     }
+  });
+
+  it("has a bar down both its edges at every quarter turn, on the hoops' corners", () => {
+    // Mutation caught: uprights at the quarters, which leave the cup's two
+    // edges open from the front, or a hoop that turns no corner there.
+    const angle = (p: readonly number[]) => Math.atan2(p[0]!, p[2]!);
+    const off = (a: number, step: number) =>
+      Math.abs(a / step - Math.round(a / step)) * step;
+    const uprights = glass.filter((p) => p.method !== "ring");
+    const sides = uprights.map((p) => {
+      const x = p.points.reduce((sum, q) => sum + q[0], 0);
+      const z = p.points.reduce((sum, q) => sum + q[2], 0);
+      expect(off(Math.atan2(x, z), Math.PI / 2)).toBeLessThan(1e-6);
+      return Math.round(Math.atan2(x, z) / (Math.PI / 2) + 4) % 4;
+    });
+    expect([...sides].sort()).toEqual([0, 1, 2, 3]);
+    for (const hoop of glass.filter((p) => p.method === "ring"))
+      for (let i = 0; i < 4; i++)
+        expect(
+          hoop.points.some((q) => {
+            const d = angle(q) - (i * Math.PI) / 2;
+            return Math.abs(Math.sin(d / 2)) < 1e-6;
+          }),
+        ).toBe(true);
+  });
+
+  it("draws a pale line where the surface meets the wall", () => {
+    // Mutation caught: no line, one on the water's face, or one through the
+    // wall.
+    const lines = inked(parts, LINE_TINT);
+    expect(lines).toHaveLength(1);
+    const rs = lines[0]!.points.map(r);
+    const hs = lines[0]!.points.map((q) => q[1]);
+    expect(Math.min(...rs)).toBeGreaterThan(CUP.waterR - 0.0005);
+    expect(Math.max(...rs)).toBeLessThan(0.0355);
+    expect((Math.min(...hs) + Math.max(...hs)) / 2).toBeCloseTo(WATER_TOP, 6);
+  });
+
+  it("stands on a clear foot, with the water well over it", () => {
+    // Mutation caught: water down to the desk, or something solid in the
+    // foot that reads as water.
+    const water = inked(parts, WATER_SIDE);
+    const low = Math.min(...water.flatMap((p) => p.points.map((q) => q[1])));
+    expect(low).toBeGreaterThanOrEqual(0.016);
+    expect(low).toBeLessThanOrEqual(0.018);
+    for (const p of parts) {
+      if (p.method === "ring" || glass.includes(p)) continue;
+      const hs = p.points.map((q) => q[1]);
+      if (Math.min(...hs) < low) expect(Math.max(...hs)).toBeLessThan(0.005);
+    }
+  });
+
+  it("holds pale water, its surface a shade lighter than its body", () => {
+    // Mutation caught: a body as dark as paint, or a surface that is lost in
+    // it or in the rings.
+    const light = (t: readonly number[]) => (t[0]! + t[1]! + t[2]!) / 3;
+    const surface = parts
+      .filter((p) => p.points.every((q) => Math.abs(q[1] - WATER_TOP) < 1e-6))
+      .map((p) => light(p.tint!));
+    expect(light(WATER_SIDE)).toBeGreaterThan(0.48);
+    expect(WATER_SIDE[2]).toBeGreaterThan(WATER_SIDE[0]);
+    expect(WATER_SIDE[2] - WATER_SIDE[0]).toBeLessThan(0.15);
+    expect(Math.min(...surface)).toBeGreaterThan(light(WATER_SIDE) + 0.03);
+    expect(Math.max(...surface)).toBeLessThan(light(RING_TINT) - 0.2);
   });
 
   it("is two thirds full, its water inside the bars", () => {

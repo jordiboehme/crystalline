@@ -69,7 +69,7 @@ import {
   spaceTarget,
   type SpaceView,
 } from "./session";
-import { RING_S, thudAt } from "./ripple";
+import { RING_S, lastThud } from "./ripple";
 import { boxFocus, boxFront, type DomainRow } from "./world/box";
 import { airlockRoom } from "./world/airlock";
 import { atConsoleExit, consoleRoom } from "./world/consoleRoom";
@@ -6646,7 +6646,7 @@ describe("live changes (M4 C13 to C19)", () => {
     /** When the thud `n` falls, in seconds in the room. */
     const thudTime = (n: number, seed = SEED) => {
       let t = 0;
-      while (thudAt(t, seed) < n) t += 0.005;
+      while ((lastThud(t, seed)?.index ?? -1) < n) t += 0.005;
       return t;
     };
     const hall = heroHallRoom();
@@ -6752,6 +6752,49 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(thuds()).toEqual([]);
       frames(10);
       expect(thuds()).toHaveLength(1);
+    });
+
+    it("sounds once, with its rings, in a slow frame", () => {
+      // Mutation caught: a limit for a tab that slept that also drops the
+      // thud of a frame that only took long.
+      for (const ms of [100, 200, 240]) {
+        const { thuds, until } = stand();
+        until(thudTime(0) - 0.06);
+        expect(thuds()).toEqual([]);
+        now += ms - 1000 / 35;
+        frames(1);
+        expect(thuds(), `${String(ms)} ms`).toHaveLength(1);
+        expect(pose()).toBeDefined();
+        frames(3);
+        expect(thuds()).toHaveLength(1);
+      }
+    });
+
+    it("starts its time with a room that lands under a pause, at the pause's end", async () => {
+      // Mutation caught: a start read from the clock before the pause is cut
+      // out of it, which has the first thud late by the pause.
+      const { cues, sink } = recordSound();
+      facing.edit = (room) => ({ ...room, curios: [cup] });
+      const landing = deferred<LoadedStation>();
+      const session = start({
+        client: null,
+        load: () => landing.promise,
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.go(ROOM_AT);
+      session.pause();
+      now += 60 * 1000;
+      landing.resolve(engramOf(placeOf()));
+      await micro();
+      expect(session.current).toEqual(ROOM_AT);
+      now += 30 * 1000;
+      session.resume();
+      const from = now;
+      while (now - from < (thudTime(0) - 0.1) * 1000) frames(1);
+      expect(thudsOf(cues)).toEqual([]);
+      frames(7);
+      expect(thudsOf(cues)).toHaveLength(1);
     });
 
     it("drops the thuds of a tab that slept, their rings too", () => {

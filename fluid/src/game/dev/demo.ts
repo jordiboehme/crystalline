@@ -76,7 +76,7 @@
 
 import { poseKey } from "../render/models/common";
 import { ripplePose } from "../render/models/curios/cup";
-import { ringPhase } from "../ripple";
+import { RING_S, lastThud, ringPhase } from "../ripple";
 import {
   createSession,
   defaultFactory,
@@ -368,7 +368,7 @@ const heldRings =
     const draw: typeof renderer.draw = (...args) => {
       const poses = new Map(args[6].poses);
       if (cup !== null) {
-        const phase = ringPhase(seconds, cup.seed);
+        const phase = ringPhase(lastThud(seconds, cup.seed)?.ago ?? RING_S);
         poses.delete(cup.key);
         if (phase > 0) poses.set(cup.key, ripplePose(phase));
       }

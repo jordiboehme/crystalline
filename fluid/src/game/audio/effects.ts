@@ -784,8 +784,11 @@ const THUD_FALL_S = 0.35;
 /**
  * The far thud that ripples the water in the cup: something heavy sets its
  * foot down a long way off. The low sine of the hatch lid's thud, lower and a
- * third as loud, under a little noise with only its lowest part left. The
- * attack is soft: it is felt more than heard, with no click.
+ * third as loud, with its next two overtones and dull noise. A small speaker
+ * plays nothing of the low sine: there the upper overtone and the noise are
+ * the thud. Measured over 120 Hz it lies between the room's drone and the
+ * lid, so a louder upper overtone would beat the lid there. The attack is
+ * soft, with no click.
  */
 function thudPatch(): Patch {
   const env = { a: 0.015, d: 0.12, s: 0.5, r: 0.3 };
@@ -795,15 +798,21 @@ function thudPatch(): Patch {
       voice("sine", 0.5 / 3, 0.2, env, {
         pitch: sweep(48, 34, 0, THUD_FALL_S),
       }),
+      voice("sine", 0.12, 0.2, env, {
+        pitch: sweep(96, 68, 0, THUD_FALL_S),
+      }),
+      voice("sine", 0.05, 0.2, env, {
+        pitch: sweep(144, 102, 0, THUD_FALL_S),
+      }),
       voice(
         "noise",
-        0.12,
+        0.35,
         0.1,
         { ...env, r: 0.2 },
         {
           filter: {
             type: "lowpass",
-            cutoff: sweep(180, 70, 0, THUD_FALL_S),
+            cutoff: sweep(320, 110, 0, THUD_FALL_S),
             q: 0.7,
           },
         },
