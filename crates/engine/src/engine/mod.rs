@@ -1036,11 +1036,20 @@ struct RoomScreenGate {
     release: std::sync::Arc<tokio::sync::Notify>,
 }
 
-/// What the last finished walk of a team domain's folder counted.
+/// The local changes a walk of a team domain's folder counted, for the
+/// daemon's status. `origin_status` (also behind Fluid's sync card), the
+/// change list, one change of it, a discard and the check of an automation run
+/// note one. A share, its preview, the plan of the team marker and
+/// `unshared_work_by` note none: a share compares with another base and may
+/// take selected files only.
 struct WalkCount {
     /// The folder that was walked: a count of another one says nothing.
     root: PathBuf,
     changes: usize,
+    /// When the walk began, which tells the later of two walks; a wall clock
+    /// can be set back.
+    began: Instant,
+    /// The same moment for people.
     at: Stamp,
 }
 
@@ -1422,9 +1431,10 @@ pub struct Engine {
     // `report_walks_of`.
     digest_memories:
         std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
-    // The local changes the last finished walk of each team domain counted, by
-    // domain name. In memory only. The daemon's status shows them instead of
-    // walking the folder itself. See `note_walk_count`.
+    // The local changes the last `origin_status`, change list, discard or
+    // automation check of each team domain counted, by domain name; a share
+    // leaves none (see `WalkCount`). In memory only. The daemon's status shows
+    // them instead of walking the folder itself. See `note_walk_count`.
     walk_counts: std::sync::Mutex<HashMap<String, WalkCount>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
     // `origin_status` against each other for one domain, so a connect and a
@@ -1518,6 +1528,7 @@ pub struct Engine {
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
     team_record_failures: FailureWatch,
+    origin_state_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
     // broken file warns once while it stays broken, not on every sync
     // (`SyncReport::log_failed`).
@@ -3076,6 +3087,7 @@ impl Engine {
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
             team_record_failures: FailureWatch::new("team record read"),
+            origin_state_failures: FailureWatch::new("origin state read"),
             unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
@@ -4627,15 +4639,22 @@ impl Engine {
         }
     }
 
-    /// The same for the digests of `old`'s files and the count of its last
-    /// walk, which know their root too.
+    /// The same for the digests of `old`'s files, which know their root too.
     pub(crate) fn rekey_digest_memory(&self, old: &str, new: &str) {
         let mut memories = self.digest_memories.lock().unwrap();
         if let Some(memory) = memories.remove(old) {
             memories.insert(new.to_string(), memory);
         }
+    }
+
+    /// The same for the count of `old`'s last walk, but once the
+    /// configuration holds `new`: until then a walk that ends can still note
+    /// one under `old`, and none after it (`note_walk_count`).
+    pub(crate) fn rekey_walk_count(&self, old: &str, new: &str) {
         let mut counts = self.walk_counts.lock().unwrap();
-        if let Some(count) = counts.remove(old) {
+        if let Some(count) = counts.remove(old)
+            && counts.get(new).is_none_or(|kept| kept.began <= count.began)
+        {
             counts.insert(new.to_string(), count);
         }
     }
@@ -9892,13 +9911,16 @@ impl Engine {
         self.host_renew_failures.forget(name);
         self.coedit_save_failures.forget(name);
         self.team_record_failures.forget(name);
+        self.origin_state_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.reparse_waits.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.digest_memories.lock().unwrap().remove(name);
-        self.walk_counts.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
         self.discovered_domains.write().unwrap().remove(name);
+        // Once no registration is left, so that a walk that ends now notes
+        // nothing after it (`note_walk_count`).
+        self.walk_counts.lock().unwrap().remove(name);
         self.mark_names_stale();
         if let Some(tx) = &self.watch_tx {
             let _ = tx.send(WatchEvent::Remove(name.to_string()));
@@ -15118,6 +15140,86 @@ mod lock_tests {
         assert_eq!(engine.unreadable_engrams.failing(), 1);
         engine.forget_domain("eng");
         assert_eq!(engine.unreadable_engrams.failing(), 0);
+    }
+
+    /// Of two walks that overlap, the one that began later has seen more, also
+    /// when the other one ends after it.
+    #[tokio::test]
+    async fn a_count_is_kept_for_the_registered_folder_and_the_latest_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = file_engine(&root).await;
+        let count = |name: &str| engine.last_walk_count(name, &root).map(|(n, _)| n);
+
+        let slow = Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let quick = Instant::now();
+        engine.note_walk_count("eng", &root, quick, 2);
+        let (_, at) = engine.last_walk_count("eng", &root).unwrap();
+        engine.note_walk_count("eng", &root, slow, 1);
+        assert_eq!(engine.last_walk_count("eng", &root), Some((2, at)));
+
+        let later = Instant::now();
+        engine.note_walk_count("eng", &tmp.path().join("old"), later, 7);
+        engine.note_walk_count("gone", &root, later, 7);
+        assert_eq!(count("eng"), Some(2), "a walk of another folder");
+        assert_eq!(count("gone"), None, "no such domain");
+        engine.note_walk_count("eng", &root, later, 3);
+        assert_eq!(count("eng"), Some(3));
+    }
+
+    /// A domain whose saved origin state cannot be read is missing from the
+    /// status block. The log says so, once and not at every status.
+    #[tokio::test]
+    async fn an_origin_state_the_status_cannot_read_is_logged_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut entry = DomainEntry::file(&root);
+        entry.origin = Some(crystalline_core::config::OriginConfig {
+            repo: "acme/kb".to_string(),
+            path: None,
+            branch: None,
+            poll_secs: None,
+        });
+        let mut config = GlobalConfig::default();
+        config.domains.insert("eng".to_string(), entry);
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
+            .with_origins_dir(tmp.path().join("origins"))
+            .with_token_store_dir(tmp.path().join("token"));
+        let state_dir = engine.origin_state_dir("eng").unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), "not json").unwrap();
+
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let logged = |level: &str| {
+            lines
+                .take()
+                .into_iter()
+                .filter(|l| l.contains(level) && l.contains("origin state read"))
+                .collect::<Vec<_>>()
+        };
+        for expected in [1, 0, 0] {
+            let block = engine.origins_status_block().await;
+            assert_eq!(block["domains"], json!([]), "{block}");
+            let warned = logged("WARN");
+            assert_eq!(warned.len(), expected, "{warned:?}");
+            for line in warned {
+                assert!(
+                    line.contains("eng") && line.contains("state.json"),
+                    "{line}"
+                );
+            }
+        }
+
+        crystalline_remote::state::OriginState::new("acme/kb", "main")
+            .save(&state_dir)
+            .unwrap();
+        let block = engine.origins_status_block().await;
+        assert_eq!(block["domains"][0]["domain"], "eng", "{block}");
+        assert_eq!(logged("INFO").len(), 1, "it says that it can read again");
     }
 
     /// A heartbeat that finds its lock taken names who holds it now and

@@ -915,7 +915,17 @@ async fn a_github_maintainer_renames_the_domain() {
         err.to_string(),
         "renaming domain 'kb' is for a manager of it, its owner or an instance admin"
     );
+    // What the last walk counted goes with the domain.
+    eng.origin_status(Some("kb"), false, false, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let before = eng.status_report().await.unwrap()["origins"]["domains"][0].clone();
+    assert!(before["local_changes"].is_u64(), "{before}");
     eng.rename_domain("kb", "handbook", true, &user("agent"))
         .await
         .unwrap();
+    let after = eng.status_report().await.unwrap()["origins"]["domains"][0].clone();
+    assert_eq!(after["domain"], "handbook", "{after}");
+    assert_eq!(after["local_changes"], before["local_changes"], "{after}");
+    assert_eq!(after["local_changes_at"], before["local_changes_at"]);
 }

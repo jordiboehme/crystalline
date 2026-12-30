@@ -369,6 +369,29 @@ async fn a_removed_domain_leaves_no_memory() {
     assert!(entry["local_changes_at"].is_null(), "{entry}");
 }
 
+/// A change list holds no lock a removal waits for, so its walk can end after
+/// the domain is gone. Its count belongs to no domain then, and one connected
+/// later under the name starts without a count.
+#[tokio::test]
+async fn a_walk_that_ends_after_the_removal_leaves_no_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    edit(&root, "notes/a.md", "edited here");
+    let hold = walk_log::hold(&root);
+    let listing = tokio::spawn({
+        let eng = eng.clone();
+        async move { eng.local_changes("brand", &ShareActor::Owner).await }
+    });
+    walked(&root, 1).await;
+    eng.domain_remove("brand").await.unwrap();
+    drop(hold);
+    let _ = listing.await.unwrap();
+
+    connect(&eng, &root).await;
+    let entry = daemon_status(&eng).await;
+    assert!(entry["local_changes"].is_null(), "{entry}");
+}
+
 /// `crystalline status` on a very large domain has to answer at once, so the
 /// daemon's status reads the saved origin state and never the folder.
 #[tokio::test]

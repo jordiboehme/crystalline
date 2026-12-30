@@ -2298,6 +2298,7 @@ impl Engine {
                 }
                 value
             };
+        let began = Instant::now();
         let probed = ops::status_with_changes(
             &spec,
             &root,
@@ -2308,7 +2309,7 @@ impl Engine {
         );
         match walks.clone().scope(probed).await {
             Ok((report, changes)) => {
-                self.note_walk_count(name, &root, report.local_changes);
+                self.note_walk_count(name, &root, began, report.local_changes);
                 Ok(completed(
                     origin::status_report_json(
                         name,
@@ -2335,6 +2336,7 @@ impl Engine {
                 // credential here too; the retry below runs probe-free, so
                 // status still comes back offline.
                 self.drop_github_credential_on_auth(&e);
+                let began = Instant::now();
                 let offline = ops::status_with_changes(
                     &spec,
                     &root,
@@ -2344,7 +2346,7 @@ impl Engine {
                     reflection,
                 );
                 let (report, changes) = walks.clone().scope(offline).await?;
-                self.note_walk_count(name, &root, report.local_changes);
+                self.note_walk_count(name, &root, began, report.local_changes);
                 Ok(completed(
                     origin::status_report_json(
                         name,
@@ -2625,9 +2627,12 @@ impl Engine {
     /// it reads the MANIFEST alone (for `sharing`), so `status` waits neither
     /// for the network nor for a folder of 100,000 files.
     ///
-    /// The local change count is therefore the one the last finished walk of
-    /// the domain left (`note_walk_count`), with its time beside it, and null
-    /// before the first one. `origin_status` counts anew.
+    /// The local change count is therefore the one an earlier `origin_status`
+    /// or change list left (`note_walk_count`), with its time beside it, and
+    /// null before the first one. `origin_status` counts anew.
+    ///
+    /// A domain whose saved state cannot be read is left out, and the log says
+    /// why.
     pub(super) async fn origins_status_block(&self) -> Value {
         let (connected, token_store) = self.origin_connection_offline();
         let rate_limit_wait_until = self.origin_poller.rate_limited_until();
@@ -2637,7 +2642,7 @@ impl Engine {
             .origin_targets(None, &HashSet::new())
             .unwrap_or_default();
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut domains = Vec::new();
         for (name, entry) in targets {
             let Ok((_, root, state_dir)) = self.origin_spec_for(&name, &entry) else {
@@ -2646,9 +2651,21 @@ impl Engine {
             // The state lists every file of the domain, so reading it is not
             // for a runtime thread.
             let read = tokio::task::spawn_blocking(move || ops::status_of_state(&state_dir)).await;
-            let Ok(Ok(report)) = read else {
-                continue;
+            let read = read
+                .map_err(|e| e.to_string())
+                .and_then(|report| report.map_err(|e| e.to_string()));
+            let report = match read {
+                Ok(report) => report,
+                Err(e) => {
+                    // Its state goes with a domain that is removed or renamed
+                    // meanwhile, which is no failure.
+                    if self.registered_at(&name, &root) && !self.rename_pause.is_paused(&name) {
+                        self.origin_state_failures.failed(&name, &e, Instant::now());
+                    }
+                    continue;
+                }
             };
+            self.origin_state_failures.succeeded(&name);
             let next_due = self.origin_poller.next_due_at(&name);
             let last_result = self.origin_poller.last_result(&name);
             let mut entry = origin::origin_poll_status_json(
@@ -4391,6 +4408,7 @@ impl Engine {
             Digests::Exact => self.walks_of(domain, &root, held),
         };
         let walked = root.clone();
+        let began = Instant::now();
         let found = walks
             .off_runtime(move || -> Result<TeamChanges> {
                 let state =
@@ -4408,7 +4426,7 @@ impl Engine {
                 Ok((root, state_dir, sources, local))
             })
             .await??;
-        self.note_walk_count(domain, &walked, found.3.substantive_count());
+        self.note_walk_count(domain, &walked, began, found.3.substantive_count());
         Ok(found)
     }
 
@@ -6252,23 +6270,65 @@ impl Engine {
         self.walks_of(domain, root, held)
     }
 
-    /// Keeps what a finished walk of `domain`'s folder counted, for the
-    /// daemon's status, which walks nothing itself.
-    fn note_walk_count(&self, domain: &str, root: &Path, changes: usize) {
+    /// Keeps what a walk of `domain`'s folder that began at `began` counted,
+    /// for the daemon's status, which walks nothing itself.
+    ///
+    /// Not every walk holds the domain's origin lock, and a removal does not
+    /// take it, so a walk can end late. Its count is kept only while the
+    /// domain is registered with that folder, and only when no walk that began
+    /// later has left one. The registration is read under the lock of the
+    /// counts: a removal and a rename clear the old name's count after they
+    /// have written the registration, so nothing slips in between.
+    ///
+    /// One case stays: a domain removed and connected again with the same name
+    /// and folder while the walk ran gets the count of the old connection. Its
+    /// time says that it is from before, and the next walk replaces it.
+    pub(super) fn note_walk_count(
+        &self,
+        domain: &str,
+        root: &Path,
+        began: Instant,
+        changes: usize,
+    ) {
+        let ago = time::Delta::from_std(began.elapsed()).unwrap_or(time::Delta::ZERO);
         let count = WalkCount {
             root: root.to_path_buf(),
             changes,
-            at: time::now(),
+            began,
+            at: time::now().saturating_sub(ago),
         };
-        self.walk_counts
-            .lock()
-            .unwrap()
-            .insert(domain.to_string(), count);
+        let mut counts = self.walk_counts.lock().unwrap();
+        if !self.registered_at(domain, root) {
+            return;
+        }
+        if let Some(kept) = counts.get(domain)
+            && kept.root == root
+            && kept.began > began
+        {
+            return;
+        }
+        counts.insert(domain.to_string(), count);
     }
 
-    /// What the last finished walk of `domain`'s folder counted and when.
-    /// `None` before the first one, and when that one walked another folder.
-    fn last_walk_count(&self, domain: &str, root: &Path) -> Option<(usize, Stamp)> {
+    /// Whether `domain` is registered in memory right now with its folder at
+    /// `root`. Unlike [`Engine::domain_entry`] it never looks at the
+    /// configuration file for a name it does not know.
+    fn registered_at(&self, domain: &str, root: &Path) -> bool {
+        let at_root = |entry: &DomainEntry| entry.file_path().as_deref() == Some(root);
+        if let Some(entry) = self.config.read().unwrap().domains.get(domain) {
+            return at_root(entry);
+        }
+        self.discovered_domains
+            .read()
+            .unwrap()
+            .get(domain)
+            .is_some_and(at_root)
+    }
+
+    /// The count [`Engine::note_walk_count`] kept for `domain` and when its
+    /// walk began. `None` before the first one, and when that one walked
+    /// another folder.
+    pub(super) fn last_walk_count(&self, domain: &str, root: &Path) -> Option<(usize, Stamp)> {
         let counts = self.walk_counts.lock().unwrap();
         let count = counts.get(domain).filter(|count| count.root == root)?;
         Some((count.changes, count.at))

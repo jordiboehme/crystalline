@@ -493,7 +493,8 @@ pub(crate) fn is_probe_transport_error(err: &RemoteError) -> bool {
 /// freshly enabled or freshly added domain, or any domain when no daemon runs
 /// the poller at all.
 ///
-/// `counted` is what the last finished walk of the domain counted and when:
+/// `counted` is what the last `origin_status`, change list, discard or
+/// automation check of the domain counted and when its walk began:
 /// `local_changes` and `local_changes_at`, both `null` before the first one.
 /// The report's own `local_changes` is not read, because the report comes from
 /// the saved state and nothing was walked for it.
