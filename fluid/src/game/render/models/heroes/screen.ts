@@ -195,7 +195,8 @@ function front(k: Kit, s: Surfaces): void {
   const P = SNOW_PANE;
   const split = 0.165;
 
-  k.box(in0, split, 0.49, P.d, low, high, s.tinted(GLASS));
+  // The glass ends inside the mask's edge.
+  k.box(in0, split - 0.003, 0.49, P.d, low, high, s.tinted(GLASS));
   mask(k, [in0, split, low, high], 0.246, 0.186, P.d - 0.005, STEP, inky);
   mask(
     k,

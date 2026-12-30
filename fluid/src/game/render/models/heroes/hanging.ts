@@ -656,26 +656,34 @@ function trunk(pen: Pen, top: number): void {
       ],
       2,
     );
-  // Two sections, one wide and one high, make a hose of twelve sides.
-  // The high one ends a little inside the wide one, so the ends share no
-  // plane.
-  const hose = (path: readonly P2[], a: number, w: number) => {
-    const inner = path.map((p, i): P2 => {
+  // The high part of a hose ends a little inside its wide part and the wires
+  // on it a little further in, so the ends share no plane.
+  const shorter = (path: readonly P2[], by: number): P2[] =>
+    path.map((p, i): P2 => {
       const q = i === 0 ? path[1] : i === path.length - 1 ? path[i - 1] : p;
       const [x, y] = [(q?.[0] ?? p[0]) - p[0], (q?.[1] ?? p[1]) - p[1]];
-      const t = 0.01 / (Math.hypot(x, y) || 1);
+      const t = by / (Math.hypot(x, y) || 1);
       return [p[0] + x * t, p[1] + y * t];
     });
+  // Two sections, one wide and one high, make a hose of twelve sides.
+  const hose = (path: readonly P2[], a: number, w: number) => {
     sagittal(pen, path, w, a - w * 0.3, a + w * 0.3, rubber);
-    sagittal(pen, inner, w * 0.62, a - w / 2, a + w / 2, shine);
+    sagittal(pen, shorter(path, 0.01), w * 0.62, a - w / 2, a + w / 2, shine);
   };
   hose(line(0), 0, 0.3);
   both((side) => {
     hose(line(-0.03), side * 0.24, 0.26);
   });
   sagittal(pen, line(-0.24), 0.26, -0.24, 0.24, rubber);
-  sagittal(pen, beside(line(0), 0.155), 0.03, 0.04, 0.08, wire);
-  sagittal(pen, beside(line(-0.03), 0.09), 0.03, -0.38, -0.34, wire);
+  sagittal(pen, shorter(beside(line(0), 0.155), 0.015), 0.03, 0.04, 0.08, wire);
+  sagittal(
+    pen,
+    shorter(beside(line(-0.03), 0.09), 0.015),
+    0.03,
+    -0.38,
+    -0.34,
+    wire,
+  );
 
   // The loose cables, from the core out and down in arcs to the body.
   const loose: readonly (readonly [P3, P3, readonly P2[]])[] = [
