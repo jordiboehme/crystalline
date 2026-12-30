@@ -191,6 +191,54 @@ describe("gear curio models", () => {
     expect(hi[2]).toBeCloseTo(curioHalf("green-pistol", 0).top, 6);
   });
 
+  it("puts three steady green lenses in the pistol's front and a steady red display behind its dome", () => {
+    // Mutation caught: a barrel back on the front, a lens missing, or the
+    // display or a lens breathing with the dome.
+    const parts = partsOf("green-pistol", 0);
+    const steady = parts.filter((p) => p.flag === FLAG.signal);
+    const more = (p: Part, i: 0 | 1, j: 0 | 1) =>
+      (p.tint?.[i] ?? 0) > 3 * (p.tint?.[j] ?? 0);
+    const front = PISTOL.body.a[1];
+    const lenses = steady.filter(
+      (p) => more(p, 1, 0) && centre(p)[0] > front - 0.02,
+    );
+    expect(lenses).toHaveLength(3);
+    const ds = lenses.map((p) => centre(p)[1]).sort((x, y) => x - y);
+    expect(ds[0]).toBeCloseTo(-PISTOL.lens.apart, 6);
+    expect(ds[1]).toBeCloseTo(0, 6);
+    expect(ds[2]).toBeCloseTo(PISTOL.lens.apart, 6);
+    const ahead = Math.max(...parts.map((p) => bounds(p).hi[0]));
+    for (const p of lenses) {
+      expect(centre(p)[2]).toBeGreaterThan(PISTOL.body.h[0]);
+      expect(bounds(p).hi[2]).toBeLessThan(PISTOL.body.h[1]);
+      expect(ahead - bounds(p).hi[0]).toBeLessThan(0.012);
+    }
+    const display = steady.filter((p) => more(p, 0, 1));
+    expect(display).toHaveLength(1);
+    const red = bounds(display[0] ?? lenses[0]!);
+    expect(red.hi[0]).toBeLessThan(
+      PISTOL.chamber.a - PISTOL.chamber.collar[0][0],
+    );
+    expect(red.hi[2]).toBeGreaterThan(PISTOL.body.h[1] + 1e-3);
+    expect(red.hi[2]).toBeLessThan(PISTOL.body.h[1] + 0.005);
+  });
+
+  it("runs the pistol's box over into a grip that leans down and back to just over the surface", () => {
+    // Mutation caught: the grip upright, cut short, or left out.
+    const parts = partsOf("green-pistol", 0);
+    const points = parts.flatMap(local);
+    const back = points.filter((p) => p[0] < -0.09);
+    expect(back.length).toBeGreaterThan(0);
+    const low = Math.min(...back.map((p) => p[2]));
+    expect(low).toBeGreaterThan(0);
+    expect(low).toBeLessThan(0.005);
+    expect(Math.max(...back.map((p) => p[2]))).toBeLessThan(PISTOL.body.h[1]);
+    // Only the stand under the front touches the surface.
+    const stands = parts.filter((p) => bounds(p).lo[2] < 1e-6);
+    expect(stands).toHaveLength(1);
+    expect(centre(stands[0]!)[0]).toBeGreaterThan(0);
+  });
+
   it("sets the gadget's top bulb off its base's axis", () => {
     const parts = partsOf("pink-gadget", 0);
     const bulbs = parts.filter(

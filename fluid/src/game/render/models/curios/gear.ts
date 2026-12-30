@@ -15,10 +15,11 @@
  *   own (`bladeMovers`), so it can go in and out. The blade and its rounded
  *   tip are one `lathe`, so the whole blade touches the emitter (the glow
  *   check's host).
- * - The pistol is a grey-white handheld with a darker grip angled down and
- *   back, a short front nozzle with a dark flared tip, a knob on its side,
- *   and a bulbous chamber of glowing green fluid on its top in a grey
- *   collar; a thin strut under the nozzle lets it stand.
+ * - The pistol is a flat light grey box that goes over into a round grip
+ *   angled down and back, with three green lenses in a dark recess of its
+ *   slanted front, a tall dome of glowing green fluid upright on its top in
+ *   a round collar, a red display behind that and a black dial at the back
+ *   edge; a small stand under its front holds it level.
  * - The gadget is an asymmetric pink blob on a flat oval base: a lower
  *   mass, a pinched waist wrapped by a mauve band, a top bulb set off the
  *   axis, a knobby stalk, two tendrils with juice-tinted tips hanging off
@@ -58,7 +59,14 @@ import {
   type Mover,
   type Surfaces,
 } from "../common";
-import { CURIO_BANK, curioHalf, type CurioRecipe } from "./common";
+import {
+  CURIO_BANK,
+  curioHalf,
+  facet,
+  facetTint,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every recipe's main frame: at the origin, facing north (`frameAt([0, 0, 0], 0)`). */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -96,20 +104,30 @@ const BLADE_BLUE: Rgb = [0.35, 0.6, 1.0];
 /** The green sword's blade (variant 2). */
 const BLADE_GREEN: Rgb = [0.4, 1.0, 0.45];
 
-/** The pistol's body and knob cap: a grey-white plastic. */
-const PISTOL_BODY: Rgb = [0.85, 0.86, 0.84];
+/** The pistol's body, grip and collar: a light grey. */
+const PISTOL_BODY: Rgb = [0.62, 0.63, 0.65];
 
-/** The pistol's grip and the chamber's collar: a dark grey. */
-const PISTOL_GRIP: Rgb = [0.3, 0.31, 0.33];
+/** The recess in the pistol's front, its dial and the frame round its display: a near black. */
+const PISTOL_DARK: Rgb = [0.07, 0.07, 0.08];
 
-/** The pistol's flared nozzle tip: a near black trim. */
-const PISTOL_TRIM: Rgb = [0.12, 0.12, 0.13];
+/** The rims round the pistol's front lenses: a mid grey. */
+const PISTOL_RIM: Rgb = [0.45, 0.46, 0.47];
 
-/** The pistol's side knob: a black plastic. */
-const PISTOL_KNOB: Rgb = [0.08, 0.08, 0.08];
+/** The stand the pistol rests on: a dark grey. */
+const PISTOL_STAND: Rgb = [0.2, 0.2, 0.22];
 
 /** The pistol's chamber: a bright glowing green fluid. */
-const FLUID_GREEN: Rgb = [0.25, 0.95, 0.25];
+const FLUID_GREEN: Rgb = [0.3, 0.95, 0.2];
+
+/** The fluid's dark foot in the collar, and the pale shine on the dome's glass. */
+const FLUID_FOOT: Rgb = [0.08, 0.42, 0.06];
+const GLASS_SHINE: Rgb = [0.55, 0.95, 0.45];
+
+/** The pistol's three front lenses: the fluid's green, steady. */
+const LENS_GREEN: Rgb = [0.22, 0.8, 0.16];
+
+/** The pistol's display: a steady red. */
+const DISPLAY_RED: Rgb = [0.7, 0.06, 0.04];
 
 /** The gadget's body: a soft pink flesh tone. */
 const GADGET_PINK: Rgb = [0.85, 0.55, 0.58];
@@ -487,113 +505,262 @@ const lightSword: CurioRecipe = ({ k, kitAt, s, variant, kind, movers }) => {
 };
 
 /**
- * The pistol's measures, in metres, its long axis along `a` and the
- * nozzle towards `+a`: the body (`a`, half depth, `h`, bevel); the grip
- * (its centre along `a`, its lean from `+a`, length, width and half depth;
- * it is lifted so its lowest corner stands at `h` 0); the front strut
- * (`a`, half depth); the nozzle (`a`, axis height, radius) and its flared
- * tip (`a`, radius); the chamber (its centre along `a`, the collar's
- * radius and tube, and the bulb's profile as `[r, h]` from the body's top
- * up to the curio's top, closed on the axis); the side knob (along `a`,
- * height, radius, how far out; its cap's radius and length).
+ * The pistol's measures, in metres, its long axis along `a` and its front
+ * towards `+a`: the body's `h`; the sections its skin runs through from the
+ * slanted front to the end of the grip (`Section`), so the box goes over
+ * into the round grip in one piece; the recess in the front (how much
+ * smaller than the front it is, how deep); the lenses in it (how far apart
+ * across, their rim's and their own radius); the chamber (its place along
+ * `a`, the collar's profile and the dome's as `[r, h]` from the body's top
+ * up, closed on the axis at the curio's top; the fluid's dark foot and the
+ * shine on the glass, both just outside the dome); the display behind it (its
+ * `a`, half width, frame and how far frame and display stand up); the
+ * ribbed dial at the back edge; the stand (its foot's `a`, half depth and
+ * height, its post's `a` and half depth).
  */
 export const PISTOL = {
-  body: { a: [-0.11, 0.07], hd: 0.035, h: [0.06, 0.12], bevel: 0.008 },
-  grip: { a: -0.075, lean: Math.PI / 3, length: 0.09, width: 0.035, hd: 0.022 },
-  strut: { a: [0.084, 0.094], hd: 0.006 },
-  nozzle: { a: [0.07, 0.11], h: 0.09, r: 0.022 },
-  tip: { a: [0.104, 0.125], r: 0.026 },
+  body: { a: [-0.04, 0.116], hd: 0.036, h: [0.062, 0.098] },
+  skin: [
+    [0.119, 0.08, 0.036, 0.0183, 0.002, -0.17],
+    [-0.04, 0.08, 0.036, 0.018, 0.004, 0],
+    [-0.058, 0.0785, 0.032, 0.0178, 0.008, 0.2],
+    [-0.074, 0.071, 0.022, 0.0165, 0.0085, 0.66],
+    [-0.087, 0.054, 0.0145, 0.0138, 0.0075, 1.05],
+    [-0.098, 0.032, 0.0145, 0.0145, 0.0082, 1.13],
+    [-0.107, 0.014, 0.0135, 0.0135, 0.0078, 1.13],
+    [-0.112, 0.0055, 0.008, 0.008, 0.0045, 1.13],
+  ],
+  recess: { rim: 0.0035, deep: 0.012 },
+  lens: { apart: 0.0212, rim: 0.0102, r: 0.0078 },
   chamber: {
-    a: -0.035,
-    collar: { radius: 0.021, tube: 0.004 },
-    bulb: [
-      [0.018, 0],
-      [0.03, 0.008],
-      [0.035, 0.022],
-      [0.032, 0.036],
-      [0.02, 0.047],
+    a: 0.045,
+    collar: [
+      [0.028, 0],
+      [0.028, 0.005],
+      [0.0255, 0.0085],
+      [0.02, 0.0085],
     ],
+    dome: [
+      [0.0225, 0],
+      [0.0225, 0.049],
+      [0.0205, 0.059],
+      [0.0145, 0.067],
+      [0.0075, 0.071],
+    ],
+    foot: { r: 0.0233, h: 0.014 },
+    shine: { r: 0.0232, at: 0.62, half: 0.09, h: [0.024, 0.049] },
   },
-  knob: { a: -0.07, h: 0.09, r: 0.011, out: 0.008, cap: 0.007, capOut: 0.004 },
+  display: {
+    a: [-0.024, 0.006],
+    hd: 0.023,
+    frame: 0.003,
+    out: [0.001, 0.0025],
+  },
+  dial: { a: -0.06, h: 0.092, r: 0.0115, up: 0.0095, lean: 0.28, ribs: 12 },
+  stand: {
+    foot: [0.04, 0.1],
+    hd: 0.026,
+    h: 0.004,
+    post: [0.066, 0.074],
+    half: 0.012,
+  },
 } as const;
 
 /**
- * The green pistol: the bevelled grey-white body, the darker grip under
- * its rear leaning down and back to the surface, a thin strut from under
- * the nozzle down to the surface so it stands, the short nozzle with its
- * dark flared tip, the black knob on its `+d` side (a cylinder in a
- * `yawed` quarter frame, so it runs along `d`) with a lighter cap, and on
- * the body's top a grey collar holding the bulbous chamber of green fluid
- * that breathes in blink group 0 and is the highest part.
+ * One section of a skin in the plane of `a` and `h`: its middle, its half
+ * width along `d`, its half height, the cut of its corners and how far its
+ * top leans back from upright, in radians.
+ */
+type Section = readonly [
+  a: number,
+  h: number,
+  w: number,
+  t: number,
+  cut: number,
+  lean: number,
+];
+
+/** A section's eight corners, once round. */
+function corners([a, h, w, t, cut, lean]: Section): Point[] {
+  const at = (d: number, up: number): Point => [
+    a - up * Math.sin(lean),
+    d,
+    h + up * Math.cos(lean),
+  ];
+  return [
+    at(w - cut, t),
+    at(w, t - cut),
+    at(w, cut - t),
+    at(w - cut, -t),
+    at(cut - w, -t),
+    at(-w, cut - t),
+    at(-w, t - cut),
+    at(cut - w, t),
+  ];
+}
+
+/**
+ * The skin through `sections`, one after the other: eight faces between
+ * each two, seen from outside, or from within when `hollow`. Its ends stay
+ * open.
+ */
+function skin(
+  kitAt: KitAt,
+  sections: readonly Section[],
+  s: Surface,
+  hollow = false,
+): void {
+  sections.slice(1).forEach((next, i) => {
+    const from = sections[i] ?? next;
+    const [p, q] = [corners(from), corners(next)];
+    const mid: Point = [(from[0] + next[0]) / 2, 0, (from[1] + next[1]) / 2];
+    p.forEach((p0, j) => {
+      const n = (j + 1) % p.length;
+      const [p1, q0, q1] = [p[n] ?? p0, q[j] ?? p0, q[n] ?? p0];
+      const face = [p0, p1, q1, q0];
+      const over = (k: 0 | 1 | 2) =>
+        face.reduce((sum, c) => sum + c[k], 0) / 2 - mid[k];
+      facet(kitAt, face, hollow ? [over(0), over(1), over(2)] : mid, s);
+    });
+  });
+}
+
+/**
+ * The green pistol, a toy-like prop of a gadget: a flat light grey box that
+ * goes over into a round grip leaning down and back in one skin, no barrel,
+ * in its slanted front a dark recess with three green lenses side by side,
+ * on its top a tall clear dome of green fluid upright in a round collar,
+ * behind it a red display in a dark frame and at the back edge a black
+ * ribbed dial. A small dark stand under its front holds it level. The dome
+ * breathes in blink group 0 and is the highest part; lenses and display
+ * are steady.
  */
 const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const P = PISTOL;
-  const body = s.tinted(PISTOL_BODY);
-  const grip = s.tinted(PISTOL_GRIP);
-  const [b0, b1] = P.body.h;
-  k.bevelBox(
-    P.body.a[0],
-    P.body.a[1],
-    -P.body.hd,
-    P.body.hd,
-    b0,
-    b1,
-    P.body.bevel,
-    body,
-  );
-  const G = P.grip;
-  const lift =
-    (G.length / 2) * Math.sin(G.lean) + (G.width / 2) * Math.cos(G.lean);
-  k.extrude(tiltedBar(G.a, lift, G.lean, G.length, G.width), -G.hd, G.hd, grip);
-  const N = P.nozzle;
-  k.box(
-    P.strut.a[0],
-    P.strut.a[1],
-    -P.strut.hd,
-    P.strut.hd,
-    0,
-    N.h - N.r + 0.002,
-    grip,
-  );
-  k.cylinderAlong(N.a[0] - 0.002, N.a[1], 0, N.h, N.r, 10, body);
-  k.cylinderAlong(
-    P.tip.a[0],
-    P.tip.a[1],
-    0,
-    N.h,
-    P.tip.r,
-    10,
-    s.tinted(PISTOL_TRIM),
-  );
+  const body = facetTint(s, PISTOL_BODY);
+  const dark = s.tinted(PISTOL_DARK);
+  const b1 = P.body.h[1];
+  skin(kitAt, P.skin, body);
+  const [front, tail] = [P.skin[0], P.skin[P.skin.length - 1] ?? P.skin[0]];
+  const [fa, fh, fw, ft, , lean] = front;
+  facet(kitAt, corners(tail), [0, 0, 0.08], body);
+  // The recess: the rim round it, its walls and its floor.
+  const R = P.recess;
+  const mouth: Section = [fa, fh, fw - R.rim, ft - R.rim, 0.001, lean];
+  const floor: Section = [fa - R.deep, fh, fw - R.rim, ft - R.rim, 0.001, lean];
+  const [rim, hole] = [corners(front), corners(mouth)];
+  rim.forEach((p0, j) => {
+    const n = (j + 1) % rim.length;
+    facet(
+      kitAt,
+      [p0, rim[n] ?? p0, hole[n] ?? p0, hole[j] ?? p0],
+      [0, 0, fh],
+      body,
+    );
+  });
+  const inner = facetTint(s, PISTOL_DARK);
+  skin(kitAt, [mouth, floor], inner, true);
+  facet(kitAt, corners(floor), [0, 0, fh], inner);
+  // The lenses, on the recess's floor and just behind its mouth.
+  const L = P.lens;
+  for (const side of [-1, 0, 1]) {
+    const d = side * L.apart;
+    const back = fa - R.deep - 0.006;
+    k.cylinderAlong(back, fa - 0.007, d, fh, L.rim, 10, s.tinted(PISTOL_RIM));
+    k.cylinderAlong(back, fa - 0.0045, d, fh, L.r, 10, s.signal(LENS_GREEN));
+  }
+  // The chamber in its collar.
   const C = P.chamber;
-  k.ring(C.a, 0, b1 + 0.002, C.collar.radius, C.collar.tube, 3, 10, grip, "up");
+  const onTop = ([r, h]: readonly [number, number]) => [r, b1 + h] as const;
+  k.lathe(C.a, 0, C.collar.map(onTop), 16, s.tinted(PISTOL_BODY));
   k.lathe(
     C.a,
     0,
-    [[0, b1], ...C.bulb.map(([r, h]) => [r, b1 + h] as const), [0, top]],
-    10,
+    [[0, b1], ...C.dome.map(onTop), [0, top]],
+    16,
     s.blink(FLUID_GREEN, 0),
   );
-  const K = P.knob;
-  const side = kitAt(yawed(ORIGIN, 0, 0, QUARTER));
-  side.cylinderAlong(
-    P.body.hd - 0.001,
-    P.body.hd + K.out,
-    -K.a,
-    K.h,
-    K.r,
-    8,
-    s.tinted(PISTOL_KNOB),
+  k.cylinder(
+    C.a,
+    0,
+    b1 + 0.004,
+    b1 + C.foot.h,
+    C.foot.r,
+    16,
+    s.signal(FLUID_FOOT),
+    false,
   );
-  side.cylinderAlong(
-    P.body.hd + K.out,
-    P.body.hd + K.out + K.capOut,
-    -K.a,
-    K.h,
-    K.cap,
-    8,
-    body,
+  // The shine: an upright streak on the glass, on either side.
+  for (const side of [0, Math.PI]) {
+    const [t0, t1] = [
+      side + C.shine.at - C.shine.half,
+      side + C.shine.at + C.shine.half,
+    ];
+    const on = (t: number): readonly [number, number] => [
+      C.shine.r * Math.sin(t),
+      C.shine.r * Math.cos(t),
+    ];
+    const [[x0, y0], [x1, y1]] = [on(t0), on(t1)];
+    const streak = kitAt({
+      origin: [ORIGIN.along[0] * (C.a + x0), 0, ORIGIN.inward[2] * y0],
+      along: [ORIGIN.along[0] * (x1 - x0), 0, ORIGIN.inward[2] * (y1 - y0)],
+      inward: [
+        (ORIGIN.along[0] * (x0 + x1)) / 2 / C.shine.r,
+        0,
+        (ORIGIN.inward[2] * (y0 + y1)) / 2 / C.shine.r,
+      ],
+    });
+    streak.box(
+      0,
+      1,
+      -0.0015,
+      0.0003,
+      b1 + C.shine.h[0],
+      b1 + C.shine.h[1],
+      s.signal(GLASS_SHINE),
+    );
+  }
+  // The display, in its frame.
+  const D = P.display;
+  const [a0, a1] = D.a;
+  const f = D.frame;
+  k.box(a0, a1, -D.hd, D.hd, b1 - 0.002, b1 + D.out[0], dark);
+  k.box(
+    a0 + f,
+    a1 - f,
+    f - D.hd,
+    D.hd - f,
+    b1 - 0.001,
+    b1 + D.out[1],
+    s.signal(DISPLAY_RED),
+  );
+  // The dial, leaning back with the edge it sits on, ribbed round its side.
+  const K = P.dial;
+  const dial = kitAt({
+    origin: [ORIGIN.along[0] * K.a, K.h, ORIGIN.along[2] * K.a],
+    along: [ORIGIN.along[0], K.lean, ORIGIN.along[2]],
+    inward: ORIGIN.inward,
+  });
+  dial.cylinder(0, 0, 0, K.up, K.r - 0.0015, K.ribs, dark);
+  for (let i = 0; i < K.ribs / 2; i++) {
+    const t = (Math.PI * i) / (K.ribs / 2);
+    const [x, y] = [Math.cos(t) * K.r, Math.sin(t) * K.r];
+    for (const side of [-1, 1])
+      dial.cylinder(side * x, side * y, 0, K.up - 0.0015, 0.0018, 3, dark);
+  }
+  // The stand: a foot and a slim post up into the body.
+  const S = P.stand;
+  const stand = s.tinted(PISTOL_STAND);
+  k.box(S.foot[0], S.foot[1], -S.hd, S.hd, 0, S.h, stand);
+  k.box(
+    S.post[0],
+    S.post[1],
+    -S.half,
+    S.half,
+    S.h - 0.001,
+    P.body.h[0] + 0.004,
+    stand,
   );
 };
 
