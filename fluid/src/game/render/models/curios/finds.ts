@@ -29,10 +29,11 @@
  *   front carrying `MARKS.reactorPlaque` in dark letters, cut into three
  *   lines at its spaces (`PLAQUE_LINES`) so it reads from a close view. On
  *   the plinth a black post holds the palm-sized reactor upright, facing
- *   `+d`: a deep dark housing, a grey metal ring, ten glowing wedge
- *   segments round a bright blue-white core disc. The core breathes in
+ *   `+d`: a deep dark housing, a steel ring, ten glowing wedge
+ *   segments with ten copper coils between them, and a blue-white core in
+ *   a steel collar; a steel plate with three bolts closes its back. The core breathes in
  *   group 0 and the segments in group 1 of the `breathe` bank. A lattice
- *   of twelve thin pale bars draws the glass box round it, since the
+ *   of twelve thin pale green bars draws the glass box round it, since the
  *   renderer draws no translucent surface.
  */
 
@@ -43,7 +44,13 @@ import type { Rgb } from "../../looks";
 import { discOutline, yawed, type KitAt } from "../common";
 import { MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
-import { curioHalf, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facet,
+  facetTint,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every curio in this file is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -393,15 +400,18 @@ const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
 const CASING: Rgb = [0.05, 0.05, 0.05];
 /** The plinth's top slab and the reactor's housing: black a shade lighter, so the edges read. */
 const CASING_TOP: Rgb = [0.11, 0.11, 0.12];
-/** The reactor's ring: a dark grey metal. */
-const REACTOR_RING: Rgb = [0.42, 0.43, 0.46];
-/** The core's bright blue-white. */
-const CORE: Rgb = [0.55, 0.8, 0.98];
-/** The segments: the core's blue, a little deeper. */
-const SEGMENT: Rgb = [0.4, 0.7, 0.95];
+/** The reactor's rings: a bright steel. */
+const REACTOR_RING: Rgb = [0.7, 0.72, 0.76];
+/** The coils' copper, and the dark gaps between their turns. */
+export const COPPER: Rgb = [0.78, 0.4, 0.2];
+const COPPER_GAP: Rgb = [0.3, 0.13, 0.06];
+/** The core's blue-white, below what burns out to plain white. */
+const CORE: Rgb = [0.34, 0.66, 0.84];
+/** The segments: the core's blue, deeper. */
+const SEGMENT: Rgb = [0.16, 0.5, 0.74];
 
 /** The glass lattice's pale tint: found by the tests, so no other part shares it. */
-export const GLASS_EDGE: Rgb = [0.8, 0.88, 0.92];
+export const GLASS_EDGE: Rgb = [0.62, 0.86, 0.8];
 /** The plaque's pale brass: found by the tests, so no other part shares it. */
 export const PLAQUE: Rgb = [0.75, 0.65, 0.4];
 /** The plaque's letters: a dark engraved brown on the brass. */
@@ -421,10 +431,13 @@ const PLAQUE_PX = 0.0033;
 const LINE_GAP = 1;
 /** The reactor's centre height and its ring's radius and tube. */
 const REACTOR_H = 0.14;
-const RING_R = 0.038;
-const RING_TUBE = 0.009;
+const RING_R = 0.0445;
+const RING_TUBE = 0.0065;
+/** The coils round the light: how many, and the band `[r0, r1]` they stand on. */
+const COILS = 10;
+const COIL_R = [0.0195, 0.0405] as const;
 /** The reactor's round housing behind its ring: its radius and its back, so it reads as deep as the original from the side. */
-const HOUSING_R = 0.042;
+const HOUSING_R = 0.047;
 const HOUSING_BACK = -0.024;
 /** The glass box's half width and its bars' side. */
 const GLASS_HALF = 0.075;
@@ -471,7 +484,7 @@ export const PLAQUE_LINES: readonly (readonly string[])[] = (() => {
   );
 })();
 
-const reactorCase: CurioRecipe = ({ k, s }) => {
+const reactorCase: CurioRecipe = ({ k, kitAt, s }) => {
   const { hw, hd, top } = curioHalf("reactor-case", 0);
   const casing = s.tinted(CASING);
   const casingTop = s.tinted(CASING_TOP);
@@ -528,31 +541,75 @@ const reactorCase: CurioRecipe = ({ k, s }) => {
     REACTOR_H,
     RING_R,
     RING_TUBE,
-    6,
+    5,
     16,
     s.tinted(REACTOR_RING),
     "inward",
   );
-  const segments = 10;
-  const step = (2 * Math.PI) / segments;
-  for (let i = 0; i < segments; i++) {
-    const t0 = i * step + step * 0.12;
-    const t1 = (i + 1) * step - step * 0.12;
-    const at = (r: number, t: number) =>
-      [r * Math.cos(t), REACTOR_H + r * Math.sin(t)] as const;
+  // Ten lit segments, and over the gaps between them ten copper coils,
+  // each with the dark gaps between its turns.
+  const step = (2 * Math.PI) / COILS;
+  const at = (r: number, t: number): [number, number] => [
+    r * Math.cos(t),
+    REACTOR_H + r * Math.sin(t),
+  ];
+  const wedge = (r0: number, r1: number, t0: number, t1: number) => [
+    at(r0, t0),
+    at(r1, t0),
+    at(r1, t1),
+    at(r0, t1),
+  ];
+  const [r0, r1] = COIL_R;
+  const gap = facetTint(s, COPPER_GAP);
+  for (let i = 0; i < COILS; i++) {
+    const t0 = (i + 0.25) * step;
     k.extrude(
-      [at(0.0225, t0), at(0.0305, t0), at(0.0305, t1), at(0.0225, t1)],
+      wedge(0.023, 0.0375, t0 - 0.02, t0 + step * 0.5 + 0.02),
       0.004,
-      0.01,
+      0.008,
       s.blink(SEGMENT, 1),
     );
+    const c0 = (i + 0.75) * step;
+    const c1 = c0 + step * 0.5;
+    k.extrude(wedge(r0, r1, c0, c1), 0.004, 0.0125, s.tinted(COPPER));
+    for (const f of [0.3, 0.62]) {
+      const r = r0 + f * (r1 - r0);
+      facet(
+        kitAt,
+        wedge(r, r + 0.0018, c0, c1).map(([a, h]): Point => [a, 0.013, h]),
+        [0, 0, REACTOR_H],
+        gap,
+      );
+    }
   }
+  // The core in its steel collar.
+  const steel = s.tinted(REACTOR_RING);
+  k.extrude(discOutline(0, REACTOR_H, 0.0185, 14), 0.004, 0.0115, steel);
   k.extrude(
-    discOutline(0, REACTOR_H, 0.018, 12),
-    0.004,
-    0.012,
+    discOutline(0, REACTOR_H, 0.0145, 14),
+    0.0115,
+    0.0135,
     s.blink(CORE, 0),
   );
+  // The back: a steel plate with a dark hub and three bolts.
+  const rear = kitAt(yawed(ORIGIN, 0, 0, Math.PI));
+  const back = -HOUSING_BACK;
+  rear.extrude(discOutline(0, REACTOR_H, 0.034, 16), back, back + 0.003, steel);
+  rear.extrude(
+    discOutline(0, REACTOR_H, 0.015, 10),
+    back + 0.003,
+    back + 0.006,
+    casingTop,
+  );
+  for (let i = 0; i < 3; i++) {
+    const [a, h] = at(0.025, Math.PI / 2 + (i * 2 * Math.PI) / 3);
+    rear.extrude(
+      discOutline(a, h, 0.0035, 5),
+      back + 0.003,
+      back + 0.005,
+      casing,
+    );
+  }
   // The glass box: twelve thin pale bars on its edges.
   const glass = s.tinted(GLASS_EDGE);
   const g = GLASS_HALF;
