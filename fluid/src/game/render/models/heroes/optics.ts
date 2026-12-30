@@ -43,7 +43,6 @@ import {
 } from "../common";
 import { MARKS } from "../marks";
 import {
-  ALUMINIUM,
   heroHalf,
   STATUS_AMBER,
   STATUS_GREEN,
@@ -79,30 +78,27 @@ const SIGNAL_RED: Rgb = [1.0, 0.1, 0.06];
 /** The slab's finish: a flat matte black (lit, so it still takes a faint edge). */
 const SLAB_BLACK: Rgb = [0.02, 0.02, 0.02];
 
-/**
- * The eye panel's face: a warm brushed metal, champagne rather than
- * steel, drawn on the metal layer so its grain shows.
- */
-const FACEPLATE_CHAMPAGNE: Rgb = [0.75, 0.7, 0.6];
+/** The eye panel's body, its frame, the ring round its eye and its grille: a bright brushed metal. */
+const FACEPLATE_SILVER: Rgb = [0.74, 0.76, 0.79];
 
-/** The eye panel's round bezel, name badge and grille backing: a deep black. */
+/** The dark red glass round the bright middle of its eye. */
+const GLASS_RED: Rgb = [0.3, 0.02, 0.018];
+
+/** The eye panel's face, round bezel, name badge and grille backing: a deep black. */
 const BEZEL_BLACK: Rgb = [0.05, 0.05, 0.055];
-
-/** The eye panel's grille slats: a plain brushed aluminium. */
-const GRILLE_GREY: Rgb = ALUMINIUM;
 
 /** The small bright dot in the middle of the eye panel's lens. */
 const LENS_YELLOW: Rgb = [1.0, 0.85, 0.25];
 
 /**
- * The blue field on the right of the eye panel's name badge, under the
- * badge's second word (`MARKS.panelName`).
+ * The blue field on the left of the eye panel's name badge, under the
+ * badge's first word (`MARKS.panelName`).
  */
 export const BADGE_BLUE: Rgb = [0.16, 0.32, 0.72];
 
 /**
  * The eye panel's badge letters: a warm white, both words in it, the first
- * on the badge's black and the second on its blue field (2.6f C13). No
+ * on the badge's blue field and the second on its black (2.6f C13). No
  * other part of the panel wears it, so a test can count the letters.
  */
 export const BADGE_INK: Rgb = [0.94, 0.93, 0.88];
@@ -678,7 +674,9 @@ const blackSlab: HeroRecipe = ({ k, s, variant, kind }) => {
  */
 const EYE_PANEL = {
   half: 0.058,
+  body: 0.022,
   depth: 0.03,
+  frame: { wide: 0.006, front: 0.036, sill: 1.533 },
   bottom: 1.454,
   bevel: 0.003,
   badge: {
@@ -686,7 +684,7 @@ const EYE_PANEL = {
     h0: 1.766,
     h1: 1.788,
     depth: 0.003,
-    blue: [-0.008, 0.043],
+    blue: [-0.043, -0.002],
     lift: 0.001,
     inset: 0.003,
     margin: 0.0025,
@@ -695,7 +693,9 @@ const EYE_PANEL = {
   eye: {
     h: 1.6,
     bezelR: 0.053,
-    bezel: 0.006,
+    ring: 0.007,
+    bezelIn: 0.046,
+    bezel: 0.009,
     r: 0.037,
     tube: 0.0055,
     domeR: 0.022,
@@ -711,7 +711,7 @@ const EYE_PANEL = {
     slats: 7,
     first: 1.4625,
     pitch: 0.0095,
-    slat: 0.005,
+    slat: 0.0062,
     slatDepth: 0.002,
     slatInset: 0.003,
   },
@@ -719,36 +719,51 @@ const EYE_PANEL = {
 
 /**
  * The eye panel, flush on its wall at the original's true size: a small
- * portrait faceplate of warm brushed metal (d 0 to 0.03, h 1.454 to the
- * top, 0.116 m wide), and on it, from the top down:
- * - a black name badge with a blue field on its right half, its two words
+ * portrait plate (d 0 to 0.03, h 1.454 to the top, 0.116 m wide), black in
+ * a thin frame of brushed silver, and on it, from the top down:
+ * - a black name badge with a blue field on its left half, its two words
  *   (`MARKS.panelName`) split between them as the original splits them:
- *   the first on the black, the second on the blue, both in `BADGE_INK`
- *   2.5 mm proud of their field (`badge.ink`) and at the one pixel size the
- *   blue field allows the second, so the two read at the same height;
- * - the eye at standing eye height (h 1.6): a black round bezel disc, a
- *   red `lens` (r 0.037, on a thinner ring than `BEZEL_MIN` so it fits
- *   the plate as the original's does), a smaller red dome standing out of
- *   the lens like a fisheye's glass, and a small yellow dot at its very
- *   middle, all in blink group 0 so the whole eye breathes as one;
- * - a speaker grille of seven aluminium slats on a black backing at the
- *   foot of the plate.
+ *   the first on the blue, the second on the black, both in `BADGE_INK`
+ *   2.5 mm proud of their field (`badge.ink`) and at one pixel size, so the two read at the same height;
+ * - the eye at standing eye height (h 1.6): a silver ring round a black
+ *   bezel, a `lens` of dark red glass (r 0.037, on a thinner ring than
+ *   `BEZEL_MIN` so it fits the plate as the original's does), a smaller
+ *   bright red dome standing out of its middle, and a small yellow dot at
+ *   its very middle, all in blink group 0 so the whole eye breathes as one;
+ * - under a silver sill a speaker grille of seven silver slats on a black
+ *   backing.
  */
 const eyePanel: HeroRecipe = ({ k, s, variant, kind }) => {
   const P = EYE_PANEL;
   const { top } = heroHalf(kind, variant);
   const face = P.depth;
   const black = s.tinted(BEZEL_BLACK);
-  k.bevelBox(
-    -P.half,
-    P.half,
-    0,
+  const silver = s.tinted(FACEPLATE_SILVER, LAYER.metal);
+  k.bevelBox(-P.half, P.half, 0, P.body, P.bottom, top, P.bevel, silver);
+  // The black face, and the silver frame and sill standing round it.
+  const F = P.frame;
+  const inner = P.half - F.wide;
+  k.box(
+    -inner,
+    inner,
+    P.body - 0.004,
     face,
-    P.bottom,
-    top,
-    P.bevel,
-    s.tinted(FACEPLATE_CHAMPAGNE, LAYER.metal),
+    P.bottom + F.wide,
+    top - F.wide,
+    black,
   );
+  for (const side of [-1, 1] as const)
+    k.box(
+      side * inner,
+      side * P.half,
+      P.body - 0.004,
+      F.front,
+      P.bottom + F.wide,
+      top - F.wide,
+      silver,
+    );
+  for (const h of [P.bottom, F.sill, top - F.wide])
+    k.box(-P.half, P.half, P.body - 0.004, F.front, h, h + F.wide, silver);
   const b = P.badge;
   const [blue0, blue1] = b.blue;
   k.box(-b.half, b.half, face, face + b.depth, b.h0, b.h1, black);
@@ -761,40 +776,40 @@ const eyePanel: HeroRecipe = ({ k, s, variant, kind }) => {
     b.h1 - b.inset,
     s.tinted(BADGE_BLUE),
   );
-  // The badge's words: the second fitted into the blue field less its
-  // margin, the first on the black left of it at the same pixel size,
+  // The badge's words: both at the one pixel size that fits the first
+  // into the blue field and the second on the black right of it,
   // both centred on the badge's height.
   const [first = "", second = ""] = MARKS.panelName;
   const ink = s.tinted(BADGE_INK);
   const mid = (b.h0 + b.h1) / 2;
-  const { px } = fit(
-    textRows(second),
-    blue0 + b.margin,
-    blue1 - b.margin,
-    b.h0 + b.inset,
-    b.h1 - b.inset,
+  const wide = (word: string, a0: number, a1: number) =>
+    fit(textRows(word), a0, a1, b.h0 + b.inset, b.h1 - b.inset).px;
+  const px = Math.min(
+    wide(first, blue0 + b.margin, blue1 - b.margin),
+    wide(second, blue1 + 0.001, b.half - 0.001),
   );
   markLines(
     k,
-    second,
+    first,
     [blue0 + b.margin, blue1 - b.margin, mid - 2.5 * px, mid + 2.5 * px],
     face + b.depth + b.lift + b.ink,
     ink,
   );
-  const blackMid = (-b.half + blue0) / 2;
-  const half = ((textRows(first)[0]?.length ?? 0) * px) / 2;
+  const blackMid = (blue1 + b.half) / 2;
+  const half = ((textRows(second)[0]?.length ?? 0) * px) / 2;
   markLines(
     k,
-    first,
+    second,
     [blackMid - half, blackMid + half, mid - 2.5 * px, mid + 2.5 * px],
     face + b.depth + b.ink,
     ink,
   );
-  // The eye: the bezel disc, the lens seated on it, the dome and the dot.
+  // The eye: the silver ring, the bezel disc in it, the lens seated on it, the dome and the dot.
   const e = P.eye;
   const front = face + e.bezel;
-  k.extrude(discOutline(0, e.h, e.bezelR, 16), face, front, black);
-  lens(k, s, 0, front + e.tube, e.h, e.r, SIGNAL_RED, 0, "front", e.tube);
+  k.extrude(discOutline(0, e.h, e.bezelR, 24), P.body, face + e.ring, silver);
+  k.extrude(discOutline(0, e.h, e.bezelIn, 24), face, front, black);
+  lens(k, s, 0, front + e.tube, e.h, e.r, GLASS_RED, 0, "front", e.tube);
   k.extrude(
     discOutline(0, e.h, e.domeR, LENS_SIDES),
     front,
@@ -808,7 +823,7 @@ const eyePanel: HeroRecipe = ({ k, s, variant, kind }) => {
     s.blink(LENS_YELLOW, 0),
   );
   const g = P.grille;
-  const slat = s.tinted(GRILLE_GREY, LAYER.metal);
+  const slat = silver;
   k.box(-g.half, g.half, face, face + g.back, g.h0, g.h1, black);
   for (let i = 0; i < g.slats; i++) {
     const h = g.first + i * g.pitch;

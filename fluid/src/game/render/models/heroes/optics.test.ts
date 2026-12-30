@@ -9,7 +9,7 @@
  * lens, the photo console's cross lies over its photograph, and the laser desk's
  * laser stands on the floor behind its stool and fires into the sitter's
  * back (0.25.1). The marks: the eye panel's two words on its badge, the
- * first on the black and the last on the blue field, the photo console's
+ * first on the blue field and the last on the black, the photo console's
  * wordmark on the plate under its tube, and the laser desk
  * terminal's two blue lines and its boxed mark on its screen.
  */
@@ -492,15 +492,15 @@ describe("optics hero models", () => {
     expect(badge.length).toBeGreaterThan(0);
     for (const p of ink)
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
-    // The last word sits on the blue field.
-    const last = MARKS.panelName.at(-1) ?? "";
+    // The first word sits on the blue field.
+    const first = MARKS.panelName.at(0) ?? "";
     const onBlue = ink.filter((p) =>
-      local(p).every((q) => q[0] >= Math.min(...badge.map((b) => b[0])) - 1e-6),
+      local(p).every((q) => q[0] <= Math.max(...badge.map((b) => b[0])) + 1e-6),
     );
-    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(last));
+    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(first));
   });
 
-  it("sets the first word on the black and the last inside the blue field, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
+  it("sets the first word inside the blue field and the last on the black, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
     // Mutation caught: both words on the blue, a word off the badge, the
     // ink sunk into or floating off its field, or the two words at two
     // different sizes.
@@ -523,10 +523,10 @@ describe("optics hero models", () => {
       local(p).every((q) => inside(q, b0, b1, c0, c1)),
     );
     const onBlack = ink.filter((p) =>
-      local(p).every((q) => inside(q, BADGE.a0, b0, BADGE.h0, BADGE.h1)),
+      local(p).every((q) => inside(q, b1, BADGE.a1, BADGE.h0, BADGE.h1)),
     );
-    expect(onBlue).toHaveLength(runsOfLines(last));
-    expect(onBlack).toHaveLength(runsOfLines(first));
+    expect(onBlue).toHaveLength(runsOfLines(first));
+    expect(onBlack).toHaveLength(runsOfLines(last));
     for (const p of onBlack)
       for (const q of local(p))
         expect(q[1]).toBeCloseTo(BADGE.front + BADGE_INK_LIFT, 9);

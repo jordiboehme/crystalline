@@ -90,7 +90,7 @@ export const MARKS = {
   /** The six numbers of the lottery ticket (`curios/office.ts`) and of the wall scribble and the door plate (`decals.ts`), each set on its own (0.25.1 D-2). */
   numbers: ["4", "8", "15", "16", "23", "42"],
 
-  /** The eye panel's badge: two separate fields, not one block, "HAL" on the panel's own dark trim and "9000" on a blue field. */
+  /** The eye panel's badge: two separate fields, not one block, "HAL" on a blue field and "9000" on the badge's black. */
   panelName: ["HAL", "9000"],
   /** The photo console's small wordmark plate, below the screen. */
   deskBadge: "esper",
