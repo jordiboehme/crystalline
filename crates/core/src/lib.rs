@@ -40,6 +40,7 @@ pub mod kind;
 pub mod layout;
 pub mod line_endings;
 pub mod linked;
+mod lock_file;
 pub mod log_format;
 pub mod log_limit;
 pub mod manifest;

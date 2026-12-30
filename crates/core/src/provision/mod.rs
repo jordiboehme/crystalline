@@ -186,9 +186,6 @@ const LIST_RECORD_THROTTLE_SECONDS: i64 = 60;
 /// from a wrong clock and is written again.
 const LIST_RECORD_FUTURE_SECONDS: i64 = 86_400;
 
-/// How often [`lock_install_receipt`] tries the lock while it waits.
-const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
-
 /// Take the lock every install receipt writer shares: `installs.json.lock`
 /// beside `install_receipt`, created when missing and never truncated.
 /// Tries once, then every 10 ms until `wait` has passed; `Ok(None)` when
@@ -227,24 +224,7 @@ fn lock_install_receipt_in(
     {
         std::fs::create_dir_all(parent)?;
     }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)?;
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(e),
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(LOCK_POLL.min(deadline - now));
-    }
+    crate::lock_file::lock_file(&lock_path, wait)
 }
 
 /// The user-scope row of `kind` in a parsed receipt.

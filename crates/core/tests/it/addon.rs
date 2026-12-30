@@ -6,9 +6,9 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use crystalline_core::addon::{
-    ADDON_VERSION, AddonError, AddonState, FileProblem, PinnedFile, addon_dir, addon_root, inspect,
-    inspect_with, install_from_zip, install_from_zip_with, installed_from, remove,
-    remove_other_versions,
+    ADDON_VERSION, AddonError, AddonState, FileProblem, PinnedFile, addon_asset_name, addon_dir,
+    addon_root, examine, examine_with, inspect, inspect_with, install_from_zip,
+    install_from_zip_with, installed_from, pinned_files, remove, remove_other_versions,
 };
 use crystalline_core::update::Sha256Digest;
 use zip::write::SimpleFileOptions;
@@ -272,6 +272,44 @@ fn every_change_to_the_folder_is_damage_and_an_install_repairs_it() {
 }
 
 #[test]
+fn an_examination_names_every_file() {
+    let state = tempfile::tempdir().unwrap();
+    let files = |state: &Path| {
+        examine_with(&table(), state)
+            .files
+            .into_iter()
+            .map(|file| (file.name, file.problem))
+            .collect::<Vec<_>>()
+    };
+    assert!(files(state.path()).is_empty());
+    let dir = install(&good_zip(), state.path()).unwrap();
+    assert_eq!(
+        files(state.path()),
+        FILES.map(|(name, _)| (name.to_string(), None))
+    );
+
+    std::fs::write(dir.join("plugin.dll"), "changed").unwrap();
+    std::fs::remove_file(dir.join("LICENSE.txt")).unwrap();
+    std::fs::write(dir.join("dxgi.dll"), "x").unwrap();
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let found = examine_with(&table(), state.path());
+    assert_eq!(found.state, damaged("dxgi.dll", FileProblem::Foreign));
+    assert_eq!(found.state, look(state.path()));
+    assert_eq!(
+        files(state.path()),
+        [
+            ("dxgi.dll", Some(FileProblem::Foreign)),
+            ("onnxruntime.dll", None),
+            ("plugin.dll", Some(FileProblem::WrongSize)),
+            ("LICENSE.txt", Some(FileProblem::Missing)),
+        ]
+        .map(|(name, problem)| (name.to_string(), problem))
+    );
+    // The real table goes the same way.
+    assert_eq!(examine(state.path()).files.len(), 2 + pinned_files().len());
+}
+
+#[test]
 fn a_plain_note_in_the_folder_is_no_damage() {
     let state = tempfile::tempdir().unwrap();
     let dir = install(&good_zip(), state.path()).unwrap();
@@ -322,6 +360,53 @@ fn a_file_that_cannot_be_read_is_reported() {
             if file == ADDON_VERSION),
         "{found:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_that_cannot_be_listed_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().unwrap();
+    let root = addon_root(state.path());
+    std::fs::create_dir_all(root.join("older")).unwrap();
+    // Its entries can be opened by name, but not listed.
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o100)).unwrap();
+    let listed = std::fs::read_dir(&root).is_ok();
+    let found = look(state.path());
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if listed {
+        return; // root lists everything
+    }
+    assert!(
+        matches!(&found, AddonState::Damaged { file, problem: FileProblem::Unreadable(_) }
+            if file == "gpu"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_lock_file_that_cannot_be_opened_is_named() {
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(addon_root(state.path())).unwrap();
+    std::fs::create_dir(state.path().join("addons").join(".gpu.lock")).unwrap();
+    let err = install(&good_zip(), state.path()).unwrap_err();
+    assert!(err.to_string().contains(".gpu.lock"), "{err}");
+    let err = remove(state.path()).unwrap_err();
+    assert!(err.to_string().contains(".gpu.lock"), "{err}");
+}
+
+#[test]
+fn a_refused_zip_says_what_to_do() {
+    let other = manifest("ort9.9.9-webgpu9.9.9");
+    let asset = addon_asset_name(env!("CARGO_PKG_VERSION"));
+    for zip in [
+        b"not a zip".to_vec(),
+        zip_with(&[("manifest.json", &other)]),
+        zip_with(&[("plugin.dll", b"bad")]),
+    ] {
+        let said = refused(&zip).to_string();
+        assert!(said.contains(&asset), "{said}");
+    }
 }
 
 #[test]
@@ -461,14 +546,24 @@ fn a_zip_bomb_is_refused_by_its_size_and_by_a_size_it_lies_about() {
     for name in ["plugin.dll", "manifest.json"] {
         let zip = zip_with(&[(name, &bomb)]);
         assert!(zip.len() < 100_000, "it is packed small");
-        refused(&zip);
         // The headers now claim the pinned size, or a small manifest.
         let lying = patched(
-            zip,
+            zip.clone(),
             &(bomb.len() as u32).to_le_bytes(),
             &(PLUGIN.len() as u32).to_le_bytes(),
         );
-        refused(&lying);
+        assert_ne!(zip, lying);
+        let err = refused(&zip);
+        assert!(
+            matches!(&err, AddonError::BadFile { file, problem: FileProblem::WrongSize } if file == name),
+            "{err}"
+        );
+        // Here the zip reader stops first, at the size the zip declares.
+        let err = refused(&lying);
+        assert!(
+            matches!(&err, AddonError::BadZip(why) if why.starts_with(name)),
+            "{err}"
+        );
     }
 }
 
@@ -584,6 +679,16 @@ fn remove_other_versions_keeps_the_current_folder() {
     remove_other_versions(state.path());
     assert!(!older.exists());
     assert_eq!(look(state.path()), AddonState::Ready { dir });
+}
+
+/// Windows folders ignore case, so another case is still the current folder.
+#[test]
+fn remove_other_versions_keeps_the_current_folder_in_another_case() {
+    let state = tempfile::tempdir().unwrap();
+    let shouted = addon_root(state.path()).join(ADDON_VERSION.to_uppercase());
+    std::fs::create_dir_all(&shouted).unwrap();
+    remove_other_versions(state.path());
+    assert!(shouted.is_dir());
 }
 
 #[cfg(unix)]

@@ -24,17 +24,23 @@
 //! The two dot folders are made only under the lock, and the system drops the
 //! lock when its holder dies. So whoever holds the lock knows that every dot
 //! folder it finds was left by a run that died, and removes it.
+//!
+//! `addons/gpu` and everything below it must be real: a link there is damage.
+//! `addons` itself, like the state folder, may be a link, for somebody who
+//! keeps it on another drive.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::config::write_fence;
+use crate::lock_file::lock_file;
 use crate::update::Sha256Digest;
+use crate::update::verify::printable;
 
 /// The version of the add-on this build works with, the one `pins.txt`
 /// names. It changes when a pinned package does, not with every release.
@@ -138,13 +144,14 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// The file in an installed folder that holds the sha256 of its zip.
 const INSTALLED_FROM: &str = "installed-from";
 
+/// The name of the add-on's own folder.
+const ROOT_NAME: &str = "gpu";
 const LOCK_FILE: &str = ".gpu.lock";
 const STAGING_PREFIX: &str = ".staging-";
 const OLD_PREFIX: &str = ".old-";
 
 /// How long an install or a removal waits for another one to end.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
-const LOCK_POLL: Duration = Duration::from_millis(50);
 
 /// What [`inspect`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,21 +201,46 @@ pub enum FileProblem {
     Unreadable(String),
 }
 
+/// One file of the installed add-on, as [`examine`] found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCheck {
+    /// Its name.
+    pub name: String,
+    /// What is wrong with it, `None` when it is good.
+    pub problem: Option<FileProblem>,
+}
+
+/// What [`examine`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Examination {
+    /// The state of the add-on as a whole.
+    pub state: AddonState,
+    /// Every file that does not belong there, then every pinned file. Empty
+    /// when this version has no folder that can be read.
+    pub files: Vec<FileCheck>,
+}
+
 /// Why an add-on zip was not installed. What was installed before is then
-/// still there, unchanged.
+/// still there. Only when the system refuses to replace a damaged folder and
+/// then to give it its name back, no folder has the name; the next install
+/// cleans up.
 #[derive(Debug, thiserror::Error)]
 pub enum AddonError {
     /// The bytes are not a zip this can read.
-    #[error("the file is not a usable add-on zip: {0}")]
+    #[error("the file is not a usable add-on zip: {0}. Download {asset} again", asset = own_asset())]
     BadZip(String),
     /// The zip holds the add-on for another Crystalline version.
-    #[error("the zip holds the add-on {found}, this version of Crystalline needs {ADDON_VERSION}")]
+    #[error(
+        "the zip holds the add-on {found}, this version of Crystalline needs {ADDON_VERSION}. \
+         Download {asset}",
+        asset = own_asset()
+    )]
     OtherVersion {
         /// The version its manifest names, made safe to print.
         found: String,
     },
     /// A file of the zip is not what the compiled-in table asks for.
-    #[error("the add-on zip was refused: {file} {problem}")]
+    #[error("the add-on zip was refused: {file} {problem}. Download {asset} again", asset = own_asset())]
     BadFile {
         /// Its name, made safe to print.
         file: String,
@@ -218,12 +250,23 @@ pub enum AddonError {
     /// Another process installs or removes the add-on.
     #[error("another process is installing or removing the add-on, try again when it is done")]
     Busy,
-    /// The installed files are damaged and loaded by a program, so they
-    /// cannot be replaced.
-    #[error("{} is in use by a running program, stop Crystalline and try again", .0.display())]
-    InUse(PathBuf),
-    /// A file or folder could not be written.
-    #[error("the add-on could not be written to {}: {source}", path.display())]
+    /// Installed files cannot be replaced or removed, because a program has
+    /// one of them loaded or open.
+    #[error(
+        "{} is in use: stop Crystalline, close every program and terminal that has the folder \
+         open, and try again{}",
+        path.display(),
+        in_brackets(reason)
+    )]
+    InUse {
+        /// The file or folder.
+        path: PathBuf,
+        /// The system's reason, when it gave one. "Access is denied" can also
+        /// mean that this account may not change the folder.
+        reason: Option<String>,
+    },
+    /// A file or folder could not be written, moved or removed.
+    #[error("the add-on could not be changed at {}: {source}", path.display())]
     Io {
         /// The file or folder.
         path: PathBuf,
@@ -232,9 +275,49 @@ pub enum AddonError {
     },
 }
 
+impl AddonError {
+    /// The error for a failed change to what is installed at `path`.
+    fn at(path: &Path, err: io::Error) -> Self {
+        let path = path.to_path_buf();
+        if is_in_use(&err) {
+            Self::InUse {
+                path,
+                reason: Some(err.to_string()),
+            }
+        } else {
+            Self::Io { path, source: err }
+        }
+    }
+
+    /// This error with its text as an [`io::Error`] of the fitting kind.
+    fn into_io(self) -> io::Error {
+        let kind = match &self {
+            Self::Busy => io::ErrorKind::WouldBlock,
+            Self::InUse { .. } => io::ErrorKind::ResourceBusy,
+            Self::Io { source, .. } => source.kind(),
+            Self::BadZip(_) | Self::OtherVersion { .. } | Self::BadFile { .. } => {
+                io::ErrorKind::InvalidData
+            }
+        };
+        io::Error::new(kind, self.to_string())
+    }
+}
+
+/// The add-on's release asset for this version of Crystalline.
+fn own_asset() -> String {
+    addon_asset_name(env!("CARGO_PKG_VERSION"))
+}
+
+fn in_brackets(reason: &Option<String>) -> String {
+    reason
+        .as_ref()
+        .map(|reason| format!(" ({reason})"))
+        .unwrap_or_default()
+}
+
 /// The folder of the add-on, which holds one folder for each version.
 pub fn addon_root(state_dir: &Path) -> PathBuf {
-    state_dir.join("addons").join("gpu")
+    state_dir.join("addons").join(ROOT_NAME)
 }
 
 /// The folder of the add-on version this build works with.
@@ -245,31 +328,61 @@ pub fn addon_dir(state_dir: &Path) -> PathBuf {
 /// Checks the installed add-on against the compiled-in table, every byte of
 /// every file. It never fails: whatever cannot be read is a problem in the
 /// answer.
+///
+/// One call reads about 53 MB, so it does not belong on an async thread or
+/// into the answer to a status request. The answer is true for the moment of
+/// the call only, and the files can change after it: ask directly before
+/// loading them, and never load on an older answer.
 pub fn inspect(state_dir: &Path) -> AddonState {
-    inspect_with(pinned_files(), state_dir)
+    examine(state_dir).state
 }
 
-/// [`inspect`] against another table, for tests.
-#[doc(hidden)]
+/// [`inspect`] with every single file beside the state, at the same cost.
+pub fn examine(state_dir: &Path) -> Examination {
+    examine_in(pinned_files(), state_dir)
+}
+
+/// [`examine`] against another table.
+#[cfg(any(test, feature = "testing"))]
+pub fn examine_with(table: &[PinnedFile], state_dir: &Path) -> Examination {
+    examine_in(table, state_dir)
+}
+
+/// [`inspect`] against another table.
+#[cfg(any(test, feature = "testing"))]
 pub fn inspect_with(table: &[PinnedFile], state_dir: &Path) -> AddonState {
+    examine_in(table, state_dir).state
+}
+
+fn examine_in(table: &[PinnedFile], state_dir: &Path) -> Examination {
+    let without_files = |state| Examination {
+        state,
+        files: Vec::new(),
+    };
+    let damaged = |file: &str, problem| AddonState::Damaged {
+        file: file.to_string(),
+        problem,
+    };
     let root = addon_root(state_dir);
     let dir = addon_dir(state_dir);
-    for (path, name) in [(&root, "gpu"), (&dir, ADDON_VERSION)] {
+    for (path, name) in [(&root, ROOT_NAME), (&dir, ADDON_VERSION)] {
         let problem = match Kind::of(path) {
             Ok(Kind::Folder) => continue,
-            Ok(Kind::Nothing) => return other_versions(&root),
+            Ok(Kind::Nothing) => return without_files(other_versions(&root)),
             Ok(Kind::File | Kind::Other) => FileProblem::Foreign,
             Err(err) => unreadable(&err),
         };
-        return AddonState::Damaged {
-            file: name.to_string(),
-            problem,
-        };
+        return without_files(damaged(name, problem));
     }
-    match check_folder(table, &dir) {
-        Ok(()) => AddonState::Ready { dir },
-        Err((file, problem)) => AddonState::Damaged { file, problem },
-    }
+    let files = match check_folder(table, &dir) {
+        Ok(files) => files,
+        Err(err) => return without_files(damaged(ADDON_VERSION, unreadable(&err))),
+    };
+    let state = match first_problem(&files) {
+        Some((file, problem)) => damaged(file, problem.clone()),
+        None => AddonState::Ready { dir },
+    };
+    Examination { state, files }
 }
 
 /// The sha256 of the zip the installed add-on of this version came from.
@@ -299,48 +412,71 @@ pub fn installed_from(state_dir: &Path) -> Option<Sha256Digest> {
 /// half an add-on under the final name. A folder that is ready stays as it
 /// is, and a damaged one is replaced.
 pub fn install_from_zip(zip_bytes: &[u8], state_dir: &Path) -> Result<PathBuf, AddonError> {
-    install_from_zip_with(pinned_files(), zip_bytes, state_dir)
+    install(pinned_files(), zip_bytes, state_dir, &Host::real())
 }
 
-/// [`install_from_zip`] against another table, for tests.
-#[doc(hidden)]
+/// [`install_from_zip`] against another table.
+#[cfg(any(test, feature = "testing"))]
 pub fn install_from_zip_with(
     table: &[PinnedFile],
     zip_bytes: &[u8],
     state_dir: &Path,
 ) -> Result<PathBuf, AddonError> {
-    install(table, zip_bytes, state_dir, LOCK_WAIT, &file_in_use)
+    install(table, zip_bytes, state_dir, &Host::real())
 }
 
-/// Removes every version of the add-on; `false` when there was nothing. A
-/// file that a program has loaded cannot be deleted on Windows: then this is
-/// an [`io::ErrorKind::ResourceBusy`] error and nothing was removed.
+/// Removes every version of the add-on; `false` when there was nothing.
+///
+/// Windows does not delete a file that a program has loaded, nor move a
+/// folder that one has open. Then this is an [`io::ErrorKind::ResourceBusy`]
+/// error that names the place, and the add-on is still there as it was. When
+/// a file is taken only after the folders were moved aside, the error is the
+/// same, the add-on is gone, and the next call removes the rest. Every error
+/// names the path it is about.
 pub fn remove(state_dir: &Path) -> io::Result<bool> {
-    remove_all(state_dir, LOCK_WAIT, &file_in_use)
+    remove_all(state_dir, &Host::real()).map_err(AddonError::into_io)
 }
 
 /// Removes the folders of other add-on versions and what a run that died
 /// left behind. Best effort: a folder in use stays for the next time, and
 /// nothing happens while another process installs or removes the add-on.
-pub fn remove_other_versions(state_dir: &Path) {
-    remove_others(state_dir, &file_in_use);
+/// Returns the names of the other versions that are still there, sorted.
+pub fn remove_other_versions(state_dir: &Path) -> Vec<String> {
+    remove_others(state_dir, &Host::real())
 }
 
-/// Finds a file under a folder that cannot be deleted now because a program
-/// has it loaded.
-type InUse<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+/// What the tests replace: the parts where Windows behaves in a way no other
+/// system does.
+struct Host<'a> {
+    /// How long to wait for the lock.
+    wait: Duration,
+    /// Finds a file under a folder that cannot be deleted now because a
+    /// program has it loaded.
+    in_use: &'a dyn Fn(&Path) -> Option<PathBuf>,
+    /// Moves a folder.
+    rename: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
+}
+
+impl Host<'static> {
+    fn real() -> Self {
+        Self {
+            wait: LOCK_WAIT,
+            in_use: &file_in_use,
+            rename: &rename,
+        }
+    }
+}
 
 fn install(
     table: &[PinnedFile],
     zip_bytes: &[u8],
     state_dir: &Path,
-    wait: Duration,
-    in_use: InUse<'_>,
+    host: &Host<'_>,
 ) -> Result<PathBuf, AddonError> {
     // Everything that can be said without unpacking comes first.
     let mut zip = open_zip(table, zip_bytes)?;
     let dir = addon_dir(state_dir);
-    let ready = || matches!(inspect_with(table, state_dir), AddonState::Ready { .. });
+    let ready = || matches!(examine_in(table, state_dir).state, AddonState::Ready { .. });
     if ready() {
         return Ok(dir);
     }
@@ -356,9 +492,7 @@ fn install(
     crate::owner_only::ensure_private_dir(state_dir).map_err(io_at(state_dir))?;
     let addons = root.parent().unwrap_or(state_dir);
     std::fs::create_dir_all(addons).map_err(io_at(addons))?;
-    let _lock = take_lock(&root, wait)
-        .map_err(io_at(&root))?
-        .ok_or(AddonError::Busy)?;
+    let _lock = take_lock(&root, host.wait)?;
     // The process that held the lock may have installed it.
     if ready() {
         return Ok(dir);
@@ -366,7 +500,7 @@ fn install(
 
     if !matches!(Kind::of(&root), Ok(Kind::Folder | Kind::Nothing)) {
         // A file or a link in place of our folder.
-        delete(&root).map_err(io_at(&root))?;
+        delete(&root).map_err(|err| AddonError::at(&root, err))?;
     }
     crate::owner_only::ensure_private_dir(&root).map_err(io_at(&root))?;
     remove_leftovers(&root);
@@ -385,97 +519,102 @@ fn install(
         })
         .map_err(io_at(&from))?;
     // Once more from the disk: a virus scanner may have taken a file away.
-    check_folder(table, &staging.0).map_err(|(file, problem)| AddonError::Io {
-        path: staging.0.join(&file),
-        source: io::Error::other(format!("the file just written {problem}")),
-    })?;
+    let written = check_folder(table, &staging.0).map_err(io_at(&staging.0))?;
+    if let Some((file, problem)) = first_problem(&written) {
+        return Err(AddonError::Io {
+            path: staging.0.join(file),
+            source: io::Error::other(format!("the file just written {problem}")),
+        });
+    }
     sync_folder(&staging.0);
 
     if matches!(Kind::of(&dir), Ok(Kind::Folder))
-        && let Some(file) = in_use(&dir)
+        && let Some(path) = (host.in_use)(&dir)
     {
-        return Err(AddonError::InUse(file));
+        return Err(AddonError::InUse { path, reason: None });
     }
-    put_in_place(&staging.0, &dir, &rename).map_err(|err| {
-        if is_in_use(&err) {
-            AddonError::InUse(dir.clone())
-        } else {
-            io_at(&dir)(err)
-        }
-    })?;
+    put_in_place(&staging.0, &dir, host.rename).map_err(|err| AddonError::at(&dir, err))?;
     sync_folder(&root);
     Ok(dir)
 }
 
-fn remove_all(state_dir: &Path, wait: Duration, in_use: InUse<'_>) -> io::Result<bool> {
+fn remove_all(state_dir: &Path, host: &Host<'_>) -> Result<bool, AddonError> {
     let root = addon_root(state_dir);
-    if Kind::of(&root)? == Kind::Nothing {
+    let at_root = |err| AddonError::at(&root, err);
+    if Kind::of(&root).map_err(at_root)? == Kind::Nothing {
         return Ok(false);
     }
-    write_fence::check_io(write_fence::fence(), &root)?;
-    let Some(_lock) = take_lock(&root, wait)? else {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            AddonError::Busy.to_string(),
-        ));
-    };
-    match Kind::of(&root)? {
+    write_fence::check_io(write_fence::fence(), &root).map_err(at_root)?;
+    let _lock = take_lock(&root, host.wait)?;
+    match Kind::of(&root).map_err(at_root)? {
         Kind::Nothing => return Ok(false),
         Kind::Folder => {}
-        Kind::File | Kind::Other => return delete(&root).map(|()| true),
+        Kind::File | Kind::Other => {
+            delete(&root).map_err(at_root)?;
+            return Ok(true);
+        }
     }
-    if let Some(file) = in_use(&root) {
-        return Err(io::Error::new(
-            io::ErrorKind::ResourceBusy,
-            AddonError::InUse(file).to_string(),
-        ));
+    if let Some(path) = (host.in_use)(&root) {
+        return Err(AddonError::InUse { path, reason: None });
     }
     // The version folders lose their names first, so a removal that fails
     // halfway leaves files nobody looks for and no damaged add-on.
-    let found = std::fs::read_dir(&root)?.collect::<io::Result<Vec<_>>>()?;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for entry in &found {
-        if is_leftover(&entry.file_name()) || !matches!(Kind::of(&entry.path()), Ok(Kind::Folder)) {
+    let found = entries(&root).map_err(at_root)?;
+    let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+    for (name, path) in &found {
+        if is_leftover(name) || !matches!(Kind::of(path), Ok(Kind::Folder)) {
             continue;
         }
         let old = root.join(random_name(OLD_PREFIX));
-        if let Err(err) = rename(&entry.path(), &old) {
-            for (name, old) in &moved {
-                let _ = rename(old, name);
+        if let Err(err) = (host.rename)(path, &old) {
+            for (path, old) in &moved {
+                let _ = (host.rename)(old, path);
             }
-            return Err(err);
+            return Err(AddonError::at(path, err));
         }
-        moved.push((entry.path(), old));
+        moved.push((path, old));
     }
-    std::fs::remove_dir_all(&root)?;
+    for (_, path) in entries(&root).map_err(at_root)? {
+        delete(&path).map_err(|err| AddonError::at(&path, err))?;
+    }
+    // Empty now. A terminal that stands in it can keep it, which harms
+    // nothing.
+    let _ = std::fs::remove_dir(&root);
     Ok(!found.is_empty())
 }
 
-fn remove_others(state_dir: &Path, in_use: InUse<'_>) {
+fn remove_others(state_dir: &Path, host: &Host<'_>) -> Vec<String> {
     let root = addon_root(state_dir);
     // A linked root leads out of our folder.
-    if !matches!(Kind::of(&root), Ok(Kind::Folder))
-        || write_fence::check_io(write_fence::fence(), &root).is_err()
-    {
-        return;
+    if !matches!(Kind::of(&root), Ok(Kind::Folder)) {
+        return Vec::new();
     }
-    let Ok(Some(_lock)) = take_lock(&root, Duration::ZERO) else {
-        return;
+    // Folders and links. A plain file is no version and stays, and so does
+    // the current folder in any case, because Windows folders ignore case.
+    let others = || {
+        let mut others = entries(&root).unwrap_or_default();
+        others.retain(|(name, path)| {
+            !name.starts_with('.')
+                && !name.eq_ignore_ascii_case(ADDON_VERSION)
+                && !matches!(Kind::of(path), Ok(Kind::File))
+        });
+        others
     };
-    remove_leftovers(&root);
-    for (name, path) in entries(&root) {
-        // Folders and links. A plain file is no version and stays.
-        if name == ADDON_VERSION || matches!(Kind::of(&path), Ok(Kind::File)) {
-            continue;
-        }
-        if in_use(&path).is_some() {
-            continue;
-        }
-        let old = root.join(random_name(OLD_PREFIX));
-        if rename(&path, &old).is_ok() {
-            let _ = delete(&old);
+    if write_fence::check_io(write_fence::fence(), &root).is_ok()
+        && let Ok(_lock) = take_lock(&root, Duration::ZERO)
+    {
+        remove_leftovers(&root);
+        for (_, path) in others() {
+            if (host.in_use)(&path).is_some() {
+                continue;
+            }
+            let old = root.join(random_name(OLD_PREFIX));
+            if (host.rename)(&path, &old).is_ok() {
+                let _ = delete(&old);
+            }
         }
     }
+    others().into_iter().map(|(name, _)| name).collect()
 }
 
 /// What lies at a path, links not followed.
@@ -506,59 +645,75 @@ fn unreadable(err: &io::Error) -> FileProblem {
 
 /// The state when the folder of this version is not there.
 fn other_versions(root: &Path) -> AddonState {
-    let mut found: Vec<String> = entries(root)
+    let entries = match entries(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return AddonState::Absent,
+        Err(err) => {
+            return AddonState::Damaged {
+                file: ROOT_NAME.to_string(),
+                problem: unreadable(&err),
+            };
+        }
+    };
+    let found: Vec<String> = entries
         .into_iter()
         .filter(|(name, path)| !name.starts_with('.') && matches!(Kind::of(path), Ok(Kind::Folder)))
         .map(|(name, _)| name)
         .collect();
     if found.is_empty() {
-        return AddonState::Absent;
+        AddonState::Absent
+    } else {
+        AddonState::OtherVersion { found }
     }
-    found.sort();
-    AddonState::OtherVersion { found }
 }
 
-/// The names and paths in a folder, as far as it can be read.
-fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
+/// The names and paths in a folder, sorted, because the order differs
+/// between systems.
+fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut entries = std::fs::read_dir(dir)?
         .map(|entry| {
+            let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            (name, entry.path())
+            Ok((name, entry.path()))
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort();
+    Ok(entries)
 }
 
-/// Whether the files in `dir` are those of `table`, else the first problem.
-/// Any library beside them that is not in the table is one, because Windows
-/// looks for the imports of a library beside it. So is any folder or link.
-fn check_folder(table: &[PinnedFile], dir: &Path) -> Result<(), (String, FileProblem)> {
-    let of_dir = |err: io::Error| {
-        let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        (name.into_owned(), unreadable(&err))
-    };
-    let mut foreign = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(of_dir)? {
-        let entry = entry.map_err(of_dir)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let plain = entry.file_type().map_err(of_dir)?.is_file();
-        let pinned = table.iter().any(|pinned| pinned.name == name);
-        if !plain || (is_library(&name) && !pinned) {
-            foreign.push(name);
+/// Checks the folder `dir` against `table`: first what does not belong
+/// there, then every file of the table. A library that is not in the table
+/// does not belong there, because Windows looks for the imports of a library
+/// beside it. Nor does any folder or link.
+fn check_folder(table: &[PinnedFile], dir: &Path) -> io::Result<Vec<FileCheck>> {
+    let mut files = Vec::new();
+    for (name, path) in entries(dir)? {
+        if table.iter().any(|pinned| pinned.name == name) {
+            continue;
         }
+        let problem = match Kind::of(&path) {
+            Ok(Kind::File) if !is_library(&name) => continue,
+            // Gone since the folder was listed.
+            Ok(Kind::Nothing) => continue,
+            Ok(_) => FileProblem::Foreign,
+            Err(err) => unreadable(&err),
+        };
+        files.push(FileCheck {
+            name,
+            problem: Some(problem),
+        });
     }
-    // The order of a folder's entries differs between systems.
-    if let Some(name) = foreign.into_iter().min() {
-        return Err((name, FileProblem::Foreign));
-    }
-    for pinned in table {
-        if let Some(problem) = check_file(pinned, &dir.join(pinned.name)) {
-            return Err((pinned.name.to_string(), problem));
-        }
-    }
-    Ok(())
+    files.extend(table.iter().map(|pinned| FileCheck {
+        name: pinned.name.to_string(),
+        problem: check_file(pinned, &dir.join(pinned.name)),
+    }));
+    Ok(files)
+}
+
+fn first_problem(files: &[FileCheck]) -> Option<(&str, &FileProblem)> {
+    files
+        .iter()
+        .find_map(|file| Some((file.name.as_str(), file.problem.as_ref()?)))
 }
 
 /// Whether Windows would take a file of this name for a DLL. It drops dots
@@ -708,16 +863,6 @@ fn open_zip<'a>(table: &[PinnedFile], zip_bytes: &'a [u8]) -> Result<Zip<'a>, Ad
     Ok(zip)
 }
 
-/// A text out of the zip for a message: short, and with nothing in it that
-/// steers a terminal.
-fn printable(text: &str) -> String {
-    text.chars()
-        .take(100)
-        .collect::<String>()
-        .escape_debug()
-        .to_string()
-}
-
 /// Unpacks one entry of the zip through `write`, up to one byte over
 /// `limit`.
 fn read_entry(
@@ -780,15 +925,14 @@ fn random_name(prefix: &str) -> String {
     format!("{prefix}{}", uuid::Uuid::new_v4().simple())
 }
 
-fn is_leftover(name: &std::ffi::OsStr) -> bool {
-    let name = name.to_string_lossy();
+fn is_leftover(name: &str) -> bool {
     name.starts_with(STAGING_PREFIX) || name.starts_with(OLD_PREFIX)
 }
 
 /// Removes the dot folders of runs that died. Only under the lock.
 fn remove_leftovers(root: &Path) {
-    for (name, path) in entries(root) {
-        if is_leftover(name.as_ref()) {
+    for (name, path) in entries(root).unwrap_or_default() {
+        if is_leftover(&name) {
             let _ = delete(&path);
         }
     }
@@ -842,11 +986,12 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether Windows refused because a program uses the file:
-/// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`
-/// or `ERROR_USER_MAPPED_FILE`.
+/// Whether the system refused because a program uses the file. On Windows
+/// that is `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`,
+/// `ERROR_LOCK_VIOLATION` or `ERROR_USER_MAPPED_FILE`.
 fn is_in_use(err: &io::Error) -> bool {
-    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))
+    err.kind() == io::ErrorKind::ResourceBusy
+        || (cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224)))
 }
 
 /// The first file under `dir` that a program has loaded. Windows refuses to
@@ -864,12 +1009,27 @@ fn file_in_use(dir: &Path) -> Option<PathBuf> {
         .filter(|entry| entry.file_type().is_file())
         .map(walkdir::DirEntry::into_path)
         .find(|path| {
-            // Not 5: a file marked read-only gives that and can be replaced.
-            OpenOptions::new()
-                .write(true)
-                .open(path)
-                .is_err_and(|err| matches!(err.raw_os_error(), Some(32 | 33 | 1224)))
+            lasts(|| {
+                // Not 5: a file marked read-only gives that and can be
+                // replaced.
+                OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .is_err_and(|err| matches!(err.raw_os_error(), Some(32 | 33 | 1224)))
+            })
         })
+}
+
+/// Whether `busy` still holds after a few tries. A virus scanner has a file
+/// open for a moment, a program that loaded it keeps it.
+fn lasts(mut busy: impl FnMut() -> bool) -> bool {
+    for _ in 0..5 {
+        if !busy() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    busy()
 }
 
 /// Makes the names in a folder last through a power cut. Windows has no such
@@ -882,28 +1042,14 @@ fn sync_folder(dir: &Path) {
     }
 }
 
-/// Takes the lock beside `root`, or `None` when another process still has it
-/// after `wait`. It belongs to the open file, so it goes when the file is
-/// dropped or its process dies. The file itself stays: deleting it would let
-/// two processes hold two different locks.
-fn take_lock(root: &Path, wait: Duration) -> io::Result<Option<File>> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(root.with_file_name(LOCK_FILE))?;
-    let deadline = Instant::now() + wait;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(err)) => return Err(err),
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
-        std::thread::sleep(LOCK_POLL.min(left));
+/// Takes the lock beside `root`. The file stays when the lock is dropped:
+/// deleting it would let two processes hold two different locks.
+fn take_lock(root: &Path, wait: Duration) -> Result<File, AddonError> {
+    let path = root.with_file_name(LOCK_FILE);
+    match lock_file(&path, wait) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(AddonError::Busy),
+        Err(source) => Err(AddonError::Io { path, source }),
     }
 }
 
@@ -991,8 +1137,12 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    fn nothing_in_use(_: &Path) -> Option<PathBuf> {
-        None
+    /// The real parts, waiting only a moment for the lock.
+    fn hasty() -> Host<'static> {
+        Host {
+            wait: Duration::from_millis(1),
+            ..Host::real()
+        }
     }
 
     /// A state folder with the small add-on in it.
@@ -1003,7 +1153,11 @@ mod tests {
     }
 
     fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = entries(dir).into_iter().map(|(name, _)| name).collect();
+        let mut names: Vec<String> = entries(dir)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
         names.sort();
         names
     }
@@ -1018,26 +1172,18 @@ mod tests {
         std::fs::create_dir(root.join(".staging-theirs")).unwrap();
         std::fs::create_dir(root.join("older")).unwrap();
         let before = names(&root);
-        let lock = take_lock(&root, Duration::ZERO).unwrap().unwrap();
+        let lock = take_lock(&root, Duration::ZERO).unwrap();
 
-        let wait = Duration::from_millis(1);
-        let err = install(
-            &small_table(),
-            &small_zip(),
-            state.path(),
-            wait,
-            &nothing_in_use,
-        )
-        .unwrap_err();
+        let err = install(&small_table(), &small_zip(), state.path(), &hasty()).unwrap_err();
         assert!(matches!(err, AddonError::Busy), "{err}");
-        let err = remove_all(state.path(), wait, &nothing_in_use).unwrap_err();
+        let err = remove_all(state.path(), &hasty()).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        remove_other_versions(state.path());
+        assert_eq!(remove_other_versions(state.path()), ["older"]);
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
 
         drop(lock);
-        remove_other_versions(state.path());
+        assert!(remove_other_versions(state.path()).is_empty());
         assert_eq!(names(&root), [ADDON_VERSION]);
     }
 
@@ -1049,24 +1195,20 @@ mod tests {
         std::fs::write(&dll, "damaged").unwrap();
         std::fs::create_dir(root.join("older")).unwrap();
         let before = names(&root);
-        let loaded = |_: &Path| Some(dll.clone());
+        let loaded = Host {
+            in_use: &|_| Some(dll.clone()),
+            ..hasty()
+        };
 
-        let err = install(
-            &small_table(),
-            &small_zip(),
-            state.path(),
-            LOCK_WAIT,
-            &loaded,
-        )
-        .unwrap_err();
+        let err = install(&small_table(), &small_zip(), state.path(), &loaded).unwrap_err();
         assert!(
-            matches!(&err, AddonError::InUse(path) if *path == dll),
+            matches!(&err, AddonError::InUse { path, .. } if *path == dll),
             "{err}"
         );
-        let err = remove_all(state.path(), LOCK_WAIT, &loaded).unwrap_err();
+        let err = remove_all(state.path(), &loaded).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
         assert!(err.to_string().contains("onnxruntime.dll"), "{err}");
-        remove_others(state.path(), &loaded);
+        assert_eq!(remove_others(state.path(), &loaded), ["older"]);
 
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
@@ -1106,10 +1248,83 @@ mod tests {
         assert_eq!(written, 200_001);
     }
 
+    /// A folder that a terminal stands in shows itself only when it is moved.
     #[test]
-    fn a_text_out_of_the_zip_is_safe_to_print() {
-        assert_eq!(printable("a\x1b[2Jb\n"), "a\\u{1b}[2Jb\\n");
-        assert_eq!(printable(&"x".repeat(5000)).len(), 100);
+    fn a_folder_that_cannot_be_moved_stops_an_install_and_a_removal() {
+        for (kind, in_use) in [
+            (io::ErrorKind::ResourceBusy, true),
+            (io::ErrorKind::PermissionDenied, false),
+        ] {
+            let state = installed();
+            let root = addon_root(state.path());
+            std::fs::write(addon_dir(state.path()).join("onnxruntime.dll"), "damaged").unwrap();
+            std::fs::create_dir(root.join("a-first-one")).unwrap();
+            let before = names(&root);
+            let stuck = |from: &Path, to: &Path| {
+                if from.ends_with(ADDON_VERSION) {
+                    return Err(io::Error::new(kind, "the system's words"));
+                }
+                std::fs::rename(from, to)
+            };
+            let host = Host {
+                rename: &stuck,
+                ..hasty()
+            };
+
+            let installing = install(&small_table(), &small_zip(), state.path(), &host)
+                .unwrap_err()
+                .into_io();
+            assert_eq!(names(&root), before);
+            let removing = remove_all(state.path(), &host).unwrap_err().into_io();
+            // The folder that did move has its name back.
+            assert_eq!(names(&root), before);
+            for err in [installing, removing] {
+                assert_eq!(err.kind(), kind, "{err}");
+                let said = err.to_string();
+                assert!(said.contains(ADDON_VERSION), "{said}");
+                assert!(said.contains("the system's words"), "{said}");
+                assert_eq!(said.contains("stop Crystalline"), in_use, "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_busy_for_a_moment_is_not_in_use() {
+        let mut tries = 0;
+        assert!(!lasts(|| {
+            tries += 1;
+            tries < 3
+        }));
+        assert_eq!(tries, 3);
+        assert!(lasts(|| true));
+    }
+
+    /// Only the limit stops the unpacking. What was written until then lies
+    /// in the folder.
+    #[test]
+    fn a_zip_bomb_is_unpacked_to_one_byte_over_the_pinned_size() {
+        let bomb = vec![0_u8; 4 << 20];
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        zip.start_file("onnxruntime.dll", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&bomb).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let staging = tempfile::tempdir().unwrap();
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes.as_slice())).unwrap();
+        let pinned = &small_table()[0];
+        let err = unpack(&mut zip, pinned, staging.path()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AddonError::BadFile {
+                    problem: FileProblem::WrongSize,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        let written = std::fs::metadata(staging.path().join("onnxruntime.dll")).unwrap();
+        assert_eq!(written.len(), pinned.bytes + 1);
     }
 
     #[test]
@@ -1153,11 +1368,41 @@ mod tests {
         running.kill().unwrap();
         running.wait().unwrap();
 
-        assert!(matches!(refused, Err(AddonError::InUse(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(AddonError::InUse { .. })),
+            "{refused:?}"
+        );
         assert_eq!(not_removed.unwrap_err().kind(), io::ErrorKind::ResourceBusy);
         assert_eq!(after, before);
         assert!(remove(state.path()).unwrap());
         assert!(!addon_root(state.path()).exists());
+    }
+
+    /// The folder a terminal stands in cannot be moved, though none of its
+    /// files is in use.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_terminal_in_it_is_in_use() {
+        let state = installed();
+        let dir = addon_dir(state.path());
+        let mut terminal = std::process::Command::new("cmd")
+            .arg("/k")
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let refused = remove(state.path());
+        let after = inspect_with(&small_table(), state.path());
+        terminal.kill().unwrap();
+        terminal.wait().unwrap();
+
+        let err = refused.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ResourceBusy, "{err}");
+        assert!(err.to_string().contains(ADDON_VERSION), "{err}");
+        assert_eq!(after, AddonState::Ready { dir });
+        assert!(remove(state.path()).unwrap());
     }
 
     /// A junction needs no special right, so anybody can plant one.
