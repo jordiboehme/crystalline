@@ -8,15 +8,14 @@
  * fit the curio budget as boxes.
  *
  * - The treasure radar is a round white handheld the size of a pocket
- *   watch lying screen up: a two-tone body (a greyer lower rim under a
- *   white shell), a white bezel ring round a glowing green screen crossed
- *   by a five-by-five grid of darker green lines, and a round button on a
- *   short stem at its top edge (`-d`), like a stopwatch's crown. Four
- *   yellow-orange dots sit on grid crossings, one at the centre, and blink
- *   in groups 0 to 3 of the `status` bank, each on a steady dim orange
- *   base (`s.signal`) that it never shows darker than, so a dot at the
- *   strobe's low reads dim orange, never dark; the screen is a steady
- *   `s.glow`. No text.
+ *   watch lying screen up: a greyer lower half under a white shell whose
+ *   bezel rises round a glowing green screen, crossed by a fine dark grid
+ *   of seven lines each way, and a round button on a short stem at its top
+ *   edge (`-d`), like a stopwatch's crown. A red triangle marks the middle.
+ *   Four round yellow-orange dots stand round it and blink in groups 0 to 3
+ *   of the `status` bank, each on a steady dim orange base (`s.signal`)
+ *   that it never shows darker than; the screen is a steady `s.glow`. No
+ *   text.
  * - The capsule case is a light grey tray with a dark foam top and a small
  *   latch at its front, its lid standing open upright at the back on a
  *   hinge barrel: grey outside, white inside, with a whiter label field
@@ -48,6 +47,8 @@ import {
   curioHalf,
   facet,
   facetTint,
+  leaf,
+  smoothLathe,
   type CurioRecipe,
   type Point,
 } from "./common";
@@ -86,11 +87,15 @@ function cylinderAlongD(
 /** The radar's shell: a clean white. */
 const RADAR_WHITE: Rgb = [0.92, 0.92, 0.9];
 /** The radar's lower rim: the same white in shade, so the shell reads as two halves. */
-const RADAR_RIM: Rgb = [0.74, 0.75, 0.74];
+const RADAR_RIM: Rgb = [0.58, 0.59, 0.58];
 /** The screen's glowing green. */
-const RADAR_SCREEN: Rgb = [0.15, 0.55, 0.25];
-/** The grid lines: a darker green over the screen. */
-const RADAR_GRID: Rgb = [0.04, 0.26, 0.1];
+const RADAR_SCREEN: Rgb = [0.17, 0.64, 0.24];
+/** The grid lines: a near black green over the screen. */
+const RADAR_GRID: Rgb = [0.01, 0.07, 0.03];
+/** The marker in the middle: a red. */
+export const RADAR_MARKER: Rgb = [0.85, 0.05, 0.04];
+/** The crown's stem and cap: a mid grey. */
+const RADAR_STEEL: Rgb = [0.5, 0.51, 0.52];
 /**
  * A dot's steady base: a dim orange `s.signal` under each blinking dot,
  * a little wider than the dot, so the dot never reads dark.
@@ -109,140 +114,127 @@ const RADAR_DOT: Rgb = [3.4, 1.6, 0.2];
 const RADAR_D = 0.005;
 /** The body's radius and the screen's. */
 const RADAR_R = 0.04;
-const SCREEN_R = 0.032;
-/** The shell's top, the screen's top and the grid's top. */
-const SHELL_TOP = 0.022;
-const SCREEN_TOP = 0.0235;
-const GRID_TOP = 0.0245;
-/** The grid's line spacing and width: five lines each way. */
-const GRID_STEP = 0.011;
-const GRID_W = 0.0014;
-/** A dot's side, its bottom (sunk in its base) and its top. */
-const DOT = 0.0065;
-const DOT_BOTTOM = 0.025;
-const DOT_TOP = 0.0266;
-/** A dot's base: its side and its top, under the dot's top so no face is shared. */
-const DOT_BASE_SIDE = 0.0075;
-const DOT_BASE_TOP = 0.0255;
-/** The dots, `[a, d]` from the screen's centre in grid steps, the first at the centre. */
+const SCREEN_R = 0.0325;
+/** Facets round the radar. */
+const RADAR_SIDES = 24;
+/** The bezel's highest edge: its radius, and its top, the curio's top. */
+const BEZEL_R = 0.0355;
+const RADAR_TOP = 0.03;
+/** The screen's top, sunk in the bezel, and the grid's height over it. */
+const SCREEN_TOP = 0.025;
+const GRID_TOP = 0.0255;
+/** The grid's line spacing and width: seven lines each way. */
+const GRID_STEP = 0.0086;
+const GRID_W = 0.0011;
+/** A dot's radius, its bottom (sunk in its base) and its top. */
+const DOT_R = 0.0024;
+const DOT_BOTTOM = 0.0262;
+const DOT_TOP = 0.0276;
+/** A dot's base: its radius and its top, under the dot's top so no face is shared. */
+const DOT_BASE_R = 0.0031;
+const DOT_BASE_TOP = 0.0267;
+/** The middle marker's height. */
+const MARKER_H = 0.0262;
+/** The dots, `[a, d]` from the screen's centre in metres. */
 const DOTS: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [1, -1],
-  [-2, 1],
-  [1, 2],
+  [0.0125, -0.0165],
+  [-0.0185, -0.006],
+  [0.019, 0.0105],
+  [-0.0085, 0.0195],
 ];
 
 const treasureRadar: CurioRecipe = ({ k, kitAt, s }) => {
-  const white = s.tinted(RADAR_WHITE);
-  // The shell: a greyer lower rim, then the white upper half.
-  k.lathe(
-    0,
-    RADAR_D,
+  const white = facetTint(s, RADAR_WHITE);
+  const rim = facetTint(s, RADAR_RIM);
+  const round = (
+    points: readonly (readonly [number, number])[],
+    c: Surface,
+  ) => {
+    smoothLathe(kitAt, 0, RADAR_D, points, RADAR_SIDES, c);
+  };
+  // The shell: a greyer lower half, a groove, the white upper half and the
+  // bezel that rises round the screen, its top the curio's top.
+  round(
     [
       [0, 0],
-      [RADAR_R - 0.004, 0],
-      [RADAR_R, 0.004],
-      [RADAR_R, 0.009],
+      [RADAR_R - 0.007, 0],
+      [RADAR_R - 0.001, 0.005],
+      [RADAR_R - 0.001, 0.0095],
+      [RADAR_R - 0.0025, 0.0105],
     ],
-    16,
-    s.tinted(RADAR_RIM),
+    rim,
   );
-  k.lathe(
-    0,
-    RADAR_D,
+  round(
     [
-      [RADAR_R, 0.009],
-      [RADAR_R, 0.019],
-      [RADAR_R - 0.003, SHELL_TOP],
-      [0, SHELL_TOP],
+      [RADAR_R - 0.0025, 0.0105],
+      [RADAR_R, 0.0115],
+      [RADAR_R, 0.018],
+      [RADAR_R - 0.0025, 0.025],
+      [BEZEL_R, RADAR_TOP],
+      [SCREEN_R, RADAR_TOP - 0.0015],
+      [SCREEN_R, SCREEN_TOP - 0.001],
     ],
-    16,
     white,
   );
-  // The screen, glowing, and its grid.
+  // The screen, glowing, and its fine grid.
   k.cylinder(
     0,
     RADAR_D,
-    SHELL_TOP,
+    SCREEN_TOP - 0.004,
     SCREEN_TOP,
-    SCREEN_R,
-    16,
+    SCREEN_R + 0.0005,
+    RADAR_SIDES,
     s.glow(RADAR_SCREEN),
   );
-  const grid = s.tinted(RADAR_GRID);
+  const line = leaf(kitAt, GRID_TOP, facetTint(s, RADAR_GRID));
   const w = GRID_W / 2;
-  for (let i = -2; i <= 2; i++) {
+  for (let i = -3; i <= 3; i++) {
     const o = i * GRID_STEP;
-    const half = Math.sqrt(SCREEN_R * SCREEN_R - o * o) - 0.001;
-    k.box(
-      o - w,
-      o + w,
-      RADAR_D - half,
-      RADAR_D + half,
-      SCREEN_TOP,
-      GRID_TOP,
-      grid,
-    );
-    k.box(
-      -half,
-      half,
-      RADAR_D + o - w,
-      RADAR_D + o + w,
-      SCREEN_TOP,
-      GRID_TOP,
-      grid,
-    );
+    const half = Math.sqrt(SCREEN_R * SCREEN_R - o * o) - 0.0008;
+    line(o - w, o + w, RADAR_D - half, RADAR_D + half);
+    line(-half, half, RADAR_D + o - w, RADAR_D + o + w);
   }
-  // The dots on grid crossings, each its own status group, each on its
-  // steady dim orange base.
-  const c = DOT / 2;
-  const cb = DOT_BASE_SIDE / 2;
-  DOTS.forEach(([ga, gd], i) => {
-    const a = ga * GRID_STEP;
-    const d = RADAR_D + gd * GRID_STEP;
-    k.box(
-      a - cb,
-      a + cb,
-      d - cb,
-      d + cb,
+  // Where the holder stands: a red triangle in the middle.
+  facet(
+    kitAt,
+    [
+      [0, RADAR_D - 0.0042, MARKER_H],
+      [0.0038, RADAR_D + 0.003, MARKER_H],
+      [-0.0038, RADAR_D + 0.003, MARKER_H],
+    ],
+    [0, RADAR_D, 0],
+    facetTint(s, RADAR_MARKER),
+  );
+  // The dots, each its own status group, each on its steady dim orange base.
+  DOTS.forEach(([a, z], i) => {
+    const d = RADAR_D + z;
+    k.cylinder(
+      a,
+      d,
       SCREEN_TOP,
       DOT_BASE_TOP,
+      DOT_BASE_R,
+      8,
       s.signal(DOT_BASE),
     );
-    k.box(
-      a - c,
-      a + c,
-      d - c,
-      d + c,
-      DOT_BOTTOM,
-      DOT_TOP,
-      s.blink(RADAR_DOT, i),
-    );
+    k.cylinder(a, d, DOT_BOTTOM, DOT_TOP, DOT_R, 8, s.blink(RADAR_DOT, i));
   });
-  // The bezel ring round the screen, its top the curio's top.
-  k.ring(0, RADAR_D, 0.026, 0.035, 0.004, 6, 16, white, "up");
-  // The crown at the top edge: a short stem and a round button.
+  // The crown at the top edge: a stem in a collar, and a round button.
   const back = RADAR_D - RADAR_R;
-  cylinderAlongD(
-    kitAt,
-    0,
-    0.011,
-    back + 0.002,
-    back - 0.006,
-    0.0038,
-    8,
-    s.tinted(RADAR_RIM),
-  );
-  cylinderAlongD(
-    kitAt,
-    0,
-    0.011,
-    back - 0.006,
-    back - 0.015,
-    0.0068,
-    10,
-    white,
-  );
+  const along = (
+    d0: number,
+    d1: number,
+    r: number,
+    sides: number,
+    c: Surface,
+  ) => {
+    cylinderAlongD(kitAt, 0, 0.0145, back - d0, back - d1, r, sides, c);
+  };
+  const steel = s.tinted(RADAR_STEEL);
+  along(-0.003, 0.0015, 0.0085, 10, s.tinted(RADAR_WHITE));
+  along(0.0015, 0.0065, 0.0042, 8, steel);
+  along(0.0065, 0.0125, 0.0085, 12, s.tinted(RADAR_WHITE));
+  along(0.0125, 0.0148, 0.0062, 12, steel);
 };
 
 // --- Capsule case ------------------------------------------------------------

@@ -3,7 +3,7 @@
  * do not pin for the treasure radar, the capsule case and the reactor
  * case. Parts are found by their lighting flag and by their tint, in the
  * recipe's own local `(a, d, h)` terms. The radar blinks three to five
- * dots on its round screen, one at the centre, each over a steady dim
+ * dots on its round screen round a red marker, each over a steady dim
  * orange base it never shows darker than. The capsule case stands
  * five capsules of five colours in a row, and its lid stands open at the
  * back with the maker's mark on its inner face. The reactor case breathes
@@ -22,8 +22,14 @@ import { BLINK_LOW } from "../../blink";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
 import { pixelRuns, textRows } from "../heroes/pixels";
 import { MARK_BLUE, MARKS } from "../marks";
-import { curioHalf } from "./common";
-import { CAPSULE_TINTS, GLASS_EDGE, PLAQUE, PLAQUE_TEXT } from "./finds";
+import { curioHalf, facetRgb } from "./common";
+import {
+  CAPSULE_TINTS,
+  GLASS_EDGE,
+  PLAQUE,
+  PLAQUE_TEXT,
+  RADAR_MARKER,
+} from "./finds";
 import { buildCurio } from "./index";
 
 /** A curio kind's recorded parts, built once at the origin. */
@@ -63,9 +69,9 @@ function hue([r, g, b]: Rgb): number {
 }
 
 describe("the finds' models", () => {
-  it("blinks three to five dots on the round screen, one at its centre", () => {
-    // Mutation caught: a dot off the screen, no centre dot, or the dots
-    // drawn steady.
+  it("blinks three to five dots on the round screen, round a red marker in its middle", () => {
+    // Mutation caught: a dot off the screen, no marker, or the dots drawn
+    // steady.
     const parts = recorded("treasure-radar");
     const screen = parts.find((p) => p.flag === FLAG.emissive);
     if (screen === undefined) throw new Error("a glowing screen");
@@ -80,9 +86,14 @@ describe("the finds' models", () => {
     );
     for (const [a, d] of at)
       expect(Math.hypot(a - sa.mid, d - sd.mid)).toBeLessThan(r);
+    const marker = parts.filter(
+      (p) => p.tint?.join() === facetRgb(RADAR_MARKER).join(),
+    );
+    expect(marker).toHaveLength(1);
+    const mark = marker.flatMap(local);
     expect(
-      at.some(([a, d]) => Math.hypot(a - sa.mid, d - sd.mid) < 0.004),
-    ).toBe(true);
+      Math.hypot(span(mark, 0).mid - sa.mid, span(mark, 1).mid - sd.mid),
+    ).toBeLessThan(0.004);
   });
 
   it("sets every dot over a steady orange base it never shows darker than", () => {
