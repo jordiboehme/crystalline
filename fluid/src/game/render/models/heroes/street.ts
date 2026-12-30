@@ -1878,8 +1878,7 @@ const BLUE: Rgb = [0.05, 0.15, 0.35];
 const SIGN_BLACK: Rgb = [0.05, 0.05, 0.05];
 
 /**
- * The white of the sign's words, the window frames, the notice and the
- * lamp's cage.
+ * The white of the sign's words, the notice and the lamp's cage.
  */
 const WHITE: Rgb = [0.95, 0.95, 0.92];
 
@@ -1997,10 +1996,12 @@ const ROOF_LAMP = {
 /**
  * A panel column's measures, in metres over its face: `inset` from the
  * column's sides to its raised panels and its window; the three raised
- * panels' heights `panels`, standing `raised` proud of the face; the
- * window's frame from `win0` to `win1`, `frameT` proud of the face, with
- * `paneCols` by `paneRows` panes in it, `bar` apart (the white glazing
- * bars that show between them) and as far in from the frame's edge.
+ * panels' heights `panels`, standing `raised` proud of the face, each in
+ * a dark rebate `rebate` wider all round and `rebateT` proud; the
+ * window's frame from `win0` to `win1`, `winInset` from the column's sides
+ * and `frameT` proud of the face, with `paneCols` by `paneRows` panes in
+ * it, `bar` apart (the dark blue glazing bars that show between them) and
+ * as far in from the frame's edge.
  */
 const COLUMN = {
   inset: 0.05,
@@ -2009,13 +2010,16 @@ const COLUMN = {
     [0.72, 1.15],
     [1.22, 1.6],
   ],
-  raised: 0.015,
+  raised: 0.02,
+  rebate: 0.018,
+  rebateT: 0.01,
+  winInset: 0.075,
   win0: 1.66,
-  win1: 2.02,
+  win1: 2.03,
   frameT: 0.01,
   paneCols: 3,
   paneRows: 2,
-  bar: 0.02,
+  bar: 0.024,
 } as const;
 
 /**
@@ -2023,7 +2027,13 @@ const COLUMN = {
  * raised panel of a column a little lighter than the face, each in its
  * own shade, the posts and the roof's steps each their own.
  */
-const PANEL_SHADES = [1.1, 1.02, 1.06] as const;
+const PANEL_SHADES = [1.18, 1.08, 1.14] as const;
+
+/**
+ * The shade of the rebate round each raised panel and of the window
+ * frames, so the panelling and the panes read from across a room.
+ */
+const REBATE_SHADE = 0.45;
 
 /** Half the width of the white notice on the left door leaf, in metres. */
 const NOTICE_HALF = 0.14;
@@ -2090,9 +2100,9 @@ export function boxSignLayout(width: number, mid: number): SignWord[] {
 /**
  * One column of the box's panelling on a face at depth `d` of `k`, from
  * `c0` to `c1` along it: three raised panels in their own shades of blue,
- * the white window frame over them and its frosted panes, which glow
- * faintly and leave the frame's white showing between them as glazing
- * bars. With `notice`, the white notice sits on the top raised panel,
+ * each in a dark rebate, the dark blue window frame over them and its
+ * frosted panes, which glow faintly and leave the frame showing between
+ * them as glazing bars. With `notice`, the white notice sits on the top raised panel,
  * its lines (`MARKS.boxNotice`) set on it in black. The door leaves and
  * the other three sides share it.
  */
@@ -2107,24 +2117,22 @@ function facePanels(
   const C = COLUMN;
   const p0 = c0 + C.inset;
   const p1 = c1 - C.inset;
-  C.panels.forEach(([h0, h1], i) =>
-    k.box(
-      p0,
-      p1,
-      d,
-      d + C.raised,
-      h0,
-      h1,
-      s.tinted(shade(BLUE, PANEL_SHADES[i] ?? 1)),
-    ),
-  );
-  k.box(p0, p1, d, d + C.frameT, C.win0, C.win1, s.tinted(WHITE));
-  const pw = (p1 - p0 - (C.paneCols + 1) * C.bar) / C.paneCols;
+  const dark = s.tinted(shade(BLUE, REBATE_SHADE));
+  C.panels.forEach(([h0, h1], i) => {
+    const e = C.rebate;
+    k.box(p0 - e, p1 + e, d, d + C.rebateT, h0 - e, h1 + e, dark);
+    const paint = s.tinted(shade(BLUE, PANEL_SHADES[i] ?? 1));
+    k.box(p0, p1, d, d + C.raised, h0, h1, paint);
+  });
+  const w0 = c0 + C.winInset;
+  const w1 = c1 - C.winInset;
+  k.box(w0, w1, d, d + C.frameT, C.win0, C.win1, dark);
+  const pw = (w1 - w0 - (C.paneCols + 1) * C.bar) / C.paneCols;
   const ph = (C.win1 - C.win0 - (C.paneRows + 1) * C.bar) / C.paneRows;
   const glass = s.signal(PANE);
   for (let i = 0; i < C.paneCols; i++)
     for (let j = 0; j < C.paneRows; j++) {
-      const a = p0 + C.bar + i * (pw + C.bar);
+      const a = w0 + C.bar + i * (pw + C.bar);
       const h = C.win0 + C.bar + j * (ph + C.bar);
       k.panel(a, a + pw, d + C.frameT + DECAL_LIFT, h, h + ph, glass);
     }
