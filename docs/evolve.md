@@ -40,6 +40,10 @@ What it reads: two current engrams in one domain (neither speculative and not pa
 
 `full` needs a build with the `local-embeddings` feature (every published binary and image has it) and downloads its model on first use into the same cache as the embedding model. A config file that still names a value this version does not know (`light` or `english-only` from a development build, or a typo) does not break anything: the check stays off, `crystalline status` and `crystalline doctor` say the value is not known and name the accepted ones, and `crystalline config set evolve.contradictions` refuses it the same way. `crystalline status` and `crystalline doctor` show the profile, the model, how many pairs are pending and how many observation lines are embedded, or why V302 does not run when the embedding model has no measured line-similarity floor. Drafts are never scored, so in a review-mode domain an author's open draft hides the V302 findings on the engram being drafted until it is published: the sweep reads the draft, and the stored rows belong to the published engram, the same way V301 speaks only about the version the caller reads. The model's weights are MIT licensed; the XNLI and ANLI data they were trained on is licensed for non-commercial use only.
 
+### Duplicate meaning on a graphics card
+
+`V301` compares every pair of lead vectors, so on the processor it skips a domain with more than 5000 of them. A build from source with the `gpu-twins` feature (`cargo build --release -p crystalline-cli --features gpu-twins`) does the comparison on a dedicated graphics card through Vulkan, DirectX 12 or Metal and raises that limit to 200000. The findings are the same: the card only picks candidate pairs and the processor scores each one. Without a dedicated card, or after a GPU error, the processor does the work with its usual limit. Released binaries do not have the feature.
+
 ### An engram's lifecycle
 
 The states a `status` names and the moves between them:

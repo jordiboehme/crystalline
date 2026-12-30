@@ -27,7 +27,7 @@ use super::SweepOptions;
 
 /// How far under the threshold the f32 screen reaches. Every pair it lets
 /// through is scored by [`cosine`], so the slack costs time and never a result.
-const SCREEN_SLACK: f32 = 1e-4;
+pub(super) const SCREEN_SLACK: f32 = 1e-4;
 /// The width of the screen's inner loop, sized for the compiler to use vector
 /// instructions.
 const LANES: usize = 16;
@@ -53,6 +53,8 @@ pub struct TwinPairs {
     pub compared: usize,
     /// Whether the vector cap stopped the pass before it compared anything.
     pub capped: bool,
+    /// The cap that stopped it, `0` when none did.
+    pub cap: usize,
 }
 
 /// Cosine similarity in f64, `0.0` for a zero vector or mismatched widths:
@@ -118,6 +120,59 @@ fn retain(best: &mut BinaryHeap<Reverse<Ranked>>, pair: Ranked, max: usize) {
     }
 }
 
+/// Appends `v` scaled to length one, or as zeros when it has no length.
+pub(super) fn push_unit(units: &mut Vec<f32>, v: &[f32]) {
+    let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    units.extend(v.iter().map(|x| {
+        if norm == 0.0 {
+            0.0
+        } else {
+            (f64::from(*x) / norm) as f32
+        }
+    }));
+}
+
+/// Screens every pair with a f32 dot product on all cores and hands each one
+/// that may reach the threshold to `score`.
+fn screen_on_cpu(
+    present: &[(usize, &[f32])],
+    options: &SweepOptions,
+    score: impl Fn(&mut BinaryHeap<Reverse<Ranked>>, usize, usize) + Sync,
+) -> BinaryHeap<Reverse<Ranked>> {
+    // Unit vectors in one buffer, so screening a pair is one f32 dot product
+    // rather than three f64 sums.
+    let mut units: Vec<f32> = Vec::with_capacity(present.iter().map(|(_, v)| v.len()).sum());
+    let mut starts = Vec::with_capacity(present.len() + 1);
+    starts.push(0);
+    for (_, v) in present {
+        push_unit(&mut units, v);
+        starts.push(units.len());
+    }
+    let unit = |p: usize| &units[starts[p]..starts[p + 1]];
+    let floor = options.twin_threshold as f32 - SCREEN_SLACK;
+
+    // Each worker keeps its own min-heap, and rank is a total order, so
+    // merging them gives the same pairs however the rows were shared out.
+    (0..present.len())
+        .into_par_iter()
+        .fold(BinaryHeap::new, |mut best, pi| {
+            let unit_a = unit(pi);
+            for pj in pi + 1..present.len() {
+                let unit_b = unit(pj);
+                if unit_a.len() == unit_b.len() && dot(unit_a, unit_b) >= floor {
+                    score(&mut best, pi, pj);
+                }
+            }
+            best
+        })
+        .reduce(BinaryHeap::new, |mut all, part| {
+            for Reverse(pair) in part {
+                retain(&mut all, pair, options.max_twin_pairs);
+            }
+            all
+        })
+}
+
 /// The f32 dot product of two slices of one width.
 #[inline]
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -166,65 +221,71 @@ pub fn find_twins_where(
         compared: present.len(),
         ..TwinPairs::default()
     };
-    if present.len() > options.max_twin_vectors {
+    // A dedicated graphics card compares far more than the processor can, so
+    // it has a cap of its own.
+    #[cfg(feature = "gpu-twins")]
+    let on_gpu = super::twins_gpu::takes(present.len());
+    #[cfg(not(feature = "gpu-twins"))]
+    let on_gpu = false;
+    let cap = if on_gpu {
+        options.max_twin_vectors.max(options.gpu_max_twin_vectors)
+    } else {
+        options.max_twin_vectors
+    };
+    if present.len() > cap {
         out.capped = true;
+        out.cap = cap;
         return out;
     }
 
-    // Unit vectors in one buffer, so screening a pair is one f32 dot product
-    // rather than three f64 sums.
-    let mut units: Vec<f32> = Vec::with_capacity(present.iter().map(|(_, v)| v.len()).sum());
-    let mut starts = Vec::with_capacity(present.len() + 1);
-    starts.push(0);
-    for (_, v) in &present {
-        let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
-        units.extend(v.iter().map(|x| {
-            if norm == 0.0 {
-                0.0
-            } else {
-                (f64::from(*x) / norm) as f32
-            }
-        }));
-        starts.push(units.len());
-    }
-    let unit = |p: usize| &units[starts[p]..starts[p + 1]];
-    let floor = options.twin_threshold as f32 - SCREEN_SLACK;
-
-    // A min-heap on rank, so the weakest retained pair is always the one at
-    // the top and the one a better pair evicts. Each worker keeps its own, and
-    // rank is a total order, so merging them gives the same pairs however the
-    // rows were shared out.
-    let best = (0..present.len())
-        .into_par_iter()
-        .fold(BinaryHeap::new, |mut best, pi| {
-            let (i, a) = present[pi];
-            let unit_a = unit(pi);
-            for (pj, &(j, b)) in present.iter().enumerate().skip(pi + 1) {
-                // A width mismatch is a model swap caught mid-backfill: the
-                // two vectors live in different spaces, so there is no angle
-                // between them to measure.
-                if a.len() != b.len() || dot(unit_a, unit(pj)) < floor {
-                    continue;
-                }
-                let sim = cosine(a, b);
-                if sim < options.twin_threshold || !keep(i, j) {
-                    continue;
-                }
-                let pair = Ranked(TwinPair {
-                    a: i,
-                    b: j,
-                    cosine: sim,
-                });
-                retain(&mut best, pair, options.max_twin_pairs);
-            }
-            best
-        })
-        .reduce(BinaryHeap::new, |mut all, part| {
-            for Reverse(pair) in part {
-                retain(&mut all, pair, options.max_twin_pairs);
-            }
-            all
+    // Scores a pair the screen let through, `present[pi]` and `present[pj]`.
+    // The order pairs arrive in does not matter: rank is a total order.
+    let score = |best: &mut BinaryHeap<Reverse<Ranked>>, pi: usize, pj: usize| {
+        let ((i, a), (j, b)) = (present[pi], present[pj]);
+        // A width mismatch is a model swap caught mid-backfill: the two
+        // vectors live in different spaces, so there is no angle between
+        // them to measure.
+        if a.len() != b.len() {
+            return;
+        }
+        let sim = cosine(a, b);
+        if sim < options.twin_threshold || !keep(i, j) {
+            return;
+        }
+        let pair = Ranked(TwinPair {
+            a: i,
+            b: j,
+            cosine: sim,
         });
+        retain(best, pair, options.max_twin_pairs);
+    };
+
+    // `None` without a card for this set, or when its screen did not finish:
+    // whatever it had gathered is dropped.
+    #[cfg(feature = "gpu-twins")]
+    let screened = on_gpu
+        .then(|| {
+            let slices: Vec<&[f32]> = present.iter().map(|&(_, v)| v).collect();
+            let mut best = BinaryHeap::new();
+            super::twins_gpu::screen(&slices, options.twin_threshold, |pi, pj| {
+                score(&mut best, pi, pj)
+            })
+            .then_some(best)
+        })
+        .flatten();
+    #[cfg(not(feature = "gpu-twins"))]
+    let screened: Option<BinaryHeap<Reverse<Ranked>>> = None;
+
+    let best = match screened {
+        Some(best) => best,
+        // The processor's own cap applies.
+        None if present.len() > options.max_twin_vectors => {
+            out.capped = true;
+            out.cap = options.max_twin_vectors;
+            return out;
+        }
+        None => screen_on_cpu(&present, options, score),
+    };
 
     // Ascending by `Reverse` is descending by rank, which is the order the
     // caller takes its findings off the front of.

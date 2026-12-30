@@ -51,6 +51,9 @@ rds-iam = [
 # database user, `postgres::iam_testing`, and the reader that counts its calls,
 # `reader::CountingReader`) and nothing else. Off in every released binary.
 testing = []
+# `V301` compares lead vectors on a dedicated graphics card (Vulkan, DirectX 12
+# or Metal) and falls back to the CPU without one. Off by default.
+gpu-twins = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -68,6 +71,10 @@ uuid = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
 rayon = { workspace = true }
+# The GPU twin screen, gated by `gpu-twins`.
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 # Parses a database URL strictly before any part of it is shown
 # (`postgres::sanitize_url`), gated by `postgres`; already in the tree through
 # crystalline-core.

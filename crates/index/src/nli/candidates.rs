@@ -151,6 +151,8 @@ pub fn contradiction_candidates(
     let options = SweepOptions {
         twin_threshold: related_threshold,
         max_twin_pairs: max_pairs.saturating_add(1),
+        // The card may do the comparing, but the higher cap is `V301`'s alone.
+        gpu_max_twin_vectors: 0,
         ..SweepOptions::default()
     };
     let found = find_twins_where(&vectors, &options, |i, j| {
