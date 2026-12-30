@@ -305,7 +305,10 @@ pub(crate) use loader::{Candidate, candle_candidate, load_on_best, load_on_best_
     feature = "local-embeddings",
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
 ))]
-pub(crate) use {loader::panic_text, slot::failed_at_runtime};
+pub(crate) use {
+    loader::{one_line, panic_text},
+    slot::{failed_at_runtime, remember_runtime_failure},
+};
 
 #[cfg(feature = "local-embeddings")]
 mod loader {
@@ -624,7 +627,7 @@ mod loader {
     }
 
     /// The first line of an error, so a report stays one line.
-    pub(super) fn one_line(text: &str) -> String {
+    pub(crate) fn one_line(text: &str) -> String {
         text.lines().next().unwrap_or("").trim().to_string()
     }
 }
@@ -644,8 +647,9 @@ mod slot {
     type Rebuild<T> = Box<dyn Fn() -> Result<T> + Send + Sync>;
 
     /// The models that gave up the GPU at runtime in this process, by name,
-    /// with the reason. A slot writes here; the loader reads it, so a model
-    /// loaded again later in the process stays on the CPU.
+    /// with the reason. A slot writes here, and so does a load that a
+    /// graphics card failed; the loader reads it, so a model loaded again
+    /// later in the process stays on the CPU.
     static FAILED_AT_RUNTIME: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
     /// The reason `what` gave up the GPU at runtime in this process, if it did.
@@ -657,7 +661,8 @@ mod slot {
             .cloned()
     }
 
-    fn remember_runtime_failure(what: &str, reason: &str) {
+    /// Keeps `what` off the GPU until the process ends.
+    pub(crate) fn remember_runtime_failure(what: &str, reason: &str) {
         FAILED_AT_RUNTIME
             .lock()
             .unwrap_or_else(|e| e.into_inner())

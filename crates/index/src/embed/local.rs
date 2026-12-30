@@ -40,7 +40,8 @@ use super::models::{
 use super::modernbert::{Config as ModernBertConfig, ModernBert};
 use super::{DEFAULT_MODEL_ID, EmbeddingProvider};
 use crate::device::{
-    Candidate, CpuReason, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate, load_on_best,
+    Candidate, CpuReason, DeviceKind, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate,
+    load_on_best,
 };
 use crate::error::{IndexError, Result};
 use crate::hub::{HubFiles, HubRepo, cache_client, ensure_files, models_cache_dir, pad_id, read};
@@ -422,6 +423,7 @@ async fn build_on_blocking(
                 files: &files,
                 config_text: &config_text,
                 model,
+                reference: crate::onnx::parity::embedding_reference(),
             },
             candle,
             last,
@@ -442,13 +444,17 @@ async fn build_on_blocking(
 }
 
 /// The encoder from the first of these ways that works, or from `last`, and
-/// what it runs on. A way works when it embeds a text.
+/// what it runs on. A way works when it embeds a text. The way to a graphics
+/// card has done far more than that before it gives the encoder out.
 fn first_that_works<'a>(
     what: &str,
     ways: impl IntoIterator<Item = std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
     last: impl Fn() -> Result<Encoder>,
 ) -> Result<(Encoder, DeviceReport)> {
-    load_on_best(what, ways.into_iter().collect(), last, |encoder, _| {
+    load_on_best(what, ways.into_iter().collect(), last, |encoder, on| {
+        if on.kind == DeviceKind::WebGpu {
+            return Ok(());
+        }
         embed_texts(encoder, &["warm-up".to_string()]).map(|_| ())
     })
 }
@@ -707,14 +713,13 @@ mod onnx {
     use super::*;
     use crate::device::{failed_at_runtime, panic_text};
     use crate::embed::models::{OnnxFile, sha256_file};
-    use crate::onnx::gpu::{AddOn, CardGate, Gate, OpenGate, TokenModel};
+    use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
+    use crate::onnx::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
+    use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
 
     /// [`ATTENTION_BUDGET`] on a graphics card, which wants more work at once:
     /// 16 rows at the 512-token cap, a whole batch of the embedding pass.
     pub(super) const CARD_ATTENTION_BUDGET: usize = 16 * MAX_INPUT_TOKENS * MAX_INPUT_TOKENS;
-
-    /// The video memory a card must have for this model.
-    const CARD_MEMORY_MB: u64 = 2048;
 
     /// What a build of the model reads.
     #[derive(Clone, Copy)]
@@ -722,35 +727,26 @@ mod onnx {
         pub(super) files: &'a HubFiles,
         pub(super) config_text: &'a str,
         pub(super) model: &'a LocalModel,
+        /// What the model must give on a card, one list for each call.
+        pub(super) reference: &'a [Vec<Row>],
     }
 
     /// [`first_that_works`] with the graphics card before `candle`.
     pub(super) fn load<'a>(
-        what: &str,
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &Gate,
+        gate: &'a Gate,
         source: Source<'a>,
         candle: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
         last: impl Fn() -> Result<Encoder>,
     ) -> Result<(Encoder, DeviceReport)> {
-        let found = candidate(what, addon, gate, source);
-        let loaded = first_that_works(what, found.candidate.into_iter().chain(candle), last);
-        // Only now, after the model ran once: no other model may be the first
-        // one on the card at the same time.
-        drop(found.gate);
-        loaded
+        let card = candidate(what, addon, gate, source);
+        first_that_works(what, card.into_iter().chain(candle), last)
     }
 
-    /// What [`candidate`] found.
-    pub(super) struct Found<'a, 'g> {
-        /// The way to load the model on the card, or why there is none.
-        /// Nothing at all for a model that is not for the add-on.
-        pub(super) candidate: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
-        /// The open gate, to be kept until the model ran once.
-        pub(super) gate: Option<OpenGate<'g>>,
-    }
-
-    /// The model on the graphics card, for the list of [`load_on_best`].
+    /// The model on the graphics card, for the list of [`load_on_best`], or
+    /// why there is no way to it. Nothing at all for a model that is not for
+    /// the add-on.
     ///
     /// Loads the add-on, asks `gate`, reads the model's file, and asks the
     /// gate again for what can have changed: the file is large, so it is read
@@ -759,74 +755,72 @@ mod onnx {
     /// card earlier in this process does not ask at all, because the loader
     /// would skip the card.
     ///
+    /// The candidate holds the open gate until its build ended, which includes
+    /// the check, or until it is dropped.
+    ///
     /// A panic is a reason too. Out of here it would read as a corrupt cache,
     /// and the model would be deleted and downloaded again.
-    pub(super) fn candidate<'a, 'g>(
-        what: &str,
+    pub(super) fn candidate<'a>(
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &'g Gate,
+        gate: &'a Gate,
         source: Source<'a>,
-    ) -> Found<'a, 'g> {
-        catch_unwind(AssertUnwindSafe(|| find(what, addon, gate, source))).unwrap_or_else(
-            |payload| Found {
-                candidate: Some(Err(CpuReason::Fallback(format!(
-                    "looking for the graphics card panicked: {}",
-                    panic_text(payload.as_ref())
-                )))),
-                gate: None,
-            },
-        )
+    ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
+        let onnx = source.model.onnx.as_ref()?;
+        if failed_at_runtime(what).is_some() {
+            return None;
+        }
+        let find = AssertUnwindSafe(|| find(what, addon, gate, source, onnx));
+        Some(catch_unwind(find).unwrap_or_else(|payload| {
+            Err(CpuReason::Fallback(format!(
+                "looking for the graphics card panicked: {}",
+                panic_text(payload.as_ref())
+            )))
+        }))
     }
 
-    fn find<'a, 'g>(
-        what: &str,
+    fn find<'a>(
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &'g Gate,
+        gate: &'a Gate,
         source: Source<'a>,
-    ) -> Found<'a, 'g> {
-        let Source {
-            files,
-            config_text,
-            model,
-        } = source;
-        let without = |candidate| Found {
-            candidate,
-            gate: None,
+        onnx: &OnnxFile,
+    ) -> std::result::Result<Candidate<'a, Encoder>, CpuReason> {
+        let addon = addon()?;
+        let open = match gate.open(addon, EMBEDDING_CARD_MEMORY_MB) {
+            CardGate::Open(open) => open,
+            CardGate::Closed(reason) => return Err(reason),
         };
-        let Some(onnx) = &model.onnx else {
-            return without(None);
+        let file = model_file(source.files, onnx)?;
+        let open = open.ask_again(addon)?;
+        Ok(Candidate {
+            report: DeviceReport::webgpu(open.card.name.clone()),
+            build: Box::new(move || {
+                open.load(addon, what, &file, |session| check(session, source))
+                    .map_err(IndexError::Device)
+            }),
+        })
+    }
+
+    /// The encoder with this session, after it embedded the reference texts.
+    fn check(session: Box<dyn TokenModel>, source: Source<'_>) -> Result<Checked<Encoder>> {
+        let encoder = Encoder {
+            loaded: Loaded::Onnx(session),
+            tokenizer: load_tokenizer(source.files, source.config_text)?,
+            device: Device::Cpu,
+            pass_budget: CARD_ATTENTION_BUDGET,
         };
-        if failed_at_runtime(what).is_some() {
-            return without(None);
+        let mut difference = 0.0;
+        for rows in source.reference {
+            let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
+            let vectors = embed_texts(&encoder, &texts)?;
+            difference = larger(largest_difference(&vectors, rows), difference);
         }
-        let ready = addon().and_then(|addon| {
-            let open = match gate.open(addon, CARD_MEMORY_MB) {
-                CardGate::Open(open) => open,
-                CardGate::Closed(reason) => return Err(reason),
-            };
-            let file = model_file(files, onnx)?;
-            Ok((addon, file, open.ask_again(addon)?))
-        });
-        let (addon, file, open) = match ready {
-            Ok(ready) => ready,
-            Err(reason) => return without(Some(Err(reason))),
-        };
-        let card = open.card.clone();
-        Found {
-            candidate: Some(Ok(Candidate {
-                report: DeviceReport::webgpu(card.name.clone()),
-                build: Box::new(move || {
-                    let session = addon.on_card(&card, &file).map_err(IndexError::Embedding)?;
-                    Ok(Encoder {
-                        loaded: Loaded::Onnx(session),
-                        tokenizer: load_tokenizer(files, config_text)?,
-                        device: Device::Cpu,
-                        pass_budget: CARD_ATTENTION_BUDGET,
-                    })
-                }),
-            })),
-            gate: Some(open),
-        }
+        Ok(Checked {
+            model: encoder,
+            difference,
+            wrong: wrong_vectors(difference),
+        })
     }
 
     /// The model's file for ONNX Runtime beside its other files, when it is
@@ -1675,22 +1669,22 @@ mod tests {
         use candle_core::{DType, Device, Tensor};
         use candle_nn::VarBuilder;
 
-        use super::super::onnx::{
-            CARD_ATTENTION_BUDGET, Found, Source, candidate, cls_vectors, load,
-        };
+        use super::super::onnx::{CARD_ATTENTION_BUDGET, Source, candidate, cls_vectors, load};
         use super::super::{
             ATTENTION_BUDGET, Encoder, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
             embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
         };
         use crate::device::{
-            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, load_on_best,
+            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, failed_at_runtime,
+            load_on_best,
         };
         use crate::embed::models::{LOCAL_MODELS, LocalModel, OnnxFile, lookup_local_model};
         use crate::error::{IndexError, Result};
         use crate::hub::HubFiles;
-        use crate::onnx::gpu::tests::{FakeAddOn, Recorder, is_free};
+        use crate::onnx::gpu::tests::{FakeAddOn, Recorder, Took, is_free};
         use crate::onnx::gpu::{AddOn, Gate};
         use crate::onnx::guard::DeveloperMode;
+        use crate::onnx::parity::Row;
 
         /// Whitespace between words, one id for each of three words.
         const TOKENIZER: &str = r#"{"version": "1.0", "truncation": null, "padding": null,
@@ -1746,18 +1740,37 @@ mod tests {
             build_encoder(files, CONFIG, small_granite(), &Device::Cpu)
         }
 
-        fn found<'a, 'g>(
-            what: &str,
-            addon: &'a FakeAddOn,
-            gate: &'g Gate,
-            files: &'a HubFiles,
-        ) -> Found<'a, 'g> {
-            let source = Source {
+        /// Two calls and what the stand-in gives for them: the id of the
+        /// first word and a one, made one long.
+        static REFERENCE: LazyLock<[Vec<Row>; 2]> = LazyLock::new(|| {
+            let row = |text: &str, id: f32| Row {
+                text: text.to_string(),
+                vector: [id, 1.0].map(|x| x / id.hypot(1.0)).to_vec(),
+            };
+            [
+                vec![row("one two three", 2.0), row("two", 3.0)],
+                vec![row("three one", 4.0)],
+            ]
+        });
+
+        fn source(files: &HubFiles) -> Source<'_> {
+            Source {
                 files,
                 config_text: CONFIG,
                 model: small_granite(),
-            };
-            candidate(what, || Ok(addon as &dyn AddOn), gate, source)
+                reference: &*REFERENCE,
+            }
+        }
+
+        type Found<'a> = Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>;
+
+        fn found<'a>(
+            what: &'a str,
+            addon: &'a FakeAddOn,
+            gate: &'a Gate,
+            files: &'a HubFiles,
+        ) -> Found<'a> {
+            candidate(what, || Ok(addon as &dyn AddOn), gate, source(files))
         }
 
         /// The whole load as the process does it, with candle on the CPU as
@@ -1768,19 +1781,13 @@ mod tests {
             gate: &Gate,
             files: &HubFiles,
         ) -> (Encoder, DeviceReport) {
-            let source = Source {
-                files,
-                config_text: CONFIG,
-                model: small_granite(),
-            };
             let addon = || Ok(addon as &dyn AddOn);
-            load(what, addon, gate, source, None, || on_candle(files)).unwrap()
+            load(what, addon, gate, source(files), None, || on_candle(files)).unwrap()
         }
 
         /// The reason there is no way to the card.
-        fn refused(found: Found<'_, '_>) -> CpuReason {
-            assert!(found.gate.is_none(), "the gate is free again");
-            found.candidate.unwrap().err().unwrap()
+        fn refused(found: Found<'_>) -> CpuReason {
+            found.unwrap().err().unwrap()
         }
 
         #[test]
@@ -1805,7 +1812,7 @@ mod tests {
             let found = found("onnx test ids", &addon, &gate, &files);
             let (encoder, report) = load_on_best(
                 "onnx test ids",
-                vec![found.candidate.unwrap()],
+                vec![found.unwrap()],
                 || panic!("the card works"),
                 |_: &Encoder, _| Ok(()),
             )
@@ -1818,6 +1825,8 @@ mod tests {
                 .join("model.onnx");
             assert_eq!(*addon.sessions.borrow(), [(7, onnx)]);
 
+            // Without the runs of the check.
+            assert_eq!(addon.model.runs.lock().unwrap().drain(..).count(), 2);
             let texts = ["one two three", "two", "three one"].map(String::from);
             let vectors = embed_texts(&encoder, &texts).unwrap();
             // One pass, shortest row first and padded on the right: what
@@ -1907,11 +1916,7 @@ mod tests {
                 devices: Vec::new(),
                 ..FakeAddOn::default()
             };
-            let no_proof = FakeAddOn {
-                can_prove: false,
-                ..FakeAddOn::default()
-            };
-            for addon in [bad_ends, no_device, no_proof] {
+            for addon in [bad_ends, no_device] {
                 let gate = Gate::new();
                 for time in ["first", "remembered"] {
                     let reason = refused(found("onnx test closed", &addon, &gate, &files));
@@ -1947,7 +1952,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             write_weights(&files);
-            for question in ["bad ends", "developer mode", "devices", "proof"] {
+            for question in ["bad ends", "developer mode", "devices", "opens"] {
                 let addon = FakeAddOn {
                     panics_at: Some(question),
                     ..FakeAddOn::default()
@@ -1964,14 +1969,9 @@ mod tests {
                 assert!(is_free(&gate));
             }
             // The same for the add-on itself.
-            let source = Source {
-                files: &files,
-                config_text: CONFIG,
-                model: small_granite(),
-            };
             let nobody = || panic!("no add-on");
             let gate = Gate::new();
-            let found = candidate("onnx test panic", nobody, &gate, source);
+            let found = candidate("onnx test panic", nobody, &gate, source(&files));
             assert_eq!(
                 refused(found),
                 CpuReason::Fallback(
@@ -1981,10 +1981,10 @@ mod tests {
         }
 
         /// The card comes before candle's own GPU, and the gate is held while
-        /// the model runs for the first time.
+        /// the model is checked.
         #[test]
-        fn the_card_is_tried_first_and_the_gate_is_held_during_the_warm_up() {
-            static GATE: Gate = Gate::new();
+        fn the_card_is_tried_first_and_the_gate_is_held_during_the_check() {
+            static GATE: LazyLock<Gate> = LazyLock::new(Gate::new);
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             let addon = FakeAddOn {
@@ -1996,11 +1996,6 @@ mod tests {
             };
             let candles = Cell::new(0);
             let load = |addon: &FakeAddOn| {
-                let source = Source {
-                    files: &files,
-                    config_text: CONFIG,
-                    model: small_granite(),
-                };
                 let candle = Candidate {
                     report: DeviceReport::metal(),
                     build: Box::new(|| {
@@ -2014,7 +2009,7 @@ mod tests {
                     "onnx test order",
                     addon,
                     &GATE,
-                    source,
+                    source(&files),
                     Some(Ok(candle)),
                     nobody,
                 )
@@ -2024,8 +2019,8 @@ mod tests {
             assert_eq!(report, DeviceReport::webgpu("Big Card"));
             assert_eq!(encoder.pass_budget, CARD_ATTENTION_BUDGET);
             assert_eq!(candles.get(), 0);
-            assert_eq!(addon.model.runs.lock().unwrap().len(), 1, "the warm-up");
-            assert_eq!(*addon.model.gate_was_free.lock().unwrap(), [false]);
+            assert_eq!(addon.model.runs.lock().unwrap().len(), 2, "the check");
+            assert_eq!(*addon.model.gate_was_free.lock().unwrap(), [false; 2]);
             assert!(is_free(&GATE));
 
             // Without the card it is candle's turn.
@@ -2089,13 +2084,91 @@ mod tests {
                  row 0 of the output has no direction)"
             );
 
-            // The same at the warm-up: the card never gets the model.
+            // The same in the check: the card never gets the model.
             let (_, report) = loaded("onnx test no warm-up", &addon, &gate, &files);
             assert_eq!(
                 report.to_string(),
                 "cpu (fallback: webgpu failed: embedding error: inference: \
                  row 0 of the output has no direction)"
             );
+        }
+
+        /// The vectors of the card are compared with the reference, and the
+        /// next load does not ask the card again.
+        #[test]
+        fn a_card_with_wrong_vectors_loses_the_model_for_good() {
+            const WHAT: &str = "onnx test wrong vectors";
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            // Only the second call is off, and only a little over the limit.
+            let mut reference = [
+                REFERENCE[0].iter().map(copy).collect::<Vec<_>>(),
+                REFERENCE[1].iter().map(copy).collect(),
+            ];
+            fn copy(row: &Row) -> Row {
+                Row {
+                    text: row.text.clone(),
+                    vector: row.vector.clone(),
+                }
+            }
+            reference[1][0].vector[1] += 2e-4;
+            let load = |what| {
+                let source = Source {
+                    reference: &reference,
+                    ..source(&files)
+                };
+                let ready = || Ok(&addon as &dyn AddOn);
+                let last = || on_candle(&files);
+                load(what, ready, &gate, source, None, last).unwrap().1
+            };
+            assert_eq!(
+                load(WHAT).to_string(),
+                "cpu (fallback: webgpu vectors differ by 2.0e-4)"
+            );
+            assert_eq!(addon.sessions.borrow().len(), 1);
+            assert_eq!(
+                load(WHAT).to_string(),
+                "cpu (webgpu vectors differ by 2.0e-4)"
+            );
+            assert_eq!(addon.sessions.borrow().len(), 1, "no second session");
+            // Within the limit it is good.
+            reference[1][0].vector[1] -= 1.5e-4;
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            let source = Source {
+                reference: &reference,
+                ..source(&files)
+            };
+            let ready = || Ok(&addon as &dyn AddOn);
+            let nobody = || panic!("the card is good");
+            let (_, report) =
+                super::super::onnx::load("onnx test near", ready, &gate, source, None, nobody)
+                    .unwrap();
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
+        }
+
+        #[test]
+        fn an_unproven_card_ends_on_the_next_candidate_and_closes_the_gate() {
+            const WHAT: &str = "onnx test unproven";
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            for (took, words) in [
+                (Took::Nobody, "no card took 128 MB during the load"),
+                (Took::AnotherCard, "the model ran on Small Card"),
+            ] {
+                let (addon, gate) = (FakeAddOn::default(), Gate::new());
+                addon.took.set(took);
+                for _ in 0..2 {
+                    let (encoder, report) = loaded(WHAT, &addon, &gate, &files);
+                    assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
+                    assert!(report.to_string().contains(words), "{report}");
+                }
+                assert_eq!(addon.sessions.borrow().len(), 1);
+                // The gate keeps it off the card, not a failure of the model.
+                assert_eq!(failed_at_runtime(WHAT), None);
+            }
         }
 
         fn developer_mode_closes_the_gate(mode: DeveloperMode, why: DeveloperModeWhy) {
@@ -2129,9 +2202,10 @@ mod tests {
                 files: &files,
                 config_text: CONFIG,
                 model: bge,
+                ..source(&files)
             };
             let found = candidate("onnx test none", nobody, &gate, source);
-            assert!(found.candidate.is_none() && found.gate.is_none());
+            assert!(found.is_none() && is_free(&gate));
         }
 
         #[test]
@@ -2154,8 +2228,8 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
-            let found = found(WHAT, &addon, &gate, &files);
-            assert!(found.candidate.is_none() && found.gate.is_none());
+            assert!(found(WHAT, &addon, &gate, &files).is_none());
+            assert!(is_free(&gate));
             assert!(addon.asked.borrow().is_empty());
         }
 

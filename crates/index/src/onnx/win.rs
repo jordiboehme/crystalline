@@ -1,14 +1,24 @@
-//! The Windows calls behind [`guard`](super::guard): each one reads a fact or
-//! sets a mode of this process or thread, and decides nothing. A call that
-//! fails gives the answer that ends on the CPU.
+//! The Windows calls behind [`guard`](super::guard) and
+//! [`proof`](super::proof): each one reads a fact or sets a mode of this
+//! process or thread, and decides nothing. A call that fails gives the answer
+//! that ends on the CPU.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+    DXGI_MEMORY_SEGMENT_GROUP, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1,
+    IDXGIAdapter3, IDXGIFactory1,
+};
+use windows::core::{GUID, HRESULT, Interface};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HMODULE, WIN32_ERROR,
 };
 use windows_sys::Win32::Globalization::{
     CP_UTF8, GetACP, WC_ERR_INVALID_CHARS, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
@@ -22,8 +32,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     THREAD_ERROR_MODE,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
+    GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    LOAD_LIBRARY_SEARCH_USER_DIRS, LoadLibraryExW, SetDefaultDllDirectories,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_SZ, RegCloseKey,
@@ -35,6 +45,7 @@ use super::guard::{
     DEVELOPER_MODE_POLICY_KEY, DEVELOPER_MODE_SETTINGS_KEY, DEVELOPER_MODE_VALUE, DeveloperMode,
     KeyRead, VcFile, VcVersion,
 };
+use super::proof::AdapterUse;
 
 /// The registry key where Microsoft's installer notes the Visual C++ runtime.
 const VC_RUNTIME_KEY: &str = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64";
@@ -417,14 +428,135 @@ pub fn load_like_the_plugin(path: &Path) -> bool {
     .is_some()
 }
 
-#[cfg(any(test, feature = "testing"))]
-fn load_library(path: &Path, flags: u32) -> Option<windows_sys::Win32::Foundation::HMODULE> {
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
-    let path = wide(path).expect("a path without a zero");
-    // SAFETY: `path` ends with a zero. The tests name only DLLs of Windows,
-    // copies of them, and DLLs of the add-on.
+fn load_library(path: &Path, flags: u32) -> Option<HMODULE> {
+    let path = wide(path)?;
+    // SAFETY: `path` ends with a zero. The callers name only DLLs of Windows
+    // and, in tests, copies of them and DLLs of the add-on.
     let library = unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), flags) };
     (!library.is_null()).then_some(library)
+}
+
+/// `CreateDXGIFactory2` of `dxgi.dll`.
+type CreateFactory =
+    unsafe extern "system" fn(u32, *const GUID, *mut *mut core::ffi::c_void) -> HRESULT;
+
+/// `D3D12CreateDevice` of `d3d12.dll`.
+type CreateDevice = unsafe extern "system" fn(
+    *mut core::ffi::c_void,
+    i32,
+    *const GUID,
+    *mut *mut core::ffi::c_void,
+) -> HRESULT;
+
+/// The address of a function in a DLL of the system directory. The DLL stays
+/// loaded.
+///
+/// Our program does not import these two DLLs: it would then not start on a
+/// Windows without them, for example in a container.
+fn system_function(dll: &str, name: &core::ffi::CStr) -> Result<*const (), String> {
+    let missing = || format!("Windows has no {} in {dll}", name.to_string_lossy());
+    let library = load_library(dll.as_ref(), LOAD_LIBRARY_SEARCH_SYSTEM32).ok_or_else(missing)?;
+    // SAFETY: the DLL is loaded and `name` ends with a zero.
+    let function = unsafe { GetProcAddress(library, name.as_ptr().cast()) };
+    function.map(|f| f as *const ()).ok_or_else(missing)
+}
+
+fn failed(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
+    move |error| format!("{what} failed with {}", error.code())
+}
+
+/// Every graphics card Windows lists now, with its description. A new list
+/// each time, because a list that was made does not change.
+fn adapters() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
+    let create = system_function("dxgi.dll", c"CreateDXGIFactory2")?;
+    // SAFETY: this is the type of `CreateDXGIFactory2` in Microsoft's
+    // description.
+    let create: CreateFactory = unsafe { std::mem::transmute(create) };
+    let mut factory = null_mut();
+    // SAFETY: the id belongs to the interface that is read below, and
+    // `factory` is a valid place for the answer.
+    unsafe { create(0, &IDXGIFactory1::IID, &mut factory) }
+        .ok()
+        .map_err(failed("CreateDXGIFactory2"))?;
+    if factory.is_null() {
+        return Err("CreateDXGIFactory2 gave nothing".to_string());
+    }
+    // SAFETY: the call above went well, so this is a factory with one
+    // reference that is ours.
+    let factory = unsafe { IDXGIFactory1::from_raw(factory) };
+    let mut found = Vec::new();
+    for index in 0.. {
+        // SAFETY: a call on a live factory that takes a number.
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(end) if end.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(error) => return Err(failed("EnumAdapters1")(error)),
+        };
+        // SAFETY: a call on a live adapter that only returns numbers.
+        let about = unsafe { adapter.GetDesc1() }.map_err(failed("GetDesc1"))?;
+        found.push((adapter, about));
+    }
+    Ok(found)
+}
+
+/// The number of a card the way ONNX Runtime writes it.
+fn luid(about: &DXGI_ADAPTER_DESC1) -> u64 {
+    let luid = about.AdapterLuid;
+    ((luid.HighPart as u64) << 32) | u64::from(luid.LowPart)
+}
+
+/// How much memory of every card this process uses now. An error when Windows
+/// does not say it for each one.
+pub fn adapter_use() -> Result<Vec<AdapterUse>, String> {
+    let read = |(adapter, about): (IDXGIAdapter1, DXGI_ADAPTER_DESC1)| {
+        let text = &about.Description;
+        let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+        let name = String::from_utf16_lossy(&text[..end]).trim().to_string();
+        let on_this = |error| format!("{} for {name}", failed("QueryVideoMemoryInfo")(error));
+        let adapter: IDXGIAdapter3 = adapter.cast().map_err(on_this)?;
+        let used = |group: DXGI_MEMORY_SEGMENT_GROUP| {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            // SAFETY: a call on a live adapter, and `info` is a valid place
+            // for the answer. A card alone is node 0.
+            unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.map_err(on_this)?;
+            Ok::<u64, String>(info.CurrentUsage)
+        };
+        Ok(AdapterUse {
+            luid: luid(&about),
+            software: about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+            local: used(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?,
+            non_local: used(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?,
+            name,
+        })
+    };
+    adapters()?.into_iter().map(read).collect()
+}
+
+/// Whether Direct3D 12 would open the card with this number, with the feature
+/// level that the plug-in asks for. Nothing is opened. It says nothing about
+/// what the plug-in wants beyond that.
+pub fn card_opens(card: u64) -> Result<(), String> {
+    let (adapter, _) = adapters()?
+        .into_iter()
+        .find(|(_, about)| luid(about) == card)
+        .ok_or("Windows does not list it any more")?;
+    let create = system_function("d3d12.dll", c"D3D12CreateDevice")?;
+    // SAFETY: this is the type of `D3D12CreateDevice` in Microsoft's
+    // description.
+    let create: CreateDevice = unsafe { std::mem::transmute(create) };
+    // SAFETY: the adapter lives until the call returned, and without a place
+    // for the device the call only tests whether it could make one.
+    unsafe {
+        create(
+            adapter.as_raw(),
+            D3D_FEATURE_LEVEL_11_0.0,
+            &ID3D12Device::IID,
+            null_mut(),
+        )
+    }
+    // `S_FALSE` is the good answer here, and `ok` takes it as good.
+    .ok()
+    .map_err(failed("D3D12CreateDevice"))
 }
 
 #[cfg(test)]
@@ -486,6 +618,34 @@ mod tests {
         }
         // Half of a letter fits no code page.
         assert!(!fits_code_page(Path::new(&OsString::from_wide(&[0xd800]))));
+    }
+
+    /// A machine without a real card still lists the software one.
+    #[test]
+    fn every_card_is_listed_once_with_its_use() {
+        let found = adapter_use().unwrap();
+        println!("{found:?}");
+        assert!(!found.is_empty());
+        for (at, card) in found.iter().enumerate() {
+            assert!(!card.name.is_empty(), "{card:?}");
+            assert!(found[..at].iter().all(|other| other.luid != card.luid));
+            println!("{}: {:?}", card.name, card_opens(card.luid));
+        }
+        assert!(found.iter().any(|card| card_opens(card.luid).is_ok()));
+        assert_eq!(
+            card_opens(u64::MAX).unwrap_err(),
+            "Windows does not list it any more"
+        );
+    }
+
+    #[test]
+    fn a_function_that_windows_does_not_have_is_an_error() {
+        assert!(system_function("dxgi.dll", c"CreateDXGIFactory2").is_ok());
+        assert_eq!(
+            system_function("dxgi.dll", c"NoSuchFunction").unwrap_err(),
+            "Windows has no NoSuchFunction in dxgi.dll"
+        );
+        assert!(system_function("no-such-file.dll", c"Any").is_err());
     }
 
     #[test]
