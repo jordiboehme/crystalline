@@ -19,10 +19,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crystalline_core::file_stat::StatKey;
 use crystalline_core::{DomainLayout, GeneratedIndexes, ReflectionMode};
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 use crate::digests::{Digests, Recall};
 use crate::error::RemoteError;
@@ -320,13 +321,73 @@ pub(crate) async fn plain_changes_off_runtime(
 
 /// What a walked file looks like now. On Windows the walk only knows what the
 /// folder's listing says, which can be behind the file, so the file itself is
-/// asked there.
-fn metadata_now(entry: &walkdir::DirEntry) -> std::io::Result<std::fs::Metadata> {
+/// asked there. That opens each file, which is slow on a large tree, so the
+/// calls of one batch run side by side ([`stats_of`]).
+fn metadata_now(entry: &DirEntry) -> std::io::Result<std::fs::Metadata> {
     #[cfg(windows)]
     let meta = std::fs::symlink_metadata(entry.path());
     #[cfg(not(windows))]
     let meta = entry.metadata().map_err(walk_io_error);
     meta
+}
+
+/// How a walk asks its files for their stat: so many files at a time, on so
+/// many threads. It changes how long a walk takes and nothing it reports.
+#[derive(Debug, Clone, Copy)]
+struct StatPlan {
+    batch: usize,
+    threads: usize,
+}
+
+impl StatPlan {
+    /// The fewest files that are worth starting threads for.
+    const WORTH_THREADS: usize = 256;
+
+    /// The plan for this machine. Only Windows gets threads: elsewhere a stat
+    /// opens no file.
+    fn here() -> StatPlan {
+        let threads = if cfg!(windows) {
+            std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4))
+        } else {
+            1
+        };
+        StatPlan {
+            batch: 2048,
+            threads,
+        }
+    }
+}
+
+/// What asking for stats cost one walk, for its log line.
+#[derive(Default)]
+struct StatTally {
+    files: usize,
+    took: Duration,
+}
+
+/// What each of `entries` looks like now ([`metadata_now`]), in their order.
+fn stats_of(entries: &[DirEntry], plan: StatPlan) -> Vec<std::io::Result<std::fs::Metadata>> {
+    if plan.threads <= 1 || entries.len() < StatPlan::WORTH_THREADS {
+        return entries.iter().map(metadata_now).collect();
+    }
+    let part = entries.len().div_ceil(plan.threads);
+    let mut stats: Vec<Option<std::io::Result<std::fs::Metadata>>> = Vec::new();
+    stats.resize_with(entries.len(), || None);
+    std::thread::scope(|scope| {
+        for (entries, stats) in entries.chunks(part).zip(stats.chunks_mut(part)) {
+            // A thread the system refuses to start leaves its part to the
+            // line below the scope.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+                for (entry, stat) in entries.iter().zip(stats) {
+                    *stat = Some(metadata_now(entry));
+                }
+            });
+        }
+    });
+    let stats = stats.into_iter().zip(entries);
+    stats
+        .map(|(stat, entry)| stat.unwrap_or_else(|| metadata_now(entry)))
+        .collect()
 }
 
 fn read_walked(path: &Path, rel: &str) -> Result<Vec<u8>, RemoteError> {
@@ -453,22 +514,55 @@ pub mod walk_log {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(path.to_path_buf());
+        #[cfg(test)]
+        run_on_read(path);
+    }
+
+    #[cfg(test)]
+    type OnRead = (PathBuf, Box<dyn FnOnce() + Send>);
+    #[cfg(test)]
+    static ON_READ: Mutex<Vec<OnRead>> = Mutex::new(Vec::new());
+
+    /// Runs `action` once, right before a walk reads the file `path`: what
+    /// somebody else does to the tree while it is walked.
+    #[cfg(test)]
+    pub(super) fn on_read(path: &Path, action: impl FnOnce() + Send + 'static) {
+        ON_READ
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path.to_path_buf(), Box::new(action)));
+    }
+
+    #[cfg(test)]
+    fn run_on_read(path: &Path) {
+        let mut waiting = ON_READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = waiting.iter().position(|(of, _)| of == path);
+        let action = found.map(|at| waiting.swap_remove(at).1);
+        drop(waiting);
+        if let Some(action) = action {
+            action();
+        }
     }
 
     /// The files under `root` that walks have read the bytes of so far,
     /// relative and sorted, removed from the log.
     pub fn take_reads(root: &Path) -> Vec<String> {
+        let mut taken = take_reads_in_order(root);
+        taken.sort();
+        taken
+    }
+
+    /// The same in the order they were read.
+    pub(super) fn take_reads_in_order(root: &Path) -> Vec<String> {
         let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
         let (taken, kept): (Vec<_>, Vec<_>) =
             reads.drain(..).partition(|path| path.starts_with(root));
         *reads = kept;
-        let mut taken: Vec<String> = taken
+        taken
             .iter()
             .filter_map(|path| path.strip_prefix(root).ok())
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            .collect();
-        taken.sort();
-        taken
+            .collect()
     }
 
     /// How many walks of `root` are in the log.
@@ -529,6 +623,8 @@ fn walk_tree(
 ) -> Result<LocalChanges, RemoteError> {
     #[cfg(any(test, feature = "testing"))]
     walk_log::record(domain_root);
+    let started = Instant::now();
+    let mut tally = StatTally::default();
     let memory = WalkContext::memory_of(domain_root);
     let mut recall = memory
         .as_deref()
@@ -541,13 +637,26 @@ fn walk_tree(
         base_copies,
         lf_digests,
         recall.as_mut(),
+        StatPlan::here(),
+        &mut tally,
     );
     if let Some(recall) = recall {
         recall.finish(found.is_ok());
     }
+    tracing::debug!(
+        "walk of {}: {} files, stats in {} ms, all in {} ms",
+        domain_root.display(),
+        tally.files,
+        tally.took.as_millis(),
+        started.elapsed().as_millis()
+    );
     found
 }
 
+/// The files are asked for their stat in batches and then compared one after
+/// the other, in the order the walk came across them. So the first failure in
+/// that order is the one returned, and every file before it is remembered.
+#[allow(clippy::too_many_arguments)]
 fn compare_tree(
     domain_root: &Path,
     base: &BTreeMap<String, BaseStamp>,
@@ -556,6 +665,8 @@ fn compare_tree(
     base_copies: Option<&Path>,
     lf_digests: Option<&BTreeMap<String, String>>,
     mut recall: Option<&mut Recall>,
+    plan: StatPlan,
+    tally: &mut StatTally,
 ) -> Result<LocalChanges, RemoteError> {
     // What each path of the domain is. Every class takes part in a share
     // today; a class that never travels with the engrams says so here, on the
@@ -600,6 +711,57 @@ fn compare_tree(
         .map(|(rel, stamp)| (rel.as_str(), stamp))
         .collect();
 
+    // Files that wait for their stat, in walk order, and what is done with them
+    // once they have it.
+    let mut pending: Vec<(DirEntry, String)> = Vec::new();
+    let mut flush = |pending: &mut Vec<(DirEntry, String)>, mut recall: Option<&mut Recall>| {
+        let (entries, rels): (Vec<_>, Vec<_>) = pending.drain(..).unzip();
+        let asked = Instant::now();
+        let stats = stats_of(&entries, plan);
+        tally.took += asked.elapsed();
+        tally.files += entries.len();
+        for ((entry, rel), meta) in entries.iter().zip(rels).zip(stats) {
+            let meta = meta.map_err(|e| RemoteError::working_tree(rel.clone(), e))?;
+            let size = meta.len();
+            seen.insert(rel.clone());
+
+            if size > MAX_SHARED_FILE_BYTES {
+                if !base.contains_key(rel.as_str()) {
+                    unmatched.push((rel.clone(), size, None));
+                }
+                skipped_large.push((rel, size));
+                continue;
+            }
+
+            match base.get(rel.as_str()) {
+                Some(stamp) => {
+                    let (sha256, bytes) =
+                        digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
+                    let lf = lf_digests.and_then(|m| m.get(&rel)).map(String::as_str);
+                    // A path the map covers is decided by its digest; only one it
+                    // does not cover (a state from 0.22.0) reads the base copy.
+                    let covered = lf.is_some();
+                    let mut same = same_as_base(stamp, lf, size, &sha256);
+                    if !same && !covered {
+                        let bytes = match bytes {
+                            Some(bytes) => bytes,
+                            None => read_walked(entry.path(), &rel)?,
+                        };
+                        same = same_text_as_base(base_copies, &rel, stamp, &bytes);
+                    }
+                    if !same {
+                        changes.push(LocalChange::Modified { path: rel, sha256 });
+                    }
+                }
+                None => {
+                    let (sha256, _) = digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
+                    unmatched.push((rel, size, Some(sha256)));
+                }
+            }
+        }
+        Ok::<(), RemoteError>(())
+    };
+
     for entry in WalkDir::new(domain_root)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e.file_name().to_string_lossy().as_ref()))
@@ -610,6 +772,7 @@ fn compare_tree(
         let entry = match entry {
             Ok(e) => e,
             Err(err) => {
+                flush(&mut pending, recall)?;
                 let at = err
                     .path()
                     .map(|p| rel_path(domain_root, p))
@@ -629,43 +792,12 @@ fn compare_tree(
             continue;
         }
 
-        let meta = metadata_now(&entry).map_err(|e| RemoteError::working_tree(rel.clone(), e))?;
-        let size = meta.len();
-        seen.insert(rel.clone());
-
-        if size > MAX_SHARED_FILE_BYTES {
-            if !base.contains_key(rel.as_str()) {
-                unmatched.push((rel.clone(), size, None));
-            }
-            skipped_large.push((rel, size));
-            continue;
-        }
-
-        match base.get(rel.as_str()) {
-            Some(stamp) => {
-                let (sha256, bytes) = digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
-                let lf = lf_digests.and_then(|m| m.get(&rel)).map(String::as_str);
-                // A path the map covers is decided by its digest; only one it
-                // does not cover (a state from 0.22.0) reads the base copy.
-                let covered = lf.is_some();
-                let mut same = same_as_base(stamp, lf, size, &sha256);
-                if !same && !covered {
-                    let bytes = match bytes {
-                        Some(bytes) => bytes,
-                        None => read_walked(entry.path(), &rel)?,
-                    };
-                    same = same_text_as_base(base_copies, &rel, stamp, &bytes);
-                }
-                if !same {
-                    changes.push(LocalChange::Modified { path: rel, sha256 });
-                }
-            }
-            None => {
-                let (sha256, _) = digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
-                unmatched.push((rel, size, Some(sha256)));
-            }
+        pending.push((entry, rel));
+        if pending.len() == plan.batch {
+            flush(&mut pending, recall.as_deref_mut())?;
         }
     }
+    flush(&mut pending, recall)?;
 
     // Case-only path differences are the same file, not an addition plus a
     // deletion.
@@ -2521,6 +2653,295 @@ mod tests {
             walk(root, state, &base, &memory, Digests::Remembered)
                 .expect_err("the spellings cannot be told apart");
             assert_eq!(walk_log::take_reads(root).len(), reads);
+        }
+    }
+
+    // --- a walk that asks for stats in batches ---
+
+    const IN_BATCHES: StatPlan = StatPlan {
+        batch: 8,
+        threads: 3,
+    };
+    const ALL_AT_ONCE: StatPlan = StatPlan {
+        batch: usize::MAX,
+        threads: 1,
+    };
+
+    /// 50 files in nested folders, untouched for a minute, and a base in which
+    /// some of them are missing, different, spelled in another letter case or
+    /// gone from the disk. Two of the files are too large to share.
+    fn wide_tree() -> (tempfile::TempDir, BTreeMap<String, BaseStamp>) {
+        let root = tempfile::tempdir().unwrap();
+        let mut base = base_of(&[("gone/a.md", b"gone"), ("part0/gone.md", b"gone")]);
+        for i in 0..50 {
+            let folder = format!("part{}/sub{}", i % 4, i % 3);
+            let rel = format!("{folder}/note{i:02}.md");
+            let bytes = format!("note {i:02}");
+            write(root.path(), &rel, bytes.as_bytes());
+            let path = root.path().join(&rel);
+            if is_large(&rel) {
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_len(MAX_SHARED_FILE_BYTES + 1).unwrap();
+            }
+            age(&path, 60);
+            let same = stamp_for(bytes.as_bytes());
+            let other = stamp_for(format!("NOTE {i:02}").as_bytes());
+            match i {
+                13 => base.insert(format!("{folder}/NOTE13.md"), same),
+                33 => base.insert(format!("{folder}/NOTE33.md"), other),
+                27 => None,
+                _ if i % 10 == 1 => None,
+                _ if i % 10 == 2 => base.insert(rel, other),
+                _ => base.insert(rel, same),
+            };
+        }
+        (root, base)
+    }
+
+    fn is_large(rel: &str) -> bool {
+        rel.ends_with("note07.md") || rel.ends_with("note27.md")
+    }
+
+    /// The files of `root` in the order a walk comes across them, up to the
+    /// first folder it cannot list.
+    fn in_walk_order(root: &Path) -> Vec<String> {
+        WalkDir::new(root)
+            .into_iter()
+            .map_while(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| rel_path(root, entry.path()))
+            .collect()
+    }
+
+    /// What `walk_tree` does, with the plan of the test. Every base entry has
+    /// an LF digest, as a recorded state has: without one, a changed file is
+    /// read again on every walk to compare its line endings.
+    fn walk_planned(
+        root: &Path,
+        base: &BTreeMap<String, BaseStamp>,
+        memory: &DigestMemory,
+        plan: StatPlan,
+    ) -> Result<LocalChanges, RemoteError> {
+        let lf_digests = base.keys().map(|rel| (rel.clone(), String::new()));
+        let lf_digests = lf_digests.collect();
+        let mut recall = Recall::begin(memory, Digests::Remembered);
+        let found = compare_tree(
+            root,
+            base,
+            GeneratedIndexes::Local,
+            ReflectionMode::Off,
+            None,
+            Some(&lf_digests),
+            Some(&mut recall),
+            plan,
+            &mut StatTally::default(),
+        );
+        recall.finish(found.is_ok());
+        found
+    }
+
+    #[test]
+    fn a_batched_walk_reports_the_same_changes_in_the_same_order() {
+        let (root, base) = wide_tree();
+        let root = root.path();
+        let [batched, whole] = [IN_BATCHES, ALL_AT_ONCE]
+            .map(|plan| walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap());
+        assert_eq!(batched.changes, whole.changes);
+        assert_eq!(batched.skipped_large, whole.skipped_large);
+        assert_eq!(batched.disk_paths, whole.disk_paths);
+        assert_eq!(batched, whole);
+
+        let count = |is: fn(&LocalChange) -> bool| whole.changes.iter().filter(|c| is(c)).count();
+        assert_eq!(count(|c| matches!(c, LocalChange::Added { .. })), 5);
+        assert_eq!(count(|c| matches!(c, LocalChange::Modified { .. })), 6);
+        assert_eq!(count(|c| matches!(c, LocalChange::Deleted { .. })), 2);
+        assert_eq!(whole.skipped_large.len(), 2);
+    }
+
+    #[test]
+    fn a_batched_walk_reads_the_same_files_in_the_same_order() {
+        let (root, base) = wide_tree();
+        let root = root.path();
+        let mut expected = in_walk_order(root);
+        expected.retain(|rel| !is_large(rel));
+        assert_eq!(expected.len(), 48);
+        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+            walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap();
+            assert_eq!(walk_log::take_reads_in_order(root), expected, "{plan:?}");
+        }
+    }
+
+    /// Enough files for real threads: each answer is the one of its entry,
+    /// also where a file is gone, however the batch is cut.
+    #[test]
+    fn the_stats_of_a_batched_walk_come_in_the_order_of_its_entries() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..301 {
+            write(root.path(), &format!("{i}.md"), &vec![b'x'; i]);
+        }
+        let entries: Vec<_> = WalkDir::new(root.path())
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .collect();
+        std::fs::remove_file(root.path().join("150.md")).unwrap();
+        let expected: Vec<Option<u64>> = entries
+            .iter()
+            .map(|entry| entry.path().file_stem().unwrap().to_str().unwrap())
+            .map(|stem| stem.parse().unwrap())
+            .map(|size| (size != 150).then_some(size))
+            .collect();
+        for threads in [0, 1, 3, 4, 64] {
+            let plan = StatPlan {
+                batch: 2048,
+                threads,
+            };
+            let stats = stats_of(&entries, plan);
+            for stat in &stats {
+                if let Err(e) = stat {
+                    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+                }
+            }
+            let sizes: Vec<_> = stats
+                .iter()
+                .map(|s| s.as_ref().ok().map(|m| m.len()))
+                .collect();
+            assert_eq!(sizes, expected, "{threads} threads");
+        }
+    }
+
+    /// Takes the right to read the file `path` away; false as for [`deny`].
+    #[cfg(unix)]
+    fn deny_file(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::read(path).is_err()
+    }
+
+    /// The first file of the batch `number` (from 0) that a walk reads.
+    #[cfg(unix)]
+    fn read_in_batch(order: &[String], number: usize) -> usize {
+        let start = number * IN_BATCHES.batch;
+        // Not the very first one, so the batch has something before it.
+        (start + 1..start + IN_BATCHES.batch)
+            .find(|at| !is_large(&order[*at]))
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_failure_in_walk_order_wins_in_a_batched_walk() {
+        let (root, mut base) = wide_tree();
+        let root = root.path();
+        let order = in_walk_order(root);
+        let [first, second] = [1, 2].map(|number| order[read_in_batch(&order, number)].clone());
+        for rel in [&first, &second] {
+            base.insert(rel.clone(), stamp_for(b"another text"));
+            if !deny_file(&root.join(rel)) {
+                eprintln!("skipped: permissions are not enforced for this user");
+                return;
+            }
+        }
+        let [batched, whole] = [IN_BATCHES, ALL_AT_ONCE].map(|plan| {
+            walk_planned(root, &base, &DigestMemory::new(root), plan)
+                .expect_err("a file that cannot be read must refuse the plan")
+                .to_string()
+        });
+        assert!(batched.contains(&first), "{batched}");
+        assert_eq!(batched, whole);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_batched_walk_remembers_what_it_read_before_a_failure() {
+        let (root, base) = wide_tree();
+        let root = root.path();
+        let order = in_walk_order(root);
+        let at = read_in_batch(&order, 2);
+        let failing = order[at].clone();
+        if !deny_file(&root.join(&failing)) {
+            eprintln!("skipped: permissions are not enforced for this user");
+            return;
+        }
+        let mut until_failure = order[..=at].to_vec();
+        until_failure.retain(|rel| !is_large(rel));
+        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+            let memory = DigestMemory::new(root);
+            for reads in [until_failure.clone(), vec![failing.clone()]] {
+                walk_planned(root, &base, &memory, plan)
+                    .expect_err("a file that cannot be read must refuse the plan");
+                assert_eq!(walk_log::take_reads_in_order(root), reads, "{plan:?}");
+            }
+        }
+    }
+
+    /// The files that wait for their stat when the walk itself fails are
+    /// compared first, so one of them that cannot be read is still the one
+    /// that is named, and the others are remembered.
+    #[cfg(unix)]
+    #[test]
+    fn a_batched_walk_compares_what_it_saw_before_a_folder_it_cannot_list() {
+        let (root, base) = wide_tree();
+        let root = root.path();
+        let last = root.join(in_walk_order(root).last().unwrap());
+        let locked = last.parent().unwrap();
+        if !deny(locked) {
+            restore(locked);
+            eprintln!("skipped: permissions are not enforced for this user");
+            return;
+        }
+        let mut before = in_walk_order(root);
+        before.retain(|rel| !is_large(rel));
+        let mut told = Vec::new();
+        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+            let memory = DigestMemory::new(root);
+            for reads in [before.clone(), Vec::new()] {
+                let found = walk_planned(root, &base, &memory, plan);
+                told.push((found, walk_log::take_reads_in_order(root), reads));
+            }
+        }
+        let unread = before.last().unwrap();
+        let denied = deny_file(&root.join(unread));
+        let named = walk_planned(root, &base, &DigestMemory::new(root), IN_BATCHES);
+        restore(locked);
+
+        let folder = rel_path(root, locked);
+        for (found, read, expected) in told {
+            let err = found.expect_err("an unreadable folder must refuse the plan");
+            assert!(err.to_string().contains(&folder), "{err}");
+            assert_eq!(read, expected);
+        }
+        assert!(denied);
+        let err = named.expect_err("an unreadable file must refuse the plan");
+        assert!(err.to_string().contains(unread), "{err}");
+    }
+
+    /// The stat of a whole batch is older than the reads of it. A file that
+    /// changes in between is remembered under the older one, so the next walk
+    /// does not take the memory's word for it.
+    #[test]
+    fn a_file_that_changed_after_its_stat_is_read_again_next_time() {
+        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+            let (root, base) = wide_tree();
+            let root = root.path();
+            let mut order = in_walk_order(root);
+            order.truncate(IN_BATCHES.batch);
+            order.retain(|rel| !is_large(rel));
+            let (first, later) = (order[0].clone(), order.pop().unwrap());
+            let path = root.join(&later);
+            walk_log::on_read(&root.join(first), move || {
+                std::fs::write(&path, b"changed").unwrap();
+                // Old enough to be remembered, so only the stat can tell.
+                age(&path, 30);
+            });
+
+            let memory = DigestMemory::new(root);
+            let told = walk_planned(root, &base, &memory, plan).unwrap();
+            assert_eq!(walk_log::take_reads(root).len(), 48);
+            for reads in [vec![later], Vec::new()] {
+                assert_eq!(walk_planned(root, &base, &memory, plan).unwrap(), told);
+                assert_eq!(walk_log::take_reads(root), reads, "{plan:?}");
+            }
         }
     }
 }
