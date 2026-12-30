@@ -86,6 +86,8 @@ pub enum UpdateError {
     Lock(std::io::Error),
     /// The release has no asset for this install method on this system.
     NoAsset,
+    /// The release has no GPU add-on, or lists no digest for it.
+    NoAddon,
     /// GitHub's API answered but lists no digest for the asset, so the
     /// download cannot be checked against it (fail closed).
     NoDigest,
@@ -127,6 +129,9 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Lock(err) => write!(f, "cannot take the update lock: {err}"),
             UpdateError::NoAsset => {
                 f.write_str("the release has no download for this install on this system")
+            }
+            UpdateError::NoAddon => {
+                f.write_str("the release of this version has no GPU add-on that can be checked")
             }
             UpdateError::NoDigest => f.write_str("GitHub lists no sha256 digest for the download"),
             UpdateError::Verify(err) => write!(f, "verification failed: {err}"),
@@ -192,33 +197,72 @@ pub async fn latest_release(etag: Option<&str>) -> Result<Lookup, UpdateError> {
         request = request.header(IF_NONE_MATCH, value);
     }
     let response = request.send().await?;
-    let status = response.status();
-    if status == StatusCode::NOT_MODIFIED {
+    if response.status() == StatusCode::NOT_MODIFIED {
         return Ok(Lookup::NotModified);
     }
-    if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
-        if rate_limited(response.headers()) {
-            return from_redirect(&client).await;
-        }
-        return Err(if status == StatusCode::FORBIDDEN {
-            UpdateError::Refused
-        } else {
-            UpdateError::Status(status.as_u16())
-        });
-    }
-    if !status.is_success() {
-        return Err(UpdateError::Status(status.as_u16()));
+    if limit_reached(&response)? {
+        return from_redirect(&client).await;
     }
     let etag = response
         .headers()
         .get(ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    Ok(Lookup::Fresh(read_release(response).await?, etag))
+}
+
+/// The release of exactly this `tag`: `GET
+/// <api>/repos/<repo>/releases/tags/<tag>`, read as [`latest_release`] reads
+/// its answer. When the rate limit is used up, the answer is the release by
+/// its name alone (`from_api: false`, no digests): whether it exists shows
+/// when something of it is downloaded.
+pub async fn release_by_tag(tag: &str) -> Result<LatestRelease, UpdateError> {
+    let version = release_version(tag).ok_or(UpdateError::NotARelease)?;
+    let response = lookup_client()?
+        .get(format!("{}/repos/{REPO}/releases/tags/{tag}", api_base()))
+        .send()
+        .await?;
+    if limit_reached(&response)? {
+        return Ok(LatestRelease {
+            tag: tag.to_string(),
+            version,
+            published_at: None,
+            digests: Default::default(),
+            from_api: false,
+        });
+    }
+    let release = read_release(response).await?;
+    if release.tag != tag {
+        return Err(UpdateError::BadAnswer);
+    }
+    Ok(release)
+}
+
+/// Whether the API refused because its rate limit is used up; an error for
+/// every other answer that is no success.
+fn limit_reached(response: &reqwest::Response) -> Result<bool, UpdateError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(false);
+    }
+    match status {
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            if rate_limited(response.headers()) =>
+        {
+            Ok(true)
+        }
+        StatusCode::FORBIDDEN => Err(UpdateError::Refused),
+        _ => Err(UpdateError::Status(status.as_u16())),
+    }
+}
+
+/// The release in an answer of the API.
+async fn read_release(response: reqwest::Response) -> Result<LatestRelease, UpdateError> {
     let Some(body) = read_capped(response, MAX_API_BODY_BYTES).await? else {
         return Err(UpdateError::BadAnswer);
     };
     match LatestRelease::from_api(&body) {
-        Ok(Some(release)) => Ok(Lookup::Fresh(release, etag)),
+        Ok(Some(release)) => Ok(release),
         Ok(None) => Err(UpdateError::NotARelease),
         Err(_) => Err(UpdateError::BadAnswer),
     }

@@ -24,7 +24,7 @@ use crystalline_index::{
 };
 
 /// The embeddings config to use: the configured one, or the local default.
-fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
+pub(crate) fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
     cfg.embeddings.clone().unwrap_or_else(|| EmbeddingsConfig {
         provider: "local".to_string(),
         model: crystalline_index::embed::DEFAULT_MODEL_ID.to_string(),

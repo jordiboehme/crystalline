@@ -28,6 +28,9 @@
 //! `addons/gpu` and everything below it must be real: a link there is damage.
 //! `addons` itself, like the state folder, may be a link, for somebody who
 //! keeps it on another drive.
+//!
+//! Beside all this, the file `gpu-in-use` in the state folder remembers runs
+//! that ended badly while a model was on the graphics card ([`CardUse`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -41,6 +44,12 @@ use crate::config::write_fence;
 use crate::lock_file::lock_file;
 use crate::update::Sha256Digest;
 use crate::update::verify::printable;
+
+mod marker;
+
+pub use marker::{
+    CardUse, GpuAllowed, MAX_BAD_ENDS, Marker, marker_path, on_start, read_marker, retry,
+};
 
 /// The version of the add-on this build works with, the one `pins.txt`
 /// names. It changes when a pinned package does, not with every release.
@@ -222,8 +231,8 @@ pub struct Examination {
 
 /// Why an add-on zip was not installed. What was installed before is then
 /// still there. Only when the system refuses to replace a damaged folder and
-/// then to give it its name back, no folder has the name; the next install
-/// cleans up.
+/// then to give it its name back, no folder has the name; the error then says
+/// both, and the next install cleans up.
 #[derive(Debug, thiserror::Error)]
 pub enum AddonError {
     /// The bytes are not a zip this can read.
@@ -425,6 +434,28 @@ pub fn install_from_zip_with(
     install(table, zip_bytes, state_dir, &Host::real())
 }
 
+/// Checks what can be said about a zip without unpacking its files: that it
+/// is one, holds exactly the add-on's names and is for this build. A caller
+/// that must stop something before an install asks this first.
+pub fn check_zip(zip_bytes: &[u8]) -> Result<(), AddonError> {
+    open_zip(pinned_files(), zip_bytes).map(drop)
+}
+
+/// [`check_zip`] against another table.
+#[cfg(any(test, feature = "testing"))]
+pub fn check_zip_with(table: &[PinnedFile], zip_bytes: &[u8]) -> Result<(), AddonError> {
+    open_zip(table, zip_bytes).map(drop)
+}
+
+/// No add-on zip for this build is larger: every file as it is, the largest
+/// manifest, and room for what a zip writes about each entry. So a reader of
+/// a file somebody names can stop there.
+pub fn max_zip_bytes() -> u64 {
+    let files = pinned_files();
+    let content: u64 = files.iter().map(|pinned| pinned.bytes).sum();
+    content + MAX_MANIFEST_BYTES + 4096 * (files.len() as u64 + 2)
+}
+
 /// Removes every version of the add-on; `false` when there was nothing.
 ///
 /// Windows does not delete a file that a program has loaded, nor move a
@@ -568,8 +599,11 @@ fn remove_all(state_dir: &Path, host: &Host<'_>) -> Result<bool, AddonError> {
         }
         let old = root.join(random_name(OLD_PREFIX));
         if let Err(err) = (host.rename)(path, &old) {
+            let mut err = err;
             for (path, old) in &moved {
-                let _ = (host.rename)(old, path);
+                if let Err(back) = (host.rename)(old, path) {
+                    err = with_way_back(err, old, path, &back);
+                }
             }
             return Err(AddonError::at(path, err));
         }
@@ -966,12 +1000,32 @@ fn put_in_place(
     let old = dir.with_file_name(random_name(OLD_PREFIX));
     rename(dir, &old)?;
     if let Err(err) = rename(staging, dir) {
-        let _ = rename(&old, dir);
-        return Err(err);
+        return Err(match rename(&old, dir) {
+            Ok(()) => err,
+            Err(back) => with_way_back(err, &old, dir, &back),
+        });
     }
     // What does not go now is a leftover for the next run.
     let _ = delete(&old);
     Ok(())
+}
+
+/// `err`, and that the folder `old` could not get its name `dir` back. It
+/// stays an error of the same sort, so the advice of [`AddonError`] fits.
+fn with_way_back(err: io::Error, old: &Path, dir: &Path, back: &io::Error) -> io::Error {
+    let kind = if is_in_use(&err) {
+        io::ErrorKind::ResourceBusy
+    } else {
+        err.kind()
+    };
+    io::Error::new(
+        kind,
+        format!(
+            "{err}; and {} could not get its name {} back: {back}",
+            old.display(),
+            dir.display()
+        ),
+    )
 }
 
 /// A rename that waits out a virus scanner, which on Windows holds files
@@ -1164,6 +1218,23 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_zip_is_the_sum_of_its_parts() {
+        let content: u64 = pinned_files().iter().map(|pinned| pinned.bytes).sum();
+        let most = max_zip_bytes();
+        assert!(most > content + MAX_MANIFEST_BYTES, "{most}");
+        assert!(most < content + 1024 * 1024, "{most}");
+    }
+
+    #[test]
+    fn a_zip_is_checked_before_anything_is_unpacked() {
+        let err = check_zip(b"no zip").unwrap_err();
+        assert!(matches!(err, AddonError::BadZip(_)), "{err}");
+        // The real table has more files than the small zip.
+        let err = check_zip(&small_zip()).unwrap_err();
+        assert!(matches!(err, AddonError::BadFile { .. }), "{err}");
+    }
+
+    #[test]
     fn nothing_changes_while_another_process_holds_the_lock() {
         let state = installed();
         let root = addon_root(state.path());
@@ -1229,13 +1300,75 @@ mod tests {
             }
             std::fs::rename(from, to)
         };
-        put_in_place(&staging, &dir, &refuses).unwrap_err();
+        let err = put_in_place(&staging, &dir, &refuses).unwrap_err();
+        assert_eq!(err.to_string(), "refused");
         assert_eq!(names(root.path()), ["new", "version"]);
         assert_eq!(std::fs::read(dir.join("file")).unwrap(), b"old");
 
         put_in_place(&staging, &dir, &rename).unwrap();
         assert_eq!(names(root.path()), ["version"]);
         assert_eq!(std::fs::read(dir.join("file")).unwrap(), b"new");
+    }
+
+    /// The way back can fail too, and then a person must know where the old
+    /// folder is.
+    #[test]
+    fn a_way_back_that_fails_is_reported_beside_the_first_error() {
+        for (kind, in_use) in [
+            (io::ErrorKind::ResourceBusy, true),
+            (io::ErrorKind::PermissionDenied, false),
+        ] {
+            let state = installed();
+            let root = addon_root(state.path());
+            std::fs::write(addon_dir(state.path()).join("onnxruntime.dll"), "damaged").unwrap();
+            // The new folder cannot take its place, nor the old one its own.
+            let stuck = |from: &Path, to: &Path| {
+                let name = from.file_name().unwrap().to_string_lossy();
+                if name.starts_with(STAGING_PREFIX) {
+                    return Err(io::Error::new(kind, "the first error"));
+                }
+                if name.starts_with(OLD_PREFIX) {
+                    return Err(io::Error::other("no way back"));
+                }
+                std::fs::rename(from, to)
+            };
+            let host = Host {
+                rename: &stuck,
+                ..hasty()
+            };
+            let installing = install(&small_table(), &small_zip(), state.path(), &host)
+                .unwrap_err()
+                .into_io();
+
+            // The first of two folders moves, the second does not.
+            for name in ["one", "two"] {
+                std::fs::create_dir(root.join(name)).unwrap();
+            }
+            let moved = std::cell::Cell::new(false);
+            let stuck = |from: &Path, to: &Path| {
+                let name = from.file_name().unwrap().to_string_lossy();
+                if name.starts_with(OLD_PREFIX) {
+                    return Err(io::Error::other("no way back"));
+                }
+                if moved.replace(true) {
+                    return Err(io::Error::new(kind, "the first error"));
+                }
+                std::fs::rename(from, to)
+            };
+            let host = Host {
+                rename: &stuck,
+                ..hasty()
+            };
+            let removing = remove_all(state.path(), &host).unwrap_err().into_io();
+            for err in [removing, installing] {
+                assert_eq!(err.kind(), kind, "{err}");
+                let said = err.to_string();
+                assert!(said.contains("the first error"), "{said}");
+                assert!(said.contains("no way back"), "{said}");
+                assert!(said.contains(OLD_PREFIX), "{said}");
+                assert_eq!(said.contains("stop Crystalline"), in_use, "{said}");
+            }
+        }
     }
 
     #[test]

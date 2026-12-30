@@ -2347,6 +2347,53 @@ pub(crate) async fn displace_for_handover(sock: &Path, pid: u32) -> (bool, Optio
     (displace(sock, pid).await, marker)
 }
 
+/// What [`stop_daemon`] found and did.
+#[derive(Debug)]
+pub enum DaemonStop {
+    /// No daemon runs on this state folder.
+    None,
+    /// The daemon was asked to stop and its process has ended.
+    Stopped(StoppedDaemon),
+    /// A daemon runs and did not end, or it holds the index and answers
+    /// nothing. Its files are still in use.
+    StillRunning {
+        /// Its process, when it is known.
+        pid: Option<u32>,
+    },
+}
+
+/// Holds while the caller changes files that the stopped daemon had loaded:
+/// connected sessions wait this long, up to the handover window, before they
+/// start a new daemon.
+#[derive(Debug)]
+pub struct StoppedDaemon {
+    _marker: Option<HandoverGuard>,
+}
+
+/// Stop the running daemon and wait until its process is gone, so that
+/// Windows lets go of the files it had loaded. The steps are those of an
+/// update's handover (`displace_for_handover`), without a successor.
+pub async fn stop_daemon() -> DaemonStop {
+    let Ok(sock) = config::service_sock_path() else {
+        return DaemonStop::None;
+    };
+    let Some(facts) = ask_holder_at(&sock).await else {
+        return if service_lock_is_free() {
+            DaemonStop::None
+        } else {
+            DaemonStop::StillRunning {
+                pid: read_lock_info().map(|info| info.pid),
+            }
+        };
+    };
+    match displace_for_handover(&sock, facts.pid).await {
+        (true, marker) => DaemonStop::Stopped(StoppedDaemon { _marker: marker }),
+        (false, _) => DaemonStop::StillRunning {
+            pid: Some(facts.pid),
+        },
+    }
+}
+
 /// Write the handover marker for this process, holding for
 /// [`HANDOVER_WINDOW`]. Best effort: without it a connected bridge may
 /// start the successor itself, as before the marker existed, so a failure
@@ -5569,6 +5616,62 @@ mod tests {
         assert!(!path.exists());
         leaver.await.unwrap();
         server.abort();
+    }
+
+    /// The GPU add-on's files are changed only between the end of the old
+    /// process and the drop of the answer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_the_daemon_waits_for_its_process_and_holds_sessions_back() {
+        let _home = ScratchHome::new("stop-daemon");
+        assert!(matches!(stop_daemon().await, DaemonStop::None));
+
+        let sock = config::service_sock_path().unwrap();
+        let listener = ListenerOptions::new()
+            .name(socket_name(&sock).unwrap())
+            .create_tokio()
+            .unwrap();
+        let mut old = marker_writer();
+        let pid = old.id();
+        // Of this very version: what counts is that it stops, not its age.
+        let facts = serde_json::json!({ "pid": pid, "version": crystalline_core::VERSION });
+        let (server, seen) = scripted_daemon(listener, Some(facts), serde_json::json!({}));
+        let leaver = tokio::spawn(async move {
+            while !seen.lock().unwrap().iter().any(|cmd| cmd == "shutdown") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = old.kill();
+            let _ = old.wait();
+        });
+        let stop = stop_daemon().await;
+        assert!(!process_alive(pid), "its process is gone");
+        assert!(matches!(stop, DaemonStop::Stopped(_)), "{stop:?}");
+        let path = handover_path().unwrap();
+        assert!(path.exists(), "sessions wait while the files change");
+        drop(stop);
+        assert!(!path.exists());
+        leaver.await.unwrap();
+        server.abort();
+    }
+
+    /// A process that holds the index and answers nothing may have the files
+    /// loaded too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_holder_that_does_not_answer_counts_as_running() {
+        let _home = ScratchHome::new("stop-silent");
+        let path = config::service_lock_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let held = File::create(&path).unwrap();
+        FileExt::try_lock(&held).unwrap();
+        let stop = stop_daemon().await;
+        assert!(
+            matches!(stop, DaemonStop::StillRunning { pid: None }),
+            "{stop:?}"
+        );
+        drop(held);
+        assert!(matches!(stop_daemon().await, DaemonStop::None));
     }
 
     /// A pid that is certainly dead: a child that already exited and was

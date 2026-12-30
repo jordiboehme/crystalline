@@ -1,0 +1,144 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: both(&fake).await
+---
+GPU add-on ort1.32.0-webgpu0.6.0: installed
+  Folder: <state>/addons/gpu/ort1.32.0-webgpu0.6.0
+  onnxruntime.dll: ok
+  LICENSE.txt: ok
+Model file: ok, <models>/onnx/model.onnx
+Visual C++ runtime: ok (14.44.35211.0)
+  MSVCP140.dll: 14.44
+  MSVCP140_1.dll: 14.44
+  MSVCP140_ATOMIC_WAIT.dll: 14.44
+  VCRUNTIME140.dll: 14.44
+  VCRUNTIME140_1.dll: 14.44
+Windows Developer Mode: off
+Telemetry of ONNX Runtime: off for this process
+Earlier runs on the graphics card: none ended badly
+Graphics cards:
+  The dedicated card (0x10de): dedicated, 7956 MB of video memory, place 1 for high performance, adapter 120327
+  The integrated card (0x8086): integrated, 128 MB of video memory, place 2 for high performance, adapter 114516
+  The integrated card (0x8086): not said whether dedicated, 128 MB of video memory, place 4 for high performance, adapter 252475
+Card for the embedding model: The dedicated card. Crystalline uses it only after it gave the right results.
+Running Crystalline:
+  embedding model granite-embedding-97m-multilingual-r2: cpu (onnx runtime; no dedicated card: A is integrated)
+  contradiction model mdeberta-v3-base-xnli-2mil7: not loaded
+
+{
+  "addon": {
+    "files": [
+      {
+        "name": "onnxruntime.dll",
+        "problem": null,
+        "state": "ok"
+      },
+      {
+        "name": "LICENSE.txt",
+        "problem": null,
+        "state": "ok"
+      }
+    ],
+    "folder": "<state>/addons/gpu/ort1.32.0-webgpu0.6.0",
+    "found": [],
+    "state": "ready",
+    "version": "ort1.32.0-webgpu0.6.0"
+  },
+  "cards": [
+    {
+      "adapter": "120327",
+      "dedicated": true,
+      "high_performance_place": 0,
+      "name": "The dedicated card",
+      "provider": "WebGpuExecutionProvider",
+      "vendor": "0x10de",
+      "video_memory_mb": 7956
+    },
+    {
+      "adapter": "114516",
+      "dedicated": false,
+      "high_performance_place": 1,
+      "name": "The integrated card",
+      "provider": "WebGpuExecutionProvider",
+      "vendor": "0x8086",
+      "video_memory_mb": 128
+    },
+    {
+      "adapter": "252475",
+      "dedicated": null,
+      "high_performance_place": 3,
+      "name": "The integrated card",
+      "provider": "WebGpuExecutionProvider",
+      "vendor": "0x8086",
+      "video_memory_mb": 128
+    }
+  ],
+  "cards_not_listed": null,
+  "choice": {
+    "card": "The dedicated card",
+    "needed_memory_mb": 2048,
+    "reason": null
+  },
+  "daemon": {
+    "models": [
+      {
+        "device": "cpu (onnx runtime; no dedicated card: A is integrated)",
+        "kind": "embedding",
+        "model": "granite-embedding-97m-multilingual-r2"
+      },
+      {
+        "device": null,
+        "kind": "contradiction",
+        "model": "mdeberta-v3-base-xnli-2mil7"
+      }
+    ],
+    "running": true
+  },
+  "developer_mode": "off",
+  "earlier_runs": {
+    "bad_ends": 0,
+    "card_allowed": true,
+    "open": false
+  },
+  "model_file": {
+    "model": "granite-embedding-97m-multilingual-r2",
+    "path": "<models>/onnx/model.onnx",
+    "state": "ok"
+  },
+  "switched_off": null,
+  "telemetry_off": true,
+  "vc_runtime": {
+    "files": [
+      {
+        "name": "MSVCP140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "MSVCP140_1.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "MSVCP140_ATOMIC_WAIT.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "VCRUNTIME140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "VCRUNTIME140_1.dll",
+        "state": "ok",
+        "version": "14.44"
+      }
+    ],
+    "installer": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    "needed": "14.44",
+    "problem": null,
+    "usable": true,
+    "version": "14.44.35211.0"
+  }
+}
