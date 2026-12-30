@@ -518,8 +518,8 @@ const PICTURE_LEFT = -0.2875;
 const PICTURE_TOP = 1.9875;
 
 /**
- * The caption stands on the picture's dark wood in two lines, broken
- * before its last word, in condensed capitals that read from across a
+ * The caption stands on the picture's dark wood in two lines, in
+ * condensed capitals that read from across a
  * room: the pixels' width, how many times taller they are, the top of the
  * first line and the step to the second.
  */
@@ -594,9 +594,7 @@ const saucerPoster: PropRecipe = ({ k, kitAt, s }) => {
   photo(k, s, SHEET_D + DECAL_LIFT);
   // The caption's two lines, each centred.
   const white = s.tinted(CAPTION_WHITE);
-  const words = MARKS.poster.split(" ");
-  const lines = [words.slice(0, -1).join(" "), words.slice(-1).join(" ")];
-  lines.forEach((line, i) => {
+  MARKS.poster.forEach((line, i) => {
     const rows = textRows(line);
     const left = -((rows[0]?.length ?? 0) * CAPTION.px) / 2;
     const top = CAPTION.top - i * CAPTION.step;

@@ -38,8 +38,8 @@ import type { Rgb } from "../looks";
 
 /** Every approved string of 2.6d and 2.6f, by the prop that draws it. */
 export const MARKS = {
-  /** The saucer poster's caption, white on the dark wood of its picture, broken into two lines before its last word. */
-  poster: "I WANT TO BELIEVE",
+  /** The saucer poster's caption, white on the dark wood of its picture, in two lines. */
+  poster: ["I WANT TO", "BELIEVE"],
   /** The capsule maker's word, under its round C: capsule case, marked crate, gravity console. */
   capsuleWord: "CAPSULE CORP.",
   /** The five capsules' numbers, one each. */

@@ -104,7 +104,8 @@ const READABLE = new Set([
   "CALL",
   "BOX",
   // The saucer poster's caption.
-  "I WANT TO BELIEVE",
+  "I WANT TO",
+  "BELIEVE",
   // The capsule maker's word: capsule case, marked crate, gravity console.
   "CAPSULE CORP.",
   // The five capsules' numbers.
@@ -271,7 +272,8 @@ const READABLE = new Set([
  * notice's own "PUBLIC" line is the same string.
  */
 const MARKS_ONLY = [
-  "I WANT TO BELIEVE",
+  "I WANT TO",
+  "BELIEVE",
   "CAPSULE CORP.",
   "1",
   "2",
