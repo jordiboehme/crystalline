@@ -135,6 +135,8 @@ pub type Read<What, Answer> = Box<dyn Fn(&What) -> Answer>;
 /// Where [`folder_to_load`] gets its facts from. The program always uses the
 /// real sources; a test replaces one of them.
 pub struct Reads {
+    /// The folder of the installed add-on.
+    pub folder: PathBuf,
     /// The state of the installed add-on.
     pub addon: Box<dyn Fn() -> AddonState>,
     /// Whether a Visual C++ file is installed.
@@ -337,6 +339,7 @@ mod tests {
             note("short path"),
         );
         let reads = Reads {
+            folder: "dir".into(),
             addon: Box::new(move || {
                 addon();
                 AddonState::Ready { dir: "dir".into() }
