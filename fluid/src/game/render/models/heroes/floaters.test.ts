@@ -38,8 +38,8 @@ const pixelOf = (p: Part): number => {
 /**
  * The board's flat middle, as `BOARD` builds it on the 0.9 by 0.25
  * footprint: `a` within the flat's 0.12 of the centre, `d` within the
- * deck's half width (0.125 less the 0.015 inset), its top at the lift
- * plus the deck's 0.035.
+ * print's half width, its top at the lift plus the body's 0.025 and the
+ * print's 0.01.
  */
 const FLAT = { a: 0.12, d: 0.11, top: 0.25 + 0.035 };
 
@@ -88,26 +88,68 @@ describe("floating hero models", () => {
   it("lifts both ends of the board by the same kick", () => {
     // Mutation caught: one kick missing or the deck tilted, and a middle
     // with no deck (the empty set's -Infinity would pass the kick check).
-    // The wordmark's layer on the flat is left out: it is no deck.
-    const pts = partsOf("hoverboard")
-      .filter(
-        (p) =>
-          !local(p).every(
-            (q) => Math.abs(q[0]) <= FLAT.a + 1e-9 && q[2] >= FLAT.top - 1e-9,
-          ),
-      )
-      .flatMap(local);
+    // Only the padded body counts: the print, the plate and the strap lie
+    // on it.
+    const pts = partsOf("hoverboard").slice(0, 1).flatMap(local);
     const end = (sign: number) =>
       Math.max(...pts.filter((q) => sign * q[0] > 0.4).map((q) => q[2]));
     expect(end(1)).toBeCloseTo(end(-1), 4);
-    const middle = pts.filter((q) => Math.abs(q[0]) < 0.2).map((q) => q[2]);
+    const middle = pts
+      .filter((q) => Math.abs(q[0]) <= FLAT.a + 1e-9)
+      .map((q) => q[2]);
     expect(middle.length).toBeGreaterThan(0);
     // The deck's middle lies on the lift, and it is a thin flat deck.
     const lift = heroLift("hoverboard");
     expect(Math.min(...middle)).toBeCloseTo(lift, 6);
     expect(Math.max(...middle)).toBeLessThan(lift + 0.05);
     const mid = Math.max(...middle);
-    expect(end(1)).toBeGreaterThan(mid + 0.03);
+    expect(end(1)).toBeGreaterThan(mid + 0.015);
+  });
+
+  it("straps one round green plate to the board's tail and slants its stripes", () => {
+    // Mutation caught: the plate on both ends or gone, or the stripes laid
+    // straight across, which makes the board a plain skateboard.
+    const parts = partsOf("hoverboard");
+    const plates = parts.filter((p) => p.method === "cylinder");
+    expect(plates).toHaveLength(1);
+    expect(Math.max(...plates.flatMap(local).map((q) => q[0]))).toBeLessThan(
+      -0.15,
+    );
+    const white = parts.filter(
+      (p) => p.method === "loft" && Math.min(...(p.tint ?? [0])) > 0.7,
+    );
+    expect(white.length).toBeGreaterThanOrEqual(4);
+    for (const p of white) {
+      const as = local(p).map((q) => q[0]);
+      expect(Math.max(...as) - Math.min(...as)).toBeGreaterThan(0.03);
+    }
+  });
+
+  it("builds the movers without slivers, which turn over far from the origin", () => {
+    // Mutation caught: a strap arch or a stripe cut into a triangle under
+    // half a millimetre high. These two are baked at their place in the
+    // world, where single precision bends such a triangle off its normal.
+    for (const kind of ["hoverboard", "flying-cloud"] as const)
+      for (const p of partsOf(kind)) {
+        const pts = local(p);
+        for (let i = 0; i + 2 < pts.length; i += 3) {
+          const [a, b, c] = pts.slice(i, i + 3) as [V3, V3, V3];
+          const side = (p: V3, q: V3): V3 => [
+            q[0] - p[0],
+            q[1] - p[1],
+            q[2] - p[2],
+          ];
+          const [e, f, g] = [side(a, b), side(a, c), side(b, c)];
+          const area = Math.hypot(
+            e[1] * f[2] - e[2] * f[1],
+            e[2] * f[0] - e[0] * f[2],
+            e[0] * f[1] - e[1] * f[0],
+          );
+          const long = Math.max(...[e, f, g].map((v) => Math.hypot(...v)));
+          if (area < 1e-9) continue;
+          expect(area / long, `${kind} ${p.method}`).toBeGreaterThan(5e-4);
+        }
+      }
   });
 
   it("curls the cloud's tail up and to one side at its back", () => {

@@ -173,17 +173,23 @@ const questionBlock: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   }
 };
 
-/** The board's deck: a hot pink. */
-const BOARD_PINK: Rgb = [1.0, 0.25, 0.6];
+/** The board's padded body and rim, and the strap on it: a hot pink. */
+const BOARD_PINK: Rgb = [1.0, 0.2, 0.5];
 
-/** The board's foot grip pads: near black. */
-const BOARD_PAD: Rgb = [0.05, 0.05, 0.05];
+/** The board's top between its stripes: a deep magenta. */
+const BOARD_DECK: Rgb = [0.55, 0.05, 0.27];
 
-/** The board's front edge panels: lime green. */
-const BOARD_LIME: Rgb = [0.55, 0.9, 0.15];
+/** The board's thin stripes: an off white. */
+const BOARD_WHITE: Rgb = [0.86, 0.85, 0.8];
 
-/** The board's back edge panels and the patch under its wordmark: yellow. */
-const BOARD_YELLOW: Rgb = [0.98, 0.85, 0.1];
+/** The tape along the board's top: lime green. */
+const BOARD_LIME: Rgb = [0.42, 0.85, 0.16];
+
+/** The board's round foot plate: a stronger green. */
+const BOARD_GREEN: Rgb = [0.08, 0.6, 0.22];
+
+/** The board's tips and the band its wordmark lies on: yellow. */
+const BOARD_YELLOW: Rgb = [0.98, 0.78, 0.08];
 
 /**
  * The board's wordmark letters (`MARKS.boardLogo`): a magenta on the
@@ -193,31 +199,89 @@ const BOARD_YELLOW: Rgb = [0.98, 0.85, 0.1];
 export const DECK_LOGO_INK: Rgb = [0.85, 0.1, 0.55];
 
 /**
- * The hoverboard's measures, in metres. The deck is `thick` thick and
- * `inset` narrower on each side than the footprint, whose last `inset`
- * the edge panels fill. Along its length it is flat out to `flat` from the
- * centre, then ramps up (the kick) to a level shelf, on which each round
- * end sits: a disc of the deck's half width and `sides` facets, centred
- * where the shelf ends. The disc is `seat` thinner than the shelf at top
- * and bottom, so the half of it over the shelf is hidden inside the deck
- * and no face of the two shares a plane. A foot pad `padH` thick lies on
- * each shelf, `padA` long and `padD` wide in half measures, and ends
- * exactly at the top. The edge panels follow the deck's profile, `edge`
- * inside its top and bottom. The wordmark's patch spans `logo` either way
- * of the middle along `a`, inside the flat.
+ * The hoverboard's measures, in metres. The body is `body` thick with a
+ * bevel of `bevel` round its rim; along its length it is flat out to `flat`
+ * from the centre, then ramps up (the kick) to a level shelf that starts at
+ * `ramp` and lies `shelf` under the top. The nose (`+a`) is a half circle,
+ * the tail (`-a`) has corners of radius `tail`; `steps` is how many facets
+ * a quarter of either has. On the body lies the printed top, one
+ * `DECAL_LIFT` thick and `inset` inside the outline, and on that the tape,
+ * another `DECAL_LIFT`. The foot plate, a disc of radius `plate` and
+ * `sides` facets, sits on the tail's shelf at `plateA`, under a strap
+ * `strap` wide. The wordmark's patch spans `logo` either way of the middle
+ * along `a`, inside the flat.
  */
 const BOARD = {
-  thick: 0.035,
-  inset: 0.015,
+  body: 0.025,
+  bevel: 0.007,
   flat: 0.12,
-  sides: 16,
-  seat: 0.001,
-  padA: 0.05,
-  padD: 0.07,
-  padH: 0.004,
-  edge: 0.004,
+  ramp: 0.2,
+  shelf: 0.025,
+  tail: 0.055,
+  steps: 5,
+  inset: 0.014,
+  plate: 0.088,
+  plateA: -0.29,
+  sides: 20,
+  strap: 0.026,
   logo: 0.11,
 } as const;
+
+/** How far a stripe on the board's top runs along `a` per metre across. */
+const SLANT = 0.45;
+
+/**
+ * The board's top from tail to nose: where along the middle line each
+ * stripe ends, and its colour. The stripes fill the top with no gap, so no
+ * two of them share a place.
+ */
+const BOARD_STRIPES: readonly (readonly [number, Rgb])[] = [
+  [-0.4, BOARD_YELLOW],
+  [-0.385, BOARD_WHITE],
+  [-0.185, BOARD_DECK],
+  [-0.17, BOARD_WHITE],
+  [0.17, BOARD_YELLOW],
+  [0.185, BOARD_WHITE],
+  [0.235, BOARD_DECK],
+  [0.28, BOARD_PINK],
+  [0.29, BOARD_DECK],
+  [0.335, BOARD_PINK],
+  [0.35, BOARD_WHITE],
+  [0.6, BOARD_DECK],
+];
+
+/** The tapes on the board's top, each a line `[a0, d0, a1, d1]`. */
+const BOARD_TAPES = [
+  [0.215, -0.13, 0.33, 0.02],
+  [0.33, 0.02, 0.46, -0.035],
+  [-0.185, 0.13, -0.225, 0.02],
+] as const;
+
+type Flat = readonly [a: number, d: number];
+
+/** The part of a convex outline where `na * a + nd * d <= c`. */
+function clipped(
+  pts: readonly Flat[],
+  na: number,
+  nd: number,
+  c: number,
+): Flat[] {
+  const over = ([a, d]: Flat) => na * a + nd * d - c;
+  return pts.flatMap((p, i): Flat[] => {
+    const q = pts[(i + 1) % pts.length] ?? p;
+    const [x, y] = [over(p), over(q)];
+    const cut: Flat[] =
+      (x < -1e-9 && y > 1e-9) || (x > 1e-9 && y < -1e-9)
+        ? [
+            [
+              p[0] + ((q[0] - p[0]) * x) / (x - y),
+              p[1] + ((q[1] - p[1]) * x) / (x - y),
+            ],
+          ]
+        : [];
+    return x <= 1e-9 ? [p, ...cut] : cut;
+  });
+}
 
 /**
  * Lays the board's wordmark flat on its deck's top at height `h`: the
@@ -255,73 +319,156 @@ function deckLogo(
 }
 
 /**
- * The hoverboard: a deck profile along `a`, flat in the middle and
- * kicking up to a level shelf at each end, extruded across `d`; a round
- * disc on each shelf for the rounded end; a black foot pad on each shelf;
- * and edge panels along both sides that follow the deck, lime towards
- * `+a` and yellow towards `-a`; on the flat middle between the pads, the
- * wordmark in magenta on a yellow patch (`deckLogo`). Level at its lift.
+ * The hoverboard: one padded pink body with a round nose at `+a` and a
+ * squarer tail, flat in the middle and kicking up to a level shelf at each
+ * end; its printed top of slanted stripes (`BOARD_STRIPES`) with the lime
+ * tape over them; on the tail a round green foot plate with a pink strap
+ * across; and on the yellow band in the middle the wordmark in magenta
+ * (`deckLogo`). Level at its lift.
  */
-const hoverboard: HeroRecipe = ({ k, s, variant, kind }) => {
+const hoverboard: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, d1, lift, top } = heroHalf(kind, variant);
-  const t = BOARD.thick;
-  const w = d1 - BOARD.inset;
-  // Where each disc is centred, and where the shelf under its inner half
-  // starts: the ramp ends there.
-  const c = hw - w;
-  const ramp = c - w;
-  // The shelf's underside: the pads on it end at the top.
-  const shelf = top - BOARD.padH - t;
-  const pink = s.tinted(BOARD_PINK);
+  const B = BOARD;
+  const shelf = top - B.shelf - B.body - DECAL_LIFT;
   const under = (x: number): number =>
     lift +
     (shelf - lift) *
-      Math.min(1, Math.max(0, Math.abs(x) - BOARD.flat) / (ramp - BOARD.flat));
-  // The deck's outline over `xs`, from `lo` over its underside to `hi`.
-  const profile = (xs: readonly number[], lo: number, hi: number) => [
-    ...xs.map((x): [number, number] => [x, under(x) + lo]),
-    ...xs.map((x): [number, number] => [x, under(x) + hi]).reverse(),
-  ];
-  k.extrude(
-    profile([-c, -ramp, -BOARD.flat, BOARD.flat, ramp, c], 0, t),
-    -w,
-    w,
+      Math.min(1, Math.max(0, Math.abs(x) - B.flat) / (B.ramp - B.flat));
+  const pink = s.tinted(BOARD_PINK);
+
+  // The outline's right half from tail to nose, `g` inside the footprint.
+  const side = (g: number): Flat[] => {
+    const arc = (r: number, a: number, from: number): Flat[] =>
+      Array.from({ length: B.steps + 1 }, (_, i) => {
+        const t = from + (i / B.steps) * (Math.PI / 2);
+        return [a - r * Math.cos(t), d1 - g - r + r * Math.sin(t)];
+      });
+    const [r, n] = [B.tail - g, d1 - g];
+    return [
+      ...arc(r, -hw + g + r, 0),
+      ...[-B.ramp, -B.flat, B.flat, B.ramp].map((a): Flat => [a, d1 - g]),
+      ...arc(n, hw - g - n, Math.PI / 2),
+    ];
+  };
+  const [rim, edge] = [side(0), side(B.bevel)];
+  k.loft(
+    rim.map(([a, w], i) => {
+      const [b, v] = edge[i] ?? [a, w];
+      const [lo, hi] = [under(a), under(a) + B.body];
+      return [
+        [b, -v, lo],
+        [b, v, lo],
+        [a, w, lo + B.bevel],
+        [a, w, hi - B.bevel],
+        [b, v, hi],
+        [b, -v, hi],
+        [a, -w, hi - B.bevel],
+        [a, -w, lo + B.bevel],
+      ] as const;
+    }),
     pink,
   );
-  const pad = s.tinted(BOARD_PAD);
-  const padAt = (c + ramp) / 2;
-  for (const a of [-c, c])
-    k.cylinder(
-      a,
+
+  // One flat piece of the top, cut to the outline and folded at the kicks.
+  const half = side(B.inset);
+  const outline: Flat[] = [
+    ...half,
+    ...half.map(([a, d]): Flat => [a, -d]).reverse(),
+  ];
+  const folds = [-hw, -B.ramp, -B.flat, B.flat, B.ramp, hw];
+  const lay = (piece: readonly Flat[], h: number, face: Surface): void => {
+    let pts = [...piece];
+    outline.forEach(([a, d], i) => {
+      const [b, e] = outline[(i + 1) % outline.length] ?? [a, d];
+      if (Math.hypot(b - a, e - d) > 1e-6)
+        pts = clipped(pts, d - e, b - a, (d - e) * a + (b - a) * d);
+    });
+    folds.slice(1).forEach((to, i) => {
+      const from = folds[i] ?? to;
+      // Corners under 2 mm apart are one corner: no slivers.
+      const cut = clipped(clipped(pts, -1, 0, -from), 1, 0, to).filter(
+        ([a, d], j, all) => {
+          const [b, e] = all[(j + 1) % all.length] ?? [a, d];
+          return Math.hypot(b - a, e - d) > 0.002;
+        },
+      );
+      if (cut.length < 3) return;
+      const at = (up: number) =>
+        cut.map(([a, d]) => [a, d, under(a) + B.body + up] as const);
+      k.loft([at(h), at(h + DECAL_LIFT)], face);
+    });
+  };
+  const reach = SLANT * d1;
+  let from = -hw - reach;
+  for (const [to, tint] of BOARD_STRIPES) {
+    lay(
+      [
+        [from - reach, d1],
+        [to - reach, d1],
+        [to + reach, -d1],
+        [from + reach, -d1],
+      ],
       0,
-      shelf + BOARD.seat,
-      shelf + t - BOARD.seat,
-      w,
-      BOARD.sides,
-      pink,
+      s.tinted(tint),
     );
-  for (const a of [-padAt, padAt])
-    k.box(
-      a - BOARD.padA,
-      a + BOARD.padA,
-      -BOARD.padD,
-      BOARD.padD,
-      shelf + t,
-      top,
-      pad,
-    );
-  const lime = s.tinted(BOARD_LIME);
-  const yellow = s.tinted(BOARD_YELLOW);
-  const lo = BOARD.edge;
-  const hi = t - BOARD.edge;
-  for (const [e0, e1] of [
-    [w - BOARD.inset, d1],
-    [-d1, -w + BOARD.inset],
-  ] as const) {
-    k.extrude(profile([0, BOARD.flat, ramp, c], lo, hi), e0, e1, lime);
-    k.extrude(profile([-c, -ramp, -BOARD.flat, 0], lo, hi), e0, e1, yellow);
+    from = to;
   }
-  deckLogo(k, BOARD.logo, lift + t, s.tinted(DECK_LOGO_INK), yellow);
+  const lime = s.tinted(BOARD_LIME);
+  for (const [a0, e0, a1, e1] of BOARD_TAPES) {
+    const l = Math.hypot(a1 - a0, e1 - e0) / 0.015;
+    const [x, y] = [(e0 - e1) / l, (a1 - a0) / l];
+    lay(
+      [
+        [a0 + x, e0 + y],
+        [a1 + x, e1 + y],
+        [a1 - x, e1 - y],
+        [a0 - x, e0 - y],
+      ],
+      DECAL_LIFT,
+      lime,
+    );
+  }
+
+  // The foot plate and the strap that arches across it.
+  const seat = shelf + B.body + DECAL_LIFT;
+  k.cylinder(
+    B.plateA,
+    0,
+    seat - 0.002,
+    seat + DECAL_LIFT,
+    B.plate,
+    B.sides,
+    s.tinted(BOARD_GREEN),
+  );
+  const arch = [
+    [-0.1, 0],
+    [-0.08, 0.7],
+    [-0.035, 1],
+    [0.035, 1],
+    [0.08, 0.7],
+    [0.1, 0],
+  ] as const;
+  const thick = 0.009;
+  const rise = top - thick - (seat - 0.002);
+  kitAt(yawed(ORIGIN, B.plateA, 0, Math.PI / 2 - 0.2)).loft(
+    arch.map(([a, h]) => {
+      const low = seat - 0.002 + h * rise;
+      return [
+        [a * 0.9, -B.strap, low],
+        [a * 0.9, B.strap, low],
+        [a, B.strap, low + thick],
+        [a, -B.strap, low + thick],
+      ] as const;
+    }),
+    pink,
+  );
+  deckLogo(
+    k,
+    B.logo,
+    lift + B.body + DECAL_LIFT,
+    s.tinted(DECK_LOGO_INK),
+    s.tinted(BOARD_YELLOW),
+  );
 };
 
 /** The cloud's lit colour on its upper puffs: a pale yellow. */
