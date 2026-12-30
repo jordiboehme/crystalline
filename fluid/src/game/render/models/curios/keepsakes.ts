@@ -18,24 +18,24 @@
  * (`MARKS.caseLabels`). The trefoil is drawn geometry (three sectors and
  * a centre disc, each extruded proud of the label), which reads as the
  * symbol in both looks where an 11 by 11 cell picture reads as a block
- * shape; each line is a `pixelPanel` `MARK_PROUD` in front of its face.
- * The trefoil and the hazard class line share the yellow label on the
- * front, the handling line runs along the front under the red stripe,
- * and the caution line sits on a cream sticker on the `-a` side, the case's
+ * shape; each line is flat quads `MARK_PROUD` in front of its face.
+ * The trefoil and the hazard class line share the diamond label on the
+ * front, the handling line runs along the front's foot, and the caution line sits on a cream sticker on the `-a` side, the case's
  * own right, which a three-quarter view from its front right shows.
  */
 
 import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
-import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
+import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { discOutline, profileAlong, strut, yawed } from "../common";
-import { fit, MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
+import { fit, MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
   facet,
   facetTint,
+  pixelRects,
   smoothLathe,
   type CurioRecipe,
   type Point,
@@ -587,14 +587,16 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
 
 // --- Fuel case ------------------------------------------------------------
 
-/** The case's own aluminium shell. */
-const CASE_GREY: Rgb = [0.62, 0.63, 0.65];
-/** Every piece of steel hardware: the corner guards, the lid seam, the latches and the handle. */
-const STEEL_GREY: Rgb = [0.45, 0.46, 0.48];
-/** The red stripe band. Exported so the case's test can find the stripe. */
-export const STRIPE_RED: Rgb = [0.75, 0.1, 0.08];
-/** The label's backing plate. Exported so the case's test can find the label. */
-export const LABEL_YELLOW: Rgb = [0.95, 0.78, 0.05];
+/** The case's shell: a bright yellow. */
+const CASE_YELLOW: Rgb = [0.98, 0.74, 0.02];
+/** Every piece of metal on it: the edges, the corners, the latches and the handles. */
+const STEEL_GREY: Rgb = [0.66, 0.67, 0.7];
+/** The latches' levers and the hollows behind the grips. */
+const STEEL_DARK: Rgb = [0.3, 0.3, 0.32];
+/** The diamond label's paper. Exported so the case's test can find the label. */
+export const LABEL_WHITE: Rgb = [0.94, 0.94, 0.9];
+/** The label's upper half, behind the trefoil. */
+const LABEL_YELLOW: Rgb = [1.0, 0.8, 0.12];
 /** The trefoil on the label: black. */
 export const TREFOIL_BLACK: Rgb = [0.05, 0.05, 0.05];
 /** The three hazard lines' letters (`MARKS.caseLabels`): a black a shade deeper than the trefoil's. */
@@ -609,35 +611,28 @@ const CASE_HANDLE_ALLOW = 0.04;
 /** The case body's own bevel. */
 const CASE_BEVEL = 0.01;
 
-/** A corner guard's size along each of `a` and `d`, and how far it stands proud past the case body. */
-const GUARD_SIZE = 0.03;
-const GUARD_PROUD = 0.006;
-/** The red stripe's height range. */
-const STRIPE_H0 = 0.07;
-const STRIPE_H1 = 0.1;
-/** The lid seam's height range: a 7 mm band centred on the brief's 0.17. */
+/** A metal edge's width on each of its two faces, and how far it stands out. */
+const EDGE = 0.014;
+const EDGE_PROUD = 0.003;
+/** A corner ball's radius. */
+const CORNER_R = 0.013;
+/** The lid seam's height range: a 7 mm band centred on 0.17. */
 const SEAM_H0 = 0.1665;
 const SEAM_H1 = 0.1735;
-/** A latch's half width, its own depth and its lever's further depth. */
-const LATCH_HALF = 0.015;
-const LATCH_DEPTH = 0.012;
-const LEVER_DEPTH = 0.006;
-const LATCH_H0 = 0.11;
-const LATCH_H1 = 0.145;
-const LATCH_A = [-0.06, 0.06];
+/** The two latches' place along the front. */
+const LATCH_A = [-0.105, 0.105];
 /** The handle's two posts and its bar, all past the case body's own top. */
 const HANDLE_POST_A = 0.05;
 const HANDLE_POST_R2 = 0.006;
 const HANDLE_BAR_R2 = 0.008;
-/** The yellow label: a square, its own thickness and the trefoil's extra thickness on top of it. */
-const LABEL_SIDE = 0.09;
-const LABEL_H0 = 0.11;
-const LABEL_THICK = 0.001;
+/** The diamond label on the front: its middle, half its diagonal, its black rim's width and its thickness. */
+const LABEL = { h: 0.108, half: 0.054, rim: 0.004, thick: 0.001 } as const;
 const TREFOIL_THICK = 0.001;
-/** The trefoil's inner and outer radius, and its centre disc's radius. */
-const TREFOIL_R0 = 0.008;
-const TREFOIL_R1 = 0.035;
-const TREFOIL_CENTRE_R = 0.006;
+/** The trefoil's middle over the label's, its inner and outer radius, and its centre disc's radius. */
+const TREFOIL_UP = 0.019;
+const TREFOIL_R0 = 0.0042;
+const TREFOIL_R1 = 0.0195;
+const TREFOIL_CENTRE_R = 0.0032;
 /** The trefoil's three sectors' centre angles, in degrees: one straight up, two down at 120 degrees either side. */
 const TREFOIL_ANGLES = [90, 210, 330];
 /** Half a sector's angular width, in degrees. */
@@ -673,30 +668,22 @@ function sectorOutline(
 
 /**
  * Where the case's marks are fitted, each a box `[a0, a1, h0, h1]` on its
- * face, the pixel as large as the box allows (`fit`):
- * - `classLine`: the label's foot, under the trefoil's lowest blade tips
- *   (about 0.125), the hazard class line (`MARKS.caseLabels[0]`) at about
- *   1.4 mm;
- * - `handling`: the case's front under the red stripe (0.07) and over
- *   the lower corner guards (0.03), the handling line
- *   (`MARKS.caseLabels[2]`) at about 2.5 mm, as letters on the aluminium
- *   with no plate, the way a die-cut sticker reads;
- * - `sticker`: the cream sticker's plate on the `-a` side, `a` across the
- *   side (from `-d` to `+d`, as its reader sees it) between the side's
- *   corner guards, between the stripe and the seam;
- * - `caution`: the caution line (`MARKS.caseLabels[1]`) inside the
- *   sticker, at about 1.4 mm.
+ * face, the pixel as large as the box allows (`fit`): the hazard class line
+ * just under the diamond label's middle, where it is widest; the handling
+ * line along the front's foot, under the label; the cream sticker's plate on
+ * the `-a` side (`a` across the side, from `-d` to `+d`, as its reader sees
+ * it) and the caution line inside it.
  */
 const CASE_MARKS = {
-  classLine: [-0.041, 0.041, 0.1135, 0.1225],
-  handling: [-0.13, 0.13, 0.035, 0.06],
+  classLine: [-0.0405, 0.0405, 0.0965, 0.1045],
+  handling: [-0.13, 0.13, 0.022, 0.044],
   sticker: [-0.085, 0.085, 0.118, 0.148],
   caution: [-0.08, 0.08, 0.123, 0.143],
 } as const;
 
 /**
  * Draws a pixel picture fitted into `box` (`[a0, a1, h0, h1]`) as
- * `pixelPanel` quads facing `+d` at depth `d`, every lit cell in `ink`:
+ * quads facing `+d` at depth `d`, one per rectangle of lit cells, in `ink`:
  * one of the fuel case's marks.
  */
 function caseMark(
@@ -707,110 +694,155 @@ function caseMark(
   ink: Surface,
 ): void {
   const { px, left, top } = fit(rows, ...box);
-  pixelPanel(k, rows, left, top, px, d, (ch) => (ch === "#" ? ink : null));
+  for (const r of pixelRects(rows))
+    k.panel(
+      left + r.col * px,
+      left + (r.col + r.len) * px,
+      d,
+      top - (r.row + r.rows) * px,
+      top - r.row * px,
+      ink,
+    );
 }
 
 /**
- * The fuel case: a small aluminium hard case with steel corner guards, a
- * dark lid seam, a red stripe wrapped round all four faces, two latches
- * and a carry handle. On the front above the stripe sits the yellow
- * hazard label, a black radiation trefoil (three sectors and a centre
- * disc, each extruded proud of the label) over the hazard class line;
- * under the stripe runs the handling line; a cream sticker on the `-a`
- * side carries the caution line (module doc). No lights: the case's
- * bank is steady.
+ * The fuel case: a yellow transport case with metal edges and round metal
+ * corners, a metal band where the lid closes, two big latches over it, a
+ * handle on the lid and a grip on each side. On the front stands a diamond
+ * label, a black radiation trefoil (three sectors and a centre disc) on its
+ * yellow upper half over the hazard class line; along the foot runs the
+ * handling line; a cream sticker on the `-a` side carries the caution line,
+ * and a second diamond lies on the lid. No lights: the case's bank is
+ * steady.
  */
 const fuelCase: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
   const bw = hw - CASE_MARGIN;
   const bd = hd - CASE_MARGIN;
   const bh = top - CASE_HANDLE_ALLOW;
-  k.bevelBox(-bw, bw, -bd, bd, 0, bh, CASE_BEVEL, s.tinted(CASE_GREY));
+  const o = EDGE_PROUD;
+  k.bevelBox(-bw, bw, -bd, bd, o, bh - o, CASE_BEVEL, s.tinted(CASE_YELLOW));
 
+  // The metal edges: four upright, four round the foot and four round the lid.
   const steel = s.tinted(STEEL_GREY);
-  for (const sa of [-1, 1] as const)
-    for (const sd of [-1, 1] as const)
-      for (const sh of [0, 1] as const) {
-        const a0 = sa > 0 ? bw - GUARD_SIZE : -bw - GUARD_PROUD;
-        const a1 = sa > 0 ? bw + GUARD_PROUD : -bw + GUARD_SIZE;
-        const d0 = sd > 0 ? bd - GUARD_SIZE : -bd - GUARD_PROUD;
-        const d1 = sd > 0 ? bd + GUARD_PROUD : -bd + GUARD_SIZE;
-        const h0 = sh > 0 ? bh - GUARD_SIZE : 0;
-        const h1 = sh > 0 ? bh : GUARD_SIZE;
-        k.box(a0, a1, d0, d1, h0, h1, steel);
-      }
-
-  // A band wrapped round all four faces, shared by the lid seam and the red stripe.
-  const band = (h0: number, h1: number, tint: Surface) => {
-    k.box(-bw, bw, bd, bd + DECAL_LIFT, h0, h1, tint);
-    k.box(-bw, bw, -bd - DECAL_LIFT, -bd, h0, h1, tint);
-    k.box(bw, bw + DECAL_LIFT, -bd, bd, h0, h1, tint);
-    k.box(-bw - DECAL_LIFT, -bw, -bd, bd, h0, h1, tint);
-  };
-  band(SEAM_H0, SEAM_H1, steel);
-  band(STRIPE_H0, STRIPE_H1, s.tinted(STRIPE_RED));
-
-  // Two latches on the front face, each with a small lever.
-  for (const a of LATCH_A) {
-    k.box(
-      a - LATCH_HALF,
-      a + LATCH_HALF,
-      bd,
-      bd + LATCH_DEPTH,
-      LATCH_H0,
-      LATCH_H1,
-      steel,
-    );
-    k.box(
-      a - LATCH_HALF * 0.6,
-      a + LATCH_HALF * 0.6,
-      bd + LATCH_DEPTH,
-      bd + LATCH_DEPTH + LEVER_DEPTH,
-      LATCH_H0 + 0.008,
-      LATCH_H0 + 0.02,
-      steel,
-    );
+  const dark = s.tinted(STEEL_DARK);
+  const [x, z] = [bw + o, bd + o];
+  for (const sa of [-1, 1])
+    for (const sd of [-1, 1])
+      k.box(
+        sa * (x - EDGE),
+        sa * x,
+        sd * (z - EDGE),
+        sd * z,
+        EDGE,
+        bh - EDGE,
+        steel,
+      );
+  for (const [h0, h1] of [
+    [0, EDGE],
+    [bh - EDGE, bh],
+  ] as const) {
+    for (const side of [-1, 1]) {
+      k.box(-x, x, side * (z - EDGE), side * z, h0, h1, steel);
+      k.box(side * (x - EDGE), side * x, -z + EDGE, z - EDGE, h0, h1, steel);
+    }
+    // The round corners, on the front: the back stands to the wall.
+    for (const sa of [-1, 1])
+      smoothLathe(
+        kitAt,
+        sa * (x - 0.004),
+        z - 0.004,
+        sphereArc(h0 === 0 ? 0 : bh - 2 * CORNER_R + 0.004, CORNER_R, 4, 0, 4),
+        6,
+        facetTint(s, STEEL_GREY),
+      );
   }
 
-  // A carry handle on top: two posts and a grip bar.
-  handle(k, HANDLE_POST_A, bh, top, HANDLE_POST_R2, HANDLE_BAR_R2, 8, steel);
+  // The band where the lid closes, round all four faces.
+  k.box(-bw, bw, bd, z, SEAM_H0, SEAM_H1, steel);
+  k.box(-bw, bw, -z, -bd, SEAM_H0, SEAM_H1, steel);
+  k.box(bw, x, -bd, bd, SEAM_H0, SEAM_H1, steel);
+  k.box(-x, -bw, -bd, bd, SEAM_H0, SEAM_H1, steel);
 
-  // The yellow label on the front, above the stripe, and its trefoil.
-  const labelHalf = LABEL_SIDE / 2;
-  const labelD0 = bd + DECAL_LIFT;
-  k.box(
-    -labelHalf,
-    labelHalf,
-    labelD0,
-    labelD0 + LABEL_THICK,
-    LABEL_H0,
-    LABEL_H0 + LABEL_SIDE,
+  // Two latches over the band: a plate on the lid, one on the case, the
+  // hook between them and a lever.
+  for (const a of LATCH_A) {
+    k.box(a - 0.02, a + 0.02, bd, bd + 0.005, 0.176, bh - EDGE, steel);
+    k.box(a - 0.024, a + 0.024, bd, bd + 0.005, 0.098, 0.164, steel);
+    k.box(a - 0.013, a + 0.013, bd + 0.004, bd + 0.009, 0.135, 0.183, steel);
+    k.box(a - 0.009, a + 0.009, bd + 0.004, bd + 0.01, 0.106, 0.137, dark);
+    k.box(a - 0.005, a + 0.005, bd + 0.009, bd + 0.014, 0.11, 0.152, steel);
+  }
+
+  // The handle on the lid, on its plate, and a grip in a dark hollow on
+  // each side.
+  k.box(-0.066, 0.066, -0.022, 0.022, bh - o, bh + 0.002, steel);
+  handle(k, HANDLE_POST_A, bh, top, HANDLE_POST_R2, HANDLE_BAR_R2, 8, steel);
+  for (const side of [-1, 1]) {
+    const f = kitAt(yawed(ORIGIN, side * bw, 0, (side * -Math.PI) / 2));
+    f.box(-0.05, 0.05, 0, 0.003, 0.045, 0.103, steel);
+    f.box(-0.04, 0.04, 0.003, 0.0036, 0.055, 0.093, dark);
+    f.box(-0.034, 0.034, 0.0036, 0.011, 0.07, 0.08, steel);
+  }
+
+  // The diamond label on the front and its trefoil.
+  const L = LABEL;
+  const black = s.tinted(TREFOIL_BLACK);
+  const diamond = (half: number, d0: number, c: Surface) => {
+    k.extrude(discOutline(0, L.h, half, 4), d0, d0 + L.thick, c);
+  };
+  diamond(L.half + L.rim, bd, black);
+  diamond(L.half, bd + L.thick, s.tinted(LABEL_WHITE));
+  const labelD1 = bd + 2 * L.thick;
+  k.extrude(
+    [
+      [-L.half + 0.003, L.h + 0.0015],
+      [L.half - 0.003, L.h + 0.0015],
+      [0, L.h + L.half - 0.0015],
+    ],
+    labelD1,
+    labelD1 + 0.0005,
     s.tinted(LABEL_YELLOW),
   );
-  const trefoilD0 = labelD0 + LABEL_THICK;
-  const trefoil = s.tinted(TREFOIL_BLACK);
-  const cy = LABEL_H0 + labelHalf;
+  const trefoilD0 = labelD1 + 0.0005;
+  const cy = L.h + TREFOIL_UP;
   for (const deg of TREFOIL_ANGLES)
     k.extrude(
       sectorOutline(0, cy, TREFOIL_R0, TREFOIL_R1, deg, TREFOIL_HALF_DEG),
       trefoilD0,
       trefoilD0 + TREFOIL_THICK,
-      trefoil,
+      black,
     );
   k.extrude(
     discOutline(0, cy, TREFOIL_CENTRE_R, 10),
     trefoilD0,
     trefoilD0 + TREFOIL_THICK,
-    trefoil,
+    black,
   );
+  // The lid's diamond: the same one lying flat behind the handle.
+  const flat = (half: number, h: number, c: Rgb) => {
+    facet(
+      kitAt,
+      discOutline(0, 0, half, 4).map(([a, d]): Point => [a, d - 0.068, h]),
+      [0, 0, 0],
+      facetTint(s, c),
+    );
+  };
+  flat(0.034, bh - o + 0.0006, TREFOIL_BLACK);
+  flat(0.031, bh - o + 0.0014, LABEL_WHITE);
 
-  // The hazard class line on the label's foot, under the trefoil.
-  const onLabel = labelD0 + LABEL_THICK + MARK_PROUD;
+  // The hazard class line under the label's middle.
   const [classLine, cautionLine, handlingLine] = MARKS.caseLabels;
   const letters = s.tinted(CASE_LABEL_INK);
-  caseMark(k, textRows(classLine), CASE_MARKS.classLine, onLabel, letters);
+  caseMark(
+    k,
+    textRows(classLine),
+    CASE_MARKS.classLine,
+    labelD1 + MARK_PROUD,
+    letters,
+  );
 
-  // The handling line along the front, under the stripe.
+  // The handling line along the front's foot.
   caseMark(
     k,
     textRows(handlingLine),
@@ -823,12 +855,12 @@ const fuelCase: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   // turned a quarter so its `d` points out of the side and its `a` runs
   // from `-d` to `+d`.
   const [s0, s1, sh0, sh1] = CASE_MARKS.sticker;
-  k.box(-bw - LABEL_THICK, -bw, s0, s1, sh0, sh1, s.tinted(STICKER_CREAM));
+  k.box(-bw - L.thick, -bw, s0, s1, sh0, sh1, s.tinted(STICKER_CREAM));
   caseMark(
     kitAt(yawed(ORIGIN, -bw, 0, Math.PI / 2)),
     textRows(cautionLine),
     CASE_MARKS.caution,
-    LABEL_THICK + MARK_PROUD,
+    L.thick + MARK_PROUD,
     letters,
   );
 };

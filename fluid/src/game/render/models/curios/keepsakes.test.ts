@@ -20,7 +20,6 @@ import {
   cellsOf,
   inked,
   recordingKitAt,
-  runsOfLines,
   shape,
   toLocal,
   trimmed,
@@ -29,14 +28,13 @@ import {
 } from "../../modelChecks";
 import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, facetRgb } from "./common";
+import { curioHalf, facetRgb, pixelRects } from "./common";
 import { buildCurio } from "./index";
 import {
   CASE_LABEL_INK,
-  LABEL_YELLOW,
+  LABEL_WHITE,
   STAR_RED,
   STICKER_CREAM,
-  STRIPE_RED,
   TRAP_ALU,
   TRAP_TUBE,
   TRAP_YELLOW,
@@ -183,7 +181,7 @@ describe("trap box", () => {
 describe("fuel case", () => {
   const parts = partsOf("fuel-case");
   const label = localShape(
-    inked(parts, LABEL_YELLOW)[0] ??
+    inked(parts, LABEL_WHITE)[0] ??
       (() => {
         throw new Error("the label");
       })(),
@@ -194,29 +192,38 @@ describe("fuel case", () => {
       local(p).every((q) => Math.abs(q[axis] - (at + out * MARK_PROUD)) < 1e-9),
     );
 
-  it("prints all three labels as the font's runs, no more (2.6f C13)", () => {
+  it("prints all three labels as the font's strokes, no more (2.6f C13)", () => {
     // Mutation caught: a label left off, or drawn twice.
     expect(inked(parts, CASE_LABEL_INK)).toHaveLength(
-      runsOfLines(MARKS.caseLabels),
+      MARKS.caseLabels.flatMap((l) => pixelRects(textRows(l))).length,
     );
   });
 
-  it("carries three trefoil sectors and a centre disc on the label", () => {
-    const shapes = parts.filter((p) => p.method === "extrude").map(localShape);
+  it("carries three trefoil sectors and a centre disc on the label's upper half", () => {
+    const shapes = parts
+      .filter(
+        (p) =>
+          p.method === "extrude" &&
+          p.tint?.join() === TREFOIL_BLACK.join() &&
+          localShape(p).lo[1] >= label.hi[1],
+      )
+      .map(localShape);
     expect(shapes).toHaveLength(4);
     const diagonal = (s: Shape) =>
       Math.hypot(s.hi[0] - s.lo[0], s.hi[2] - s.lo[2]);
-    const sectors = shapes.filter((s) => diagonal(s) > 0.025);
-    const disc = shapes.filter((s) => diagonal(s) <= 0.025);
-    expect(sectors).toHaveLength(3);
-    expect(disc).toHaveLength(1);
+    expect(shapes.filter((s) => diagonal(s) > 0.012)).toHaveLength(3);
+    for (const s of shapes)
+      expect(s.lo[2]).toBeGreaterThan((label.lo[2] + label.hi[2]) / 2);
   });
 
-  it("prints the hazard class line on the yellow label under the trefoil, one mark proud (2.6f C13)", () => {
+  it("prints the hazard class line on the label under the trefoil, one mark proud (2.6f C13)", () => {
     // Mutation caught: the line missing, over the trefoil, off the label,
     // turned about or mirrored, floating or sunk, or under the 1 mm floor.
     const trefoil = parts.filter(
-      (p) => p.method === "extrude" && p.tint?.join() === TREFOIL_BLACK.join(),
+      (p) =>
+        p.method === "extrude" &&
+        p.tint?.join() === TREFOIL_BLACK.join() &&
+        localShape(p).lo[1] >= label.hi[1],
     );
     expect(trefoil).toHaveLength(4);
     const trefoilLow = Math.min(...trefoil.flatMap(local).map((q) => q[2]));
@@ -235,17 +242,12 @@ describe("fuel case", () => {
     }
   });
 
-  it("prints the handling line on the case's front under the red stripe, one mark proud (2.6f C13)", () => {
-    // Mutation caught: the line left off, on the stripe or over it, turned
+  it("prints the handling line on the case's front under the label, one mark proud (2.6f C13)", () => {
+    // Mutation caught: the line left off, on the label or over it, turned
     // about or mirrored, floating or sunk, or under the 1 mm floor.
     const body = parts.find((p) => p.method === "bevelBox");
     if (!body) throw new Error("the case body");
     const front = localShape(body).hi[1];
-    const stripeLow = Math.min(
-      ...inked(parts, STRIPE_RED)
-        .flatMap(local)
-        .map((q) => q[2]),
-    );
     const line = onPlane(inked(parts, CASE_LABEL_INK), 1, front);
     const text = cellsOf(
       line,
@@ -253,7 +255,7 @@ describe("fuel case", () => {
     );
     expect(text.rows).toEqual(trimmed(textRows(MARKS.caseLabels[2])));
     expect(text.px).toBeGreaterThanOrEqual(0.001 - 1e-9);
-    for (const q of line.flatMap(local)) expect(q[2]).toBeLessThan(stripeLow);
+    for (const q of line.flatMap(local)) expect(q[2]).toBeLessThan(label.lo[2]);
   });
 
   it("prints the caution line on a cream sticker on the case's own right side, reading from that side (2.6f C13)", () => {
@@ -292,19 +294,25 @@ describe("fuel case", () => {
     }
   });
 
-  it("wraps the red stripe round all four faces", () => {
+  it("edges all twelve sides in metal", () => {
+    // Mutation caught: an edge left bare.
     const { hw, hd } = curioHalf("fuel-case", 0);
-    const stripe = parts
+    const long = parts
       .filter((p) => p.method === "box")
       .map(localShape)
-      .filter(
-        (s) =>
-          Math.abs(s.lo[2] - 0.07) < 1e-6 && Math.abs(s.hi[2] - 0.1) < 1e-6,
+      .filter((s) =>
+        ([0, 1, 2] as const).some((axis) =>
+          ([0, 1, 2] as const).every((i) =>
+            i === axis
+              ? s.hi[i] - s.lo[i] > 0.15
+              : Math.abs(s.hi[i] - s.lo[i] - 0.014) < 1e-9,
+          ),
+        ),
       );
-    expect(stripe).toHaveLength(4);
-    expect(stripe.some((s) => s.hi[0] >= hw - 0.03)).toBe(true);
-    expect(stripe.some((s) => s.lo[0] <= -hw + 0.03)).toBe(true);
-    expect(stripe.some((s) => s.hi[1] >= hd - 0.03)).toBe(true);
-    expect(stripe.some((s) => s.lo[1] <= -hd + 0.03)).toBe(true);
+    expect(long).toHaveLength(12);
+    for (const s of long) {
+      expect(s.hi[0]).toBeLessThanOrEqual(hw);
+      expect(s.hi[1]).toBeLessThanOrEqual(hd);
+    }
   });
 });
