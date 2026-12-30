@@ -185,6 +185,45 @@ export function textRows(text: string): string[] {
 }
 
 /**
+ * An N a column wider than the font's: in three columns an N has no room
+ * for its slant and reads as a small n.
+ */
+export const WIDE_N: readonly string[] = [
+  "#..#",
+  "##.#",
+  "#.##",
+  "#..#",
+  "#..#",
+];
+
+/** An M two columns wider than the font's: in three columns an M reads as an H. */
+export const WIDE_M: readonly string[] = [
+  "#...#",
+  "##.##",
+  "#.#.#",
+  "#...#",
+  "#...#",
+];
+
+/**
+ * `text`'s rows with each letter that `wide` names drawn in its wide shape
+ * instead of the font's. `rows` is what `textRows` gave for `text`: the
+ * recipe calls it itself, since `textCalls.test.ts` records only the calls
+ * made from outside this file.
+ */
+export function widened(
+  text: string,
+  rows: readonly string[],
+  wide: Readonly<Record<string, readonly string[]>>,
+): string[] {
+  return rows.map((row, y) =>
+    [...text]
+      .map((c, i) => wide[c]?.[y] ?? row.slice(4 * i, 4 * i + 3))
+      .join("."),
+  );
+}
+
+/**
  * `lines` set in the font one under the other (2.6f C14): each line's 5
  * rows from `textRows`, centred on the widest line with dark columns, and
  * one dark row between two lines. Every line goes through `textRows`, so

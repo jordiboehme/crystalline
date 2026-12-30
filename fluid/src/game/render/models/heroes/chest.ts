@@ -40,7 +40,7 @@ import {
 } from "../common";
 import { MARKS } from "../marks";
 import { heroHalf, type HeroRecipe } from "./common";
-import { pixelPanel, textRows } from "./pixels";
+import { pixelPanel, textRows, WIDE_N, widened } from "./pixels";
 
 /** The recipe's own frame: the origin, facing north. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -573,28 +573,9 @@ const CRATE = {
 /** The stencil: its pixel's size, its climb per metre and its middle's height. */
 const STENCIL = { px: 0.0165, climb: 0.1, h: 0.7 } as const;
 
-/**
- * The stencil's own N, a column wider than the font's: in three columns an
- * N has no room for its slant and reads as a small n.
- */
-export const WIDE_N: readonly string[] = [
-  "#..#",
-  "##.#",
-  "#.##",
-  "#..#",
-  "#..#",
-];
-
 /** A mark's rows in the font, every N of it drawn as `WIDE_N`. */
-function stencilMark(mark: string): string[] {
-  return textRows(mark).map((row, y) =>
-    [...mark]
-      .map((c, i) =>
-        c === "N" ? (WIDE_N[y] ?? "") : row.slice(4 * i, 4 * i + 3),
-      )
-      .join("."),
-  );
-}
+const stencilMark = (mark: string): string[] =>
+  widened(mark, textRows(mark), { N: WIDE_N });
 
 /**
  * The stencil's three lines as one picture, centred: the owner and the

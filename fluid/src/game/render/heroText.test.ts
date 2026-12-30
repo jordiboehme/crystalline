@@ -398,17 +398,24 @@ const APPROVED_PICTURES = new Set([
   "COMPUTER_LOGO",
   "HAMMER_RUNES",
   "GNOME",
-  // The wider N of the gold chest's crate's stencil, a letter's shape.
+  // The wider N of the crate's stencil and the flask's stand, a letter's shape.
   "WIDE_N",
   "DRUM_DOTS",
   // The wider M of the flask's stand, a letter's shape.
   "WIDE_M",
 ]);
 
-/** Every top-level `readonly string[]` constant's name, across `SOURCES`. */
+/** `pixels.ts`, raw: out of `SOURCES` for its font, but its wide letters are pictures. */
+const PIXELS = import.meta.glob<string>("./models/heroes/pixels.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+/** Every top-level `readonly string[]` constant's name, across `SOURCES` and `pixels.ts`. */
 function picturesFound(): Set<string> {
   const found = new Set<string>();
-  for (const src of Object.values(SOURCES))
+  for (const src of [...Object.values(SOURCES), ...Object.values(PIXELS)])
     for (const m of codeOf(src).matchAll(
       /^(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*)\s*:\s*readonly string\[\]\s*=/gm,
     ))

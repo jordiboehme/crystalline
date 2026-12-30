@@ -17,14 +17,8 @@ import {
   type Part,
 } from "../../modelChecks";
 import { MARKS } from "../marks";
-import { textRows } from "./pixels";
-import {
-  BARE_CHEST_TOP,
-  CHEST_BODY,
-  STENCIL_INK,
-  WIDE_N,
-  WING_LOW,
-} from "./chest";
+import { textRows, WIDE_N } from "./pixels";
+import { BARE_CHEST_TOP, CHEST_BODY, STENCIL_INK, WING_LOW } from "./chest";
 
 const ORIGIN = frameAt([0, 0, 0], 0);
 

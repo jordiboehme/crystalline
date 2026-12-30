@@ -23,6 +23,8 @@
  *   them. Opened, the same can stands 7 cm higher on a silver column, and a
  *   ring of ten vials stands round the column in two discs, over a fluted
  *   base with a red seal.
+ * - The can stands on desks, benches and tables only, always under the
+ *   eye, so the undersides of its foot, its lip and its discs are left out.
  */
 
 import type { CurioKind } from "../../../world/types";
@@ -30,8 +32,14 @@ import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { profileAlong, yawed, type KitAt, type Surfaces } from "../common";
-import { WIDE_N } from "../heroes/chest";
-import { MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
+import {
+  MARK_PROUD,
+  pixelPanel,
+  textRows,
+  WIDE_M,
+  WIDE_N,
+  widened,
+} from "../heroes/pixels";
 import { MARKS } from "../marks";
 import type { CurioRecipe } from "./common";
 import { GLASS_EDGE } from "./finds";
@@ -161,33 +169,16 @@ const ARM: readonly (readonly [number, number])[] = [
 const STAND_D = 0.0465;
 const LETTER_PX = 0.0031;
 
-/**
- * The stand's own M, two columns wider than the font's: in three columns an
- * M reads as an H. Its N is the crate stencil's (`WIDE_N`).
- */
-export const WIDE_M: readonly string[] = [
-  "#...#",
-  "##.##",
-  "#.#.#",
-  "#...#",
-  "#...#",
-];
-
-/** The maker's name in the font, cut into two lines at its space. */
+/** The maker's name in the font, its M and N wide, cut into two lines at its space. */
 export function makerLines(): string[][] {
-  const name = [...MARKS.flaskMaker];
+  const name = MARKS.flaskMaker;
   const cut = name.indexOf(" ");
-  const rows = textRows(MARKS.flaskMaker);
+  const rows = textRows(name);
   const line = (from: number, to: number) =>
-    rows.map((row, y) =>
-      name
-        .slice(from, to)
-        .map((c, i) => {
-          if (c === "M") return WIDE_M[y] ?? "";
-          if (c === "N") return WIDE_N[y] ?? "";
-          return row.slice(4 * (from + i), 4 * (from + i) + 3);
-        })
-        .join("."),
+    widened(
+      name.slice(from, to),
+      rows.map((row) => row.slice(4 * from)),
+      { M: WIDE_M, N: WIDE_N },
     );
   return [line(0, cut), line(cut + 1, name.length)];
 }
@@ -338,6 +329,8 @@ const STRIPES = 5;
 /** The printed wall's ends, hidden inside the lip and the shoulder's rim. */
 const WALL_LOW = CAN_FOOT + 0.0027;
 const WALL_HIGH = 0.149;
+/** The red flag's bottom and top: it hangs from the rim, its top just behind the rim's widest part. */
+const FLAG = [0.131, 0.147] as const;
 
 /** Where on the wall texture a quad of the print starts: clear of the texture's lines, which run at 0. */
 const CLEAR = 0.2;
@@ -395,11 +388,11 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
         -half,
         half,
         face,
-        0.131 + up,
-        0.143 + up,
+        FLAG[0] + up,
+        FLAG[1] + up,
         red,
         2 * half,
-        0.012,
+        FLAG[1] - FLAG[0],
         CLEAR,
         CLEAR,
       );
@@ -419,7 +412,6 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
     );
   turned(
     [
-      [0, CAN_FOOT],
       [0.0335, CAN_FOOT],
       [0.0335, CAN_FOOT + 0.0045],
       [0.0312, CAN_FOOT + 0.0055],
@@ -522,7 +514,17 @@ function rack(k: Kit, kitAt: KitAt, s: Surfaces): void {
     false,
   );
   for (const h of DISCS)
-    k.cylinder(0, 0, h, h + DISC, DISC_R, 12, s.tinted(CAN.disc));
+    k.lathe(
+      0,
+      0,
+      [
+        [DISC_R, h],
+        [DISC_R, h + DISC],
+        [0, h + DISC],
+      ],
+      12,
+      s.tinted(CAN.disc),
+    );
   const [lower = 0, upper = 0] = DISCS;
   for (let i = 0; i < VIALS; i++) {
     // Half a step off, so two vials flank the middle of the front.
@@ -575,11 +577,11 @@ const foamCan: CurioRecipe = ({ kitAt, s, variant }) => {
     0,
     0,
     [
-      [0, 0],
       [0.034, 0],
       [0.034, 0.0105],
       [0.0325, 0.012],
-      [0, 0.012],
+      // The opened can's seal and base cover the foot's top.
+      ...(variant === 0 ? [[0, 0.012] as const] : []),
     ],
     SIDES,
     s.tinted(CAN.foot),

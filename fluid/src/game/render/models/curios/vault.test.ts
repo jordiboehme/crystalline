@@ -20,11 +20,10 @@ import {
   type Part,
 } from "../../modelChecks";
 import type { V3 } from "../../geometry";
-import { WIDE_N } from "../heroes/chest";
-import { textRows } from "../heroes/pixels";
+import { textRows, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import { GLASS_EDGE } from "./finds";
-import { CAN, FLASK, makerLines, WIDE_M } from "./vault";
+import { CAN, FLASK, makerLines } from "./vault";
 
 const AT = frameAt([0, 0, 0], 0);
 /** A part's points in the curio's own `[a, d, h]`. */
@@ -68,6 +67,60 @@ describe("the chip in its flask", () => {
     expect(a).toBeCloseTo(0.05, 6);
     expect(h).toBeGreaterThan(0.022);
     expect(d).toBeLessThan(h ?? 0);
+  });
+
+  it("leans the chip back, its upper edge behind its lower one", () => {
+    // Mutation caught: the lean the other way, which turns the chip's face
+    // down, away from who stands before it.
+    const across = (row: (h: number) => boolean) => {
+      const d = chip.flatMap(local).flatMap(([, d, h]) => (row(h) ? [d] : []));
+      return (Math.min(...d) + Math.max(...d)) / 2;
+    };
+    const [lo, hi] = span(chip, 2);
+    const upper = across((h) => h > hi - 0.004);
+    const lower = across((h) => h < lo + 0.004);
+    expect(lower - upper).toBeGreaterThan(0.004);
+  });
+
+  it("draws the glass with four level bars, none of them across the chip", () => {
+    // Mutation caught: a bar missing, or one before the chip for a player at
+    // the desk, level with it or standing (eye 1.6 m, the flask on a desk
+    // 0.78 m high). A bar behind the chip is hidden by it.
+    const bars = inked(parts, GLASS_EDGE, "cylinderAlong");
+    expect(bars).toHaveLength(4);
+    for (const b of bars) {
+      const [a0, a1] = span([b], 0);
+      expect(a1 - a0).toBeGreaterThan(0.08);
+      const [h0, h1] = span([b], 2);
+      expect(h1 - h0).toBeLessThan(0.002);
+    }
+    for (const side of [1, -1])
+      for (const dist of [0.4, 0.7, 1, 1.5, 3])
+        for (const eye of [FLASK.axis, 1.6 - 0.78]) {
+          // How far a point is from the eye, and how high it looks.
+          const seen = (ps: readonly Part[]) =>
+            ps.flatMap(local).map(([, d, h]) => {
+              const [x, y] = [dist - side * d, h - eye];
+              return { far: Math.hypot(x, y), up: Math.atan2(y, x) };
+            });
+          const it = seen(chip);
+          const [low, high] = [
+            Math.min(...it.map((p) => p.up)),
+            Math.max(...it.map((p) => p.up)),
+          ];
+          const nearest = Math.min(...it.map((p) => p.far));
+          const before = bars.filter((b) =>
+            seen([b]).some((p) => p.far < nearest),
+          );
+          expect(before.length).toBeGreaterThan(0);
+          for (const b of before) {
+            const ups = seen([b]).map((p) => p.up);
+            expect(
+              Math.min(...ups) > high || Math.max(...ups) < low,
+              `side ${String(side)}, ${String(dist)} m, eye ${String(eye)}`,
+            ).toBe(true);
+          }
+        }
   });
 
   it("builds twelve cubes of a grid of fifteen, the lower left corner broken off", () => {
@@ -206,6 +259,58 @@ describe("the foam can", () => {
     expect(CAN.field[1] - CAN.field[0]).toBeGreaterThan(0.025);
   });
 
+  it("hangs the red flag from the rim, over the wordmark's field", () => {
+    // Mutation caught: the flag gone, a blue strip between it and the white
+    // rim, or its upper edge poking through the rim.
+    const flag = inked(closed, CAN.red, "panel").filter(
+      (p) => span([p], 2)[0] > CAN.field[1],
+    );
+    expect(flag.map(sideOf).sort((x, y) => x - y)).toEqual([0, 1, 14, 15]);
+    const [lo, hi] = span(flag, 2);
+    expect(hi - lo).toBeGreaterThan(0.01);
+    const rim = inked(closed, CAN.shoulder).flatMap(local);
+    const out = (q: V3) => Math.hypot(q[0], q[1]);
+    const reach = Math.max(...rim.map(out));
+    // The rim's widest part, and the height it starts at.
+    const edge = Math.min(
+      ...rim.filter((q) => out(q) > reach - 1e-6).map((q) => q[2]),
+    );
+    expect(hi).toBeGreaterThanOrEqual(edge - 1e-9);
+    expect(hi).toBeLessThan(edge + 0.002);
+    expect(Math.max(...flag.flatMap(local).map(out))).toBeLessThan(
+      reach - 0.0005,
+    );
+  });
+
+  it("wears a pale shoulder under a dark blue cap", () => {
+    // Mutation caught: a dark shoulder or a pale cap, by its colour or by
+    // the wrong part painted with it.
+    const [r, g, b] = CAN.nozzle;
+    expect(Math.min(...CAN.shoulder)).toBeGreaterThan(0.85);
+    expect(Math.max(r, g, b)).toBeLessThan(0.4);
+    expect(b).toBeGreaterThan(2 * Math.max(r, g));
+    for (const parts of [closed, open]) {
+      const shoulder = inked(parts, CAN.shoulder);
+      const cap = inked(parts, CAN.nozzle);
+      expect(shoulder).toHaveLength(1);
+      expect(cap).toHaveLength(2);
+      const [low, high] = span(shoulder, 2);
+      expect(high - low).toBeGreaterThan(0.02);
+      expect(high).toBeGreaterThan(span(bandsOf(parts), 2)[1]);
+      expect(span(cap, 2)[0]).toBeGreaterThan(low);
+      expect(span(cap, 2)[1]).toBeGreaterThan(high + 0.015);
+    }
+  });
+
+  it("leaves both cans room for the wordmark in the budget", () => {
+    // Mutation caught: faces nobody can see built again. The word takes at
+    // least 112 of the 1500 triangles a curio may have.
+    for (const parts of [closed, open]) {
+      const n = parts.reduce((sum, p) => sum + p.points.length / 3, 0);
+      expect(n).toBeLessThan(1500 - 130);
+    }
+  });
+
   it("shows nothing of its secret when closed but the seam over the foot", () => {
     // Mutation caught: the rack left in the closed can, or no seam.
     for (const c of [CAN.liquid, CAN.vialCap, CAN.disc, CAN.label])
@@ -251,6 +356,14 @@ describe("the foam can", () => {
       return Math.atan2(a ?? 0, d ?? 0);
     });
     for (const c of caps ?? []) expect(touch(c, upper)).toBe(true);
+    // Each vial stands out of the discs, so they cover none of it.
+    const reach = (p: Part) =>
+      Math.max(...local(p).map(([a, d]) => Math.hypot(a, d)));
+    const rim = Math.max(...(discs ?? []).map(reach));
+    const labels = inked(open, CAN.label);
+    expect(labels).toHaveLength(10);
+    for (const v of [...vials, ...labels])
+      expect(reach(v)).toBeGreaterThan(rim + 0.0015);
     angles.sort((x, y) => x - y);
     angles.slice(1).forEach((t, i) => {
       expect(t - (angles[i] ?? 0)).toBeCloseTo(Math.PI / 5, 1);
