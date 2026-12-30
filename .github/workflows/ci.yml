@@ -21,6 +21,10 @@ on:
         description: Stress iterations (each runs every selected test once)
         type: string
         default: '20'
+      gpu_addon:
+        description: Windows only. Install the GPU add-on and run its tests instead of the filter
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -556,6 +560,11 @@ jobs:
   # pinned, since a local stress run cannot reach that runner. The default
   # profile has no retry, so every failure counts. The default filter covers
   # the Windows temp directory family: every suite that opens many stores.
+  #
+  # With `-f gpu_addon=true -f count=1` it builds and installs the GPU add-on
+  # and runs the tests of crates/index/src/onnx with the real DLLs. Without
+  # the add-on they say that they skip and pass; once the variable names one,
+  # they cannot skip.
   stress:
     name: stress (${{ inputs.os }})
     if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -583,11 +592,35 @@ jobs:
           shared-key: test
           save-if: false
 
+      # `gpu install` for a machine without a release: the files of the zip,
+      # without its manifest, in the add-on's folder of a new state folder.
+      # The tests check every file before they start. A runner has Developer
+      # Mode on, and people do not, so it goes off.
+      - name: Install the GPU add-on
+        if: ${{ inputs.gpu_addon }}
+        shell: bash
+        run: |
+          [ "$RUNNER_OS" = Windows ] || { echo "::error::the GPU add-on is for Windows only"; exit 1; }
+          reg add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' \
+            //v AllowDevelopmentWithoutDevLicense //t REG_DWORD //d 0 //f
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          bash scripts/gpu-addon.sh "$temp/gpu-zip" 0.0.0
+          version="$(awk '$1 == "version" { print $2 }' crates/core/src/addon/pins.txt)"
+          folder="$temp/gpu-state/addons/gpu/$version"
+          mkdir -p "$folder"
+          cd "$folder"
+          "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$temp/gpu-zip/crystalline-gpu-v0.0.0-windows-amd64.zip")"
+          rm manifest.json
+          printf '%s\n' "CRYSTALLINE_TEST_GPU_ADDON=$RUNNER_TEMP\\gpu-state" >> "$GITHUB_ENV"
+
+      # The tests of the add-on print the device list and the versions they
+      # found, so their output shows also when they pass.
       - name: cargo nextest run --stress-count
         shell: bash
         env:
-          FILTER: ${{ inputs.filter }}
+          FILTER: ${{ inputs.gpu_addon && 'package(crystalline-index) & test(/onnx/)' || inputs.filter }}
           COUNT: ${{ inputs.count }}
+          NEXTEST_SUCCESS_OUTPUT: ${{ inputs.gpu_addon && 'immediate' || 'never' }}
         run: cargo nextest run --workspace --locked --no-tests=fail --no-fail-fast -E "$FILTER" --stress-count "$COUNT"
 
   # Fluid, the browser UI. Nothing under fluid/ is part of the cargo workspace,
