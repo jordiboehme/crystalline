@@ -26,7 +26,7 @@ import {
   CLOCK_RED,
   CONTROL_GREY,
   DEFRAG_PANE,
-  LABEL_DARK,
+  LABEL_GLOW,
   LID_DARK,
   PIN_METAL,
   SAUCER_PICTURE,
@@ -66,7 +66,7 @@ describe("the rare props' models", () => {
       [1, 1],
     ] as const) {
       const parts = recorded("ooze-canisters", v);
-      // The ridged cap alone reaches over 0.41 m: one per standing canister.
+      // The knob alone reaches over 0.41 m: one per standing canister.
       const lids = parts.filter(
         (p) =>
           p.tint?.join() === LID_DARK.join() && span(local(p), 2).hi > 0.41,
@@ -91,15 +91,16 @@ describe("the rare props' models", () => {
         expect(span(local(f), 0).lo, `film ${String(v)}`).toBeGreaterThan(
           ma - 0.15,
         );
-      const cracks = glow.filter(
+      // The glass of a standing canister glows over most of its height.
+      const glass = glow.filter(
         (p) =>
-          span(local(p), 2).lo > 0.05 &&
-          span(local(p), 2).hi - span(local(p), 2).lo > 0.1,
+          span(local(p), 2).lo < 0.06 &&
+          span(local(p), 2).hi - span(local(p), 2).lo > 0.3,
       );
-      expect(cracks.length, `cracks ${String(v)}`).toBe(standing);
-      const label = parts.filter((p) => p.tint?.join() === LABEL_DARK.join());
+      expect(glass.length, `glass ${String(v)}`).toBe(standing);
+      const label = parts.filter((p) => p.tint?.join() === LABEL_GLOW.join());
       expect(label.length, `label ${String(v)}`).toBe(
-        standing * pixelRuns(textRows(MARKS.canister)).length,
+        2 * standing * pixelRuns(textRows(MARKS.canister)).length,
       );
     }
   });

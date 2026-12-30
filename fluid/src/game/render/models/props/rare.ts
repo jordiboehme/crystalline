@@ -2,25 +2,23 @@
  * The other rare props (2.6d): the ooze canister cluster, the saucer
  * poster and the designer tower.
  *
- * - **Ooze canisters.** Squat silver-grey canisters, 0.28 m across and
- *   0.4 m tall, each a ten-sided lathe with a dark band near its top and
- *   its bottom, a dark screw lid and a ridged cap. An irregular crack in
- *   the side of each standing one shows glowing green ooze inside a dark
- *   torn edge, a thin runnel of it seeping down from the crack's foot, and
- *   the maker's letters (`MARKS.canister`) are printed dark on the facet
- *   beside it. Crack and letters lie flat on facets of the lathe, whose
- *   angles are read from its first vertex, on `+d`. Variant 0 stands two
+ * - **Ooze canisters.** Slim glass cylinders of glowing green ooze, 0.22 m
+ *   across and 0.42 m tall, held in brushed metal: a cap at each end, a
+ *   collar with a ring of slot windows under each cap, and between the
+ *   collars two plates, front and back, with the green glass open to both
+ *   sides. The maker's letters (`MARKS.canister`) run up both plates,
+ *   glowing as if they were cut out of the metal. Variant 0 stands two
  *   canisters and lays a third on its side, variant 1 one of each: the
- *   standing ones at the front, their cracks and letters to the room, the
- *   tipped one behind them, lying along `a` on its bands, lid off, its open
- *   mouth at `+a` showing a glowing disc inside a dark rim. From the mouth a
- *   puddle spreads across the floor and curls round to the front (C14):
- *   overlapping flat discs of differing facet counts, each a dark stain
- *   with a smaller glowing film on it, every disc half a millimetre higher
- *   than the one before so no two faces are coplanar. The puddle is part
- *   of the cluster's mesh and inside its footprint, which collides, so
- *   nobody wades into it. The bank is `breathe` (`PROP_BANK`): cracks,
- *   runnels, mouth and films breathe together in group 0, and their tint
+ *   standing ones at the front, the tipped one behind them, lying along
+ *   `a`, its cap off, its open mouth at `+a` showing a glowing disc inside
+ *   a dark rim. From the mouth a puddle spreads across the floor and curls
+ *   round to the front (C14): overlapping flat discs of differing facet
+ *   counts, each a dark stain with a smaller glowing film on it, every
+ *   disc half a millimetre higher than the one before so no two faces are
+ *   coplanar. The puddle is part of the cluster's mesh and inside its
+ *   footprint, which collides, so
+ *   nobody wades into it. The bank is `breathe` (`PROP_BANK`): glass,
+ *   letters, mouth and films breathe together in group 0, and their tint
  *   is set above 1 so the glow's low phase still shows a clear green,
  *   never a dark one.
  * - **Saucer poster.** A portrait paper sheet, 0.6 by 0.9 m, on its wall
@@ -62,6 +60,7 @@
 import type { PropKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
+import { LAYER } from "../../layers";
 import type { Rgb } from "../../looks";
 import type { ScreenPane } from "../../screens/place";
 import {
@@ -91,11 +90,21 @@ const ORIGIN = frameAt([0, 0, 0], 0);
 /** The canisters' silver-grey metal. */
 const CANISTER_METAL: Rgb = [0.72, 0.74, 0.76];
 
-/** The canisters' bands, lids and rims: near black. */
+/** The canisters' knobs and the tipped one's rim: near black. */
 export const LID_DARK: Rgb = [0.2, 0.2, 0.22];
 
-/** The maker's letters printed on each standing canister. */
-export const LABEL_DARK: Rgb = [0.08, 0.08, 0.08];
+/** The shaded metal of the collars. */
+const COLLAR_METAL: Rgb = [0.5, 0.52, 0.55];
+
+/**
+ * The maker's letters, glowing with the ooze behind them: brighter than
+ * the glass, so they read on their plate. No other part wears it, so a
+ * test can count them.
+ */
+export const LABEL_GLOW: Rgb = [0.4, 1.3, 0.25];
+
+/** The ooze seen through the glass: a deep green that stays under the bloom. */
+const GLASS_OOZE: Rgb = [0.14, 0.62, 0.1];
 
 /**
  * The ooze's glowing green, in blink group 0 of the breathe bank. Above 1
@@ -107,107 +116,34 @@ const OOZE: Rgb = [0.5, 1.8, 0.3];
 /** The puddle's stain under each glowing film: a dark, wet green. */
 const STAIN: Rgb = [0.1, 0.25, 0.08];
 
-/** The canisters' facet count, the lathe's and the tipped body's. */
-const CANISTER_SIDES = 10;
+/** The canisters' facet count. */
+const CANISTER_SIDES = 12;
 
-/** The canister's radius and body height, in metres; the lid and cap stand on the body. */
-const CANISTER_R = 0.14;
-const BODY_TOP = 0.36;
+/** The radii: the glass, the caps and the collars round it, in metres. */
+const GLASS_R = 0.084;
+const CAP_R = 0.098;
+const CANISTER_R = 0.11;
 
-/**
- * A standing canister's body, `[r, h]`: out across the bottom, a small
- * chamfer, up the side and a chamfer in at the top.
- */
-const BODY_PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [0.13, 0],
-  [CANISTER_R, 0.02],
-  [CANISTER_R, 0.34],
-  [0.13, BODY_TOP],
-  [0, BODY_TOP],
-];
+/** A collar's two hoops, `[from, to]` up the canister, and its slot windows' count and bars' half width. */
+const COLLARS = [
+  [0.05, 0.068, 0.118, 0.136],
+  [0.284, 0.302, 0.352, 0.37],
+] as const;
+const COLLAR_BARS = 6;
+const BAR_HALF = 0.02;
 
-/** The ridged cap on the lid, `[r, h]`: two grooves under a flat top at 0.42 m. */
-const CAP_PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0.4],
-  [0.055, 0.4],
-  [0.055, 0.406],
-  [0.049, 0.409],
-  [0.055, 0.412],
-  [0.049, 0.415],
-  [0.052, 0.42],
-  [0, 0.42],
-];
+/** The plates between the collars: half width and faces. */
+const PLATE = { half: 0.05, in: 0.06, out: 0.096 } as const;
 
-/** The bands: their heights on a standing canister and their tube radius. */
-const BAND_HS = [0.035, 0.325] as const;
-const BAND_TUBE = 0.012;
+/** The letters' pixel size: the word runs 0.135 m up its plate. */
+const LABEL_PX = 0.009;
 
-/** Half the angle one facet of the lathe spans; facet `i` is centred at `(2i + 1)` times it from `+d`. */
-const HALF_FACET = Math.PI / CANISTER_SIDES;
-
-/** A facet's distance from the canister's axis, in metres. */
-const APOTHEM = CANISTER_R * Math.cos(HALF_FACET);
-
-/**
- * The crack, `[a, h]` on its facet: a ragged split about 0.2 m tall,
- * widest in its lower middle, narrowing to hairlines at both ends, with a
- * short branch torn off to the right.
- */
-const CRACK: readonly (readonly [number, number])[] = [
-  [0.001, 0.105],
-  [0.006, 0.13],
-  [0.003, 0.15],
-  [0.011, 0.175],
-  [0.008, 0.2],
-  [0.02, 0.215],
-  [0.026, 0.232],
-  [0.012, 0.225],
-  [0.01, 0.245],
-  [0.004, 0.27],
-  [0.007, 0.29],
-  [0.0, 0.305],
-  [-0.004, 0.285],
-  [-0.003, 0.26],
-  [-0.012, 0.24],
-  [-0.008, 0.215],
-  [-0.014, 0.19],
-  [-0.006, 0.165],
-  [-0.009, 0.14],
-  [-0.003, 0.12],
-];
-
-/** The crack's torn dark edge: the crack's outline grown this much across and along. */
-const CRACK_EDGE = { a: 1.3, h: 1.06 } as const;
-
-/** How much wider than `CRACK` the crack is drawn, so more ooze shows. */
-const CRACK_WIDEN = 1.25;
-
-/**
- * A thin runnel of ooze seeping from the crack's foot down towards the
- * lower band, `[a, h]` on the same facet.
- */
-const DRIP: readonly (readonly [number, number])[] = [
-  [-0.001, 0.125],
-  [-0.004, 0.1],
-  [-0.002, 0.08],
-  [-0.004, 0.062],
-  [-0.008, 0.062],
-  [-0.007, 0.08],
-  [-0.009, 0.1],
-  [-0.005, 0.125],
-];
-
-/** The letters' pixel size (15 columns, 0.075 m) and their top, in metres. */
-const LABEL_PX = 0.005;
-const LABEL_TOP = 0.215;
-
-/** The tipped canister's axis height: it rests on its bands. */
-const TIPPED_H = CANISTER_R + BAND_TUBE;
+/** The tipped canister's axis height: it rests on its collars. */
+const TIPPED_H = CANISTER_R;
 
 /** The tipped canister's open mouth: the rim's ring radius and the glowing disc's. */
-const RIM_R = 0.128;
-const MOUTH_R = 0.12;
+const RIM_R = 0.092;
+const MOUTH_R = 0.086;
 
 /**
  * The puddle: each disc's centre along `a` past the mouth and across `d`
@@ -237,7 +173,7 @@ const PUDDLE_STEP = 0.0005;
  * Each variant's layout: the standing canisters' centres, and the tipped
  * one's bottom, mouth and axis `d` and the scale of its puddle, which
  * variant 1's smaller footprint shrinks. The standing ones stand at the
- * front, their cracks and letters to the room, and the tipped one lies
+ * front, their letters to the room, and the tipped one lies
  * behind them with its mouth to the right, where the puddle runs out
  * past them.
  */
@@ -258,59 +194,111 @@ const CLUSTERS: readonly {
   },
 ];
 
-/** A frame at `(a, d)` turned so its `inward` points at lathe angle `angle` from `+d`. */
-const facing = (a: number, d: number, angle: number) =>
-  yawed(ORIGIN, a, d, -angle);
-
-/** One standing canister at `(a, d)`: body, bands, lid, cap, crack and letters. */
+/** One standing canister at `(a, d)`, its letters' plate turned by `yaw`. */
 function standingCanister(
   kitAt: KitAt,
-  k: Kit,
   s: Surfaces,
   a: number,
   d: number,
+  yaw: number,
 ): void {
-  const dark = s.tinted(LID_DARK);
-  k.lathe(a, d, BODY_PROFILE, CANISTER_SIDES, s.tinted(CANISTER_METAL));
-  for (const h of BAND_HS)
-    k.ring(a, d, h, CANISTER_R, BAND_TUBE, 4, CANISTER_SIDES, dark, "up");
-  k.cylinder(a, d, BODY_TOP, 0.4, 0.07, CANISTER_SIDES, dark);
-  k.lathe(a, d, CAP_PROFILE, CANISTER_SIDES, dark);
-  // The crack on the facet just right of `+d`, the letters on the one just
-  // left of it: both face the room when the cluster does.
-  const crack = kitAt(facing(a, d, HALF_FACET));
-  const split = CRACK.map(([ca, ch]) => [ca * CRACK_WIDEN, ch] as const);
-  crack.extrude(
-    split.map(([ca, ch]) => [
-      ca * CRACK_EDGE.a,
-      0.2 + (ch - 0.2) * CRACK_EDGE.h,
-    ]),
-    APOTHEM - 0.001,
-    APOTHEM + 0.001,
-    dark,
+  const f = yawed(ORIGIN, a, d, yaw);
+  const k = kitAt(f);
+  const metal = s.tinted(CANISTER_METAL, LAYER.metal);
+  const collar = s.tinted(COLLAR_METAL, LAYER.metal);
+  const n = CANISTER_SIDES;
+  k.lathe(
+    0,
+    0,
+    [
+      [0.075, 0],
+      [CAP_R, 0.014],
+      [CAP_R, 0.056],
+      [GLASS_R - 0.01, 0.056],
+    ],
+    n,
+    metal,
   );
-  const ooze = s.blink(OOZE, 0);
-  crack.extrude(split, APOTHEM - 0.002, APOTHEM + 0.002, ooze);
-  crack.extrude(DRIP, APOTHEM - 0.001, APOTHEM + 0.0015, ooze);
+  k.lathe(
+    0,
+    0,
+    [
+      [GLASS_R - 0.01, 0.364],
+      [CAP_R, 0.364],
+      [CAP_R, 0.386],
+      [0.07, 0.404],
+      [0, 0.404],
+    ],
+    n,
+    metal,
+  );
+  k.cylinder(0, 0, 0.4, 0.42, 0.036, 8, s.tinted(LID_DARK));
+  k.cylinder(0, 0, 0.05, 0.37, GLASS_R, n, s.blink(GLASS_OOZE, 0), false);
+  for (const [h0, h1, h2, h3] of COLLARS) {
+    for (const [lo, hi] of [
+      [h0, h1],
+      [h2, h3],
+    ] as const)
+      k.lathe(
+        0,
+        0,
+        [
+          [GLASS_R - 0.004, lo],
+          [CANISTER_R, lo],
+          [CANISTER_R, hi],
+          [GLASS_R - 0.004, hi],
+        ],
+        n,
+        collar,
+      );
+    for (let i = 0; i < COLLAR_BARS; i++)
+      kitAt(yawed(f, 0, 0, ((2 * i + 1) * Math.PI) / COLLAR_BARS)).box(
+        -BAR_HALF,
+        BAR_HALF,
+        GLASS_R - 0.006,
+        CANISTER_R - 0.006,
+        h1 - 0.004,
+        h2 + 0.004,
+        collar,
+      );
+  }
+  // The plates, and the word up each: a column of the font is a step up.
   const rows = textRows(MARKS.canister);
-  const w = (rows[0]?.length ?? 0) * LABEL_PX;
-  const ink = s.tinted(LABEL_DARK);
-  pixelBoxes(
-    kitAt(facing(a, d, -HALF_FACET)),
-    rows,
-    -w / 2,
-    LABEL_TOP,
-    LABEL_PX,
-    APOTHEM,
-    APOTHEM + MARK_PROUD,
-    (ch) => (ch === "#" ? ink : null),
-  );
+  const long = rows[0]?.length ?? 0;
+  const glow = s.blink(LABEL_GLOW, 0);
+  const px = LABEL_PX;
+  const mid = (COLLARS[0][3] + COLLARS[1][0]) / 2;
+  for (const turn of [0, Math.PI]) {
+    const kp = kitAt(yawed(f, 0, 0, turn));
+    kp.box(
+      -PLATE.half,
+      PLATE.half,
+      PLATE.in,
+      PLATE.out,
+      COLLARS[0][3] - 0.004,
+      COLLARS[1][0] + 0.004,
+      metal,
+    );
+    for (const run of pixelRuns(rows)) {
+      const h = mid - (long * px) / 2 + run.col * px;
+      const a0 = (run.row - rows.length / 2) * px;
+      kp.box(
+        a0,
+        a0 + px,
+        PLATE.out - 0.004,
+        PLATE.out + MARK_PROUD,
+        h,
+        h + run.len * px,
+        glow,
+      );
+    }
+  }
 }
 
 /**
  * The tipped canister from `a0` (its bottom) to `a1` (its open mouth) at
- * depth `d`, lying on its bands, and the puddle spreading from its mouth,
- * scaled by `puddle`.
+ * depth `d`, lying on its collars, and the puddle spreading from its
+ * mouth, scaled by `puddle`.
  */
 function tippedCanister(
   kitAt: KitAt,
@@ -318,34 +306,56 @@ function tippedCanister(
   s: Surfaces,
   { a0, a1, d, puddle }: { a0: number; a1: number; d: number; puddle: number },
 ): void {
-  const dark = s.tinted(LID_DARK);
+  const metal = s.tinted(CANISTER_METAL, LAYER.metal);
+  const collar = s.tinted(COLLAR_METAL, LAYER.metal);
   const ooze = s.blink(OOZE, 0);
-  k.cylinderAlong(
-    a0,
-    a1,
-    d,
-    TIPPED_H,
-    CANISTER_R,
-    CANISTER_SIDES,
-    s.tinted(CANISTER_METAL),
-  );
+  const n = CANISTER_SIDES;
   // In the sideways frame `d'` runs along `a` and `a'` against `d`, so a
-  // ring standing in its wall plane rings the canister's axis.
+  // shape drawn in its wall plane and extruded lies along the canister.
   const side = kitAt(sideways(ORIGIN));
-  for (const h of BAND_HS)
-    side.ring(
-      -d,
-      a0 + h,
-      TIPPED_H,
-      CANISTER_R,
-      BAND_TUBE,
-      4,
-      CANISTER_SIDES,
-      dark,
-      "inward",
+  const disc = (r: number) => discOutline(-d, TIPPED_H, r, n);
+  side.extrude(disc(CAP_R), a0, a0 + 0.052, metal);
+  side.extrude(disc(GLASS_R), a0 + 0.05, a1 - 0.004, s.blink(GLASS_OOZE, 0));
+  const bar = (turn: number, half: number, r0: number, r1: number) => {
+    const [c, sn] = [Math.cos(turn), Math.sin(turn)];
+    return (
+      [
+        [r0, -half],
+        [r1, -half],
+        [r1, half],
+        [r0, half],
+      ] as const
+    ).map(
+      ([r, w]) => [-d + r * c - w * sn, TIPPED_H + r * sn + w * c] as const,
     );
-  side.ring(-d, a1, TIPPED_H, RIM_R, BAND_TUBE, 4, 12, dark, "inward");
-  side.extrude(discOutline(-d, TIPPED_H, MOUTH_R, 12), a1, a1 + 0.002, ooze);
+  };
+  // The hoops touch the floor with a flat side; the bars stay inside them.
+  const hoop = discOutline(-d, TIPPED_H, CANISTER_R, n);
+  for (const [h0, h1, h2, h3] of COLLARS) {
+    side.extrude(hoop, a0 + h0, a0 + h1, collar);
+    side.extrude(hoop, a0 + h2, Math.min(a0 + h3, a1 - 0.012), collar);
+    for (let i = 0; i < COLLAR_BARS; i++)
+      side.extrude(
+        bar(
+          ((2 * i + 1) * Math.PI) / COLLAR_BARS,
+          BAR_HALF,
+          GLASS_R - 0.006,
+          CANISTER_R - 0.008,
+        ),
+        a0 + h1 - 0.004,
+        a0 + h2 + 0.004,
+        collar,
+      );
+  }
+  for (const turn of [0.35, 0.35 + Math.PI])
+    side.extrude(
+      bar(turn, PLATE.half, PLATE.in, PLATE.out),
+      a0 + COLLARS[0][3] - 0.004,
+      a0 + COLLARS[1][0] + 0.004,
+      metal,
+    );
+  side.ring(-d, a1, TIPPED_H, RIM_R, 0.01, 4, n, s.tinted(LID_DARK), "inward");
+  side.extrude(disc(MOUTH_R), a1 - 0.002, a1 + 0.002, ooze);
   // The puddle: stain and film per disc, each disc a step higher, each a
   // lathe with no bottom, since the floor and the stain hide it.
   const stain = s.tinted(STAIN);
@@ -384,7 +394,9 @@ const oozeCanisters: PropRecipe = ({ k, kitAt, s, variant }) => {
   const cluster = CLUSTERS[variant];
   if (!cluster)
     throw new Error(`ooze-canisters: no variant ${String(variant)}`);
-  for (const [a, d] of cluster.standing) standingCanister(kitAt, k, s, a, d);
+  cluster.standing.forEach(([a, d], i) => {
+    standingCanister(kitAt, s, a, d, 0.25 - 0.55 * i);
+  });
   tippedCanister(kitAt, k, s, cluster.tipped);
 };
 
