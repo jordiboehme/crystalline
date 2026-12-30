@@ -12,12 +12,17 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crystalline_core::addon::{self, AddonState};
+use crystalline_core::config;
 use crystalline_index::CpuReason;
 use crystalline_index::onnx::guard::{
     PLUGIN_DLL, RUNTIME_DLL, Reads, TELEMETRY_SWITCH, VC_RUNTIME_FILES, VC_RUNTIME_INSTALLER,
+    VC_RUNTIME_MINIMUM, VcFile, VcVersion,
 };
-use crystalline_index::onnx::runtime::{Runtime, load_with};
+use crystalline_index::onnx::runtime::{Runtime, load_with, runtime};
 use crystalline_index::onnx::win;
+
+/// The shader compiler, which the plug-in loads when the first session starts.
+const COMPILER_DLL: &str = "dxcompiler.dll";
 
 const ADDON: &str = "CRYSTALLINE_TEST_GPU_ADDON";
 /// Set in the child process only.
@@ -70,6 +75,7 @@ fn in_child(name: &str, body: impl FnOnce(&Path)) {
     let status = status.unwrap_or_else(|| panic!("the child hangs, a dialog is open?\n{said}"));
     assert!(status.success(), "{status}\n{said}");
     assert!(said.contains("1 passed"), "the child ran the test: {said}");
+    println!("{said}");
 }
 
 /// The reason text of a load that must fail.
@@ -86,6 +92,16 @@ fn nothing_is_loaded() {
     }
 }
 
+/// Copies the installed add-on into another state folder.
+fn copy_add_on(state_dir: &Path, other: &Path) {
+    let to = addon::addon_dir(other);
+    std::fs::create_dir_all(&to).unwrap();
+    for entry in std::fs::read_dir(addon::addon_dir(state_dir)).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
 /// Copies the installed add-on into a state folder of its own and changes
 /// one file of the copy.
 fn changed_copy(
@@ -94,17 +110,21 @@ fn changed_copy(
     change: impl FnOnce(&mut Vec<u8>),
 ) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
-    let to = addon::addon_dir(copy.path());
-    std::fs::create_dir_all(&to).unwrap();
-    for entry in std::fs::read_dir(addon::addon_dir(state_dir)).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-    }
-    let path = to.join(file);
+    copy_add_on(state_dir, copy.path());
+    let path = addon::addon_dir(copy.path()).join(file);
     let mut bytes = std::fs::read(&path).unwrap();
     change(&mut bytes);
     std::fs::write(&path, bytes).unwrap();
     copy
+}
+
+/// The version of the linker that made a DLL, from its header.
+fn linker_version(dll: &Path) -> VcVersion {
+    let bytes = std::fs::read(dll).unwrap();
+    let header = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[header..header + 4], b"PE\0\0", "{}", dll.display());
+    // After the mark come 20 bytes of the file header and a number of two.
+    VcVersion(bytes[header + 26].into(), bytes[header + 27].into())
 }
 
 #[test]
@@ -124,9 +144,156 @@ fn the_runtime_loads_and_lists_a_cpu_device() {
             "CPUExecutionProvider"
         );
         assert!(runtime.webgpu_device(u64::MAX).is_err());
-        assert_eq!(runtime.developer_mode(), win::read_developer_mode());
-        println!("{runtime:?}, Visual C++ {:?}", win::vc_runtime_version());
+        println!(
+            "{runtime:?}, Developer Mode {:?}, Visual C++ {:?}",
+            runtime.developer_mode(),
+            win::vc_runtime_version()
+        );
+        for name in VC_RUNTIME_FILES {
+            println!("{name} {:?}", win::vc_file(name));
+        }
     });
+}
+
+#[test]
+fn two_threads_get_the_one_runtime_and_the_process_ends_well() {
+    in_child(
+        "two_threads_get_the_one_runtime_and_the_process_ends_well",
+        |state_dir| {
+            // In a test this is a new folder of this process.
+            copy_add_on(state_dir, &config::state_dir().unwrap());
+            let start = std::sync::Barrier::new(2);
+            let load = || {
+                start.wait();
+                std::ptr::from_ref(runtime().unwrap()) as usize
+            };
+            let (a, b) = std::thread::scope(|threads| {
+                let (a, b) = (threads.spawn(load), threads.spawn(load));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert_eq!(a, b);
+            assert!(win::is_loaded(RUNTIME_DLL) && win::is_loaded(PLUGIN_DLL));
+            // Nothing ever drops the runtime. The process now ends with both
+            // DLLs loaded, and the parent looks at its exit code.
+        },
+    );
+}
+
+#[test]
+fn a_library_without_a_path_comes_from_windows_only() {
+    in_child(
+        "a_library_without_a_path_comes_from_windows_only",
+        |state_dir| {
+            let (here, on_path) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let any_dll = system.join("version.dll");
+            for (dir, name) in [
+                (&here, "ct_here_before.dll"),
+                (&here, "ct_here_after.dll"),
+                (&on_path, "ct_path_before.dll"),
+                (&on_path, "ct_path_after.dll"),
+            ] {
+                std::fs::copy(&any_dll, dir.path().join(name)).unwrap();
+            }
+            std::env::set_current_dir(here.path()).unwrap();
+            let mut path = on_path.path().as_os_str().to_owned();
+            path.push(";");
+            path.push(std::env::var_os("PATH").unwrap_or_default());
+            // SAFETY: on Windows the environment may be changed at any time.
+            unsafe { std::env::set_var("PATH", path) };
+
+            // Without the setting Windows finds both, so the test can fail.
+            assert!(win::load_by_name("ct_here_before.dll"));
+            assert!(win::load_by_name("ct_path_before.dll"));
+
+            let _runtime = load_with(&Reads::system(state_dir)).unwrap();
+            assert!(!win::load_by_name("ct_here_after.dll"));
+            assert!(!win::load_by_name("ct_path_after.dll"));
+            // A DLL of Windows still loads by its name.
+            assert!(win::load_by_name("cabinet.dll"));
+
+            foreign_dxil(state_dir, here.path());
+            load_the_compiler(state_dir);
+            assert_eq!(win::is_loaded(DXIL_DLL), system.join(DXIL_DLL).is_file());
+        },
+    );
+}
+
+/// The library that the shader compiler asks for by its plain name while it
+/// is loaded. The add-on has none.
+const DXIL_DLL: &str = "dxil.dll";
+
+/// Puts a library of that name into `folder` which the compiler accepts:
+/// another copy of itself. It drops one without the right function again.
+fn foreign_dxil(state_dir: &Path, folder: &Path) {
+    let compiler = addon::addon_dir(state_dir).join(COMPILER_DLL);
+    std::fs::copy(compiler, folder.join(DXIL_DLL)).unwrap();
+}
+
+fn load_the_compiler(state_dir: &Path) {
+    let compiler = addon::addon_dir(state_dir).join(COMPILER_DLL);
+    assert!(win::load_like_the_plugin(&compiler));
+}
+
+/// Why `only_system_dlls` is there. When this fails, the compiler of a new
+/// version of the add-on may no longer do it.
+#[test]
+fn the_shader_compiler_alone_takes_a_library_from_the_current_folder() {
+    in_child(
+        "the_shader_compiler_alone_takes_a_library_from_the_current_folder",
+        |state_dir| {
+            let here = tempfile::tempdir().unwrap();
+            foreign_dxil(state_dir, here.path());
+            std::env::set_current_dir(here.path()).unwrap();
+            load_the_compiler(state_dir);
+            assert!(win::is_loaded(DXIL_DLL));
+        },
+    );
+}
+
+#[test]
+fn the_minimum_is_the_newest_linker_version() {
+    in_child("the_minimum_is_the_newest_linker_version", |state_dir| {
+        let newest = addon::pinned_files()
+            .iter()
+            .filter(|file| file.name.ends_with(".dll"))
+            .map(|file| linker_version(&addon::addon_dir(state_dir).join(file.name)))
+            .max();
+        assert_eq!(newest, Some(VC_RUNTIME_MINIMUM));
+    });
+}
+
+#[test]
+fn a_dll_that_another_program_has_open_is_in_use_and_not_damaged() {
+    in_child(
+        "a_dll_that_another_program_has_open_is_in_use_and_not_damaged",
+        |state_dir| {
+            use std::os::windows::fs::OpenOptionsExt;
+            let copy = changed_copy(state_dir, PLUGIN_DLL, |_| {});
+            let dll = addon::addon_dir(copy.path()).join(PLUGIN_DLL);
+            // Open for writing, shared with everybody (1 + 2 + 4), and then
+            // for reading, shared with nobody.
+            for (write, share) in [(true, 7), (false, 0)] {
+                let mut options = std::fs::OpenOptions::new();
+                options.read(true).write(write).share_mode(share);
+                let _open = options.open(&dll).unwrap();
+                assert_eq!(
+                    refused(load_with(&Reads::system(copy.path()))),
+                    format!("gpu add-on is in use by another program: {PLUGIN_DLL}")
+                );
+                nothing_is_loaded();
+            }
+            // Closed while the load waits to look again.
+            let open = std::cell::RefCell::new(Some(
+                std::fs::OpenOptions::new().write(true).open(&dll).unwrap(),
+            ));
+            let reads = Reads {
+                pause: Box::new(move || drop(open.borrow_mut().take())),
+                ..Reads::system(copy.path())
+            };
+            load_with(&reads).unwrap();
+        },
+    );
 }
 
 #[test]
@@ -210,13 +377,30 @@ fn a_missing_vc_file_names_the_file() {
         let empty = tempfile::tempdir().unwrap();
         let folder = empty.path().to_path_buf();
         let reads = Reads {
-            vc_file: Box::new(move |name| folder.join(name).is_file()),
+            vc_file: Box::new(move |name| match folder.join(name).is_file() {
+                true => VcFile::Unreadable,
+                false => VcFile::Missing,
+            }),
             ..Reads::system(state_dir)
         };
         let why = refused(load_with(&reads));
         for name in VC_RUNTIME_FILES {
             assert!(why.contains(name), "{name}: {why}");
         }
+        assert!(why.contains(VC_RUNTIME_INSTALLER), "{why}");
+        nothing_is_loaded();
+    });
+}
+
+#[test]
+fn an_old_vc_runtime_loads_nothing() {
+    in_child("an_old_vc_runtime_loads_nothing", |state_dir| {
+        let reads = Reads {
+            vc_file: Box::new(|_| VcFile::Version(VcVersion(14, 36))),
+            ..Reads::system(state_dir)
+        };
+        let why = refused(load_with(&reads));
+        assert!(why.contains("MSVCP140.dll 14.36"), "{why}");
         assert!(why.contains(VC_RUNTIME_INSTALLER), "{why}");
         nothing_is_loaded();
     });

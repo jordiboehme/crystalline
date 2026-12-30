@@ -2,9 +2,11 @@
 //! here decides on facts it is given; the Windows calls that read them are
 //! elsewhere.
 
+use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use crystalline_core::addon::AddonState;
+use crystalline_core::addon::{AddonState, FileProblem};
 
 use crate::device::CpuReason;
 
@@ -23,6 +25,40 @@ pub const VC_RUNTIME_FILES: [&str; 5] = [
     "VCRUNTIME140.dll",
     "VCRUNTIME140_1.dll",
 ];
+
+/// The oldest version of [`VC_RUNTIME_FILES`] that the add-on's DLLs work
+/// with.
+///
+/// Microsoft's rule: the runtime must be at least as new as the newest build
+/// tools of any DLL that uses it. An older one can end the process, because
+/// since 14.40 a DLL no longer sets its mutexes up through the runtime, and
+/// the first lock in an older runtime then reads a null pointer.
+///
+/// It belongs to the DLLs in `crates/core/src/addon/pins.txt`. For the next
+/// version of the add-on, read the linker version of each DLL and take the
+/// highest: `objdump -p <file>.dll | grep LinkerVersion`, or
+/// `dumpbin /headers`. The test `the_minimum_is_the_newest_linker_version`
+/// compares it with the installed add-on.
+pub const VC_RUNTIME_MINIMUM: VcVersion = VcVersion(14, 44);
+
+/// The first two numbers of a file version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VcVersion(pub u16, pub u16);
+
+impl fmt::Display for VcVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
+/// What is known about one of [`VC_RUNTIME_FILES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VcFile {
+    Missing,
+    Version(VcVersion),
+    /// It is there, and its version cannot be read.
+    Unreadable,
+}
 
 /// Microsoft's installer of [`VC_RUNTIME_FILES`].
 pub const VC_RUNTIME_INSTALLER: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
@@ -86,12 +122,37 @@ pub fn developer_mode(policy: KeyRead, settings: KeyRead) -> DeveloperMode {
     }
 }
 
-/// The files of [`VC_RUNTIME_FILES`] that are not there.
-pub fn missing_vc_files(present: impl Fn(&str) -> bool) -> Vec<&'static str> {
-    VC_RUNTIME_FILES
-        .into_iter()
-        .filter(|name| !present(name))
-        .collect()
+/// Why the installed Visual C++ runtime cannot be used, or `None` when it
+/// can. Every file counts: one installer brings them all in one version, but
+/// another program can have replaced a single one.
+pub fn vc_runtime_problem(read: impl Fn(&str) -> VcFile) -> Option<String> {
+    let (mut missing, mut unreadable, mut old) = (Vec::new(), Vec::new(), Vec::new());
+    for name in VC_RUNTIME_FILES {
+        match read(name) {
+            VcFile::Missing => missing.push(name.to_string()),
+            VcFile::Unreadable => unreadable.push(name.to_string()),
+            VcFile::Version(version) if version < VC_RUNTIME_MINIMUM => {
+                old.push(format!("{name} {version}"));
+            }
+            VcFile::Version(_) => {}
+        }
+    }
+    let why = if !missing.is_empty() {
+        format!("the Visual C++ runtime is missing ({})", missing.join(", "))
+    } else if !old.is_empty() {
+        format!(
+            "the Visual C++ runtime is too old ({}, {VC_RUNTIME_MINIMUM} is needed)",
+            old.join(", ")
+        )
+    } else if !unreadable.is_empty() {
+        format!(
+            "the version of the Visual C++ runtime cannot be read ({})",
+            unreadable.join(", ")
+        )
+    } else {
+        return None;
+    };
+    Some(format!("{why}, install it from {VC_RUNTIME_INSTALLER}"))
 }
 
 /// Whether [`TELEMETRY_SWITCH`] is in place. The DLLs accept more values;
@@ -132,57 +193,105 @@ pub fn load_path(
 /// A question about `What`, which is one fact from the system.
 pub type Read<What, Answer> = Box<dyn Fn(&What) -> Answer>;
 
-/// Where [`folder_to_load`] gets its facts from. The program always uses the
-/// real sources; a test replaces one of them.
+/// A DLL of the add-on that could not be opened for holding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotHeld {
+    pub file: &'static str,
+    /// Another program has it open in a way that forbids it.
+    pub in_use: bool,
+}
+
+/// What [`folder_to_load`] needs from the system. The program always uses the
+/// real calls; a test replaces one of them.
 pub struct Reads {
     /// The folder of the installed add-on.
     pub folder: PathBuf,
+    /// Opens the DLLs in the folder so that nobody can change them as long as
+    /// the files are open.
+    pub hold: Read<Path, Result<Vec<File>, NotHeld>>,
+    /// Waits before the add-on is looked at once more.
+    pub pause: Box<dyn Fn()>,
     /// The state of the installed add-on.
     pub addon: Box<dyn Fn() -> AddonState>,
-    /// Whether a Visual C++ file is installed.
-    pub vc_file: Read<str, bool>,
+    /// A file of the Visual C++ runtime.
+    pub vc_file: Read<str, VcFile>,
     /// A variable of this process's environment.
     pub env: Read<str, Option<String>>,
     /// Whether a path can be written in the code page of Windows.
     pub fits_code_page: Read<Path, bool>,
     /// The short path of a folder.
     pub short_path: Read<Path, Option<PathBuf>>,
+    /// Makes Windows look for a DLL without a path in its system directory
+    /// only, for the rest of this process. `false` when it did not work.
+    pub only_system_dlls: Box<dyn Fn() -> bool>,
+}
+
+/// The checked folder of the add-on and its DLLs, held open.
+///
+/// A scanner or an install that just ends can have a file open for a moment,
+/// and the answer stays until the program is started again. So a file that
+/// could not be opened gets a second look.
+fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
+    let refuse = |why: String| Err(CpuReason::Fallback(why));
+    // Opened before the check, so that nothing can change in between.
+    let look = || ((reads.hold)(&reads.folder), (reads.addon)());
+    let (mut held, mut state) = look();
+    let there = matches!(state, AddonState::Ready { .. } | AddonState::Damaged { .. });
+    if held.is_err() && there {
+        (reads.pause)();
+        (held, state) = look();
+    }
+    let in_use = |file: &str| refuse(format!("gpu add-on is in use by another program: {file}"));
+    let damaged = |file: &str| refuse(format!("gpu add-on is damaged: {file}"));
+    match (state, held) {
+        (AddonState::Absent, _) => Err(CpuReason::NoAddon),
+        (AddonState::OtherVersion { .. }, _) => {
+            refuse("gpu add-on is for another version, run crystalline gpu install".to_string())
+        }
+        (AddonState::Ready { dir }, Ok(held)) => Ok((dir, held)),
+        (AddonState::Ready { .. }, Err(not)) if not.in_use => in_use(not.file),
+        (AddonState::Ready { .. }, Err(not)) => damaged(not.file),
+        // The check could not read it for the same reason.
+        (
+            AddonState::Damaged {
+                problem: FileProblem::Unreadable(_),
+                ..
+            },
+            Err(not),
+        ) if not.in_use => in_use(not.file),
+        (AddonState::Damaged { file, .. }, _) => damaged(&file),
+    }
 }
 
 /// Runs every check that must pass before a DLL is loaded, and gives the
-/// folder to load from. The first check that fails is the reason, and the
-/// later ones are not asked.
-pub fn folder_to_load(reads: &Reads) -> Result<PathBuf, CpuReason> {
+/// folder to load from with its DLLs held open. The first check that fails is
+/// the reason, and the later ones are not asked.
+pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
     let refuse = |why: String| Err(CpuReason::Fallback(why));
-    let dir = match (reads.addon)() {
-        AddonState::Ready { dir } => dir,
-        AddonState::Absent => return Err(CpuReason::NoAddon),
-        AddonState::OtherVersion { .. } => {
-            return refuse(
-                "gpu add-on is for another version, run crystalline gpu install".to_string(),
-            );
-        }
-        AddonState::Damaged { file, .. } => {
-            return refuse(format!("gpu add-on is damaged: {file}"));
-        }
-    };
-    let missing = missing_vc_files(&reads.vc_file);
-    if !missing.is_empty() {
-        return refuse(format!(
-            "the Visual C++ runtime is missing ({}), install it from {VC_RUNTIME_INSTALLER}",
-            missing.join(", ")
-        ));
+    let (dir, held) = held_add_on(reads)?;
+    if let Some(why) = vc_runtime_problem(&reads.vc_file) {
+        return refuse(why);
     }
     if !telemetry_is_off(&reads.env) {
         return refuse("telemetry could not be switched off, the add-on is not loaded".to_string());
     }
-    match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
-        LoadPath::AsIs(path) | LoadPath::Short(path) => Ok(path),
-        LoadPath::Unusable => refuse(format!(
-            "the add-on folder {} has letters that the graphics plug-in cannot read",
-            dir.display()
-        )),
+    let path = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
+        LoadPath::AsIs(path) | LoadPath::Short(path) => path,
+        LoadPath::Unusable => {
+            return refuse(format!(
+                "the add-on folder {} has letters that the graphics plug-in cannot read",
+                dir.display()
+            ));
+        }
+    };
+    // Last, because it holds for the rest of the process.
+    if !(reads.only_system_dlls)() {
+        return refuse(
+            "Windows could not be told to load other libraries from its own folder only"
+                .to_string(),
+        );
     }
+    Ok((path, held))
 }
 
 #[cfg(test)]
@@ -190,7 +299,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use crystalline_core::addon::{FileProblem, pinned_files};
+    use crystalline_core::addon::pinned_files;
 
     use super::KeyRead::{Dword, NoKey, NoValue, Unreadable};
     use super::*;
@@ -253,14 +362,65 @@ mod tests {
         }
     }
 
+    /// The problem when `odd` is the state of one file and the others are new
+    /// enough.
+    fn vc_problem(odd: (&str, VcFile)) -> Option<String> {
+        vc_runtime_problem(|name| match odd {
+            (file, state) if file == name => state,
+            _ => VcFile::Version(VC_RUNTIME_MINIMUM),
+        })
+    }
+
     #[test]
-    fn missing_vc_files_names_exactly_the_absent_ones() {
-        assert_eq!(missing_vc_files(|_| true), Vec::<&str>::new());
-        assert_eq!(missing_vc_files(|_| false), VC_RUNTIME_FILES);
-        assert_eq!(
-            missing_vc_files(|name| name != "MSVCP140_ATOMIC_WAIT.dll"),
-            ["MSVCP140_ATOMIC_WAIT.dll"]
-        );
+    fn a_vc_runtime_that_is_missing_names_exactly_the_absent_files() {
+        for name in VC_RUNTIME_FILES {
+            assert_eq!(
+                vc_problem((name, VcFile::Missing)).unwrap(),
+                format!(
+                    "the Visual C++ runtime is missing ({name}), install it from \
+                     https://aka.ms/vs/17/release/vc_redist.x64.exe"
+                )
+            );
+        }
+        let all = vc_runtime_problem(|_| VcFile::Missing).unwrap();
+        assert!(all.contains(&VC_RUNTIME_FILES.join(", ")), "{all}");
+    }
+
+    #[test]
+    fn a_vc_runtime_that_is_older_than_the_dlls_is_refused_in_every_file() {
+        for name in VC_RUNTIME_FILES {
+            for (version, text) in [((14, 43), "14.43"), ((14, 0), "14.0"), ((13, 99), "13.99")] {
+                let file = VcFile::Version(VcVersion(version.0, version.1));
+                assert_eq!(
+                    vc_problem((name, file)),
+                    Some(format!(
+                        "the Visual C++ runtime is too old ({name} {text}, 14.44 is needed), \
+                         install it from https://aka.ms/vs/17/release/vc_redist.x64.exe"
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_vc_runtime_of_the_same_version_or_a_newer_one_is_fine() {
+        for (major, minor) in [(14, 44), (14, 45), (14, 52), (15, 0)] {
+            let version = VcVersion(major, minor);
+            assert_eq!(vc_runtime_problem(|_| VcFile::Version(version)), None);
+        }
+    }
+
+    #[test]
+    fn a_vc_runtime_with_an_unreadable_version_is_refused() {
+        for name in VC_RUNTIME_FILES {
+            assert_eq!(
+                vc_problem((name, VcFile::Unreadable)),
+                Some(format!(
+                    "the version of the Visual C++ runtime cannot be read ({name}), \
+                     install it from https://aka.ms/vs/17/release/vc_redist.x64.exe"
+                ))
+            );
+        }
     }
 
     #[test]
@@ -331,22 +491,30 @@ mod tests {
                 }
             }
         };
-        let (addon, vc, env, fits, short) = (
+        let (hold, pause, addon, vc, env, fits, short, search) = (
+            note("hold"),
+            note("pause"),
             note("add-on"),
             note("vc"),
             note("env"),
             note("code page"),
             note("short path"),
+            note("search"),
         );
         let reads = Reads {
             folder: "dir".into(),
+            hold: Box::new(move |_| {
+                hold();
+                Ok(Vec::new())
+            }),
+            pause: Box::new(pause),
             addon: Box::new(move || {
                 addon();
                 AddonState::Ready { dir: "dir".into() }
             }),
             vc_file: Box::new(move |_| {
                 vc();
-                true
+                VcFile::Version(VC_RUNTIME_MINIMUM)
             }),
             env: Box::new(move |_| {
                 env();
@@ -360,26 +528,62 @@ mod tests {
                 short();
                 None
             }),
+            only_system_dlls: Box::new(move || {
+                search();
+                true
+            }),
         };
         (reads, asked)
+    }
+
+    /// The answer of [`folder_to_load`] without the held files.
+    fn folder(reads: &Reads) -> Result<PathBuf, CpuReason> {
+        folder_to_load(reads).map(|(folder, _)| folder)
     }
 
     fn fallback(text: &str) -> Result<PathBuf, CpuReason> {
         Err(CpuReason::Fallback(text.to_string()))
     }
 
+    fn damaged(file: &str, problem: FileProblem) -> AddonState {
+        AddonState::Damaged {
+            file: file.to_string(),
+            problem,
+        }
+    }
+
+    /// Gives the first answer once and then always the second.
+    fn first_then<T: Clone + 'static>(first: T, then: T) -> impl Fn() -> T {
+        let first = RefCell::new(Some(first));
+        move || first.borrow_mut().take().unwrap_or_else(|| then.clone())
+    }
+
+    const IN_USE: NotHeld = NotHeld {
+        file: "dxcompiler.dll",
+        in_use: true,
+    };
+
     #[test]
     fn folder_to_load_passes_when_every_check_does() {
         let (reads, asked) = good();
-        assert_eq!(folder_to_load(&reads), Ok("dir".into()));
-        assert_eq!(*asked.borrow(), ["add-on", "vc", "env", "code page"]);
+        assert_eq!(folder(&reads), Ok("dir".into()));
+        assert_eq!(
+            *asked.borrow(),
+            ["hold", "add-on", "vc", "env", "code page", "search"]
+        );
     }
 
     #[test]
     fn folder_to_load_without_an_add_on_asks_nothing_else() {
         let (mut reads, asked) = good();
         reads.addon = Box::new(|| AddonState::Absent);
-        assert_eq!(folder_to_load(&reads), Err(CpuReason::NoAddon));
+        reads.hold = Box::new(|_| {
+            Err(NotHeld {
+                file: "dxcompiler.dll",
+                in_use: false,
+            })
+        });
+        assert_eq!(folder(&reads), Err(CpuReason::NoAddon));
         assert!(asked.borrow().is_empty());
     }
 
@@ -390,32 +594,113 @@ mod tests {
             found: vec!["ort1".to_string()],
         });
         assert_eq!(
-            folder_to_load(&reads),
+            folder(&reads),
             fallback("gpu add-on is for another version, run crystalline gpu install")
         );
-        reads.addon = Box::new(|| AddonState::Damaged {
-            file: "dxcompiler.dll".to_string(),
-            problem: FileProblem::WrongDigest,
-        });
+        reads.addon = Box::new(|| damaged("dxcompiler.dll", FileProblem::WrongDigest));
         assert_eq!(
-            folder_to_load(&reads),
+            folder(&reads),
             fallback("gpu add-on is damaged: dxcompiler.dll")
         );
-        assert!(asked.borrow().is_empty());
+        // A wrong content does not get better, so nothing waits for it.
+        assert_eq!(*asked.borrow(), ["hold"]);
+    }
+
+    #[test]
+    fn folder_to_load_looks_again_at_a_file_that_was_busy() {
+        let (mut reads, asked) = good();
+        let hold = first_then(Some(IN_USE), None);
+        reads.hold = Box::new(move |_| hold().map_or(Ok(Vec::new()), Err));
+        assert_eq!(folder(&reads), Ok("dir".into()));
+        assert_eq!(asked.borrow()[..3], ["add-on", "pause", "add-on"]);
+
+        // The check could not read it either.
+        let (mut reads, asked) = good();
+        let hold = first_then(Some(IN_USE), None);
+        reads.hold = Box::new(move |_| hold().map_or(Ok(Vec::new()), Err));
+        let state = first_then(
+            damaged(
+                "dxcompiler.dll",
+                FileProblem::Unreadable("busy".to_string()),
+            ),
+            AddonState::Ready { dir: "dir".into() },
+        );
+        reads.addon = Box::new(state);
+        assert_eq!(folder(&reads), Ok("dir".into()));
+        assert_eq!(asked.borrow()[0], "pause");
+    }
+
+    #[test]
+    fn folder_to_load_says_that_a_file_stays_in_use() {
+        for state in [
+            AddonState::Ready { dir: "dir".into() },
+            damaged(
+                "dxcompiler.dll",
+                FileProblem::Unreadable("busy".to_string()),
+            ),
+        ] {
+            let (mut reads, asked) = good();
+            reads.hold = Box::new(|_| Err(IN_USE));
+            reads.addon = Box::new(move || state.clone());
+            assert_eq!(
+                folder(&reads),
+                fallback("gpu add-on is in use by another program: dxcompiler.dll")
+            );
+            assert_eq!(*asked.borrow(), ["pause"]);
+        }
+    }
+
+    #[test]
+    fn folder_to_load_calls_a_file_damaged_that_is_not_only_busy() {
+        let (mut reads, _) = good();
+        reads.hold = Box::new(|_| Err(IN_USE));
+        reads.addon = Box::new(|| damaged("onnxruntime.dll", FileProblem::WrongSize));
+        assert_eq!(
+            folder(&reads),
+            fallback("gpu add-on is damaged: onnxruntime.dll")
+        );
+        reads.hold = Box::new(|_| {
+            Err(NotHeld {
+                file: "dxcompiler.dll",
+                in_use: false,
+            })
+        });
+        reads.addon = Box::new(|| AddonState::Ready { dir: "dir".into() });
+        assert_eq!(
+            folder(&reads),
+            fallback("gpu add-on is damaged: dxcompiler.dll")
+        );
     }
 
     #[test]
     fn folder_to_load_names_the_missing_vc_files_and_the_installer() {
         let (mut reads, asked) = good();
-        reads.vc_file = Box::new(|name| !name.starts_with("VCRUNTIME"));
+        reads.vc_file = Box::new(|name| match name.starts_with("VCRUNTIME") {
+            true => VcFile::Missing,
+            false => VcFile::Version(VC_RUNTIME_MINIMUM),
+        });
         assert_eq!(
-            folder_to_load(&reads),
+            folder(&reads),
             fallback(
                 "the Visual C++ runtime is missing (VCRUNTIME140.dll, VCRUNTIME140_1.dll), \
                  install it from https://aka.ms/vs/17/release/vc_redist.x64.exe"
             )
         );
-        assert_eq!(*asked.borrow(), ["add-on"]);
+        assert_eq!(*asked.borrow(), ["hold", "add-on"]);
+    }
+
+    #[test]
+    fn folder_to_load_refuses_when_other_folders_cannot_be_taken_out_of_the_search() {
+        let (mut reads, asked) = good();
+        reads.only_system_dlls = Box::new(|| false);
+        assert_eq!(
+            folder(&reads),
+            fallback("Windows could not be told to load other libraries from its own folder only")
+        );
+        assert_eq!(
+            *asked.borrow(),
+            ["hold", "add-on", "vc", "env", "code page"]
+        );
     }
 
     #[test]
@@ -423,10 +708,10 @@ mod tests {
         let (mut reads, asked) = good();
         reads.env = Box::new(|_| None);
         assert_eq!(
-            folder_to_load(&reads),
+            folder(&reads),
             fallback("telemetry could not be switched off, the add-on is not loaded")
         );
-        assert_eq!(*asked.borrow(), ["add-on", "vc"]);
+        assert_eq!(*asked.borrow(), ["hold", "add-on", "vc"]);
     }
 
     #[test]
@@ -434,10 +719,10 @@ mod tests {
         let (mut reads, _) = good();
         reads.fits_code_page = Box::new(|path| path == Path::new("short"));
         reads.short_path = Box::new(|_| Some("short".into()));
-        assert_eq!(folder_to_load(&reads), Ok("short".into()));
+        assert_eq!(folder(&reads), Ok("short".into()));
         reads.short_path = Box::new(|_| None);
         assert_eq!(
-            folder_to_load(&reads),
+            folder(&reads),
             fallback("the add-on folder dir has letters that the graphics plug-in cannot read")
         );
     }

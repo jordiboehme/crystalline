@@ -1,6 +1,6 @@
-//! The Windows calls behind [`guard`](super::guard): each one reads a fact
-//! or sets the error mode, and decides nothing. A call that fails gives the
-//! answer that ends on the CPU.
+//! The Windows calls behind [`guard`](super::guard): each one reads a fact or
+//! sets a mode of this process or thread, and decides nothing. A call that
+//! fails gives the answer that ends on the CPU.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -13,9 +13,16 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Globalization::{
     CP_UTF8, GetACP, WC_ERR_INVALID_CHARS, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
 };
-use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, GetShortPathNameW, VS_FIXEDFILEINFO,
+    VerQueryValueW,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode, THREAD_ERROR_MODE,
+    GetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
+    THREAD_ERROR_MODE,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_SZ, RegCloseKey,
@@ -25,7 +32,7 @@ use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use super::guard::{
     DEVELOPER_MODE_POLICY_KEY, DEVELOPER_MODE_SETTINGS_KEY, DEVELOPER_MODE_VALUE, DeveloperMode,
-    KeyRead,
+    KeyRead, VcFile, VcVersion,
 };
 
 /// The registry key where Microsoft's installer notes the Visual C++ runtime.
@@ -72,9 +79,106 @@ pub fn read_developer_mode() -> DeveloperMode {
     )
 }
 
-/// Whether a file lies in the system directory.
-pub fn in_system_directory(name: &str) -> bool {
-    system_directory().is_some_and(|dir| dir.join(name).is_file())
+/// A file of the Visual C++ runtime, by the version in the file itself.
+///
+/// The add-on gets the one in the system directory, unless a DLL of this name
+/// is loaded already: Windows then takes that one, wherever it came from.
+pub fn vc_file(name: &str) -> VcFile {
+    let path = match loaded_from(name) {
+        Loaded::No => system_directory().map(|dir| dir.join(name)),
+        Loaded::From(path) => Some(path),
+        Loaded::Somewhere => None,
+    };
+    match path {
+        Some(path) if !path.is_file() => VcFile::Missing,
+        Some(path) => file_version(&path).map_or(VcFile::Unreadable, VcFile::Version),
+        None => VcFile::Unreadable,
+    }
+}
+
+/// Whether and from where a DLL is loaded in this process.
+enum Loaded {
+    No,
+    From(PathBuf),
+    /// Loaded, and Windows does not say from where.
+    Somewhere,
+}
+
+fn loaded_from(name: &str) -> Loaded {
+    let Some(name) = wide(name) else {
+        return Loaded::No;
+    };
+    // SAFETY: `name` ends with a zero and outlives the call.
+    let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if module.is_null() {
+        return Loaded::No;
+    }
+    // The longest path Windows knows. The call cuts a longer one and then
+    // returns the length of the buffer.
+    let mut buffer = vec![0u16; 1 << 15];
+    // SAFETY: the pointer and the length describe the buffer. If the DLL was
+    // unloaded since, the call finds no such handle and returns 0.
+    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) };
+    match length as usize {
+        length if length > 0 && length < buffer.len() => {
+            Loaded::From(OsString::from_wide(&buffer[..length]).into())
+        }
+        _ => Loaded::Somewhere,
+    }
+}
+
+/// The first two numbers of the version in a file.
+fn file_version(path: &Path) -> Option<VcVersion> {
+    let path = wide(path)?;
+    // SAFETY: `path` ends with a zero, and no second answer is asked for.
+    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), null_mut()) };
+    if size == 0 {
+        return None;
+    }
+    // Numbers of four bytes, because the block holds some and is read as such.
+    let mut block = vec![0u32; (size as usize).div_ceil(4)];
+    // SAFETY: `path` ends with a zero, and `block` has at least `size` bytes.
+    let read = unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, block.as_mut_ptr().cast()) };
+    if read == 0 {
+        return None;
+    }
+    let root = wide("\\")?;
+    let mut info: *mut core::ffi::c_void = null_mut();
+    let mut length = 0;
+    // SAFETY: `block` was filled by the call above, `root` ends with a zero,
+    // and the two answers have valid places.
+    let found =
+        unsafe { VerQueryValueW(block.as_ptr().cast(), root.as_ptr(), &mut info, &mut length) };
+    if found == 0 || info.is_null() || (length as usize) < size_of::<VS_FIXEDFILEINFO>() {
+        return None;
+    }
+    // SAFETY: `info` points into `block`, which is still there, to `length`
+    // bytes, which are enough. The type is made of plain numbers, and the
+    // read asks for no alignment.
+    let info = unsafe { info.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    // The mark every such block starts with.
+    if info.dwSignature != 0xFEEF_04BD {
+        return None;
+    }
+    let version = info.dwFileVersionMS;
+    Some(VcVersion((version >> 16) as u16, version as u16))
+}
+
+/// Makes Windows look for a DLL that is loaded without a path in its system
+/// directory only: no longer in the program's folder, the Windows folder, the
+/// current folder or PATH. It holds for the whole process and cannot be taken
+/// back.
+///
+/// The shader compiler of the add-on asks for a `dxil.dll` like that when it
+/// is loaded, and the add-on has none. Without this, one that lies in the
+/// folder where Crystalline was started would run in this process.
+///
+/// The loads that must still work name their folder: the add-on's DLLs are
+/// loaded by full path, and what they import is in the system directory.
+/// Programs that this process starts do not inherit the setting.
+pub fn only_system_dlls() -> bool {
+    // SAFETY: takes a number and changes only where later loads look.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) != 0 }
 }
 
 fn system_directory() -> Option<PathBuf> {
@@ -87,12 +191,17 @@ fn system_directory() -> Option<PathBuf> {
 /// The version of the installed Visual C++ runtime, for display.
 pub fn vc_runtime_version() -> Option<String> {
     let key = Key::open(VC_RUNTIME_KEY).ok()?;
-    let mut text = [0u16; 128];
-    let (kind, bytes) = key.query("Version", &mut text).ok()?;
+    let mut data = [0u8; 256];
+    let (kind, length) = key.query("Version", &mut data).ok()?;
     if kind != REG_SZ {
         return None;
     }
-    let text = &text[..(bytes / 2).min(text.len())];
+    let text: Vec<u16> = data[..length.min(data.len())]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
     let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
     Some(String::from_utf16_lossy(&text[..end])).filter(|text| !text.is_empty())
 }
@@ -122,28 +231,27 @@ impl Key {
         }
     }
 
-    /// Reads a value into `data`: its type and its length in bytes. A value
-    /// that is longer than `data` is an error.
-    fn query<T: Copy>(&self, name: &str, data: &mut [T]) -> Result<(u32, usize), WIN32_ERROR> {
+    /// Reads the bytes of a value into `data`: its type and its length. A
+    /// value that is longer than `data` is an error.
+    fn query(&self, name: &str, data: &mut [u8]) -> Result<(u32, usize), WIN32_ERROR> {
         let name = wide(name).ok_or(ERROR_PATH_NOT_FOUND)?;
         let mut kind = 0;
-        let mut bytes = size_of_val(data) as u32;
+        let mut length = data.len() as u32;
         // SAFETY: the key is open until `self` is dropped, `name` ends with a
-        // zero, and `bytes` holds the size of `data`, so nothing is written
-        // past its end. Every caller passes plain integers, for which any
-        // bytes are a value.
+        // zero, and `length` holds the size of `data`, so nothing is written
+        // past its end.
         let code = unsafe {
             RegQueryValueExW(
                 self.0,
                 name.as_ptr(),
                 null(),
                 &mut kind,
-                data.as_mut_ptr().cast(),
-                &mut bytes,
+                data.as_mut_ptr(),
+                &mut length,
             )
         };
         if code == ERROR_SUCCESS {
-            Ok((kind, bytes as usize))
+            Ok((kind, length as usize))
         } else {
             Err(code)
         }
@@ -163,9 +271,9 @@ fn read_dword(path: &str, value: &str) -> KeyRead {
         Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => return KeyRead::NoKey,
         Err(_) => return KeyRead::Unreadable,
     };
-    let mut number = [0u32];
+    let mut number = [0u8; 4];
     match key.query(value, &mut number) {
-        Ok((REG_DWORD, 4)) => KeyRead::Dword(number[0]),
+        Ok((REG_DWORD, 4)) => KeyRead::Dword(u32::from_le_bytes(number)),
         Err(ERROR_FILE_NOT_FOUND) => KeyRead::NoValue,
         _ => KeyRead::Unreadable,
     }
@@ -236,10 +344,13 @@ pub fn with_no_error_dialogs<T>(f: impl FnOnce() -> T) -> T {
             unsafe { SetThreadErrorMode(self.0, null_mut()) };
         }
     }
-    let mut old = 0;
-    // SAFETY: only sets the mode of this thread, and `old` is a valid place
-    // for the old one. It fails only for a mode that does not exist.
-    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &mut old) };
+    // SAFETY: takes nothing and only returns the mode of this thread.
+    let old = unsafe { GetThreadErrorMode() };
+    // What was off stays off.
+    let quiet = old | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
+    // SAFETY: only sets the mode of this thread; the old one is known. It
+    // fails only for a mode that does not exist.
+    unsafe { SetThreadErrorMode(quiet, null_mut()) };
     let _restore = Restore(old);
     f()
 }
@@ -256,16 +367,41 @@ pub fn allow_error_dialogs() {
 /// Whether a DLL of this name is loaded in this process.
 #[cfg(any(test, feature = "testing"))]
 pub fn is_loaded(name: &str) -> bool {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    let name = wide(name).expect("a name without a zero");
-    // SAFETY: `name` ends with a zero. The handle is only compared, and the
-    // call does not keep the DLL loaded.
-    !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
+    !matches!(loaded_from(name), Loaded::No)
+}
+
+/// Loads a DLL by its plain name, the way the shader compiler asks for
+/// `dxil.dll`, and says whether Windows found one.
+#[cfg(any(test, feature = "testing"))]
+pub fn load_by_name(name: &str) -> bool {
+    load_library(name.as_ref(), 0)
+}
+
+/// Loads a DLL by its full path, the way the graphics plug-in loads the
+/// shader compiler.
+#[cfg(any(test, feature = "testing"))]
+pub fn load_like_the_plugin(path: &Path) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    };
+    load_library(
+        path,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+    )
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn load_library(path: &Path, flags: u32) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
+    let path = wide(path).expect("a path without a zero");
+    // SAFETY: `path` ends with a zero. The tests name only DLLs of Windows,
+    // copies of them, and DLLs of the add-on, and never unload one.
+    !unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), flags) }.is_null()
 }
 
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::System::Diagnostics::Debug::GetThreadErrorMode;
+    use windows_sys::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX;
 
     use super::*;
 
@@ -287,9 +423,26 @@ mod tests {
     }
 
     #[test]
-    fn the_system_directory_holds_the_files_of_windows() {
-        assert!(in_system_directory("kernel32.dll"));
-        assert!(!in_system_directory("no-such-file.dll"));
+    fn a_vc_file_is_told_by_the_version_in_the_file() {
+        // Loaded in every process, and with the version of Windows.
+        let VcFile::Version(VcVersion(major, _)) = vc_file("kernel32.dll") else {
+            panic!("{:?}", vc_file("kernel32.dll"))
+        };
+        assert!(major >= 6, "{major}");
+        assert_eq!(vc_file("no-such-file.dll"), VcFile::Missing);
+        // A text file in the system directory, which has no version.
+        assert_eq!(vc_file(r"drivers\etc\hosts"), VcFile::Unreadable);
+    }
+
+    #[test]
+    fn a_file_has_a_version_only_with_a_readable_block() {
+        let kernel = system_directory().unwrap().join("kernel32.dll");
+        assert!(file_version(&kernel).is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let cut = dir.path().join("cut.dll");
+        std::fs::write(&cut, &std::fs::read(&kernel).unwrap()[..4096]).unwrap();
+        assert_eq!(file_version(&cut), None);
+        assert_eq!(file_version(&dir.path().join("nothing.dll")), None);
     }
 
     #[test]
@@ -326,6 +479,13 @@ mod tests {
         let quiet = SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
         assert_eq!(with_no_error_dialogs(mode) & quiet, quiet);
         assert_eq!(mode(), before);
+        // A mode that was set before stays on inside.
+        // SAFETY: only sets the mode of this thread.
+        unsafe { SetThreadErrorMode(before | SEM_NOGPFAULTERRORBOX, null_mut()) };
+        let inside = with_no_error_dialogs(mode);
+        assert_eq!(inside, before | SEM_NOGPFAULTERRORBOX | quiet);
+        // SAFETY: as above.
+        unsafe { SetThreadErrorMode(before, null_mut()) };
         let panicked = std::panic::catch_unwind(|| with_no_error_dialogs(|| panic!("stop")));
         assert!(panicked.is_err());
         assert_eq!(mode(), before);

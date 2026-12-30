@@ -16,3 +16,34 @@ mod meta;
 pub mod runtime;
 #[cfg(windows)]
 pub mod win;
+
+/// Whether a `RUST_LOG` text asks for the log of ONNX Runtime by its name,
+/// as in `ort=debug`. A general `debug` does not: the library then writes
+/// many lines for each run of a model.
+pub fn names_the_library_log(rust_log: &str) -> bool {
+    rust_log
+        .split(',')
+        .any(|part| part.split('=').next().unwrap_or_default().trim() == "ort")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_librarys_own_name_asks_for_its_log() {
+        for filter in ["ort=debug", "ort", "warn,ort=trace", "debug, ort=debug"] {
+            assert!(names_the_library_log(filter), "{filter}");
+        }
+        for filter in [
+            "",
+            "debug",
+            "trace",
+            "support=debug",
+            "orth=debug",
+            "x[ort]=debug",
+        ] {
+            assert!(!names_the_library_log(filter), "{filter}");
+        }
+    }
+}
