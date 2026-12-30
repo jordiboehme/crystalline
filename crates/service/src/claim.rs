@@ -2,11 +2,13 @@
 //!
 //! A command that reaches a running daemon over the control socket works as
 //! before. A command that would open its own engine on Postgres tries the
-//! owner lock once ([`claim_database_for_command`]):
+//! owner lock ([`claim_database_for_command`]):
 //!
 //! - Held elsewhere: it refuses before anything opens ([`DatabaseOwned`]),
 //!   naming the owner and where to run the command instead. Opening a store
-//!   migrates, so this covers read commands too.
+//!   migrates, so this covers read commands too. While the holder has not
+//!   announced itself, the command tries again for a bounded time first
+//!   (`AnnounceWait`).
 //! - Free: the command owns the database until `main` returns
 //!   ([`release_command_database`]). In the daemon's order: the lock, the
 //!   takeover of the instance before (its sessions ended, the grace waited
@@ -289,7 +291,9 @@ static CLAIM: TokioMutex<Option<CommandDbOwner>> = TokioMutex::const_new(None);
 /// `Ok(None)` on Turso (and in a build without the Postgres backend). A
 /// second call in the same process answers the claim it already holds. When
 /// another session holds the lock the error is a [`DatabaseOwned`] naming
-/// the owner and how to run the command there, and nothing was opened.
+/// the owner and how to run the command there, and nothing was opened. A
+/// holder that has not announced itself gets the time of an
+/// `AnnounceWait` first.
 pub async fn claim_database_for_command(
     cfg: &GlobalConfig,
     command: &str,
@@ -374,15 +378,21 @@ async fn claim(cfg: &GlobalConfig, command: &str) -> anyhow::Result<Claim> {
         version: crystalline_core::VERSION.to_string(),
     };
     let owner = PgOwner::start(target, me).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let previous = match owner.try_acquire().await {
-        Ok(Acquired::Held { previous, .. }) => previous,
-        Ok(Acquired::Busy(row)) => {
-            return Ok(Claim::Owned {
-                database: described,
-                owner: row,
-            });
+    let mut wait = AnnounceWait::new();
+    let previous = loop {
+        match owner.try_acquire().await {
+            Ok(Acquired::Held { previous, .. }) => break previous,
+            Ok(Acquired::Busy(row)) => {
+                if pg::current(row.as_ref()).is_none() && wait.again(&described).await {
+                    continue;
+                }
+                return Ok(Claim::Owned {
+                    database: described,
+                    owner: row,
+                });
+            }
+            Err(e) => anyhow::bail!("could not reach the database {described} to take it: {e}"),
         }
-        Err(e) => anyhow::bail!("could not reach the database {described} to take it: {e}"),
     };
     // From the lock on, a lost lock ends the command, as it ends a daemon.
     crate::standby::watch_fence(&owner, described.clone());
@@ -670,19 +680,15 @@ async fn route_on_postgres(
     // of this machine answers: that daemon may serve another database (a
     // Turso one, or another schema), and a change handed to it would land
     // in the wrong place.
-    match holder(cfg).await {
-        Holder::Here {
-            owner: Some(row), ..
-        } if row.command.is_none() => {
-            if let Some(route) = route_beside_owner(cfg, seals, row.pid).await? {
+    let holder = settled_holder(cfg).await;
+    if let Some(message) = holder.command_refusal() {
+        anyhow::bail!(pg::sealed_elsewhere(&DatabaseOwned { message }));
+    }
+    match holder {
+        Holder::Here { owner, .. } if owner.command.is_none() => {
+            if let Some(route) = route_beside_owner(cfg, seals, owner.pid).await? {
                 return Ok(route);
             }
-        }
-        Holder::Elsewhere { database, owner } => {
-            let owned = DatabaseOwned {
-                message: pg::command_refusal(&database, owner.as_ref(), &command_example()),
-            };
-            anyhow::bail!(pg::sealed_elsewhere(&owned));
         }
         // Who owns it could not be read: nothing can be routed safely.
         Holder::Unknown { database, error } => {
@@ -837,9 +843,12 @@ async fn report_on(cfg: &GlobalConfig) -> anyhow::Result<Option<CommandDbOwner>>
         })),
         Holder::Here { database, owner } | Holder::Elsewhere { database, owner } => {
             Err(anyhow::Error::new(DatabaseOwned {
-                message: pg::command_refusal(&database, owner.as_ref(), &example),
+                message: pg::command_refusal(&database, Some(&owner), &example),
             }))
         }
+        Holder::Unannounced { database } => Err(anyhow::Error::new(DatabaseOwned {
+            message: pg::command_refusal(&database, None, &example),
+        })),
         Holder::Unknown { database, error } => Err(anyhow::Error::new(DatabaseNotOpened {
             message: pg::owner_unknown(&database, &error, &example),
         })),
@@ -848,15 +857,14 @@ async fn report_on(cfg: &GlobalConfig) -> anyhow::Result<Option<CommandDbOwner>>
 
 /// `doctor --fix` on Postgres, before it changes anything: refused with the
 /// owner's sentence (a [`DatabaseOwned`]) while an instance of another
-/// machine owns the database. An instance of this machine is not refused:
+/// machine owns the database, or one that does not announce itself in time
+/// (`settled_holder`). An instance of this machine is not refused:
 /// repairing its daemon is what `--fix` is for. Turso, a free database and a
 /// look that failed pass.
 pub async fn refuse_fix_when_owned(cfg: &GlobalConfig) -> anyhow::Result<()> {
     #[cfg(feature = "postgres")]
-    if let Holder::Elsewhere { database, owner } = holder(cfg).await {
-        return Err(anyhow::Error::new(DatabaseOwned {
-            message: pg::command_refusal(&database, owner.as_ref(), &command_example()),
-        }));
+    if let Some(message) = settled_holder(cfg).await.command_refusal() {
+        return Err(anyhow::Error::new(DatabaseOwned { message }));
     }
     #[cfg(not(feature = "postgres"))]
     let _ = cfg;
@@ -1012,27 +1020,58 @@ pub(crate) enum Holder {
     #[cfg(feature = "postgres")]
     Here {
         database: String,
-        owner: Option<crystalline_index::postgres::OwnerRow>,
+        owner: crystalline_index::postgres::OwnerRow,
     },
-    /// Another machine holds it, or a holder that has not announced itself.
+    /// Another machine holds it, as the owner row says.
     #[cfg(feature = "postgres")]
     Elsewhere {
         database: String,
-        owner: Option<crystalline_index::postgres::OwnerRow>,
+        owner: crystalline_index::postgres::OwnerRow,
     },
+    /// The lock is held and the owner row is missing or records a release:
+    /// an owner that is giving the database back (it marks the row before it
+    /// unlocks), or one that took it and has not written its row yet. It may
+    /// be of this machine or of another one.
+    #[cfg(feature = "postgres")]
+    Unannounced { database: String },
     /// The look failed or ran out of time.
     Unknown { database: String, error: String },
 }
 
 impl Holder {
     /// The sentence of a second instance started by mistake (spec section
-    /// O), when another machine holds the database.
+    /// O), when another machine holds the database, or a holder that has not
+    /// announced itself (a caller gives that one an [`AnnounceWait`] first).
     pub(crate) fn not_served_here(&self) -> Option<String> {
         match self {
             #[cfg(feature = "postgres")]
             Holder::Elsewhere { database, owner } => {
-                Some(pg::not_served_here(database, owner.as_ref()))
+                Some(pg::not_served_here(database, Some(owner)))
             }
+            #[cfg(feature = "postgres")]
+            Holder::Unannounced { database } => Some(pg::not_served_here(database, None)),
+            _ => None,
+        }
+    }
+
+    /// The refusal of a command, for the same two holders as
+    /// [`Holder::not_served_here`].
+    #[cfg(feature = "postgres")]
+    fn command_refusal(&self) -> Option<String> {
+        let (database, owner) = match self {
+            Holder::Elsewhere { database, owner } => (database, Some(owner)),
+            Holder::Unannounced { database } => (database, None),
+            _ => return None,
+        };
+        Some(pg::command_refusal(database, owner, &command_example()))
+    }
+
+    /// The database, when its holder has not announced itself: the caller
+    /// looks again ([`AnnounceWait`]) before it calls it another machine's.
+    pub(crate) fn unannounced(&self) -> Option<&str> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Holder::Unannounced { database } => Some(database),
             _ => None,
         }
     }
@@ -1046,8 +1085,10 @@ impl Holder {
         match self {
             #[cfg(feature = "postgres")]
             Holder::Elsewhere { database, owner } => {
-                Some(pg::owner_row_note(database, owner.as_ref()))
+                Some(pg::owner_row_note(database, Some(owner)))
             }
+            #[cfg(feature = "postgres")]
+            Holder::Unannounced { database } => Some(pg::owner_row_note(database, None)),
             _ => None,
         }
     }
@@ -1057,10 +1098,86 @@ impl Holder {
     pub(crate) fn local_command(&self) -> Option<(String, i64)> {
         match self {
             #[cfg(feature = "postgres")]
-            Holder::Here {
-                owner: Some(owner), ..
-            } => owner.command.clone().map(|c| (c, owner.pid)),
+            Holder::Here { owner, .. } => owner.command.clone().map(|c| (c, owner.pid)),
             _ => None,
+        }
+    }
+}
+
+/// How long a holder that has not announced itself is given before a caller
+/// refuses. From the lock to its row a new owner ends the sessions of the
+/// instance before (at most [`pg::ANNOUNCE_MARGIN`] for one that hangs) and
+/// waits out the takeover grace: 15 s and 5 s as shipped. A release is over
+/// after two statements. Below the 30 s a client waits for a one-shot
+/// command.
+fn announce_wait() -> std::time::Duration {
+    #[cfg(feature = "postgres")]
+    {
+        crystalline_index::postgres::OwnerTimings::current().grace + pg::ANNOUNCE_MARGIN
+    }
+    #[cfg(not(feature = "postgres"))]
+    std::time::Duration::ZERO
+}
+
+/// The bounded wait for a holder that has not announced itself. It is not
+/// yet known to be somebody else's, so a caller that would refuse looks
+/// again until the row names an owner, the lock is free or the time is up.
+pub(crate) struct AnnounceWait {
+    budget: std::time::Duration,
+    started: Option<tokio::time::Instant>,
+    said: bool,
+}
+
+impl AnnounceWait {
+    /// The time between two looks.
+    const STEP: std::time::Duration = std::time::Duration::from_millis(200);
+
+    /// How long the wait stays quiet: a release is over well before.
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// A wait that starts with the first [`AnnounceWait::again`].
+    pub(crate) fn new() -> AnnounceWait {
+        AnnounceWait {
+            budget: announce_wait(),
+            started: None,
+            said: false,
+        }
+    }
+
+    /// Called after each look that found the holder of `database`
+    /// unannounced: sleeps one step and answers true to look again, or
+    /// answers false once the time is up. A wait that lasts is said once.
+    pub(crate) async fn again(&mut self, database: &str) -> bool {
+        let waited = self
+            .started
+            .get_or_insert_with(tokio::time::Instant::now)
+            .elapsed();
+        if waited >= self.budget {
+            return false;
+        }
+        if waited >= Self::QUIET && !self.said {
+            self.said = true;
+            tracing::warn!(
+                "the database {database} is held by an instance that has not announced itself yet; looking again for up to {} s",
+                self.budget.as_secs()
+            );
+        }
+        tokio::time::sleep(Self::STEP).await;
+        true
+    }
+}
+
+/// [`holder`] for a caller that refuses a holder of another machine: one
+/// that has not announced itself is looked at again for the time of an
+/// [`AnnounceWait`], and answered as [`Holder::Unannounced`] only after it.
+#[cfg(feature = "postgres")]
+async fn settled_holder(cfg: &GlobalConfig) -> Holder {
+    let mut wait = AnnounceWait::new();
+    loop {
+        let found = holder(cfg).await;
+        match found.unannounced() {
+            Some(database) if wait.again(database).await => {}
+            _ => return found,
         }
     }
 }
@@ -1105,12 +1222,13 @@ pub(crate) async fn holder(cfg: &GlobalConfig) -> Holder {
         },
         Ok(Ok(None)) => Holder::Free { database },
         Ok(Ok(Some(owner))) => {
+            let Some(owner) = owner.filter(|o| o.released_at.is_none()) else {
+                return Holder::Unannounced { database };
+            };
             let machine = crystalline_core::config::read_or_create_instance_id().ok();
-            let here = owner
-                .as_ref()
-                .filter(|o| o.released_at.is_none())
-                .zip(machine.as_deref())
-                .is_some_and(|(o, m)| pg::of_this_machine(&o.instance_id, m));
+            let here = machine
+                .as_deref()
+                .is_some_and(|m| pg::of_this_machine(&owner.instance_id, m));
             if here {
                 Holder::Here { database, owner }
             } else {
@@ -1128,6 +1246,12 @@ pub(crate) mod pg {
 
     /// How long a look at the owner may take before it is given up.
     pub(crate) const LOOK_WAIT: Duration = Duration::from_secs(5);
+
+    /// What a holder gets beside the takeover grace to announce itself: as
+    /// long as a takeover waits for a session of the instance before to end.
+    /// Not scaled.
+    pub(super) const ANNOUNCE_MARGIN: Duration =
+        Duration::from_millis(crystalline_index::postgres::TERMINATE_WAIT_MS as u64);
 
     /// A fresh id for this process: 16 random hex characters, then `-` and
     /// this machine's instance id when there is one. The random head is
@@ -1154,7 +1278,7 @@ pub(crate) mod pg {
 
     /// The owner row, unless it records a release (then it is the instance
     /// before, and the holder has not announced itself yet).
-    fn current(owner: Option<&OwnerRow>) -> Option<&OwnerRow> {
+    pub(crate) fn current(owner: Option<&OwnerRow>) -> Option<&OwnerRow> {
         owner.filter(|o| o.released_at.is_none())
     }
 
@@ -1425,6 +1549,31 @@ pub(crate) mod pg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A holder that has not announced itself is given the takeover grace and
+    /// a margin, 20 s as shipped, and is looked at again in short steps until
+    /// then.
+    #[cfg(feature = "postgres")]
+    #[tokio::test(start_paused = true)]
+    async fn an_unannounced_holder_is_given_the_grace_and_a_margin() {
+        use crystalline_index::postgres::GRACE;
+        let shipped = GRACE + pg::ANNOUNCE_MARGIN;
+        assert_eq!(shipped, std::time::Duration::from_secs(20));
+        assert!(
+            AnnounceWait::new().budget > crystalline_index::postgres::OwnerTimings::current().grace
+        );
+
+        let mut wait = AnnounceWait::new();
+        wait.budget = shipped;
+        let started = tokio::time::Instant::now();
+        let mut looks = 0;
+        while wait.again("db").await {
+            looks += 1;
+        }
+        assert_eq!(started.elapsed(), shipped);
+        assert_eq!(looks, 100, "a look every 200 ms");
+        assert!(!wait.again("db").await, "the time stays up");
+    }
 
     /// The `--config` of a command is read in both spellings, the last one
     /// winning; without one there is none.
