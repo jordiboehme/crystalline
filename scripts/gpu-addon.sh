@@ -22,7 +22,7 @@
 # Reading a zip needs bsdtar, which both systems ship as their tar.
 #
 # --self-test builds twice, in other folders and at another time, compares the
-# digests, reads the zip back with tar, and proves that a damaged package, a
+# digests, reads the zip back with tar, and proves that a damaged package or file, a
 # name outside the table, a D3D12 folder and a Visual C++ runtime file are
 # refused.
 set -euo pipefail
@@ -124,7 +124,10 @@ package_file() {
     echo "$1/$2/${3##*/}"
 }
 
-# Downloads every package into a folder of its own under "$1".
+# Downloads every package into a folder of its own under "$1". A transfer
+# under 10 kB/s for 30 seconds counts as stalled and is tried again. No new
+# try starts after 10 minutes and none runs longer than that, so one package
+# takes 20 minutes at the most.
 download() {
     local dir="$1" n url sha file
     while read -r n url sha; do
@@ -132,7 +135,8 @@ download() {
         mkdir -p "${file%/*}"
         echo "gpu-addon: downloading ${url##*/}"
         curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 30 \
-            --max-time 900 --retry 5 --retry-all-errors -o "$file" "$url" < /dev/null \
+            --speed-limit 10000 --speed-time 30 --max-time 600 \
+            --retry 5 --retry-all-errors --retry-max-time 600 -o "$file" "$url" < /dev/null \
             || die "the download of $url failed"
     done < <(packages)
 }
@@ -261,10 +265,10 @@ write_zip() {
     } >> "$zip"
 }
 
-# Reads the zip "$1" back into the empty folder "$2" with tar: the names, and
-# every file against the table.
+# Reads the zip "$1" back into the empty folder "$2" with tar: the names, every
+# file against the table, and the manifest against the one in the folder "$3".
 check_zip() {
-    local zip="$1" into="$2" n sha bytes name path
+    local zip="$1" into="$2" stage="$3" n sha bytes name path
     zip_tar -tf "$zip" | tr -d '\r' > "$into.names"
     check_names "$into.names"
     (cd "$into" && zip_tar -xf "$zip") || die "tar cannot unpack the zip"
@@ -272,6 +276,8 @@ check_zip() {
         [ "$(bytes_of "$into/$name")" = "$bytes" ] && [ "$(sha256_of "$into/$name")" = "$sha" ] \
             || die "$name came out of the zip changed"
     done < <(files)
+    cmp -s "$into/manifest.json" "$stage/manifest.json" \
+        || die "manifest.json came out of the zip changed"
 }
 
 # ---------------------------------------------------------------------------
@@ -292,7 +298,7 @@ build() {
     stage_files "$packages" "$scratch/stage" "$scratch/unpack"
     write_manifest > "$scratch/stage/manifest.json"
     write_zip "$scratch/stage" "$scratch/$zip" "$scratch"
-    check_zip "$scratch/$zip" "$scratch/read-back"
+    check_zip "$scratch/$zip" "$scratch/read-back" "$scratch/stage"
     mv "$scratch/$zip" "$out/$zip"
     echo "gpu-addon: $(sha256_of "$out/$zip")  $(bytes_of "$out/$zip")  $zip"
 }
@@ -310,6 +316,17 @@ refuses() {
     esac
 }
 
+# Zips the files of build "$1" with every e made an E in the file "$2", so
+# its size stays, and checks that zip in the new folder "$3".
+check_changed_zip() {
+    local from="$1" name="$2" scratch="$3"
+    mkdir -p "$scratch/read-back"
+    cp -R "$from/stage" "$scratch/stage"
+    tr e E < "$from/stage/$name" > "$scratch/stage/$name"
+    write_zip "$scratch/stage" "$scratch/changed.zip" "$scratch"
+    check_zip "$scratch/changed.zip" "$scratch/read-back" "$from/stage"
+}
+
 # build with the table "$1" instead of the real one.
 build_with_table() {
     pins="$1"
@@ -318,7 +335,7 @@ build_with_table() {
 }
 
 self_test() {
-    local name first second table="$pins" planted n url sha file
+    local name first second table="$pins" planted n url sha file bytes
     name="$(asset_name 0.0.0)"
     download "$work/packages"
 
@@ -368,10 +385,22 @@ self_test() {
     refuses "is a Visual C++ runtime file" \
         build_with_table "$work/table" "$work/packages" "$work/no" 0.0.0 "$work/build-vc"
 
-    # Another file under a pinned name.
+    # Another file under a pinned name: one of another size, then one of the
+    # right size whose pinned hash differs in its first digit.
+    bytes="$(files | awk '$4 == "dxcompiler.dll" { print $3 }')"
     sed 's|win-x64/native/dxcompiler.dll|win-arm64/native/dxcompiler.dll|' "$table" > "$work/table"
-    refuses "dxcompiler.dll does not have" \
+    refuses "dxcompiler.dll does not have $bytes bytes" \
         build_with_table "$work/table" "$work/packages" "$work/no" 0.0.0 "$work/build-arm"
+    awk '$3 == "dxcompiler.dll" { $1 = (/^0/ ? "1" : "0") substr($1, 2) } { print }' \
+        "$table" > "$work/table"
+    refuses "dxcompiler.dll does not have the pinned SHA-256" \
+        build_with_table "$work/table" "$work/packages" "$work/no" 0.0.0 "$work/build-hash"
+
+    # A good zip whose content is not what was pinned or staged.
+    for planted in LICENSE-onnxruntime.txt manifest.json; do
+        refuses "$planted came out of the zip changed" \
+            check_changed_zip "$work/build-one" "$planted" "$work/changed-$planted"
+    done
 
     # One byte more in each package.
     while read -r n url sha; do

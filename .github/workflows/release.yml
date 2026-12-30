@@ -945,7 +945,8 @@ jobs:
             SHA256SUMS.minisig \
             SHA256SUMS.minisig2 \
             "crystalline-fluid-${TAG}.cdx.json" \
-            "crystalline-claude-desktop-only-${TAG}-macos.mcpb"; do
+            "crystalline-claude-desktop-only-${TAG}-macos.mcpb" \
+            "crystalline-gpu-${TAG}-windows-amd64.zip"; do
             [ -f "release/$f" ] || { echo "::error::missing attestation subject release/$f"; missing=1; }
           done
           for p in macos-arm64 macos-intel linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
