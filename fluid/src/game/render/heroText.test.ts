@@ -130,9 +130,10 @@ const READABLE = new Set([
   "9000",
   // The photo console's wordmark plate.
   "esper",
-  // The tube bench's two embossed labels.
+  // The tube bench's embossed labels.
   "SHIELD EYES FROM LIGHT",
-  "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+  "DISCONNECT CAPACITOR DRIVE",
+  "BEFORE OPENING",
   // The recruitment cabinet's marquee.
   "STARFIGHTER",
   // The red bike's fairing stickers.
@@ -288,7 +289,8 @@ const MARKS_ONLY = [
   "9000",
   "esper",
   "SHIELD EYES FROM LIGHT",
-  "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+  "DISCONNECT CAPACITOR DRIVE",
+  "BEFORE OPENING",
   "STARFIGHTER",
   "CANON",
   "CITIZEN",

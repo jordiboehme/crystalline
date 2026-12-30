@@ -6,8 +6,8 @@
  * it ends in a round dark aperture with the green glow in its middle, in
  * a silver-grey shell;
  * the tube bench's three tubes meet at one round hub, two arms up and the
- * stem down, and its box carries its two warning labels on red tape, one
- * on the bottom rail and one over the status lights; and the field pack's
+ * stem down, with the light running in along all three at once, and its
+ * warning labels on red tape sit across its window and over it; and the field pack's
  * chase climbs its cell one light per group and runs round its cyclotron
  * in ring order, its cyclotron is a stepped round housing with the bumper
  * across its lower half, its wand hangs tip down on its right side, its
@@ -26,7 +26,6 @@ import { DECAL_LIFT, frameAt } from "../../kit";
 import {
   inked,
   partsOf,
-  reaches,
   runsOfLines,
   shape,
   sub,
@@ -49,6 +48,8 @@ import {
   RIBBON,
   STRAP_OLIVE,
   TIP_ORANGE,
+  TUBE_BOX,
+  TUBE_Y,
   WAND_GREY,
   WARNING_PLATE,
   WIRE,
@@ -64,15 +65,8 @@ const heightOf = (p: Part): number => {
   return Math.max(...hs) - Math.min(...hs);
 };
 
-/**
- * The tube bench's box front, as `tubeBox` builds it: its `a` range and
- * its face's depth; the bottom rail's heights (on the bench top at 0.9);
- * and the top of the status lights' row and the box's top, the strip
- * between them the second label's.
- */
-const BOX_FRONT = { a0: 0.1, a1: 0.7, d: 0.7 };
-const BOTTOM_RAIL = { h0: 0.9, h1: 0.94 };
-const OVER_LIGHTS = { h0: 1.372, h1: 1.4 };
+/** The tube bench's top: `TUBE_BOX` and `TUBE_Y` give their heights over it. */
+const BENCH_TOP = 0.9;
 
 /** Whether a part is a light in one of the eight blink groups. */
 const blinks = (p: Part) => p.flag >= FLAG.blink && p.flag < FLAG.blink + 8;
@@ -329,27 +323,45 @@ describe("workshop hero models", () => {
 
   it("the tube bench's three tubes meet at one round hub, two arms up and the stem down", () => {
     const parts = partsOf("tube-bench");
+    const [am, hm] = [TUBE_BOX.a, BENCH_TOP + TUBE_Y.h];
+    // The glass that always shows: three bars that all start on the hub.
     const tubes = parts
-      .filter(
-        (p) =>
-          p.method === "extrude" &&
-          p.flag >= FLAG.blink &&
-          p.flag < FLAG.blink + 3,
-      )
-      .map((p) => shape(p.points));
+      .filter((p) => p.method === "extrude" && p.flag === FLAG.signal)
+      .map(local);
     expect(tubes).toHaveLength(3);
-    const hub = parts.find((p) => {
-      if (p.method !== "extrude" || p.flag !== FLAG.lit) return false;
-      const h = shape(p.points);
-      return tubes.every((t) => reaches(t, h) || reaches(h, t));
-    });
-    if (!hub) throw new Error("no hub that all three tubes reach");
-    const hb = shape(hub.points);
-    // Round in the wall's plane: as wide along the wall as it is tall.
-    expect(hb.hi[0] - hb.lo[0]).toBeCloseTo(hb.hi[1] - hb.lo[1], 2);
-    const hubH = (hb.lo[1] + hb.hi[1]) / 2;
-    expect(tubes.filter((t) => t.hi[1] > hubH + 0.05)).toHaveLength(2);
-    expect(tubes.filter((t) => t.lo[1] < hubH - 0.05)).toHaveLength(1);
+    for (const t of tubes)
+      expect(
+        Math.min(...t.map((q) => Math.hypot(q[0] - am, q[2] - hm))),
+      ).toBeLessThan(TUBE_Y.hubR);
+    const tops = tubes.map((t) => Math.max(...t.map((q) => q[2])));
+    expect(tops.filter((h) => h > hm + 0.1)).toHaveLength(2);
+    const feet = tubes.map((t) => Math.min(...t.map((q) => q[2])));
+    expect(feet.filter((h) => h < hm - 0.1)).toHaveLength(1);
+  });
+
+  it("the tube bench's light runs along all three tubes at once, in to the hub", () => {
+    // Mutation caught: one tube a group (only one lit at a time), or the
+    // light running outwards.
+    const [am, hm] = [TUBE_BOX.a, BENCH_TOP + TUBE_Y.h];
+    const steps = partsOf("tube-bench").filter(blinks);
+    const off = (group: number) =>
+      steps
+        .filter((p) => p.flag === FLAG.blink + group)
+        .map((p) => {
+          const b = shape(local(p));
+          return Math.hypot(
+            (b.lo[0] + b.hi[0]) / 2 - am,
+            (b.lo[2] + b.hi[2]) / 2 - hm,
+          );
+        });
+    for (let g = 0; g < TUBE_Y.steps; g++) {
+      expect(off(g)).toHaveLength(3);
+      if (g > 0)
+        expect(Math.max(...off(g))).toBeLessThan(Math.max(...off(g - 1)));
+    }
+    // The last group is the flash on the hub.
+    expect(off(7)).toHaveLength(1);
+    expect(off(7)[0]).toBeLessThan(1e-3);
   });
 
   it("runs the field pack's chase up the cell and round the cyclotron", () => {
@@ -506,67 +518,45 @@ describe("workshop hero models", () => {
     }
   });
 
-  it("prints the tube bench's two labels on the box, the short one on the bottom rail and the long one over the lights (2.6f C13)", () => {
-    // Mutation caught: a label missing, the two swapped, a label set from
-    // the wrong string, or below the floor.
-    const [low = "", high = ""] = MARKS.benchLabels;
-    expect(runsOfLines(MARKS.benchLabels)).toBeGreaterThan(3);
-    const ink = inked(partsOf("tube-bench"), LABEL_INK, "panel");
+  it("sets the tube bench's labels where the original has them: one across the window, two over it (2.6f C13)", () => {
+    // Mutation caught: a label missing, set from the wrong string, below
+    // the floor, off its place, off its tape or run past the tape's ends.
+    const parts = partsOf("tube-bench");
+    const B = TUBE_BOX;
+    const ink = inked(parts, LABEL_INK, "panel");
     expect(ink).toHaveLength(runsOfLines(MARKS.benchLabels));
-    const within = (p: Part, h0: number, h1: number) =>
-      local(p).every(
-        (q) =>
-          q[0] >= BOX_FRONT.a0 - 1e-9 &&
-          q[0] <= BOX_FRONT.a1 + 1e-9 &&
-          q[2] >= h0 - 1e-9 &&
-          q[2] <= h1 + 1e-9,
-      );
-    expect(
-      ink.filter((p) => within(p, BOTTOM_RAIL.h0, BOTTOM_RAIL.h1)),
-    ).toHaveLength(runsOfLines(low));
-    expect(
-      ink.filter((p) => within(p, OVER_LIGHTS.h0, OVER_LIGHTS.h1)),
-    ).toHaveLength(runsOfLines(high));
+    const tapes = inked(parts, LABEL_TAPE, "panel").map((p) => shape(local(p)));
+    expect(tapes).toHaveLength(MARKS.benchLabels.length);
+    const onTape = tapes.map((t) =>
+      ink.filter((p) =>
+        local(p).every(
+          (q) =>
+            q[0] >= t.lo[0] - 1e-9 &&
+            q[0] <= t.hi[0] + 1e-9 &&
+            q[2] >= t.lo[2] - 1e-9 &&
+            q[2] <= t.hi[2] + 1e-9 &&
+            Math.abs(q[1] - t.lo[1] - DECAL_LIFT) < 1e-9,
+        ),
+      ),
+    );
+    expect(onTape.map((l) => l.length)).toEqual(
+      MARKS.benchLabels.map((l) => runsOfLines(l)),
+    );
+    const [low, ...high] = tapes;
+    if (!low) throw new Error("no tape");
+    // The low one spans the window, stem and all.
+    expect(low.lo[2]).toBeGreaterThan(BENCH_TOP + B.window.h0);
+    expect(low.hi[2]).toBeLessThan(BENCH_TOP + TUBE_Y.h);
+    expect(low.hi[0] - low.lo[0]).toBeGreaterThan(
+      2 * (B.window.half - B.gasket.wide),
+    );
+    for (const t of high) {
+      expect(t.lo[2]).toBeGreaterThan(BENCH_TOP + B.window.h1);
+      expect(t.hi[2]).toBeLessThan(BENCH_TOP + B.plate.top);
+      expect(t.lo[1]).toBeCloseTo(B.plate.d + DECAL_LIFT, 9);
+      expect(t.hi[0] - t.lo[0]).toBeLessThan(2 * B.plate.half);
+    }
     for (const p of ink)
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
-  });
-
-  it("sets each label's letters one lift proud of its red tape, the tape one lift proud of the box (2.6f C17)", () => {
-    // Mutation caught: the letters off the tape (floating or sunk), a tape
-    // missing, or a letter run past its tape's ends.
-    const parts = partsOf("tube-bench");
-    const tapes = parts
-      .filter(
-        (p) => p.method === "panel" && p.tint?.join() === LABEL_TAPE.join(),
-      )
-      .map((p) => {
-        const ps = local(p);
-        for (const q of ps)
-          expect(q[1]).toBeCloseTo(BOX_FRONT.d + DECAL_LIFT, 9);
-        const as = ps.map((q) => q[0]);
-        const hs = ps.map((q) => q[2]);
-        return [
-          Math.min(...as),
-          Math.max(...as),
-          Math.min(...hs),
-          Math.max(...hs),
-        ] as const;
-      });
-    expect(tapes).toHaveLength(MARKS.benchLabels.length);
-    for (const p of inked(parts, LABEL_INK, "panel")) {
-      const ps = local(p);
-      for (const q of ps)
-        expect(q[1]).toBeCloseTo(BOX_FRONT.d + 2 * DECAL_LIFT, 9);
-      const on = tapes.filter(([a0, a1, h0, h1]) =>
-        ps.every(
-          (q) =>
-            q[0] >= a0 - 1e-9 &&
-            q[0] <= a1 + 1e-9 &&
-            q[2] >= h0 - 1e-9 &&
-            q[2] <= h1 + 1e-9,
-        ),
-      );
-      expect(on).toHaveLength(1);
-    }
   });
 });

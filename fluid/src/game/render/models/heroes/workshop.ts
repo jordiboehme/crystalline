@@ -35,33 +35,18 @@ import {
   discOutline,
   profileAlong,
   shade,
-  SPARK_TINT,
+  strut,
   tiltedBar,
   yawed,
   type KitAt,
   type Surfaces,
 } from "../common";
-import {
-  ALUMINIUM,
-  cornerPosts,
-  heroHalf,
-  STATUS_AMBER,
-  STATUS_GREEN,
-  type HeroRecipe,
-} from "./common";
+import { ALUMINIUM, cornerPosts, heroHalf, type HeroRecipe } from "./common";
+import { type P3, quadFace } from "./facets";
 import { MARK_PROUD, markLines, pixelPanel, textRows } from "./pixels";
 
 /** A status light that says trouble, and a tool's red handle. */
 const STATUS_RED: Rgb = [1.0, 0.15, 0.1];
-
-/** A row of status lights' colours, groups in order. */
-const STATUS_TINTS: readonly Rgb[] = [
-  STATUS_GREEN,
-  STATUS_GREEN,
-  STATUS_AMBER,
-  STATUS_GREEN,
-  STATUS_RED,
-];
 
 /** The chamfer of a hero's housings, in metres. */
 const HOUSING_BEVEL = 0.02;
@@ -1022,13 +1007,36 @@ const gunBench: HeroRecipe = ({ k, s, variant, kind }) => {
 
 // --- The tube bench ----------------------------------------------------
 
-/** The tubes' glow: a warm amber, like gas-discharge tubes. */
-const TUBE_AMBER: Rgb = [0.95, 0.55, 0.15];
+/** The glass of a tube, always warm: under the bloom, so the Y shows at rest. */
+const TUBE_WARM: Rgb = [0.62, 0.42, 0.17];
+
+/** The light that runs along the tubes to the middle: a pale amber. */
+const TUBE_AMBER: Rgb = [1.0, 0.76, 0.38];
+
+/** The box's paint: a plain grey with a touch of blue. */
+const BOX_GREY: Rgb = [0.4, 0.43, 0.46];
+
+/** The rubber round the window and the black board behind the tubes. */
+const BOX_BLACK: Rgb = [0.045, 0.045, 0.05];
+
+/** The tubes' terminals: old brass. */
+const TERMINAL_BRASS: Rgb = [0.62, 0.44, 0.17];
+
+/** The rubber boots on the terminals and the cables that leave them. */
+const BOOT_ORANGE: Rgb = [0.75, 0.2, 0.06];
+const CABLE_YELLOW: Rgb = [0.85, 0.63, 0.06];
+
+/** The pipes on the box: a pale cast metal; and the blue nuts of its small line. */
+const PIPE_SILVER: Rgb = [0.68, 0.69, 0.7];
+const NUT_BLUE: Rgb = [0.1, 0.25, 0.65];
+
+/** The sketch pinned up behind the bench. */
+const SKETCH_PAPER: Rgb = [0.84, 0.8, 0.68];
 
 /**
- * The box's two warning labels' tape: the deep red of embossing tape
- * (2.6f C13). Each label is one strip of it, one `DECAL_LIFT` proud of the
- * box's front.
+ * The box's warning labels' tape: the deep red of embossing tape (2.6f
+ * C13). Each label is one strip of it, one `DECAL_LIFT` proud of the face
+ * it sticks to.
  */
 export const LABEL_TAPE: Rgb = [0.65, 0.08, 0.06];
 
@@ -1041,53 +1049,60 @@ export const LABEL_INK: Rgb = [0.96, 0.95, 0.93];
 
 /**
  * A label tape's height, and the one pixel size its letters take: the
- * font's 5 rows with one pixel of tape above and below. Both labels share
- * it, as one tape would. 3.4 mm, over C13's 3 mm floor; the long label's
- * strip over the status lights has room for no more.
+ * font's 5 rows with one pixel of tape above and below. All labels share
+ * it, as one tape would. 4.3 mm, over C13's 3 mm floor.
  */
-const TAPE_TALL = 0.024;
-const TAPE_PX = TAPE_TALL / 7;
+const TAPE_PX = 0.0043;
+const TAPE_TALL = 7 * TAPE_PX;
 
 /** The soldering lamp's bulb: a warm white filament. */
 const LAMP_WARM: Rgb = [1.0, 0.92, 0.75];
 
-/** The metal box holding the tube Y, in the recipe's local terms. */
-const BOX_A0 = 0.1;
-const BOX_A1 = 0.7;
-const BOX_D0 = 0.3;
-const BOX_D1 = 0.7;
-const BOX_H1 = 1.4;
-/** The box's wall thickness, and the front window frame's rail and stile widths. */
-const BOX_WALL = 0.02;
-const FRAME_RAIL = 0.04;
-const FRAME_TOP_RAIL = 0.04;
-const FRAME_STILE = 0.04;
-
-/** Half the side of a status light on the box's top rail. */
-const LIGHT_HALF = 0.012;
-
-/** The Y of tubes: its hub's centre in `(a, h)`, the hub's depth band and radius. */
-const HUB_A = 0.4;
-const HUB_H = 1.197;
-const HUB_D0 = 0.58;
-const HUB_D1 = 0.64;
-const HUB_RADIUS = 0.055;
-/** A tube's length from the hub's centre, its width and its depth band (inside the hub's). */
-const TUBE_LEN = 0.25;
-const TUBE_WIDTH = 0.028;
-const TUBE_D0 = 0.6;
-const TUBE_D1 = 0.62;
-
-/** The Y's three arm directions in degrees: two arms up and out, the stem straight down. */
-const TUBE_ANGLES_DEG: readonly number[] = [30, 150, 270];
+/**
+ * The metal box with the tubes in it, in metres, its heights over the
+ * bench's top:
+ * - `a` its middle, `half` and `tall` its body's half width and height,
+ *   `d0` and `d1` its back and front, `wall` its sheet's thickness;
+ * - `plate`: the front plate that stands out round the body: its half
+ *   width, its top and its face;
+ * - `window`: the opening's half width and its foot and head; `gasket` the
+ *   rubber round it: how wide it is, how far it stands proud and its
+ *   corners' radius;
+ * - `tapes`: the middle heights of the labels: the one across the window
+ *   and the two over it.
+ */
+export const TUBE_BOX = {
+  a: 0.42,
+  half: 0.225,
+  tall: 0.62,
+  d0: 0.34,
+  d1: 0.64,
+  wall: 0.02,
+  plate: { half: 0.26, top: 0.655, d: 0.665 },
+  window: { half: 0.185, h0: 0.075, h1: 0.525 },
+  gasket: { wide: 0.036, proud: 0.022, r: 0.06 },
+  tapes: { low: 0.118, high: [0.625, 0.588] },
+} as const;
 
 /**
- * The side door: its hinge at the box's back right corner, its width, and
- * how far it stands open from shut. A shut door runs along `d`, so its
- * frame is yawed a quarter turn less this.
+ * The Y of tubes, its heights over the bench's top: its middle, the depth
+ * band of the glass, its width, how many steps the light takes along a
+ * tube, and where the three terminals stand off the middle (`[a, h]`).
  */
-const DOOR_WIDTH = BOX_D1 - BOX_D0;
-const DOOR_OPEN = (35 * Math.PI) / 180;
+export const TUBE_Y = {
+  h: 0.315,
+  d0: 0.555,
+  d1: 0.575,
+  width: 0.026,
+  steps: 7,
+  ends: [
+    [-0.115, 0.13],
+    [0.115, 0.13],
+    [0, -0.15],
+  ],
+  hubR: 0.024,
+  terminalR: 0.034,
+} as const;
 
 /** The soldering lamp: its base, its two jointed arms and the shade hanging from the second. */
 const LAMP_A = -0.15;
@@ -1107,62 +1122,86 @@ const COIL_D = 0.45;
 const COIL_RADIUS = 0.07;
 
 /**
- * The Y of three glowing tubes: a round dark hub (an extruded
- * `discOutline` facing the room) and three thin `tiltedBar` tubes in the
- * `(a, h)` plane at `TUBE_ANGLES_DEG`, each running from the hub's centre
- * out to its tip, so every tube reaches the hub. A thin dark rod runs back
- * from each tip and from the hub to the box's back plate, mounting them,
- * and three tiny sparks flicker on the hub's face.
+ * The Y of three glowing tubes, two arms up and out and the stem straight
+ * down, meeting at a small round hub. Each tube is a warm glass that
+ * always shows (`s.signal`) with `TUBE_Y.steps` lights in front of it on
+ * the chase bank, group 0 at the far end: the light runs in from all three
+ * ends at once and flashes on the hub, group 7. At its far end a tube
+ * plugs into a brass terminal on the board behind, with an orange boot and
+ * a yellow cable.
  */
-function tubeY(k: Kit, s: Surfaces): void {
-  k.extrude(discOutline(HUB_A, HUB_H, HUB_RADIUS, 12), HUB_D0, HUB_D1, s.dark);
-  const mount = (a: number, h: number) =>
-    k.box(
-      a - 0.01,
-      a + 0.01,
-      BOX_D0 + BOX_WALL,
-      TUBE_D0,
-      h - 0.01,
-      h + 0.01,
-      s.dark,
-    );
-  mount(HUB_A, HUB_H);
-  TUBE_ANGLES_DEG.forEach((deg, i) => {
-    const angle = (deg * Math.PI) / 180;
-    const tipA = HUB_A + TUBE_LEN * Math.cos(angle);
-    const tipH = HUB_H + TUBE_LEN * Math.sin(angle);
-    const bar = tiltedBar(
-      (HUB_A + tipA) / 2,
-      (HUB_H + tipH) / 2,
-      angle,
-      TUBE_LEN,
-      TUBE_WIDTH,
-    );
-    k.extrude(bar, TUBE_D0, TUBE_D1, s.blink(TUBE_AMBER, i));
-    mount(tipA, tipH);
-  });
-  [
-    [-0.02, 0.015, 3],
-    [0.018, 0.01, 5],
-    [0.0, -0.022, 7],
-  ].forEach(([da = 0, dh = 0, group = 3]) =>
-    k.panel(
-      HUB_A + da - 0.006,
-      HUB_A + da + 0.006,
-      HUB_D1 + DECAL_LIFT,
-      HUB_H + dh - 0.006,
-      HUB_H + dh + 0.006,
-      s.blink(SPARK_TINT, group),
-    ),
+function tubeY(k: Kit, kitAt: KitAt, s: Surfaces, top: number): void {
+  const Y = TUBE_Y;
+  const plain = (tint: Rgb) => s.tinted(tint, LAYER.decal);
+  const am = TUBE_BOX.a;
+  const hm = top + Y.h;
+  const board = TUBE_BOX.d0 + TUBE_BOX.wall;
+  k.extrude(discOutline(am, hm, Y.hubR, 12), board, Y.d1 + 0.016, s.dark);
+  k.extrude(
+    discOutline(am, hm, Y.hubR * 0.7, 10),
+    Y.d1,
+    Y.d1 + 0.026,
+    s.blink(TUBE_AMBER, 7),
   );
+  for (const [da, dh] of Y.ends) {
+    const len = Math.hypot(da, dh);
+    const angle = Math.atan2(dh, da);
+    const bar = (from: number, to: number, width: number) =>
+      tiltedBar(
+        am + (Math.cos(angle) * (from + to)) / 2,
+        hm + (Math.sin(angle) * (from + to)) / 2,
+        angle,
+        to - from,
+        width,
+      );
+    k.extrude(bar(0, len, 0.01), Y.d0 - 0.008, Y.d0 + 0.004, s.dark);
+    k.extrude(bar(0, len, Y.width), Y.d0, Y.d1, s.signal(TUBE_WARM));
+    const [r0, r1] = [Y.hubR + 0.006, len - Y.terminalR - 0.004];
+    const step = (r1 - r0) / Y.steps;
+    for (let i = 0; i < Y.steps; i++) {
+      const far = r1 - i * step;
+      k.extrude(
+        bar(far - step + 0.004, far, Y.width * 0.42),
+        Y.d1 - 0.004,
+        Y.d1 + 0.012,
+        s.blink(TUBE_AMBER, i),
+      );
+    }
+    const [ta, th] = [am + da, hm + dh];
+    k.extrude(
+      discOutline(ta, th, Y.terminalR, 14),
+      board,
+      Y.d0 - 0.03,
+      plain(TERMINAL_BRASS),
+    );
+    k.extrude(
+      bar(len - 0.022, len + 0.016, 0.037),
+      Y.d0 - 0.034,
+      Y.d1 + 0.016,
+      plain(BOOT_ORANGE),
+    );
+    // The cable: out of the boot, round and back into the board.
+    const side = da < 0 ? 1 : -1;
+    const run: [number, number, number][] = [
+      [ta, Y.d1, th],
+      [ta - side * 0.034, Y.d1 - 0.005, th - 0.022],
+      [ta - side * 0.036, Y.d1 - 0.03, th - (dh > 0 ? 0.075 : 0.03)],
+      [ta - side * 0.012, board + 0.01, th - (dh > 0 ? 0.095 : 0.036)],
+    ];
+    for (let i = 0; i + 1 < run.length; i++) {
+      const [p, q] = [run[i], run[i + 1]];
+      if (p && q) strut(kitAt, ORIGIN, p, q, 0.011, plain(CABLE_YELLOW));
+    }
+  }
 }
 
 /**
- * One warning label on the box's front (`MARKS.benchLabels`): a strip of
- * red tape centred on `(am, hm)`, `TAPE_TALL` high and one `TAPE_PX` longer
- * than its text at each end, one `DECAL_LIFT` proud of the front, and the
- * text in `LABEL_INK` one more `DECAL_LIFT` proud, set by `markLines` at
- * `TAPE_PX` (C17's sticker).
+ * One warning label (`MARKS.benchLabels`): a strip of red tape centred on
+ * `(am, hm)`, `TAPE_TALL` high and one `TAPE_PX` longer than its text at
+ * each end, stuck to a face at depth `face` one `DECAL_LIFT` proud, and
+ * the text in `LABEL_INK` one more `DECAL_LIFT` proud, set by `markLines`
+ * at `TAPE_PX` (C17's sticker). `back` gives the tape a body behind it,
+ * for the one that spans the open window.
  */
 function tapeLabel(
   k: Kit,
@@ -1170,15 +1209,19 @@ function tapeLabel(
   text: string,
   am: number,
   hm: number,
+  face: number,
+  back = false,
 ): void {
   const cols = textRows(text)[0]?.length ?? 0;
   const half = ((cols + 2) * TAPE_PX) / 2;
   const h0 = hm - TAPE_TALL / 2;
   const h1 = hm + TAPE_TALL / 2;
+  if (back)
+    k.box(am - half, am + half, face - 0.014, face - 0.003, h0, h1, s.dark);
   k.panel(
     am - half,
     am + half,
-    BOX_D1 + DECAL_LIFT,
+    face + DECAL_LIFT,
     h0,
     h1,
     s.tinted(LABEL_TAPE),
@@ -1187,69 +1230,245 @@ function tapeLabel(
     k,
     text,
     [am - half + TAPE_PX, am + half - TAPE_PX, h0 + TAPE_PX, h1 - TAPE_PX],
-    BOX_D1 + 2 * DECAL_LIFT,
+    face + 2 * DECAL_LIFT,
     s.tinted(LABEL_INK),
   );
 }
 
-/**
- * The metal box: back, left side and top walls, a front frame round a
- * large open window with five status lights along its top rail (groups 3
- * to 7 of the chase bank), and its right side a door hinged at the back
- * corner, standing open, a darker inner panel on its face. Its two
- * warning labels (`tapeLabel`) sit on the front as the original's do: the
- * short one on the bottom rail under the tubes, the long one along the
- * strip between the status lights and the box's top.
- */
-function tubeBox(k: Kit, kitAt: KitAt, s: Surfaces, h0: number): void {
-  k.box(BOX_A0, BOX_A1, BOX_D0, BOX_D0 + BOX_WALL, h0, BOX_H1, s.metal);
-  k.box(BOX_A0, BOX_A0 + BOX_WALL, BOX_D0, BOX_D1, h0, BOX_H1, s.metal);
-  k.box(BOX_A0, BOX_A1, BOX_D0, BOX_D1, BOX_H1 - BOX_WALL, BOX_H1, s.metal);
-  const fd0 = BOX_D1 - BOX_WALL;
-  const topRail = BOX_H1 - BOX_WALL - FRAME_TOP_RAIL;
-  k.box(BOX_A0, BOX_A1, fd0, BOX_D1, h0, h0 + FRAME_RAIL, s.metal);
-  k.box(BOX_A0, BOX_A1, fd0, BOX_D1, topRail, BOX_H1 - BOX_WALL, s.metal);
-  k.box(
-    BOX_A0,
-    BOX_A0 + FRAME_STILE,
-    fd0,
-    BOX_D1,
-    h0 + FRAME_RAIL,
-    topRail,
-    s.metal,
-  );
-  k.box(
-    BOX_A1 - FRAME_STILE,
-    BOX_A1,
-    fd0,
-    BOX_D1,
-    h0 + FRAME_RAIL,
-    topRail,
-    s.metal,
-  );
-  const am = (BOX_A0 + BOX_A1) / 2;
-  const lightH = topRail + FRAME_TOP_RAIL / 2;
-  const [low = "", high = ""] = MARKS.benchLabels;
-  tapeLabel(k, s, low, am, h0 + FRAME_RAIL / 2);
-  tapeLabel(k, s, high, am, (lightH + LIGHT_HALF + BOX_H1) / 2);
-  STATUS_TINTS.forEach((tint, i) => {
-    const a = am - 0.16 + i * 0.08;
-    k.panel(
-      a - LIGHT_HALF,
-      a + LIGHT_HALF,
-      BOX_D1 + DECAL_LIFT,
-      lightH - LIGHT_HALF,
-      lightH + LIGHT_HALF,
-      s.blink(tint, 3 + i),
-    );
+/** A rectangle with rounded corners about `(am, hm)`, counter-clockwise from its right side: `n` steps a corner. */
+function roundedRect(
+  am: number,
+  hm: number,
+  half: number,
+  tall: number,
+  r: number,
+  n: number,
+): [number, number][] {
+  return [0, 1, 2, 3].flatMap((q) => {
+    const [sa, sh] = [q === 0 || q === 3 ? 1 : -1, q < 2 ? 1 : -1];
+    return Array.from({ length: n + 1 }, (_, i): [number, number] => {
+      const t = ((q + i / n) * Math.PI) / 2;
+      return [
+        am + sa * (half - r) + r * Math.cos(t),
+        hm + sh * (tall - r) + r * Math.sin(t),
+      ];
+    });
   });
-  tubeY(k, s);
+}
 
-  const door = kitAt(yawed(ORIGIN, BOX_A1, BOX_D0, Math.PI / 2 - DOOR_OPEN));
-  door.box(0, DOOR_WIDTH, -BOX_WALL, 0, h0 + 0.01, BOX_H1 - 0.01, s.metal);
-  door.box(0.05, DOOR_WIDTH - 0.05, 0, 0.006, h0 + 0.08, BOX_H1 - 0.08, s.dark);
-  for (const h of [h0 + 0.08, BOX_H1 - 0.12])
-    k.cylinder(BOX_A1, BOX_D0, h, h + 0.04, 0.012, 6, s.dark);
+/**
+ * The metal box on the bench: a grey case taller than wide, open to the
+ * front behind a plate that stands out round it, and in the plate a window
+ * with a thick black rubber round it, its corners rounded. Its three
+ * labels (`tapeLabel`) sit as the original's do: one across the window
+ * over the stem, two over the window. On top a wide silver elbow and a
+ * thin line with blue nuts, a second elbow on its right side between two
+ * clasps, and three small switches on its left.
+ */
+function tubeBox(k: Kit, kitAt: KitAt, s: Surfaces, top: number): void {
+  const B = TUBE_BOX;
+  const plain = (tint: Rgb) => s.tinted(tint, LAYER.decal);
+  const grey = plain(BOX_GREY);
+  const black = plain(BOX_BLACK);
+  const silver = plain(PIPE_SILVER);
+  const [a0, a1] = [B.a - B.half, B.a + B.half];
+  const roof = top + B.tall;
+  k.box(
+    a0 + B.wall,
+    a1 - B.wall,
+    B.d0,
+    B.d0 + B.wall,
+    top + B.wall,
+    roof - B.wall,
+    black,
+  );
+  for (const [w0, w1] of [
+    [a0, a0 + B.wall],
+    [a1 - B.wall, a1],
+  ] as const)
+    k.box(w0, w1, B.d0 - 0.001, B.d1, top, roof - B.wall, grey);
+  k.box(a0, a1, B.d0 - 0.001, B.d1, roof - B.wall, roof, grey);
+  k.box(a0 + B.wall, a1 - B.wall, B.d0, B.d1, top, top + B.wall, black);
+
+  // The plate, in four pieces round its opening, and the rubber on it.
+  const P = B.plate;
+  const W = B.window;
+  const [p0, p1] = [B.a - P.half, B.a + P.half];
+  const [w0, w1] = [B.a - W.half, B.a + W.half];
+  k.box(p0, p1, B.d1, P.d, top, top + W.h0, grey);
+  k.box(p0, p1, B.d1, P.d, top + W.h1, top + P.top, grey);
+  k.box(p0, w0, B.d1, P.d, top + W.h0, top + W.h1, grey);
+  k.box(w1, p1, B.d1, P.d, top + W.h0, top + W.h1, grey);
+  const G = B.gasket;
+  const hm = top + (W.h0 + W.h1) / 2;
+  const tall = (W.h1 - W.h0) / 2;
+  const ring = (grow: number) =>
+    roundedRect(B.a, hm, W.half + grow, tall + grow, G.r + grow, 4);
+  // Four rings of points: the rubber's outer foot, its two front edges and its inner foot.
+  const front = P.d + G.proud;
+  const rings = (
+    [
+      [0.016, P.d - 0.002],
+      [0.008, front],
+      [0.022 - G.wide, front],
+      [0.014 - G.wide, B.d1],
+    ] as const
+  ).map(([grow, d]) => ring(grow).map(([a, h]): P3 => [a, d, h]));
+  for (let i = 0; i + 1 < rings.length; i++) {
+    const [outer = [], inner = []] = [rings[i], rings[i + 1]];
+    outer.forEach((p, j) => {
+      const n = (j + 1) % outer.length;
+      const [q, r, t] = [outer[n], inner[n], inner[j]];
+      if (q && r && t) quadFace(k, p, q, r, t, black);
+    });
+  }
+
+  tubeY(k, kitAt, s, top);
+  const [low = "", ...high] = MARKS.benchLabels;
+  tapeLabel(k, s, low, B.a, top + B.tapes.low, front, true);
+  high.forEach((text, i) =>
+    tapeLabel(k, s, text, B.a, top + (B.tapes.high[i] ?? 0), P.d),
+  );
+
+  // The wide elbow on top, bent to the left, and the thin line beside it.
+  const [ea, ed] = [B.a - 0.02, B.d0 + 0.13];
+  k.cylinder(ea, ed, roof, roof + 0.03, 0.075, 14, silver);
+  k.cylinder(ea, ed, roof + 0.03, roof + 0.075, 0.06, 14, silver);
+  k.lathe(
+    ea,
+    ed,
+    [
+      [0.06, roof + 0.075],
+      [0.055, roof + 0.105],
+      [0.035, roof + 0.13],
+      [0, roof + 0.137],
+    ],
+    14,
+    silver,
+  );
+  k.cylinderAlong(ea - 0.13, ea, ed, roof + 0.077, 0.058, 14, silver);
+  k.cylinderAlong(ea - 0.155, ea - 0.13, ed, roof + 0.077, 0.068, 14, silver);
+  k.cylinderAlong(ea - 0.16, ea - 0.15, ed, roof + 0.077, 0.05, 14, black);
+  const la = B.a + 0.15;
+  k.cylinder(la, ed, roof, roof + 0.11, 0.012, 8, silver);
+  for (const h of [0.012, 0.075])
+    k.cylinder(la, ed, roof + h, roof + h + 0.022, 0.02, 6, plain(NUT_BLUE));
+  k.cylinderAlong(la - 0.01, la + 0.05, ed, roof + 0.115, 0.013, 8, silver);
+
+  // The right side: a second elbow and two clasps; the left: three switches.
+  const [sd, sh] = [B.d0 + 0.15, top + 0.3];
+  k.cylinderAlong(a1, a1 + 0.02, sd, sh, 0.06, 12, silver);
+  k.cylinderAlong(a1 + 0.02, a1 + 0.08, sd, sh, 0.045, 12, silver);
+  k.lathe(
+    a1 + 0.08,
+    sd,
+    [
+      [0.045, sh],
+      [0.038, sh + 0.028],
+      [0, sh + 0.045],
+    ],
+    12,
+    silver,
+  );
+  k.cylinder(a1 + 0.08, sd, sh - 0.075, sh, 0.045, 12, silver);
+  k.cylinder(a1 + 0.08, sd, sh - 0.09, sh - 0.075, 0.053, 12, silver);
+  for (const h of [0.12, 0.5]) {
+    k.box(
+      a1,
+      a1 + 0.016,
+      B.d1 - 0.09,
+      B.d1 - 0.004,
+      top + h - 0.03,
+      top + h + 0.03,
+      s.metal,
+    );
+    k.box(
+      a1 + 0.014,
+      a1 + 0.024,
+      B.d1 - 0.06,
+      B.d1 - 0.012,
+      top + h - 0.015,
+      top + h + 0.015,
+      s.metal,
+    );
+  }
+  for (const h of [0.2, 0.28, 0.36]) {
+    k.box(
+      a0 - 0.006,
+      a0,
+      sd - 0.05,
+      sd + 0.05,
+      top + h - 0.016,
+      top + h + 0.016,
+      s.tinted(LABEL_TAPE),
+    );
+    k.cylinderAlong(a0 - 0.03, a0, sd + 0.07, top + h, 0.009, 6, s.metal);
+  }
+}
+
+/**
+ * The wall over the bench's free end: a sketch of the Y pinned to the
+ * board, three circles joined by lines, and a few tools on their hooks.
+ */
+function benchWall(k: Kit, s: Surfaces, top: number): void {
+  const paper = s.tinted(SKETCH_PAPER, LAYER.decal);
+  const ink = s.tinted(BOX_BLACK, LAYER.decal);
+  const board = 0.03;
+  const [am, hm] = [-0.72, top + 0.31];
+  k.extrude(
+    tiltedBar(am, hm, 0.06, 0.2, 0.25),
+    board - 0.002,
+    board + 0.012,
+    paper,
+  );
+  const face = board + 0.012;
+  for (const [da, dh] of [
+    [-0.055, 0.055],
+    [0.055, 0.06],
+    [0.004, -0.075],
+  ] as const) {
+    const angle = Math.atan2(dh, da);
+    const len = Math.hypot(da, dh);
+    k.extrude(
+      tiltedBar(am + da * 0.45, hm + dh * 0.45, angle, len * 0.9, 0.006),
+      face,
+      face + 0.008,
+      ink,
+    );
+    k.extrude(discOutline(am + da, hm + dh, 0.018, 10), face, face + 0.01, ink);
+    k.extrude(
+      discOutline(am + da, hm + dh, 0.011, 10),
+      face,
+      face + 0.02,
+      paper,
+    );
+  }
+  const red = s.tinted(STATUS_RED, LAYER.decal);
+  k.cylinderAlong(
+    am - 0.006,
+    am + 0.006,
+    face + 0.004,
+    hm + 0.108,
+    0.008,
+    6,
+    red,
+  );
+
+  // A spanner, a hammer and two screwdrivers, hung by their heads.
+  const hang = (a: number, h0: number, h1: number, half: number, sf: Surface) =>
+    k.box(a - half, a + half, board, board + 0.016, top + h0, top + h1, sf);
+  hang(-0.5, 0.16, 0.38, 0.011, s.metal);
+  hang(-0.5, 0.38, 0.41, 0.024, s.metal);
+  hang(-0.5, 0.13, 0.16, 0.02, s.metal);
+  hang(-0.41, 0.14, 0.36, 0.011, s.tinted(PAD_RUBBER));
+  hang(-0.41, 0.36, 0.4, 0.045, s.dark);
+  for (const [a, sf] of [
+    [-0.33, red],
+    [-0.27, s.tinted(CABLE_YELLOW, LAYER.decal)],
+  ] as const) {
+    hang(a, 0.3, 0.4, 0.013, sf);
+    hang(a, 0.17, 0.3, 0.005, s.metal);
+  }
 }
 
 /**
@@ -1335,20 +1554,22 @@ function solderingLamp(k: Kit, kitAt: KitAt, s: Surfaces, top: number): void {
 
 /**
  * The tube bench: `workbench` at the catalogue surface's height. On its
- * right part the metal box with its window, its open side door, its two
- * warning labels on red tape and the tube Y inside (`tubeBox`); left of it a small tool box and a
+ * right part the metal box with its window, its warning labels on red tape
+ * and the tube Y inside (`tubeBox`); on the wall behind a pinned sketch and
+ * hung tools (`benchWall`); left of the box a small tool box and a
  * screwdriver on the top; the soldering lamp (`solderingLamp`) reaching
  * over the middle; and a coil of cable lying on the lower shelf with its
  * lead rising into the slab under the box. The bench's left end, the
- * catalogue's surface, is left clear. Lights: the tubes are groups 0 to
- * 2 of the chase bank, the box's status lights and the sparks groups 3 to
- * 7, the lamp's bulb steady.
+ * catalogue's surface, is left clear. Lights: the chase bank runs along
+ * the tubes in groups 0 to 6 and flashes on their hub in group 7, the
+ * tubes' glass and the lamp's bulb are steady.
  */
 const tubeBench: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, d1 } = heroHalf(kind, variant);
   const top = benchSurface(kind).h;
   workbench(k, s, hw, d1, top);
   tubeBox(k, kitAt, s, top);
+  benchWall(k, s, top);
   solderingLamp(k, kitAt, s, top);
 
   k.bevelBox(-0.05, 0.07, 0.72, 0.84, top, top + 0.06, 0.008, s.dark);

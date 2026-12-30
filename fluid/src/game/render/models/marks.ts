@@ -94,10 +94,11 @@ export const MARKS = {
   panelName: ["HAL", "9000"],
   /** The photo console's small wordmark plate, below the screen. */
   deskBadge: "esper",
-  /** The tube bench's two embossed labels, separate marks: the short one on the bottom rail under the tubes, the long one along the strip over the status lights. */
+  /** The tube bench's embossed labels: the first across the window over the lowest tube, the other two one under the other over the window. */
   benchLabels: [
     "SHIELD EYES FROM LIGHT",
-    "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+    "DISCONNECT CAPACITOR DRIVE",
+    "BEFORE OPENING",
   ],
   /** The recruitment cabinet's marquee, steady and lit. */
   recruitMarquee: "STARFIGHTER",
