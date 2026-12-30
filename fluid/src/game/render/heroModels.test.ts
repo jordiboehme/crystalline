@@ -8,7 +8,8 @@ import {
   HERO_WALL_TOP,
   heroSurfaces,
 } from "../world/heroes";
-import { PROP_CATALOGUE, RARE_PROP_KINDS } from "../world/props";
+import { CURIO_CATALOGUE, CURIO_KINDS } from "../world/curios";
+import { PROP_CATALOGUE, PROP_KINDS } from "../world/props";
 import { turnForSide, wallAnchor } from "../world/sites";
 import type { Hero, HeroKind, Side, WallSlot } from "../world/types";
 import { CELL } from "../world/units";
@@ -32,6 +33,7 @@ import {
   type Part,
 } from "./modelChecks";
 import { poseKey } from "./models/common";
+import { buildCurio } from "./models/curios";
 import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
 import { BARE_CHEST_TOP } from "./models/heroes/chest";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
@@ -217,7 +219,7 @@ describe("hero models", () => {
     }
   }
 
-  it("lays no two parts of different looks in one plane, over every hero and rare prop", () => {
+  it("lays no two parts of different looks in one plane, over every hero, prop and curio", () => {
     // Mutation caught: a decal, tape or end cap flush with the part under
     // it, which flickers through it on screen.
     const at = frameAt([0, 0, 0], 0);
@@ -240,7 +242,7 @@ describe("hero models", () => {
           buildRecorded(kind, v).parts,
           HERO_FOOTING[kind] !== "free",
         );
-    for (const kind of RARE_PROP_KINDS)
+    for (const kind of PROP_KINDS)
       for (let v = 0; v < PROP_CATALOGUE[kind].variants; v++) {
         const parts: Part[] = [];
         buildProp(recordingKitAt(createBuilder(), parts), kind, v, {
@@ -249,8 +251,14 @@ describe("hero models", () => {
         check(
           `${kind} ${String(v)}`,
           parts,
-          PROP_CATALOGUE[kind].anchor !== "floor",
+          PROP_CATALOGUE[kind].anchor === "wall",
         );
+      }
+    for (const kind of CURIO_KINDS)
+      for (let v = 0; v < CURIO_CATALOGUE[kind].variants; v++) {
+        const parts: Part[] = [];
+        buildCurio(recordingKitAt(createBuilder(), parts), kind, v, LOOK);
+        check(`${kind} ${String(v)}`, parts, false);
       }
     expect(found).toEqual([]);
   });
