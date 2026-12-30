@@ -37,6 +37,14 @@ clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.55.0", features = ["full"] }
 rmcp = "3.17.0"
 turso = "0.8.3"
+# The evolve sweep's pairwise passes in crates/index run on this pool, sized
+# by `RAYON_NUM_THREADS` or the cores the process may use.
+rayon = "1.12.0"
+# The GPU twin screen in crates/index (`gpu-twins`). Native compute backends
+# only, no GLES and no browser.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "dx12", "metal"] }
+pollster = "1.0.3"
+bytemuck = "1.25.2"
 # The allocator turso installs as the global one (its default `mimalloc`
 # feature), reached directly only for `mi_collect` on the read connections'
 # threads (crates/index/src/reader.rs). Kept at the version turso's mimalloc

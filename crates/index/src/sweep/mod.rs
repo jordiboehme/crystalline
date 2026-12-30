@@ -51,6 +51,8 @@
 mod contradictions;
 pub mod dedupe;
 pub mod twins;
+#[cfg(feature = "gpu-twins")]
+pub mod twins_gpu;
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -106,6 +108,10 @@ pub const TWIN_THRESHOLD: f64 = 0.94;
 /// The most lead vectors `V301` will compare in one domain. All pairs is
 /// quadratic; above this the rule reports a truncation and skips.
 pub const MAX_TWIN_VECTORS: usize = 5000;
+
+/// The most lead vectors `V301` will compare on a dedicated graphics card, in a
+/// build with the `gpu-twins` feature.
+pub const MAX_GPU_TWIN_VECTORS: usize = 200_000;
 
 /// The most pairs `V301`'s twin pass keeps while it scans, closest first. The
 /// vector cap bounds the comparisons; this bounds what they produce, because a
@@ -1041,6 +1047,8 @@ pub struct SweepOptions {
     pub twin_threshold: f64,
     /// See [`MAX_TWIN_VECTORS`].
     pub max_twin_vectors: usize,
+    /// See [`MAX_GPU_TWIN_VECTORS`]. Read only with the `gpu-twins` feature.
+    pub gpu_max_twin_vectors: usize,
     /// See [`MAX_TWIN_PAIRS`]. Keep it above `max_twin_findings`: it bounds
     /// what the pass retains, and the `V201` suppression eats into that
     /// afterwards.
@@ -1073,6 +1081,7 @@ impl Default for SweepOptions {
             share_stale_days: SHARE_STALE_DAYS,
             twin_threshold: TWIN_THRESHOLD,
             max_twin_vectors: MAX_TWIN_VECTORS,
+            gpu_max_twin_vectors: MAX_GPU_TWIN_VECTORS,
             max_twin_pairs: MAX_TWIN_PAIRS,
             max_twin_findings: MAX_TWIN_FINDINGS,
             contradiction_threshold: crate::nli::NLI_MODELS[0].threshold,
@@ -3367,7 +3376,7 @@ fn detect_twins(
     if found.capped {
         report.truncations.push(format!(
             "V301 skipped: {} lead vectors over the {} cap",
-            found.compared, input.options.max_twin_vectors
+            found.compared, found.cap
         ));
         return;
     }

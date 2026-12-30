@@ -1766,6 +1766,7 @@ fn v301_reports_the_vector_cap_and_skips_the_rule() {
     }
     let mut input = input(facts);
     input.options.max_twin_vectors = 3;
+    input.options.gpu_max_twin_vectors = 0;
     let report = detect(&input);
     assert!(!fired(&report).contains(&"V301"));
     assert!(
