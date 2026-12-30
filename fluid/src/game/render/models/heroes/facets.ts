@@ -11,14 +11,7 @@ import type { Kit } from "../../kit";
 export type P3 = readonly [a: number, d: number, h: number];
 
 /** A four-cornered face, its corners counter-clockwise as seen from outside. */
-export function quadFace(
-  k: Kit,
-  p: P3,
-  q: P3,
-  r: P3,
-  t: P3,
-  s: Surface,
-): void {
+export function quadFace(k: Kit, p: P3, q: P3, r: P3, t: P3, s: Surface): void {
   k.facet(p, q, r, s);
   k.facet(p, r, t, s);
 }
