@@ -27,9 +27,9 @@ import {
   type Part,
 } from "../../modelChecks";
 import { yawed } from "../common";
-import { MARK_PROUD, textRows } from "../heroes/pixels";
+import { MARK_PROUD, textRows, widened } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb } from "./common";
 import { buildCurio, buildCurioMesh } from "./index";
 import {
   COVER,
@@ -53,6 +53,7 @@ import {
   FLOPPY_PRINT,
   FLOPPY_PRINTED,
   FLOPPY_SHUTTER,
+  FLOPPY_WIDE,
   OPEN_BOX,
   PIZZA,
   PIZZA_LID,
@@ -120,10 +121,14 @@ describe("the office models", () => {
     // Mutation caught: the label mirrored or turned about, the writing
     // off the label or floating over it, or under the 1 mm floor.
     const parts = partsOf("floppy-disk");
-    const ink = tinted(parts, FLOPPY_INK);
+    const ink = tinted(parts, facetRgb(FLOPPY_INK));
     expect(ink.length).toBeGreaterThan(0);
     const { rows, px } = cellsOf(ink, (q) => [q[0], q[1]]);
-    expect(rows).toEqual(trimmed(textRows(MARKS.floppyLabel)));
+    expect(rows).toEqual(
+      trimmed(
+        widened(MARKS.floppyLabel, textRows(MARKS.floppyLabel), FLOPPY_WIDE),
+      ),
+    );
     expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
     const l = FLOPPY.label;
     for (const q of pointsOf(ink)) {
@@ -133,7 +138,7 @@ describe("the office models", () => {
       expect(q[1]).toBeLessThanOrEqual(l.d1 + 1e-9);
     }
     const hs = pointsOf(ink).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(FLOPPY.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     expect(Math.max(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     // The label is white and lies in front of the shutter's back quarter.
     expect(tinted(parts, FLOPPY_LABEL)).toHaveLength(1);
@@ -145,9 +150,9 @@ describe("the office models", () => {
     // or the print under the 1 mm floor. v0 keeps its handwriting alone.
     const v0 = partsOf("floppy-disk", 0);
     expect(tinted(v0, FLOPPY_BAND)).toHaveLength(0);
-    expect(tinted(v0, FLOPPY_PRINT)).toHaveLength(0);
+    expect(tinted(v0, facetRgb(FLOPPY_PRINT))).toHaveLength(0);
     const parts = partsOf("floppy-disk", 1);
-    expect(tinted(parts, FLOPPY_INK)).toHaveLength(0);
+    expect(tinted(parts, facetRgb(FLOPPY_INK))).toHaveLength(0);
     const l = FLOPPY.label;
     const p = FLOPPY_PRINTED;
     const band = tinted(parts, FLOPPY_BAND);
@@ -156,7 +161,7 @@ describe("the office models", () => {
     const white = tinted(parts, FLOPPY_LABEL);
     expect(white).toHaveLength(1);
     expect(within(white, [l.a0, l.a1, p.band, l.d1])).toHaveLength(1);
-    const print = tinted(parts, FLOPPY_PRINT);
+    const print = tinted(parts, facetRgb(FLOPPY_PRINT));
     const name = within(print, [l.a0, l.a1, l.d0, p.band]);
     const version = within(print, [l.a0, l.a1, p.band, l.d1]);
     expect(name.length + version.length).toBe(print.length);
@@ -166,11 +171,13 @@ describe("the office models", () => {
     ] as const) {
       expect(line.length, text).toBeGreaterThan(0);
       const { rows, px } = cellsOf(line, (q) => [q[0], q[1]]);
-      expect(rows, text).toEqual(trimmed(textRows(text)));
+      expect(rows, text).toEqual(
+        trimmed(widened(text, textRows(text), FLOPPY_WIDE)),
+      );
       expect(px, text).toBeGreaterThanOrEqual(0.001 - 1e-9);
     }
     const hs = pointsOf(print).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(FLOPPY.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     expect(Math.max(...hs)).toBeCloseTo(curioHalf("floppy-disk", 1).top, 9);
   });
 

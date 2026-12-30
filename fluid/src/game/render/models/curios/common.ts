@@ -37,7 +37,7 @@ import type { Surface, V3 } from "../../geometry";
 import { frameAt, type Kit } from "../../kit";
 import type { Look, Rgb } from "../../looks";
 import { yawed, type KitAt, type Surfaces } from "../common";
-import { fit, pixelRuns, textRows } from "../heroes/pixels";
+import { fit, pixelRuns, textRows, widened } from "../heroes/pixels";
 
 /**
  * One curio kind's recipe: builds `variant` of `kind` with `k` in
@@ -186,20 +186,31 @@ export function pixelRects(rows: readonly string[]): PixelRect[] {
   return rects;
 }
 
+/** A K two columns wider than the font's: in three columns a K reads as an H. */
+export const WIDE_K: readonly string[] = [
+  "#..##",
+  "#.##.",
+  "###..",
+  "#.##.",
+  "#..##",
+];
+
 /**
  * Lays `text` flat on a face that looks up, fitted into `a0..a1` along
  * and `d0..d1` across with square pixels as large as both allow (`fit`),
  * centred: `lay` draws one rectangle of lit cells (`pixelRects`) from
  * `a0` to `a1` and `d0` to `d1`. The first row lies towards `-d`, so the
  * text reads from the curio's front (`+d`), left to right along `+a`.
+ * `wide` names letters drawn in a wider shape than the font's (`widened`).
  * Returns the pixel size, to hold to C13's 1 mm floor.
  */
 export function flatText(
   text: string,
   box: readonly [a0: number, a1: number, d0: number, d1: number],
   lay: (a0: number, a1: number, d0: number, d1: number) => void,
+  wide: Readonly<Record<string, readonly string[]>> = {},
 ): number {
-  const rows = textRows(text);
+  const rows = widened(text, textRows(text), wide);
   const { px, left } = fit(rows, ...box);
   const far = (box[2] + box[3]) / 2 - (rows.length * px) / 2;
   for (const r of pixelRects(rows))
@@ -297,6 +308,27 @@ export function facet(
     else triangle(kitAt, p, r, q, s);
   });
 }
+
+/**
+ * A flat print looking up at height `h`: draws a rectangle of it, six
+ * triangles where a box takes twelve and shows no more of them. Pass a
+ * `facetTint`.
+ */
+export const leaf =
+  (kitAt: KitAt, h: number, s: Surface) =>
+  (a0: number, a1: number, d0: number, d1: number): void => {
+    facet(
+      kitAt,
+      [
+        [a0, d0, h],
+        [a1, d0, h],
+        [a1, d1, h],
+        [a0, d1, h],
+      ],
+      [a0, d0, h - 1],
+      s,
+    );
+  };
 
 /** How much smaller a `smoothLathe` is built than its frame shows it. */
 const SMOOTH_UNIT = 0.01;

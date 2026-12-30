@@ -63,9 +63,16 @@ import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { yawed, type Surfaces } from "../common";
-import { MARK_PROUD } from "../heroes/pixels";
+import { MARK_PROUD, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, flatText, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facetTint,
+  flatText,
+  leaf,
+  WIDE_K,
+  type CurioRecipe,
+} from "./common";
 
 /** Every office curio is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -110,7 +117,29 @@ export const FLOPPY = {
   label: { a0: -0.037, a1: 0.037, d0: -0.017, d1: 0.044 },
   labelTop: 0.0035,
   writing: [-0.035, 0.035, 0.002, 0.012],
+  /** The shutter's opening, right of its middle: the disk shows dark in it. */
+  opening: { a0: 0.003, a1: 0.014, d0: 0.004, d1: 0.0205 },
+  /** The two square holes in the front corners: their middle and half side. */
+  hole: { a: 0.0412, d: 0.0405, half: 0.0021 },
+  /** The first label's head stripe, and where its lines lie along `d`. */
+  head: [-0.017, -0.009],
+  lines: [0.015, 0.025, 0.035],
 } as const;
+
+/** The holes, the shutter's opening and the slot it slides in: near black. */
+const FLOPPY_DARK: Rgb = [0.03, 0.03, 0.035];
+
+/** The first label's head stripe: a red. */
+const FLOPPY_HEAD: Rgb = [0.75, 0.08, 0.07];
+
+/** The label's lines: a pale blue grey. */
+const FLOPPY_LINE: Rgb = [0.55, 0.62, 0.72];
+
+/**
+ * The letters wider than the font's on both labels: in three columns a K
+ * and an M read as an H and an N as a small one.
+ */
+export const FLOPPY_WIDE = { K: WIDE_K, M: WIDE_M, N: WIDE_N } as const;
 
 /** The second label's band: a yellow. */
 export const FLOPPY_BAND: Rgb = [0.95, 0.82, 0.1];
@@ -131,7 +160,10 @@ export const FLOPPY_PRINTED = {
   version: [-0.035, 0.012, 0.004, 0.01],
 } as const;
 
-/** The floppy disk: shell, cut corner, shutter, label and its writing or print. */
+/**
+ * The floppy disk: shell, cut corner, the shutter with its opening and slot,
+ * the holes in the front corners, the lined label and its writing or print.
+ */
 const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
   const body = s.tinted(variant === 1 ? FLOPPY_BODY_LIGHT : FLOPPY_BODY);
@@ -161,7 +193,25 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     t + 0.0003,
     s.tinted(FLOPPY_SHUTTER),
   );
+  const dark = facetTint(s, FLOPPY_DARK);
+  const op = FLOPPY.opening;
+  const spot = leaf(kitAt, t + 0.0006, dark);
+  spot(op.a0, op.a1, -hd + op.d0, -hd + op.d1);
+  // The slot the shutter slides open in, and the holes in the front corners.
+  const mark = leaf(kitAt, t + 0.0003, dark);
+  mark(sh.a1, hw - 0.007, -hd + sh.reach - 0.0006, -hd + sh.reach);
+  mark(hw - 0.0076, hw - 0.007, -hd + 0.004, -hd + sh.reach);
+  const o = FLOPPY.hole;
+  for (const a of [-o.a, o.a])
+    mark(a - o.half, a + o.half, o.d - o.half, o.d + o.half);
   const l = FLOPPY.label;
+  const ruled = leaf(
+    kitAt,
+    FLOPPY.labelTop + 0.0003,
+    facetTint(s, FLOPPY_LINE),
+  );
+  for (const d of FLOPPY.lines)
+    ruled(l.a0 + 0.003, l.a1 - 0.003, d, d + 0.0005);
   if (variant === 1) {
     // The second label: the band and the white part side by side, each
     // up to the label's top, and the print on them up to the catalogue's
@@ -178,9 +228,9 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
       FLOPPY.labelTop,
       s.tinted(FLOPPY_LABEL),
     );
-    const print = slab(k, FLOPPY.labelTop, top, s.tinted(FLOPPY_PRINT));
-    flatText(MARKS.floppyPrinted, p.name, print);
-    flatText(MARKS.floppyVersion, p.version, print);
+    const print = leaf(kitAt, top, facetTint(s, FLOPPY_PRINT));
+    flatText(MARKS.floppyPrinted, p.name, print, FLOPPY_WIDE);
+    flatText(MARKS.floppyVersion, p.version, print, FLOPPY_WIDE);
     return;
   }
   if (variant !== 0)
@@ -195,10 +245,16 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     FLOPPY.labelTop,
     s.tinted(FLOPPY_LABEL),
   );
+  leaf(kitAt, FLOPPY.labelTop + 0.0003, facetTint(s, FLOPPY_HEAD))(
+    l.a0,
+    l.a1,
+    ...FLOPPY.head,
+  );
   flatText(
     MARKS.floppyLabel,
     FLOPPY.writing,
-    slab(k, FLOPPY.labelTop, top, s.tinted(FLOPPY_INK)),
+    leaf(kitAt, top, facetTint(s, FLOPPY_INK)),
+    FLOPPY_WIDE,
   );
 };
 
