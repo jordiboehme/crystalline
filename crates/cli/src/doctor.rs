@@ -10332,6 +10332,16 @@ mod tests {
         if std::env::var_os(crystalline_index::device::ACCELERATION_ENV).is_some() {
             return;
         }
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                crystalline_index::device::set_acceleration_setting(self.0);
+            }
+        }
+        let _put_back = PutBack(
+            crystalline_index::device::acceleration_off()
+                == Some(crystalline_index::device::OffBy::Setting),
+        );
         let cfg: GlobalConfig =
             serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap();
         let probed = probe_device(&cfg).map(|d| d.to_string());
@@ -10345,7 +10355,6 @@ mod tests {
                 Some("cpu (off by embeddings.acceleration)")
             );
         }
-        crystalline_index::device::set_acceleration_setting(false);
     }
 
     /// A `GlobalConfig` with `evolve.contradictions` set to `profile`.
