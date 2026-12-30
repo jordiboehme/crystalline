@@ -46,11 +46,6 @@ const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 
 // --- Shared ball geometry (star-ball, catch-ball) -------------------------
 
-/** Facets round a ball or its equator band, the low-poly count the brief gives the star ball. */
-const BALL_SIDES = 10;
-/** Latitude segments a whole ball's lathe profile takes, pole to pole. */
-const BALL_BANDS = 6;
-
 /**
  * A sphere's latitude profile from segment `i0` to `i1` of `bandsTotal`
  * pole-to-pole segments, radius `r`, its lowest point at `h0`: a full ball
@@ -175,83 +170,69 @@ const starBall: CurioRecipe = ({ kitAt, s, variant, kind }) => {
 // --- Catch ball ---------------------------------------------------------
 
 /** The catch ball's glossy top shell. */
-const CATCH_RED: Rgb = [0.75, 0.08, 0.06];
+const CATCH_RED: Rgb = [1.05, 0.06, 0.04];
 /** The catch ball's glossy bottom shell. */
-const CATCH_WHITE: Rgb = [0.92, 0.92, 0.92];
+const CATCH_WHITE: Rgb = [0.95, 0.95, 0.95];
 /** The catch ball's equator band and its front ring, a plain black. */
 const BAND_BLACK: Rgb = [0.05, 0.05, 0.05];
 /** The catch ball's front button. */
-const BUTTON_GREY: Rgb = [0.85, 0.85, 0.85];
+const BUTTON_WHITE: Rgb = [1, 1, 1];
 
-/** The equator band's radius: a touch proud of the ball's own (about a twentieth of the diameter thick). */
-const BAND_R = 0.0378;
-/** Half the equator band's height (0.0038 m tall in all). */
-const BAND_HALF_H = 0.0019;
-/** The front ring disc's radius. */
-const RING_R = 0.0095;
-/** How far the ring disc reaches in from the band's own outer face, in metres (it does not stand proud of the band). */
-const RING_THICK = 0.0015;
-/** The button's radius, smaller than the ring it stands on. */
-const BUTTON_R = 0.0075;
-/** How far the button stands proud of the ring's front face, in metres. */
-const BUTTON_PROUD = 0.0012;
+/** The catch ball's facets round and its latitude segments. */
+const CATCH_SIDES = 18;
+const CATCH_BANDS = 10;
+
+/** The equator band's radius: a touch proud of the ball's own. */
+const BAND_R = 0.0382;
+/** Half the equator band's height, in metres. */
+const BAND_HALF_H = 0.0026;
+/** The front ring's radius, the reach of its face and of its back, inside the ball. */
+const RING = { r: 0.0118, face: 0.039, back: 0.034 } as const;
+/** The button's rim and its raised middle: radius and reach. */
+const BUTTON_RIM = { r: 0.0078, face: 0.0394 } as const;
+const BUTTON = { r: 0.0054, face: 0.04 } as const;
 
 /**
- * The catch ball: two hemispheres of `sphere`'s latitude technique
- * (`sphereArc`), red above the equator and white below, an equator band
- * a shade wider than the ball, and, on the band's front, a black ring
- * disc with a smaller white button standing proud of it. Nothing here
- * lights: the catch ball's bank is `steady` and it carries no signal or
- * blink part.
+ * The catch ball: two hemispheres of `sphereArc`, red above the equator and
+ * white below, a black band round the equator a shade wider than the ball
+ * and, on its front, a black ring round a white button whose middle stands
+ * a step out, with a fine dark line round the step. Nothing here lights.
  */
 const catchBall: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const r = top / 2;
-  const half = BALL_BANDS / 2;
-  k.lathe(
-    0,
-    0,
-    sphereArc(0, r, BALL_BANDS, 0, half),
-    BALL_SIDES,
-    s.tinted(CATCH_WHITE),
-  );
-  k.lathe(
-    0,
-    0,
-    sphereArc(0, r, BALL_BANDS, half, BALL_BANDS),
-    BALL_SIDES,
-    s.tinted(CATCH_RED),
-  );
+  const half = CATCH_BANDS / 2;
+  const shell = (from: number, to: number, tint: Rgb) => {
+    smoothLathe(
+      kitAt,
+      0,
+      0,
+      sphereArc(0, r, CATCH_BANDS, from, to),
+      CATCH_SIDES,
+      facetTint(s, tint),
+    );
+  };
+  shell(0, half, CATCH_WHITE);
+  shell(half, CATCH_BANDS, CATCH_RED);
+  const black = s.tinted(BAND_BLACK);
   k.cylinder(
     0,
     0,
     r - BAND_HALF_H,
     r + BAND_HALF_H,
     BAND_R,
-    BALL_SIDES,
-    s.tinted(BAND_BLACK),
+    CATCH_SIDES,
+    black,
   );
-  // The ring and the button stand out along `d`, straight out of the
-  // ball's front: a quarter turn puts `cylinderAlong`'s own axis there.
-  const front = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
-  front.cylinderAlong(
-    BAND_R - RING_THICK,
-    BAND_R,
-    0,
-    r,
-    RING_R,
-    8,
-    s.tinted(BAND_BLACK),
-  );
-  front.cylinderAlong(
-    BAND_R,
-    BAND_R + BUTTON_PROUD,
-    0,
-    r,
-    BUTTON_R,
-    8,
-    s.tinted(BUTTON_GREY),
-  );
+  // The ring and the button, discs standing upright in the ball's front.
+  const disc = (radius: number, d0: number, d1: number, c: Surface) => {
+    k.extrude(discOutline(0, r, radius, 18), d0, d1, c);
+  };
+  const white = s.tinted(BUTTON_WHITE);
+  disc(RING.r, RING.back, RING.face, black);
+  disc(BUTTON_RIM.r, RING.face, BUTTON_RIM.face, white);
+  disc(BUTTON.r + 0.0005, BUTTON_RIM.face, BUTTON_RIM.face + 0.0002, black);
+  disc(BUTTON.r, BUTTON_RIM.face, BUTTON.face, white);
 };
 
 /**

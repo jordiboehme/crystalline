@@ -102,6 +102,19 @@ describe("catch ball", () => {
     expect(halves.some((s) => s.lo[2] >= r - 1e-6)).toBe(true);
     expect(halves.some((s) => s.hi[2] <= r + 1e-6)).toBe(true);
   });
+
+  it("has a white button in a black ring on its front, the button in front", () => {
+    const { top } = curioHalf("catch-ball", 0);
+    const discs = partsOf("catch-ball")
+      .filter((p) => p.method === "extrude")
+      .map(localShape);
+    const ring = discs.reduce((x, y) => (y.hi[0] > x.hi[0] ? y : x));
+    const button = discs.reduce((x, y) => (y.hi[1] > x.hi[1] ? y : x));
+    for (const p of discs)
+      expect((p.lo[2] + p.hi[2]) / 2).toBeCloseTo(top / 2, 3);
+    expect(button.hi[0]).toBeLessThan(ring.hi[0] * 0.7);
+    expect(button.hi[1]).toBeGreaterThan(ring.hi[1]);
+  });
 });
 
 describe("trap box", () => {
