@@ -35,6 +35,33 @@ const INK = inked(PARTS, MARK_BLACK).map((p) =>
   p.points.map((q) => toLocal(AT, q)),
 );
 
+/** Where the word stands: over the hatch and on the far side. */
+const SIDES = [
+  ["over the hatch", 0],
+  ["on the far side", Math.PI],
+] as const;
+
+/** A tile's box in longitude and latitude if it lies in line `i` round `facing`, else null. */
+function inLine(tile: readonly V3[], i: number, facing: number) {
+  const line = LINES[i];
+  if (line === undefined) throw new Error("no line");
+  const at = tile.map((p) => lonLat(p, facing));
+  const lons = at.map((p) => p[0]);
+  const lats = at.map((p) => p[1]);
+  const box = {
+    lon0: Math.min(...lons),
+    lon1: Math.max(...lons),
+    lat0: Math.min(...lats),
+    lat1: Math.max(...lats),
+  };
+  const half = 2.5 * line.step + 0.005;
+  const inside =
+    Math.max(-box.lon0, box.lon1) < Math.PI / 2 &&
+    box.lat1 < line.lat + half &&
+    box.lat0 > line.lat - half;
+  return inside ? box : null;
+}
+
 describe("the sphere ship", () => {
   it("stands on its pad inside its envelope, up to its top", () => {
     // Mutation caught: a wrong size, or a leg or the ramp past the pad's box.
@@ -81,10 +108,17 @@ describe("the sphere ship", () => {
     }
   });
 
-  for (const [side, facing] of [
-    ["over the hatch", 0],
-    ["on the far side", Math.PI],
-  ] as const)
+  it("sets every tile in exactly one line on one side", () => {
+    // Mutation caught: a stray tile the readings below would pass over.
+    for (const tile of INK) {
+      const homes = SIDES.flatMap(([, facing]) =>
+        LINES.filter((_, i) => inLine(tile, i, facing) !== null),
+      );
+      expect(homes).toHaveLength(1);
+    }
+  });
+
+  for (const [side, facing] of SIDES)
     it(`sets the word in two lines ${side}, read from outside`, () => {
       // Mutation caught: a mirrored word, a missing letter, a line at the
       // wrong size, one side left bare.
@@ -99,23 +133,14 @@ describe("the sphere ship", () => {
         if (line === undefined) throw new Error("no line");
         const cols = rows[0]?.length ?? 0;
         const got = rows.map(() => Array.from({ length: cols }, () => "."));
+        const col = (lon: number) => Math.round(lon / line.turn + cols / 2);
+        const row = (lat: number) =>
+          Math.round((line.lat - lat) / line.step + rows.length / 2);
         for (const tile of INK) {
-          const at = tile.map((p) => lonLat(p, facing));
-          const lons = at.map((p) => p[0]);
-          const lats = at.map((p) => p[1]);
-          const half = (rows.length * line.step) / 2;
-          if (Math.max(...lons.map(Math.abs)) > Math.PI / 2) continue;
-          if (Math.max(...lats) > line.lat + half + 0.01) continue;
-          if (Math.min(...lats) < line.lat - half - 0.01) continue;
-          const col = (lon: number) => Math.round(lon / line.turn + cols / 2);
-          const row = (lat: number) =>
-            Math.round((line.lat + half - lat) / line.step);
-          for (let r = row(Math.max(...lats)); r < row(Math.min(...lats)); r++)
-            for (
-              let c = col(Math.min(...lons));
-              c < col(Math.max(...lons));
-              c++
-            ) {
+          const box = inLine(tile, i, facing);
+          if (box === null) continue;
+          for (let r = row(box.lat1); r < row(box.lat0); r++)
+            for (let c = col(box.lon0); c < col(box.lon1); c++) {
               const cells = got[r];
               if (cells) cells[c] = "#";
             }
@@ -123,6 +148,29 @@ describe("the sphere ship", () => {
         expect(got.map((r) => r.join(""))).toEqual(rows);
       });
     });
+
+  it("runs every tile on into the next one of its letter", () => {
+    // Mutation caught: tiles that only meet edge to edge, whose joints show
+    // the hull through the strokes from below.
+    let joints = 0;
+    for (const [, facing] of SIDES)
+      LINES.forEach((line, i) => {
+        const boxes = INK.flatMap((t) => inLine(t, i, facing) ?? []);
+        boxes.forEach((p, n) => {
+          for (const q of boxes.slice(n + 1)) {
+            // How far the two overlap, in cells: under 0 apart, 0 edge to edge.
+            const x =
+              (Math.min(p.lon1, q.lon1) - Math.max(p.lon0, q.lon0)) / line.turn;
+            const y =
+              (Math.min(p.lat1, q.lat1) - Math.max(p.lat0, q.lat0)) / line.step;
+            if (Math.max(x, y) < 0.8 || Math.min(x, y) < -0.1) continue;
+            joints++;
+            expect(Math.min(x, y)).toBeGreaterThan(0.1);
+          }
+        });
+      });
+    expect(joints).toBeGreaterThan(0);
+  });
 
   it("rings its dark band with lit portholes, none behind the hatch", () => {
     // Mutation caught: a porthole left out, unlit or through the doorway.

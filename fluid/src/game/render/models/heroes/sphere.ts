@@ -22,7 +22,7 @@
 
 import type { HeroKind } from "../../../world/types";
 import type { Surface, V3 } from "../../geometry";
-import { frameAt, type Frame } from "../../kit";
+import { DECAL_LIFT, frameAt, type Frame } from "../../kit";
 import type { Rgb } from "../../looks";
 import {
   RECESS,
@@ -65,8 +65,8 @@ const rad = (degrees: number) => (degrees * Math.PI) / 180;
 /** The hull's paint from the top down: each band's lower edge and its steps, in degrees. */
 const PAINT = [
   { to: 47, steps: 3, tint: BAND_BLACK },
-  { to: 42.6, steps: 1, tint: HULL_WHITE },
-  { to: 41.8, steps: 1, tint: SEAM_GREY },
+  { to: 42.8, steps: 1, tint: HULL_WHITE },
+  { to: 41.2, steps: 1, tint: SEAM_GREY },
   { to: -8, steps: 5, tint: HULL_WHITE },
   { to: -38, steps: 3, tint: BAND_BLACK },
   { to: -70, steps: 2, tint: BELLY_GREY },
@@ -133,7 +133,7 @@ const TILE_LONGEST = 0.52;
  * square at that latitude, and its longest tile in cells.
  */
 export const LINES = [
-  { lat: rad(24.6), px: 0.155 },
+  { lat: rad(24.6), px: 0.15 },
   { lat: rad(13), px: 0.076 },
 ].map(({ lat, px }) => ({
   lat,
@@ -143,37 +143,62 @@ export const LINES = [
 }));
 
 /** How far the word stands off the hull's true sphere, in metres. */
-const MARK_LIFT = 0.005;
+const MARK_LIFT = DECAL_LIFT;
 
-/** How far a tile laps over its neighbours, so no hull shows between two, in metres. */
-const TILE_LAP = 0.006;
+/**
+ * How far a tile runs on under or over the next one of its letter, in
+ * metres. Each tile touches the ball at its own middle, so where two meet
+ * their ends stand up to 8 mm apart in height, and seen from below, along
+ * the hull, such a step would bare a strip of hull several times as wide.
+ */
+const TILE_LAP = 0.02;
+
+/** A flat piece of a picture, in cells from its top left corner. */
+interface Tile {
+  col: number;
+  row: number;
+  cols: number;
+  high: number;
+  /** 1 on each side where the picture goes on past the tile's whole side, else 0. */
+  on: { left: number; right: number; up: number; down: number };
+}
 
 /**
  * A picture's lit cells (`#`) cut into tiles one cell wide or high and at
  * most `longest` cells long, the longest first.
  */
-function tiles(
-  rows: readonly string[],
-  longest: number,
-): { col: number; row: number; cols: number; high: number }[] {
-  const left = rows.map((r) => [...r].map((ch) => ch === "#"));
-  const out: { col: number; row: number; cols: number; high: number }[] = [];
+function tiles(rows: readonly string[], longest: number): Tile[] {
+  const lit = (row: number, col: number) => rows[row]?.[col] === "#";
+  const taken = new Set<string>();
+  const out: Tile[] = [];
   const shapes = Array.from({ length: longest }, (_, i) => longest - i).flatMap(
     (n) => [
       { cols: n, high: 1 },
       { cols: 1, high: n },
     ],
   );
+  /** Every cell of a block, as `[row, col]`. */
+  const block = (row: number, col: number, high: number, cols: number) =>
+    Array.from(
+      { length: cols * high },
+      (_, i) => [row + Math.floor(i / cols), col + (i % cols)] as const,
+    );
+  const goesOn = (...at: Parameters<typeof block>) =>
+    block(...at).every(([r, c]) => lit(r, c)) ? 1 : 0;
   for (const { cols, high } of shapes)
     for (let row = 0; row + high <= rows.length; row++)
       for (let col = 0; col + cols <= (rows[0]?.length ?? 0); col++) {
-        const cells = Array.from({ length: cols * high }, (_, i) => ({
-          line: left[row + Math.floor(i / cols)],
-          c: col + (i % cols),
-        }));
-        if (!cells.every(({ line, c }) => line?.[c])) continue;
-        for (const { line, c } of cells) if (line) line[c] = false;
-        out.push({ col, row, cols, high });
+        const cells = block(row, col, high, cols);
+        if (!cells.every(([r, c]) => lit(r, c) && !taken.has(`${r},${c}`)))
+          continue;
+        for (const [r, c] of cells) taken.add(`${r},${c}`);
+        const on = {
+          left: goesOn(row, col - 1, high, 1),
+          right: goesOn(row, col + cols, high, 1),
+          up: goesOn(row - 1, col, 1, cols),
+          down: goesOn(row + high, col, 1, cols),
+        };
+        out.push({ col, row, cols, high, on });
       }
   return out;
 }
@@ -196,20 +221,24 @@ function word(kitAt: KitAt, s: Surfaces, lon: number): void {
   LINES.forEach((line, i) => {
     const picture = lines[i] ?? [];
     const width = picture[0]?.length ?? 0;
-    for (const t of tiles(picture, line.longest)) {
-      const lat =
-        line.lat + (picture.length / 2 - t.row - t.high / 2) * line.step;
+    const px = line.step * HULL.r;
+    const lap = TILE_LAP / px;
+    for (const { col, row, cols, high, on } of tiles(picture, line.longest)) {
+      // The tile's edges in cells, run on where its letter goes on.
+      const [x0, x1] = [col - lap * on.left, col + cols + lap * on.right];
+      const [y0, y1] = [row - lap * on.up, row + high + lap * on.down];
+      const lat = line.lat + ((picture.length - y0 - y1) / 2) * line.step;
       const { at, right, up } = tangent(
-        lon + (t.col + t.cols / 2 - width / 2) * line.turn,
+        lon + ((x0 + x1 - width) / 2) * line.turn,
         lat,
         MARK_LIFT,
       );
       const across = plus(
         [0, 0, 0],
         right,
-        (t.cols * line.turn * HULL.r * Math.cos(lat)) / 2 + TILE_LAP,
+        ((x1 - x0) * line.turn * HULL.r * Math.cos(lat)) / 2,
       );
-      const half = (t.high * line.step * HULL.r) / 2 + TILE_LAP;
+      const half = ((y1 - y0) * px) / 2;
       kitAt({
         origin: at,
         along: plus(across, up, half),
@@ -308,12 +337,15 @@ function jamb(
     { length: steps + 1 },
     (_, i) => HATCH.sill + ((HATCH.spring - HATCH.sill) * i) / steps,
   );
+  // The arch stands level on the spring line's height on the hull itself.
+  const top = rim(HATCH.spring)[1];
   profileAlong(
     kitAt,
     ORIGIN,
     [
-      ...lats.map((lat) => rim(lat, out)),
-      rim(HATCH.spring, -0.3),
+      ...lats.slice(0, -1).map((lat) => rim(lat, out)),
+      [rim(HATCH.spring, out)[0], top],
+      [rim(HATCH.spring, -0.3)[0], top],
       rim(HATCH.sill, -0.3),
     ],
     a0,
@@ -421,13 +453,15 @@ function ramp(kitAt: KitAt, s: Surfaces): void {
   const turn = length - half;
   k.box(-half, half, 0, turn, -thick, 0, white);
   k.cylinder(0, turn, -thick, 0, half, 16, white);
+  // The round end's disc lies a little lower, so the straight tread hides
+  // its inner half and the two never share a plane.
   k.box(-half + inset, half - inset, 0, turn, 0, 0.012, tread);
   k.lathe(
     0,
     turn,
     [
-      [half - inset, 0.012],
-      [0, 0.012],
+      [half - inset, 0.008],
+      [0, 0.008],
     ],
     16,
     tread,
