@@ -335,7 +335,8 @@ const codeOf = (src: string): string =>
  * `CONSOLE_PLAY` from before 2.6d, 2.6d's own `SAUCER_PICTURE`,
  * `CAPSULE_LOGO`, `SIGNATURE`, `SPACE_BADGE` and `COMPUTER_LOGO`, and
  * 2.6f's own `HAMMER_RUNES`, and the garden gnome behind the escape hatch
- * (`GNOME`). `PLAQUE_LINES`
+ * (`GNOME`), and the dots on the hanging figure's drums (`DRUM_DOTS`).
+ * `PLAQUE_LINES`
  * (`finds.ts`) is left out on purpose: it is `readonly (readonly
  * string[])[]` built from `textRows`, so its digits and letters are
  * caught by the guards above already.
@@ -354,6 +355,7 @@ const APPROVED_PICTURES = new Set([
   "GNOME",
   // The wider N of the gold chest's crate's stencil, a letter's shape.
   "WIDE_N",
+  "DRUM_DOTS",
 ]);
 
 /** Every top-level `readonly string[]` constant's name, across `SOURCES`. */

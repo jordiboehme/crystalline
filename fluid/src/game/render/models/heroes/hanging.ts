@@ -379,6 +379,8 @@ const FACE_HALF: ReadonlyMap<number, number> = new Map([
 /** The angles the face ends at. */
 const FACE_LOW = -35;
 const FACE_HIGH = 33;
+/** How far in from its front the head's rim ends. */
+const RIM_DEEP = 0.16;
 /** How deep the face lies in the head. */
 const FACE_DEEP = 0.15;
 /** Where the eye sits: this far above the middle of the way the head looks. */
@@ -412,15 +414,33 @@ function head(pen: Pen, c: P2): void {
         [faceAt(deg, mid), 0],
         [0.24, 0],
         [w - 0.022, 0.045],
-        [w, 0.16],
+        [w, RIM_DEEP],
       ];
     },
     [white, smooth(s, 0.82), smooth(s, 0.7)],
   );
-  // The dark under the shell, which closes it from behind.
-  sagittal(pen, arc(c, HEAD_R - 0.195, low, high, 7), 0.05, -0.3, 0.3, dark);
-  // The black band that stands over the top edge, and the lower edge.
-  const [wLow, wHigh] = [headHalf(-82), headHalf(110)];
+  // The dark under the shell. The shell and the walls of the face are seen
+  // from one side only, so this closes the hollow between them from rim to
+  // rim, piece by piece on the shell's own edges.
+  degs.forEach((g0, i) => {
+    const g1 = degs[i + 1];
+    if (g1 === undefined) return;
+    const rim = (g: number, side: number): P3 => [
+      side * headHalf(g + HEAD_PITCH),
+      ...onCircle(c, HEAD_R - RIM_DEEP, g),
+    ];
+    patch(
+      kitAt,
+      rim(g0, -1),
+      rim(g0, 1),
+      rim(g1, 1),
+      rim(g1, -1),
+      [0, ...onCircle(c, HEAD_R, (g0 + g1) / 2)],
+      dark,
+    );
+  });
+  // The black band that stands over the top edge.
+  const wHigh = headHalf(110);
   sagittal(
     pen,
     [onCircle(c, HEAD_R + 0.03, high), onCircle(c, HEAD_R - 0.17, high)],
@@ -429,14 +449,33 @@ function head(pen: Pen, c: P2): void {
     wHigh,
     s.tinted(RUBBER),
   );
-  sagittal(
-    pen,
-    [onCircle(c, HEAD_R - 0.02, low), onCircle(c, HEAD_R - 0.17, low)],
-    0.02,
-    -wLow + 0.03,
-    wLow - 0.03,
+  // The lower edge, cut to the shell's section.
+  const wLow = headHalf(-82);
+  const end = (a: number, sink: number): P3 => [
+    a,
+    ...onCircle(c, HEAD_R - sink, low),
+  ];
+  const within: P3 = [0, ...onCircle(c, HEAD_R, low + 20)];
+  patch(
+    kitAt,
+    end(-0.24, 0),
+    end(0.24, 0),
+    end(0.24, RIM_DEEP),
+    end(-0.24, RIM_DEEP),
+    within,
     s.metal,
   );
+  both((side) => {
+    patch(
+      kitAt,
+      end(side * 0.24, 0),
+      end(side * (wLow - 0.022), 0.045),
+      end(side * wLow, RIM_DEEP),
+      end(side * 0.24, RIM_DEEP),
+      within,
+      s.metal,
+    );
+  });
 
   // The face: black walls going in from its edge, and the black behind.
   const black = s.tinted(FACE_BLACK);
@@ -520,19 +559,13 @@ function head(pen: Pen, c: P2): void {
   });
   k.lathe(0, seat[0], ball, 12, s.blink(EYE_YELLOW, 0));
   // Its core does not breathe, so the eye is the brightest spot at its
-  // dimmest too: a round lens on the front of the ball, on a pin inside it.
-  barrel.cylinderAlong(0, EYE_R - 0.015, 0, 0, 0.01, 3, dark);
-  kitAt({
-    origin: world(ahead(EYE_R + 0.002)),
-    along: world([1, 0, 0]),
-    inward: world([0, -Math.sin(rad(g)), Math.cos(rad(g))]),
-  }).lathe(
+  // dimmest too: a round lens that starts inside the ball and ends in front.
+  barrel.cylinderAlong(
+    0.04,
+    EYE_R + DECAL_LIFT,
     0,
     0,
-    [
-      [0, 0],
-      [EYE_CORE, 0],
-    ],
+    EYE_CORE,
     14,
     s.signal(CORE_YELLOW),
   );
@@ -547,12 +580,6 @@ function head(pen: Pen, c: P2): void {
       side * 0.27,
       s.metal,
     );
-    for (const [r, a, sides, ink] of [
-      [0.24, 0.27, 10, dark],
-      [0.18, 0.31, 10, s.metal],
-      [0.08, 0.335, 8, dark],
-    ] as const)
-      k.cylinderAlong(side * 0.1, side * a, c[0], c[1], r, sides, ink);
     // The arms that carry the plate and the shell from the hub.
     for (const deg of [-45, 55])
       sagittal(
@@ -567,7 +594,13 @@ function head(pen: Pen, c: P2): void {
         dark,
       );
   });
-  k.box(-0.2, 0.2, c[0] - 0.12, c[0] + 0.12, c[1] - 0.12, c[1] + 0.12, dark);
+  // Each runs through the head from side to side, so no two share a face.
+  for (const [r, a, sides, ink] of [
+    [0.24, 0.27, 10, dark],
+    [0.18, 0.31, 10, s.metal],
+    [0.08, 0.335, 8, dark],
+  ] as const)
+    k.cylinderAlong(-a, a, c[0], c[1], r, sides, ink);
 }
 
 /** The middle of the ring in the upper body, and of the drums on its sides. */
@@ -638,7 +671,7 @@ function trunk(pen: Pen, top: number): void {
     hose(line(-0.03), side * 0.24, 0.26);
   });
   sagittal(pen, line(-0.24), 0.26, -0.24, 0.24, rubber);
-  sagittal(pen, beside(line(0), 0.155), 0.03, 0.05, 0.09, wire);
+  sagittal(pen, beside(line(0), 0.155), 0.03, 0.04, 0.08, wire);
   sagittal(pen, beside(line(-0.03), 0.09), 0.03, -0.38, -0.34, wire);
 
   // The loose cables, from the core out and down in arcs to the body.
@@ -678,6 +711,9 @@ function trunk(pen: Pen, top: number): void {
   ];
   for (const [p, q, via] of loose) run(pen, p, q, 0.042, rubber, via);
 }
+
+/** The dots lit on the drums: no letter and no sign, a pattern only. */
+const DRUM_DOTS: readonly string[] = ["....#.", ".##.##", "#####.", "####.#"];
 
 /** A red dot display on a face at `a` that looks to `side`. */
 function dots(
@@ -730,13 +766,14 @@ function upperBody(pen: Pen): void {
     deep,
   );
   both((side) => {
-    for (const [r, a, sides, ink] of [
-      [0.36, 0.56, 12, dark],
-      [0.3, 0.59, 12, s.metal],
-      [0.24, 0.6, 8, s.tinted(RUBBER)],
+    // Each smaller one starts inside the larger one.
+    for (const [r, a0, a1, sides, ink] of [
+      [0.36, 0.38, 0.56, 12, dark],
+      [0.3, 0.43, 0.59, 12, s.metal],
+      [0.24, 0.48, 0.6, 8, s.tinted(RUBBER)],
     ] as const)
-      k.cylinderAlong(side * 0.38, side * a, ...HIP, r, sides, ink);
-    dots(pen, side, 0.6, HIP, ["....#.", ".##.##", "#####.", "####.#"], 0.055);
+      k.cylinderAlong(side * a0, side * a1, ...HIP, r, sides, ink);
+    dots(pen, side, 0.6, HIP, DRUM_DOTS, 0.055);
     // The pale bracket round the front of the drum.
     sagittal(
       pen,
@@ -786,7 +823,8 @@ function arms(pen: Pen, hw: number): void {
       [side * (hw - 0.62), -0.55, 6.5],
       [side * (hw - 0.3), -0.3, 5.85],
       [side * (hw - 0.34), -0.04, 5.35],
-      [side * 0.62, 0.12, 4.95],
+      // In the white plate at the bowl's front corner, clear of its rim.
+      [side * 0.42, 0.15, 5.05],
     ];
     joints.forEach((p, i) => {
       const q = joints[i + 1];
@@ -837,14 +875,22 @@ function lowerBody(pen: Pen, headAt: P2): void {
     },
     [tone(s, 0.84), smooth(s, 0.38), smooth(s, 0.76), smooth(s, 0.62)],
   );
-  sagittal(pen, arc(BOWL, BOWL_R - 0.24, 200, 354, 4), 0.06, -0.5, 0.5, deep);
-  // The black hole in the front of the ridge.
-  sagittal(
-    pen,
-    arc(BOWL, BOWL_R - 0.05, 306, 330, 2),
-    0.13,
-    -0.12,
-    0.12,
+  sagittal(pen, arc(BOWL, BOWL_R - 0.24, 200, 349, 4), 0.06, -0.5, 0.5, deep);
+  // The black oval hole in the front of the ridge, flat on the piece of the
+  // shell from 310 to 332 degrees.
+  const flat = BOWL_R * Math.cos(rad(11)) + DECAL_LIFT;
+  kitAt({
+    origin: world([0, ...onCircle(BOWL, flat, 321)]),
+    along: world([0.12, 0, 0]),
+    inward: world([0, ...onCircle([0, 0], 0.15, 321 + 90)]),
+  }).lathe(
+    0,
+    0,
+    [
+      [0, 0],
+      [1, 0],
+    ],
+    12,
     s.tinted(FACE_BLACK),
   );
 
@@ -869,7 +915,7 @@ function lowerBody(pen: Pen, headAt: P2): void {
       BASE,
       [
         [0.02, 4.78],
-        [0.4, 4.78],
+        [0.36, 4.84],
         [0.36, 5.28],
         [0.06, 5.32],
       ],
