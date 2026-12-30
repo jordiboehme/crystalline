@@ -20,11 +20,11 @@
  *   screen swaps two block-pixel pictures of our own (C16): a title word
  *   over a row of blocks (`CONSOLE_TITLE`) and a well with a stack and a
  *   falling piece (`CONSOLE_PLAY`).
- * - The tape drive is a low beige wedge with a lid (four thin raised ribs
- *   at the back, a smoky cassette window with two pale reel hubs) and a
- *   flat key deck at the front, 0.045 high, with five chunky brown piano
- *   keys along its front edge (the first one darker), a
- *   small counter window with a pale strip and a reset knob, and a thick
+ * - The tape drive is a low cream wedge with round corners: four thin
+ *   raised ribs at the back, a silver plate with a dark cassette window
+ *   (two reel hubs, an orange label), a red light, and a flat key deck at
+ *   the front, 0.045 high, with six dark brown piano keys along its front
+ *   edge, a small counter window with a pale strip and a reset knob, and a thick
  *   dark cable leaving the back and lying along it.
  * - The tape player lies flat: a blue body with a silver strip along
  *   one side, a framed lid window showing a cassette (a pale label strip,
@@ -50,7 +50,7 @@
  * `MARK_PROUD` in front of the face. The drive's and the player's lie on
  * faces that look up, where no quad can lie (a kit frame only turns about
  * the upright), so each is built from thin pieces `MARK_PROUD` thick
- * instead: the drive's word as slabs on the lid's slope in front of its
+ * instead: the drive's word as slabs on the plate's slope in front of its
  * window, the player's two words as boxes on its lid, the maker's at the
  * top end and the model's at the far end. Each piece is a run of lit
  * cells merged with the runs straight under it (`pixelRects`), which
@@ -100,6 +100,7 @@ import {
   flatText,
   smoothLathe,
   type CurioRecipe,
+  type Point,
 } from "./common";
 
 /** A point of a side profile: depth `d`, height `h`. */
@@ -547,28 +548,32 @@ const pocketConsole: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
 
 // --- Tape drive ------------------------------------------------------------
 
-/** The tape drive's body and lid: a warm beige. */
-const DRIVE_BODY: Rgb = [0.78, 0.73, 0.62];
+/** The tape drive's body: a light warm cream. */
+const DRIVE_BODY: Rgb = [0.88, 0.85, 0.75];
 
-/** The piano keys: a brown. */
-export const DRIVE_KEY: Rgb = [0.45, 0.32, 0.22];
+/** The plate round the window: a brushed silver. */
+export const DRIVE_PLATE: Rgb = [0.62, 0.62, 0.61];
 
-/** The record key, first in the row: a darker brown. */
-export const DRIVE_RECORD_KEY: Rgb = [0.3, 0.2, 0.14];
+/** The cassette in the window: its label, and the red light beside it. */
+const DRIVE_LABEL: Rgb = [0.85, 0.5, 0.12];
+const DRIVE_LIGHT: Rgb = [0.6, 0.06, 0.04];
+
+/** The piano keys: a dark brown, and the lighter ridge on each. */
+export const DRIVE_KEY: Rgb = [0.2, 0.135, 0.1];
+const DRIVE_RIDGE: Rgb = [0.36, 0.27, 0.21];
 
 /** The cassette window and the counter: a dark smoky grey. */
 export const DRIVE_WINDOW: Rgb = [0.15, 0.14, 0.13];
 
 /** The badge's letters on the lid: a dark warm brown-grey. */
-export const DRIVE_BADGE_INK: Rgb = [0.24, 0.21, 0.18];
+export const DRIVE_BADGE_INK: Rgb = [0.1, 0.09, 0.08];
 
 /**
  * The drive's badge (2.6f C13): the box `[a0, a1, d0, d1]` its word is
- * fitted into, on the lid's strip between the window's front edge (0.03)
- * and the lid's own front (`DRIVE.lidFront`, 0.04), at the left, behind
- * the record key. The strip's depth sets the pixel, 1.4 mm.
+ * fitted into, on the plate's strip between the window's front edge (0.029)
+ * and the plate's own front, at the left, behind the first key. The strip's depth sets the pixel, 1.4 mm.
  */
-const DRIVE_BADGE = [-0.088, -0.03, 0.0315, 0.0385] as const;
+const DRIVE_BADGE = [-0.088, -0.03, 0.0312, 0.0382] as const;
 
 /** The reel hubs behind the window and the counter's strip: a pale grey. */
 const DRIVE_HUB: Rgb = [0.8, 0.8, 0.78];
@@ -582,42 +587,48 @@ const DRIVE_CABLE: Rgb = [0.1, 0.1, 0.1];
  *   is that much shallower than the curio's box (0.139 deep, not 0.15);
  * - `fall`: how much lower the body's top is at the front than at the
  *   back, the wedge;
- * - `lid`, `rib`: the lid's thickness and the ribs' rise above it, so the
- *   body's back top is `top - rib - lid` and the rearmost rib reaches the
- *   curio's top;
- * - `lidFront`: where the lid ends and the key deck begins;
- * - `deck`: the key deck's height, a flat step from the lid's front to the
- *   body's front edge, so the front stands at 0.045 as the original's does
- *   (the wedge's own slope would leave it at 0.041);
+ * - `rib`: the ribs' rise above the top, so the body's back top is
+ *   `top - rib` and the rearmost rib reaches the curio's top;
+ * - `lidFront`: where the slope ends and the key deck begins;
+ * - `deck`: the key deck's height, a flat step from there to the body's
+ *   front edge, so the front stands at 0.045 as the original's does;
+ * - `corner`, `edge`: the round corners' radius and the top edge's bevel;
+ * - `plate`: the silver plate's `[a0, a1, d0, d1]` and how far it stands
+ *   up; `window`: the same of the cassette window on it;
  * - `cable`: the cable's radius.
  */
 const DRIVE = {
   cableRoom: 0.011,
   fall: 0.01,
-  lid: 0.003,
   rib: 0.001,
   lidFront: 0.04,
   deck: 0.045,
+  corner: 0.016,
+  edge: 0.003,
+  plate: [-0.0945, 0.0435, -0.033, 0.0392],
+  plateUp: 0.0008,
+  window: [-0.071, 0.02, -0.0275, 0.029],
   cable: 0.0045,
 } as const;
 
-/** The piano keys' count, first the record key. */
-const DRIVE_KEYS = 5;
+/** The piano keys' count. */
+const DRIVE_KEYS = 6;
 
 /**
- * The tape drive, lying flat with its keys along the front. The body is a
- * wedge (`profileAlong`) whose front strip is a flat key deck, the lid a
- * slab on its sloped top from the back edge to the deck, the ribs and the window thin slabs on the lid, so
- * each follows the slope.
+ * The tape drive, lying flat with its keys along the front: a cream case
+ * with round corners and a bevelled top edge, its back part sloping to a
+ * flat key deck. The plate, the window and the ribs are thin slabs on the
+ * slope, so each follows it.
  */
 const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
   const D = DRIVE;
   const back = -hd + D.cableRoom;
-  const backH = top - D.rib - D.lid;
-  const bodyH = (d: number) => backH - ((d - back) / (hd - back)) * D.fall;
-  const lidH = (d: number) => bodyH(d) + D.lid;
+  const backH = top - D.rib;
+  const lidH = (d: number) => backH - ((d - back) / (hd - back)) * D.fall;
+  const plateH = (d: number) => lidH(d) + D.plateUp;
   const body = s.tinted(DRIVE_BODY);
+  const skin = facetTint(s, DRIVE_BODY);
   /** A slab on the slope from `d0` to `d1`, `lo` to `hi` above the line `at`. */
   const onSlope = (
     at: (d: number) => number,
@@ -642,76 +653,100 @@ const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
       a1,
       sf,
     );
-
-  profileAlong(
-    kitAt,
-    ORIGIN,
-    [
-      [back, 0],
-      [hd, 0],
-      [hd, D.deck],
-      [D.lidFront, D.deck],
-      [D.lidFront, bodyH(D.lidFront)],
-      [back, backH],
-    ],
-    -hw,
-    hw,
-    body,
+  /**
+   * A part of the case: a plan outline (`roundedBox`, its second axis `d`)
+   * from the ground up to `at`, its top edge bevelled.
+   */
+  const moulded = (
+    plan: readonly (readonly [number, number])[],
+    at: (d: number) => number,
+  ) => {
+    const md = plan.reduce((sum, [, d]) => sum + d, 0) / plan.length;
+    const heart: Point = [0, md, 0.02];
+    const wide = Math.max(...plan.map(([a]) => a));
+    const deep = Math.max(...plan.map(([, d]) => Math.abs(d - md)));
+    const inner = plan.map(([a, d]): Point => {
+      const y = md + (d - md) * (1 - D.edge / deep);
+      return [a * (1 - D.edge / wide), y, at(y)];
+    });
+    plan.forEach(([a, d], i) => {
+      const j = (i + 1) % plan.length;
+      const [b, e] = plan[j] ?? [a, d];
+      const low = at(d) - D.edge;
+      const lowNext = at(e) - D.edge;
+      facet(
+        kitAt,
+        [
+          [a, d, 0],
+          [b, e, 0],
+          [b, e, lowNext],
+          [a, d, low],
+        ],
+        heart,
+        skin,
+      );
+      const [p, q] = [inner[i], inner[j]];
+      if (p && q)
+        facet(kitAt, [[a, d, low], [b, e, lowNext], q, p], heart, skin);
+    });
+    facet(kitAt, inner, heart, skin);
+  };
+  const c = D.corner;
+  moulded(roundedBox(-hw, hw, back, D.lidFront, [0.001, 0.001, c, c]), lidH);
+  moulded(
+    roundedBox(-hw, hw, D.lidFront, hd, [c, c, 0.001, 0.001]),
+    () => D.deck,
   );
-  onSlope(bodyH, back, D.lidFront, 0, D.lid, -0.094, 0.094, body);
   for (let i = 0; i < 4; i++) {
-    const d0 = back + 0.0045 + i * 0.007;
-    onSlope(lidH, d0, d0 + 0.003, -0.0005, D.rib, -0.085, 0.085, body);
+    const d0 = back + 0.0045 + i * 0.0065;
+    onSlope(lidH, d0, d0 + 0.003, -0.0005, D.rib, -0.082, 0.082, body);
   }
-  onSlope(
-    lidH,
-    -0.03,
-    0.03,
-    -0.0005,
-    0.0006,
-    -0.06,
-    0.06,
-    s.tinted(DRIVE_WINDOW),
-  );
+  const [p0, p1, p2, p3] = D.plate;
+  onSlope(lidH, p2, p3, -0.0005, D.plateUp, p0, p1, s.tinted(DRIVE_PLATE));
+  // The window with the cassette in it: an orange label between two hubs.
+  const [w0, w1, w2, w3] = D.window;
+  onSlope(plateH, w2, w3, -0.0002, 0.0008, w0, w1, s.tinted(DRIVE_WINDOW));
+  const wm = (w0 + w1) / 2;
+  const label = s.tinted(DRIVE_LABEL);
+  onSlope(plateH, -0.006, 0.01, 0.0008, 0.0016, wm - 0.012, wm + 0.012, label);
   const hub = s.tinted(DRIVE_HUB);
-  for (const a of [-0.028, 0.028])
-    k.cylinder(a, 0, lidH(0.007) - 0.001, lidH(-0.007) + 0.0014, 0.007, 8, hub);
+  const dark = s.tinted(DRIVE_WINDOW);
+  for (const a of [wm - 0.025, wm + 0.025]) {
+    const h = plateH(0.002);
+    k.cylinder(a, 0.002, h, h + 0.0018, 0.0085, 10, hub);
+    k.cylinder(a, 0.002, h + 0.0018, h + 0.0026, 0.0045, 6, dark);
+  }
 
-  // Five piano keys along the front edge, the record key first and darker.
+  // Six piano keys along the front edge, a ridge across each.
   for (let i = 0; i < DRIVE_KEYS; i++) {
-    const a0 = -0.09 + i * 0.025;
-    const key = s.tinted(i === 0 ? DRIVE_RECORD_KEY : DRIVE_KEY);
+    const a0 = -0.083 + i * 0.0206;
+    const [d0, d1] = [0.0455, hd - 0.0005];
+    const h = D.deck + 0.007;
+    k.box(a0, a0 + 0.0188, d0, d1, D.deck - 0.004, h, s.tinted(DRIVE_KEY));
     k.box(
-      a0,
-      a0 + 0.022,
-      0.046,
-      hd - 0.0005,
-      D.deck - 0.001,
-      D.deck + 0.007,
-      key,
+      a0 + 0.002,
+      a0 + 0.0168,
+      d1 - 0.009,
+      d1 - 0.006,
+      h,
+      h + 0.0008,
+      s.tinted(DRIVE_RIDGE),
     );
   }
+  k.cylinder(
+    0.07,
+    0.026,
+    lidH(0.03) - 0.001,
+    lidH(0.022) + 0.0015,
+    0.0035,
+    8,
+    s.tinted(DRIVE_LIGHT),
+  );
 
   // The counter window with its pale strip, and its reset knob.
-  k.box(
-    0.04,
-    0.072,
-    0.048,
-    0.072,
-    D.deck - 0.001,
-    D.deck + 0.004,
-    s.tinted(DRIVE_WINDOW),
-  );
-  k.box(0.045, 0.067, 0.054, 0.066, D.deck + 0.004, D.deck + 0.0045, hub);
-  k.cylinder(
-    0.085,
-    0.06,
-    D.deck - 0.001,
-    D.deck + 0.004,
-    0.004,
-    8,
-    s.tinted(DRIVE_KEY),
-  );
+  k.box(0.054, 0.08, 0.049, 0.065, D.deck - 0.001, D.deck + 0.003, dark);
+  k.box(0.058, 0.076, 0.053, 0.061, D.deck + 0.003, D.deck + 0.0038, hub);
+  k.cylinder(0.088, 0.057, D.deck - 0.001, D.deck + 0.004, 0.0035, 8, dark);
 
   // The cable: a grommet on the back, a stub out of it and a run along it.
   const cable = s.tinted(DRIVE_CABLE);
@@ -722,11 +757,11 @@ const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   cylinderAlongD(kitAt, exitA, r, runD, back, r, 6, cable);
   k.cylinderAlong(-0.03, exitA + r, runD, r, r, 6, cable);
 
-  // The badge on the lid's front strip: each piece a slab on the slope,
-  // standing `MARK_PROUD` off the lid.
+  // The badge on the plate's front strip: each piece a slab on the slope,
+  // standing `MARK_PROUD` off the plate.
   const badge = s.tinted(DRIVE_BADGE_INK);
   flatText(MARKS.driveBadge, DRIVE_BADGE, (a0, a1, d0, d1) =>
-    onSlope(lidH, d0, d1, 0, MARK_PROUD, a0, a1, badge),
+    onSlope(plateH, d0, d1, 0, MARK_PROUD, a0, a1, badge),
   );
 };
 

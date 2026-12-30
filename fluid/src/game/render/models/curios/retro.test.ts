@@ -48,7 +48,7 @@ import {
   CONSOLE_TITLE,
   DRIVE_BADGE_INK,
   DRIVE_KEY,
-  DRIVE_RECORD_KEY,
+  DRIVE_PLATE,
   DRIVE_WINDOW,
   LAPTOP_KEY,
   LAPTOP_LATCH,
@@ -225,24 +225,13 @@ describe("retro curio models", () => {
   });
 
   describe("tape drive", () => {
-    it("has five keys along its front edge, the first the darker record key", () => {
+    it("has six dark keys along its front edge", () => {
       const { hd } = curioHalf("tape-drive", 0);
       const parts = partsOf("tape-drive");
       const keys = parts
-        .filter(
-          (p) =>
-            p.method === "box" &&
-            (inTint(p, DRIVE_KEY) || inTint(p, DRIVE_RECORD_KEY)),
-        )
+        .filter((p) => p.method === "box" && inTint(p, DRIVE_KEY))
         .sort((p, q) => bounds(p).lo[0] - bounds(q).lo[0]);
-      expect(keys).toHaveLength(5);
-      expect(keys.map((k) => inTint(k, DRIVE_RECORD_KEY))).toEqual([
-        true,
-        false,
-        false,
-        false,
-        false,
-      ]);
+      expect(keys).toHaveLength(6);
       for (const [i, k] of keys.entries()) {
         const b = bounds(k);
         expect(b.hi[1]).toBeGreaterThan(hd - 0.002);
@@ -255,14 +244,15 @@ describe("retro curio models", () => {
     it("stands 0.045 high at its front edge", () => {
       const { hd } = curioHalf("tape-drive", 0);
       const front = partsOf("tape-drive")
-        .filter((p) => p.method === "extrude")
+        // The case's own skin, up to its bevelled edge.
+        .filter((p) => p.method === "lathe")
         .flatMap((p) => p.points)
-        .filter((q) => Math.abs(q[1] - hd) < 1e-9);
+        .filter((q) => hd - q[1] < 0.0031);
       expect(front.length).toBeGreaterThan(0);
       expect(Math.max(...front.map((q) => q[2]))).toBeCloseTo(0.045, 9);
     });
 
-    it("prints its maker's word on the lid, in front of the window and behind the keys at the left, reading from the front (2.6f C13)", () => {
+    it("prints its maker's word on the silver plate, in front of the window and behind the keys at the left, reading from the front (2.6f C13)", () => {
       // Mutation caught: the lid left bare, the word on the key deck or
       // over the window, on the right, turned about or mirrored, floating
       // over the lid or sunk into it, or under the 1 mm floor.
@@ -273,11 +263,7 @@ describe("retro curio models", () => {
       expect(rows).toEqual(trimmed(textRows(MARKS.driveBadge)));
       expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
       const pts = pointsOf(ink);
-      const keys = pointsOf(
-        parts.filter(
-          (p) => inTint(p, DRIVE_KEY) || inTint(p, DRIVE_RECORD_KEY),
-        ),
-      );
+      const keys = pointsOf(parts.filter((p) => inTint(p, DRIVE_KEY)));
       const window = pointsOf(
         parts.filter((p) => inTint(p, DRIVE_WINDOW) && p.method === "extrude"),
       );
@@ -289,25 +275,11 @@ describe("retro curio models", () => {
         Math.max(...window.map((q) => q[1])),
       );
       expect(Math.max(...pts.map((q) => q[0]))).toBeLessThan(0);
-      // The lid: the slab on the slope that spans the window's width and
-      // more; its top runs straight from its back edge to its front.
-      const lid = parts
-        .filter((p) => p.method === "extrude")
-        .map(bounds)
-        .find(
-          (b) =>
-            b.lo[0] < Math.min(...window.map((q) => q[0])) - 0.02 &&
-            b.hi[0] - b.lo[0] < 0.19 &&
-            b.hi[1] < Math.min(...keys.map((q) => q[1])) &&
-            b.lo[2] > 0.02,
-        );
-      if (!lid) throw new Error("the lid");
-      const lidParts = parts.filter(
-        (p) =>
-          p.method === "extrude" &&
-          bounds(p).lo[0] === lid.lo[0] &&
-          bounds(p).hi[0] === lid.hi[0],
-      );
+      // The plate: the silver slab on the slope; its top runs straight
+      // from its back edge to its front.
+      const lidParts = parts.filter((p) => inTint(p, DRIVE_PLATE));
+      expect(lidParts).toHaveLength(1);
+      const lid = bounds(lidParts[0] as Part);
       const lidPts = pointsOf(lidParts);
       const topAt = (d: number) =>
         Math.max(
