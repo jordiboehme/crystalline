@@ -20,7 +20,7 @@ import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { BLINK_LOW } from "../../blink";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
-import { pixelRuns, textRows } from "../heroes/pixels";
+import { textRows } from "../heroes/pixels";
 import { MARK_BLUE, MARKS } from "../marks";
 import { curioHalf, facetRgb } from "./common";
 import {
@@ -203,9 +203,16 @@ describe("the finds' models", () => {
     const pd = span(local(face), 1);
     const ph = span(local(face), 2);
     const text = parts.filter((p) => p.tint?.join() === PLAQUE_TEXT.join());
-    // Every lit run of the whole line, and no more: a run never crosses a
-    // glyph's dark column, so cutting the line at its spaces keeps them all.
-    expect(text).toHaveLength(pixelRuns(textRows(MARKS.reactorPlaque)).length);
+    // Every lit pixel of the whole line, and no more.
+    const pieces = text.map((t) => [span(local(t), 0), span(local(t), 2)]);
+    const px = Math.min(...pieces.flat().map((x) => x.hi - x.lo));
+    const lit = pieces.reduce(
+      (sum, [x, y]) =>
+        sum + (x ? (x.hi - x.lo) / px : 0) * (y ? (y.hi - y.lo) / px : 0),
+      0,
+    );
+    const want = [...textRows(MARKS.reactorPlaque).join("")];
+    expect(lit).toBeCloseTo(want.filter((c) => c === "#").length, 6);
     for (const t of text) {
       const q = local(t);
       expect(span(q, 1).lo).toBeGreaterThanOrEqual(pd.hi - 1e-6);
@@ -214,8 +221,8 @@ describe("the finds' models", () => {
       expect(span(q, 2).lo).toBeGreaterThanOrEqual(ph.lo - 1e-6);
       expect(span(q, 2).hi).toBeLessThanOrEqual(ph.hi + 1e-6);
     }
-    // Three lines of five pixel rows each: fifteen distinct row tops.
-    const tops = new Set(text.map((t) => span(local(t), 2).hi.toFixed(5)));
-    expect(tops.size).toBe(15);
+    // Three lines of five pixel rows each and a row between them.
+    const hs = text.flatMap(local).map((q) => q[2]);
+    expect((Math.max(...hs) - Math.min(...hs)) / px).toBeCloseTo(17, 6);
   });
 });

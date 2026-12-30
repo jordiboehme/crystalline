@@ -2,10 +2,10 @@
  * The finds' recipes (2.6d): the treasure radar, the capsule case and the
  * reactor case. Colours and helpers stay in this file, which imports only
  * `common.ts` of the curio batches. Every readable mark comes from
- * `marks.ts` (C16) and is drawn with `pixelPanel`, one flat quad per run
- * 1.5 mm proud of its face (`MARK_PROUD`): a box per run would cost six
- * times the triangles, and the capsules' and the plaque's runs would not
- * fit the curio budget as boxes.
+ * `marks.ts` (C16) and is drawn with flat upright quads 1.5 mm proud of its
+ * face (`MARK_PROUD`), one for each of `pixelRects`' pieces: boxes would
+ * cost six times the triangles, and the capsules' and the plaque's marks
+ * would not fit the curio budget.
  *
  * - The treasure radar is a round white handheld the size of a pocket
  *   watch lying screen up: a greyer lower half under a white shell whose
@@ -22,7 +22,8 @@
  *   carrying the maker's round C over its word (`CAPSULE_LOGO`,
  *   `MARKS.capsuleWord`) in dark blue. Five pill-shaped capsules stand in
  *   a row in the foam, each its own colour (`CAPSULE_TINTS`) over a white
- *   base ring, a small dark push button on top, and on a flat front facet
+ *   foot with a dark seam between them, a small dark push button on its
+ *   domed top, and on a flat front facet
  *   a small round C over its number (`MARKS.capsuleNumbers`). No glow.
  * - The reactor case is a black plinth with a brass plaque over its whole
  *   front carrying `MARKS.reactorPlaque` in dark letters, cut into three
@@ -41,13 +42,14 @@ import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { discOutline, yawed, type KitAt } from "../common";
-import { MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
+import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
 import {
   curioHalf,
   facet,
   facetTint,
   leaf,
+  pixelRects,
   smoothLathe,
   type CurioRecipe,
   type Point,
@@ -269,24 +271,30 @@ const RING_WHITE: Rgb = [0.97, 0.97, 0.95];
 const CAPSULE_AS: readonly number[] = [-0.068, -0.034, 0, 0.034, 0.068];
 const CAPSULE_D = 0.005;
 /** The capsule's radius at its widest, and its facets. */
-const CAPSULE_R = 0.013;
-const CAPSULE_SIDES = 8;
-/** The capsule's profile, `[r, h]`, bottom to top: a pill with a domed top. */
-const CAPSULE_PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0.03],
-  [0.012, 0.033],
-  [CAPSULE_R, 0.045],
-  [CAPSULE_R, 0.085],
-  [0.012, 0.095],
-  [0, 0.098],
+const CAPSULE_R = 0.0135;
+const CAPSULE_SIDES = 10;
+/** The height where a capsule's white foot ends and its colour starts. */
+const CAPSULE_SEAM = 0.054;
+/** A capsule's white foot and its coloured, domed top, `[r, h]`, bottom to top. */
+const CAPSULE_FOOT: readonly (readonly [number, number])[] = [
+  [0.0095, 0.034],
+  [CAPSULE_R, 0.0405],
+  [CAPSULE_R, CAPSULE_SEAM],
+];
+const CAPSULE_TOP: readonly (readonly [number, number])[] = [
+  [CAPSULE_R, CAPSULE_SEAM],
+  [CAPSULE_R, 0.0855],
+  [0.0112, 0.0925],
+  [0.0065, 0.0965],
+  [0, 0.0975],
 ];
 /** The depth of a capsule's flat front facet: the lathe is turned half a facet so a face, not an edge, looks at `+d`. */
 const CAPSULE_FACE = CAPSULE_D + CAPSULE_R * Math.cos(Math.PI / CAPSULE_SIDES);
 /** A capsule's mark: the round C's pixel and top, the number's pixel and top. */
-const CAP_LOGO_PX = 0.0008;
-const CAP_LOGO_TOP = 0.09;
+const CAP_LOGO_PX = 0.0007;
+const CAP_LOGO_TOP = 0.0835;
 const CAP_NUM_PX = 0.0018;
-const CAP_NUM_TOP = 0.078;
+const CAP_NUM_TOP = 0.0722;
 /** The lid's mark: the round C's pixel and top, the word's pixel and top. */
 const LID_LOGO_PX = 0.0045;
 const LID_LOGO_TOP = 0.1495;
@@ -307,9 +315,16 @@ function markAt(
   d: number,
   s: Surface,
 ): void {
-  pixelPanel(k, rows, a - widthOf(rows, px) / 2, h1, px, d, (ch) =>
-    ch === "." ? null : s,
-  );
+  const left = a - widthOf(rows, px) / 2;
+  for (const c of pixelRects(rows.map((r) => r.replace(/[^.]/g, "#"))))
+    k.panel(
+      left + c.col * px,
+      left + (c.col + c.len) * px,
+      d,
+      h1 - (c.row + c.rows) * px,
+      h1 - c.row * px,
+      s,
+    );
 }
 
 const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
@@ -335,18 +350,20 @@ const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
   CAPSULE_AS.forEach((a, i) => {
     const tint = CAPSULE_TINTS[i] ?? RING_WHITE;
     const kc = kitAt(yawed(ORIGIN, a, CAPSULE_D, Math.PI / CAPSULE_SIDES));
-    kc.lathe(0, 0, CAPSULE_PROFILE, CAPSULE_SIDES, s.tinted(tint));
+    kc.lathe(0, 0, CAPSULE_FOOT, CAPSULE_SIDES, s.tinted(RING_WHITE));
+    kc.lathe(0, 0, CAPSULE_TOP, CAPSULE_SIDES, s.tinted(tint));
+    // The dark seam between the two halves.
     kc.lathe(
       0,
       0,
       [
-        [CAPSULE_R + 0.0002, 0.03],
-        [CAPSULE_R + 0.0002, 0.05],
+        [CAPSULE_R + 0.0004, CAPSULE_SEAM - 0.0012],
+        [CAPSULE_R + 0.0004, CAPSULE_SEAM + 0.0012],
       ],
       CAPSULE_SIDES,
-      s.tinted(RING_WHITE),
+      dark,
     );
-    k.cylinder(a, CAPSULE_D, 0.095, 0.102, 0.004, 8, dark);
+    k.cylinder(a, CAPSULE_D, 0.0955, 0.1015, 0.0045, 8, dark);
     const front = CAPSULE_FACE + MARK_PROUD;
     markAt(k, CAPSULE_LOGO, a, CAP_LOGO_TOP, CAP_LOGO_PX, front, blue);
     markAt(
