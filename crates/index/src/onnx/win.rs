@@ -22,7 +22,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     THREAD_ERROR_MODE,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    GetModuleFileNameW, GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_SZ, RegCloseKey,
@@ -165,9 +166,15 @@ fn file_version(path: &Path) -> Option<VcVersion> {
 }
 
 /// Makes Windows look for a DLL that is loaded without a path in its system
-/// directory only: no longer in the program's folder, the Windows folder, the
-/// current folder or PATH. It holds for the whole process and cannot be taken
-/// back.
+/// directory, and in folders that code in this process added to the search:
+/// no longer in the program's folder, the Windows folder, the current folder
+/// or PATH. It holds for the whole process and cannot be taken back.
+///
+/// A graphics driver may add a folder of its own (`AddDllDirectory`) and then
+/// load from it by plain name, so the added folders stay in.
+/// `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` would have them too, but it brings the
+/// program's folder back, and an old `MSVCP140.dll` there would win over the
+/// one in the system directory that was checked.
 ///
 /// The shader compiler of the add-on asks for a `dxil.dll` like that when it
 /// is loaded, and the add-on has none. Without this, one that lies in the
@@ -178,7 +185,9 @@ fn file_version(path: &Path) -> Option<VcVersion> {
 /// Programs that this process starts do not inherit the setting.
 pub fn only_system_dlls() -> bool {
     // SAFETY: takes a number and changes only where later loads look.
-    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) != 0 }
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS) != 0
+    }
 }
 
 fn system_directory() -> Option<PathBuf> {
@@ -371,10 +380,27 @@ pub fn is_loaded(name: &str) -> bool {
 }
 
 /// Loads a DLL by its plain name, the way the shader compiler asks for
-/// `dxil.dll`, and says whether Windows found one.
+/// `dxil.dll`, and says whether Windows found one. The DLL is let go again,
+/// so its file can be deleted.
 #[cfg(any(test, feature = "testing"))]
 pub fn load_by_name(name: &str) -> bool {
-    load_library(name.as_ref(), 0)
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    let Some(library) = load_library(name.as_ref(), 0) else {
+        return false;
+    };
+    // SAFETY: the load above gave this handle, and nothing keeps anything
+    // from the DLL.
+    unsafe { FreeLibrary(library) };
+    true
+}
+
+/// Adds a folder to the search for DLLs, the way a graphics driver may.
+#[cfg(any(test, feature = "testing"))]
+pub fn add_library_folder(folder: &Path) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::AddDllDirectory;
+    let folder = wide(folder).expect("a path without a zero");
+    // SAFETY: `folder` ends with a zero and outlives the call.
+    !unsafe { AddDllDirectory(folder.as_ptr()) }.is_null()
 }
 
 /// Loads a DLL by its full path, the way the graphics plug-in loads the
@@ -388,15 +414,17 @@ pub fn load_like_the_plugin(path: &Path) -> bool {
         path,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
     )
+    .is_some()
 }
 
 #[cfg(any(test, feature = "testing"))]
-fn load_library(path: &Path, flags: u32) -> bool {
+fn load_library(path: &Path, flags: u32) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
     let path = wide(path).expect("a path without a zero");
     // SAFETY: `path` ends with a zero. The tests name only DLLs of Windows,
-    // copies of them, and DLLs of the add-on, and never unload one.
-    !unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), flags) }.is_null()
+    // copies of them, and DLLs of the add-on.
+    let library = unsafe { LoadLibraryExW(path.as_ptr(), null_mut(), flags) };
+    (!library.is_null()).then_some(library)
 }
 
 #[cfg(test)]
