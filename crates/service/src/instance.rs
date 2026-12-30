@@ -2655,8 +2655,12 @@ pub(crate) async fn ensure_daemon_with(
             && Instant::now() >= next_look
         {
             next_look = Instant::now() + DATABASE_LOOK_EVERY;
+            // One that has not announced itself is not another machine's yet:
+            // it is refused only when the budget is spent.
             let holder = crate::claim::holder(cfg).await;
-            if let Some(message) = another_machines(&holder).await {
+            if holder.unannounced().is_none()
+                && let Some(message) = another_machines(&holder).await
+            {
                 return Err(anyhow::Error::new(crate::claim::DatabaseOwned { message }));
             }
         }
@@ -2727,12 +2731,6 @@ fn local_command_words(command: &str, pid: i64, waited: Duration) -> String {
 /// How often the readiness wait looks who holds a Postgres database.
 const DATABASE_LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Before an autostart on Postgres: refuse with the sentence of a second
-/// instance started by mistake when another machine holds the database
-/// (a [`crate::claim::DatabaseOwned`]), and wait, as for a one-shot command
-/// that holds the state folder, while a command of this machine holds it.
-/// A daemon of this machine, a free database, Turso and a look that failed
-/// all go on to the spawn; the daemon finds out the rest itself.
 /// The effective configuration for the autostart's database look, loaded
 /// with the load's own warnings (an unrecognized `CRYSTALLINE_*` variable, an
 /// unusable `public_url`) muted: the client has said them once already, and
@@ -2745,17 +2743,33 @@ fn database_config_quietly(flag: Option<&Path>) -> Option<config::GlobalConfig> 
     })
 }
 
+/// Before an autostart on Postgres: refuse with the sentence of a second
+/// instance started by mistake when another machine holds the database
+/// (a [`crate::claim::DatabaseOwned`]), and wait, as for a one-shot command
+/// that holds the state folder, while a command of this machine holds it.
+/// A holder that has not announced itself is looked at again for the time of
+/// a [`crate::claim::AnnounceWait`] before it is refused.
+/// A daemon of this machine, a free database, Turso and a look that failed
+/// all go on to the spawn; the daemon finds out the rest itself.
 async fn refuse_or_wait_for_database(cfg: &config::GlobalConfig) -> anyhow::Result<()> {
     let budget = standalone_wait();
     let started = Instant::now();
+    let mut unannounced = crate::claim::AnnounceWait::new();
     loop {
         let holder = crate::claim::holder(cfg).await;
         if let Some(message) = another_machines(&holder).await {
+            if let Some(database) = holder.unannounced()
+                && unannounced.again(database).await
+            {
+                continue;
+            }
             return Err(anyhow::Error::new(crate::claim::DatabaseOwned { message }));
         }
         let Some((command, pid)) = holder.local_command() else {
             return Ok(());
         };
+        // The holder has a name now; a later one without gets its own time.
+        unannounced = crate::claim::AnnounceWait::new();
         if started.elapsed() >= budget {
             anyhow::bail!(local_command_words(&command, pid, budget));
         }

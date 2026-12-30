@@ -609,11 +609,9 @@ pub async fn durable_state_for_command(
         Holder::NotPostgres => return None,
         Holder::Free { database } => (database, OwnerState::Free, None),
         Holder::Here { database, owner } | Holder::Elsewhere { database, owner } => {
-            match owner.filter(|o| o.released_at.is_none()) {
-                Some(row) => (database, OwnerState::Owned, Some(row)),
-                None => (database, OwnerState::Unannounced, None),
-            }
+            (database, OwnerState::Owned, Some(owner))
         }
+        Holder::Unannounced { database } => (database, OwnerState::Unannounced, None),
         Holder::Unknown { database, error } => (database, OwnerState::Unknown(error), None),
     };
     let config = config_state_for_command(cfg, config_path).await;

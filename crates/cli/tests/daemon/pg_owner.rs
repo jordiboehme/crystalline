@@ -1509,6 +1509,63 @@ fn mcp_waits_for_a_command_that_holds_only_the_database() {
     mcp_waits_for_a_local_command("cldbonly", true);
 }
 
+/// A `crystalline mcp` whose client sent `initialize` and keeps stdin open,
+/// since a relaying bridge ends when its client leaves. Its stderr is in a
+/// file.
+struct Bridge {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    log: PathBuf,
+}
+
+impl Bridge {
+    fn start(env: &Env) -> Bridge {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        let log = env.state_dir().with_file_name("bridge.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let mut child = cmd
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": { "name": "it", "version": "0" },
+                },
+            })
+        )
+        .unwrap();
+        Bridge { child, stdin, log }
+    }
+
+    /// The first answer on stdout and what stderr said, once the bridge has
+    /// ended.
+    fn answer(mut self) -> (Value, String) {
+        let mut reply = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(self.child.stdout.take().unwrap()),
+            &mut reply,
+        )
+        .unwrap();
+        drop(self.stdin);
+        let _ = self.child.wait();
+        (
+            serde_json::from_str(reply.trim()).unwrap_or(Value::Null),
+            std::fs::read_to_string(&self.log).unwrap_or_default(),
+        )
+    }
+}
+
 /// The body of the two waits above: `database_only` keeps the holding
 /// command off the state folder.
 fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
@@ -1544,43 +1601,8 @@ fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
     .unwrap();
     assert_eq!(line.trim(), "holding");
 
-    // Stdin stays open until the answer is in: a relaying bridge ends when
-    // its client leaves.
-    let mut cmd = Command::new(bin());
-    env.apply(&mut cmd);
-    let log = env.state_dir().with_file_name("bridge.log");
-    let mut bridge = cmd
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
-    let mut stdin = bridge.stdin.take().unwrap();
-    writeln!(
-        stdin,
-        "{}",
-        serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": { "name": "it", "version": "0" },
-            },
-        })
-    )
-    .unwrap();
-    let mut reply = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(bridge.stdout.take().unwrap()),
-        &mut reply,
-    )
-    .unwrap();
-    drop(stdin);
-    let _ = bridge.wait();
-    let err = std::fs::read_to_string(&log).unwrap_or_default();
+    let (reply, err) = Bridge::start(&env).answer();
     assert!(!err.contains("does not serve it"), "{err}");
-    let reply: Value = serde_json::from_str(reply.trim()).unwrap_or(Value::Null);
     assert!(reply["result"].is_object(), "{reply} {err}");
     assert!(
         started.elapsed() >= Duration::from_secs(3),
@@ -1589,6 +1611,294 @@ fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
     assert!(hold.wait().unwrap().success());
     let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
     assert!(ok, "{out}{err}");
+}
+
+/// What a process says when it looks again at a holder that has not
+/// announced itself.
+#[cfg(feature = "postgres")]
+const LOOKS_AGAIN: &str = "has not announced itself yet; looking again for up to";
+
+/// A session of the test's own that holds the owner lock of a schema, so a
+/// test decides what the owner row says meanwhile and when the lock goes.
+#[cfg(feature = "postgres")]
+struct LockSession {
+    runtime: tokio::runtime::Runtime,
+    conn: sqlx::PgConnection,
+}
+
+#[cfg(feature = "postgres")]
+impl LockSession {
+    fn take(pg: &PgScratch) -> LockSession {
+        use sqlx::Connection;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let key = crystalline_index::postgres::owner_key(Some(&pg.schema));
+        let conn = runtime.block_on(async {
+            let mut conn = sqlx::PgConnection::connect(&pg.url).await.unwrap();
+            sqlx::query("SELECT pg_advisory_lock($1)")
+                .bind(key)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn
+        });
+        LockSession { runtime, conn }
+    }
+
+    fn let_go(self) {
+        use sqlx::Connection;
+        self.runtime.block_on(self.conn.close()).unwrap();
+    }
+}
+
+/// Write `pg`'s owner row as an owner that announces itself does.
+#[cfg(feature = "postgres")]
+fn announce(pg: &PgScratch, instance_id: &str, label: &str, command: Option<&str>) {
+    let command = command.map_or("NULL".to_string(), |c| format!("'{c}'"));
+    pg.run(&format!(
+        "DELETE FROM {schema}.instance_owner; \
+         INSERT INTO {schema}.instance_owner \
+         (id, instance_id, label, command, pid, backend_pid, version, since, released_at) \
+         VALUES (1, '{instance_id}', '{label}', {command}, 4242, 1, '0.0.0', now(), NULL)",
+        schema = pg.schema
+    ))
+    .unwrap();
+}
+
+/// Wait until the file `log` of the running `child` holds `needle`, or panic
+/// with the log.
+#[cfg(feature = "postgres")]
+fn wait_said(child: &mut Child, log: &std::path::Path, needle: &str) {
+    let read = || std::fs::read_to_string(log).unwrap_or_default();
+    let started = Instant::now();
+    while !read().contains(needle) {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                read().contains(needle),
+                "ended with {status} and never said {needle:?}:\n{}",
+                read()
+            );
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "never said {needle:?}:\n{}",
+            read()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An owner that gives the database back marks its row first and unlocks
+/// after, so for a moment the lock is held and the row says released. A
+/// bridge that looks in that moment looks again and is served once the lock
+/// is free.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clrelease") else {
+        return;
+    };
+    let env = Env::new("clrelease").on_postgres(&pg);
+    env.setup_domain("eng");
+    assert!(owner_command(&pg).ends_with("|true"), "the row is released");
+    let lock = LockSession::take(&pg);
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    lock.let_go();
+    let (reply, err) = bridge.answer();
+    assert!(reply["result"].is_object(), "{reply} {err}");
+    assert!(!err.contains("does not serve it"), "{err}");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+}
+
+/// A new owner holds the lock before it has written its row. A bridge that
+/// looks in that time looks again; when the holder then turns out to be a
+/// command of this machine, the bridge waits for it as for any such command
+/// and is served after it.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_looks_again_until_a_command_of_this_machine_announces_itself() {
+    let Some(pg) = PgScratch::new("clannounce") else {
+        return;
+    };
+    let env = Env::new("clannounce").on_postgres(&pg);
+    env.setup_domain("eng");
+    pg.run(&format!("DELETE FROM {}.instance_owner", pg.schema))
+        .unwrap();
+    let lock = LockSession::take(&pg);
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    announce(
+        &pg,
+        &format!("0123456789abcdef-{}", instance_id(&env)),
+        "here",
+        Some("crystalline users add"),
+    );
+    // Longer than an unannounced holder is given: only the wait for a
+    // command of this machine lasts this long.
+    std::thread::sleep(Duration::from_secs(9));
+    assert!(
+        bridge.child.try_wait().unwrap().is_none(),
+        "the bridge did not wait for the command"
+    );
+    pg.run(&format!(
+        "UPDATE {}.instance_owner SET released_at = now()",
+        pg.schema
+    ))
+    .unwrap();
+    lock.let_go();
+    let (reply, err) = bridge.answer();
+    assert!(reply["result"].is_object(), "{reply} {err}");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+}
+
+/// A holder that never announces itself is refused, but only after the time
+/// a release or a takeover needs, and no daemon is spawned.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_refuses_an_owner_that_never_announces_itself() {
+    let Some(pg) = PgScratch::new("clsilent") else {
+        return;
+    };
+    let env = Env::new("clsilent").on_postgres(&pg);
+    let lock = LockSession::take(&pg);
+
+    let started = Instant::now();
+    let (reply, err) = Bridge::start(&env).answer();
+    assert!(
+        started.elapsed() >= Duration::from_secs(5),
+        "refused before a new owner had the time to announce itself"
+    );
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("is owned by an instance that has not announced itself yet"),
+        "{reply} {err}"
+    );
+    assert!(err.contains(LOOKS_AGAIN), "{err}");
+    assert!(
+        !env.state_dir().join("daemon.log").exists(),
+        "a daemon was spawned"
+    );
+    lock.let_go();
+}
+
+/// An owner row that names another machine is refused at the first look, and
+/// so is one that appears while a bridge looks again.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_refuses_a_named_owner_of_another_machine_at_once() {
+    let Some(pg) = PgScratch::new("clnamed") else {
+        return;
+    };
+    let env = Env::new("clnamed").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let refused = |bridge: Bridge| {
+        let (reply, err) = bridge.answer();
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("is owned by prod-a (since "),
+            "{reply} {err}"
+        );
+        err
+    };
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    announce(&pg, "another-machine", "prod-a", None);
+    refused(bridge);
+
+    let err = refused(Bridge::start(&env));
+    assert!(!err.contains("looking again"), "{err}");
+    lock.let_go();
+}
+
+/// An autostarted daemon that meets a holder without a name looks again
+/// too: a stop meanwhile ends it cleanly, and once the lock is free it
+/// serves.
+#[cfg(feature = "postgres")]
+#[test]
+fn an_autostarted_daemon_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clautorel") else {
+        return;
+    };
+    let env = Env::new("clautorel").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let start = |name: &str| {
+        let log = env.state_dir().with_file_name(name);
+        let mut serve = Command::new(bin());
+        env.apply(&mut serve);
+        Serve {
+            child: serve
+                .args(["serve", "--autostarted"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(std::fs::File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+            addr: String::new(),
+            log,
+        }
+    };
+
+    let mut stopped = start("stopped.log");
+    stopped.wait_log(LOOKS_AGAIN);
+    stopped.terminate();
+    assert_eq!(stopped.wait_exit(Duration::from_secs(3)), Some(0));
+    assert!(!env.info_path().exists(), "the record stayed");
+
+    let mut serve = start("serves.log");
+    serve.wait_log(LOOKS_AGAIN);
+    lock.let_go();
+    serve.wait_log("takeover: this instance owns the database");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(serve.wait_exit(Duration::from_secs(20)), Some(0));
+}
+
+/// A command without a daemon looks again as well and then runs, and a
+/// read-only report answers at once.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_command_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clcmdrel") else {
+        return;
+    };
+    let env = Env::new("clcmdrel").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+
+    let (_, out, err) = env.run_full(&["status"]);
+    let said = format!("{out}{err}");
+    assert!(said.contains("has not announced itself yet"), "{said}");
+    assert!(!said.contains("looking again"), "{said}");
+
+    let log = env.state_dir().with_file_name("reindex.log");
+    let mut cmd = Command::new(bin());
+    env.apply(&mut cmd);
+    let mut reindex = cmd
+        .arg("reindex")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    wait_said(&mut reindex, &log, LOOKS_AGAIN);
+    lock.let_go();
+    let status = reindex.wait().unwrap();
+    assert!(
+        status.success(),
+        "{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
 }
 
 /// A bridge whose daemon of this machine restarts mid-session on Postgres

@@ -655,9 +655,11 @@ mod pg {
     /// point leaves the same way: the lock released when held, the record
     /// removed, `farewell` on the console and exit 0.
     ///
-    /// An `autostarted` daemon never waits: it tries the lock before it
-    /// binds or publishes anything, so no client attaches to it, and when
-    /// the lock is held it logs who owns the database and fails with
+    /// An `autostarted` daemon never waits as a standby: it tries the lock
+    /// before it binds or publishes anything, so no client attaches to it,
+    /// tries again for a bounded time while the holder has not announced
+    /// itself ([`crate::claim::AnnounceWait`]), and when the lock is held
+    /// otherwise it logs who owns the database and fails with
     /// [`crate::instance::LockHeld`], which exits with
     /// [`crate::instance::EXIT_LOCK_HELD`].
     #[allow(
@@ -690,16 +692,30 @@ mod pg {
             version: crystalline_core::VERSION.to_string(),
         };
         let owner = Arc::new(PgOwner::start(target, me).map_err(|e| anyhow::anyhow!("{e}"))?);
-        // An autostarted daemon tries the lock first and never waits: a
-        // client spawned it to serve, and a standby would serve it nothing.
+        let leaving = Leaving {
+            owner: owner.clone(),
+            ownership: ownership.clone(),
+            farewell,
+        };
+        // An autostarted daemon tries the lock first and is never a standby:
+        // a client spawned it to serve, and a standby would serve it nothing.
         let first = if autostarted {
-            match owner.try_acquire().await {
-                Ok(Acquired::Busy(row)) => {
+            let mut wait = crate::claim::AnnounceWait::new();
+            loop {
+                let row = match owner.try_acquire().await {
+                    Ok(Acquired::Busy(row)) => row,
+                    attempt => break Some(attempt),
+                };
+                let again = current_owner(row.as_ref()).is_none()
+                    && tokio::select! {
+                        again = wait.again(&described) => again,
+                        reason = &mut stop => leaving.leave("start", reason).await,
+                    };
+                if !again {
                     let message = crate::claim::pg::not_served_here(&described, row.as_ref());
                     tracing::error!("{message}");
                     return Err(anyhow::Error::new(crate::instance::LockHeld { message }));
                 }
-                attempt => Some(attempt),
             }
         } else {
             None
@@ -744,11 +760,6 @@ mod pg {
         };
         let ctl = tokio::spawn(standby_ctl(listener, view, shutdown.clone(), handover_rx));
 
-        let leaving = Leaving {
-            owner: owner.clone(),
-            ownership: ownership.clone(),
-            farewell,
-        };
         let attempt = match first {
             Some(attempt) => attempt,
             None => owner.try_acquire().await,
