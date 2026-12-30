@@ -995,7 +995,7 @@ const FLOWER_TINTS: readonly Rgb[] = [
  * The garden robot's measures, in metres (the footprint is ±0.9 by
  * ±0.75; its top is the catalogue's, read through `heroHalf`). Limbs are
  * given on the `+a` side and mirrored:
- * - `sides`: the facets round the body;
+ * - `sides` and `limbSides`: the facets round the body and round a limb;
  * - `lower` and `upper`: the body's two shells `[r, h]`, an egg widest at
  *   the `seam` they meet at, wide at the shoulders and narrow at the waist;
  *   `seam` is the dark groove between them;
@@ -1022,12 +1022,15 @@ const FLOWER_TINTS: readonly Rgb[] = [
  *   that hang from it, `[first, count, h0]` in facets of the body and the
  *   height each hangs down to, all `off` outside the shell;
  *   `cap` the moss on each shoulder, `head` the drape down the back of the
- *   head and `clumps` `[a, d, h, r]`;
+ *   head, `arm` the thick cap over each arm's top: its `hem`, the rings
+ *   over that and one facet that hangs down to `tongue`;
  * - `bird`: where on the right shoulder it perches; `flowers`: `[a, d,
- *   top]` for each stem on the left shoulder.
+ *   top]` for each stem on the left shoulder, `blooms` `[a, d, h]` the small
+ *   ones that sit in the moss.
  */
 const ROBOT = {
   sides: 16,
+  limbSides: 7,
   lower: [
     [0, 1.97],
     [0.15, 1.97],
@@ -1160,12 +1163,11 @@ const ROBOT = {
     [-0.056, 3.205],
   ],
   moss: {
-    from: 2.86,
+    from: 2.77,
     drapes: [
-      [1, 3, 2.67],
-      [5, 2, 2.77],
-      [8, 3, 2.67],
-      [12, 2, 2.77],
+      [1, 3, 2.57],
+      [6, 4, 2.57],
+      [12, 3, 2.67],
     ],
     off: 0.018,
     cap: [
@@ -1175,16 +1177,30 @@ const ROBOT = {
       [0, 0.128],
     ],
     head: { facets: [4, 3], from: 3.32, off: 0.01 },
-    clumps: [
-      [0.665, 0.03, 2.8, 0.09],
-      [-0.665, 0.03, 2.8, 0.1],
-    ],
+    arm: {
+      hem: 2.68,
+      tongue: 2.575,
+      facets: { left: 6, right: 0 },
+      top: [
+        [0.183, 2.775],
+        [0.13, 2.835],
+        [0, 2.86],
+      ],
+    },
   },
   bird: { a: 0.53, d: 0.02 },
   flowers: [
     [-0.5, 0.03, 2.97],
     [-0.56, 0.05, 3.03],
     [-0.54, -0.03, 2.95],
+  ],
+  blooms: [
+    [-0.66, 0.16, 2.81],
+    [-0.76, 0.09, 2.81],
+    [0.63, 0.15, 2.82],
+    [0.74, 0.12, 2.81],
+    [-0.21, 0.27, 2.89],
+    [0.27, 0.25, 2.88],
   ],
 } as const;
 
@@ -1217,7 +1233,7 @@ function bandedLimb(
         [r - lip, h1],
         ...(i === 0 ? [[0, h1] as const] : []),
       ],
-      8,
+      ROBOT.limbSides,
       s.tinted(shade(ROBOT_OLIVE, i % 2 === 0 ? 1 : 0.9)),
     );
     const next = limb.bands[i + 1];
@@ -1225,10 +1241,10 @@ function bandedLimb(
     k.cylinder(
       (sg * (a + next[0])) / 2,
       limb.d,
-      h0 - roll * 0.6,
-      h0 + roll * 0.6,
-      Math.max(r, next[1]) - lip + Math.abs(a - next[0]) / 2 + 0.004,
-      8,
+      h0 - roll * 0.95,
+      h0 + roll * 0.95,
+      Math.max(r, next[1]) - lip + Math.abs(a - next[0]) / 2 + 0.01,
+      ROBOT.limbSides,
       s.tinted(ROBOT_DARK),
       false,
     );
@@ -1310,16 +1326,20 @@ function drape(
   sides: number,
   only: readonly [first: number, count: number],
   sf: Surface,
+  at: Frame = ORIGIN,
 ): void {
   const [r0, h0] = profile[0] ?? [0, 0];
   const hem: P2 = [r0 - 0.03, h0 - 0.02];
-  kitAt(ORIGIN).lathe(0, 0, [hem, ...profile], sides, sf, only);
+  kitAt(at).lathe(0, 0, [hem, ...profile], sides, sf, only);
   const last = profile[profile.length - 1] ?? hem;
-  const inner: P2 = [Math.max(0, last[0] - 0.05), last[1] - 0.04];
+  const inner: P2 = [Math.max(0, last[0] - 0.06), last[1] - 0.001];
   for (const facet of [only[0], only[0] + only[1]])
-    kitAt(
-      yawed(ORIGIN, 0, 0, Math.PI / 2 - (2 * Math.PI * facet) / sides),
-    ).extrude([hem, ...profile, inner], -0.001, 0.001, sf);
+    kitAt(yawed(at, 0, 0, Math.PI / 2 - (2 * Math.PI * facet) / sides)).extrude(
+      [hem, ...profile, inner],
+      -0.001,
+      0.001,
+      sf,
+    );
 }
 
 /**
@@ -1390,7 +1410,7 @@ const gardenRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     k.box(a - 0.007, a + 0.007, l0, l1, h - 0.007, h + 0.007, socket);
 
   // The moss: the cover, its drapes, one down the back of the head, then
-  // the clumps on the arms.
+  // the thick caps on the arms.
   const upper = R.upper.map(
     ([r, h]) => [r === 0 ? 0 : r + M.off, h + M.off * 0.8] as const,
   );
@@ -1420,19 +1440,29 @@ const gardenRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     M.head.facets,
     moss,
   );
-  for (const [a, d, h, r] of M.clumps)
-    k.lathe(
-      a,
-      d,
-      [
-        [r, h - 0.07],
-        [r * 0.95, h + r * 0.15],
-        [r * 0.55, h + r * 0.42],
-        [0, h + r * 0.5],
-      ],
-      5,
-      s.tinted(shade(ROBOT_MOSS, 1.1)),
+  const [aa, ar] = R.arm.bands[0];
+  const wrap = ar + M.off;
+  for (const sg of [-1, 1] as const) {
+    const at = yawed(ORIGIN, sg * aa, R.arm.d, 0);
+    kitAt(at).lathe(
+      0,
+      0,
+      [[wrap - 0.03, M.arm.hem - 0.02], [wrap, M.arm.hem], ...M.arm.top],
+      R.limbSides,
+      s.tinted(shade(ROBOT_MOSS, 1.08)),
     );
+    drape(
+      kitAt,
+      [
+        [wrap, M.arm.tongue],
+        [wrap, M.arm.hem],
+      ],
+      R.limbSides,
+      [sg < 0 ? M.arm.facets.left : M.arm.facets.right, 1],
+      moss,
+      at,
+    );
+  }
 
   // The bird on the right shoulder.
   const Bd = R.bird;
@@ -1482,7 +1512,22 @@ const gardenRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     blue,
   );
 
-  // The flowers on the left shoulder.
+  // The flowers: three on stems on the left shoulder, and small blooms in
+  // the moss of both.
+  R.blooms.forEach(([a, d, h], i) => {
+    k.lathe(
+      a,
+      d,
+      [
+        [0, h - 0.01],
+        [0.034, h],
+        [0.03, h + 0.022],
+        [0, h + 0.032],
+      ],
+      5,
+      s.tinted(FLOWER_TINTS[i % 3] ?? ROBOT_MOSS),
+    );
+  });
   const stem = s.tinted(STEM_GREEN);
   R.flowers.forEach(([a, d, tip], i) => {
     k.box(a - 0.006, a + 0.006, d - 0.006, d + 0.006, Sh.h + 0.05, tip, stem);

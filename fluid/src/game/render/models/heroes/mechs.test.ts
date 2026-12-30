@@ -164,7 +164,8 @@ describe("mech hero models", () => {
     for (const sign of [-1, 1]) {
       const side = parts.filter((p) => sign * mid(p, 0) > 0.6);
       const bands = side.filter(
-        (p) => p.method === "lathe" && extent(local(p), 0) > 0.29,
+        (p) =>
+          p.method === "lathe" && extent(local(p), 0) > 0.29 && lo(p) < 2.6,
       );
       expect(bands).toHaveLength(8);
       for (const b of bands.filter((p) => mid(p, 2) < 2.5))
