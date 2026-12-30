@@ -107,7 +107,8 @@ import {
   type ComputerPoint,
 } from "./world/reading";
 import { FLIGHT_S } from "./world/flight";
-import { CAN_S, propUsesOf } from "./world/propUse";
+import { CAN_S } from "./timing";
+import { propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
 import { insideKey } from "./render/models/curios/vault";
 import { REST_POSE } from "./render/parts";
@@ -167,12 +168,24 @@ vi.mock("../api/client", async (importOriginal) => {
  * or null for the room's own spawn: a seam for the live-change tests,
  * which need a terminal or a door in reach without walking there. `edit`,
  * when set, changes the room `roomFor` built after that (the computer
- * tests put a curio in it).
+ * tests put a curio in it), and `dark` the room `darkened` made of it.
  */
 const facing = vi.hoisted(() => ({
   kind: null as "terminal" | "door" | "machine" | "poster" | null,
   edit: null as ((room: RoomSpec) => RoomSpec) | null,
+  dark: null as ((room: RoomSpec) => RoomSpec) | null,
 }));
+
+vi.mock("./world/diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./world/diff")>();
+  return {
+    ...actual,
+    darkened: (...args: Parameters<typeof actual.darkened>) => {
+      const dark = actual.darkened(...args);
+      return facing.dark === null ? dark : facing.dark(dark);
+    },
+  };
+});
 
 vi.mock("./world/station", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./world/station")>();
@@ -480,6 +493,7 @@ beforeEach(() => {
   sessions = [];
   facing.kind = null;
   facing.edit = null;
+  facing.dark = null;
   now = 0;
   pending = null;
   window.history.replaceState(null, "", "/");
@@ -7429,7 +7443,9 @@ describe("live changes (M4 C13 to C19)", () => {
         };
         return { ...r, curios: there ? [can] : [] };
       };
-      const session = await standIn();
+      const { cues, sink } = recordSound();
+      const goneCues = () => cues.filter((c) => c.kind === "can-gone").length;
+      const session = await standIn(placeOf(), { sound: sink });
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
       tapSpace();
       frames(40);
@@ -7438,6 +7454,7 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(1000);
       expect(bladeOf(0)?.offset[1]).toBeCloseTo(0.07, 9);
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+      expect(goneCues()).toBe(0);
       there = false;
       answers.set("hall", engramOf(redoored()));
       session.changed(frameOf());
@@ -7446,6 +7463,38 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(renderer.draw.mock.calls.at(-1)?.[6].poses.has(insideKey(0))).toBe(
         false,
       );
+      expect(goneCues()).toBe(1);
+    });
+
+    it("follows an open can to its new place in the dark room's list", async () => {
+      // Mutation caught: the switch kept by index, so the can that stands
+      // first in the new list opens and the player's own is shut.
+      const can = (r: RoomSpec, ahead: number): Curio => ({
+        ...heroHallRoom().curios.find((c) => c.kind === "foam-can")!,
+        x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * ahead) / CELL,
+        y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * ahead) / CELL,
+        h: 0.8,
+      });
+      let own: Curio | undefined;
+      let other: Curio | undefined;
+      facing.edit = (r) => {
+        own ??= can(r, 1.2);
+        other ??= can(r, -3);
+        return { ...r, curios: [own, other] };
+      };
+      facing.dark = (r) => ({ ...r, curios: [other!, own!] });
+      const session = await standIn();
+      tapSpace();
+      frames(40);
+      expect(bladeOf(0)?.offset[1]).toBeCloseTo(0.07, 9);
+      const count = rooms.length;
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(3000);
+      expect(rooms.length).toBe(count + 1);
+      expect(bladeOf(0)).toBeUndefined();
+      expect(bladeOf(1)?.offset[1]).toBeCloseTo(0.07, 9);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
     });
 
     it("puts the blades out again with a reshape", async () => {
@@ -10129,6 +10178,11 @@ describe("the foam can", () => {
   const yaw = () => bladeOf(0)?.yaw;
   const inside = () =>
     renderer.draw.mock.calls.at(-1)?.[6].poses.get(insideKey(0));
+  /** The travel each press at the can told the sound of. */
+  const travels = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "prop" ? [c.travel] : []));
+  const goneCues = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "can-gone").length;
   /** 0.9 s at the tick's rate, a few over for the press's own tick. */
   const WHOLE = Math.ceil(CAN_S * 35) + 3;
 
@@ -10147,13 +10201,15 @@ describe("the foam can", () => {
     expect(inside()).toBeNull();
     let last = 0;
     frames(5);
+    // Its twist is at its most here, and goes back while the can rises.
+    expect(yaw()!).toBeGreaterThan(0.6);
     for (let t = 0; t < 15; t++) {
       frames(1);
       expect(lift()!).toBeGreaterThan(last);
       last = lift()!;
     }
     frames(WHOLE);
-    expect(yaw()).toBeCloseTo(Math.PI / 4, 9);
+    expect(yaw()).toBeCloseTo(0, 9);
     expect(lift()).toBeCloseTo(0.07, 9);
     expect(inside()).toEqual(REST_POSE);
     expect(propSounds(cues)).toEqual(["can-open"]);
@@ -10184,14 +10240,20 @@ describe("the foam can", () => {
     frames(WHOLE);
     expect(bladeOf(0)).toEqual(REST_POSE);
     expect(propSounds(cues)).toEqual(["can-open", "can-close"]);
+    // Mutation caught: a click for the whole way after a press midway.
+    const [first, second] = travels(cues);
+    expect(first).toBeCloseTo(CAN_S, 9);
+    expect(second).toBeGreaterThan(0.4);
+    expect(second).toBeLessThan(0.6);
   });
 
   it("changes at once with reduced motion, and does not run later", () => {
     const reduced = { on: true };
     stubReducedMotion(reduced);
-    stand();
+    const { cues } = stand();
     tapSpace();
     expect(lift()).toBeCloseTo(0.07, 9);
+    expect(travels(cues)).toEqual([0]);
     reduced.on = false;
     frames(1);
     expect(lift()).toBeCloseTo(0.07, 9);
@@ -10215,15 +10277,30 @@ describe("the foam can", () => {
   });
 
   it("is shut again on the next visit", () => {
-    const { session } = stand();
+    const { session, cues } = stand();
+    session.showRoom(withCan);
+    frames(1);
+    // Mutation caught: a can nobody touched said to be gone, or the sound of
+    // one that was opened not told that it is.
+    expect(goneCues(cues)).toBe(0);
     tapSpace();
     frames(WHOLE);
     expect(lift()).toBeCloseTo(0.07, 9);
     session.showRoom(withCan);
     frames(1);
+    expect(goneCues(cues)).toBe(1);
     expect(bladeOf(0)).toBeUndefined();
     expect(inside()).toBeUndefined();
     expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("falls silent with the session", () => {
+    // Mutation caught: the click of a can that nobody moves any more.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(5);
+    session.dispose();
+    expect(goneCues(cues)).toBe(1);
   });
 });
 

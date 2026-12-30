@@ -12,11 +12,11 @@
  * kind's blink bank (`CURIO_BANK`), which its blinking lights pulse with.
  *
  * A curio's moving part (a lit sword's blade, the rings on the water in the
- * cup, a foam can's shell and what is in it) is not in its instanced mesh: `buildCurioMovers` builds it as a mover
- * in world space at the curio's anchor, height and turn, which
- * `buildRoomMesh` hands the renderer with the heroes' movers. `buildCurio`
- * builds it in place by default, so the model checks see the whole curio;
- * `buildCurioMesh` leaves it out.
+ * cup, a foam can's shell and what is in it) is not in its instanced mesh:
+ * `buildCurioMovers` builds it as a mover in world space at the curio's
+ * anchor, height and turn, which `buildRoomMesh` hands the renderer with the
+ * heroes' movers. `buildCurio` builds it in place by default, so the model
+ * checks see the whole curio; `buildCurioMesh` leaves it out.
  *
  * The recipes live in ten batch files on disjoint lists of kinds:
  * `gear.ts`, `retro.ts`, `keepsakes.ts`, `finds.ts`, `desktop.ts`,

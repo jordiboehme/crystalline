@@ -4,9 +4,10 @@
  * which is ridden, the flying cloud, which is sent off (`flight.ts`), the
  * big gun, which fires (`render/flash.ts`), the field pack and the computer
  * tower, which start up, and the small things on a desk or a bench: a lit
- * sword, whose blade goes in and out, and a foam can, which opens and shuts
- * (both by one switch, `flipSwitch`), and a handheld, which starts up too. A tower that reads the room is a computer and not a use
- * here (`propUsesOf`).
+ * sword, whose blade goes in and out, a foam can, which opens and shuts
+ * (both by one switch, `flipSwitch`), and a handheld, which starts up too.
+ * A tower that reads the room is a computer and not a use here
+ * (`propUsesOf`).
  *
  * Session side and pure: a room goes in, use points come out
  * (`propUsesOf`), worked out once per entry; `propFocus` picks the one the
@@ -15,6 +16,7 @@
  * after, is the session's (`spaceTarget`).
  */
 
+import { CAN_S } from "../timing";
 import { curioMid, SWORD_HILT_MID } from "./curios";
 import type { WallPoint } from "./interact";
 import type { Player } from "./move";
@@ -257,11 +259,6 @@ export function heroAfter(
 export const BLADE_OUT_S = 0.35;
 export const BLADE_IN_S = 0.45;
 
-/** How long a foam can takes to open, and to shut, in seconds. */
-export const CAN_S = 0.9;
-/** How much of it the can turns before it rises, in seconds; it shuts the same way back. */
-export const CAN_TWIST_S = 0.25;
-
 /** The uses that switch their thing between two ends. */
 export type SwitchKind = Extract<PropUseKind, "sword" | "can">;
 
@@ -315,6 +312,12 @@ export function flipSwitch(
     from: still ? to : switchAt(was, seconds, still),
     at: seconds,
   };
+}
+
+/** How long the thing moves on after its last switch, in seconds: 0 when that one was at once. */
+export function travelLeft(thing: Switched): number {
+  const { up, down } = SWITCHES[thing.kind];
+  return Math.abs(thing.to - thing.from) * (thing.to === 1 ? up : down);
 }
 
 /** Whether the thing is away from the end it starts at, or on its way there. */

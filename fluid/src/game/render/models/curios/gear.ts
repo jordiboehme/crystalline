@@ -50,6 +50,7 @@ import {
   discOutline,
   profileAlong,
   poseKey,
+  propMover,
   surfaces,
   tiltedBar,
   yawed,
@@ -436,18 +437,12 @@ export function bladeMovers(curio: Curio, index: number, look: Look): Mover[] {
   const k = createKit(b, frameAt([x, curio.h, z], curio.turn));
   blade(k, surfaces(look), curio.variant);
   return [
-    {
-      key: poseKey("curios", index),
-      part: "prop",
-      fixture: -1,
-      mesh: b.build(),
-      axis: [0, 0, 0],
-      travel: 0,
-      pivot: [x, curio.h + BLADE_FOOT, z],
-      rest: 1,
-      swing: 0,
-      bank: bankSlot(CURIO_BANK["light-sword"]),
-    },
+    propMover(
+      poseKey("curios", index),
+      b.build(),
+      [x, curio.h + BLADE_FOOT, z],
+      { bank: bankSlot(CURIO_BANK["light-sword"]) },
+    ),
   ];
 }
 

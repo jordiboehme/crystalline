@@ -117,17 +117,16 @@ export function poseKey(list: "heroes" | "curios", index: number): string {
  *   fully open (the sign picks the way it turns), 0 for every part but a
  *   wing. A prop is moved, turned, scaled and stretched about its pivot by
  *   the pose the session gives it, and is drawn as built without one, or
- *   not at all when its rest gain is 0.
- *   Every other part has pivot null and is never scaled or turned.
+ *   not at all when its rest gain is 0. Every other part has pivot null and
+ *   is never scaled or turned.
  * - A rotor is drawn offset by `axis * travel` times its phase on the
  *   clock (`rotorPhase` in `render/parts.ts`), at rest at phase 0.
  * - Every part has a rest gain, `rest`: the gain it is drawn with while no
  *   fault frame names the fixture. It is 1 for a leaf, a lid or an open
  *   disc, the lamp's idle glow, 0 for sparks (which are then not drawn at
  *   all) and for a prop that only a pose brings out, and the dim glow of a
- *   sealed disc. A fault frame blinks the lamp,
- *   lights the sparks and flickers a disc, whose frame gain is scaled by
- *   its rest gain.
+ *   sealed disc. A fault frame blinks the lamp, lights the sparks and
+ *   flickers a disc, whose frame gain is scaled by its rest gain.
  * - `bank` is the slot of the blink bank its blinking lights pulse with
  *   (`bankSlot`), as an instance's slot is: 0, the steady one, for every
  *   part but a lit blade.
@@ -143,6 +142,31 @@ export interface Mover {
   rest: number;
   swing: number;
   bank: number;
+}
+
+/**
+ * A hero's or a curio's moving part (`Mover`, part `prop`): `mesh` in world
+ * space under its pose `key`, moved about `pivot`. It pulses with the blink
+ * bank in slot `bank`, and with a rest gain of 0 only a pose brings it out.
+ */
+export function propMover(
+  key: string,
+  mesh: MeshData,
+  pivot: V3,
+  { rest = 1, bank = 0 }: { rest?: number; bank?: number } = {},
+): Mover {
+  return {
+    key,
+    part: "prop",
+    fixture: -1,
+    mesh,
+    axis: [0, 0, 0],
+    travel: 0,
+    pivot,
+    rest,
+    swing: 0,
+    bank,
+  };
 }
 
 /**

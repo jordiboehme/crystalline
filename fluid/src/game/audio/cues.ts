@@ -48,9 +48,10 @@ export type Ambience =
 
 /**
  * What a prop sounds as when Space is pressed at it: the cloud as it leaves,
- * a sword's blade, a foam can opened or shut, the big gun's shot, and the start-ups of the field pack,
- * the computer tower and the handheld. Two sound by themselves: the snow screen
- * as a line comes up in its snow, and the cup's far thud.
+ * a sword's blade, a foam can opened or shut, the big gun's shot, and the
+ * start-ups of the field pack, the computer tower and the handheld. Two sound
+ * by themselves: the snow screen as a line comes up in its snow, and the
+ * cup's far thud.
  */
 export type PropSound =
   | "cloud"
@@ -89,7 +90,11 @@ export type PropSound =
  * - `hover`: the player got on the hoverboard or off it. The hum it starts
  *   runs until the `on: false`, through every room between them.
  * - `prop`: a prop was used, the snow screen reads its line or a far thud
- *   ripples the cup's water, by its sound, placed.
+ *   ripples the cup's water, by its sound, placed. A foam can's says how
+ *   long the can still moves (`travel`, in seconds; 0 when it changed at
+ *   once), since it clicks when it stops.
+ * - `can-gone`: a foam can that was used is as it was before, with its room
+ *   left or laid out anew, so one that still moved never clicks.
  * - `jump`: the level select's jump.
  * - `answer`: a terminal answered (Task 9), placed.
  * - `room`: a room was entered, with its ambience and seed.
@@ -124,7 +129,14 @@ export type Cue =
   | { kind: "box"; phase: "takeoff" | "landing" }
   | { kind: "gravity"; on: boolean }
   | { kind: "hover"; on: boolean }
-  | { kind: "prop"; sound: PropSound; pan: number; gain: number }
+  | {
+      kind: "prop";
+      sound: PropSound;
+      travel?: number;
+      pan: number;
+      gain: number;
+    }
+  | { kind: "can-gone" }
   | { kind: "jump" }
   | { kind: "answer"; pan: number; gain: number }
   | { kind: "room"; ambience: Ambience; seed: number };

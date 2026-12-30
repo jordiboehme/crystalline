@@ -284,10 +284,12 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
- * `prop` when a cloud is sent off, a blade or a can switched, the big gun fired or
- * the snow screen starts to read its line, placed at it, and for a far thud
- * that ripples the water in the room's cup, placed at the cup. `terminal`
- * carries `dial` at a terminal that shows a handle (`handleOf`). `escape` for
+ * `prop` when a cloud is sent off, a blade or a can switched, the big gun
+ * fired or the snow screen starts to read its line, placed at it, and for a
+ * far thud that ripples the water in the room's cup, placed at the cup;
+ * `can-gone` when a can that was used is dropped (a new room, one laid out
+ * without it, the session over). `terminal` carries `dial` at a terminal
+ * that shows a handle (`handleOf`). `escape` for
  * each press at the escape hatch, placed at it, with `tones` when the light
  * dome's picture starts anew; `klaxon` off when a hatch that was used is
  * dropped (a new room, the room gone dark, the session over). A GPU that
@@ -441,6 +443,7 @@ import {
   propUseKey,
   switchAt,
   switchesAfter,
+  travelLeft,
   type PropUse,
   type Switched,
   type SwitchKind,
@@ -1604,8 +1607,8 @@ export function createSession(opts: SessionOptions): Session {
     applyGone();
   };
 
-  /** Switches the sword or the can at curio `index`, and answers where it heads. */
-  const turnSwitch = (kind: SwitchKind, index: number): Switched["to"] => {
+  /** Switches the sword or the can at curio `index`, and answers how it moves now. */
+  const turnSwitch = (kind: SwitchKind, index: number): Switched => {
     const thing = flipSwitch(
       kind,
       switches.get(index),
@@ -1613,7 +1616,7 @@ export function createSession(opts: SessionOptions): Session {
       keepStill(),
     );
     switches = new Map(switches).set(index, thing);
-    return thing.to;
+    return thing;
   };
 
   /**
@@ -1671,6 +1674,17 @@ export function createSession(opts: SessionOptions): Session {
   };
 
   /**
+   * Goes on with the switches `kept` alone. A used can that is not among them
+   * is said to be gone, so one that still moved never clicks.
+   */
+  const keepSwitches = (kept: typeof switches) => {
+    const cans = (of: typeof switches) =>
+      [...of.values()].filter((s) => s.kind === "can").length;
+    if (cans(kept) < cans(switches)) cue({ kind: "can-gone" });
+    switches = kept;
+  };
+
+  /**
    * Forgets the hatch's lid and the words behind it. An open hatch's klaxon
    * ends with it, and so does the thud of one just shut, so every hatch that
    * was used says so.
@@ -1699,8 +1713,9 @@ export function createSession(opts: SessionOptions): Session {
    * `darkNow` enters the darkened one (C19). `sameVisit` (`keep` unless
    * given, true for a reshape) keeps a ride on the hoverboard and the eye's
    * height, as long as `built` has a board (`boardAfter`), and a cloud that
-   * was sent off away; the swords and the cans keep their state with `keep` alone. Every
-   * entry sends a `room` cue with the room's ambience.
+   * was sent off away; the swords and the cans keep their state with `keep`
+   * alone, and a used can that does not says `can-gone`. Every entry sends a
+   * `room` cue with the room's ambience.
    *
    * The renderer is asked first. When it refuses the room, nothing of the
    * session has changed yet: the player stays in the room they were in,
@@ -1733,8 +1748,9 @@ export function createSession(opts: SessionOptions): Session {
       struck = null;
     }
     sent = sameVisit ? sentAfter(built) : new Map();
-    switches =
-      keep && room !== null ? switchesAfter(switches, room, built) : new Map();
+    keepSwitches(
+      keep && room !== null ? switchesAfter(switches, room, built) : new Map(),
+    );
     room = built;
     blockers = blockersFor(room);
     lights = createLights(room.lights);
@@ -2684,6 +2700,7 @@ export function createSession(opts: SessionOptions): Session {
       arrive();
       stopHover();
       dropEscape();
+      keepSwitches(new Map());
       showStanding();
       return false;
     }
@@ -2795,13 +2812,18 @@ export function createSession(opts: SessionOptions): Session {
         cue({ kind: "prop", sound: "cloud", ...at });
         break;
       case "sword": {
-        const out = turnSwitch(use.kind, use.index) === 1;
+        const out = turnSwitch(use.kind, use.index).to === 1;
         cue({ kind: "prop", sound: out ? "blade-out" : "blade-in", ...at });
         break;
       }
       case "can": {
-        const open = turnSwitch(use.kind, use.index) === 1;
-        cue({ kind: "prop", sound: open ? "can-open" : "can-close", ...at });
+        const can = turnSwitch(use.kind, use.index);
+        cue({
+          kind: "prop",
+          sound: can.to === 1 ? "can-open" : "can-close",
+          travel: travelLeft(can),
+          ...at,
+        });
         break;
       }
       case "gun":
@@ -3243,10 +3265,11 @@ export function createSession(opts: SessionOptions): Session {
       opts.onLift?.(null);
       opts.onPause?.(false);
       hud.connector(false, loadingLabel);
-      // Before `disposed`, which drops every cue: neither the hum nor the
-      // klaxon may outlast the session.
+      // Before `disposed`, which drops every cue: neither the hum, the
+      // klaxon nor a can's click may outlast the session.
       stopHover();
       dropEscape();
+      keepSwitches(new Map());
       disposed = true;
       setHeavy(false);
       generation++;

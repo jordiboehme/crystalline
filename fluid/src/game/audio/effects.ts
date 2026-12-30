@@ -44,8 +44,7 @@
  */
 
 import { seedFor } from "../core/seed";
-import { LIFT_RIDE_MS } from "../timing";
-import { CAN_S, CAN_TWIST_S } from "../world/propUse";
+import { CAN_S, CAN_TWIST_S, LIFT_RIDE_MS } from "../timing";
 import type { DoorSound, PropSound } from "./cues";
 import { arpeggio, midiHz, type Patch, type Step, type Voice } from "./patch";
 
@@ -527,9 +526,13 @@ function bladePatch(out: boolean): Patch {
  * as it opens and last as it shuts, and at the end of its travel a soft
  * click of metal, two short high tones over a tick of noise, lower as it
  * comes home. It holds nothing under 200 Hz, so a small speaker plays it all.
+ * `travel` is how long the can still moves, in seconds: the click comes then,
+ * the twist has no longer than that, and a can that changed at once clicks
+ * alone.
  */
-function canPatch(open: boolean): Patch {
-  const twistAt = open ? 0 : CAN_S - CAN_TWIST_S;
+function canPatch(open: boolean, travel: number): Patch {
+  const twist = Math.min(CAN_TWIST_S, travel);
+  const twistAt = open ? 0 : travel - twist;
   const ring = open ? 1 : 0.8;
   const tone = (hz: number, gain: number, r: number) =>
     voice(
@@ -537,27 +540,28 @@ function canPatch(open: boolean): Patch {
       gain,
       0.01,
       { a: 0.001, d: 0.03, s: 0.3, r },
-      { at: CAN_S, pitch: [{ at: 0, value: hz * ring }] },
+      { at: travel, pitch: [{ at: 0, value: hz * ring }] },
     );
+  const rub = voice(
+    "noise",
+    0.3,
+    Math.max(0, twist - 0.08),
+    { a: 0.04, d: 0.1, s: 0.6, r: 0.08 },
+    {
+      at: twistAt,
+      filter: {
+        type: "bandpass",
+        cutoff: open
+          ? sweep(420, 760, twistAt, twistAt + twist)
+          : sweep(760, 420, twistAt, twistAt + twist),
+        q: 1.4,
+      },
+    },
+  );
   return {
     name: open ? "can open" : "can close",
     voices: [
-      voice(
-        "noise",
-        0.3,
-        CAN_TWIST_S - 0.08,
-        { a: 0.04, d: 0.1, s: 0.6, r: 0.08 },
-        {
-          at: twistAt,
-          filter: {
-            type: "bandpass",
-            cutoff: open
-              ? sweep(420, 760, twistAt, twistAt + CAN_TWIST_S)
-              : sweep(760, 420, twistAt, twistAt + CAN_TWIST_S),
-            q: 1.4,
-          },
-        },
-      ),
+      ...(travel > 0 ? [rub] : []),
       tone(1850, 0.12, 0.12),
       tone(2990, 0.06, 0.07),
       voice(
@@ -566,7 +570,7 @@ function canPatch(open: boolean): Patch {
         0.012,
         { a: 0.001, d: 0.015, s: 0.2, r: 0.03 },
         {
-          at: CAN_S,
+          at: travel,
           filter: {
             type: "bandpass",
             cutoff: [{ at: 0, value: 2400 * ring }],
@@ -879,8 +883,11 @@ function thudPatch(): Patch {
   };
 }
 
-/** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
-export function propPatch(sound: PropSound): Patch {
+/**
+ * What a prop sounds as when it is used (the `prop` cue): a one-shot. Only a
+ * foam can reads `travel`, how long it still moves in seconds.
+ */
+export function propPatch(sound: PropSound, travel = CAN_S): Patch {
   switch (sound) {
     case "cloud":
       return cloudPatch();
@@ -889,9 +896,9 @@ export function propPatch(sound: PropSound): Patch {
     case "blade-in":
       return bladePatch(false);
     case "can-open":
-      return canPatch(true);
+      return canPatch(true, travel);
     case "can-close":
-      return canPatch(false);
+      return canPatch(false, travel);
     case "gun":
       return gunPatch();
     case "pack":

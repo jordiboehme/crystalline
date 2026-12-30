@@ -18,7 +18,7 @@ import {
   terminalPatch,
 } from "./effects";
 import { FLASH_RISE_S } from "../render/flash";
-import { CAN_S } from "../world/propUse";
+import { CAN_S, CAN_TWIST_S } from "../timing";
 import { midiHz, patchLength, valueAt, type Patch, type Voice } from "./patch";
 import { FIVE_TONES } from "./signature";
 
@@ -220,6 +220,30 @@ describe("effects", () => {
     const first = (p: Patch) => Math.min(...p.voices.map((v) => v.at));
     expect(first(open)).toBe(0);
     expect(first(close)).toBeGreaterThan(0.5);
+  });
+
+  // Mutations caught: a click for the whole way after a press midway, a rub
+  // that outlasts the way, or any rub at a can that changed at once.
+  it("clicks when a can that starts midway or at once stops", () => {
+    for (const sound of ["can-open", "can-close"] as const) {
+      const whole = propPatch(sound, CAN_S).voices;
+      expect(propPatch(sound).voices).toEqual(whole);
+      const clicks = whole.filter((v) => v.at === CAN_S);
+      for (const travel of [0.6, 0.1]) {
+        const { voices } = propPatch(sound, travel);
+        const [rub, ...others] = voices.filter((v) => v.at < travel);
+        expect(others).toEqual([]);
+        const twist = Math.min(CAN_TWIST_S, travel);
+        expect(rub!.at).toBeCloseTo(sound === "can-open" ? 0 : travel - twist);
+        expect(rub!.at + rub!.length).toBeLessThanOrEqual(travel);
+        expect(voices.filter((v) => v !== rub)).toEqual(
+          clicks.map((v) => ({ ...v, at: travel })),
+        );
+      }
+      expect(propPatch(sound, 0).voices).toEqual(
+        clicks.map((v) => ({ ...v, at: 0 })),
+      );
+    }
   });
 
   // Mutation caught: a whoosh that starts with a click, stays as bright as it

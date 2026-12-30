@@ -49,6 +49,7 @@ import type { Look } from "../../looks";
 import {
   placedFrame,
   poseKey,
+  propMover,
   surfaces,
   type KitAt,
   type Mover,
@@ -172,16 +173,10 @@ function wholeMover(hero: Hero, index: number, look: Look): Mover {
     hero.variant,
     look,
   );
-  return {
-    key: poseKey("heroes", index),
-    part: "prop",
-    fixture: -1,
-    mesh: b.build(),
-    axis: [0, 0, 0],
-    travel: 0,
-    pivot: [x, heroLift(hero.kind), z],
-    rest: 1,
-    swing: 0,
-    bank: bankSlot(HERO_BANK[hero.kind]),
-  };
+  return propMover(
+    poseKey("heroes", index),
+    b.build(),
+    [x, heroLift(hero.kind), z],
+    { bank: bankSlot(HERO_BANK[hero.kind]) },
+  );
 }

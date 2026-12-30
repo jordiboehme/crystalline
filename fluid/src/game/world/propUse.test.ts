@@ -17,7 +17,6 @@ import {
   BLADE_OUT_S,
   aimedUse,
   boardAfter,
-  CAN_S,
   flipSwitch,
   heroAfter,
   promptOf,
@@ -25,10 +24,12 @@ import {
   propUsesOf,
   propUseKey,
   switchAt,
+  travelLeft,
   switchesAfter,
   type PropUse,
   type PropUseKind,
 } from "./propUse";
+import { CAN_S } from "../timing";
 import { CELL } from "./units";
 import { computersOf, facingPoint } from "./reading";
 
@@ -441,6 +442,17 @@ describe("a foam can", () => {
     const still = flipSwitch("can", undefined, 5, true);
     expect(switchAt(still, 5, true)).toBe(1);
     expect(switchAt(still, 5, false)).toBe(1);
+  });
+
+  it("says how long it still moves after a press", () => {
+    // Mutation caught: the whole 0.9 s after a press midway, or after one
+    // that changed it at once.
+    const opening = flipSwitch("can", undefined, 0, false);
+    expect(travelLeft(opening)).toBeCloseTo(CAN_S);
+    expect(
+      travelLeft(flipSwitch("can", opening, CAN_S / 3, false)),
+    ).toBeCloseTo(CAN_S / 3);
+    expect(travelLeft(flipSwitch("can", undefined, 0, true))).toBe(0);
   });
 
   it("is used from any side, at its middle", () => {

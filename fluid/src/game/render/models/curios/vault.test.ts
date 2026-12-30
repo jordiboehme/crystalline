@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { CAN_S, CAN_TWIST_S } from "../../../world/propUse";
+import { CAN_S, CAN_TWIST_S } from "../../../timing";
 import { createBuilder, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
@@ -300,7 +300,8 @@ describe("the foam can", () => {
       if (next === 8) continue;
       const on = red
         .filter((q) => sideOf(q) === next)
-        .some((q) => Math.abs(topEdge(q)[0] - right) < 1e-6);
+        // The sides lap by 0.1 mm, on which a stripe rises by 0.03 mm.
+        .some((q) => Math.abs(topEdge(q)[0] - right) < 1e-4);
       expect(on, `side ${String(next)}`).toBe(true);
     }
   });
@@ -366,7 +367,7 @@ describe("the foam can", () => {
     // least 112 of the 1500 triangles a curio may have.
     for (const parts of [closed, open]) {
       const n = parts.reduce((sum, p) => sum + p.points.length / 3, 0);
-      expect(n).toBeLessThan(1500 - 112);
+      expect(n).toBeLessThan(1500 - 130);
     }
   });
 
@@ -428,8 +429,9 @@ describe("the foam can", () => {
     expect(met).toBeGreaterThan(10_000);
   });
 
-  it("turns the same can by two of its sides and raises it by 7 cm to open it", () => {
-    // Mutation caught: an open can that is shorter or printed otherwise.
+  it("raises the same can by 7 cm to open it, its front still the front", () => {
+    // Mutation caught: an open can that is shorter, printed otherwise or
+    // left turned away.
     const of = (parts: readonly Part[], turn: number, lift: number) =>
       bandsOf(parts).map((p) =>
         p.points.map(([x, y, z]) => {
@@ -437,7 +439,28 @@ describe("the foam can", () => {
           return [q[0], q[1] + lift, q[2]].map((v) => Math.round(v * 1e6) + 0);
         }),
       );
-    expect(of(closed, Math.PI / 4, 0.07)).toEqual(of(open, 0, 0));
+    expect(of(closed, 0, 0.07)).toEqual(of(open, 0, 0));
+    for (const end of [0, 1]) expect(canPoses(end).shell.yaw).toBe(0);
+  });
+
+  it("laps each side of the wall over the next, so no pixel shows between", () => {
+    // Mutation caught: sides that only meet. Their stripes end at other
+    // heights on that edge, and what is behind the can shines through.
+    const half = 0.0325 * Math.sin(Math.PI / 16);
+    const flag = inked(closed, CAN.red, "panel").filter(
+      (p) => span([p], 2)[0] > CAN.stripes,
+    );
+    expect(flag).toHaveLength(4);
+    for (const band of bandsOf(closed).filter((p) => !flag.includes(p))) {
+      const flat = local(band).map(([a, d]) => [a, d] as const);
+      const wide = Math.max(
+        ...flat.flatMap(([a, d]) =>
+          flat.map(([b, e]) => Math.hypot(a - b, d - e)),
+        ),
+      );
+      expect(wide).toBeGreaterThan(2 * half + 0.0001);
+      expect(wide).toBeLessThan(2 * half + 0.0004);
+    }
   });
 
   it("turns before it rises, softly, and shows its inside only off the foot", () => {
@@ -450,7 +473,17 @@ describe("the foam can", () => {
       expect(shell.offset[1]).toBe(0);
       expect(inside).toBeNull();
     }
-    expect(canPoses(share).shell.yaw).toBeCloseTo(Math.PI / 4, 9);
+    // It turns out as far as an eighth, and back all through the rise.
+    const yaw = (at: number) => canPoses(at).shell.yaw;
+    expect(yaw(share)).toBeCloseTo(Math.PI / 4, 9);
+    for (let i = 1; i <= 20; i++) {
+      expect(yaw((share * i) / 20)).toBeGreaterThan(
+        yaw((share * (i - 1)) / 20),
+      );
+      expect(yaw(share + ((1 - share) * i) / 20)).toBeLessThan(
+        yaw(share + ((1 - share) * (i - 1)) / 20),
+      );
+    }
     const high = (at: number) => canPoses(at).shell.offset[1];
     for (let at = share + 0.01; at < 1; at += 0.01) {
       expect(high(at)).toBeGreaterThan(high(at - 0.01));
@@ -492,21 +525,26 @@ describe("the foam can", () => {
 
   it("slides its shell over the base without the two meeting", () => {
     // Mutation caught: the base as wide as the wall, whose faces then flicker
-    // through each other while the can rises.
-    const wall = Math.min(
-      ...bandsOf(closed)
-        .flatMap(local)
-        .map(([a, d]) => Math.hypot(a, d)),
+    // through each other while the can rises. The can turns as it rises, so
+    // a corner of the base passes the middle of the wall's sides.
+    const nearest = (parts: readonly Part[]) =>
+      Math.cos(Math.PI / 16) *
+      Math.min(...parts.flatMap(local).map(([a, d]) => Math.hypot(a, d)));
+    const wall = nearest(bandsOf(closed));
+    // The seal is under the wall's end, inside the lip.
+    const low = inked(closed, CAN.lip).flatMap(local);
+    const lip = Math.max(...low.map(([a, d]) => Math.hypot(a, d)));
+    for (const [a, d, h] of inked(open, CAN.ring).flatMap(local)) {
+      expect(Math.hypot(a, d)).toBeLessThan(
+        lip * Math.cos(Math.PI / 16) - 0.0005,
+      );
+      expect(h).toBeLessThan(span(inked(closed, CAN.lip), 2)[1] - 0.001);
+    }
+    const parts = [CAN.base, CAN.flute, CAN.liquid, CAN.vialCap].flatMap((c) =>
+      inked(open, c),
     );
-    const parts = [
-      CAN.ring,
-      CAN.base,
-      CAN.flute,
-      CAN.liquid,
-      CAN.vialCap,
-    ].flatMap((c) => inked(open, c));
     for (const [a, d] of parts.flatMap(local))
-      expect(Math.hypot(a, d)).toBeLessThan(wall - 0.0005);
+      expect(Math.hypot(a, d)).toBeLessThan(wall - 0.0001);
   });
 
   it("stands ten vials in a ring between the foot and the can, each held at both ends", () => {

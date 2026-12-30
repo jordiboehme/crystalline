@@ -29,6 +29,7 @@ import type { MoverPose } from "../../parts";
 import {
   placedFrame,
   poseKey,
+  propMover,
   profileAlong,
   surfaces,
   yawed,
@@ -212,18 +213,11 @@ export function cupMovers(curio: Curio, index: number, look: Look): Mover[] {
   const frame = placedFrame(frameAt([0, 0, 0], 0), curio.turn, at);
   rings(createKit(b, frame), surfaces(look), CUP.ringFoot);
   return [
-    {
-      key: poseKey("curios", index),
-      part: "prop",
-      fixture: -1,
-      mesh: b.build(),
-      axis: [0, 0, 0],
-      travel: 0,
-      pivot: [at[0], at[1] + CUP.ringFoot, at[2]],
-      rest: 1,
-      swing: 0,
-      bank: 0,
-    },
+    propMover(poseKey("curios", index), b.build(), [
+      at[0],
+      at[1] + CUP.ringFoot,
+      at[2],
+    ]),
   ];
 }
 

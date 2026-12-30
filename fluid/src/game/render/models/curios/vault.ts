@@ -25,7 +25,7 @@
  *   base with a red seal.
  * - The can is built in three pieces. The foot, the seam and the column
  *   stand still in the curio's own mesh, the column well inside the shut can.
- *   The can itself (`canShell`) is a mover, built shut, that turns and rises
+ *   The can itself (`canShell`) is a mover, built shut, that twists and rises
  *   (`canPoses`). What stands round the column (`rack`) reaches almost to the
  *   shell, too near to lie behind it unseen, so it is a mover of its own that
  *   is drawn only while the shell is off the foot.
@@ -33,7 +33,7 @@
  *   eye, so the undersides of its foot, its lip and its discs are left out.
  */
 
-import { CAN_S, CAN_TWIST_S } from "../../../world/propUse";
+import { CAN_S, CAN_TWIST_S } from "../../../timing";
 import type { Curio, CurioKind } from "../../../world/types";
 import { CELL } from "../../../world/units";
 import { createBuilder, type Surface } from "../../geometry";
@@ -43,6 +43,7 @@ import { REST_POSE, type MoverPose } from "../../parts";
 import {
   placedFrame,
   poseKey,
+  propMover,
   profileAlong,
   surfaces,
   yawed,
@@ -334,9 +335,15 @@ const SIDES = 16;
 const WALL_R = 0.0325;
 const WALL_FACE = WALL_R * Math.cos(Math.PI / SIDES);
 const WALL_HALF = WALL_R * Math.sin(Math.PI / SIDES);
+/**
+ * How far a side of the wall reaches over the next one. The stripes of two
+ * sides end at other heights on the edge between them, and sides that only
+ * met there let single pixels of what is behind the can through.
+ */
+const LAP = 0.0001;
 /** Where the closed can's lip starts: everything over the seam. */
 const CAN_FOOT = 0.0145;
-/** How far the open can stands higher, and how far it is turned, in radians: an eighth of a turn, two of its sides. */
+/** How far the open can stands higher, and how far it turns out of its seat before it rises, in radians: an eighth of a turn. */
 const RAISED = 0.07;
 const TWIST = Math.PI / 4;
 /** A stripe's height. Four of them climb once round, so red meets red and white meets white. */
@@ -379,8 +386,8 @@ export function canShell(kitAt: KitAt, s: Surfaces, from: Frame): void {
       const low = Math.max(h0, WALL_LOW);
       if (h1 - low < 1e-6) return;
       wall.panel(
-        -WALL_HALF,
-        WALL_HALF,
+        -WALL_HALF - LAP,
+        WALL_HALF + LAP,
         WALL_FACE,
         low,
         h1,
@@ -481,8 +488,7 @@ function rack(kitAt: KitAt, s: Surfaces, from: Frame): void {
     0,
     0,
     [
-      [BASE_R, CAN_FOOT],
-      [0.0319, 0.0156],
+      [0.0319, CAN_FOOT],
       [BASE_R, 0.0168],
     ],
     SIDES,
@@ -611,8 +617,7 @@ function canFoot(k: Kit, s: Surfaces): void {
 const foamCan: CurioRecipe = ({ kitAt, s, movers }) => {
   canFoot(kitAt(backOf(ORIGIN)), s);
   if (!movers) return;
-  const open = yawed(ORIGIN, 0, 0, -TWIST);
-  canShell(kitAt, s, { ...open, origin: [0, RAISED, 0] });
+  canShell(kitAt, s, { ...ORIGIN, origin: [0, RAISED, 0] });
   rack(kitAt, s, ORIGIN);
 };
 
@@ -624,20 +629,22 @@ const eased = (x: number): number => {
 
 /**
  * Where a can's shell and its inside are drawn when it is `open` (0 shut, 1
- * open, even in time): the shell turns first and rises then, and the inside
- * is there while the shell is off the foot. Shutting runs the same way back.
+ * open, even in time): the shell turns first, and turns back as it rises, so
+ * its front is the front at both ends. The inside is there while the shell is
+ * off the foot. Shutting runs the same way back.
  */
 export function canPoses(open: number): {
   shell: MoverPose;
   inside: MoverPose | null;
 } {
   const t = open * CAN_S;
-  const lift = RAISED * eased((t - CAN_TWIST_S) / (CAN_S - CAN_TWIST_S));
+  const rise = eased((t - CAN_TWIST_S) / (CAN_S - CAN_TWIST_S));
+  const lift = RAISED * rise;
   return {
     shell: {
       ...REST_POSE,
       offset: [0, lift, 0],
-      yaw: TWIST * eased(t / CAN_TWIST_S),
+      yaw: TWIST * eased(t / CAN_TWIST_S) * (1 - rise),
     },
     inside: lift > 0 ? REST_POSE : null,
   };
@@ -667,18 +674,7 @@ export function canMovers(curio: Curio, index: number, look: Look): Mover[] {
   ): Mover => {
     const b = createBuilder();
     build((f) => createKit(b, f), surfaces(look), frame);
-    return {
-      key,
-      part: "prop",
-      fixture: -1,
-      mesh: b.build(),
-      axis: [0, 0, 0],
-      travel: 0,
-      pivot: at,
-      rest,
-      swing: 0,
-      bank: 0,
-    };
+    return propMover(key, b.build(), at, { rest });
   };
   return [
     mover(poseKey("curios", index), 1, canShell),

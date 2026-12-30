@@ -55,6 +55,9 @@
  *   lid meets the wall, so opening again and `klaxon` off drop it as well.
  *   With `tones` the five tones play too, placed, and cut any still
  *   sounding, so that they start with the light dome's lamps.
+ * - **A foam can.** Its sound ends in a click when the can stops, so the next
+ *   press at a can drops the one before, and so does `can-gone`. Like the
+ *   hatch, a `room` cue leaves it.
  * - **A terminal's dial.** A `terminal` cue with `dial` plays the dial burst
  *   on the `modem` bus beside the beep, at most once per
  *   `DIAL_BURST_QUIET_MS` of the context's time.
@@ -189,6 +192,8 @@ export function createDirector(mixer: Mixer): Director {
   let klaxon: PlayingPatch | null = null;
   /** The thud of a lid that was shut, until it has sounded. */
   let thud: PlayingPatch | null = null;
+  /** The sound of a can that still moves, until its click has sounded. */
+  let can: PlayingPatch | null = null;
   /** When the last terminal's dial played, in context seconds. */
   let burstAt = -Infinity;
   /** The five tones while they sound (a jump's or an answer's). */
@@ -387,6 +392,30 @@ export function createDirector(mixer: Mixer): Director {
     thud = null;
   };
 
+  /** Drops the sound of a can that is still on its way to its click. */
+  const dropCan = () => {
+    can?.stop();
+    can = null;
+  };
+
+  /** A prop's sound; a can's takes the place of the one before it. */
+  const prop = (c: Extract<Cue, { kind: "prop" }>) => {
+    const at = { pan: c.pan, gain: c.gain };
+    const patch = propPatch(c.sound, c.travel);
+    if (c.sound !== "can-open" && c.sound !== "can-close") {
+      shot(patch, at);
+      return;
+    }
+    dropCan();
+    const playing: PlayingPatch | null = shot(patch, {
+      ...at,
+      onEnd: () => {
+        if (can === playing) can = null;
+      },
+    });
+    can = playing;
+  };
+
   /** Space at the escape hatch: its lid turned to open or to shut. */
   const escape = (c: Extract<Cue, { kind: "escape" }>) => {
     const at = { pan: c.pan, gain: c.gain };
@@ -453,7 +482,10 @@ export function createDirector(mixer: Mixer): Director {
         hover(c.on);
         return;
       case "prop":
-        shot(propPatch(c.sound), { pan: c.pan, gain: c.gain });
+        prop(c);
+        return;
+      case "can-gone":
+        dropCan();
         return;
       case "ride":
         ride(c.phase);
@@ -563,6 +595,7 @@ export function createDirector(mixer: Mixer): Director {
       alarming = false;
       klaxon = null;
       thud = null;
+      can = null;
       tones = null;
       dialing = null;
       wanted = null;
