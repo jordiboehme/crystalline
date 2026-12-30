@@ -35,14 +35,14 @@
  * - **Designer tower.** An off-white PC tower, 0.25 by 0.43 by 0.62 m: an
  *   ordinary box behind, and in front a flowing curved facade, drawn as a
  *   smooth curve, that bulges most low down and sweeps back towards the
- *   top. The drive slots and the floppy slot are set into the curve, each
- *   just proud of it at its own height. Below them a round power button in
- *   a dark collar with a green power light and an amber drive light beside
- *   it, and lower still a small dark display showing the clock speed
+ *   top. The front is moulded as the original's is: a tall door with a
+ *   scooped handle, a round lock, the maker's name (`MARKS.towerBadge`) on
+ *   a blue badge and the designer's signature squiggle (`SIGNATURE`) at
+ *   its top; under it a strip with a dark display showing the clock speed
  *   (`MARKS.towerClock`) in glowing red seven-segment digits (the font's
- *   own digits) next to a turbo button. Near the top a small badge plate
- *   carries the maker's name (`MARKS.towerBadge`) with the designer's
- *   signature squiggle (`SIGNATURE`) under it. The lights and the digits
+ *   own digits), two buttons with their lights and the round power
+ *   button; then a floppy drive with a hollow for a thumb, and ribs down
+ *   to the floor. The lights and the digits
  *   are steady `s.signal` lights; the bank is `steady`. Variant 1 stands
  *   a small white table beside it with a tube monitor in the tower's own
  *   plastic (`tubeMonitor`), whose glass shows the block map
@@ -662,11 +662,15 @@ export const CLOCK_RED: Rgb = [1.0, 0.15, 0.1];
 const POWER_GREEN: Rgb = [0.2, 1.0, 0.3];
 const DRIVE_AMBER: Rgb = [1.0, 0.6, 0.1];
 
-/** The badge's letters and signature. */
-export const BADGE_GREY: Rgb = [0.4, 0.4, 0.42];
+/** The badge's pale letters and the designer's dark signature. */
+export const BADGE_PALE: Rgb = [0.82, 0.84, 0.88];
+export const SIGNATURE_INK: Rgb = [0.22, 0.22, 0.24];
 
-/** The badge plate: a silvery grey. */
-const BADGE_PLATE: Rgb = [0.84, 0.84, 0.86];
+/** The badge plate: blue. */
+const BADGE_BLUE: Rgb = [0.1, 0.18, 0.52];
+
+/** The seams and hollows moulded in the plastic: its own white in shade. */
+const TOWER_SHADE: Rgb = [0.5, 0.49, 0.45];
 
 /** The box behind the facade, in metres. */
 const TOWER = { a: 0.125, back: -0.215, front: 0.13, top: 0.62 } as const;
@@ -678,8 +682,8 @@ const TOWER = { a: 0.125, back: -0.215, front: 0.13, top: 0.62 } as const;
 const FACADE: readonly (readonly [number, number])[] = [
   [0.13, 0],
   [0.19, 0.03],
-  [0.215, 0.14],
-  [0.205, 0.32],
+  [0.205, 0.14],
+  [0.199, 0.32],
   [0.18, 0.46],
   [0.15, 0.57],
   [0.13, 0.62],
@@ -735,32 +739,30 @@ const facadeOver = (h0: number, h1: number) =>
 /** How far a slot, the display and the badge stand out past the facade. */
 const PROUD = 0.002;
 
-/** The drive slots: width, height and middle height each; the floppy slot last. */
-const SLOTS: readonly (readonly [w: number, t: number, h: number])[] = [
-  [0.15, 0.012, 0.49],
-  [0.15, 0.012, 0.45],
-  [0.1, 0.006, 0.41],
-];
+/** The door over the drives: its half width and heights, its seam's width, and its scooped handle. */
+const DOOR = { a: 0.104, h0: 0.37, h1: 0.6, seam: 0.003 } as const;
+const HANDLE = { h: 0.525, half: 0.036, tall: 0.03 } as const;
 
-/**
- * The power button's centre, its radius and its dark collar's, and the
- * two lights beside it.
- */
-const POWER = { a: 0.02, h: 0.34, r: 0.013, collar: 0.018 } as const;
-const LIGHT = 0.006;
-const LIGHT_AS = [0.058, 0.078] as const;
+/** The door's round lock. */
+const LOCK = { a: -0.08, h: 0.51, r: 0.009 } as const;
 
-/** The display window and the digits' pixel size. */
-const DISPLAY = { a0: -0.07, a1: -0.01, h0: 0.25, h1: 0.29 } as const;
+/** The control strip under the door: the display at its left, two buttons, the power button at its right. */
+const DISPLAY = { a0: -0.095, a1: -0.035, h0: 0.31, h1: 0.35 } as const;
 const DIGIT_PX = 0.0055;
+const BUTTONS = [-0.012, 0.024] as const;
+const POWER = { a: 0.08, h: 0.33, r: 0.013, collar: 0.018 } as const;
+const LIGHT = 0.006;
 
-/** The turbo button beside the display. */
-const TURBO = { a0: 0.01, a1: 0.035, h0: 0.26, h1: 0.28 } as const;
+/** The floppy drive under the strip: its panel, its slot and the hollow for a thumb. */
+const FLOPPY = { a: 0.075, h0: 0.232, h1: 0.284, slot: 0.262 } as const;
 
-/** The badge plate, and the pixel sizes of the name and the signature. */
-const BADGE = { a: 0.065, h0: 0.53, h1: 0.57 } as const;
+/** The ribs of the lower front: how many, the lowest one's height and their step. */
+const RIBS = { count: 7, h: 0.03, step: 0.026, half: 0.1 } as const;
+
+/** The badge plate low on the door, and the pixel sizes of the name and the signature. */
+const BADGE = { a0: -0.096, a1: 0.016, h0: 0.462, h1: 0.487 } as const;
 const BADGE_PX = 0.0025;
-const SIGNATURE_PX = 0.0018;
+const SIGNATURE_PX = 0.0028;
 
 /** A box on the facade over `a0..a1` by `h0..h1`, from inside it to `PROUD` past its front there. */
 function onFacade(
@@ -1076,29 +1078,60 @@ function towerCase(
     white,
   );
   profileAlong(kitAt, at, SMOOTH_FACADE, -FACADE_HALF, FACADE_HALF, white);
-  for (const [w, t, h] of SLOTS)
-    onFacade(k, -w / 2, w / 2, h - t / 2, h + t / 2, dark);
-  // The power button, a short round stud in a dark collar, and its lights.
-  const pf = facadeOver(POWER.h - POWER.collar, POWER.h + POWER.collar);
+  const shaded = s.tinted(TOWER_SHADE);
+  const grey = s.tinted(BUTTON_GREY);
+  // The door: its seam, drawn up the curve in short pieces, and the lines
+  // of the control strip and the ribs under it.
+  const D = DOOR;
+  for (const h of [D.h0, D.h1, 0.296])
+    onFacade(k, -D.a, D.a, h - D.seam / 2, h + D.seam / 2, shaded);
+  const pieces = 6;
+  const tall = (D.h1 - D.h0) / pieces;
+  for (const a of [-D.a, D.a])
+    for (let i = 0; i < pieces; i++)
+      onFacade(
+        k,
+        a - D.seam / 2,
+        a + D.seam / 2,
+        D.h0 + i * tall,
+        D.h0 + (i + 1) * tall,
+        shaded,
+      );
+  // The scooped handle: a half round in shade under its dark hollow.
+  const scoop = (half: number, high: number) =>
+    Array.from({ length: 9 }, (_, i): [number, number] => {
+      const t = (Math.PI * i) / 8;
+      return [half * Math.cos(t), HANDLE.h + high * Math.sin(t)];
+    });
+  const hf = facadeAt(HANDLE.h);
+  k.extrude(scoop(HANDLE.half, HANDLE.tall), hf - 0.03, hf + PROUD, shaded);
   k.extrude(
-    discOutline(POWER.a, POWER.h, POWER.collar, 12),
-    pf - 0.005,
-    pf + PROUD,
+    scoop(HANDLE.half - 0.007, HANDLE.tall - 0.01),
+    hf - 0.02,
+    hf + 2 * PROUD,
     dark,
   );
-  k.extrude(
-    discOutline(POWER.a, POWER.h, POWER.r, 12),
-    pf,
-    pf + 0.008,
-    s.tinted(BUTTON_GREY),
-  );
-  LIGHT_AS.forEach((a, i) => {
-    onFacade(
-      k,
+  const round = (a: number, h: number, r0: number, d: number, sf: Surface) => {
+    const face = facadeOver(h - r0, h + r0);
+    k.extrude(discOutline(a, h, r0, 12), face - 0.01, face + d, sf);
+  };
+  round(LOCK.a, LOCK.h, LOCK.r, PROUD, shaded);
+  round(LOCK.a, LOCK.h, LOCK.r - 0.004, 2 * PROUD, dark);
+  // The power button, a short round stud in a dark collar.
+  round(POWER.a, POWER.h, POWER.collar, PROUD, dark);
+  round(POWER.a, POWER.h, POWER.r, 0.008, grey);
+  // The two buttons, each with its light over it.
+  BUTTONS.forEach((a, i) => {
+    onFacade(k, a - 0.015, a + 0.015, 0.31, 0.351, shaded);
+    round(a, 0.325, 0.011, 0.007, grey);
+    const lit = facadeOver(0.342, 0.348) + 2 * PROUD;
+    k.box(
       a - LIGHT / 2,
       a + LIGHT / 2,
-      POWER.h - LIGHT / 2,
-      POWER.h + LIGHT / 2,
+      lit - 0.01,
+      lit,
+      0.342,
+      0.348,
       s.signal(i === 0 ? POWER_GREEN : DRIVE_AMBER),
     );
   });
@@ -1124,41 +1157,88 @@ function towerCase(
     face + MARK_PROUD,
     (ch) => (ch === "#" ? red : null),
   );
-  onFacade(k, TURBO.a0, TURBO.a1, TURBO.h0, TURBO.h1, s.tinted(BUTTON_GREY));
-  // The badge plate near the top, the name on it and the signature under
-  // the name's right end.
-  const plate = onFacade(
-    k,
-    -BADGE.a,
-    BADGE.a,
-    BADGE.h0,
-    BADGE.h1,
-    s.tinted(BADGE_PLATE),
+  // The floppy drive: a panel in a shaded seam, the slot and its hollow.
+  const F = FLOPPY;
+  onFacade(k, -F.a, F.a, F.h0, F.h1, shaded);
+  const ff = facadeOver(F.h0, F.h1) + 2 * PROUD;
+  k.box(
+    -F.a + 0.004,
+    F.a - 0.004,
+    ff - 0.01,
+    ff,
+    F.h0 + 0.004,
+    F.h1 - 0.004,
+    white,
   );
+  k.box(
+    -0.06,
+    0.06,
+    ff - 0.01,
+    ff + PROUD,
+    F.slot - 0.003,
+    F.slot + 0.003,
+    dark,
+  );
+  k.extrude(
+    Array.from({ length: 7 }, (_, i): [number, number] => {
+      const t = Math.PI + (Math.PI * i) / 6;
+      return [0.026 * Math.cos(t), F.slot - 0.003 + 0.015 * Math.sin(t)];
+    }),
+    ff - 0.01,
+    ff + PROUD,
+    shaded,
+  );
+  // The ribs of the lower front: a dark gap under each lip.
+  for (let i = 0; i < RIBS.count; i++) {
+    const h = RIBS.h + i * RIBS.step;
+    const out = onFacade(k, -RIBS.half, RIBS.half, h, h + 0.013, shaded);
+    k.box(
+      -RIBS.half + 0.035,
+      RIBS.half - 0.035,
+      out - 0.01,
+      out + PROUD,
+      h + 0.002,
+      h + 0.011,
+      dark,
+    );
+    k.box(
+      -RIBS.half - 0.006,
+      RIBS.half + 0.006,
+      out - 0.012,
+      Math.min(out + 0.006, 0.215),
+      h + 0.013,
+      h + 0.019,
+      white,
+    );
+  }
+  // The badge on the door, the name on it, and the signature at the door's top.
+  const B = BADGE;
+  const plate = onFacade(k, B.a0, B.a1, B.h0, B.h1, s.tinted(BADGE_BLUE));
   const name = textRows(MARKS.towerBadge);
   const nw = (name[0]?.length ?? 0) * BADGE_PX;
-  const grey = s.tinted(BADGE_GREY);
-  const nameTop = BADGE.h1 - 0.005;
+  const pale = s.tinted(BADGE_PALE);
   pixelBoxes(
     k,
     name,
-    -nw / 2,
-    nameTop,
+    (B.a0 + B.a1) / 2 - nw / 2,
+    (B.h0 + B.h1) / 2 + (name.length * BADGE_PX) / 2,
     BADGE_PX,
     plate,
     plate + MARK_PROUD,
-    (ch) => (ch === "#" ? grey : null),
+    (ch) => (ch === "#" ? pale : null),
   );
-  const sw = (SIGNATURE[0]?.length ?? 0) * SIGNATURE_PX;
+  const ink = s.tinted(SIGNATURE_INK);
+  const top = 0.592;
+  const sf = facadeOver(top - SIGNATURE.length * SIGNATURE_PX, top);
   pixelBoxes(
     k,
     SIGNATURE,
-    nw / 2 - sw,
-    nameTop - name.length * BADGE_PX - 0.003,
+    -0.095,
+    top,
     SIGNATURE_PX,
-    plate,
-    plate + MARK_PROUD,
-    (ch) => (ch === "#" ? grey : null),
+    sf - 0.01,
+    sf + MARK_PROUD,
+    (ch) => (ch === "#" ? ink : null),
   );
 }
 

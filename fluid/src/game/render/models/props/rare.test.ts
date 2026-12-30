@@ -21,7 +21,8 @@ import { pixelRuns, textRows } from "../heroes/pixels";
 import { MARKS, SIGNATURE } from "../marks";
 import { buildProp } from "./index";
 import {
-  BADGE_GREY,
+  BADGE_PALE,
+  SIGNATURE_INK,
   CAPTION_WHITE,
   CLOCK_RED,
   CONTROL_GREY,
@@ -163,12 +164,12 @@ describe("the rare props' models", () => {
     );
     expect(red).toHaveLength(pixelRuns(textRows(MARKS.towerClock)).length);
     for (const p of red) expect(span(local(p), 2).hi).toBeLessThan(0.4);
-    const badge = parts.filter((p) => p.tint?.join() === BADGE_GREY.join());
-    expect(badge).toHaveLength(
-      pixelRuns(textRows(MARKS.towerBadge)).length +
-        pixelRuns(SIGNATURE).length,
-    );
-    for (const p of badge) expect(span(local(p), 2).lo).toBeGreaterThan(0.45);
+    const badge = parts.filter((p) => p.tint?.join() === BADGE_PALE.join());
+    expect(badge).toHaveLength(pixelRuns(textRows(MARKS.towerBadge)).length);
+    const signed = parts.filter((p) => p.tint?.join() === SIGNATURE_INK.join());
+    expect(signed).toHaveLength(pixelRuns(SIGNATURE).length);
+    for (const p of [...badge, ...signed])
+      expect(span(local(p), 2).lo).toBeGreaterThan(0.45);
   });
 
   it("curves the tower's front out from the box behind it", () => {
@@ -259,7 +260,7 @@ describe("the rare props' models", () => {
       beside.filter((p) => p.tint?.join() === CONTROL_GREY.join()),
     ).toHaveLength(5);
     expect(
-      beside.filter((p) => p.tint?.join() === BADGE_GREY.join()),
+      beside.filter((p) => p.tint?.join() === BADGE_PALE.join()),
     ).toHaveLength(0);
   });
 });
