@@ -341,6 +341,29 @@ function at(profile: readonly DH[], i: number): DH {
 }
 
 /**
+ * An outline drawn in by `by` metres on all its edges: each edge moves
+ * along its normal and the corners are where the moved edges meet. For a
+ * counter-clockwise outline whose edges are longer than twice `by`.
+ */
+function drawnIn(outline: readonly DH[], by: number): DH[] {
+  const n = outline.length;
+  const edges = outline.map((p, i) => {
+    const q = at(outline, (i + 1) % n);
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len] as const;
+    return { p: [p[0] - by * u[1], p[1] + by * u[0]] as const, u };
+  });
+  return edges.map(({ p, u }, i): DH => {
+    const before = edges[(i + n - 1) % n] ?? { p, u };
+    const v = before.u;
+    const t =
+      ((p[0] - before.p[0]) * u[1] - (p[1] - before.p[1]) * u[0]) /
+      (v[0] * u[1] - v[1] * u[0]);
+    return [before.p[0] + t * v[0], before.p[1] + t * v[1]];
+  });
+}
+
+/**
  * A side profile with its screen stood upright: the points `[screen.d,
  * screen.h0]` and `[screen.d, screen.h1]` inserted after point
  * `afterIndex` (the slope's foot), so the slope between them becomes a
@@ -516,6 +539,14 @@ const blockArt: SideArt = (game, s) => {
   const cell = 0.085;
   const gap = 0.006;
   const rows = [
+    "aa....",
+    ".aa...",
+    "......",
+    "......",
+    ".ss...",
+    ".s....",
+    ".s....",
+    "......",
     "..a...",
     ".aaa..",
     "......",
@@ -529,7 +560,7 @@ const blockArt: SideArt = (game, s) => {
   return runsOf(rows)
     .filter((r) => r.ch !== ".")
     .map((r) => {
-      const h1 = 0.22 + (rows.length - r.row) * cell;
+      const h1 = 0.18 + (rows.length - r.row) * cell;
       return {
         outline: rect(
           0.08 + r.col * cell + gap,
@@ -544,7 +575,7 @@ const blockArt: SideArt = (game, s) => {
 };
 
 /**
- * ROCK RAIN's side art: three rock outlines, each a white rock (layer 0)
+ * ROCK RAIN's side art: rocks of all sizes, each a white rock (layer 0)
  * with an amber one a little smaller on it (layer 1), so only the white
  * rim shows.
  */
@@ -557,6 +588,11 @@ const rockArt: SideArt = (game, s) => {
       [0.5, 0.55, 0.16],
       [0.22, 0.95, 0.1],
       [0.27, 1.32, 0.08],
+      [0.17, 0.32, 0.11],
+      [0.6, 0.22, 0.07],
+      [0.42, 0.86, 0.05],
+      [0.14, 1.64, 0.09],
+      [0.4, 1.72, 0.06],
     ] as const
   ).flatMap(([d, h, r]) => [
     { outline: rockOutline(d, h, r, 7, wobble, 0.3), surface: rim, lift: 0 },
@@ -572,7 +608,8 @@ const rockArt: SideArt = (game, s) => {
  * MAZE HUNT's side art: maze lines in the body's black on a grid of 5 cm
  * from (d 0.1, h 0.2), the horizontal lines in layer 0 and the vertical
  * ones in layer 1 so a corner or a junction never stacks two faces at one
- * depth, and the yellow chaser in the middle.
+ * depth, and the yellow chaser in the middle; over the maze it climbs again,
+ * its mouth open to a row of dots.
  */
 const mazeArt: SideArt = (game, s) => {
   const step = 0.05;
@@ -614,6 +651,22 @@ const mazeArt: SideArt = (game, s) => {
       surface: s.tinted(game.accent),
       lift: 0,
     },
+    {
+      outline: [
+        [0.24, 1.17],
+        ...Array.from({ length: 13 }, (_, i): DH => {
+          const t = Math.PI * (3 / 4 + (3 / 2) * (i / 12));
+          return [0.24 + 0.11 * Math.cos(t), 1.17 + 0.11 * Math.sin(t)];
+        }),
+      ],
+      surface: s.tinted(game.accent),
+      lift: 0,
+    },
+    ...[1.32, 1.44, 1.56, 1.68, 1.8].map((h): ArtPiece => ({
+      outline: discOutline(0.24, h, h > 1.75 ? 0.035 : 0.018, 8),
+      surface: s.tinted(PIXEL_WHITE),
+      lift: 0,
+    })),
   ];
 };
 
@@ -640,31 +693,34 @@ const ARCADE_PROFILE: readonly DH[] = [
 /**
  * The arcade cabinet, backed against its wall, one game per variant
  * (`ARCADE_GAMES`), built on `cabinet`:
- * - The body in the game's body colour over `a` -0.36 to 0.36: an upright
+ * - The body in the game's body colour over `a` -0.35 to 0.35: an upright
  *   front to the control deck (h 0.86), the deck sloping back up, the
  *   screen slope, the marquee's upright face (d 0.56, h 1.6 to 1.9) and the
  *   top. Over the screen's width (`a` +-0.33) the slope stands upright at
  *   d 0.45 from h 1.08 to 1.5.
- * - Side panels from `a` +-0.36 out to two `DECAL_LIFT` inside the
- *   footprint's edge, in the game's side colour, with its side art
+ * - Side panels from `a` +-0.35, their edges in the accent colour all
+ *   round and their outer faces in the game's side colour, with its art
  *   (`SIDE_ART`) in the last two decal layers, so the art ends on the
  *   footprint's edge rather than past it.
  * - The screen: the title card (`textRows(title)`, groups 0 to 3) in the
  *   band h 1.33 to 1.47 and the demo (groups 4 to 7) in h 1.10 to 1.30, in
  *   the swap bank.
  * - The marquee (h 1.62 to 1.86, on the upright face at d 0.56): a steady
- *   `s.signal` glow in the accent colour with the title in dark lit
- *   pixels on it.
+ *   `s.signal` glow in a softened accent colour with the title in dark
+ *   pixels on it, between two metal strips.
  * - On the deck plate a joystick (a metal shaft and a ball in the accent
- *   colour) and three accent buttons; under the deck a coin door (a dark
- *   box at h 0.45) with two small steady orange slots.
+ *   colour), three accent buttons and two small white start buttons;
+ *   under the deck two bands in the game's colours, a framed coin door
+ *   with two small steady orange slots over their flaps, and a metal kick
+ *   plate.
  */
 const arcadeCabinet: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw } = heroHalf(kind, variant);
   const game = ARCADE_GAMES[variant];
   if (!game) throw new Error(`arcade: no game for variant ${String(variant)}`);
   const accent = s.tinted(game.accent);
-  const sideOut = hw - 2 * DECAL_LIFT;
+  const sideOut = hw - 3 * DECAL_LIFT;
+  const side = s.tinted(game.side);
   const parts = cabinet(
     k,
     kitAt,
@@ -677,18 +733,27 @@ const arcadeCabinet: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
       screenHalf: 0.33,
       glassHalf: 0.3,
       glassInset: 0.015,
-      bodyHalf: hw - 0.04,
+      bodyHalf: hw - 0.05,
       sideOut,
       plateHalf: 0.3,
     },
     s.tinted(game.body),
-    s.tinted(game.side),
+    accent,
   );
-  for (const side of [1, -1] as const)
+  for (const way of [1, -1] as const) {
+    sideShape(
+      kitAt,
+      way,
+      drawnIn(ARCADE_PROFILE, 0.016),
+      sideOut,
+      sideOut + DECAL_LIFT,
+      side,
+    );
     for (const { outline, surface, lift } of SIDE_ART[game.title](game, s)) {
-      const out0 = sideOut + lift * DECAL_LIFT;
-      sideShape(kitAt, side, outline, out0, out0 + DECAL_LIFT, surface);
+      const out0 = sideOut + (1 + lift) * DECAL_LIFT;
+      sideShape(kitAt, way, outline, out0, out0 + DECAL_LIFT, surface);
     }
+  }
   blinkPicture(
     k,
     s,
@@ -714,7 +779,24 @@ const arcadeCabinet: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   );
   // The marquee.
   const md = at(ARCADE_PROFILE, 6)[0];
-  k.panel(-0.34, 0.34, md + DECAL_LIFT, 1.62, 1.86, s.signal(game.accent));
+  k.panel(
+    -0.34,
+    0.34,
+    md + DECAL_LIFT,
+    1.62,
+    1.86,
+    s.signal(shade(game.accent, 0.66)),
+  );
+  for (const h of [1.61, 1.87])
+    k.box(
+      -0.34,
+      0.34,
+      md - 0.01,
+      md + 2 * DECAL_LIFT,
+      h - 0.008,
+      h + 0.008,
+      s.metal,
+    );
   const title = textRows(game.title);
   const m = fit(title, -0.31, 0.31, 1.66, 1.82);
   const ink = s.tinted(MARQUEE_INK);
@@ -740,19 +822,40 @@ const arcadeCabinet: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   );
   for (const a of [0.04, 0.12, 0.2])
     onDeck(k, parts, a, t, 0.024, 0.012, 8, accent);
-  // The coin door with its two slots.
+  // The two start buttons at the back of the deck.
+  for (const a of [-0.24, 0.27])
+    onDeck(k, parts, a, 0.72, 0.014, 0.01, 8, s.tinted(PIXEL_WHITE));
+  // The front: two bands in the game's colours, the coin door with its
+  // slots and their return flaps, and a metal kick plate.
   const front = at(ARCADE_PROFILE, 1)[0];
-  k.box(-0.12, 0.12, front, front + 0.02, 0.3, 0.6, s.dark);
-  for (const a of [-0.05, 0.05])
+  for (const [h, tall, band] of [
+    [0.74, 0.05, accent],
+    [0.685, 0.03, side],
+  ] as const)
+    k.box(-0.34, 0.34, front - 0.01, front + DECAL_LIFT, h, h + tall, band);
+  k.box(-0.34, 0.34, front - 0.01, front + DECAL_LIFT, 0.012, 0.09, s.metal);
+  k.box(-0.15, 0.15, front - 0.01, front + DECAL_LIFT, 0.2, 0.62, s.metal);
+  k.box(-0.135, 0.135, front, front + 2 * DECAL_LIFT, 0.215, 0.605, s.dark);
+  for (const a of [-0.06, 0.06]) {
     k.box(
       a - 0.012,
       a + 0.012,
-      front + 0.02,
-      front + 0.02 + DECAL_LIFT,
-      0.47,
-      0.53,
+      front + DECAL_LIFT,
+      front + 3 * DECAL_LIFT,
+      0.49,
+      0.55,
       s.signal(COIN_ORANGE),
     );
+    k.box(
+      a - 0.035,
+      a + 0.035,
+      front + DECAL_LIFT,
+      front + 3 * DECAL_LIFT,
+      0.27,
+      0.35,
+      s.metal,
+    );
+  }
 };
 
 /**
@@ -832,29 +935,6 @@ const BUTTON_PANELS: readonly {
 
 /** The marquee's place on the hood's face: the title's box, `a` half width and `u` range, and its two lines. */
 const HOOD_TITLE = { u0: 0.2, u1: 0.8, half: 0.4 } as const;
-
-/**
- * An outline drawn in by `by` metres on all its edges: each edge moves
- * along its normal and the corners are where the moved edges meet. For a
- * counter-clockwise outline whose edges are longer than twice `by`.
- */
-function drawnIn(outline: readonly DH[], by: number): DH[] {
-  const n = outline.length;
-  const edges = outline.map((p, i) => {
-    const q = at(outline, (i + 1) % n);
-    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    const u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len] as const;
-    return { p: [p[0] - by * u[1], p[1] + by * u[0]] as const, u };
-  });
-  return edges.map(({ p, u }, i): DH => {
-    const before = edges[(i + n - 1) % n] ?? { p, u };
-    const v = before.u;
-    const t =
-      ((p[0] - before.p[0]) * u[1] - (p[1] - before.p[1]) * u[0]) /
-      (v[0] * u[1] - v[1] * u[0]);
-    return [before.p[0] + t * v[0], before.p[1] + t * v[1]];
-  });
-}
 
 /**
  * Lays `rows` of a pixel text on a sloped face of a side profile, as the
