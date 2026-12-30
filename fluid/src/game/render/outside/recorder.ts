@@ -1,6 +1,7 @@
 /**
- * Test support for the views outside: a canvas context that writes down
- * what is called on it, and one that really paints, since jsdom has none.
+ * Test support for the views outside and the live screens: a canvas context
+ * that writes down what is called on it, one that really paints, since jsdom
+ * has none, and the check that finds a picture that flashes.
  *
  * `paintingContext` knows the calls the views use (`brush.ts`): filled
  * rectangles and filled paths of lines and ellipses, moves, turns, scales
@@ -46,9 +47,15 @@ function rgb(colour: string): [number, number, number] {
   ];
 }
 
-/** A context that paints, one sample every `step` pixels each way. */
-export function paintingContext(step = 1): { ctx: Ctx; pixels: Uint8Array } {
-  const n = Math.floor(SIDE / step);
+/**
+ * A context that paints on a canvas of `side` pixels, one sample every `step`
+ * pixels each way.
+ */
+export function paintingContext(
+  step = 1,
+  side = SIDE,
+): { ctx: Ctx; pixels: Uint8Array } {
+  const n = Math.floor(side / step);
   const pixels = new Uint8Array(n * n * 3);
   type Matrix = [number, number, number, number, number, number];
   let m: Matrix = [1, 0, 0, 1, 0, 0];
@@ -164,4 +171,74 @@ export function paintingContext(step = 1): { ctx: Ctx; pixels: Uint8Array } {
     },
   }) as unknown as Ctx;
   return { ctx, pixels };
+}
+
+/** A sample counts as changed from a tenth of the full range, in any colour. */
+const SEEN = 26;
+
+/**
+ * The share of the samples that differ between two square pictures. With
+ * `round` only those inside the circle count: the corners of the square are
+ * outside the hatch's bore, so nobody sees them.
+ */
+export function changed(a: Uint8Array, b: Uint8Array, round = false): number {
+  const side = Math.round(Math.sqrt(a.length / 3));
+  let n = 0;
+  let seen = 0;
+  for (let i = 0; i < a.length; i += 3) {
+    const x = ((i / 3) % side) + 0.5 - side / 2;
+    const y = Math.floor(i / 3 / side) + 0.5 - side / 2;
+    if (round && x * x + y * y > (side / 2) ** 2) continue;
+    seen++;
+    if (
+      Math.abs(a[i]! - b[i]!) >= SEEN ||
+      Math.abs(a[i + 1]! - b[i + 1]!) >= SEEN ||
+      Math.abs(a[i + 2]! - b[i + 2]!) >= SEEN
+    )
+      n++;
+  }
+  return n / seen;
+}
+
+/**
+ * The most jumps of more than a quarter of the picture within one second, over
+ * `frames` pictures of which `fps` are shown a second.
+ */
+export function jumpsPerSecond(
+  frame: (i: number) => Uint8Array,
+  frames: number,
+  fps: number,
+  round = false,
+): number {
+  const jumps: number[] = [];
+  let before = frame(0);
+  for (let i = 1; i < frames; i++) {
+    const next = frame(i);
+    if (changed(before, next, round) > 0.25) jumps.push(i);
+    before = next;
+  }
+  return Math.max(
+    0,
+    ...jumps.map((i) => jumps.filter((j) => j >= i && j < i + fps).length),
+  );
+}
+
+/**
+ * The mean colour of every block of `block` by `block` pixels of a picture
+ * `side` pixels wide, row by row.
+ */
+export function blockMeans(
+  pixels: Uint8Array,
+  side: number,
+  block: number,
+): Uint8Array {
+  const wide = side / block;
+  const sums = new Float64Array(wide * wide * 3);
+  for (let y = 0; y < side; y++)
+    for (let x = 0; x < side; x++) {
+      const to = Math.floor(y / block) * wide + Math.floor(x / block);
+      for (let c = 0; c < 3; c++)
+        sums[3 * to + c]! += pixels[3 * (y * side + x) + c]!;
+    }
+  return Uint8Array.from(sums, (sum) => Math.round(sum / block ** 2));
 }

@@ -16,6 +16,7 @@ import { FLASH_TINT } from "./flash";
 import { layerPlan } from "./layers";
 import { stillAt } from "./outside";
 import { createRenderer } from "./renderer";
+import { NO_SCREEN_STATE, screenStillAt, type ScreenState } from "./screens";
 import { contactShadows } from "./shadows";
 
 /** Every picture outside that was asked for: the view, its time, its words. */
@@ -24,12 +25,21 @@ const outside = vi.hoisted(() => ({
   pixels: new Uint8Array(256 * 256 * 4),
 }));
 
+/** Every picture of a live screen that was asked for. */
+const live = vi.hoisted(() => ({
+  asked: [] as { id: string; t: number; line: boolean }[],
+}));
+
 vi.mock("./text", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./text")>()),
   drawPictogramLayer: () => new Uint8Array(0),
   drawTextLayers: () => [],
   outsidePainter: () => (id: string, t: number, lines: readonly string[]) => {
     outside.asked.push({ id, t, lines });
+    return outside.pixels;
+  },
+  screenPainter: () => (id: string, t: number, state: { line: boolean }) => {
+    live.asked.push({ id, t, line: state.line });
     return outside.pixels;
   },
 }));
@@ -179,7 +189,7 @@ describe("the escape hatch's light", () => {
         new Map([[ESCAPE_KEY, open]]),
         new Map(),
         new Float32Array(BLINK_CHANNELS),
-        { poses: new Map(), flash: 0, still },
+        { poses: new Map(), flash: 0, still, screen: NO_SCREEN_STATE },
       );
       return {
         drawn: gains.length,
@@ -225,7 +235,7 @@ describe("the flash", () => {
         new Map(),
         new Map(),
         new Float32Array(BLINK_CHANNELS),
-        { poses: new Map(), flash, still: false },
+        { poses: new Map(), flash, still: false, screen: NO_SCREEN_STATE },
       );
     return { draw, sent };
   };
@@ -246,12 +256,13 @@ describe("the flash", () => {
 });
 
 describe("the view behind the escape hatch", () => {
-  /** The gallery with view `id` behind its hatch. */
+  /** The gallery with view `id` behind its hatch, without its live screen. */
   const roomWith = (id: OutsideId): RoomSpec => {
     const room = galleryRoom();
     if (room.escape === undefined) throw new Error("no hatch");
     return {
       ...room,
+      props: [],
       escape: { ...room.escape, outside: OUTSIDE_IDS.indexOf(id) },
     };
   };
@@ -284,7 +295,7 @@ describe("the view behind the escape hatch", () => {
         new Map(open === null ? [] : [[ESCAPE_KEY, open]]),
         new Map(),
         new Float32Array(BLINK_CHANNELS),
-        { poses: new Map(), flash: 0, still },
+        { poses: new Map(), flash: 0, still, screen: NO_SCREEN_STATE },
       );
       return outside.asked.slice(before);
     };
@@ -369,5 +380,127 @@ describe("the view behind the escape hatch", () => {
       draw(1, 1);
     }).not.toThrow();
     expect(outside.asked).toEqual([]);
+  });
+});
+
+describe("the live screens", () => {
+  /** The gallery's room with the screens of `ids` in it and no other. */
+  const roomWith = (...ids: ("defrag" | "snow")[]): RoomSpec => {
+    const room = galleryRoom();
+    return {
+      ...room,
+      props: ids.includes("defrag") ? room.props : [],
+      heroes: ids.includes("snow") ? hall.heroes : [],
+    };
+  };
+
+  /** A renderer in `room` that writes down which layers get new pixels. */
+  const watching = (room: RoomSpec) => {
+    const { gl } = loggingGl();
+    const layers: number[] = [];
+    const answers: Record<string, unknown> = {
+      checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+      texSubImage3D: (...args: unknown[]) => {
+        if (args[1] === 0) layers.push(args[4] as number);
+      },
+    };
+    const spy = new Proxy(gl, {
+      get: (target, name): unknown =>
+        answers[name as string] ?? Reflect.get(target, name),
+    });
+    const renderer = createRenderer(spy, { color: "rgba8", maxLayers: 256 });
+    renderer.setRoom(room);
+    renderer.resize(320, 200);
+    layers.length = 0;
+    live.asked.length = 0;
+    const draw = (
+      seconds: number,
+      { still = false, line = false }: { still?: boolean; line?: boolean } = {},
+    ) => {
+      const before = live.asked.length;
+      const screen: ScreenState = { line };
+      renderer.draw(
+        { eye: [2, 1.6, 2], yaw: 0, pitch: 0 },
+        new Float32Array(room.lights.length),
+        seconds,
+        new Map(),
+        new Map(),
+        new Float32Array(BLINK_CHANNELS),
+        { poses: new Map(), flash: 0, still, screen },
+      );
+      return live.asked.slice(before);
+    };
+    return { renderer, draw, layers };
+  };
+
+  const count = (id: string) => live.asked.filter((a) => a.id === id).length;
+
+  it("upload nothing in a room without one", () => {
+    // Mutation caught: a picture painted for every room.
+    const { draw, layers } = watching(roomWith());
+    for (let i = 0; i < 120; i++) draw(i / 60, { line: i > 60 });
+    expect(live.asked).toEqual([]);
+    expect(layers).toEqual([]);
+  });
+
+  it.each([0, 1000, 86_400])(
+    "upload 12 pictures of snow and 4 of the block map a second, each into its own layer (from %i s)",
+    (from) => {
+      // Mutation caught: a picture for every frame, one rate for both, a
+      // twelfth that falls short by a hair, the layers swapped.
+      const room = roomWith("defrag", "snow");
+      const { draw, layers } = watching(room);
+      for (let i = 0; i < 60; i++) draw(from + i / 60);
+      expect(count("snow")).toBe(12);
+      expect(count("defrag")).toBe(4);
+      const plan = layerPlan(room);
+      expect(layers).toEqual(
+        live.asked.map((a) => plan.lookup(`screen:${a.id}`).layer),
+      );
+      const times = live.asked.filter((a) => a.id === "defrag").map((a) => a.t);
+      expect(times).toEqual([0, 0.25, 0.5, 0.75].map((t) => from + t));
+    },
+  );
+
+  it("are painted once with reduced motion, and again only when the line comes or goes", () => {
+    // Mutation caught: `still` ignored, the line not looked at, or a picture
+    // that moves on when the line flips.
+    const { draw } = watching(roomWith("snow"));
+    const at = { id: "snow", t: screenStillAt("snow") };
+    for (let i = 0; i < 60; i++) draw(i / 60, { still: true });
+    expect(live.asked).toEqual([{ ...at, line: false }]);
+    for (let i = 60; i < 120; i++) draw(i / 60, { still: true, line: true });
+    expect(live.asked).toEqual([
+      { ...at, line: false },
+      { ...at, line: true },
+    ]);
+    expect(draw(3, { still: true })).toEqual([{ ...at, line: false }]);
+  });
+
+  it("show the line at once, between two pictures", () => {
+    // Mutation caught: the line held back until the next twelfth.
+    const { draw } = watching(roomWith("snow"));
+    draw(1);
+    expect(draw(1.01, { line: true })).toEqual([
+      { id: "snow", t: 1, line: true },
+    ]);
+    expect(draw(1.02, { line: true })).toEqual([]);
+  });
+
+  it("are painted again on the new textures, and never for a room that was left", () => {
+    // Mutation caught: a pane left empty by `setRoom`, for good when still,
+    // or the old room's layer written in the new one's array.
+    for (const still of [false, true]) {
+      const room = roomWith("defrag");
+      const { renderer, draw } = watching(room);
+      expect(draw(1, { still })).toHaveLength(1);
+      expect(draw(1.01, { still })).toHaveLength(0);
+      renderer.setRoom({ ...room });
+      expect(draw(1.02, { still })).toHaveLength(1);
+      renderer.setRoom(roomWith());
+      expect(draw(2, { still })).toEqual([]);
+      renderer.dispose();
+      expect(draw(3, { still })).toEqual([]);
+    }
   });
 });

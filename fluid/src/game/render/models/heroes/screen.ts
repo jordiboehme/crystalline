@@ -4,7 +4,17 @@
  */
 
 import type { HeroKind } from "../../../world/types";
+import type { ScreenPane } from "../../screens/place";
 import { heroBlockout, type HeroRecipe } from "./common";
+
+/** The tube's glass, left of the middle as seen from in front. */
+export const SNOW_PANE: ScreenPane = {
+  a0: -0.37,
+  a1: 0.13,
+  h0: 0.6,
+  h1: 0.98,
+  d: 0.6,
+};
 
 /** This file's recipes. */
 export const SCREEN_RECIPES = {

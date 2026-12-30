@@ -16,9 +16,11 @@
  * request into the row the plan gave it, so a label always lands on the
  * quad it was drawn for.
  *
- * A room with an escape hatch has one layer more, the last: the view behind
- * the hatch (`outside`), which holds a picture and no text. The renderer
- * fills it while the hatch is open (`render/outside/`).
+ * A room with an escape hatch has one layer more, after all words: the view
+ * behind the hatch (`outside`), which holds a picture and no text. The
+ * renderer fills it while the hatch is open (`render/outside/`). A room with
+ * live screens has one more for each, the last ones (`live`), which the
+ * renderer fills all the time (`render/screens/`).
  *
  * Every layer is square; a quad is not. A whole layer is drawn stretched
  * vertically by its quad's aspect and the quad squeezes it back. A label
@@ -29,6 +31,7 @@
 import { LIFT_LINES, moreLine } from "../world/lifts";
 import type { Fixture, RoomSpec } from "../world/types";
 import { handleOf } from "./handles";
+import { screenCarriers } from "./screens/carriers";
 
 /**
  * The procedural layers, made once at start and shared by every room. Their
@@ -97,7 +100,8 @@ export const ROW_INSET = 0.5;
  * instead of a terminal's nine; its quad in `models/lift.ts` takes its
  * width from this aspect. `outside` is the view behind the escape hatch,
  * which is no text: its request has no lines and its layer is square on a
- * square pane.
+ * square pane. `live` is a live screen, no text either, on the glass of a
+ * tube, four to three (`ScreenPane` in `screens/place.ts`).
  */
 export const ASPECT = {
   screen: 1.25,
@@ -108,6 +112,7 @@ export const ASPECT = {
   panel: 0.8,
   station: 1.6,
   outside: 1,
+  live: 4 / 3,
 } as const;
 
 /** The kinds of request, which set its aspect and its drawing style. */
@@ -126,11 +131,12 @@ export const KEY_MARK = "\u0001";
  * One piece of text to draw: a stable key naming the quad it belongs to
  * (`placard`, `terminal:<i>`, `door:<i>`, `portal:<i>`, `hatch:<i>`,
  * `tag:<i>`, `poster:<i>`, `lift:<i>`, `screen:<i>`, `exit:<i>` with `i`
- * the fixture's index in `room.fixtures`, and `outside`), the kind of
+ * the fixture's index in `room.fixtures`, `outside`, and a live screen's
+ * `screen:defrag` and `screen:snow`), the kind of
  * quad, which sets its aspect and style, the lines to draw, and for a label
  * (`label` or `hatch`) its row within its layer; a whole-layer request
- * (`screen`, `placard`, `poster`, `panel`, `station`, `outside`) has `row`
- * null.
+ * (`screen`, `placard`, `poster`, `panel`, `station`, `outside`, `live`)
+ * has `row` null.
  */
 export interface TextRequest {
   key: string;
@@ -164,6 +170,14 @@ function isLabel(kind: TextKind): boolean {
 }
 
 /**
+ * True for the kinds that are a picture and no words: the renderer paints
+ * them itself, and their layers come after all the words'.
+ */
+export function isPicture(kind: TextKind): kind is "outside" | "live" {
+  return kind === "outside" || kind === "live";
+}
+
+/**
  * The text a room needs, in plan order: the placard first, then the
  * fixtures in `room.fixtures` order - a terminal gives a screen with its
  * heading on the first line (and its handle line, when it shows one, as
@@ -174,7 +188,8 @@ function isLabel(kind: TextKind): boolean {
  * and a station screen a `station` of its lines, the key mark in front of
  * each line `keys` names. Labels and hatch labels are numbered in this
  * order, the `n`th taking row `n % LABEL_ROWS`; whole-layer requests have
- * no row. The view behind an escape hatch comes last.
+ * no row. The view behind an escape hatch comes after them, and the live
+ * screens (`screenCarriers`) come last.
  */
 export function textRequests(room: RoomSpec): TextRequest[] {
   const out: Omit<TextRequest, "row">[] = [];
@@ -240,6 +255,8 @@ export function textRequests(room: RoomSpec): TextRequest[] {
   });
   if (room.escape !== undefined)
     out.push({ key: "outside", kind: "outside", lines: [] });
+  for (const { key } of screenCarriers(room))
+    out.push({ key, kind: "live", lines: [] });
   let labels = 0;
   return out.map((r) => ({
     ...r,
@@ -267,21 +284,22 @@ function liftLines(lift: Extract<Fixture, { kind: "lift" }>): string[] {
  * The layer plan of a room: the whole-layer requests take one layer each
  * from `TEXT_BASE` in `textRequests` order, and the labels fill the layers
  * after them, six to a layer in the same order. The view behind an escape
- * hatch takes a layer after all of these, so a hatch moves no other slot.
- * See `LayerPlan`.
+ * hatch takes a layer after all of these and each live screen one after
+ * that, so neither moves another slot. See `LayerPlan`.
  */
 export function layerPlan(room: RoomSpec): LayerPlan {
   const text = textRequests(room);
-  const views = text.filter((r) => r.kind === "outside").length;
-  const wholes = text.filter((r) => r.row === null).length - views;
-  const labels = text.length - wholes - views;
+  const pictures = text.filter((r) => isPicture(r.kind)).length;
+  const wholes = text.filter((r) => r.row === null).length - pictures;
+  const labels = text.length - wholes - pictures;
   const words = TEXT_BASE + wholes + Math.ceil(labels / LABEL_ROWS);
   const slots = new Map<string, { layer: number; v0: number; v1: number }>();
   let whole = 0;
   let label = 0;
+  let picture = 0;
   for (const r of text) {
-    if (r.kind === "outside") {
-      slots.set(r.key, { layer: words, v0: 0, v1: 1 });
+    if (isPicture(r.kind)) {
+      slots.set(r.key, { layer: words + picture++, v0: 0, v1: 1 });
     } else if (r.row === null) {
       slots.set(r.key, { layer: TEXT_BASE + whole++, v0: 0, v1: 1 });
     } else {
@@ -294,7 +312,7 @@ export function layerPlan(room: RoomSpec): LayerPlan {
     }
   }
   return {
-    count: words + views,
+    count: words + pictures,
     text,
     lookup(key) {
       const slot = slots.get(key);

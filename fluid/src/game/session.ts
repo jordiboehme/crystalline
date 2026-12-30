@@ -334,6 +334,7 @@ import {
   type FrameExtras,
   type Renderer,
 } from "./render/renderer";
+import { NO_SCREEN_STATE } from "./render/screens";
 import {
   boxEntry,
   boxFocus,
@@ -793,7 +794,12 @@ const USE_KEY = "Space";
 const COMMAND_KEYS = [USE_KEY, "KeyF", "KeyI", "KeyM", "KeyN"] as const;
 
 /** A frame's extras in a room nobody touched: every prop at rest, no flash. */
-const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0, still: false };
+const UNTOUCHED: FrameExtras = {
+  poses: new Map(),
+  flash: 0,
+  still: false,
+  screen: NO_SCREEN_STATE,
+};
 
 /** The same with reduced motion. */
 const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
@@ -1422,7 +1428,7 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
-    return { poses, flash: glow, still };
+    return { poses, flash: glow, still, screen: NO_SCREEN_STATE };
   };
 
   /**

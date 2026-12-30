@@ -1649,7 +1649,12 @@ describe("the frame's extras", () => {
     start({ client: null }).showCanned(CANNED_BRIDGE);
     frames(1);
     const call = renderer.draw.mock.calls.at(-1);
-    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0, still: false });
+    expect(call?.[6]).toEqual({
+      poses: new Map(),
+      flash: 0,
+      still: false,
+      screen: { line: false },
+    });
   });
 
   it("tells the renderer to hold still with reduced motion, used things or not", () => {

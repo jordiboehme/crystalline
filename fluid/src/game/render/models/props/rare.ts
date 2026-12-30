@@ -62,6 +62,7 @@ import type { PropKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
+import type { ScreenPane } from "../../screens/place";
 import {
   discOutline,
   profileAlong,
@@ -722,6 +723,15 @@ const WITH_TABLE = {
   tower: 0.35,
   table: { a0: -0.475, a1: 0.075, d0: -0.21, d1: 0.21, top: 0.95 },
 } as const;
+
+/** The monitor's glass, over the middle of variant 1's table. */
+export const DEFRAG_PANE: ScreenPane = {
+  a0: -0.335,
+  a1: -0.065,
+  h0: 0.64,
+  h1: 0.84,
+  d: WITH_TABLE.table.d1,
+};
 
 /**
  * The designer tower: variant 0 the tower alone, variant 1 the tower with a

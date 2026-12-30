@@ -85,7 +85,7 @@ import type {
 } from "../world/types";
 import { CELL } from "../world/units";
 import { BLINK_GROUPS } from "./blink";
-import { DECAL_LIFT, createKit } from "./kit";
+import { DECAL_LIFT, createKit, frameAt } from "./kit";
 import { LAYER, layerPlan } from "./layers";
 import { propLook, type Look, type Rgb } from "./looks";
 import {
@@ -96,12 +96,13 @@ import {
   type Mover,
 } from "./models";
 import { buildDecals } from "./models/decals";
-import { buildEscape } from "./models/escape";
+import { PANE_TINT, buildEscape } from "./models/escape";
 import { buildHangar, hangarEdges } from "./models/hangar";
 import { buildCurioMovers } from "./models/curios";
 import { buildHeroMovers } from "./models/heroes";
 import { buildInteriorMovers } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
+import { roomScreens } from "./screens/place";
 
 /**
  * Floats per vertex in the interleaved array: position 3, normal 3, uv 2,
@@ -642,11 +643,36 @@ function scaffold(b: Builder, box: Box, ceiling: number, s: Surface) {
     b.box([ax, MID_RAIL, z], [bx, MID_RAIL + POLE, z + POLE], s);
 }
 
+/** How far a live screen's picture is in front of its tube's face, in metres. */
+const SCREEN_LIFT = 0.002;
+
+/**
+ * The pictures of the room's live screens: one quad each on the screen's own
+ * layer, just in front of the glass of the prop or hero that carries it. They
+ * are the room's and not the carrier's, whose one mesh serves every room and
+ * so cannot name a room's layer.
+ */
+function buildScreens(
+  kitAt: KitAt,
+  room: RoomSpec,
+  layerOf: (key: string) => number,
+): void {
+  for (const { key, x, y, turn, pane } of roomScreens(room))
+    kitAt(frameAt([x * CELL, 0, y * CELL], turn)).panel(
+      pane.a0,
+      pane.a1,
+      pane.d + SCREEN_LIFT,
+      pane.h0,
+      pane.h1,
+      { layer: layerOf(key), tint: PANE_TINT, flag: FLAG.emissive },
+    );
+}
+
 /**
  * The whole room: the shell built on the grid, a lamp panel per light zone,
  * the hazard baseboards and scaffold frames of a room under construction,
  * every fixture and piece of furniture as its detailed model, the escape
- * hatch if the room has one, and last
+ * hatch if the room has one, the pictures of its live screens, and last
  * the room's decals (`buildDecals`, 2.7 C21). Text
  * quads take their layer and row from `layerPlan(room)`. Pure and
  * deterministic: the same room and look give the same floats.
@@ -852,6 +878,7 @@ export function buildRoomMesh(room: RoomSpec, look: Look): RoomMesh {
         room.condition === "derelict",
       ),
     );
+  buildScreens(kitAt, room, (key) => plan.lookup(key).layer);
   buildDecals(kitAt, b, room);
   return { static: b.build(), movers };
 }

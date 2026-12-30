@@ -71,6 +71,7 @@ const SOURCES = Object.fromEntries(
         "./layers.ts",
         "./handles.ts",
         "./outside/*.ts",
+        "./screens/*.ts",
       ],
       {
         query: "?raw",

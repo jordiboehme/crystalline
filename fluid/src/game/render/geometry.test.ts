@@ -51,14 +51,15 @@ import {
   wallPatternOf,
   type MeshData,
 } from "./geometry";
-import { DECAL_LIFT, createKit } from "./kit";
+import { DECAL_LIFT, createKit, frameAt } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
-import { positions, worstWinding } from "./modelChecks";
+import { positions, toLocal, worstWinding } from "./modelChecks";
 import { poseKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
+import { roomScreens } from "./screens/place";
 import { COLUMN } from "./models/interior/console";
 import { buildDecor, buildFixture, type ModelContext } from "./models";
 import { buildCurioMesh } from "./models/curios";
@@ -263,6 +264,60 @@ describe("buildRoomMesh details", () => {
     expect(withIt.movers.length).toBe(without.movers.length + 2);
     expect(withIt.static.count).toBeGreaterThan(without.static.count);
     expect(worstWinding(withIt.static)).toBeGreaterThan(0.999);
+  });
+
+  it.each([0, 1, 2, 3])(
+    "builds one pane for each live screen, on its layer and to its carrier's front (turn %i)",
+    (turn) => {
+      // Mutation caught: the pane built at the room's origin or without the
+      // carrier's turn, facing into the case, on the wrong layer, lit by the
+      // room, or built twice.
+      const gallery = galleryRoom();
+      const room: RoomSpec = {
+        ...gallery,
+        props: gallery.props.map((p) =>
+          p.kind === "designer-tower" ? { ...p, turn } : p,
+        ),
+        heroes: heroHallRoom()
+          .heroes.filter((h) => h.kind === "snow-screen")
+          .map((h) => ({ ...h, x: 10, y: 8, turn })),
+      };
+      const plan = layerPlan(room);
+      const mesh = buildRoomMesh(room, LOOK).static;
+      const screens = roomScreens(room);
+      expect(screens.map((s) => s.id)).toEqual(["defrag", "snow"]);
+      for (const s of screens) {
+        const { layer } = plan.lookup(s.key);
+        const quad = all(mesh).filter((v) => v.layer === layer);
+        expect(quad).toHaveLength(6);
+        const f = frameAt([s.x * CELL, 0, s.y * CELL], turn);
+        const at = quad.map((v) => toLocal(f, [...v.pos]));
+        for (const q of at) expect(q[1]).toBeCloseTo(s.pane.d + 0.002, 5);
+        // The picture's lower left corner is the pane's, seen from in front.
+        quad.forEach((v, i) => {
+          const [a, , h] = at[i]!;
+          expect(a).toBeCloseTo(v.uv[0] === 0 ? s.pane.a0 : s.pane.a1, 5);
+          expect(h).toBeCloseTo(v.uv[1] === 0 ? s.pane.h0 : s.pane.h1, 5);
+          expect(v.flag).toBe(FLAG.emissive);
+          v.normal.forEach((n, c) => expect(n).toBeCloseTo(f.inward[c]!, 5));
+        });
+      }
+      expect(worstWinding(mesh)).toBeGreaterThan(0.999);
+    },
+  );
+
+  it("builds no pane in a room without a live screen", () => {
+    // Mutation caught: a pane for every tower, or on a layer nobody has.
+    const room = generateRoom(CANNED_BRIDGE);
+    expect(roomScreens(room)).toEqual([]);
+    const { count } = layerPlan(room);
+    expect(
+      all(buildRoomMesh(room, LOOK).static).filter((v) => v.layer >= count),
+    ).toEqual([]);
+    const gallery = galleryRoom();
+    const props = gallery.props.filter((p) => p.kind !== "designer-tower");
+    const vertices = (r: RoomSpec) => buildRoomMesh(r, LOOK).static.count;
+    expect(vertices({ ...gallery, props })).toBe(vertices(gallery) - 6);
   });
 
   it("lights the hatch's word in a dark room alone", () => {
