@@ -416,28 +416,7 @@ jobs:
       # extension leg through a database of their own.
       - name: Start postgres with pgvector
         if: ${{ matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true' }}
-        run: |
-          set -euo pipefail
-          docker run -d --name pg \
-            -e POSTGRES_PASSWORD=crystalline \
-            -e POSTGRES_DB=crystalline_test \
-            -p 5432:5432 \
-            pgvector/pgvector:1.0.0-pg17-bookworm
-          for _ in $(seq 1 60); do
-            if docker exec pg pg_isready -h 127.0.0.1 -U postgres -d crystalline_test >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          if ! docker exec pg pg_isready -h 127.0.0.1 -U postgres -d crystalline_test; then
-            docker logs pg
-            echo "::error::postgres was not ready after 60 s"
-            exit 1
-          fi
-          docker exec -e PGPASSWORD=crystalline pg \
-            psql -h 127.0.0.1 -U postgres -d crystalline_test -v ON_ERROR_STOP=1 \
-            -c "CREATE EXTENSION IF NOT EXISTS vector;"
-          echo "CRYSTALLINE_TEST_POSTGRES_URL=postgres://postgres:crystalline@localhost:5432/crystalline_test" >>"$GITHUB_ENV"
+        run: bash scripts/ci/start-postgres.sh
 
       - name: cargo nextest run
         if: ${{ needs.changes.outputs.tested != 'true' }}
@@ -572,6 +551,12 @@ jobs:
         with:
           shared-key: test
           save-if: false
+
+      # The tests with a postgres leg skip it without this. Linux only: the
+      # other runners have no Docker.
+      - name: Start postgres with pgvector
+        if: ${{ startsWith(inputs.os, 'ubuntu-') }}
+        run: bash scripts/ci/start-postgres.sh
 
       - name: cargo nextest run --stress-count
         shell: bash
