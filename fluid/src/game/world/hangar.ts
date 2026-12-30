@@ -30,13 +30,13 @@
  *   so the cargo gathers along the other walls and between the pads.
  * - **The pad stencils** (C17) are laid by `placeDecals` itself, so every
  *   pass that re-runs the decals keeps them.
- * - **The pad hero seam** (C18): `withPadHeroes` stands a given list of
- *   heroes in the hangar and re-runs the dressing, the curios and the
+ * - **The hero seam** (C18): `withHallHeroes` stands a given list of
+ *   heroes in a hangar or a deck hub and re-runs the dressing, the curios and the
  *   decals round them, as `withHeroes` does for an engram room.
  *   `hangarHeroes` draws them (0.43.0): each pad takes a ship at
  *   `PAD_SHARE`, no kind twice, and one figure hangs over the aisle between
  *   the pads in every hangar. `generateDeck` ends a hangar with
- *   `withPadHeroes(room, [...room.heroes, ...hangarHeroes(room)])`.
+ *   `withHallHeroes(room, [...room.heroes, ...hangarHeroes(room)])`.
  *
  * The generator side: it imports the seed, the folder helpers, the layout,
  * the passes it re-runs and the leaf `hangarShape.ts`; never `deck.ts` at
@@ -244,11 +244,11 @@ export function hangarHeroes(room: RoomSpec): Hero[] {
  * laid afresh, the pad stencils among them. Nothing else of the room
  * moves. The heroes are taken as given, so a caller that stands heroes on
  * the pads hands the room's own heroes with them (`[...room.heroes,
- * ...hangarHeroes(room)]`). `withPadHeroes(room, room.heroes)` is `room`
+ * ...hangarHeroes(room)]`). `withHallHeroes(room, room.heroes)` is `room`
  * again. `reserved` is what the room was furnished with: a deck hub hands
  * its centre lane, so no prop is laid into it.
  */
-export function withPadHeroes(
+export function withHallHeroes(
   room: RoomSpec,
   heroes: readonly Hero[],
   reserved: Reserved = NO_RESERVE,

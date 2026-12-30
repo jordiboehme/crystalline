@@ -137,7 +137,7 @@ import {
   diffRooms,
   settleSpot,
 } from "./world/diff";
-import { withPadHeroes } from "./world/hangar";
+import { withHallHeroes } from "./world/hangar";
 import { roomFor } from "./world/station";
 import type {
   Curio,
@@ -4314,7 +4314,7 @@ describe("station addresses (M3)", () => {
       turn: 0,
       seed: pad.seed,
     };
-    const room = withPadHeroes(hangar, [...hangar.heroes, box]);
+    const room = withHallHeroes(hangar, [...hangar.heroes, box]);
     const at: StationAddress = {
       kind: "deck",
       domain: CANNED_HANGAR.domain,
@@ -6292,7 +6292,15 @@ describe("live changes (M4 C13 to C19)", () => {
         ...["decision", "runbook", "reference", "guide"].map((type) =>
           placeOf({ type }),
         ),
-      ].find((p) => blockedInB(a, built(p)) !== null);
+      ].find((p) => {
+        // One whose free cell's centre has room for the player's whole
+        // circle, so that they stand right there and are not pushed on.
+        const b = built(p);
+        const at = blockedInB(a, b);
+        if (at === null) return false;
+        const cell = settleSpot(b, at.x, at.z);
+        return !inBlocker(b, [cell.x, cell.z]);
+      });
       if (changed === undefined)
         throw new Error("no spot blocked in the new room only");
       const b = built(changed);
@@ -6305,15 +6313,8 @@ describe("live changes (M4 C13 to C19)", () => {
       session.changed(frameOf());
       await run(2000);
       expect(shown()).toEqual(b);
-      const settled = settleSpot(b, spot.x, spot.z);
-      expect(settled).not.toEqual(spot);
-      // The free cell's centre, or beside it where a blocker reaches into
-      // the player's circle there (as one does since GAME_VERSION 6).
-      const want = freeSpot(b, blockersFor(b), settled.x, settled.z);
-      if (want === null) throw new Error("no free point by the free cell");
-      expect(Math.hypot(want.x - settled.x, want.z - settled.z)).toBeLessThan(
-        PLAYER_RADIUS,
-      );
+      const want = settleSpot(b, spot.x, spot.z);
+      expect(want).not.toEqual(spot);
       // The first frame drawn in the new room stands at the spot; the
       // walk's own collision may nudge it afterwards.
       const swappedAt = rooms.at(-1)?.at ?? Infinity;

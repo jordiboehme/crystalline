@@ -97,7 +97,7 @@ import { PROP_ORDER } from "./dress";
 import { plainFinish } from "./finish";
 import { FOOTPRINTS, PIPE_HALF } from "./footprints";
 import { MACHINE_KINDS, NOT_FOUND, NO_ROUTE, scaffoldFor } from "./generate";
-import { padHeroes, withPadHeroes } from "./hangar";
+import { padHeroes, withHallHeroes } from "./hangar";
 import { faceCentre, HANGAR_HERO_KINDS, HERO_ORDER } from "./heroes";
 import {
   createSlotPool,
@@ -509,7 +509,6 @@ export const CANNED_HANGAR: DeckInput = {
   truncated: false,
 };
 
-/** The gallery's domain and permalink; no engram lives there. */
 /**
  * Section `section` of the canned deck as the gallery shows it: the deck
  * `generateDeck` builds, with the snow screen of a root deck stood in it.
@@ -529,12 +528,13 @@ export function cannedDeckRoom(section: number): RoomSpec {
  */
 export function cannedHangarRoom(): RoomSpec {
   const room = generateDeck(CANNED_HANGAR, 0);
-  return withPadHeroes(room, [
+  return withHallHeroes(room, [
     ...room.heroes.filter((h) => !HANGAR_HERO_KINDS.includes(h.kind)),
     ...padHeroes(room, ["sphere-ship", "recruit-fighter"]),
   ]);
 }
 
+/** The gallery's domain and permalink; no engram lives there. */
 const GALLERY: PlaceAddress = { domain: "station", permalink: "gallery" };
 
 /**

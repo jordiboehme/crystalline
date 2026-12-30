@@ -22,7 +22,8 @@
  * parts at the origin. The mark tests read printed marks back from those
  * parts the same ways: the parts in one ink (`inked`), the runs a line sets
  * in the font (`runsOfLines`), a picture cut to its lit cells (`trimmed`)
- * and a mark's cells rebuilt from its parts (`cellsOf`). The variant tests
+ * and a mark's cells rebuilt from its parts (`cellsOf`). `boxOfParts` and
+ * `expectBox` hold recorded parts to a kind's envelope. The variant tests
  * (2.7 Task 1) compare two builds' silhouettes instead of their exact
  * triangles, since a later variant is free to shape a kind differently as
  * long as it keeps the kind's envelope (2.7 C3): `occupancy` voxelises a
@@ -30,7 +31,9 @@
  * much two occupancies differ.
  */
 
-import type { Box, Hero, HeroKind } from "../world/types";
+import { expect } from "vitest";
+
+import type { Box, CurioKind, Hero, HeroKind } from "../world/types";
 import { CELL } from "../world/units";
 import { BLINK_GROUPS } from "./blink";
 import {
@@ -42,9 +45,10 @@ import {
   type Surface,
   type V3,
 } from "./geometry";
-import { createKit, turnPoint, type Frame, type Kit } from "./kit";
+import { createKit, frameAt, turnPoint, type Frame, type Kit } from "./kit";
 import { LOOK, type Rgb } from "./looks";
 import type { KitAt } from "./models";
+import { buildCurio } from "./models/curios";
 import { buildHero } from "./models/heroes";
 import { pixelRuns, textRows } from "./models/heroes/pixels";
 
@@ -510,11 +514,60 @@ export function heroAt(kind: HeroKind, variant = 0): Hero {
 /** Where a hero's mesh is placed, in world metres. */
 export const anchorOf = (h: Hero): V3 => [h.x * CELL, 0, h.y * CELL];
 
+/** A curio's recorded parts, built at the origin at turn 0. */
+export function curioPartsOf(kind: CurioKind, variant = 0): Part[] {
+  const parts: Part[] = [];
+  buildCurio(recordingKitAt(createBuilder(), parts), kind, variant, LOOK);
+  return parts;
+}
+
 /** A hero's recorded parts, built at the origin at turn 0. */
 export function partsOf(kind: HeroKind, variant = 0): Part[] {
   const parts: Part[] = [];
   buildHero(recordingKitAt(createBuilder(), parts), kind, variant, LOOK);
   return parts;
+}
+
+/** The slack of `expectBox`, in metres. */
+const BOX_EPS = 1e-6;
+
+/** A box in a model's local `(a, d, h)`, as `[low, high]` per axis. */
+export interface LocalBox {
+  a: readonly [number, number];
+  d: readonly [number, number];
+  h: readonly [number, number];
+}
+
+/** The box round every point of some parts built at the origin at turn 0. */
+export function boxOfParts(parts: readonly Part[]): LocalBox {
+  const at = frameAt([0, 0, 0], 0);
+  const pts = parts.flatMap((p) => p.points.map((q) => toLocal(at, q)));
+  if (pts.length === 0) throw new Error("no parts to box");
+  const span = (i: 0 | 1 | 2) => {
+    const v = pts.map((q) => q[i]);
+    return [Math.min(...v), Math.max(...v)] as const;
+  };
+  return { a: span(0), d: span(1), h: span(2) };
+}
+
+/**
+ * Holds a box to its envelope: never past its width and depth and most of
+ * both filled, and its height range exactly.
+ */
+export function expectBox(
+  b: LocalBox,
+  [width, depth]: readonly [number, number],
+  [h0, h1]: readonly [number, number],
+): void {
+  for (const [[lo, hi], size] of [
+    [b.a, width],
+    [b.d, depth],
+  ] as const) {
+    expect(hi - lo).toBeLessThanOrEqual(size + BOX_EPS);
+    expect(hi - lo).toBeGreaterThan(size * 0.9);
+  }
+  expect(b.h[0]).toBeCloseTo(h0, 6);
+  expect(b.h[1]).toBeCloseTo(h1, 6);
 }
 
 /**

@@ -821,7 +821,7 @@ export interface Decal {
 /**
  * A landing pad on a hangar's floor (M3 C14): a square of cells, `x1` and
  * `y1` exclusive, its own seed, and the hero envelope it keeps for the
- * hangar heroes the pad hero seam stands on it (`withPadHeroes`), `w`
+ * hangar heroes the pad hero seam stands on it (`withHallHeroes`), `w`
  * across, `l` along and `h` up, in metres.
  */
 export interface Pad {

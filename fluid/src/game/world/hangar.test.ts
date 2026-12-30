@@ -9,12 +9,17 @@ import { describe, expect, it } from "vitest";
 import { seedFor } from "../core/seed";
 import { CANNED_DECK, CANNED_HANGAR, cannedHangarRoom } from "./canned";
 import { blockersFor } from "./move";
-import { reachedTargets } from "./reachChecks";
+import { reachedTargets, targetsOf } from "./reachChecks";
 import { curioBox } from "./curios";
 import { bayNumber, deckNumber } from "./decals";
 import { generateDeck, type DeckInput } from "./deck";
 import { SECTION_SIZE } from "./folders";
-import { footprint, heroFootprint, propFootprint } from "./footprints";
+import {
+  footprint,
+  heroFootprint,
+  heroLift,
+  propFootprint,
+} from "./footprints";
 import hangarGolden from "./golden/hangar.json?raw";
 import {
   HANGAR_CEILING,
@@ -24,7 +29,7 @@ import {
   hangarHeroes,
   hangarLayout,
   isHangar,
-  withPadHeroes,
+  withHallHeroes,
 } from "./hangar";
 import hangarSource from "./hangar.ts?raw";
 import {
@@ -37,14 +42,16 @@ import {
 } from "./hangarShape";
 import hangarShapeSource from "./hangarShape.ts?raw";
 import {
+  ANY_POOL,
   HANGAR_HERO_KINDS,
   HERO_CATALOGUE,
+  HERO_POOLS,
   heroEdges,
   isTallHero,
 } from "./heroes";
 import { LANE_DEPTH, LANE_WIDTH, PROP_CATALOGUE, SPAN_CELLS } from "./props";
 import { dressingSites, edgeKey, edgeOf, overlaps, spanBox } from "./sites";
-import type { Box, Decal, Hero, RoomSpec } from "./types";
+import type { Box, Decal, Hero, HeroKind, RoomSpec } from "./types";
 import { CELL } from "./units";
 
 /** A door's way lane, as `dressingSites` gives a door. */
@@ -401,7 +408,7 @@ describe("the hangar deck (M3 C13 to C18)", () => {
     const golden = hangarRoom();
     const hangar = golden.hangar;
     if (hangar === undefined) throw new Error("no hangar");
-    expect(withPadHeroes(golden, golden.heroes)).toEqual(golden);
+    expect(withHallHeroes(golden, golden.heroes)).toEqual(golden);
 
     expect(isTallHero("black-slab")).toBe(true);
     const onPads: Hero[] = hangar.pads.map((p) => ({
@@ -420,14 +427,16 @@ describe("the hangar deck (M3 C13 to C18)", () => {
     const room = [
       golden,
       ...Array.from({ length: 20 }, (_, i) =>
-        withPadHeroes(
+        withHallHeroes(
           { ...golden, seed: seedFor("pad-heroes", i) },
           golden.heroes,
         ),
       ),
-    ].find((r) => withPadHeroes(r, [...r.heroes, ...onPads]).curios.length > 0);
+    ].find(
+      (r) => withHallHeroes(r, [...r.heroes, ...onPads]).curios.length > 0,
+    );
     if (room === undefined) throw new Error("no hangar seed places a curio");
-    const fitted = withPadHeroes(room, [...room.heroes, ...onPads]);
+    const fitted = withHallHeroes(room, [...room.heroes, ...onPads]);
     expect(fitted.heroes.length).toBe(room.heroes.length + 2);
     for (const h of onPads) expect(fitted.heroes).toContainEqual(h);
     expect(fitted.props.length).toBeGreaterThan(0);
@@ -556,6 +565,93 @@ describe("the hangar deck (M3 C13 to C18)", () => {
       for (const t of without) expect(withAll.has(t), t).toBe(true);
     }
   }, 30_000);
+
+  it("reaches every door and the lift of generated hangars, with no floor prop in a pad hero", () => {
+    // Two guards keep the cargo out of a ship: the pads are taken, and the
+    // hall is dressed again round the ships. Mutation caught: both gone.
+    const folders = hangarFolders(24);
+    expect(folders).toHaveLength(24);
+    let ships = 0;
+    for (const [i, f] of folders.entries()) {
+      const room = generateDeck(hangarInput(f, (i * 5) % 25), 0);
+      const targets = targetsOf(room).map((t) => t.label);
+      expect(targets.length).toBeGreaterThan(0);
+      expect([...reachedTargets(room, blockersFor(room))].sort(), f).toEqual(
+        targets.sort(),
+      );
+      for (const h of room.heroes) {
+        if (!HANGAR_HERO_KINDS.includes(h.kind)) continue;
+        if (h.kind !== "hanging-eye") ships++;
+        for (const p of room.props) {
+          const foot = propFootprint(p);
+          if (foot !== null)
+            expect(
+              overlaps(foot, heroFootprint(h)),
+              `${f} ${h.kind} ${p.kind}`,
+            ).toBe(false);
+        }
+      }
+    }
+    expect(ships).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("leaves a gap over whatever hero stands under the hanging figure", () => {
+    // Mutation caught: the lift lowered, or a kind a hangar draws grown into
+    // the figure over it.
+    const lift = heroLift("hanging-eye");
+    const drawn: HeroKind[] = [
+      "black-slab",
+      "turret",
+      ...HERO_POOLS.engineering.map(([k]) => k),
+      ...ANY_POOL.map(([k]) => k),
+    ];
+    for (const kind of drawn)
+      expect(lift - HERO_CATALOGUE[kind].top, kind).toBeGreaterThanOrEqual(0.5);
+    // A generated hangar with the slab right under the figure.
+    const room = generateDeck({ ...hangarInput("f239", 20), domain: "s" }, 0);
+    const under = room.heroes.filter(
+      (h) =>
+        h.kind !== "hanging-eye" &&
+        room.heroes.some(
+          (o) =>
+            o.kind === "hanging-eye" &&
+            overlaps(heroFootprint(o), heroFootprint(h)),
+        ),
+    );
+    expect(under.map((h) => h.kind)).toEqual(["black-slab"]);
+  });
+
+  it("pins one hangar's pad heroes exactly, with both ships", () => {
+    // Mutation caught: the draw's order, the stream's or a seed's name
+    // changed.
+    const room = { ...hangarRoom(), seed: seedFor("both-ships", 2) };
+    expect(hangarHeroes(room)).toEqual([
+      {
+        kind: "sphere-ship",
+        variant: 0,
+        x: 5.5,
+        y: 7.5,
+        turn: 1,
+        seed: 1661216347014441,
+      },
+      {
+        kind: "recruit-fighter",
+        variant: 0,
+        x: 14.5,
+        y: 7.5,
+        turn: 0,
+        seed: 7310274257328140,
+      },
+      {
+        kind: "hanging-eye",
+        variant: 0,
+        x: 10,
+        y: 8,
+        turn: 2,
+        seed: 92474692216009,
+      },
+    ]);
+  });
 
   it("generates a hangar with its pad heroes standing", () => {
     // Mutation caught: `generateDeck` not handing `hangarHeroes` to the seam.

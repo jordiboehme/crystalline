@@ -1174,6 +1174,105 @@ export function faceCentre(hall: Rect, x: number, y: number): number {
 }
 
 /**
+ * Whether edge `i` of `run` has a neighbour on both sides: a `backed` hero
+ * takes no other, since it stands deeper into the hall than a wall hero.
+ */
+export const insideRun = (run: readonly WallSlot[], i: number): boolean =>
+  i > 0 && i < run.length - 1;
+
+/**
+ * Which wall edges a hero may take in `room`: for the heroes that stand
+ * already, the test of an edge. It is in the hall, free (`sites.free`), no
+ * standing hero's own, and no run neighbour of a way's edge (H5): a door,
+ * hatch or portal, and a lift or exit (M3 C26, C28).
+ */
+export function freeHeroEdge(
+  room: SiteBase,
+  sites: DressingSites,
+): (standing: readonly Hero[]) => (e: WallSlot) => boolean {
+  const beside = new Set<string>();
+  const ways = new Set(
+    room.fixtures
+      .filter(
+        (f) =>
+          f.kind === "door" ||
+          f.kind === "hatch" ||
+          f.kind === "portal" ||
+          f.kind === "lift" ||
+          f.kind === "exit",
+      )
+      .map((f) => edgeKey(f.slot)),
+  );
+  for (const run of sites.runs)
+    for (const [i, e] of run.entries()) {
+      if (!ways.has(edgeKey(e))) continue;
+      for (const n of [run[i - 1], run[i + 1]])
+        if (n !== undefined) beside.add(edgeKey(n));
+    }
+  return (standing) => {
+    const taken = new Set(standing.flatMap(heroEdges).map(edgeKey));
+    return (e) => {
+      const k = edgeKey(e);
+      return (
+        inside(room.hall, e.x, e.y) &&
+        sites.free.has(k) &&
+        !beside.has(k) &&
+        !taken.has(k)
+      );
+    };
+  };
+}
+
+/**
+ * Whether a hero fits in `room` beside the ones that stand already: its box
+ * on the floor and out of every lane, inside the band or with a walkway all
+ * round it where its placement asks for that, and its moat (`HERO_CLEAR`)
+ * clear of everything solid, a tall kind's of the pipe runs too.
+ */
+export function heroFit(
+  room: SiteBase,
+  sites: DressingSites,
+): (h: Hero, standing: readonly Hero[]) => boolean {
+  const band = interiorBand(room.hall);
+  const pipeRuns = room.decor
+    .map((d) => pipeRunBox(d, room.hall))
+    .filter((b) => b !== null);
+  return (h, standing) => {
+    const kind = h.kind;
+    const box = heroFootprint(h);
+    if (!fitsFloor(room, box)) return false;
+    if (sites.lanes.some((l) => overlaps(box, l))) return false;
+    const placement = HERO_CATALOGUE[kind].placement;
+    if (
+      placement === "band" &&
+      (band === null ||
+        box.x0 < band.x0 * CELL - EPS ||
+        box.x1 > band.x1 * CELL + EPS ||
+        box.z0 < band.y0 * CELL - EPS ||
+        box.z1 > band.y1 * CELL + EPS)
+    )
+      return false;
+    if (placement === "open" && !standsFree(room, box)) return false;
+    if (HERO_FOOTING[kind] === "flush") {
+      // The moat rule run the other way: a flush hero stays out of the
+      // moat of every blocking hero placed before it.
+      const ring = grow(box, HERO_CLEAR);
+      return !standing.some(
+        (o) =>
+          HERO_FOOTING[o.kind] !== "flush" && overlaps(ring, heroFootprint(o)),
+      );
+    }
+    const moat = grow(box, HERO_CLEAR);
+    const solid = [
+      ...sites.taken,
+      ...standing.map((o) => heroFootprint(o)),
+      ...(isTallHero(kind) ? pipeRuns : []),
+    ];
+    return !solid.some((b) => overlaps(moat, b));
+  };
+}
+
+/**
  * The hero pass: the heroes of a room, at most `heroCap(room.hall)` of
  * them, no two of a kind, sorted by `HERO_ORDER` (see the module doc's
  * numbered pass). `draws` default to the room's own (`heroDraws`) and
@@ -1194,65 +1293,9 @@ export function placeHeroes(
   const cap = heroCap(hall);
   const out: Hero[] = [];
   const band = interiorBand(hall);
-  const pipeRuns = room.decor
-    .map((d) => pipeRunBox(d, hall))
-    .filter((b) => b !== null);
-
-  // The run neighbours of every way's edge (H5), which no hero takes: a
-  // door, hatch or portal, and a lift or exit (M3 C26, C28).
-  const beside = new Set<string>();
-  const ways = new Set(
-    room.fixtures
-      .filter(
-        (f) =>
-          f.kind === "door" ||
-          f.kind === "hatch" ||
-          f.kind === "portal" ||
-          f.kind === "lift" ||
-          f.kind === "exit",
-      )
-      .map((f) => edgeKey(f.slot)),
-  );
-  for (const run of sites.runs)
-    for (const [i, e] of run.entries()) {
-      if (!ways.has(edgeKey(e))) continue;
-      for (const n of [run[i - 1], run[i + 1]])
-        if (n !== undefined) beside.add(edgeKey(n));
-    }
-
-  const fits = (h: Hero): boolean => {
-    const kind = h.kind;
-    const box = heroFootprint(h);
-    if (!fitsFloor(room, box)) return false;
-    if (sites.lanes.some((l) => overlaps(box, l))) return false;
-    const placement = HERO_CATALOGUE[kind].placement;
-    if (
-      placement === "band" &&
-      (band === null ||
-        box.x0 < band.x0 * CELL - EPS ||
-        box.x1 > band.x1 * CELL + EPS ||
-        box.z0 < band.y0 * CELL - EPS ||
-        box.z1 > band.y1 * CELL + EPS)
-    )
-      return false;
-    if (placement === "open" && !standsFree(room, box)) return false;
-    if (HERO_FOOTING[kind] === "flush") {
-      // The moat rule run the other way: a flush hero stays out of the
-      // moat of every blocking hero placed before it.
-      const ring = grow(box, HERO_CLEAR);
-      return !out.some(
-        (o) =>
-          HERO_FOOTING[o.kind] !== "flush" && overlaps(ring, heroFootprint(o)),
-      );
-    }
-    const moat = grow(box, HERO_CLEAR);
-    const solid = [
-      ...sites.taken,
-      ...out.map((o) => heroFootprint(o)),
-      ...(isTallHero(kind) ? pipeRuns : []),
-    ];
-    return !solid.some((b) => overlaps(moat, b));
-  };
+  const freeEdge = freeHeroEdge(room, sites);
+  const heroFits = heroFit(room, sites);
+  const fits = (h: Hero): boolean => heroFits(h, out);
 
   // Every hero is made here: the candidate's first draw is the variant,
   // then `at` gives the anchor and turn (a band hero draws its turn second,
@@ -1275,21 +1318,11 @@ export function placeHeroes(
     switch (entry.placement) {
       case "wall":
       case "backed": {
-        const taken = new Set(out.flatMap(heroEdges).map(edgeKey));
-        const usable = (e: WallSlot) => {
-          const k = edgeKey(e);
-          return (
-            inside(hall, e.x, e.y) &&
-            sites.free.has(k) &&
-            !beside.has(k) &&
-            !taken.has(k)
-          );
-        };
+        const usable = freeEdge(out);
         for (const run of sites.runs)
           for (const [i, e] of run.entries()) {
             if (!usable(e)) continue;
-            if (entry.placement === "backed" && !(i > 0 && i < run.length - 1))
-              continue;
+            if (entry.placement === "backed" && !insideRun(run, i)) continue;
             let a = wallAnchor(e);
             if (entry.edges === 2) {
               const n = run[i + 1];
