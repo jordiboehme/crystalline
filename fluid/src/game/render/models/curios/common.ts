@@ -337,8 +337,8 @@ const SMOOTH_UNIT = 0.01;
 /**
  * A lathe without the panel texture's seams, which would run up a small
  * round body as dark stripes: built small in a frame as much larger, so the
- * texture hardly moves over it. `yaw` turns its facets, in radians. Pass a
- * `facetTint`.
+ * texture hardly moves over it. `yaw` turns its facets, in radians; `deep`
+ * scales its depth, for a body flatter than round. Pass a `facetTint`.
  */
 export function smoothLathe(
   kitAt: KitAt,
@@ -348,10 +348,15 @@ export function smoothLathe(
   sides: number,
   s: Surface,
   yaw = 0,
+  deep = 1,
 ): void {
   const { origin, along, inward } = yawed(ORIGIN, a, d, yaw);
-  const big = (v: V3): V3 => [v[0] / SMOOTH_UNIT, 0, v[2] / SMOOTH_UNIT];
-  kitAt({ origin, along: big(along), inward: big(inward) }).lathe(
+  const big = (v: V3, by = 1 / SMOOTH_UNIT): V3 => [v[0] * by, 0, v[2] * by];
+  kitAt({
+    origin,
+    along: big(along),
+    inward: big(inward, deep / SMOOTH_UNIT),
+  }).lathe(
     0,
     0,
     profile.map(([r, h]) => [r * SMOOTH_UNIT, h] as const),

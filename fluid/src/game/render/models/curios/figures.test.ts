@@ -26,7 +26,7 @@ import {
 } from "../../modelChecks";
 import { textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { CURIO_BANK, curioHalf } from "./common";
+import { CURIO_BANK, curioHalf, facetRgb } from "./common";
 import {
   KNOB_SILVER,
   NOTE_PEN,
@@ -75,7 +75,7 @@ describe("the penguin figurine", () => {
   it("is black, white and yellow-orange, steady, and nothing glows", () => {
     // Mutation caught: a colour part dropped, or a light added.
     for (const c of [PENGUIN_BLACK, PENGUIN_WHITE, PENGUIN_BEAK, PENGUIN_FEET])
-      expect(tinted(parts, c).length, String(c)).toBeGreaterThan(0);
+      expect(tinted(parts, facetRgb(c)).length, String(c)).toBeGreaterThan(0);
     expect(CURIO_BANK["penguin-figure"]).toBe("steady");
     expect(parts.some((p) => p.flag >= FLAG.blink)).toBe(false);
   });
@@ -83,60 +83,59 @@ describe("the penguin figurine", () => {
   it("faces +d: the belly shows in front of the body, the beak and the feet stand out in front", () => {
     // Mutation caught: the penguin built facing the wall (`-d`), the belly
     // buried in the body, or the beak at the back of the head.
-    const lathes = (c: Rgb) =>
-      tinted(parts, c).filter((p) => p.method === "lathe");
-    const [body, head] = lathes(PENGUIN_BLACK);
-    const [belly] = lathes(PENGUIN_WHITE);
-    if (body === undefined || head === undefined || belly === undefined)
-      throw new Error("no body, head or belly");
-    expect(lathes(PENGUIN_WHITE)).toHaveLength(1);
+    const tall = (c: Rgb) => {
+      const [first, ...rest] = tinted(parts, facetRgb(c)).filter(
+        (p) => extent([p], 2).hi - extent([p], 2).lo > 0.1,
+      );
+      if (first === undefined || rest.length > 0) throw new Error("not one");
+      return first;
+    };
+    const body = tall(PENGUIN_BLACK);
+    const belly = tall(PENGUIN_WHITE);
     const front = (p: Part) => extent([p], 1).hi;
     const back = (p: Part) => extent([p], 1).lo;
     expect(front(belly)).toBeGreaterThan(front(body) + 0.002);
     expect(back(belly)).toBeGreaterThan(back(body) + 0.01);
-    // The belly is about half the figure's width, under the head.
+    // The belly is a little over half the figure's width.
     const bw = extent([belly], 0);
     const { hw } = curioHalf("penguin-figure", 0);
     expect((bw.hi - bw.lo) / (2 * hw)).toBeGreaterThan(0.45);
     expect((bw.hi - bw.lo) / (2 * hw)).toBeLessThan(0.6);
-    // It reaches up under the beak to the chin, as in the drawing.
-    expect(extent([belly], 2).hi).toBeGreaterThan(extent([head], 2).lo);
-    expect(extent([belly], 2).hi).toBeLessThan(PENGUIN.beak.h1);
-    // The beak in front of the head, between the eyes and the belly.
-    const beak = extent(tinted(parts, PENGUIN_BEAK), 1);
-    expect(beak.lo).toBeGreaterThan(0);
-    expect(beak.hi).toBeGreaterThan(front(head));
+    // The beak in front of the head, over the belly.
+    const beak = tinted(parts, facetRgb(PENGUIN_BEAK));
+    expect(extent(beak, 1).hi).toBeGreaterThan(front(body));
+    expect(extent(beak, 2).lo).toBeGreaterThan(extent([belly], 2).hi);
     // The feet in front of the body's middle, on the desk.
-    const feet = tinted(parts, PENGUIN_FEET);
-    expect(feet).toHaveLength(2);
+    const feet = tinted(parts, facetRgb(PENGUIN_FEET));
     expect(extent(feet, 1).hi).toBeGreaterThan(front(body));
     expect(extent(feet, 2).lo).toBeCloseTo(0, 9);
-    // The eyes' whites are boxes on the head's front, above the beak.
-    const eyes = tinted(parts, PENGUIN_WHITE).filter((p) => p.method === "box");
-    expect(eyes).toHaveLength(2);
-    expect(extent(eyes, 2).lo).toBeGreaterThan(
-      extent(tinted(parts, PENGUIN_BEAK), 2).hi,
-    );
   });
 
-  it("half closes each eye under a black lid", () => {
-    // Mutation caught: the lids dropped, so the eyes stare wide open.
+  it("looks out of two big open eyes over its beak, a black pupil in each", () => {
+    // Mutation caught: an eye dropped, a pupil behind its eye or off it.
+    const discs = parts.filter((p) => p.method === "extrude");
     const e = PENGUIN.eye;
-    const lids = tinted(parts, PENGUIN_BLACK).filter(
-      (p) =>
-        p.method === "box" && Math.abs(extent([p], 2).lo - PENGUIN.lid) < 1e-9,
+    const eyes = tinted(discs, PENGUIN_WHITE).filter(
+      (p) => extent([p], 2).hi - extent([p], 2).lo > e.half[1],
     );
-    expect(lids).toHaveLength(2);
-    for (const lid of lids) {
-      expect(extent([lid], 1).hi).toBeGreaterThan(e.d1);
-      expect(extent([lid], 2).hi).toBeGreaterThanOrEqual(e.h1);
+    expect(eyes).toHaveLength(2);
+    const pupils = tinted(discs, PENGUIN_BLACK).filter(
+      (p) => extent([p], 2).lo > 0.14,
+    );
+    expect(pupils).toHaveLength(2);
+    for (const pupil of pupils) {
+      const u = extent([pupil], 0);
+      const mine = eyes.filter(
+        (p) => extent([p], 0).lo < u.lo && extent([p], 0).hi > u.hi,
+      );
+      expect(mine).toHaveLength(1);
+      expect(extent([pupil], 1).hi).toBeGreaterThan(extent(mine, 1).hi);
     }
-    expect((PENGUIN.lid - e.h0) / (e.h1 - e.h0)).toBeCloseTo(0.5, 9);
   });
 
-  it("keeps the penguin under 900 triangles", () => {
-    // Mutation caught: the lathes made rounder than the budget allows.
-    expect(triangles("penguin-figure")).toBeLessThan(900);
+  it("keeps the penguin under 1100 triangles", () => {
+    // Mutation caught: the skin made rounder than the budget allows.
+    expect(triangles("penguin-figure")).toBeLessThan(1100);
   });
 });
 

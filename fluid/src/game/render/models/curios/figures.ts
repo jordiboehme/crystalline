@@ -6,16 +6,12 @@
  * (`plans/2026-10-12-small-props-research.md`, local).
  *
  * - The penguin figurine sits plump on the desk, facing `+d`, 0.2 m tall
- *   and 0.17 m wide across its feet, the seated drawing's own 216 to 256.
- *   A black body (`PENGUIN_BLACK`), a squashed lathe ball, carries a white
- *   belly (`PENGUIN_WHITE`), a smaller lathe ball set forward so only its
- *   front shows, about half the figure's width. The black head sits on
- *   top, about three eighths of the figure's width. On its front two white
- *   eyes, each half closed under a black lid, a black pupil low in each,
- *   and under them the yellow-orange beak (`PENGUIN_BEAK`) in two
- *   mandibles. Two black flippers hang at the sides, a little out from
- *   the body, and two flat yellow-orange feet (`PENGUIN_FEET`) stand out
- *   in front, turned outwards. Nothing glows and it carries no text.
+ *   and 0.17 m wide across its feet. Its back and its head are one black
+ *   skin (`PENGUIN_BLACK`), in it lies a white belly (`PENGUIN_WHITE`). Two
+ *   big white ovals with black pupils are its eyes, over a broad
+ *   yellow-orange beak (`PENGUIN_BEAK`). Its wings hang a little out from
+ *   the body, and two webbed feet (`PENGUIN_FEET`) stand out in front,
+ *   turned outwards. Nothing glows and it carries no text.
  * - The radio set is a generic 1980s short-wave transceiver on four small
  *   feet (`RADIO`): a black case (`RADIO_CASE`) with a dark grey front
  *   panel (`RADIO_PANEL`) carrying the analog signal meter at the top left
@@ -35,18 +31,21 @@
  */
 
 import type { CurioKind } from "../../../world/types";
+import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import {
-  discOutline,
-  offset,
-  tiltedBar,
-  yawed,
-  type Surfaces,
-} from "../common";
+import { discOutline, offset, tiltedBar, type Surfaces } from "../common";
 import { MARK_PROUD, markLines } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, flatText, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facet,
+  facetTint,
+  flatText,
+  smoothLathe,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every figure curio is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -54,37 +53,90 @@ const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 // --- Penguin figurine --------------------------------------------------------
 
 /** The back, the head and the flippers: a soft black. */
-export const PENGUIN_BLACK: Rgb = [0.06, 0.06, 0.07];
+export const PENGUIN_BLACK: Rgb = [0.05, 0.05, 0.06];
 
 /** The belly and the eyes: an off white. */
 export const PENGUIN_WHITE: Rgb = [0.95, 0.95, 0.93];
 
-/** The beak: the drawing's yellow-orange, sRGB 233, 190, 24. */
-export const PENGUIN_BEAK: Rgb = [0.91, 0.75, 0.09];
+/** The beak and the feet: a warm yellow-orange. */
+export const PENGUIN_BEAK: Rgb = [1.0, 0.66, 0.05];
 
-/** The feet: the drawing's deeper yellow-orange, sRGB 237, 182, 20. */
-export const PENGUIN_FEET: Rgb = [0.93, 0.71, 0.08];
+/** The beak's lower half: the same, in its own shade. */
+const PENGUIN_CHIN: Rgb = [0.82, 0.46, 0.03];
+
+/** The feet: a yellow-orange a shade deeper than the beak. */
+export const PENGUIN_FEET: Rgb = [0.98, 0.62, 0.04];
 
 /**
- * The penguin's measures, in metres: each lathe ball's centre along `d`,
- * its radius, the height of its middle and its half height; the eyes' and
- * the beak's boxes; each foot's centre, half sizes and outward turn; each
- * flipper's middle, length, width and lean.
+ * The penguin's measures, in metres. The body and the head are one skin:
+ * `skin` is its outline as `[radius, height]` round `d`. The belly is a ball
+ * set forward in it. The eyes are upright ovals (`half` wide and high) and
+ * the pupils sit low in them. The beak's outline is `[a, d]` at its mouth,
+ * under and over it a point; a foot's outline is `[a, d]` from its heel over
+ * three toes, its instep a point over it.
  */
 export const PENGUIN = {
-  body: { d: -0.004, r: 0.055, mid: 0.075, half: 0.075 },
-  belly: { d: 0.016, r: 0.042, mid: 0.08, half: 0.07 },
-  head: { d: -0.002, r: 0.034, mid: 0.166, half: 0.034 },
-  eye: { a: 0.011, half: 0.006, h0: 0.165, h1: 0.179, d0: 0.022, d1: 0.0315 },
-  lid: 0.172,
-  beak: { half: 0.014, d0: 0.018, d1: 0.046, h0: 0.143, h1: 0.157 },
-  foot: { a: 0.045, d: 0.026, half: 0.0325, deep: 0.0225, h: 0.014 },
-  footTurn: 0.35,
-  flipper: { a: 0.054, h: 0.07, len: 0.08, wide: 0.014, lean: 0.35 },
+  /** The skin and the belly are flatter than round by this. */
+  deep: 0.84,
+  skin: {
+    d: -0.0065,
+    points: [
+      [0, 0],
+      [0.043, 0.002],
+      [0.056, 0.018],
+      [0.061, 0.043],
+      [0.059, 0.068],
+      [0.051, 0.093],
+      [0.0415, 0.115],
+      [0.0365, 0.132],
+      [0.0355, 0.15],
+      [0.0345, 0.166],
+      [0.0295, 0.182],
+      [0.0185, 0.195],
+      [0, 0.2],
+    ],
+  },
+  belly: { d: 0.0095, r: 0.0475, mid: 0.071, half: 0.067 },
+  eye: { a: 0.0123, h: 0.1665, half: [0.0112, 0.0155], d0: 0.01, d1: 0.0265 },
+  pupil: { a: 0.009, h: 0.163, half: [0.0045, 0.0068] },
+  beak: {
+    h: 0.1475,
+    rim: [
+      [-0.0235, 0.012],
+      [-0.0205, 0.032],
+      [-0.0095, 0.0475],
+      [0.0095, 0.0475],
+      [0.0205, 0.032],
+      [0.0235, 0.012],
+    ],
+    over: [0, 0.03, 0.1595],
+    under: [0, 0.026, 0.1365],
+  },
+  foot: {
+    a: 0.041,
+    d: 0.004,
+    turn: 0.52,
+    h: 0.0065,
+    rim: [
+      [-0.011, 0],
+      [-0.0175, 0.022],
+      [-0.0235, 0.045],
+      [-0.0165, 0.05],
+      [-0.0105, 0.0445],
+      [-0.004, 0.0545],
+      [0.004, 0.0545],
+      [0.0105, 0.0445],
+      [0.0165, 0.05],
+      [0.0235, 0.045],
+      [0.0175, 0.022],
+      [0.011, 0],
+    ],
+    over: [0, 0.012, 0.021],
+  },
 } as const;
 
-/** Lathe facets around a ball. */
-const BALL_SIDES = 12;
+/** Facets round the penguin's skin and its belly. */
+const PENGUIN_SIDES = 14;
 
 /** Steps up a ball's profile, bottom to top. */
 const BALL_STEPS = 8;
@@ -101,89 +153,134 @@ function ballProfile(r: number, mid: number, half: number): [number, number][] {
   });
 }
 
-/** The penguin figurine: body, belly, head, eyes, beak, flippers and feet. */
+/** An upright oval's outline round `(a, h)`. */
+const oval = (
+  a: number,
+  h: number,
+  [w, t]: readonly [number, number],
+  sides: number,
+): [number, number][] =>
+  discOutline(0, 0, 1, sides).map(([x, y]) => [a + w * x, h + t * y]);
+
+/**
+ * The penguin figurine: one round black skin from the seat to the crown, a
+ * white belly, two big open eyes, a broad beak, two wings hanging a little
+ * out from the body, two webbed feet turned out and a stub of a tail.
+ */
 const penguinFigure: CurioRecipe = ({ k, kitAt, s }) => {
   const p = PENGUIN;
-  const black = s.tinted(PENGUIN_BLACK);
-  const white = s.tinted(PENGUIN_WHITE);
-  // The feet first, flat on the desk, turned out from the middle.
-  const f = p.foot;
-  for (const side of [-1, 1]) {
-    kitAt(yawed(ORIGIN, side * f.a, f.d, -side * p.footTurn)).bevelBox(
-      -f.half,
-      f.half,
-      -f.deep,
-      f.deep,
-      0,
-      f.h,
-      0.004,
-      s.tinted(PENGUIN_FEET),
-    );
-  }
-  // The body and the belly set forward in it, then the head on top.
-  const b = p.body;
-  k.lathe(0, b.d, ballProfile(b.r, b.mid, b.half), BALL_SIDES, black);
-  const w = p.belly;
-  k.lathe(0, w.d, ballProfile(w.r, w.mid, w.half), BALL_SIDES, white);
-  const h = p.head;
-  k.lathe(0, h.d, ballProfile(h.r, h.mid, h.half), BALL_SIDES, black);
-  // The eyes: white, a black pupil low and to the inside, a black lid
-  // over the top half, so each looks half closed.
-  const e = p.eye;
-  for (const side of [-1, 1]) {
-    const a = side * e.a;
-    k.box(a - e.half, a + e.half, e.d0, e.d1, e.h0, e.h1, white);
-    const inner = a - side * 0.0015;
-    k.box(
-      inner - 0.0025,
-      inner + 0.0025,
-      e.d1 - 0.002,
-      e.d1 + 0.001,
-      e.h0 + 0.001,
-      p.lid,
-      black,
-    );
-    k.box(
-      a - e.half,
-      a + e.half,
-      e.d0,
-      e.d1 + 0.0015,
-      p.lid,
-      e.h1 + 0.001,
-      black,
-    );
-  }
-  // The beak in two mandibles, the upper one a little longer.
-  const bk = p.beak;
-  const beak = s.tinted(PENGUIN_BEAK);
-  const split = (bk.h0 + bk.h1) / 2;
-  k.bevelBox(-bk.half, bk.half, bk.d0, bk.d1, split, bk.h1, 0.003, beak);
-  k.bevelBox(
-    -bk.half * 0.8,
-    bk.half * 0.8,
-    bk.d0,
-    bk.d1 - 0.006,
-    bk.h0,
-    split,
-    0.003,
-    beak,
+  const black = facetTint(s, PENGUIN_BLACK);
+  smoothLathe(
+    kitAt,
+    0,
+    p.skin.d,
+    p.skin.points,
+    PENGUIN_SIDES,
+    black,
+    0,
+    p.deep,
   );
-  // The flippers, hanging from the shoulders, their tips a little out
-  // from the body.
-  const fl = p.flipper;
-  for (const side of [-1, 1])
+  const w = p.belly;
+  smoothLathe(
+    kitAt,
+    0,
+    w.d,
+    ballProfile(w.r, w.mid, w.half),
+    PENGUIN_SIDES,
+    facetTint(s, PENGUIN_WHITE),
+    0,
+    p.deep,
+  );
+  // The eyes, a small light in each pupil.
+  const e = p.eye;
+  const white = s.tinted(PENGUIN_WHITE);
+  for (const side of [-1, 1]) {
+    k.extrude(oval(side * e.a, e.h, e.half, 14), e.d0, e.d1, white);
+    const u = p.pupil;
     k.extrude(
-      tiltedBar(
-        side * fl.a,
-        fl.h,
-        Math.PI / 2 + side * fl.lean,
-        fl.len,
-        fl.wide,
-      ),
-      -0.018,
-      0.018,
-      black,
+      oval(side * u.a, u.h, u.half, 10),
+      e.d1,
+      e.d1 + 0.0008,
+      s.tinted(PENGUIN_BLACK),
     );
+    k.extrude(
+      oval(side * u.a + 0.0015, u.h + 0.003, [0.0013, 0.0016], 5),
+      e.d1 + 0.0008,
+      e.d1 + 0.0013,
+      white,
+    );
+  }
+  // A closed fan from `rim` to a point: the beak's halves and the feet.
+  const fan = (
+    rim: readonly Point[],
+    over: Point,
+    inside: Point,
+    c: Surface,
+  ) => {
+    rim.forEach((q, i) => {
+      facet(kitAt, [q, rim[(i + 1) % rim.length] ?? q, over], inside, c);
+    });
+  };
+  const b = p.beak;
+  const mouth = b.rim.map(([a, d]): Point => [a, d, b.h]);
+  const inMouth: Point = [0, 0.02, b.h];
+  fan(mouth, b.over, inMouth, facetTint(s, PENGUIN_BEAK));
+  // The lower half, a little shorter, so the mouth shows as an edge.
+  fan(
+    b.rim.map(([a, d]): Point => [a * 0.88, d - 0.004, b.h]),
+    b.under,
+    inMouth,
+    facetTint(s, PENGUIN_CHIN),
+  );
+  // The feet, each in its own frame turned out from the middle.
+  const f = p.foot;
+  const feet = facetTint(s, PENGUIN_FEET);
+  for (const side of [-1, 1]) {
+    const [c, z] = [Math.cos(f.turn), side * Math.sin(f.turn)];
+    const at = (a: number, d: number, h: number): Point => [
+      side * f.a + a * c + d * z,
+      f.d - a * z + d * c,
+      h,
+    ];
+    const heart = at(0, 0.024, 0.003);
+    const rim = f.rim.map(([a, d]) => at(a, d, f.h));
+    fan(rim, at(...f.over), heart, feet);
+    rim.forEach((q, i) => {
+      const r = rim[(i + 1) % rim.length] ?? q;
+      facet(kitAt, [q, r, [r[0], r[1], 0], [q[0], q[1], 0]], heart, feet);
+    });
+  }
+  // The wings: from the shoulder out and down to a blunt tip.
+  for (const side of [-1, 1]) {
+    k.extrude(
+      (
+        [
+          [0.034, 0.123],
+          [0.047, 0.117],
+          [0.061, 0.094],
+          [0.0725, 0.066],
+          [0.0775, 0.044],
+          [0.0735, 0.0385],
+          [0.066, 0.045],
+          [0.055, 0.06],
+        ] as const
+      ).map(([a, h]): [number, number] => [side * a, h]),
+      -0.021,
+      0.009,
+      s.tinted(PENGUIN_BLACK),
+    );
+  }
+  fan(
+    [
+      [-0.013, -0.046, 0.036],
+      [-0.016, -0.044, 0.006],
+      [0.016, -0.044, 0.006],
+      [0.013, -0.046, 0.036],
+    ],
+    [0, -0.0598, 0.008],
+    [0, -0.04, 0.02],
+    black,
+  );
 };
 
 // --- Radio set ---------------------------------------------------------------
