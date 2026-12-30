@@ -7,10 +7,11 @@
  * - The bike (`BIKE`) is a long racing motorcycle parked on its side
  *   stand, its length along `a` and its nose at `+a`, glossy red. Its two
  *   fat round tyres are its two ends (`BIKE_WHEELS`), each under a red
- *   domed cover that hides the hub. Over the front wheel stands the high
- *   fairing with its side skirts, the wide headlight in a black panel on
- *   its flat nose and the tall dark windscreen sweeping up and back from
- *   it to the bike's top over the dash and the handlebar. The middle is
+ *   domed cover on a steel rim. Over the front wheel starts the high
+ *   fairing, the wide headlight in a black panel on its flat nose; its
+ *   side skirts sweep down behind the wheel, which stays in full view, and
+ *   back up to a point at the rider's knee, and a long smoky windscreen
+ *   (`SCREEN_RINGS`) arches from the nose over the dash and the handlebar. The middle is
  *   open and low: a floor pan over the black chassis and a bucket seat
  *   with a tall backrest. Behind it the rear cowl rises as high as the
  *   fairing, rounds over and slopes down over the rear wheel, ending
@@ -141,7 +142,7 @@ const BIKE_RED: Rgb = [0.9, 0.08, 0.06];
  * body panel and on the wheel covers' inner domes, where the light
  * catches the curve.
  */
-const BIKE_SHINE: Rgb = [0.98, 0.22, 0.16];
+const BIKE_SHINE: Rgb = [0.95, 0.15, 0.11];
 
 /** The bike's tyres: a near black rubber. */
 const TYRE: Rgb = [0.06, 0.06, 0.07];
@@ -164,8 +165,11 @@ const SADDLE: Rgb = [0.3, 0.14, 0.1];
 /** The seat's backrest and rolled edges: a darker brown than its top. */
 const SADDLE_EDGE: Rgb = [0.16, 0.08, 0.06];
 
-/** The bike's tinted windscreen: nearly black with a cold blue cast. */
-const SCREEN: Rgb = [0.06, 0.07, 0.11];
+/** The bike's windscreen: a smoky grey with a cold cast. */
+const SCREEN: Rgb = [0.27, 0.3, 0.34];
+
+/** The rims that show between the tyres and their red covers: steel. */
+const RIM_STEEL: Rgb = [0.55, 0.55, 0.58];
 
 /** The bike's headlight: a steady warm white. */
 const HEADLIGHT: Rgb = [1.0, 0.97, 0.85];
@@ -248,6 +252,9 @@ const DOMES: readonly (readonly [number, number])[] = [
   [0.75, 0.02],
   [0.58, 0.035],
 ];
+
+/** The steel rim under the domes: its share of the tyre's radius, how far out. */
+const RIM = { share: 0.8, out: 0.006 } as const;
 
 /** The silver caps' radius and thickness. */
 const CAP = { r: 0.075, t: 0.012 } as const;
@@ -400,23 +407,23 @@ const CORE_SLICES: readonly (readonly [number, number])[] = [
 ];
 
 /**
- * The fairing's side skirts, `[a, h]`: the flat side panels from the nose
- * back to the dash, over the front wheel's upper rear quarter, as wide as
- * the bike's shell gets. Their outer face carries the left side's
+ * The fairing's side skirts, `[a, h]`: a blade on each side that starts at
+ * the nose over the front tyre, sweeps down behind the wheel, which it
+ * leaves in full view, to its low point and runs back up to a pointed tail
+ * beside the rider's knee. Their outer face carries the left side's
  * stickers and the right side's.
  */
 const SKIRT: readonly P2[] = [
-  [1.3, 0.5],
-  [1.315, 0.7],
+  [1.31, 0.79],
   [1.31, 0.825],
   [1.27, 0.85],
   ...curve([1.27, 0.85], [0.95, 0.918], [0.52, 0.945], 4),
-  [0.45, 0.93],
-  [0.42, 0.88],
-  ...curve([0.42, 0.88], [0.41, 0.6], [0.44, 0.47], 3),
-  [0.8, 0.43],
-  [1.1, 0.44],
-  [1.25, 0.47],
+  [0.36, 0.92],
+  [0.2, 0.86],
+  [0.17, 0.77],
+  [0.56, 0.3],
+  [0.64, 0.27],
+  ...curve([0.64, 0.27], [0.68, 0.72], [1.12, 0.775], 5),
 ];
 
 /**
@@ -453,10 +460,10 @@ const COWL: readonly P2[] = [
   [-0.42, 0.1],
   [-0.36, 0.3],
   ...curve([-0.36, 0.3], [-0.44, 0.75], [-0.53, 0.99], 5),
-  [-0.58, 1.035],
-  [-0.68, 1.05],
-  [-0.82, 1.04],
-  [-0.94, 1.0],
+  [-0.57, 1.025],
+  [-0.65, 1.025],
+  [-0.8, 0.99],
+  [-0.94, 0.96],
   [-1.06, 0.93],
   [-1.18, 0.86],
   [-1.24, 0.83],
@@ -498,10 +505,10 @@ const TAIL = {
 const PINSTRIPE: readonly P2[] = [
   [-0.49, 0.88],
   [-0.56, 0.96],
-  [-0.68, 0.98],
-  [-0.82, 0.97],
-  [-0.94, 0.93],
-  [-1.08, 0.85],
+  [-0.66, 0.96],
+  [-0.82, 0.925],
+  [-0.94, 0.89],
+  [-1.08, 0.83],
 ];
 
 /**
@@ -520,19 +527,29 @@ const ARM: readonly P2[] = [
 const ARM_D = [0.215, 0.255] as const;
 
 /**
- * The windscreen's side profile, `[a, h]`: a tall swept shield from the
- * nose's top up and back to `BIKE.screenTop` over the dash, its foot sunk
- * a little into the fairing's top. It is a hair wider than the skirts
- * (`SCREEN_HALF`), so it wraps over their top edge.
+ * The windscreen, a long bubble from the nose back over the dash: rings
+ * `[a, foot, top]`, the foot sunk a little into the fairing's top and the
+ * highest ring at `BIKE.screenTop`. `SCREEN_ROUND` is one half of its
+ * section, `[share of the half width, share of the way up]`, a hair wider
+ * than the skirts (`SCREEN_HALF`) at its foot, so it wraps over their top
+ * edge.
  */
-const SCREEN_PROFILE: readonly P2[] = [
-  [1.28, 0.835],
-  ...curve([1.28, 0.835], [0.9, 0.97], [0.56, BIKE.screenTop], 5),
-  [0.52, BIKE.screenTop],
-  [0.49, 1.12],
-  [0.47, 1.04],
-  [0.5, 0.93],
-  [0.95, 0.9],
+const SCREEN_RINGS: readonly (readonly [number, number, number])[] = [
+  [1.285, 0.825, 0.845],
+  [1.17, 0.84, 0.955],
+  [1.0, 0.865, 1.06],
+  [0.8, 0.89, 1.135],
+  [0.6, 0.91, BIKE.screenTop],
+  [0.44, 0.95, 1.16],
+  [0.33, 1.03, 1.12],
+];
+
+/** One half of the windscreen's section, from its foot to its middle. */
+const SCREEN_ROUND: readonly P2[] = [
+  [1, 0],
+  [0.96, 0.45],
+  [0.72, 0.85],
+  [0.3, 1],
 ];
 
 /** The windscreen's half width: 5 mm wider than the skirts on each side. */
@@ -607,8 +624,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.03, 0.03, 0.035],
     ink: [0.97, 0.97, 0.97],
-    a: [0.56, 0.98],
-    h: [0.67, 0.77],
+    a: [0.3, 0.72],
+    h: [0.76, 0.86],
   },
   {
     mark: MARKS.bikeStickers[0],
@@ -616,8 +633,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.96, 0.96, 0.93],
     ink: [0.8, 0.05, 0.05],
-    a: [0.62, 1.1],
-    h: [0.52, 0.64],
+    a: [0.37, 0.75],
+    h: [0.6, 0.72],
   },
   {
     mark: MARKS.bikeStickers[3],
@@ -634,8 +651,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.04, 0.04, 0.045],
     ink: [1.0, 0.55, 0.1],
-    a: [0.64, 0.92],
-    h: [0.5, 0.82],
+    a: [0.42, 0.7],
+    h: [0.52, 0.84],
   },
   {
     mark: MARKS.bikeStickers[2],
@@ -652,7 +669,7 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
  * The round stickers high on each skirt's nose end, at `at` with radius
  * `r`: the star roundel on the left, the smiley on the right.
  */
-const BADGE = { at: [1.13, 0.74], r: 0.045 } as const;
+const BADGE = { at: [0.94, 0.835], r: 0.045 } as const;
 
 /**
  * A five-pointed star outline round `(a, h)`, its outer points at radius
@@ -681,7 +698,7 @@ function insetBox(
 
 /**
  * One wheel: the round tyre in three slices and on each side the red
- * cover's two domes; the rear one's silver cap on the `+d` side.
+ * cover's two domes on a steel rim; the rear one's silver cap on the `+d` side.
  */
 function bikeWheel(k: Kit, s: Surfaces, w: BikeWheel, cap: boolean): void {
   const [tread, wall] = [s.tinted(TREAD), s.tinted(TYRE)];
@@ -693,6 +710,13 @@ function bikeWheel(k: Kit, s: Surfaces, w: BikeWheel, cap: boolean): void {
       i === 0 ? tread : wall,
     ),
   );
+  for (const d of [-1, 1])
+    k.extrude(
+      discOutline(w.a, w.r, w.r * RIM.share, DOME_SIDES, "top"),
+      d * (w.half - 0.01),
+      d * (w.half + RIM.out),
+      s.tinted(RIM_STEEL),
+    );
   let d0 = w.half;
   DOMES.forEach(([share, out], i) => {
     const disc = discOutline(w.a, w.r, w.r * share, DOME_SIDES, "top");
@@ -724,6 +748,8 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
   const red = s.tinted(BIKE_RED);
   const shine = s.tinted(BIKE_SHINE);
   const lower = s.tinted(shade(BIKE_RED, 0.75));
+  const under = s.tinted(shade(BIKE_RED, 0.8));
+  const panel = s.tinted(shade(BIKE_RED, 0.86));
   const black = s.tinted(BIKE_BLACK);
   const dark = s.tinted(BIKE_DARK);
   const silver = s.tinted(HUB_SILVER);
@@ -737,14 +763,24 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
 
   // The front fairing: the middle in slices, the skirts and their faces.
   CORE_SLICES.forEach(([half, g], i) =>
-    k.extrude(grown(CORE, g), -half, half, i === 0 ? red : shine),
+    k.extrude(grown(CORE, g), -half, half, i === 0 ? under : panel),
   );
   const face = grown(SKIRT, -SKIRT_D.inset);
-  for (const d of [-1, 1]) {
+  for (const d of [-1, 1] as const) {
     k.extrude(SKIRT, d * SKIRT_D.in, d * SKIRT_D.mid, red);
     k.extrude(face, d * SKIRT_D.mid, d * SKIRT_D.out, red);
   }
-  k.extrude(SCREEN_PROFILE, -SCREEN_HALF, SCREEN_HALF, s.tinted(SCREEN));
+  k.loft(
+    SCREEN_RINGS.map(([a, foot, top], i) => {
+      const half = SCREEN_HALF * (i === 0 ? 0.9 : 1);
+      const rim = SCREEN_ROUND.map(
+        ([x, y]) => [a, x * half, foot + y * (top - foot)] as const,
+      );
+      const twin = [...rim].reverse().map(([a1, d, h]) => [a1, -d, h] as const);
+      return [...rim, ...twin];
+    }),
+    s.tinted(SCREEN),
+  );
 
   // The dash behind the screen, the handlebar, its grips and the mirrors.
   k.box(0.4, 0.47, -0.12, 0.12, 0.93, 1.03, dark);
@@ -786,13 +822,13 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
   k.bevelBox(-0.39, -0.01, -0.18, 0.18, 0.3, 0.38, 0.02, s.tinted(SADDLE_EDGE));
   k.bevelBox(-0.38, -0.02, -0.16, 0.16, 0.31, 0.42, 0.03, s.tinted(SADDLE));
   k.extrude(
-    tiltedBar(-0.38, 0.65, Math.atan2(0.46, -0.1), 0.47, 0.07),
+    tiltedBar(-0.392, 0.69, Math.atan2(0.46, -0.1), 0.56, 0.07),
     -0.16,
     0.16,
     s.tinted(SADDLE_EDGE),
   );
   k.extrude(
-    tiltedBar(-0.365, 0.66, Math.atan2(0.46, -0.1), 0.42, 0.05),
+    tiltedBar(-0.377, 0.7, Math.atan2(0.46, -0.1), 0.51, 0.05),
     -0.13,
     0.13,
     s.tinted(SADDLE),

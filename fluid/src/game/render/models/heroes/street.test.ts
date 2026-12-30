@@ -223,9 +223,24 @@ describe("street hero models", () => {
     expect(overTyre).toEqual([]);
   });
 
+  it("leaves the front wheel in full view beside the fairing's blades", () => {
+    // Mutation caught: the skirts drawn down over the wheel cover again,
+    // which hides the big round wheel from the side.
+    const { front } = BIKE_WHEELS;
+    const over = partsOf("red-bike")
+      .filter((p) => p.method === "extrude")
+      .map(local)
+      .filter(
+        (pts) =>
+          pts.every((q) => Math.abs(q[1]) > front.half + 0.05) &&
+          pts.some((q) => Math.hypot(q[0] - front.a, q[2] - front.r) < 0.38),
+      );
+    expect(over).toEqual([]);
+  });
+
   it("stays under its triangle pin", () => {
     // Mutation caught: a slice or a tyre built with far more facets.
-    expect(buildHeroMesh("red-bike", 0, LOOK).count / 3).toBeLessThan(3200);
+    expect(buildHeroMesh("red-bike", 0, LOOK).count / 3).toBeLessThan(3400);
   });
 
   it("lays the sign out as on the original: POLICE, PUBLIC over CALL, BOX, inside the band", () => {
