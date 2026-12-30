@@ -16,7 +16,7 @@ import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { partsOf, recordingKitAt, toLocal, type Part } from "../../modelChecks";
 import { surfaces } from "../common";
-import { BIRD_A, BOOTH, sleepPod } from "./living";
+import { BIRD_A, BOOTH, HELPER, sleepPod } from "./living";
 
 /** A part's points in the recipe's local `[a, d, h]`. */
 const local = (p: Part): V3[] =>
@@ -115,6 +115,49 @@ describe("living hero models", () => {
     expect(faceB.length).toBeGreaterThan(0);
     for (const a of faceA)
       for (const b of faceB) expect(overlaps(a, b)).toBe(false);
+  });
+
+  it("gives the robot a round yellow face on a pale screen under a hood", () => {
+    // Mutation caught: square pixel eyes on black again, a face off its
+    // screen, or a hood that stands behind the face.
+    const { face, screen, skin } = HELPER;
+    const discs = partsOf("helper-robot").filter(
+      (p) => p.method === "extrude" && p.flag === FLAG.signal,
+    );
+    const round = discs.filter((p) => {
+      const b = planBox(p);
+      return Math.abs(b.a1 - b.a0 - 2 * face.r) < 1e-3;
+    });
+    expect(round).toHaveLength(1);
+    const [disc] = round;
+    if (!disc) throw new Error("no face");
+    for (const [a, , h] of local(disc)) {
+      expect(Math.hypot(a - face.a, h - face.h)).toBeLessThan(face.r + 1e-6);
+      expect(a).toBeGreaterThan(screen.a0);
+      expect(a).toBeLessThan(screen.a1);
+      expect(h).toBeGreaterThan(screen.h0);
+      expect(h).toBeLessThan(screen.h1);
+    }
+    const [r = 0, g = 0, b = 1] = disc.tint ?? [];
+    expect(r > g && g > 4 * b).toBe(true);
+    const front = Math.max(...local(disc).map((q) => q[1]));
+    expect(skin.visor).toBeGreaterThan(front + 0.02);
+    // Both mouths are pieces of the face itself: the same yellow, on it.
+    const mouths = partsOf("helper-robot").filter((p) => p.flag >= FLAG.blink);
+    expect(mouths).toHaveLength(4);
+    for (const m of mouths) {
+      expect(m.tint).toEqual(disc.tint);
+      for (const [a, , h] of local(m))
+        expect(Math.hypot(a - face.a, h - face.h)).toBeLessThan(face.r);
+    }
+  });
+
+  it("hangs the robot's body on a narrow column, off the floor", () => {
+    // Mutation caught: treads or legs under the body again.
+    const pts = partsOf("helper-robot").flatMap(local);
+    const low = pts.filter((q) => q[2] > 0.06 && q[2] < 0.65);
+    expect(low.length).toBeGreaterThan(0);
+    for (const q of low) expect(Math.abs(q[0])).toBeLessThan(0.24);
   });
 
   it("the ring has six pods and six lights, one per group", () => {

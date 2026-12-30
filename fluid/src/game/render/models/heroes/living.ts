@@ -2,8 +2,8 @@
  * The living heroes' recipes: the mess table, the helper robot, the sleep
  * ring and the dome planters. What they share is the crew's life aboard:
  * clean white furniture and shells (the long mess table in its padded booth,
- * the robot's boxy body, the sleep pods, the planters' drums) and soft
- * lights set into them (the robot's pixel face, the pods' lit lids, the
+ * the robot's hung body, the sleep pods, the planters' drums) and soft
+ * lights set into them (the robot's round face, the pods' lit lids, the
  * grow lamps).
  *
  * Every recipe reads its sizes from `heroHalf` or, where a part is smaller
@@ -31,10 +31,12 @@ import type { Rgb } from "../../looks";
 import type { Surface } from "../../geometry";
 import { LAYER } from "../../layers";
 import {
+  discOutline,
   offset,
   profileAlong,
   sideways,
   strut,
+  tiltedBar,
   yawed,
   type KitAt,
   type Surfaces,
@@ -83,19 +85,36 @@ const BOX_EDGE: Rgb = [0.56, 0.7, 0.76];
  */
 const GLASS_PALE: Rgb = [0.78, 0.88, 0.92];
 
-/** The helper robot's body: a clean white plastic. */
-const ROBOT_WHITE: Rgb = [0.9, 0.9, 0.88];
+/** The helper robot's body: a worn white, and the paler and darker tones of its other boxes. */
+const ROBOT_WHITE: Rgb = [0.82, 0.82, 0.79];
+const ROBOT_PALE: Rgb = [0.7, 0.71, 0.69];
+const ROBOT_SHADE: Rgb = [0.56, 0.57, 0.56];
 
-/** The helper robot's grey parts: its chassis, waist, hood, screen bezel and arms. */
-const ROBOT_GREY: Rgb = [0.55, 0.56, 0.58];
+/** The helper robot's grey boxes, and the dark grey of its head, hood and cables. */
+const ROBOT_GREY: Rgb = [0.42, 0.44, 0.46];
+const ROBOT_DEEP: Rgb = [0.2, 0.21, 0.23];
 
-/** The helper robot's screen behind the pixels, and its camera lens: near black. */
-const SCREEN_BLACK: Rgb = [0.05, 0.05, 0.05];
+/** The helper robot's lens, the rim and the eyes of its face: near black. */
+const SCREEN_BLACK: Rgb = [0.03, 0.03, 0.035];
 
-/** The helper robot's face pixels, both expressions: a warm yellow line drawing. */
-const FACE_GLOW: Rgb = [0.95, 0.85, 0.15];
+/** The helper robot's screen behind the face: a pale blue, kept under the bloom. */
+const SCREEN_BLUE: Rgb = [0.3, 0.47, 0.56];
 
-/** A steady "all is well" light: the robot's antenna tip and the sleep ring's column ring. */
+/** The helper robot's round face: a warm yellow, kept under the bloom. */
+const FACE_GLOW: Rgb = [0.64, 0.4, 0.06];
+
+/** The cold spot in the helper robot's lens, and its two lamps. */
+const LENS_BLUE: Rgb = [0.5, 0.72, 0.85];
+const LAMP_COLD: Rgb = [0.6, 0.75, 0.82];
+
+/** The helper robot's print, its orange tab, the notes stuck on it, its mug and the rust under its vents. */
+const MARK_INK: Rgb = [0.08, 0.08, 0.09];
+const MARK_ORANGE: Rgb = [0.85, 0.32, 0.08];
+const NOTE_YELLOW: Rgb = [0.88, 0.76, 0.32];
+const MUG_ORANGE: Rgb = [0.72, 0.3, 0.1];
+const RUST_STREAK: Rgb = [0.3, 0.22, 0.12];
+
+/** A steady "all is well" light: the sleep ring's column ring. */
 const SIGNAL_TINT: Rgb = [0.55, 0.9, 1.0];
 
 /** A sleep pod's lid: pale blue glass lit softly from inside. */
@@ -527,89 +546,351 @@ const messTable: HeroRecipe = ({ k, kitAt, s }) => {
 };
 
 /**
- * The helper robot: a boxy white body with a grey hood on a grey waist and
- * chassis, riding two dark tank treads on road wheels. Its front carries a
- * square screen in a grey bezel, near black behind block pixels, with a
- * small dark camera lens beside it. Two short grey arms reach forward from
- * its sides to small grippers, and a thin antenna on the hood ends in a
- * steady signal tip at the catalogue's top.
- *
- * The screen shows one of two yellow faces at a time, both filling its
- * middle: face A (groups 0 to 3) two square eyes and a wide smile, face B
- * (groups 4 to 7) two closed eyes and a small round mouth. Their pixels
- * interleave so that no quad of one overlaps a quad of the other. The
- * bank is swap: the faces alternate, one always dim.
+ * The helper robot's measures, in metres. `skin` is how far each box of
+ * its front stands out along `d`. The screen is a third larger against the
+ * body than the original's, so that the face carries across a room.
+ */
+export const HELPER = {
+  skin: { body: 0.3, side: 0.26, plate: 0.33, hood: 0.35, visor: 0.42 },
+  screen: { a0: -0.45, a1: -0.12, h0: 1.135, h1: 1.335 },
+  /** The face: its middle on the screen, its radius and its dark rim's. */
+  face: { a: -0.285, h: 1.235, r: 0.083, rim: 0.09 },
+  /** The smile's middle line: its radius about the face's middle, half its thickness and its ends in degrees. */
+  smile: { r: 0.054, half: 0.0055, cuts: [196, 235, 305, 344] },
+  /** The straight mouth. */
+  straight: { half: 0.023, h0: -0.029, h1: -0.019 },
+  lens: { a: -0.133, h: 1.49 },
+} as const;
+
+/** A flat band of `n` steps along a circle about `(a, h)`, from `t0` to `t1` degrees. */
+function arcBand(
+  a: number,
+  h: number,
+  r0: number,
+  r1: number,
+  t0: number,
+  t1: number,
+  n: number,
+): [number, number][] {
+  const at = (r: number, i: number): [number, number] => {
+    const t = ((t0 + ((t1 - t0) * i) / n) * Math.PI) / 180;
+    return [a + r * Math.cos(t), h + r * Math.sin(t)];
+  };
+  const steps = Array.from({ length: n + 1 }, (_, i) => i);
+  return [
+    ...steps.map((i) => at(r1, i)),
+    ...steps.reverse().map((i) => at(r0, i)),
+  ];
+}
+
+/**
+ * The helper robot's screen: a pale blue picture in a deep hood, on it a
+ * round yellow face with a dark rim and two tall eyes. It has two mouths, a
+ * smile and a straight one, and shows one at a time: each is a piece of the
+ * face's own yellow that the swap bank dims to a dark line while it is
+ * shown, and that melts into the face while it is not. The straight mouth
+ * is group 0, the smile groups 4 to 6.
+ */
+function helperFace(k: Kit, s: Surfaces, front: number): void {
+  const { screen, face, smile, straight } = HELPER;
+  const dark = s.tinted(SCREEN_BLACK, LAYER.decal);
+  const at = (i: number) => front + i * DECAL_LIFT;
+  k.panel(
+    screen.a0,
+    screen.a1,
+    at(1),
+    screen.h0,
+    screen.h1,
+    s.signal(SCREEN_BLUE),
+  );
+  k.extrude(discOutline(face.a, face.h, face.rim, 24), front, at(2), dark);
+  k.extrude(
+    discOutline(face.a, face.h, face.r, 24),
+    at(1),
+    at(3),
+    s.signal(FACE_GLOW),
+  );
+  for (const side of [-1, 1])
+    k.extrude(
+      discOutline(0, 0, 1, 10).map(
+        ([x, y]) =>
+          [
+            face.a + side * 0.025 + x * 0.0095,
+            face.h + 0.024 + y * 0.021,
+          ] as const,
+      ),
+      at(2),
+      at(4),
+      dark,
+    );
+  k.extrude(
+    [
+      [face.a - straight.half, face.h + straight.h0],
+      [face.a + straight.half, face.h + straight.h0],
+      [face.a + straight.half, face.h + straight.h1],
+      [face.a - straight.half, face.h + straight.h1],
+    ],
+    at(2),
+    at(4),
+    s.blink(FACE_GLOW, 0),
+  );
+  for (const i of [0, 1, 2] as const)
+    k.extrude(
+      arcBand(
+        face.a,
+        face.h,
+        smile.r - smile.half,
+        smile.r + smile.half,
+        smile.cuts[i] ?? 0,
+        smile.cuts[i + 1] ?? 0,
+        i === 1 ? 5 : 3,
+      ),
+      at(2),
+      at(4),
+      s.blink(FACE_GLOW, 4 + i),
+    );
+}
+
+/** The helper robot's printed marks: dark dashes, corner triangles and notes, no words. */
+function helperMarks(k: Kit, s: Surfaces): void {
+  const ink = s.tinted(MARK_INK, LAYER.decal);
+  const paper = s.tinted(NOTE_YELLOW, LAYER.decal);
+  const { skin } = HELPER;
+  const on = skin.body + DECAL_LIFT;
+  const bar = (a0: number, a1: number, h0: number, h1: number, c = ink) => {
+    k.panel(a0, a1, on, h0, h1, c);
+  };
+  // Two short lines of print at the top, a bolder one with an orange tab.
+  bar(-0.02, 0.155, 1.665, 1.68);
+  bar(-0.02, 0.13, 1.638, 1.65);
+  bar(0.0, 0.018, 1.42, 1.462, s.tinted(MARK_ORANGE, LAYER.decal));
+  bar(0.026, 0.215, 1.432, 1.462);
+  bar(0.026, 0.215, 1.417, 1.425);
+  // Two corner triangles.
+  for (const [h0, h1] of [
+    [1.685, 1.635],
+    [1.03, 1.08],
+  ] as const)
+    k.extrude(
+      [
+        [0.27, h0],
+        [0.215, h0],
+        [0.27, h1],
+      ],
+      skin.body - 0.01,
+      on,
+      ink,
+    );
+  // The framed plate low on the front.
+  bar(0.03, 0.145, 1.15, 1.27);
+  k.panel(
+    0.04,
+    0.135,
+    on + DECAL_LIFT,
+    1.162,
+    1.248,
+    s.tinted(ROBOT_WHITE, LAYER.decal),
+  );
+  // Two yellow notes, the lower one written on by hand.
+  for (const [a, h, turn, w, high] of [
+    [-0.025, 1.305, 0.08, 0.085, 0.1],
+    [0.07, 1.35, -0.05, 0.11, 0.075],
+  ] as const)
+    k.extrude(
+      tiltedBar(a, h, turn, w, high),
+      skin.body - 0.01,
+      on + (a < 0 ? DECAL_LIFT : 0),
+      paper,
+    );
+  for (const [h, w] of [
+    [1.332, 0.055],
+    [1.307, 0.045],
+    [1.281, 0.06],
+  ] as const)
+    k.panel(-0.052, -0.052 + w, on + 2 * DECAL_LIFT, h, h + 0.011, ink);
+}
+
+/**
+ * The helper robot: a worn white box of a body, hung on the front of a
+ * grey service column that runs from a floor plate up past it, as the
+ * original's hangs from its rail. Its front is a stack of boxes that stand
+ * out by different depths: the wide body, a lower box at its left with the
+ * hooded screen (`helperFace`), and a plate with one round black lens that
+ * has a cold spot of light in it. A bright lamp shines down on the body
+ * from the grey head over it and another stands under it. At its right hang
+ * a grey vent box and a loop of cables, at its left a shelf with a mug.
+ * The bank is swap: the face changes its mouth.
  */
 const helperRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
-  const { d0, d1 } = heroHalf(kind, variant);
-  const white = s.tinted(ROBOT_WHITE);
-  const grey = s.tinted(ROBOT_GREY);
-  const black = s.tinted(SCREEN_BLACK);
+  const { top } = heroHalf(kind, variant);
+  const f = frameAt([0, 0, 0], 0);
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const white = plain(ROBOT_WHITE);
+  const pale = plain(ROBOT_PALE);
+  const shadow = plain(ROBOT_SHADE);
+  const grey = plain(ROBOT_GREY);
+  const deep = plain(ROBOT_DEEP);
+  const black = plain(SCREEN_BLACK);
+  const { skin, screen, lens } = HELPER;
 
-  // Two treads, nearly full depth, on three road wheels each.
-  for (const [a0, a1] of [
-    [-0.58, -0.36],
-    [0.36, 0.58],
-  ] as const) {
-    k.bevelBox(a0, a1, d0 + 0.08, d1 - 0.08, 0, 0.28, 0.04, s.dark);
-    for (const d of [-0.38, 0, 0.38])
-      k.cylinderAlong(a0 - 0.01, a1 + 0.01, d, 0.14, 0.1, 8, s.metal);
+  // The floor plate and the column: a back wall behind the whole robot,
+  // the lower post with its two handles, the neck and the grey head.
+  k.bevelBox(-0.44, 0.46, -0.4, 0.36, 0, 0.05, LIVING_BEVEL, deep);
+  k.box(-0.1, 0.22, -0.3, -0.08, 0.04, top - 0.1, grey);
+  k.bevelBox(-0.14, 0.18, -0.12, 0.14, 0.04, 0.92, LIVING_BEVEL, pale);
+  for (const a of [-0.055, 0.045]) {
+    k.box(a, a + 0.05, 0.13, 0.15, 0.52, 0.86, deep);
+    k.box(a + 0.012, a + 0.038, 0.14, 0.18, 0.56, 0.8, white);
   }
+  k.box(-0.14, 0.18, 0.12, 0.15, 0.3, 0.32, deep);
+  k.box(-0.11, 0.23, -0.1, 0.12, 1.68, 1.9, pale);
+  for (const a of [-0.03, 0.06, 0.15])
+    k.box(a - 0.004, a + 0.004, 0.11, 0.13, 1.7, 1.86, deep);
+  k.bevelBox(-0.13, 0.26, -0.2, 0.27, 1.85, 1.99, LIVING_BEVEL, deep);
+  k.bevelBox(-0.12, 0.25, -0.19, 0.24, 1.99, 2.08, LIVING_BEVEL, grey);
+  k.bevelBox(-0.06, 0.19, -0.28, 0.12, 2.07, top, LIVING_BEVEL, deep);
 
-  // The chassis, the waist, the white body and its grey hood.
-  k.bevelBox(-0.4, 0.4, -0.5, 0.5, 0.2, 0.34, LIVING_BEVEL, grey);
-  k.bevelBox(-0.32, 0.32, -0.36, 0.38, 0.34, 0.5, LIVING_BEVEL, grey);
-  k.bevelBox(-0.42, 0.42, -0.42, 0.46, 0.5, 1.42, 0.03, white);
-  k.bevelBox(-0.44, 0.44, -0.44, 0.48, 1.42, 1.5, LIVING_BEVEL, grey);
+  // The column's back: a cable run up the middle and rows of vents.
+  k.box(0.035, 0.085, -0.34, -0.29, 0.04, 1.98, deep);
+  for (let i = 0; i < 6; i++)
+    for (const a of [-0.075, 0.11])
+      k.box(a, a + 0.085, -0.312, -0.29, 1.3 + i * 0.09, 1.34 + i * 0.09, deep);
+  for (const h of [0.35, 0.95, 1.95])
+    k.box(-0.11, 0.23, -0.352, -0.28, h, h + 0.05, pale);
 
-  // The square screen: a grey bezel, the black glass on it.
-  k.box(-0.3, 0.3, 0.46, 0.48, 0.78, 1.36, grey);
-  k.box(-0.26, 0.26, 0.48, 0.49, 0.82, 1.32, black);
+  // The two lamps: one down from the head, one under the body.
+  k.box(-0.04, 0.17, 0.14, 0.25, 1.815, 1.86, s.signal(LAMP_COLD));
+  k.box(-0.07, 0.15, 0.13, 0.24, 0.93, 0.975, s.signal(LAMP_COLD));
+  k.box(-0.09, 0.17, 0.0, 0.22, 0.97, 1.01, deep);
 
-  // The camera lens beside the screen, looking out of the front. In the
-  // sideways frame `a'` runs along `-d` and `d'` along `a`.
-  kitAt(sideways(frameAt([0, 0, 0], 0))).cylinderAlong(
-    -0.5,
-    -0.46,
-    0.35,
-    1.26,
-    0.035,
-    8,
+  // The body, its left box with the stepped shoulder and the box under it.
+  k.bevelBox(-0.25, 0.3, -0.12, skin.body, 0.995, 1.71, 0.025, white);
+  k.bevelBox(-0.455, -0.24, -0.1, skin.side, 1.1, 1.61, 0.025, pale);
+  k.box(-0.44, -0.27, skin.side - 0.01, skin.side + 0.012, 1.47, 1.575, white);
+  k.box(-0.425, -0.235, -0.06, skin.side - 0.03, 0.9, 1.11, shadow);
+  // The dark joints between them.
+  k.box(-0.258, -0.246, 0.1, skin.side + 0.02, 1.4, 1.605, deep);
+
+  // The lens on its raised plate.
+  k.extrude(
+    [
+      [-0.21, 1.4],
+      [-0.055, 1.4],
+      [-0.055, 1.7],
+      [-0.08, 1.725],
+      [-0.185, 1.725],
+      [-0.21, 1.7],
+    ],
+    skin.body - 0.05,
+    skin.plate,
+    pale,
+  );
+  for (const [r, d0, d1, c] of [
+    [0.066, skin.plate - 0.01, skin.plate + 0.015, white],
+    [0.05, skin.plate, skin.plate + 0.035, black],
+    [0.017, skin.plate + 0.02, skin.plate + 0.045, s.signal(LENS_BLUE)],
+  ] as const)
+    k.extrude(discOutline(lens.a, lens.h, r, 16), d0, d1, c);
+
+  // The hood round the screen: a block, a dark visor over it and cheeks.
+  const { a0, a1, h0, h1 } = screen;
+  k.bevelBox(
+    a0 - 0.035,
+    a1 + 0.035,
+    0.18,
+    skin.hood,
+    h0 - 0.05,
+    h1 + 0.03,
+    0.015,
+    white,
+  );
+  k.box(a0 - 0.045, a1 + 0.045, 0.2, skin.visor, h1 + 0.02, h1 + 0.045, deep);
+  for (const a of [a0 - 0.045, a1 + 0.03])
+    profileAlong(
+      kitAt,
+      f,
+      [
+        [0.2, h1 + 0.022],
+        [skin.visor - 0.004, h1 + 0.022],
+        [skin.hood, h1 - 0.1],
+        [0.2, h1 - 0.1],
+      ],
+      a,
+      a + 0.015,
+      deep,
+    );
+  helperFace(k, s, skin.hood);
+  helperMarks(k, s);
+
+  // The shelf at the left with a mug on it.
+  k.box(-0.595, -0.44, 0.06, 0.21, 1.145, 1.16, pale);
+  k.lathe(
+    -0.53,
+    0.135,
+    [
+      [0, 1.16],
+      [0.046, 1.16],
+      [0.05, 1.275],
+      [0.043, 1.275],
+      [0.04, 1.25],
+      [0, 1.25],
+    ],
+    10,
+    plain(MUG_ORANGE),
+  );
+  k.lathe(
+    -0.53,
+    0.135,
+    [
+      [0.053, 1.172],
+      [0.054, 1.19],
+    ],
+    10,
     black,
   );
 
-  // Two short arms: a shoulder out of each side, a forearm reaching
-  // forward and a two-finger gripper.
-  for (const side of [-1, 1] as const) {
-    const span = (x: number, y: number) =>
-      [Math.min(side * x, side * y), Math.max(side * x, side * y)] as const;
-    const [s0, s1] = span(0.42, 0.55);
-    k.box(s0, s1, -0.06, 0.06, 0.8, 0.9, grey);
-    const [f0, f1] = span(0.47, 0.55);
-    k.box(f0, f1, 0.06, 0.34, 0.81, 0.89, grey);
-    k.box(f0, f1, 0.34, 0.42, 0.87, 0.9, s.dark);
-    k.box(f0, f1, 0.34, 0.42, 0.8, 0.83, s.dark);
+  // The right side: a narrow box on the body, the grey vent box high up,
+  // a pale one under it and the cables that loop from it to the post.
+  k.bevelBox(0.29, 0.37, -0.02, 0.22, 1.33, 1.64, 0.012, pale);
+  k.bevelBox(0.29, 0.585, -0.24, 0.16, 1.6, 2.0, LIVING_BEVEL, grey);
+  k.bevelBox(0.32, 0.57, -0.22, 0.1, 1.99, 2.08, LIVING_BEVEL, pale);
+  k.box(0.35, 0.565, -0.22, 0.08, 1.22, 1.61, pale);
+  k.box(0.2, 0.4, -0.225, -0.14, 1.3, 1.95, deep);
+
+  for (const a of [0.335, 0.4, 0.465, 0.53])
+    k.panel(a - 0.018, a + 0.018, 0.16 + DECAL_LIFT, 1.86, 1.96, black);
+  // Rust has run down from the vents.
+  for (const [a, low] of [
+    [0.33, 1.76],
+    [0.4, 1.69],
+    [0.47, 1.78],
+    [0.535, 1.72],
+  ] as const)
+    k.panel(
+      a - 0.005,
+      a + 0.005,
+      0.16 + DECAL_LIFT,
+      low,
+      1.855,
+      plain(RUST_STREAK),
+    );
+  for (const [x, d, low] of [
+    [0.42, 0.1, 0.78],
+    [0.47, 0.06, 0.86],
+    [0.52, 0.1, 0.7],
+  ] as const) {
+    const line = [
+      [x, d, 1.62],
+      [x, d + 0.03, 1.1],
+      [x - 0.04, d + 0.01, low + 0.08],
+      [x - 0.14, d - 0.02, low],
+      [0.17, 0.02, low + 0.03],
+    ] as const;
+    line.slice(1).forEach((q, i) => {
+      const p = line[i];
+      if (p) strut(kitAt, f, p, q, 0.03, deep);
+    });
   }
-
-  // A thin antenna on the hood, with a steady signal tip.
-  k.cylinder(0.3, -0.3, 1.5, 1.58, 0.008, 6, s.dark);
-  k.box(0.28, 0.32, -0.32, -0.28, 1.58, 1.6, s.signal(SIGNAL_TINT));
-
-  const screen = 0.49 + DECAL_LIFT;
-  const pixel = (a0: number, a1: number, h0: number, h1: number, g: number) => {
-    k.panel(a0, a1, screen, h0, h1, s.blink(FACE_GLOW, g));
-  };
-  // Face A (groups 0-3): two square eyes, a smile's bottom and its corners.
-  pixel(-0.15, -0.07, 1.14, 1.22, 0);
-  pixel(0.07, 0.15, 1.14, 1.22, 1);
-  pixel(-0.1, 0.1, 0.92, 0.96, 2);
-  pixel(-0.15, -0.1, 0.96, 1.0, 3);
-  pixel(0.1, 0.15, 0.96, 1.0, 3);
-  // Face B (groups 4-7): two closed eyes under A's, a small round mouth
-  // between A's smile and B's eyes.
-  pixel(-0.16, -0.06, 1.08, 1.11, 4);
-  pixel(0.06, 0.16, 1.08, 1.11, 5);
-  pixel(-0.04, 0.04, 1.01, 1.06, 6);
 };
 
 /** How far a pod's shell reaches from the ring's centre, and how wide it is. */

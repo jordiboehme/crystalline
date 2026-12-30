@@ -366,7 +366,7 @@ export const HERO_CATALOGUE = {
   "helper-robot": {
     placement: "band",
     variants: 1,
-    top: 1.6,
+    top: 2.2,
     edges: 1,
     surfaces: [],
     under: [],
