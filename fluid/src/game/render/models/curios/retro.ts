@@ -10,12 +10,13 @@
  * strings of `MARKS` (`marks.ts`); the video tape and the laptop carry
  * none of their originals' names:
  * - The console is a tall light grey brick standing upright on a small dark
- *   foot (C15), the lower half 4 mm thinner at the front. Its upper half
- *   holds a grey-green bezel round a pale yellow-green screen sunk into
- *   the body, showing dark pixels, with a red battery light on the bezel
- *   left of the screen. Below: a black cross
- *   pad, two round maroon buttons on a slant, two small dark oblong
- *   buttons in the middle and five slanted speaker slits bottom right. The
+ *   foot (C15), its lower right corner a big round one. Its upper half
+ *   holds a violet-grey bezel with two fine stripes round a pale
+ *   yellow-green screen showing dark pixels, with a red battery light on
+ *   the bezel left of the screen. Below: a black cross pad, two round
+ *   magenta buttons in a slanted field, two small dark oblong buttons in
+ *   the middle and six slanted speaker slits bottom right. In its back sits
+ *   the cartridge, between four screws. The
  *   screen swaps two block-pixel pictures of our own (C16): a title word
  *   over a row of blocks (`CONSOLE_TITLE`) and a well with a stack and a
  *   falling piece (`CONSOLE_PLAY`).
@@ -76,6 +77,7 @@ import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import {
+  discOutline,
   profileAlong,
   tiltedBar,
   yawed,
@@ -166,13 +168,57 @@ function planBar(
   );
 }
 
+/**
+ * A rectangle from `(a0, h0)` to `(a1, h1)` with round corners as an outline
+ * for `extrude`: the radii go clockwise from the top left as the front
+ * shows it, four steps to a big corner and one to a small one.
+ */
+function roundedBox(
+  a0: number,
+  a1: number,
+  h0: number,
+  h1: number,
+  radii: readonly [number, number, number, number],
+): [number, number][] {
+  const [tl, tr, br, bl] = radii;
+  return (
+    [
+      [a0 + tl, h1 - tl, tl, Math.PI],
+      [a1 - tr, h1 - tr, tr, Math.PI / 2],
+      [a1 - br, h0 + br, br, 0],
+      [a0 + bl, h0 + bl, bl, -Math.PI / 2],
+    ] as const
+  ).flatMap(([a, h, r, from]) => {
+    const steps = r > 0.006 ? 4 : 1;
+    return Array.from({ length: steps + 1 }, (_, i): [number, number] => {
+      const t = from - (i / steps) * (Math.PI / 2);
+      return [a + r * Math.cos(t), h + r * Math.sin(t)];
+    });
+  });
+}
+
 // --- Pocket console --------------------------------------------------------
 
 /** The console's body: a light warm grey. */
 const CONSOLE_BODY: Rgb = [0.72, 0.71, 0.68];
 
-/** The screen's bezel: a darker grey-green round the screen. */
-const CONSOLE_BEZEL: Rgb = [0.55, 0.6, 0.52];
+/** The screen's bezel: a dark violet grey round the screen. */
+const CONSOLE_BEZEL: Rgb = [0.33, 0.33, 0.4];
+
+/** The two fine stripes over the screen: a magenta and a navy. */
+const CONSOLE_STRIPES: readonly Rgb[] = [
+  [0.55, 0.12, 0.32],
+  [0.12, 0.13, 0.42],
+];
+
+/** Grooves and screws: the body's grey in deep shade. */
+const CONSOLE_GROOVE: Rgb = [0.4, 0.4, 0.38];
+
+/** The slanted field the round buttons sit in: the body, a shade lighter. */
+const CONSOLE_FIELD: Rgb = [0.8, 0.79, 0.76];
+
+/** The cartridge in the back: a darker grey. */
+const CONSOLE_CART: Rgb = [0.52, 0.52, 0.52];
 
 /**
  * The screen: a pale yellow-green, and the colour of its pixels too. The
@@ -183,13 +229,13 @@ const CONSOLE_BEZEL: Rgb = [0.55, 0.6, 0.52];
  * Shown through `SIGNAL_GAIN`, this tint lands near the original's pale
  * (0.75, 0.8, 0.6).
  */
-export const CONSOLE_SCREEN: Rgb = [0.54, 0.58, 0.42];
+export const CONSOLE_SCREEN: Rgb = [0.56, 0.6, 0.402];
 
 /** The cross pad: all but black. */
 const CONSOLE_PAD: Rgb = [0.08, 0.08, 0.08];
 
-/** The two round buttons: a dark maroon. */
-const CONSOLE_BUTTON: Rgb = [0.35, 0.12, 0.15];
+/** The two round buttons: a magenta. */
+const CONSOLE_BUTTON: Rgb = [0.55, 0.07, 0.25];
 
 /** The two small oblong buttons and the power switch: a dark grey. */
 const CONSOLE_SMALL: Rgb = [0.2, 0.2, 0.2];
@@ -208,8 +254,8 @@ export const CONSOLE_BADGE_INK: Rgb = [0.1, 0.12, 0.32];
 
 /**
  * The console's badge (2.6f C13): the box `[a0, a1, h0, h1]` both words
- * are fitted into together, on the grey front between the lower half's
- * top (`CONSOLE.mid`, 0.08) and the bezel's foot (0.088), and the dark
+ * are fitted into together, on the grey front between the controls
+ * and the bezel's foot (0.088), and the dark
  * columns between the maker's word on the left and the console's name on
  * the right, wider than the space inside the name so the two read as
  * two marks. Both words share one pixel, about 1.2 mm, which the width
@@ -224,32 +270,26 @@ const CONSOLE_BADGE = {
  * The console's layout in metres (`a` across, `d` out of its face, `h`
  * up), the body 0.09 wide, 0.032 deep and 0.148 tall:
  * - `plate`: the foot plate's height (the plate fills the curio's box);
- * - `back`, `front`: the body's back and its upper front face; the lower
- *   front stands `step` further back;
- * - `mid`: where the thinner lower half meets the upper half;
+ * - `back`, `front`: the body's back and its front face;
  * - `half`: the body's half width;
  * - `switchH`: the power switch on the body's top, which ends at the
  *   curio's top, so the body ends that much under it;
  * - `bezel` and `lcd`: the bezel's and the screen window's `[a0, a1, h0,
  *   h1]`;
- * - `bezelFront`: the bezel's face, 1 mm under the body's;
- * - `pixD`: the depth of the screen's pixels, half a millimetre under the
- *   bezel's face; the screen itself stands `DECAL_LIFT` behind them, sunk
- *   into the body, so the pixels sit in the glass plane with the pale
- *   screen behind them.
+ * - `bezelFront`: the bezel's face, a little proud of the body's;
+ * - `pixD`: the depth of the screen's pixels, `MARK_PROUD` in front of the
+ *   pale screen, which lies on the bezel.
  */
 const CONSOLE = {
   plate: 0.006,
   back: -0.018,
-  front: 0.014,
-  step: 0.004,
-  mid: 0.08,
+  front: 0.013,
   half: 0.045,
   switchH: 0.001,
   bezel: [-0.037, 0.037, 0.088, 0.146],
   lcd: [-0.025, 0.025, 0.094, 0.14],
-  bezelFront: 0.013,
-  pixD: 0.0125,
+  bezelFront: 0.0142,
+  pixD: 0.0169,
 } as const;
 
 /** The pictures' width in pixels. */
@@ -317,11 +357,10 @@ const pocketConsole: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const body = s.tinted(CONSOLE_BODY);
   const stand = s.tinted(CONSOLE_STAND);
   const bodyTop = top - C.switchH;
-  const lowFront = C.front - C.step;
 
   // The foot: plate, front lip and back prop.
   k.box(-hw, hw, -hd, hd, 0, C.plate, stand);
-  k.box(-0.04, 0.04, lowFront, lowFront + 0.006, C.plate, 0.012, stand);
+  k.box(-0.04, 0.04, C.front, C.front + 0.006, C.plate, 0.012, stand);
   const propTop: DH = [C.back, 0.075];
   const propFoot: DH = [-hd + 0.003, C.plate];
   profileAlong(
@@ -339,24 +378,51 @@ const pocketConsole: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     stand,
   );
 
-  // The body: the thinner lower half, then the upper half round its screen.
+  // The body in one piece with its big round corner at the lower right, a
+  // groove under its top edge, and the bezel laid on its front with the
+  // screen on it.
   const w = C.half;
   const [b0, b1, bh0, bh1] = C.bezel;
   const [l0, l1, lh0, lh1] = C.lcd;
-  const lcdFront = C.pixD - DECAL_LIFT;
-  const sunk = lcdFront - 0.001;
-  k.box(-w, w, C.back, lowFront, C.plate, C.mid, body);
-  k.box(-w, w, C.back, sunk, C.mid, bodyTop, body);
-  k.box(-w, b0, sunk, C.front, C.mid, bodyTop, body);
-  k.box(b1, w, sunk, C.front, C.mid, bodyTop, body);
-  k.box(b0, b1, sunk, C.front, bh1, bodyTop, body);
-  k.box(b0, b1, sunk, C.front, C.mid, bh0, body);
-  const bezel = s.tinted(CONSOLE_BEZEL);
-  k.box(b0, l0, sunk, C.bezelFront, bh0, bh1, bezel);
-  k.box(l1, b1, sunk, C.bezelFront, bh0, bh1, bezel);
-  k.box(l0, l1, sunk, C.bezelFront, lh1, bh1, bezel);
-  k.box(l0, l1, sunk, C.bezelFront, bh0, lh0, bezel);
-  k.box(l0, l1, sunk, lcdFront, lh0, lh1, s.signal(CONSOLE_SCREEN));
+  k.extrude(
+    roundedBox(-w, w, C.plate, bodyTop, [0.004, 0.004, 0.02, 0.004]),
+    C.back,
+    C.front,
+    body,
+  );
+  const groove = s.tinted(CONSOLE_GROOVE);
+  const front = C.front + 0.0006;
+  k.panel(
+    -w + 0.001,
+    w - 0.001,
+    front,
+    bodyTop - 0.0056,
+    bodyTop - 0.0044,
+    groove,
+  );
+  k.extrude(
+    roundedBox(b0, b1, bh0, bh1, [0.003, 0.003, 0.011, 0.003]),
+    C.front - 0.001,
+    C.bezelFront,
+    s.tinted(CONSOLE_BEZEL),
+  );
+  CONSOLE_STRIPES.forEach((c, i) => {
+    const h = bh1 - 0.0022 - i * 0.0021;
+    for (const [a0, a1] of [
+      [b0 + 0.003, -0.016],
+      [0.016, b1 - 0.003],
+    ] as const)
+      k.panel(a0, a1, C.bezelFront + 0.0005, h - 0.0012, h, s.tinted(c));
+  });
+  k.box(
+    l0,
+    l1,
+    C.bezelFront - 0.001,
+    C.pixD - MARK_PROUD,
+    lh0,
+    lh1,
+    s.signal(CONSOLE_SCREEN),
+  );
 
   // The battery light on the bezel, left of the screen.
   const ledA = (b0 + l0) / 2;
@@ -371,11 +437,31 @@ const pocketConsole: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     s.signal(CONSOLE_LED),
   );
 
+  // The back: the cartridge in its slot with its grip lines, four screws.
+  const rear = kitAt(yawed(ORIGIN, 0, 0, Math.PI));
+  const rb = -C.back;
+  rear.box(
+    -0.031,
+    0.031,
+    rb,
+    rb + 0.0035,
+    0.094,
+    bodyTop - 0.002,
+    s.tinted(CONSOLE_CART),
+  );
+  for (let i = 0; i < 4; i++) {
+    const h = bodyTop - 0.008 - i * 0.004;
+    rear.panel(-0.024, 0.024, rb + 0.0041, h - 0.0015, h, groove);
+  }
+  for (const a of [-0.038, 0.038])
+    for (const h of [0.03, 0.084])
+      rear.extrude(discOutline(a, h, 0.0026, 6), rb, rb + 0.0008, groove);
+
   // The power switch on the top edge, which is the curio's highest point.
   k.box(-0.035, -0.022, -0.008, 0.002, bodyTop, top, s.tinted(CONSOLE_SMALL));
 
   // The controls on the lower front.
-  const face = lowFront;
+  const face = C.front;
   const pad = s.tinted(CONSOLE_PAD);
   const [padA, padH, arm, thick] = [-0.024, 0.052, 0.0105, 0.0035];
   k.box(
@@ -396,26 +482,36 @@ const pocketConsole: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     padH + arm,
     pad,
   );
+  k.extrude(
+    discOutline(padA, padH, 0.0028, 8),
+    face + 0.0035,
+    face + 0.004,
+    s.tinted(CONSOLE_SMALL),
+  );
+  // The two round buttons on their slanted field.
+  const field = tiltedBar(0.022, 0.0485, 0.42, 0.0365, 0.0165);
+  k.extrude(field, face, face + 0.0008, s.tinted(CONSOLE_FIELD));
   const button = s.tinted(CONSOLE_BUTTON);
   for (const [a, h] of [
-    [0.013, 0.044],
-    [0.031, 0.052],
+    [0.0128, 0.0444],
+    [0.0312, 0.0526],
   ] as const)
-    cylinderAlongD(kitAt, a, h, face, face + 0.0035, 0.0052, 8, button);
+    cylinderAlongD(kitAt, a, h, face, face + 0.0042, 0.0064, 10, button);
   const small = s.tinted(CONSOLE_SMALL);
-  for (const a of [-0.009, 0.005])
+  for (const a of [-0.0125, 0.0025])
     k.extrude(
-      tiltedBar(a, 0.028, 0.44, 0.011, 0.0032),
+      tiltedBar(a, 0.0275, 0.42, 0.0115, 0.0036),
       face,
       face + 0.002,
       small,
     );
+  // The speaker's slits, leaning left, their row rising to the right.
   const slit = s.tinted(CONSOLE_SLIT);
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < 6; i++)
     k.extrude(
-      tiltedBar(0.021 + i * 0.0045, 0.022, 1.05, 0.018, 0.0014),
+      tiltedBar(0.0165 + i * 0.0043, 0.0178 + i * 0.0019, 2.02, 0.0135, 0.0016),
       face,
-      face + 0.0012,
+      face + 0.0008,
       slit,
     );
 

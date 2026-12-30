@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CurioKind } from "../../../world/types";
 import { FLAG, createBuilder, type V3 } from "../../geometry";
-import { DECAL_LIFT, frameAt } from "../../kit";
+import { frameAt } from "../../kit";
 import { TEXT_BASE } from "../../layers";
 import { LOOK, type Rgb } from "../../looks";
 import {
@@ -161,7 +161,7 @@ describe("retro curio models", () => {
         expect(b.hi[0]).toBeLessThanOrEqual(screen.hi[0]);
         expect(b.lo[2]).toBeGreaterThanOrEqual(screen.lo[2]);
         expect(b.hi[2]).toBeLessThanOrEqual(screen.hi[2]);
-        expect(b.lo[1]).toBeCloseTo(screen.hi[1] + DECAL_LIFT, 9);
+        expect(b.lo[1]).toBeCloseTo(screen.hi[1] + MARK_PROUD, 9);
       }
     });
 
@@ -533,7 +533,7 @@ describe("retro curio models", () => {
 
     it("draws nothing on the lid's back any more", () => {
       // Mutation caught: the old back mark kept beside the new one (its
-      // slabs run from o = -DECAL_LIFT, behind the back face, high up the
+      // slabs run from o = -behind the back face, high up the
       // lid). The base and band sit below the hinge, so s > 0.01 leaves
       // them out.
       const L = LAPTOP_LID;
