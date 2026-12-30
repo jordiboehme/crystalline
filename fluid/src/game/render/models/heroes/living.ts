@@ -1,7 +1,7 @@
 /**
  * The living heroes' recipes: the mess table, the helper robot, the sleep
  * ring and the dome planters. What they share is the crew's life aboard:
- * clean white furniture and shells (the long mess table and its benches,
+ * clean white furniture and shells (the long mess table in its padded booth,
  * the robot's boxy body, the sleep pods, the planters' drums) and soft
  * lights set into them (the robot's pixel face, the pods' lit lids, the
  * grow lamps).
@@ -29,13 +29,22 @@ import type { HeroKind } from "../../../world/types";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import type { Surface } from "../../geometry";
-import { sideways, strut, yawed, type KitAt, type Surfaces } from "../common";
+import { LAYER } from "../../layers";
+import {
+  offset,
+  profileAlong,
+  sideways,
+  strut,
+  yawed,
+  type KitAt,
+  type Surfaces,
+} from "../common";
 import { ALUMINIUM, heroHalf, type HeroRecipe } from "./common";
 
-/** The mess table, its benches and the sleep pods' shells: a clean warm off-white. */
+/** The mess table, its bowls and the sleep pods' shells: a clean warm off-white. */
 const TABLE_WHITE: Rgb = [0.9, 0.9, 0.88];
 
-/** The mess table's grey trim: the skirt under its top, its foot and the tray. A soft gunmetal. */
+/** The mess table's foot: a soft gunmetal. */
 const TRIM_GREY: Rgb = ALUMINIUM;
 
 /** The drinking bird's red liquid, in its body bulb and the foot of its neck. */
@@ -47,9 +56,30 @@ const HAT_BLACK: Rgb = [0.05, 0.05, 0.05];
 /** The drinking bird's stand, legs and pivot: bright chrome. */
 const CHROME: Rgb = [0.75, 0.75, 0.77];
 
+/** The booth's cushions: brown leather, a paler tone for what faces up, darker ones in the shade. */
+const PAD_LIGHT: Rgb = [0.4, 0.27, 0.185];
+const PAD_BROWN: Rgb = [0.31, 0.2, 0.135];
+const PAD_BACK: Rgb = [0.27, 0.17, 0.115];
+const PAD_DARK: Rgb = [0.2, 0.125, 0.085];
+
+/** The booth's shell and the ribs between its cushions: a warm cream. */
+const BOOTH_CREAM: Rgb = [0.86, 0.82, 0.71];
+
+/** What is on the table: two cereals, a salad, berries, corn, a can and a bird's feather. */
+const OATS: Rgb = [0.72, 0.55, 0.28];
+const BRAN: Rgb = [0.36, 0.2, 0.1];
+const SALAD: Rgb = [0.45, 0.62, 0.22];
+const BERRIES: Rgb = [0.6, 0.08, 0.1];
+const CORN: Rgb = [0.92, 0.72, 0.18];
+const CAN_GREEN: Rgb = [0.1, 0.32, 0.2];
+const FEATHER_BLUE: Rgb = [0.12, 0.45, 0.85];
+
+/** The lit edges of the clear food boxes: a pale blue a little darker than the table. */
+const BOX_EDGE: Rgb = [0.56, 0.7, 0.76];
+
 /**
- * Plain clear glass: the drinking bird's neck and head, its water glass
- * and the table's cups, all one pale tint.
+ * Plain clear glass: the drinking bird's neck and its water glass, one
+ * pale tint.
  */
 const GLASS_PALE: Rgb = [0.78, 0.88, 0.92];
 
@@ -95,13 +125,16 @@ const GROW_TINT: Rgb = [0.95, 0.7, 0.35];
 /** The chamfer of this file's housings, in metres. */
 const LIVING_BEVEL = 0.02;
 
+/** How far a stadium's round ends stay under its top, in metres. */
+const STADIUM_STEP = 0.004;
+
 /**
  * A flat stadium (a box with a half round at each end, seen from above)
  * from `a0` to `a1` along `a`, `2 * r` deep about `dm`: the box runs
  * between the two end centres and a cylinder of radius `r` stands at each.
- * The cylinders stop `1 mm` under the box's top, so their caps never fight
- * the box's top face where the two overlap; from outside the step is too
- * small to see. The mess table's top, its skirt and its benches.
+ * The cylinders stop `STADIUM_STEP` under the box's top, so their caps never
+ * fight the box's top face where the two overlap; from outside the step is
+ * too small to see. The mess table's top.
  */
 function stadium(
   k: Kit,
@@ -118,62 +151,187 @@ function stadium(
   const c0 = a0 + r;
   const c1 = a1 - r;
   k.bevelBox(c0, c1, dm - r, dm + r, h0, h1, bevel, s);
-  for (const c of [c0, c1]) k.cylinder(c, dm, h0, h1 - 0.001, r, sides, s);
+  for (const c of [c0, c1])
+    k.cylinder(c, dm, h0, h1 - STADIUM_STEP, r, sides, s);
 }
 
 /** Where the drinking bird stands on the mess table, along `a` (at `d` 0). */
 export const BIRD_A = 1.15;
 
 /**
- * The mess table: a very long white top with rounded ends over a grey
- * skirt, on one long white spine with a grey foot, and a long white bench
- * with rounded ends down each side on three white supports. A drinking-bird toy
- * (a glass novelty that dips and drinks) stands on the table at `BIRD_A`:
- * a chrome stand with two legs and a pivot, a red liquid body bulb, a neck
- * red at its foot and clear above, a clear head bulb with a beak, a black
- * top hat, and a glass of water in front of its beak. A tray and two cups
- * sit near the right end. The catalogue's surface (`a` -2.1 to 0.9, `d`
- * -0.4 to 0.4, at 0.76) lies on the top's flat face, left bare for a later
- * milestone's curios. The bank is steady: nothing on the table blinks.
+ * The booth round the mess table, in metres. Down each side stand
+ * `pads` straight segments, `pitch` apart; at each end two more swing in
+ * about the point `end` on the table's middle line, `step` radians each.
+ * The depths are measured from that middle line outward: the `seat`
+ * cushion, the `back` cushion, the cream `shell` behind it, its `rail` and
+ * the `outer` cushions on the far side. `gap` is the cream rib that shows
+ * between two cushions.
  */
-const messTable: HeroRecipe = ({ k, s }) => {
-  const white = s.tinted(TABLE_WHITE);
-  const trim = s.tinted(TRIM_GREY);
+export const BOOTH = {
+  pads: 3,
+  pitch: 0.97,
+  end: 1.455,
+  step: (24 * Math.PI) / 180,
+  gap: 0.02,
+  seat: { d0: 0.7, d1: 1.05, h0: 0.32, h1: 0.45 },
+  back: { d0: 0.95, d1: 1.06, h0: 0.47, h1: 0.7 },
+  shell: { d0: 1.05, d1: 1.22, h1: 0.72 },
+  rail: { d0: 1.0, d1: 1.265, h0: 0.72, h1: 0.76 },
+  roll: { d0: 1.02, d1: 1.245, h1: 0.85 },
+  outer: { d1: 1.26, high: [0.4, 0.69], low: [0.07, 0.37] },
+} as const;
+
+/** A cushion's outline from `a0` to `a1` and `h0` to `h1`, its corners cut by `c`. */
+const cushion = (
+  a0: number,
+  a1: number,
+  h0: number,
+  h1: number,
+  c = 0.045,
+): [number, number][] => [
+  [a0 + c, h0],
+  [a1 - c, h0],
+  [a1, h0 + c],
+  [a1, h1 - c],
+  [a1 - c, h1],
+  [a0 + c, h1],
+  [a0, h1 - c],
+  [a0, h0 + c],
+];
+
+/**
+ * One segment's cushions in its frame `f`, whose `inward` looks away from
+ * the table: the seat, the back, the roll on the rail and two on the far
+ * side. `half` gives half the segment's width at a depth, so a corner
+ * segment's cushions narrow towards the table and never meet the next
+ * one's.
+ */
+function boothPads(
+  kitAt: KitAt,
+  f: Frame,
+  s: Surfaces,
+  half: (d: number) => number,
+): void {
+  const { seat, back, shell, rail, roll, outer } = BOOTH;
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const k = kitAt(f);
+  const wide = (d: number) => half(d) - BOOTH.gap;
+  const w = wide(seat.d0);
+  profileAlong(
+    kitAt,
+    f,
+    [
+      [seat.d1, seat.h0],
+      [seat.d0 + 0.03, seat.h0],
+      [seat.d0, seat.h0 + 0.04],
+      [seat.d0, seat.h1 - 0.04],
+      [seat.d0 + 0.04, seat.h1],
+      [seat.d1, seat.h1],
+    ],
+    -w,
+    w,
+    plain(PAD_BROWN),
+  );
+  const b = wide(back.d0);
+  k.extrude(
+    cushion(-b, b, back.h0, back.h1),
+    back.d0,
+    back.d1,
+    plain(PAD_BACK),
+  );
+  const r = wide(roll.d0);
+  profileAlong(
+    kitAt,
+    f,
+    [
+      [roll.d1, rail.h1 - 0.005],
+      [roll.d0, rail.h1 - 0.005],
+      [roll.d0, rail.h1 + 0.045],
+      [roll.d0 + 0.05, roll.h1],
+      [roll.d1 - 0.05, roll.h1],
+      [roll.d1, rail.h1 + 0.045],
+    ],
+    -r,
+    r,
+    plain(PAD_LIGHT),
+  );
+  const o = wide(shell.d1);
+  for (const [[h0, h1], tint] of [
+    [outer.high, PAD_BROWN],
+    [outer.low, PAD_DARK],
+  ] as const)
+    k.extrude(cushion(-o, o, h0, h1), shell.d1 - 0.01, outer.d1, plain(tint));
+}
+
+/** The booth: both long sides and the four corners that swing in round the table's ends. */
+function booth(kitAt: KitAt, s: Surfaces): void {
+  const f = frameAt([0, 0, 0], 0);
+  const cream = s.tinted(BOOTH_CREAM, LAYER.decal);
+  const { shell, rail, seat } = BOOTH;
+  // The cream shell of a run of segments, `drop` lower than the next one's
+  // so that no two tops share a plane where they overlap.
+  const frame = (k: Kit, half: number, foot: number, drop: number) => {
+    k.box(-half, half, shell.d0, shell.d1, 0, shell.h1 - drop, cream);
+    k.box(-half, half, rail.d0, rail.d1, rail.h0 - drop, rail.h1 - drop, cream);
+    k.box(
+      -foot,
+      foot,
+      0.8,
+      shell.d0 + 0.02,
+      0.06,
+      seat.h0 + 0.01 - drop,
+      cream,
+    );
+  };
+  for (const side of [0, Math.PI]) {
+    const long = yawed(f, 0, 0, side);
+    const run = (BOOTH.pads * BOOTH.pitch) / 2;
+    frame(kitAt(long), run, run - 0.01, 0);
+    for (let i = 0; i < BOOTH.pads; i++)
+      boothPads(
+        kitAt,
+        offset(long, (i - (BOOTH.pads - 1) / 2) * BOOTH.pitch, 0),
+        s,
+        () => BOOTH.pitch / 2,
+      );
+    for (const end of [-1, 1] as const)
+      for (const i of [0, 1]) {
+        const corner = yawed(
+          long,
+          end * BOOTH.end,
+          0,
+          -end * (i + 0.5) * BOOTH.step,
+        );
+        const half = (d: number) => d * Math.tan(BOOTH.step / 2);
+        frame(kitAt(corner), half(rail.d1), half(0.8), i === 0 ? 0.012 : 0.024);
+        boothPads(kitAt, corner, s, half);
+      }
+  }
+}
+
+/**
+ * A drinking bird at `a`, `d` on the table, facing its glass of water along
+ * `d` (`face` 1 or -1): a chrome stand with two legs and a pivot, a red
+ * body bulb, a neck red at its foot and clear above, a clear head with a
+ * beak, a black top hat and a blue feather behind.
+ */
+function drinkingBird(
+  kitAt: KitAt,
+  s: Surfaces,
+  a: number,
+  d: number,
+  face: 1 | -1,
+  sides: number,
+): void {
+  const k = kitAt(offset(frameAt([0, 0, 0], 0), a, d));
   const glass = s.tinted(GLASS_PALE);
   const chrome = s.tinted(CHROME);
-
-  // The top with rounded ends, a grey skirt under it, a spine and a foot.
-  stadium(k, -2.38, 2.38, 0, 0.48, 0.72, 0.76, 16, white, LIVING_BEVEL);
-  stadium(k, -2.2, 2.2, 0, 0.4, 0.66, 0.72, 12, trim);
-  k.bevelBox(-1.5, 1.5, -0.16, 0.16, 0.05, 0.66, LIVING_BEVEL, white);
-  k.bevelBox(-1.65, 1.65, -0.3, 0.3, 0, 0.05, LIVING_BEVEL, trim);
-
-  // A bench down each side: a white seat with rounded ends on three
-  // white supports.
-  for (const dm of [1.13, -1.13]) {
-    stadium(k, -2.15, 2.15, dm, 0.13, 0.38, 0.45, 10, white, LIVING_BEVEL);
-    for (const a of [-1.6, 0, 1.6])
-      k.bevelBox(
-        a - 0.1,
-        a + 0.1,
-        dm - 0.08,
-        dm + 0.08,
-        0,
-        0.38,
-        LIVING_BEVEL,
-        white,
-      );
-  }
-
-  // The drinking bird: a chrome stand, two legs and a pivot bar.
-  const A = BIRD_A;
-  k.cylinder(A, 0, 0.76, 0.77, 0.045, 10, chrome);
+  k.cylinder(0, 0, 0.76, 0.77, 0.045, sides, chrome);
   for (const da of [-0.03, 0.03])
-    k.cylinder(A + da, 0, 0.77, 0.93, 0.005, 6, chrome);
-  k.cylinderAlong(A - 0.035, A + 0.035, 0, 0.93, 0.006, 6, chrome);
-  // The red body bulb and the red foot of its neck, then the clear neck.
+    k.box(da - 0.004, da + 0.004, -0.004, 0.004, 0.77, 0.93, chrome);
+  k.cylinderAlong(-0.039, 0.039, 0, 0.93, 0.006, 5, chrome);
   k.lathe(
-    A,
+    0,
     0,
     [
       [0, 0.79],
@@ -184,24 +342,21 @@ const messTable: HeroRecipe = ({ k, s }) => {
       [0.01, 0.9],
       [0, 0.9],
     ],
-    10,
+    sides,
     s.tinted(RED_LIQUID),
   );
   k.lathe(
-    A,
+    0,
     0,
     [
-      [0, 0.9],
       [0.01, 0.9],
       [0.01, 1.02],
-      [0, 1.025],
     ],
     6,
     glass,
   );
-  // The clear head bulb, its beak and the black top hat.
   k.lathe(
-    A,
+    0,
     0,
     [
       [0, 1.015],
@@ -210,12 +365,12 @@ const messTable: HeroRecipe = ({ k, s }) => {
       [0.018, 1.054],
       [0, 1.062],
     ],
-    8,
-    glass,
+    sides - 2,
+    s.tinted(RED_LIQUID),
   );
-  k.box(A - 0.007, A + 0.007, 0.02, 0.055, 1.032, 1.042, s.dark);
+  k.box(-0.007, 0.007, face * 0.02, face * 0.055, 1.032, 1.042, s.dark);
   k.lathe(
-    A,
+    0,
     0,
     [
       [0, 1.058],
@@ -225,16 +380,150 @@ const messTable: HeroRecipe = ({ k, s }) => {
       [0.022, 1.1],
       [0, 1.1],
     ],
-    10,
+    sides,
     s.tinted(HAT_BLACK),
   );
-  // The glass of water it dips its beak towards.
-  k.cylinder(A, 0.1, 0.76, 0.84, 0.03, 10, glass);
+  // The feather, standing out behind the neck.
+  profileAlong(
+    kitAt,
+    offset(frameAt([0, 0, 0], 0), a, d),
+    [
+      [face * -0.008, 0.905],
+      [face * -0.05, 0.95],
+      [face * -0.075, 1.03],
+      [face * -0.035, 1.0],
+      [face * -0.008, 0.93],
+    ],
+    -0.006,
+    0.006,
+    s.tinted(FEATHER_BLUE, LAYER.decal),
+  );
+  k.cylinder(0, face * 0.1, 0.76, 0.84, 0.03, sides, glass);
+}
 
-  // A tray and two cups near the right end, clear of the surface and the bird.
-  k.box(1.45, 1.75, -0.18, 0.18, 0.76, 0.775, trim);
-  k.cylinder(1.53, -0.06, 0.775, 0.83, 0.035, 10, glass);
-  k.cylinder(1.67, 0.07, 0.775, 0.83, 0.035, 10, glass);
+/**
+ * A tall clear food box standing on the table: food up to `fill`, and over
+ * it only the box's four edges and its rim, open, so it reads as clear.
+ */
+function foodBox(
+  kitAt: KitAt,
+  s: Surfaces,
+  [a, d]: readonly [number, number],
+  r: number,
+  fill: number,
+  top: number,
+  food: Rgb,
+): void {
+  const f = offset(frameAt([0, 0, 0], 0), a, d);
+  const k = kitAt(f);
+  const glass = s.tinted(BOX_EDGE, LAYER.decal);
+  const h = 0.76;
+  k.box(
+    -r + 0.004,
+    r - 0.004,
+    -r + 0.004,
+    r - 0.004,
+    h,
+    h + fill,
+    s.tinted(food),
+  );
+  for (const x of [-r, r])
+    for (const y of [-r, r])
+      k.box(x - 0.004, x + 0.004, y - 0.004, y + 0.004, h, h + top, glass);
+  kitAt(yawed(f, 0, 0, Math.PI / 4)).ring(
+    0,
+    0,
+    h + top,
+    r * Math.SQRT2,
+    0.011,
+    4,
+    4,
+    glass,
+    "up",
+  );
+}
+
+/** An open bowl or a deep plate on the table, filled to its shoulder with `food`. */
+function dish(
+  k: Kit,
+  s: Surfaces,
+  a: number,
+  d: number,
+  r: number,
+  high: number,
+  food: Rgb,
+): void {
+  const h = 0.76;
+  k.lathe(
+    a,
+    d,
+    [
+      [0, h],
+      [r * 0.55, h],
+      [r, h + high],
+      [r * 0.9, h + high],
+      [r * 0.8, h + high * 0.7],
+    ],
+    9,
+    s.tinted(TABLE_WHITE, LAYER.decal),
+  );
+  k.lathe(
+    a,
+    d,
+    [
+      [r * 0.82, h + high * 0.68],
+      [r * 0.45, h + high * 0.95],
+      [0, h + high * 1.05],
+    ],
+    7,
+    s.tinted(food, LAYER.decal),
+  );
+}
+
+/**
+ * The mess table: a long thick white top with rounded ends on one white
+ * spine, and a padded booth wrapped round it (`booth`), brown leather
+ * cushions in a cream shell, open at both ends. Past the catalogue's
+ * surface the table is laid: tall clear boxes of cereal, bowls, fruit,
+ * drink cans and two drinking birds, the first at `BIRD_A`. The surface
+ * itself (`a` -2.1 to 0.9, `d` -0.4 to 0.4, at 0.76) lies on the top's flat
+ * face, left bare for the curios. The bank is steady: nothing blinks.
+ */
+const messTable: HeroRecipe = ({ k, kitAt, s }) => {
+  const white = s.tinted(TABLE_WHITE);
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+
+  // The thick top with rounded ends, its spine and its foot.
+  stadium(k, -2.38, 2.38, 0, 0.48, 0.66, 0.76, 16, white, LIVING_BEVEL);
+  k.box(-1.5, 1.5, -0.16, 0.16, 0.05, 0.67, white);
+  k.box(-1.65, 1.65, -0.3, 0.3, 0, 0.05, s.tinted(TRIM_GREY));
+
+  booth(kitAt, s);
+
+  drinkingBird(kitAt, s, BIRD_A, 0, 1, 9);
+  drinkingBird(kitAt, s, 1.83, 0.2, -1, 7);
+
+  for (const [at, r, fill, top, food] of [
+    [[1.36, 0.27], 0.06, 0.16, 0.3, OATS],
+    [[1.42, -0.24], 0.065, 0.21, 0.27, BRAN],
+    [[2.08, -0.02], 0.06, 0.13, 0.31, OATS],
+    [[-2.21, 0.13], 0.055, 0.17, 0.28, OATS],
+    [[-2.21, -0.14], 0.055, 0.1, 0.2, BRAN],
+  ] as const)
+    foodBox(kitAt, s, at, r, fill, top, food);
+
+  dish(k, s, 1.66, -0.06, 0.13, 0.1, SALAD);
+  dish(k, s, 1.72, -0.33, 0.08, 0.05, BERRIES);
+  dish(k, s, 1.6, 0.32, 0.085, 0.055, CORN);
+  // Two drink cans and a mug.
+  for (const [a, d, tint] of [
+    [1.38, 0.03, RED_LIQUID],
+    [1.98, -0.24, CAN_GREEN],
+  ] as const) {
+    k.cylinder(a, d, 0.76, 0.875, 0.032, 8, plain(tint));
+    k.cylinder(a, d, 0.875, 0.885, 0.027, 8, s.metal);
+  }
+  k.cylinder(2.18, 0.2, 0.76, 0.85, 0.04, 8, plain(TABLE_WHITE));
 };
 
 /**

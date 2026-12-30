@@ -2,7 +2,8 @@
  * The living heroes' shape tests: what `heroModels.test.ts` does not check
  * for every kind. Whether the mess table's catalogue surface lies on a
  * real, clear upward face is `heroModels.test.ts`'s check now, for every
- * kind; here, the drinking bird stands on the table, the robot's two
+ * kind; here, the drinking bird stands on the table, a padded booth wraps
+ * round it and the food keeps off that surface, the robot's two
  * faces never share a quad, the sleep ring carries six pods and six
  * lights with each lit lid over its own pod, and the dome planters hold
  * two or three domes with a grow lamp under each.
@@ -15,7 +16,7 @@ import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { partsOf, recordingKitAt, toLocal, type Part } from "../../modelChecks";
 import { surfaces } from "../common";
-import { BIRD_A, sleepPod } from "./living";
+import { BIRD_A, BOOTH, sleepPod } from "./living";
 
 /** A part's points in the recipe's local `[a, d, h]`. */
 const local = (p: Part): V3[] =>
@@ -45,9 +46,9 @@ function overlaps(
 describe("living hero models", () => {
   it("the bird stands on the table", () => {
     // The bird sits at a BIRD_A (1.15), d 0; a window of 0.1 either side
-    // catches only its own parts and its water glass: the table's rounded
-    // ends and skirt start at a 1.4, the spine ends at 1.5, the tray and
-    // cups sit at a 1.45 to 1.75 and the catalogue surface ends at 0.9.
+    // catches only its own parts and its water glass: the rest of the food
+    // starts at a 1.29, the round ends and the spine end further out and the
+    // booth's long boxes at 1.45, and the catalogue surface ends at 0.9.
     const bird = partsOf("mess-table")
       .flatMap(local)
       .filter((p) => p[0] > BIRD_A - 0.1 && p[0] < BIRD_A + 0.1);
@@ -56,6 +57,50 @@ describe("living hero models", () => {
     const highest = Math.max(...bird.map((p) => p[2]));
     expect(lowest).toBeCloseTo(0.76, 3);
     expect(highest).toBeLessThanOrEqual(1.1 + 1e-6);
+  });
+
+  it("wraps a padded booth round the table, low enough to see over", () => {
+    // Mutation caught: a bare bench again, cushions that close the ends of
+    // the table, or a back that hides what lies on it.
+    const parts = partsOf("mess-table");
+    const boxes = parts.map((p) => ({ p, pts: local(p) }));
+    const browns = boxes.filter(({ p }) => {
+      const [r = 1, g = 1, b = 1] = p.tint ?? [];
+      return p.flag === FLAG.lit && r < 0.45 && r > g && g > b;
+    });
+    const cushions = browns.filter(
+      ({ pts }) =>
+        // Nothing that stands on the table: a box of dark cereal is brown too.
+        Math.min(...pts.map((q) => q[2])) < 0.759 &&
+        pts.every(
+          (q) => Math.hypot(Math.max(0, Math.abs(q[0]) - 1.45), q[1]) > 0.69,
+        ),
+    );
+    // Three straight segments and four turned ones a side, five cushions each.
+    expect(cushions).toHaveLength(2 * (BOOTH.pads + 4) * 5);
+    for (const { pts } of cushions)
+      for (const q of pts) {
+        expect(q[2]).toBeLessThanOrEqual(BOOTH.roll.h1 + 1e-6);
+        // Open at both ends: nobody climbs over the booth to sit down.
+        if (Math.abs(q[0]) > 1.95) expect(Math.abs(q[1])).toBeGreaterThan(0.45);
+      }
+    // The seats are at sitting height, their backs over the table's edge.
+    const tops = cushions.map(({ pts }) => Math.max(...pts.map((q) => q[2])));
+    expect(tops.filter((h) => Math.abs(h - 0.45) < 1e-6)).toHaveLength(14);
+    expect(tops.filter((h) => h > 0.76)).toHaveLength(14);
+  });
+
+  it("lays the table outside the catalogue's surface", () => {
+    // Two birds (their black hats) and five clear food boxes (their rims).
+    const parts = partsOf("mess-table");
+    expect(
+      parts.filter((p) => p.method === "lathe" && p.tint?.[0] === 0.05),
+    ).toHaveLength(2);
+    expect(parts.filter((p) => p.method === "ring")).toHaveLength(5);
+    for (const p of parts)
+      for (const [a, d, h] of local(p))
+        if (h > 0.765)
+          expect(a > 0.9 || a < -2.1 || Math.abs(d) > 0.4).toBe(true);
   });
 
   it("the robot's two faces never share a quad", () => {
