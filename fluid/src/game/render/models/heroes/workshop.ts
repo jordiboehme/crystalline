@@ -885,6 +885,12 @@ const RACK_BACK_H0 = 0.7;
 const RACK_BACK_H1 = 1.9;
 const RACK_BACK_D = 0.04;
 
+/** Its colours: a dark slate board, lighter plates and a steel frame, and the lamp's warm white. */
+const BOARD_SLATE: Rgb = [0.13, 0.145, 0.16];
+const BOARD_PLATE: Rgb = [0.21, 0.23, 0.25];
+const BOARD_FRAME: Rgb = [0.5, 0.52, 0.55];
+const RACK_LAMP: Rgb = [0.62, 0.58, 0.48];
+
 /** The gun's placement on the rack: its span along the wall, its back and front, its base. */
 const RACK_GUN_A0 = -0.8;
 const RACK_GUN_A1 = 0.85;
@@ -897,8 +903,10 @@ const CRADLE_FRONT = 0.25;
 const CRADLE_TALL = 0.12;
 
 /**
- * The gun rack: flush on its wall. A bare metal backboard (h `RACK_BACK_H0` to
- * `RACK_BACK_H1`, the width less 0.05 m each side) carries three rubber
+ * The gun rack: flush on its wall. A dark backboard (h `RACK_BACK_H0` to
+ * `RACK_BACK_H1`, the width less 0.05 m each side) in a bolted steel frame,
+ * with two raised plates, hazard stripes at its foot and a lamp over the
+ * gun, carries three rubber
  * cradle brackets at `gunRests`, and `bigGun` lies across them along `a`
  * from `RACK_GUN_A0` to `RACK_GUN_A1`, its grip hanging free between two
  * of them in front of the board. The gun's vent slots and muzzle glow
@@ -915,8 +923,47 @@ const gunRack: HeroRecipe = ({ k, s, variant, kind }) => {
     RACK_BACK_H0,
     RACK_BACK_H1,
     0.01,
-    s.metal,
+    s.tinted(BOARD_SLATE),
   );
+  // The frame, a bolt in each corner of it and half way along.
+  const steel = s.tinted(BOARD_FRAME, LAYER.metal);
+  const [f0, f1] = [RACK_BACK_D - 0.01, RACK_BACK_D + 0.025];
+  const [h0, h1] = [RACK_BACK_H0, RACK_BACK_H1];
+  const w = 0.055;
+  for (const [low, high] of [
+    [h0, h0 + w],
+    [h1 - w, h1],
+  ] as const)
+    k.box(-bw, bw, f0, f1, low, high, steel);
+  for (const side of [-1, 1] as const)
+    k.box(side * (bw - w), side * bw, f0, f1, h0 + w, h1 - w, steel);
+  for (const a of [-bw + w / 2, -bw / 3, bw / 3, bw - w / 2])
+    for (const h of [h0 + w / 2, h1 - w / 2])
+      k.extrude(
+        discOutline(a, h, 0.014, 6),
+        f1 - 0.005,
+        f1 + 0.012,
+        s.tinted(GUN_DARK),
+      );
+  // A lamp over the gun in its housing, and hazard stripes along the foot.
+  k.box(-0.5, 0.5, f0, 0.11, 1.755, 1.8, s.tinted(GUN_DARK));
+  k.box(-0.47, 0.47, 0.05, 0.1, 1.74, 1.756, s.signal(RACK_LAMP));
+  k.box(-bw + w, bw - w, f0, f1 - 0.01, h0 + w, h0 + w + 0.07, s.hazard);
+  // Two raised plates behind the gun, with a gap between them.
+  for (const [a0, a1] of [
+    [-bw + w + 0.05, -0.03],
+    [0.03, bw - w - 0.05],
+  ] as const)
+    k.bevelBox(
+      a0,
+      a1,
+      f0,
+      RACK_BACK_D + 0.012,
+      0.9,
+      1.66,
+      0.008,
+      s.tinted(BOARD_PLATE),
+    );
   for (const rest of gunRests(RACK_GUN_A0, RACK_GUN_A1, RACK_GUN_H0))
     k.bevelBox(
       rest.a - REST_HALF,
