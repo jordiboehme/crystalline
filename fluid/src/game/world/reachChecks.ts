@@ -166,11 +166,11 @@ export function reachedTargets(room: RoomSpec, blockers: readonly Box[]) {
  * construction with 30 relations, 30 sections, 60 tags and 30 inbound
  * references (24 listed). A 24 by 24 hall, four bays and a corridor. Halls
  * stop growing there, so no generated room has many more candidates; this
- * one has 317 against the cap of 280. Its seed draws no hero.
+ * one has 313 against the cap of 280 (GAME_VERSION 6). Its seed draws no hero.
  */
 export const OVER_CAP: PlaceInput = {
   domain: "t",
-  permalink: "p30-30-60-30",
+  permalink: "p30-30-60-30-128",
   title: "R",
   type: "manifest",
   status: "draft",

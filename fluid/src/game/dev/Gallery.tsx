@@ -71,7 +71,8 @@
  * gallery.
  *
  * `?hall=deck` (M3 C8 to C10) shows the deck hub `generateDeck` builds of
- * `CANNED_DECK`, for judging the corridor, its doors, the deck lift at the
+ * `CANNED_DECK`, with the snow screen of a root deck stood in it
+ * (`cannedDeckRoom`), for judging the corridor, its doors, the deck lift at the
  * entrance and the deck's screen at the north end: its first section (24
  * doors), or the one `?section=<n>` names (1-based, as the game's route
  * spells it; `?section=2` is the short section the deck golden pins). The
@@ -95,8 +96,10 @@
  * leads nowhere in the gallery.
  *
  * `?hall=hangar` (M3 C13 to C17) shows the hangar `generateDeck` builds of
- * `CANNED_HANGAR`, for judging the hall, its doors on the west, east and
- * south walls, the cargo round the empty landing pads, the pad stencils,
+ * `CANNED_HANGAR`, with both ships on its pads and the figure that hangs
+ * over the aisle, whatever its seed draws (`cannedHangarRoom`), for judging
+ * the hall, those three (`?at=prop:<kind>:0`), its doors on the west, east
+ * and south walls, the cargo round the landing pads, the pad stencils,
  * the deck's lift and screen, and the structure the room mesh draws from
  * the room's `hangar` data: the bay door, the pads' plates and paint, and
  * the gantries with their legs and catwalks. The spawn is the hangar's own, in
@@ -107,6 +110,10 @@
  * `OUTSIDE_IDS` behind the hatch, whatever the hall has there; an unknown
  * name changes nothing. With `?at=escape:0` Space opens it.
  *
+ * `?line=1` (dev-only, any hall with a snow screen) has the screen read its
+ * line as long as the page is open, for a still of it: the renderer is told
+ * so whatever the session says.
+ *
  * `?pitch=<degrees>` (dev-only, any hall) starts the view tilted up
  * (positive) or down by that much, clamped as the mouse is, for stills of
  * a ceiling or of a board hung high.
@@ -116,7 +123,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { detectEnvironment, refusalReason, type Refusal } from "../device";
 import { hasWebGL2 } from "../gl/context";
-import { createSession, type PlaceLoader, type Session } from "../session";
+import {
+  createSession,
+  defaultFactory,
+  type PlaceLoader,
+  type RendererFactory,
+  type Session,
+} from "../session";
 import { DeviceRefusal } from "../ui/DeviceRefusal";
 import { CLASSIC_KEYS } from "../ui/keys";
 import { StationView } from "../ui/StationView";
@@ -124,9 +137,9 @@ import { useHud } from "../ui/useHud";
 import {
   CANNED_BRIDGE,
   CANNED_BRIDGE_DATA,
-  CANNED_DECK,
   CANNED_DOMAINS,
-  CANNED_HANGAR,
+  cannedDeckRoom,
+  cannedHangarRoom,
   galleryRoom,
   heroHallRoom,
   liftsHallRoom,
@@ -135,7 +148,6 @@ import {
 import { airlockRoom } from "../world/airlock";
 import { withBridge } from "../world/bridge";
 import { consoleRoom } from "../world/consoleRoom";
-import { generateDeck } from "../world/deck";
 import { OUTSIDE_IDS } from "../world/escape";
 import { generateRoom } from "../world/generate";
 import { CONSOLE_VIEWS, consoleView } from "./consoleViews";
@@ -143,6 +155,18 @@ import { spotView } from "./spots";
 
 /** The keys, along the top of the screen. */
 const LEGEND = `MODEL GALLERY · ${CLASSIC_KEYS} · WASD MOUSE · I INVERT`;
+
+/** The session's own renderer, whose live screens always show their line. */
+const withLine: RendererFactory = (canvas, options) => {
+  const made = defaultFactory(canvas, options);
+  if (made === null) return null;
+  const { renderer } = made;
+  const draw: typeof renderer.draw = (...args) => {
+    const extras = { ...args[6], screen: { line: true } };
+    renderer.draw(args[0], args[1], args[2], args[3], args[4], args[5], extras);
+  };
+  return { ...made, renderer: { ...renderer, draw } };
+};
 
 /** F goes nowhere from the gallery: there is no engram to open. */
 function openNothing() {}
@@ -175,8 +199,7 @@ export default function Gallery() {
             : hall === "lifts"
               ? liftsHallRoom()
               : hall === "deck"
-                ? generateDeck(
-                    CANNED_DECK,
+                ? cannedDeckRoom(
                     Math.max(
                       0,
                       Math.floor(Number(params.get("section") ?? "1")) - 1 || 0,
@@ -191,7 +214,7 @@ export default function Gallery() {
                   : hall === "airlock"
                     ? airlockRoom({ domains: CANNED_DOMAINS, here: null })
                     : hall === "hangar"
-                      ? generateDeck(CANNED_HANGAR, 0)
+                      ? cannedHangarRoom()
                       : galleryRoom();
     const outside = OUTSIDE_IDS.findIndex((id) => id === params.get("outside"));
     const base =
@@ -218,6 +241,7 @@ export default function Gallery() {
       openFluid: openNothing,
       forceRgba8: params.get("bloom") === "rgba8",
       ...(load === undefined ? {} : { load }),
+      ...(params.get("line") === "1" ? { createRenderer: withLine } : {}),
     });
     sessionRef.current = session;
     // `?pitch=<degrees>` tilts the first view up (positive) or down, for a

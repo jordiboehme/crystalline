@@ -208,6 +208,21 @@ const L_SHAPE: [number, number][] = [
 ];
 const L_AREA = 0.65;
 
+/** Three four-cornered rings that widen and narrow again. */
+const LOFT: [number, number, number][][] = [
+  [0, 0.3],
+  [0.5, 0.4],
+  [1, 0.2],
+].map(([h = 0, a = 0]) => [
+  [-a, -0.2, h],
+  [a, -0.2, h],
+  [a, 0.2, h],
+  [-a, 0.2, h],
+]);
+
+/** The point a loft is drawn in to. */
+const TIP: [number, number, number] = [0, 0, 0.8];
+
 const CASES: Case[] = [
   {
     name: "box",
@@ -388,6 +403,29 @@ const CASES: Case[] = [
     outward: fromCentre([-0.2, 0.4, -0.1, 0.5, 0, 1]),
   },
   {
+    name: "loft",
+    emit: (k) => {
+      k.loft(LOFT, S);
+    },
+    count: 6 * 4 * 3 - 12,
+    bounds: [-0.4, 0.4, -0.2, 0.2, 0, 1],
+    closed: true,
+    outward: fromCentre([-0.4, 0.4, -0.2, 0.2, 0, 1]),
+  },
+  {
+    name: "loft with its rings the other way round, drawn in to a point",
+    emit: (k) => {
+      k.loft(
+        [[...(LOFT[0] ?? [])].reverse(), Array.from({ length: 4 }, () => TIP)],
+        S,
+      );
+    },
+    count: 4 * 3 + 6,
+    bounds: [-0.3, 0.3, -0.2, 0.2, 0, 0.8],
+    closed: (0.6 * 0.4 * 0.8) / 3,
+    outward: fromCentre([-0.3, 0.3, -0.2, 0.2, 0, 0.5]),
+  },
+  {
     name: "panel",
     emit: (k) => {
       k.panel(-0.5, 0.5, 0.02, 1, 1.6, S);
@@ -465,6 +503,49 @@ describe("the modelling kit", () => {
     });
   }
 
+  it("draws a facet as one triangle facing out, and nothing without an area", () => {
+    const build = (...pts: [V3, V3, V3]) => {
+      const b = createBuilder();
+      createKit(b, frameAt([0, 0, 0], 0)).facet(...pts, S);
+      return b.build();
+    };
+    const m = build([-1, 0.5, 0], [1, 0.5, 0], [0, 0.5, 1]);
+    expect(m.count).toBe(3);
+    // Out to the front is -z at turn 0.
+    for (const v of vertices(m)) expect(v.normal[2]).toBeCloseTo(-1, 6);
+    expect(build([0, 0, 0], [1, 0, 0], [2, 0, 0]).count).toBe(0);
+    expect(build([0, 0, 0], [1, 0, 0], [1, 0, 0]).count).toBe(0);
+  });
+
+  it("gives a facet its own plane as uv, or the one fixed uv it is told", () => {
+    // Mutation caught: the fixed uv dropped or given to the first corner
+    // only, or a facet without one no longer mapped in metres.
+    const uvs = (uv?: readonly [number, number]) => {
+      const b = createBuilder();
+      createKit(b, frameAt([0, 0, 0], 0)).facet(
+        [0, 0, 0],
+        [2, 0, 0],
+        [0, 0, 1],
+        S,
+        uv,
+      );
+      const m = b.build();
+      return [0, 1, 2].map((i) => {
+        const o = i * FLOATS_PER_VERTEX + 6;
+        return [...m.vertices.slice(o, o + 2)];
+      });
+    };
+    expect(uvs([0.25, 0.5])).toEqual([
+      [0.25, 0.5],
+      [0.25, 0.5],
+      [0.25, 0.5],
+    ]);
+    const own = uvs();
+    [0, 0, 2, 0, 0, 1].forEach((x, i) =>
+      expect(own[Math.floor(i / 2)]?.[i % 2]).toBeCloseTo(x, 6),
+    );
+  });
+
   it("faces a panel straight into the room", () => {
     for (const [, f] of FRAMES) {
       const m = emitIn(f, (k) => {
@@ -538,6 +619,24 @@ describe("the modelling kit", () => {
         expect(na * (a - 0.2) + nd * (d - 0.3)).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("splits a lathe into strips that together are the whole one", () => {
+    // Mutation caught: a strip that starts a facet off or drops its last.
+    const f = FRAMES[1]?.[1];
+    if (!f) throw new Error("no frame");
+    const profile = [
+      [0.2, 0],
+      [0.3, 0.5],
+    ] as const;
+    const whole = emitIn(f, (k) => {
+      k.lathe(0.1, 0.2, profile, 10, S);
+    });
+    const strips = emitIn(f, (k) => {
+      k.lathe(0.1, 0.2, profile, 10, S, [0, 3]);
+      k.lathe(0.1, 0.2, profile, 10, S, [3, 7]);
+    });
+    expect(Array.from(strips.vertices)).toEqual(Array.from(whole.vertices));
   });
 
   it("triangulates a concave outline without spilling outside it", () => {

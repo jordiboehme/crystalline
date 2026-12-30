@@ -342,6 +342,17 @@ describe("a prop part", () => {
     swing: 0,
   };
 
+  it("stays away with no pose when its rest gain is 0, and is whole with one", () => {
+    // Mutation caught: a shut can that shows what is in it, or an inside
+    // that is drawn black.
+    const hidden = { ...prop, rest: 0 };
+    expect(moverDraw(hidden, 0, undefined, T)).toBeNull();
+    expect(moverDraw(hidden, 0, undefined, T, null)).toBeNull();
+    expect(moverDraw(hidden, 0, undefined, T, REST_POSE)).toEqual(
+      moverDraw(prop, 0, undefined, T, REST_POSE),
+    );
+  });
+
   it("is drawn as built, about its pivot, with no pose and at the rest pose", () => {
     // Mutation caught: a prop without a pose skipped (it would just be
     // missing from an untouched room), or a rest pose that moves it.

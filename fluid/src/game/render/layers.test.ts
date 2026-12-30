@@ -4,6 +4,7 @@ import {
   CANNED_BRIDGE,
   CANNED_HUB,
   galleryRoom,
+  heroHallRoom,
   liftsHallRoom,
 } from "../world/canned";
 import { generateRoom } from "../world/generate";
@@ -20,6 +21,7 @@ import {
   textRequests,
 } from "./layers";
 import { handleOf } from "./handles";
+import { roomScreens } from "./screens/place";
 
 const bridge = generateRoom(CANNED_BRIDGE);
 const hub = generateRoom(CANNED_HUB);
@@ -63,6 +65,7 @@ function fixtureKeys(room: RoomSpec): { whole: string[]; labels: string[] } {
     }
   });
   if (room.escape !== undefined) whole.push("outside");
+  whole.push(...roomScreens(room).map((s) => s.key));
   return { whole, labels };
 }
 
@@ -329,8 +332,8 @@ describe("the view behind the escape hatch", () => {
   it("takes one more layer, the last, and moves no other slot", () => {
     // Mutation caught: the view's layer put among the screens, where every
     // label's layer moves by one; a layer in a room without a hatch.
-    const room = galleryRoom();
-    const bare = { ...room };
+    const room = { ...galleryRoom(), props: [] };
+    const bare: RoomSpec = { ...room };
     delete bare.escape;
     const [plan, without] = [layerPlan(room), layerPlan(bare)];
     expect(plan.count).toBe(without.count + 1);
@@ -343,5 +346,61 @@ describe("the view behind the escape hatch", () => {
       expect(plan.lookup(key)).toEqual(without.lookup(key));
     expect(plan.text.filter((r) => r.key !== "outside")).toEqual(without.text);
     expect(() => without.lookup("outside")).toThrow();
+  });
+});
+
+describe("the live screens", () => {
+  const { heroes } = heroHallRoom();
+  /** The gallery with a monitor and a snow screen, with or without its hatch. */
+  const withBoth = (hatch: boolean): RoomSpec => {
+    const room = { ...galleryRoom(), heroes };
+    if (!hatch) delete room.escape;
+    return room;
+  };
+
+  it.each([true, false])(
+    "take the two layers after everything else and move no other slot (hatch: %s)",
+    (hatch) => {
+      // Mutation caught: a screen's layer among the terminals or before the
+      // hatch's view, where another key's layer moves; both on one layer.
+      const room = withBoth(hatch);
+      const [plan, without] = [
+        layerPlan(room),
+        layerPlan({ ...room, props: [], heroes: [] }),
+      ];
+      expect(plan.count).toBe(without.count + 2);
+      expect(plan.lookup("screen:defrag")).toEqual({
+        layer: without.count,
+        v0: 0,
+        v1: 1,
+      });
+      expect(plan.lookup("screen:snow")).toEqual({
+        layer: without.count + 1,
+        v0: 0,
+        v1: 1,
+      });
+      expect(plan.text.slice(0, -2)).toEqual(without.text);
+      for (const { key } of without.text)
+        expect(plan.lookup(key)).toEqual(without.lookup(key));
+    },
+  );
+
+  it("take nothing in a room without one", () => {
+    // Mutation caught: a layer for every tower, or for every room.
+    const room = withBoth(true);
+    const alone = {
+      ...room,
+      props: room.props.map((p) =>
+        p.kind === "designer-tower" ? { ...p, variant: 0 } : p,
+      ),
+      heroes: heroes.filter((h) => h.kind !== "snow-screen"),
+    };
+    const plan = layerPlan(alone);
+    const none = layerPlan({ ...room, props: [], heroes: [] });
+    expect(plan.count).toBe(none.count);
+    expect(plan.text).toEqual(none.text);
+    for (const { key } of none.text)
+      expect(plan.lookup(key)).toEqual(none.lookup(key));
+    expect(() => plan.lookup("screen:snow")).toThrow();
   });
 });

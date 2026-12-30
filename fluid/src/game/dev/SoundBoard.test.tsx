@@ -59,10 +59,14 @@ describe("SOUNDS", () => {
       cloud: true,
       "blade-out": true,
       "blade-in": true,
+      "can-open": true,
+      "can-close": true,
       gun: true,
       pack: true,
       tower: true,
       handheld: true,
+      snow: true,
+      thud: true,
     } satisfies Record<PropSound, true>) as PropSound[];
     const listed = Object.entries(SOUNDS)
       .filter(([name]) => name.startsWith("prop "))
@@ -103,6 +107,8 @@ describe("SOUNDS", () => {
       "prop cloud",
       "prop blade-out",
       "prop blade-in",
+      "prop can-open",
+      "prop can-close",
       "prop gun",
       "prop pack",
       "prop tower",

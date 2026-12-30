@@ -27,6 +27,8 @@ import {
   CAPSULE_SHARE,
   CURIO_CATALOGUE,
   CURIO_CEILING_GAP,
+  CUP_POOL,
+  CUP_SHARE,
   CURIO_KINDS,
   CURIO_LIFT,
   CURIO_MARGIN,
@@ -55,6 +57,8 @@ import {
   TECH_SHARE,
   UNDER_POOL,
   UNDER_SHARE,
+  VAULT_POOLS,
+  VAULT_SHARE,
   cornerSpots,
   curioBox,
   curioDraws,
@@ -121,7 +125,10 @@ import { CELL } from "./units";
 import { GAME_VERSION } from "../version";
 
 const SIDES: readonly Side[] = ["n", "e", "s", "w"];
-/** The 0.25.1 kinds, the desk, snack, figure, paper and radio slots'. */
+/**
+ * The kinds since 0.25.1, the desk, snack, figure, paper, radio, vault and
+ * cup slots'.
+ */
 const NEW_KINDS: ReadonlySet<CurioKind> = new Set([
   "floppy-disk",
   "pizza-box",
@@ -130,6 +137,9 @@ const NEW_KINDS: ReadonlySet<CurioKind> = new Set([
   "penguin-figure",
   "report-sheets",
   "radio-set",
+  "chip-flask",
+  "foam-can",
+  "water-cup",
 ]);
 const inside = (inner: Box, outer: Box, eps = 1e-6) =>
   inner.x0 >= outer.x0 - eps &&
@@ -511,6 +521,8 @@ const only = (kind: CurioKind): CurioDraws => {
     figure: draw("figure"),
     paper: draw("paper"),
     radio: draw("radio"),
+    vault: draw("vault"),
+    cup: draw("cup"),
   };
 };
 /** An archetype's whole retro pool weight (`RETRO_POOLS`). */
@@ -614,41 +626,14 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
   });
 
   it("places one curio per forced slot in every room that has a host for it, and keeps every invariant", () => {
-    // The rooms whose retro curio stands on the one spot a gear curio lands
-    // on (GAME_VERSION 5). The bridge has other terminal ends, but the pass
-    // tries each end once, at the turn its seed rolls, and at those turns no
-    // gear curio of the pool fits the narrow end.
-    const short: string[] = [];
     for (const { name, room } of ROOMS) {
       const b = base(room);
       const got = placeCurios(b, ALL_FORCED);
       const slots = new Set(got.map((c) => CURIO_CATALOGUE[c.kind].slot));
       expect(slots.has("retro"), `${name} retro`).toBe(true);
-      if (!slots.has("gear")) {
-        short.push(name);
-        const alone = placeCurios(b, {
-          retro: OFF,
-          gear: ALL_FORCED.gear,
-          ball: { ...OFF, floor: false },
-          under: OFF,
-        });
-        const retro = got.find((c) => CURIO_CATALOGUE[c.kind].slot === "retro");
-        expect(alone, name).toHaveLength(1);
-        expect(overlaps(curioBox(alone[0]!), curioBox(retro!)), name).toBe(
-          true,
-        );
-        // Beside that retro curio no kind of the gear pool lands on any
-        // other host: each is forced by itself and finds none.
-        for (const [kind] of GEAR_POOLS[room.archetype]) {
-          const pair = placeCurios(b, {
-            retro: ALL_FORCED.retro,
-            gear: { take: true, roll: 0, kind },
-            ball: { ...OFF, floor: false },
-            under: OFF,
-          });
-          expect(pair, `${name} ${kind}`).toEqual([retro]);
-        }
-      }
+      // Beside the retro curio too: a spot is left for it in every room
+      // (GAME_VERSION 6; the bridge had only the one at 5).
+      expect(slots.has("gear"), `${name} gear`).toBe(true);
       // The under slot needs an under spot (a workbench's lower shelf, a
       // hydroponics trough, a round table, a bench, a service trolley's
       // deck or a hero's), which not every canned room draws, so it is
@@ -658,9 +643,6 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
       expectInvariants(b, got, name);
       expect(placeCurios(b, ALL_FORCED), name).toEqual(got);
     }
-    expect(short).toEqual(
-      Object.keys(STATUS).map((condition) => `manifest bridge ${condition}`),
-    );
   });
 
   it("never stands an under-slot curio on a terminal, across a sweep of generated rooms", () => {
@@ -1169,11 +1151,11 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
 
   it("keeps a corner spot off a floor prop and off a wall prop (cornerSpots)", () => {
     // A room of the varied workshops whose south-west corner alone is
-    // usable as generated (GAME_VERSION 5).
+    // usable as generated (GAME_VERSION 6).
     const b = base(
       generateRoom({
         ...CANNED_WORKSHOP,
-        permalink: "pipe-shop-9",
+        permalink: "pipe-shop-10",
         type: ARCHETYPE_TYPES.council,
       }),
     );
@@ -1222,38 +1204,44 @@ describe("the curio pass (C6, C7, C9, C10, C12)", () => {
 
   it("draws the slots in their fixed order (a pin of curioDraws)", () => {
     expect(curioDraws(base(generateRoom(CANNED_WORKSHOP)))).toEqual({
-      retro: { take: true, roll: 0.15361628052778542 },
-      gear: { take: false, roll: 0.02066066232509911 },
-      ball: { take: false, roll: 0.37377402908168733, floor: false },
-      under: { take: false, roll: 0.5093705020844936 },
+      retro: { take: false, roll: 0.966120423283428 },
+      gear: { take: true, roll: 0.39623255911283195 },
+      ball: { take: false, roll: 0.5641565755940974, floor: true },
+      under: { take: false, roll: 0.3609783509746194 },
       // The three 2.6d slots, appended after every old value (2.6d C5).
-      tech: { take: false, roll: 0.3978199283592403 },
-      radar: { take: false, paired: false, roll: 0.8147758902050555 },
-      capsule: { take: false, paired: false, roll: 0.5399293676018715 },
+      tech: { take: true, roll: 0.3696679773274809 },
+      radar: { take: false, paired: true, roll: 0.3338247404899448 },
+      capsule: { take: true, paired: true, roll: 0.17299320246092975 },
       // The two 0.25.1 slots, appended after every older value.
-      desk: { take: true, roll: 0.4263662933371961 },
-      snack: { take: false, roll: 0.8583496194332838 },
+      desk: { take: true, roll: 0.2526365246158093 },
+      snack: { take: false, roll: 0.40522888000123203 },
       // The three later 0.25.1 slots, after the desk and snack values.
-      figure: { take: false, roll: 0.19641695404425263 },
-      paper: { take: false, roll: 0.2541394073050469 },
-      radio: { take: true, roll: 0.9847984940279275 },
+      figure: { take: false, roll: 0.5161295467987657 },
+      paper: { take: true, roll: 0.30861011845991015 },
+      radio: { take: false, roll: 0.06392289488576353 },
+      // The two 0.43.0 slots, after every older value.
+      vault: { take: false, roll: 0.11378853721544147 },
+      cup: { take: false, roll: 0.11260658176615834 },
     });
     expect(curioDraws(base(generateRoom(CANNED_BRIDGE)))).toEqual({
-      retro: { take: true, roll: 0.9779239047784358 },
-      gear: { take: false, roll: 0.7650729487650096 },
-      ball: { take: false, roll: 0.8932043865788728, floor: false },
-      under: { take: false, roll: 0.056924691423773766 },
+      retro: { take: true, roll: 0.8020257621537894 },
+      gear: { take: false, roll: 0.36489421920850873 },
+      ball: { take: false, roll: 0.2105902093462646, floor: false },
+      under: { take: false, roll: 0.6037010557483882 },
       // The three 2.6d slots, appended after every old value (2.6d C5).
-      tech: { take: false, roll: 0.7834956890437752 },
-      radar: { take: false, paired: true, roll: 0.7868067275267094 },
-      capsule: { take: false, paired: false, roll: 0.6389255551621318 },
+      tech: { take: true, roll: 0.316853579133749 },
+      radar: { take: false, paired: false, roll: 0.0028041552286595106 },
+      capsule: { take: false, paired: false, roll: 0.03335039643570781 },
       // The two 0.25.1 slots, appended after every older value.
-      desk: { take: false, roll: 0.5493213881272823 },
-      snack: { take: false, roll: 0.6771232050377876 },
+      desk: { take: false, roll: 0.21386564290151 },
+      snack: { take: true, roll: 0.8613441637717187 },
       // The three later 0.25.1 slots, after the desk and snack values.
-      figure: { take: false, roll: 0.20782279106788337 },
-      paper: { take: false, roll: 0.4358335363212973 },
-      radio: { take: false, roll: 0.8220350097399205 },
+      figure: { take: false, roll: 0.6775785135105252 },
+      paper: { take: false, roll: 0.015367873013019562 },
+      radio: { take: true, roll: 0.4121427705977112 },
+      // The two 0.43.0 slots, after every older value.
+      vault: { take: false, roll: 0.8663133757654577 },
+      cup: { take: false, roll: 0.4265533769503236 },
     });
   });
 
@@ -1343,7 +1331,7 @@ describe("the 2.6d curios (2.6d C3 to C9)", () => {
     // paired slot taken without its partner, or an archetype-bound slot
     // kept for an unknown archetype.
     // The kinds only an archetype's own pool gives: no slot outside the
-    // retro, gear, tech, figure, paper and radio slots holds one.
+    // retro, gear, tech, figure, paper, radio and vault slots holds one.
     const bound = new Set<CurioKind>(
       [
         ...Object.values(RETRO_POOLS),
@@ -1352,6 +1340,7 @@ describe("the 2.6d curios (2.6d C3 to C9)", () => {
         ...Object.values(FIGURE_POOLS),
         ...Object.values(PAPER_POOLS),
         ...Object.values(RADIO_POOLS),
+        ...Object.values(VAULT_POOLS),
       ]
         .flat()
         .map(([k]) => k),
@@ -1401,6 +1390,8 @@ describe("the 2.6d curios (2.6d C3 to C9)", () => {
         figure: FIGURE_POOLS[a],
         paper: PAPER_POOLS[a],
         radio: RADIO_POOLS[a],
+        vault: VAULT_POOLS[a],
+        cup: CUP_POOL,
       })[CURIO_CATALOGUE[kind].slot];
     let untouched = 0;
     let moved = 0;
@@ -1888,9 +1879,9 @@ describe("the 0.25.1 curios: the floppy, the 5.25 inch disk, the ticket and the 
 
   it("keeps the version the goldens were written at, and the old draws in order (0.25.1)", () => {
     // Mutation caught: a new draw inserted before the capsule's, which
-    // moves every older slot's roll; the version left at 4 while the
+    // moves every older slot's roll; the version left at 5 while the
     // goldens move.
-    expect(GAME_VERSION).toBe(5);
+    expect(GAME_VERSION).toBe(6);
     const seeds = Array.from({ length: 200 }, (_, i) => seedFor("draws", i));
     expect(seeds.length).toBeGreaterThan(0);
     for (const s of seeds) {
@@ -1987,6 +1978,8 @@ describe("the 0.25.1 curios: the floppy, the 5.25 inch disk, the ticket and the 
       delete old.figure;
       delete old.paper;
       delete old.radio;
+      delete old.vault;
+      delete old.cup;
       const got = placeCurios(b, draws);
       if (got.some((c) => !OLD.has(c.kind))) withNew++;
       expect(got.filter((c) => OLD.has(c.kind))).toEqual(placeCurios(b, old));
@@ -2180,102 +2173,247 @@ describe("the 0.25.1 curios: the penguin figurine, the report sheets and the rad
   });
 });
 
+describe("the vault and the cup slots", () => {
+  it("catalogues the flask, the can and the cup with their sizes", () => {
+    // Mutation caught: a size or a slot off the plan's table, or the cup's
+    // terminal preference dropped.
+    expect(CURIO_KINDS.slice(-3)).toEqual([
+      "chip-flask",
+      "foam-can",
+      "water-cup",
+    ]);
+    const classes = ["desk", "bench", "table"];
+    expect(CURIO_CATALOGUE["chip-flask"]).toEqual({
+      slot: "vault",
+      variants: 1,
+      facing: "fixed",
+      classes,
+      sizes: [{ width: 0.14, depth: 0.1, top: 0.22 }],
+    });
+    expect(CURIO_CATALOGUE["foam-can"]).toEqual({
+      slot: "vault",
+      variants: 1,
+      facing: "fixed",
+      classes,
+      // As high as the open can, so there is always room to open it.
+      sizes: [{ width: 0.07, depth: 0.07, top: 0.26 }],
+    });
+    expect(CURIO_CATALOGUE["water-cup"]).toEqual({
+      slot: "cup",
+      variants: 1,
+      facing: "any",
+      prefers: "terminal",
+      classes,
+      sizes: [{ width: 0.08, depth: 0.08, top: 0.11 }],
+    });
+  });
+
+  it("pins the two pools and shares", () => {
+    const both = [
+      ["chip-flask", 1],
+      ["foam-can", 1],
+    ];
+    expect(VAULT_POOLS).toEqual({
+      bridge: both,
+      council: [],
+      engineering: both,
+      archive: both,
+      lab: both,
+    });
+    expect(CUP_POOL).toEqual([["water-cup", 1]]);
+    expect([VAULT_SHARE, CUP_SHARE]).toEqual([1 / 8, 1 / 10]);
+  });
+
+  it("draws both after every earlier value", () => {
+    // Mutation caught: a new draw before the radio's, which moves it.
+    for (let i = 0; i < 200; i++) {
+      const s = seedFor("draws-vault", i);
+      const d = curioDrawsOf(s);
+      const rng = createRng(seedFor(s, "curio", "draw"));
+      // The stream up to the snack's roll, then figure and paper.
+      for (let j = 0; j < 23; j++) rng.next();
+      expect(d.radio).toEqual({
+        take: rng.next() < RADIO_SHARE,
+        roll: rng.next(),
+      });
+      expect(d.vault).toEqual({
+        take: rng.next() < VAULT_SHARE,
+        roll: rng.next(),
+      });
+      expect(d.cup).toEqual({ take: rng.next() < CUP_SHARE, roll: rng.next() });
+    }
+  });
+
+  it("moves no earlier curio: untaken it changes nothing, taken it only adds", () => {
+    // Mutation caught: a new slot walked before an older one, or an untaken
+    // one placing something.
+    let added = 0;
+    for (const made of ROOMS)
+      for (let i = 0; i < 5; i++) {
+        const b = reseed(made.room, "vault", made.name, i);
+        const { vault, cup, ...old } = curioDraws(b);
+        void vault;
+        void cup;
+        const before = placeCurios(b, old);
+        expect(placeCurios(b, { ...old, vault: OFF, cup: OFF })).toEqual(
+          before,
+        );
+        const after = placeCurios(b, {
+          ...old,
+          vault: { take: true, roll: 0.9 },
+          cup: { take: true, roll: 0.5 },
+        });
+        const fresh = after.filter((c) =>
+          ["vault", "cup"].includes(CURIO_CATALOGUE[c.kind].slot),
+        );
+        added += fresh.length;
+        expect(after.filter((c) => !fresh.includes(c))).toEqual(before);
+      }
+    expect(added).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("stands the cup on a terminal's desk end wherever the room has a free one", () => {
+    let rooms = 0;
+    for (const made of ROOMS) {
+      const b = base(made.room);
+      if (!b.fixtures.some((f) => f.kind === "terminal")) continue;
+      const [c] = placeCurios(b, only("water-cup"));
+      if (c === undefined) throw new Error(`${made.name}: no cup`);
+      rooms++;
+      expect(
+        hostsOf(hostSurfaces(b), c).some((s) => s.host === "terminal"),
+        made.name,
+      ).toBe(true);
+    }
+    expect(rooms).toBeGreaterThan(0);
+  });
+
+  it.each(["chip-flask", "foam-can"] as const)(
+    "turns the %s's front to the room at every turn roll",
+    (kind) => {
+      // Mutation caught: one of them back to `front`, which stands the flask
+      // end on and puts the can's flag at its edge at half of the rolls. On a
+      // free host they face front or back.
+      const wall = new Set<number>();
+      const free = new Set<number>();
+      for (const [i, { name, room }] of ROOMS.entries())
+        for (let r = 0; r < 6; r++) {
+          const b = reseed(room, "vault turn", i, r);
+          const surfaces = hostSurfaces(b);
+          for (const c of placeCurios(b, only(kind))) {
+            const [s] = hostsOf(surfaces, c).filter((x) => curioFits(b, c, x));
+            if (s === undefined) throw new Error(`${name}: no host`);
+            // The trial's stream: the variant, then the turn roll.
+            const rng = createRng(c.seed);
+            rng.int(0, CURIO_CATALOGUE[kind].variants - 1);
+            const roll = rng.int(0, 3);
+            const rel = (((c.turn - s.turn) % 4) + 4) % 4;
+            (s.free ? free : wall).add(roll);
+            if (s.free) expect(rel % 2, `${name} roll ${String(roll)}`).toBe(0);
+            else expect(rel, `${name} roll ${String(roll)}`).toBe(0);
+          }
+        }
+      expect([...wall].sort()).toEqual([0, 1, 2, 3]);
+      expect([...free].sort()).toEqual([0, 1, 2, 3]);
+    },
+  );
+});
+
 /**
  * The forced council workshop's curios (C11), written from the pass's
- * output after a look at each host (GAME_VERSION 5): the trap under the
- * round table at (6.5, 6), the laptop on the same table's top at its south
- * east place, an exact fit, facing the table's back, the star ball on a
- * desk end of the west terminal at row 8, and the upright green sword on a
- * desk end of the west terminal at row 10. The mess table stands at (9, 9)
- * turned 0; no curio's first fitting candidate is on it, by the seed order
- * of C9, and it has no under spot of its own.
+ * output after a look at each host (GAME_VERSION 6): the trap under the
+ * round table at (6.5, 6), the laptop on the same table's top at its west
+ * place, the star ball on a desk end of the west terminal at row 6, and the
+ * upright green sword on a desk end of the west terminal at row 10. The
+ * mess table stands at (3.5, 4.5) turned 1; no curio's first fitting
+ * candidate is on it, by the seed order of C9, and it has no under spot of
+ * its own.
  */
 const PINNED: Curio[] = [
   {
     kind: "trap-box",
     variant: 0,
-    x: 6.481,
-    y: 5.589,
+    x: 6.502,
+    y: 5.585,
     h: 0,
-    turn: 2,
-    seed: 5393401538109359,
+    turn: 0,
+    seed: 82061028887348,
   },
   {
     kind: "beige-laptop",
     variant: 0,
-    x: 6.888,
-    y: 6.001,
+    x: 6.113,
+    y: 5.998,
     h: 0.78,
-    turn: 2,
-    seed: 123963145054675,
+    turn: 0,
+    seed: 3311305925628321,
   },
   {
     kind: "star-ball",
     variant: 0,
-    x: 0.214,
-    y: 8.219,
+    x: 0.057,
+    y: 6.225,
     h: 0.78,
-    turn: 2,
-    seed: 1722345385380073,
+    turn: 3,
+    seed: 2421106319371989,
   },
   {
     kind: "light-sword",
     variant: 2,
-    x: 0.216,
-    y: 10.779,
+    x: 0.094,
+    y: 10.226,
     h: 0.78,
-    turn: 2,
-    seed: 7646848256872,
+    turn: 1,
+    seed: 721276223515795,
   },
 ];
 
 /**
- * The forced engineering workshop's curios with the mess table at (6.5, 4)
- * turned 0 (GAME_VERSION 5): the laptop on the table's top (h 0.76), turned
- * to face the table's back (a free host's `fixed` curio faces front or
- * back), the star ball on a desk end of the west terminal at row 8, the
- * trap on the deck (h 0.27) of the service trolley (v0) its `runbook`
- * dressing draws at (5.5, 9.5), and the upright green sword on a desk end
- * of the west terminal at row 10. This engineering room has no workbench,
- * no hydroponics trough, no round table and no bench, and the mess table
- * has no under spot of its own, but the trolley is a host for the under
- * slot too.
+ * The forced engineering workshop's curios with the mess table at (3.5, 4.5)
+ * turned 1 (GAME_VERSION 6): the laptop on the table's top (h 0.76), turned
+ * to face the table's front, the star ball on a desk end of the west
+ * terminal at row 6, the upright green sword on a desk end of the west
+ * terminal at row 10, and the trap on the deck (h 0.27) of the service
+ * trolley (v0) its `runbook` dressing draws at (1.5, 10.5). This
+ * engineering room has no workbench, no hydroponics trough, no round table
+ * and no bench, and the mess table has no under spot of its own, but the
+ * trolley is a host for the under slot too.
  */
 const PINNED_ON_HERO: Curio[] = [
   {
     kind: "beige-laptop",
     variant: 0,
-    x: 6.515,
-    y: 3.996,
+    x: 3.548,
+    y: 4.675,
     h: 0.76,
-    turn: 2,
-    seed: 2935875593286334,
+    turn: 1,
+    seed: 3974375323340909,
   },
   {
     kind: "star-ball",
     variant: 0,
-    x: 0.214,
-    y: 8.219,
+    x: 0.057,
+    y: 6.225,
     h: 0.78,
-    turn: 2,
-    seed: 1722345385380073,
-  },
-  {
-    kind: "trap-box",
-    variant: 0,
-    x: 5.471,
-    y: 9.468,
-    h: 0.27,
-    turn: 2,
-    seed: 1331246973472901,
+    turn: 3,
+    seed: 2421106319371989,
   },
   {
     kind: "light-sword",
     variant: 2,
-    x: 0.216,
-    y: 10.779,
+    x: 0.094,
+    y: 10.226,
     h: 0.78,
-    turn: 2,
-    seed: 7646848256872,
+    turn: 1,
+    seed: 721276223515795,
+  },
+  {
+    kind: "trap-box",
+    variant: 0,
+    x: 1.479,
+    y: 10.514,
+    h: 0.27,
+    turn: 3,
+    seed: 1014128051313000,
   },
 ];

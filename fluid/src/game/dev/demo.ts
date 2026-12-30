@@ -74,7 +74,16 @@
  * gallery's `?at=` reads, without leaving the look demo.
  */
 
-import { createSession, type HudSink, type Session } from "../session";
+import { poseKey } from "../render/models/common";
+import { ripplePose } from "../render/models/curios/cup";
+import { RING_S, lastThud, ringPhase } from "../ripple";
+import {
+  createSession,
+  defaultFactory,
+  type HudSink,
+  type RendererFactory,
+  type Session,
+} from "../session";
 import { CANNED_BRIDGE } from "../world/canned";
 import {
   CURIO_CATALOGUE,
@@ -112,10 +121,11 @@ const RETIRED_STATUS = "archived";
 /**
  * The archetype whose pool `kind` is drawn from: `own` when its own pool
  * already holds it, else the first archetype in `HERO_POOLS`'s own order
- * that does. Every pool kind sits in at least one archetype's pool
+ * that does. Every pooled kind sits in at least one archetype's pool
  * (`heroes.test.ts` pins it), so this only falls back to `own` for the
  * slab, the turret, the block and the any-archetype kinds, which
- * `forcedHeroDraws` forces apart and never asks it for.
+ * `forcedHeroDraws` forces apart and never asks it for, and for the kinds
+ * stood by hand (`PLACED_HERO_KINDS`), which it cannot force.
  */
 function poolArchetypeFor(kind: HeroKind, own: Archetype): Archetype {
   if (HERO_POOLS[own].some(([k]) => k === kind)) return own;
@@ -235,7 +245,7 @@ export function roomWithForcedHero(
  * surfaces, not the hall's corners, since a forced kind is meant to be
  * judged sitting on something), the two paired slots' `paired` is false
  * (a forced radar or capsule case lands by its own draw, never by its
- * partner), and the other eleven slots take nothing.
+ * partner), and the other thirteen slots take nothing.
  */
 function forcedCurioDraws(kind: CurioKind): CurioDraws {
   const untaken: SlotDraw = { take: false, roll: 0 };
@@ -256,6 +266,8 @@ function forcedCurioDraws(kind: CurioKind): CurioDraws {
     figure: pick("figure"),
     paper: pick("paper"),
     radio: pick("radio"),
+    vault: pick("vault"),
+    cup: pick("cup"),
   };
 }
 
@@ -334,6 +346,47 @@ export function roomWithForcedProp(
 }
 
 /**
+ * The session's own renderer, which draws the rings on the water of the
+ * room's cup as they are `seconds` into the room, whatever the session says.
+ */
+const heldRings =
+  (seconds: number): RendererFactory =>
+  (canvas, options) => {
+    const made = defaultFactory(canvas, options);
+    if (made === null) return null;
+    const { renderer } = made;
+    let cup: { key: string; seed: number } | null = null;
+    const setRoom: typeof renderer.setRoom = (room) => {
+      const index = room.curios.findIndex((c) => c.kind === "water-cup");
+      const found = room.curios[index];
+      cup =
+        found === undefined
+          ? null
+          : { key: poseKey("curios", index), seed: found.seed };
+      renderer.setRoom(room);
+    };
+    const draw: typeof renderer.draw = (...args) => {
+      const poses = new Map(args[6].poses);
+      if (cup !== null) {
+        const phase = ringPhase(lastThud(seconds, cup.seed)?.ago ?? RING_S);
+        poses.delete(cup.key);
+        if (phase > 0) poses.set(cup.key, ripplePose(phase));
+      }
+      const extras = { ...args[6], poses };
+      renderer.draw(
+        args[0],
+        args[1],
+        args[2],
+        args[3],
+        args[4],
+        args[5],
+        extras,
+      );
+    };
+    return { ...made, renderer: { ...renderer, setRoom, draw } };
+  };
+
+/**
  * Starts the look demo on `canvas` and returns its cleanup and the session,
  * which the shell needs to close the CRT reader.
  *
@@ -360,7 +413,9 @@ export function roomWithForcedProp(
  * alongside `options.hero`, `options.curio` or `options.prop`, runs
  * `spotView` on the room they built and shows it there instead of at the
  * entrance, with that spot's pitch; ignored otherwise, and ignored (with a
- * spawn at the entrance) when the spot does not resolve.
+ * spawn at the entrance) when the spot does not resolve. `options.thud` holds
+ * the rings on the water of the room's cup as they are that many seconds into
+ * the room (`heldRings`).
  */
 export function startDemo(
   canvas: HTMLCanvasElement,
@@ -374,6 +429,7 @@ export function startDemo(
     curio?: CurioKind;
     prop?: RarePropKind;
     at?: string;
+    thud?: number;
   },
 ): { session: Session; stop: () => void } {
   const place = options.place ?? CANNED_BRIDGE;
@@ -411,6 +467,9 @@ export function startDemo(
     navigate: () => {},
     openFluid: options.openFluid,
     forceRgba8: options.forceRgba8,
+    ...(options.thud === undefined
+      ? {}
+      : { createRenderer: heldRings(options.thud) }),
   });
   /**
    * Shows a room built by `hero`, `curio` or `prop`, framed at `at` when it

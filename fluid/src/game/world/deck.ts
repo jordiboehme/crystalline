@@ -27,7 +27,11 @@
  *    column reserved (`centreLane`), which stands the heroes, dresses the
  *    hall and lays the curios, the finish and the decals as it does for an
  *    engram's room, keeping every hero and floor prop out of that column,
- *    so the corridor stays open from the lift to the screen.
+ *    so the corridor stays open from the lift to the screen;
+ * 5. on the first section of the root folder's deck, stands the snow screen
+ *    (`deckScreen`, 0.43.0), so one at most in a domain and one in about
+ *    two domains of three, backed against a free wall, and dresses the hall
+ *    again round it (`withDeckHeroes`).
  *
  * A hangar folder (`isHangar`, M3 C13) takes the hangar's plan instead of
  * step 2's and 3's slots: `hangarLayout` (`world/hangar.ts`) gives the 20
@@ -38,8 +42,8 @@
  * n) beside the bay door. Its zones are lit at `HANGAR_LIGHT`, steady, and
  * it reserves no centre column: a hangar is a hall, not a corridor. The
  * lift, the screen's lines, the doors' style and seeds and `furnish` are
- * the hub's; then the pad heroes (`hangarHeroes`, none yet) stand with the
- * room's own through `withPadHeroes` (M3 C18).
+ * the hub's; then the pad heroes (`hangarHeroes`) stand with the
+ * room's own through `withHallHeroes` (M3 C18).
  *
  * Every door is a `sliding` door with `relType` `""`, labelled with the
  * engram's title: the tree carries no salience, so every door is the same
@@ -56,7 +60,7 @@
  * modules.
  */
 
-import { seedFor } from "../core/seed";
+import { createRng, seedFor } from "../core/seed";
 import { GAME_VERSION } from "../version";
 import {
   clampSection,
@@ -75,8 +79,9 @@ import {
   hangarHeroes,
   hangarLayout,
   isHangar,
-  withPadHeroes,
+  withHallHeroes,
 } from "./hangar";
+import { freeHeroEdge, heroFit, insideRun } from "./heroes";
 import {
   LIFT_WORDS,
   deckLabel,
@@ -84,8 +89,22 @@ import {
   engramCount,
   moreLine,
 } from "./lifts";
-import { NO_NEAR, NO_RESERVE, type Reserved, type RoomBase } from "./sites";
-import type { Fixture, HangarSpec, Rect, RoomSpec, WallSlot } from "./types";
+import {
+  NO_NEAR,
+  NO_RESERVE,
+  dressingSites,
+  wallAnchor,
+  type Reserved,
+  type RoomBase,
+} from "./sites";
+import type {
+  Fixture,
+  HangarSpec,
+  Hero,
+  Rect,
+  RoomSpec,
+  WallSlot,
+} from "./types";
 import { CELL } from "./units";
 
 /**
@@ -276,12 +295,80 @@ export function generateDeck(input: DeckInput, section: number): RoomSpec {
     dropped: 0,
     inboundMore: 0,
   };
-  if (plan.hangar === null)
-    return furnish(base, NO_NEAR, centreLane(entrance.x, depth));
-  // A hangar stands its pad heroes through the seam (M3 C18), with its own
-  // heroes; `hangarHeroes` is empty until the hangar heroes are built.
+  if (plan.hangar === null) {
+    const deck = furnish(base, NO_NEAR, centreLane(entrance.x, depth));
+    return withDeckHeroes(
+      deck,
+      deckScreen(deck, input.folder === "" && index === 0),
+    );
+  }
+  // A hangar stands its pad heroes with its own (M3 C18).
   const room = furnish(base, NO_NEAR, NO_RESERVE);
-  return withPadHeroes(room, [...room.heroes, ...hangarHeroes(room)]);
+  return withHallHeroes(room, [...room.heroes, ...hangarHeroes(room)]);
+}
+
+/** Chance the first section of the root folder's deck stands the screen. */
+export const SNOW_SHARE = 2 / 3;
+
+/**
+ * The snow screen of a deck hub: none unless `root` says that this is the
+ * first section of the deck of the domain's root folder, so that a domain
+ * has one at most, and never in a hangar. One stream, `seedFor(room.seed,
+ * "snow-screen", "draw")`, draws the chance (`SNOW_SHARE`) and then the
+ * roll that picks its place (`screenAt`).
+ */
+export function deckScreen(room: RoomSpec, root: boolean): Hero[] {
+  if (!root || room.space !== "deck") return [];
+  const rng = createRng(seedFor(room.seed, "snow-screen", "draw"));
+  const take = rng.chance(SNOW_SHARE);
+  const roll = rng.next();
+  return take ? screenAt(room, roll) : [];
+}
+
+/**
+ * The snow screen at one of the deck's free wall edges, picked by `roll`
+ * (0 to 1) among those that take it, by the hero pass's own rules for a
+ * backed hero (`freeHeroEdge`, `insideRun`, `heroFit` in `heroes.ts`), with
+ * the deck's centre lane among the lanes. Empty when no edge takes it.
+ */
+export function screenAt(room: RoomSpec, roll: number): Hero[] {
+  const own = dressingSites(room);
+  const sites = {
+    ...own,
+    lanes: [...own.lanes, ...centreLane(room.entrance.x, room.depth).boxes],
+  };
+  const usable = freeHeroEdge(room, sites)(room.heroes);
+  const fits = heroFit(room, sites);
+  const places: Hero[] = [];
+  for (const run of sites.runs)
+    for (const [i, e] of run.entries()) {
+      if (!usable(e) || !insideRun(run, i)) continue;
+      const h: Hero = {
+        kind: "snow-screen",
+        variant: 0,
+        ...wallAnchor(e),
+        seed: seedFor(room.seed, "snow-screen", e.x, e.y, e.side),
+      };
+      if (fits(h, room.heroes)) places.push(h);
+    }
+  const place = places[Math.floor(roll * places.length)];
+  return place === undefined ? [] : [place];
+}
+
+/**
+ * A deck hub with `more` heroes beside its own, dressed again round them
+ * with its centre lane kept clear; the room itself when there are none.
+ */
+export function withDeckHeroes(
+  room: RoomSpec,
+  more: readonly Hero[],
+): RoomSpec {
+  if (more.length === 0) return room;
+  return withHallHeroes(
+    room,
+    [...room.heroes, ...more],
+    centreLane(room.entrance.x, room.depth),
+  );
 }
 
 /**

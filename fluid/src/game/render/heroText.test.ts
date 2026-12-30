@@ -71,6 +71,7 @@ const SOURCES = Object.fromEntries(
         "./layers.ts",
         "./handles.ts",
         "./outside/*.ts",
+        "./screens/*.ts",
       ],
       {
         query: "?raw",
@@ -103,7 +104,8 @@ const READABLE = new Set([
   "CALL",
   "BOX",
   // The saucer poster's caption.
-  "I WANT TO BELIEVE",
+  "I WANT TO",
+  "BELIEVE",
   // The capsule maker's word: capsule case, marked crate, gravity console.
   "CAPSULE CORP.",
   // The five capsules' numbers.
@@ -129,9 +131,10 @@ const READABLE = new Set([
   "9000",
   // The photo console's wordmark plate.
   "esper",
-  // The tube bench's two embossed labels.
+  // The tube bench's embossed labels.
   "SHIELD EYES FROM LIGHT",
-  "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+  "DISCONNECT CAPACITOR DRIVE",
+  "BEFORE OPENING",
   // The recruitment cabinet's marquee.
   "STARFIGHTER",
   // The red bike's fairing stickers.
@@ -203,6 +206,7 @@ const READABLE = new Set([
   "TPS REPORT",
   "DATE",
   "Melmac?",
+  "142050",
   "15",
   "16",
   "23",
@@ -228,6 +232,38 @@ const READABLE = new Set([
   "QUARANTINE",
   // The card in the void behind a hatch.
   "THE END?",
+  // The gold chest's crate's stencil (0.43.0).
+  "TOP SECRET",
+  "ARMY INTEL",
+  "9906753",
+  "DO NOT OPEN!",
+  // The block map screen's words and its two capital letters ("B" is
+  // above); its small "r" is a lone lower-case letter (0.43.0).
+  "Disk Map",
+  "Running",
+  "Report",
+  "Blocks",
+  "Section",
+  "Runtime:",
+  "Sorting all files",
+  "Full",
+  "Vacant",
+  "Load",
+  "Store",
+  "Off",
+  "Stays put",
+  "Volume A",
+  "Loading...",
+  "Storing...",
+  "W",
+  "X",
+  "r",
+  // The snow screen's line.
+  "THEY'RE HERE.",
+  // The flask's stand's maker's name (0.43.0).
+  "CYBERDYNE SYSTEMS",
+  // The one letter that name draws in a shape of its own.
+  "M",
 ]);
 
 /**
@@ -237,7 +273,8 @@ const READABLE = new Set([
  * notice's own "PUBLIC" line is the same string.
  */
 const MARKS_ONLY = [
-  "I WANT TO BELIEVE",
+  "I WANT TO",
+  "BELIEVE",
   "CAPSULE CORP.",
   "1",
   "2",
@@ -255,7 +292,8 @@ const MARKS_ONLY = [
   "9000",
   "esper",
   "SHIELD EYES FROM LIGHT",
-  "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+  "DISCONNECT CAPACITOR DRIVE",
+  "BEFORE OPENING",
   "STARFIGHTER",
   "CANON",
   "CITIZEN",
@@ -293,6 +331,7 @@ const MARKS_ONLY = [
   "TPS REPORT",
   "DATE",
   "Melmac?",
+  "142050",
   "15",
   "16",
   "23",
@@ -310,6 +349,28 @@ const MARKS_ONLY = [
   "DO NOT OPEN",
   "QUARANTINE",
   "THE END?",
+  "TOP SECRET",
+  "ARMY INTEL",
+  "9906753",
+  "DO NOT OPEN!",
+  "Disk Map",
+  "Running",
+  "Report",
+  "Blocks",
+  "Section",
+  "Runtime:",
+  "Sorting all files",
+  "Full",
+  "Vacant",
+  "Load",
+  "Store",
+  "Off",
+  "Stays put",
+  "Volume A",
+  "Loading...",
+  "Storing...",
+  "THEY'RE HERE.",
+  "CYBERDYNE SYSTEMS",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */
@@ -317,22 +378,27 @@ const codeOf = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 
 /**
- * Every top-level picture, by grep of `export const NAME: readonly
- * string[] =` across the hero, curio and prop recipes and `marks.ts`
+ * Every top-level picture and list of pictures, by grep of
+ * `const NAME: readonly string[] =`, nested or not (`PICTURE`), across the hero, curio and prop recipes and `marks.ts`
  * (2.6d C16 fix): `RECRUIT_DEMO`, `QUESTION_MARK`, `CONSOLE_TITLE` and
  * `CONSOLE_PLAY` from before 2.6d, 2.6d's own `SAUCER_PICTURE`,
  * `CAPSULE_LOGO`, `SIGNATURE`, `SPACE_BADGE` and `COMPUTER_LOGO`, and
  * 2.6f's own `HAMMER_RUNES`, and the garden gnome behind the escape hatch
- * (`GNOME`). `PLAQUE_LINES`
- * (`finds.ts`) is left out on purpose: it is `readonly (readonly
- * string[])[]` built from `textRows`, so its digits and letters are
- * caught by the guards above already.
+ * (`GNOME`), the dots on the hanging figure's drums (`DRUM_DOTS`), and the photo
+ * console's photograph and the bars under it (`CONSOLE_PHOTO`,
+ * `CONSOLE_READOUT`).
+ * `PLAQUE_LINES` (`finds.ts`) is a list of three, built from `textRows`,
+ * so its letters are caught by the guards above as well.
  */
 const APPROVED_PICTURES = new Set([
   "RECRUIT_DEMO",
   "QUESTION_MARK",
   "CONSOLE_TITLE",
   "CONSOLE_PLAY",
+  "CONSOLE_PHOTO",
+  "CONSOLE_READOUT",
+  // The reactor case's plaque, cut into lines: `MARKS.reactorPlaque` through `textRows`.
+  "PLAQUE_LINES",
   "SAUCER_PICTURE",
   "CAPSULE_LOGO",
   "SIGNATURE",
@@ -340,18 +406,37 @@ const APPROVED_PICTURES = new Set([
   "COMPUTER_LOGO",
   "HAMMER_RUNES",
   "GNOME",
+  // The wider N of the crate's stencil and the flask's stand, a letter's shape.
+  "WIDE_N",
+  "DRUM_DOTS",
+  // The wider K of the disk's label, a letter's shape.
+  "WIDE_K",
+  // The wider M of the flask's stand, a letter's shape.
+  "WIDE_M",
 ]);
 
-/** Every top-level `readonly string[]` constant's name, across `SOURCES`. */
-function picturesFound(): Set<string> {
-  const found = new Set<string>();
-  for (const src of Object.values(SOURCES))
-    for (const m of codeOf(src).matchAll(
-      /^(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*)\s*:\s*readonly string\[\]\s*=/gm,
-    ))
-      found.add(m[1] ?? "");
-  return found;
-}
+/** `pixels.ts`, raw: out of `SOURCES` for its font, but its wide letters are pictures. */
+const PIXELS = import.meta.glob<string>("./models/heroes/pixels.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+/** A top-level constant whose type holds a `readonly string[]` (a function's parameter apart): a picture, or a list or a table of pictures. */
+const PICTURE =
+  /^(?:export\s+)?const\s+([A-Za-z][A-Za-z0-9_]*)\s*:[^=;]*\breadonly\s+string\[\][^=;]*=(?!>)/gm;
+
+/** The names of the pictures in `code`. */
+const picturesIn = (code: string): string[] =>
+  [...code.matchAll(PICTURE)].map((m) => m[1] ?? "");
+
+/** Every picture's name, across `SOURCES` and `pixels.ts`, but the font itself. */
+const picturesFound = (): Set<string> =>
+  new Set(
+    [...Object.values(SOURCES), ...Object.values(PIXELS)]
+      .flatMap((src) => picturesIn(codeOf(src)))
+      .filter((name) => name !== "PIXEL_FONT"),
+  );
 
 /**
  * The message of a thrown `new Error(...)` is not drawn, so the scan leaves
@@ -367,7 +452,7 @@ function withoutErrorMessages(code: string): string {
  * that holds a digit or a mark, or capitals and no lower case. Each literal
  * is cut out whole first and then tested against the class, so the code
  * between two literals is never taken for one. The class covers letters,
- * digits, spaces and the marks `.?<=>&!,:-`; a registered kind name
+ * digits, spaces and the marks `.?<=>&!,:'-`; a registered kind name
  * (`KIND_NAMES`) is skipped. A literal of separators only
  * (spaces, commas, colons, periods) is skipped; a literal of marks alone
  * ("?", "<=>") is scanned. A literal inside a `${}` of a template is not
@@ -378,10 +463,10 @@ function scanLiterals(code: string): string[] {
     .map((m) => m[1] ?? m[2] ?? "")
     .filter(
       (t) =>
-        /^[A-Za-z0-9 .?<=>&!,:-]+$/.test(t) &&
+        /^[A-Za-z0-9 .?<=>&!,:'-]+$/.test(t) &&
         !/^[ ,:.]+$/.test(t) &&
         !KIND_NAMES.has(t) &&
-        (/[0-9?<=>&!,:-]/.test(t) || (/[A-Z]/.test(t) && !/[a-z]/.test(t))),
+        (/[0-9?<=>&!,:'-]/.test(t) || (/[A-Z]/.test(t) && !/[a-z]/.test(t))),
     );
 }
 
@@ -391,6 +476,14 @@ describe("readable text in the recipes", () => {
     // skips "HACK THE PLANET!" and any line with a comma.
     const found = scanLiterals('const a = "FOO BAR!"; const b = "A, B";');
     expect(found).toEqual(["FOO BAR!", "A, B"]);
+  });
+
+  it("catches a literal with an apostrophe (0.43.0)", () => {
+    // Mutation caught: the scan class left without `'`, which skips the snow
+    // screen's line and every other line with an apostrophe.
+    expect(
+      scanLiterals(`const a = "IT'S ON"; const b = "Here's one.";`),
+    ).toEqual(["IT'S ON", "Here's one."]);
   });
 
   it("catches a literal with a hyphen and skips the registered kind names (0.25.1)", () => {
@@ -492,6 +585,22 @@ describe("readable text in the recipes", () => {
       expect(/textRows\(\s*["'`][^"'`]*[a-z]/.test(codeOf(src)), name).toBe(
         false,
       );
+  });
+
+  it("finds a picture nested in a list or a table (0.43.0)", () => {
+    // Mutation caught: the pattern back at a bare `readonly string[]`, which
+    // passed six digits drawn as a list of pictures.
+    expect(
+      picturesIn(
+        [
+          'const FLAT: readonly string[] = ["#.#"];',
+          'export const LIST: readonly (readonly string[])[] = [["#.#"]];',
+          "const TABLE: Readonly<Record<string, readonly string[]>> = {};",
+          "const sizes: readonly number[] = [1];",
+          "const DRAW: (lines: readonly string[]) => void = f;",
+        ].join("\n"),
+      ),
+    ).toEqual(["FLAT", "LIST", "TABLE"]);
   });
 
   it("names every top-level picture on the approved list (2.6d C16 fix)", () => {

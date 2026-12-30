@@ -14,9 +14,11 @@
  * the font as one two-line block on a yellow patch.
  *
  * The numbers each kind is built to are named in a table above its
- * recipe: `BLOCK` for the block, `BOARD` for the hoverboard, and `BODY`
- * and `TAIL` for the cloud, whose tail balls (`TAIL_BALLS`) are walked
- * out once from `TAIL`. Round parts use few facets, as in every batch.
+ * recipe: `BLOCK` for the block, `BOARD` for the hoverboard, and `PUFFS`,
+ * `CORE` and `TAIL` for the cloud, whose tail balls (`TAIL_BALLS`) are
+ * walked out once from `TAIL`. The cloud is a heap of round yellow puffs,
+ * each lit pale or gold over a darker underside, with one tapering wisp of
+ * a tail. Round parts use few facets, as in every batch.
  */
 
 import type { HeroKind } from "../../../world/types";
@@ -24,7 +26,7 @@ import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { MARKS } from "../marks";
-import { yawed, type Surfaces } from "../common";
+import { yawed, type KitAt } from "../common";
 import { heroHalf, type HeroRecipe } from "./common";
 import { pixelPanel, pixelRuns, textBlock } from "./pixels";
 
@@ -171,17 +173,23 @@ const questionBlock: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   }
 };
 
-/** The board's deck: a hot pink. */
-const BOARD_PINK: Rgb = [1.0, 0.25, 0.6];
+/** The board's padded body and rim, and the strap on it: a hot pink. */
+const BOARD_PINK: Rgb = [1.0, 0.2, 0.5];
 
-/** The board's foot grip pads: near black. */
-const BOARD_PAD: Rgb = [0.05, 0.05, 0.05];
+/** The board's top between its stripes: a deep magenta. */
+const BOARD_DECK: Rgb = [0.55, 0.05, 0.27];
 
-/** The board's front edge panels: lime green. */
-const BOARD_LIME: Rgb = [0.55, 0.9, 0.15];
+/** The board's thin stripes: an off white. */
+const BOARD_WHITE: Rgb = [0.86, 0.85, 0.8];
 
-/** The board's back edge panels and the patch under its wordmark: yellow. */
-const BOARD_YELLOW: Rgb = [0.98, 0.85, 0.1];
+/** The tape along the board's top: lime green. */
+const BOARD_LIME: Rgb = [0.42, 0.85, 0.16];
+
+/** The board's round foot plate: a stronger green. */
+const BOARD_GREEN: Rgb = [0.08, 0.6, 0.22];
+
+/** The board's tips and the band its wordmark lies on: yellow. */
+const BOARD_YELLOW: Rgb = [0.98, 0.78, 0.08];
 
 /**
  * The board's wordmark letters (`MARKS.boardLogo`): a magenta on the
@@ -191,31 +199,92 @@ const BOARD_YELLOW: Rgb = [0.98, 0.85, 0.1];
 export const DECK_LOGO_INK: Rgb = [0.85, 0.1, 0.55];
 
 /**
- * The hoverboard's measures, in metres. The deck is `thick` thick and
- * `inset` narrower on each side than the footprint, whose last `inset`
- * the edge panels fill. Along its length it is flat out to `flat` from the
- * centre, then ramps up (the kick) to a level shelf, on which each round
- * end sits: a disc of the deck's half width and `sides` facets, centred
- * where the shelf ends. The disc is `seat` thinner than the shelf at top
- * and bottom, so the half of it over the shelf is hidden inside the deck
- * and no face of the two shares a plane. A foot pad `padH` thick lies on
- * each shelf, `padA` long and `padD` wide in half measures, and ends
- * exactly at the top. The edge panels follow the deck's profile, `edge`
- * inside its top and bottom. The wordmark's patch spans `logo` either way
- * of the middle along `a`, inside the flat.
+ * The hoverboard's measures, in metres. The body is `body` thick with a
+ * bevel of `bevel` round its rim; along its length it is flat out to `flat`
+ * from the centre, then ramps up (the kick) to a level shelf that starts at
+ * `ramp` and lies `shelf` under the top. The nose (`+a`) is a half circle,
+ * the tail (`-a`) has corners of radius `tail`; `steps` is how many facets
+ * a quarter of either has. On the body lies the printed top, one
+ * `DECAL_LIFT` thick and `inset` inside the outline, and on that the tape,
+ * another `DECAL_LIFT`. The foot plate, a disc of radius `plate` and
+ * `sides` facets, sits on the tail's shelf at `plateA`, under a strap
+ * `strap` wide. The wordmark's patch spans `logo` either way of the middle
+ * along `a`, inside the flat.
  */
 const BOARD = {
-  thick: 0.035,
-  inset: 0.015,
+  body: 0.025,
+  bevel: 0.007,
   flat: 0.12,
-  sides: 16,
-  seat: 0.001,
-  padA: 0.05,
-  padD: 0.07,
-  padH: 0.004,
-  edge: 0.004,
+  ramp: 0.2,
+  shelf: 0.025,
+  tail: 0.055,
+  steps: 5,
+  inset: 0.014,
+  plate: 0.088,
+  plateA: -0.29,
+  sides: 20,
+  strap: 0.026,
   logo: 0.11,
 } as const;
+
+/** How far a stripe on the board's top runs along `a` per metre across. */
+const SLANT = 0.45;
+
+/**
+ * The board's top from tail to nose: where along the middle line each
+ * stripe ends, and its colour. The stripes fill the top with no gap, so no
+ * two of them share a place.
+ */
+const BOARD_STRIPES: readonly (readonly [number, Rgb])[] = [
+  [-0.4, BOARD_YELLOW],
+  [-0.385, BOARD_WHITE],
+  [-0.185, BOARD_DECK],
+  [-0.17, BOARD_WHITE],
+  [0.17, BOARD_YELLOW],
+  [0.185, BOARD_WHITE],
+  [0.235, BOARD_DECK],
+  [0.28, BOARD_PINK],
+  [0.29, BOARD_DECK],
+  [0.335, BOARD_PINK],
+  [0.35, BOARD_WHITE],
+  [0.6, BOARD_DECK],
+];
+
+/**
+ * The tapes on the board's top, each a line `[a0, d0, a1, d1]`. The last one
+ * ends short of the foot plate, whose top is as high as the tapes'.
+ */
+const BOARD_TAPES = [
+  [0.215, -0.13, 0.33, 0.02],
+  [0.33, 0.02, 0.46, -0.035],
+  [-0.185, 0.13, -0.207, 0.07],
+] as const;
+
+type Flat = readonly [a: number, d: number];
+
+/** The part of a convex outline where `na * a + nd * d <= c`. */
+function clipped(
+  pts: readonly Flat[],
+  na: number,
+  nd: number,
+  c: number,
+): Flat[] {
+  const over = ([a, d]: Flat) => na * a + nd * d - c;
+  return pts.flatMap((p, i): Flat[] => {
+    const q = pts[(i + 1) % pts.length] ?? p;
+    const [x, y] = [over(p), over(q)];
+    const cut: Flat[] =
+      (x < -1e-9 && y > 1e-9) || (x > 1e-9 && y < -1e-9)
+        ? [
+            [
+              p[0] + ((q[0] - p[0]) * x) / (x - y),
+              p[1] + ((q[1] - p[1]) * x) / (x - y),
+            ],
+          ]
+        : [];
+    return x <= 1e-9 ? [p, ...cut] : cut;
+  });
+}
 
 /**
  * Lays the board's wordmark flat on its deck's top at height `h`: the
@@ -253,240 +322,341 @@ function deckLogo(
 }
 
 /**
- * The hoverboard: a deck profile along `a`, flat in the middle and
- * kicking up to a level shelf at each end, extruded across `d`; a round
- * disc on each shelf for the rounded end; a black foot pad on each shelf;
- * and edge panels along both sides that follow the deck, lime towards
- * `+a` and yellow towards `-a`; on the flat middle between the pads, the
- * wordmark in magenta on a yellow patch (`deckLogo`). Level at its lift.
+ * The hoverboard: one padded pink body with a round nose at `+a` and a
+ * squarer tail, flat in the middle and kicking up to a level shelf at each
+ * end; its printed top of slanted stripes (`BOARD_STRIPES`) with the lime
+ * tape over them; on the tail a round green foot plate with a pink strap
+ * across; and on the yellow band in the middle the wordmark in magenta
+ * (`deckLogo`). Level at its lift.
  */
-const hoverboard: HeroRecipe = ({ k, s, variant, kind }) => {
+const hoverboard: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, d1, lift, top } = heroHalf(kind, variant);
-  const t = BOARD.thick;
-  const w = d1 - BOARD.inset;
-  // Where each disc is centred, and where the shelf under its inner half
-  // starts: the ramp ends there.
-  const c = hw - w;
-  const ramp = c - w;
-  // The shelf's underside: the pads on it end at the top.
-  const shelf = top - BOARD.padH - t;
-  const pink = s.tinted(BOARD_PINK);
+  const B = BOARD;
+  const shelf = top - B.shelf - B.body - DECAL_LIFT;
   const under = (x: number): number =>
     lift +
     (shelf - lift) *
-      Math.min(1, Math.max(0, Math.abs(x) - BOARD.flat) / (ramp - BOARD.flat));
-  // The deck's outline over `xs`, from `lo` over its underside to `hi`.
-  const profile = (xs: readonly number[], lo: number, hi: number) => [
-    ...xs.map((x): [number, number] => [x, under(x) + lo]),
-    ...xs.map((x): [number, number] => [x, under(x) + hi]).reverse(),
-  ];
-  k.extrude(
-    profile([-c, -ramp, -BOARD.flat, BOARD.flat, ramp, c], 0, t),
-    -w,
-    w,
+      Math.min(1, Math.max(0, Math.abs(x) - B.flat) / (B.ramp - B.flat));
+  const pink = s.tinted(BOARD_PINK);
+
+  // The outline's right half from tail to nose, `g` inside the footprint.
+  const side = (g: number): Flat[] => {
+    const arc = (r: number, a: number, from: number): Flat[] =>
+      Array.from({ length: B.steps + 1 }, (_, i) => {
+        const t = from + (i / B.steps) * (Math.PI / 2);
+        return [a - r * Math.cos(t), d1 - g - r + r * Math.sin(t)];
+      });
+    const [r, n] = [B.tail - g, d1 - g];
+    return [
+      ...arc(r, -hw + g + r, 0),
+      ...[-B.ramp, -B.flat, B.flat, B.ramp].map((a): Flat => [a, d1 - g]),
+      ...arc(n, hw - g - n, Math.PI / 2),
+    ];
+  };
+  const [rim, edge] = [side(0), side(B.bevel)];
+  k.loft(
+    rim.map(([a, w], i) => {
+      const [b, v] = edge[i] ?? [a, w];
+      const [lo, hi] = [under(a), under(a) + B.body];
+      return [
+        [b, -v, lo],
+        [b, v, lo],
+        [a, w, lo + B.bevel],
+        [a, w, hi - B.bevel],
+        [b, v, hi],
+        [b, -v, hi],
+        [a, -w, hi - B.bevel],
+        [a, -w, lo + B.bevel],
+      ] as const;
+    }),
     pink,
   );
-  const pad = s.tinted(BOARD_PAD);
-  const padAt = (c + ramp) / 2;
-  for (const a of [-c, c])
-    k.cylinder(
-      a,
+
+  // One flat piece of the top, cut to the outline and folded at the kicks.
+  const half = side(B.inset);
+  const outline: Flat[] = [
+    ...half,
+    ...half.map(([a, d]): Flat => [a, -d]).reverse(),
+  ];
+  const folds = [-hw, -B.ramp, -B.flat, B.flat, B.ramp, hw];
+  const lay = (piece: readonly Flat[], h: number, face: Surface): void => {
+    let pts = [...piece];
+    outline.forEach(([a, d], i) => {
+      const [b, e] = outline[(i + 1) % outline.length] ?? [a, d];
+      if (Math.hypot(b - a, e - d) > 1e-6)
+        pts = clipped(pts, d - e, b - a, (d - e) * a + (b - a) * d);
+    });
+    folds.slice(1).forEach((to, i) => {
+      const from = folds[i] ?? to;
+      // Corners under 2 mm apart are one corner: no slivers.
+      const cut = clipped(clipped(pts, -1, 0, -from), 1, 0, to).filter(
+        ([a, d], j, all) => {
+          const [b, e] = all[(j + 1) % all.length] ?? [a, d];
+          return Math.hypot(b - a, e - d) > 0.002;
+        },
+      );
+      if (cut.length < 3) return;
+      const at = (up: number) =>
+        cut.map(([a, d]) => [a, d, under(a) + B.body + up] as const);
+      k.loft([at(h), at(h + DECAL_LIFT)], face);
+    });
+  };
+  const reach = SLANT * d1;
+  let from = -hw - reach;
+  for (const [to, tint] of BOARD_STRIPES) {
+    lay(
+      [
+        [from - reach, d1],
+        [to - reach, d1],
+        [to + reach, -d1],
+        [from + reach, -d1],
+      ],
       0,
-      shelf + BOARD.seat,
-      shelf + t - BOARD.seat,
-      w,
-      BOARD.sides,
-      pink,
+      s.tinted(tint),
     );
-  for (const a of [-padAt, padAt])
-    k.box(
-      a - BOARD.padA,
-      a + BOARD.padA,
-      -BOARD.padD,
-      BOARD.padD,
-      shelf + t,
-      top,
-      pad,
-    );
-  const lime = s.tinted(BOARD_LIME);
-  const yellow = s.tinted(BOARD_YELLOW);
-  const lo = BOARD.edge;
-  const hi = t - BOARD.edge;
-  for (const [e0, e1] of [
-    [w - BOARD.inset, d1],
-    [-d1, -w + BOARD.inset],
-  ] as const) {
-    k.extrude(profile([0, BOARD.flat, ramp, c], lo, hi), e0, e1, lime);
-    k.extrude(profile([-c, -ramp, -BOARD.flat, 0], lo, hi), e0, e1, yellow);
+    from = to;
   }
-  deckLogo(k, BOARD.logo, lift + t, s.tinted(DECK_LOGO_INK), yellow);
+  const lime = s.tinted(BOARD_LIME);
+  for (const [a0, e0, a1, e1] of BOARD_TAPES) {
+    const l = Math.hypot(a1 - a0, e1 - e0) / 0.015;
+    const [x, y] = [(e0 - e1) / l, (a1 - a0) / l];
+    lay(
+      [
+        [a0 + x, e0 + y],
+        [a1 + x, e1 + y],
+        [a1 - x, e1 - y],
+        [a0 - x, e0 - y],
+      ],
+      DECAL_LIFT,
+      lime,
+    );
+  }
+
+  // The foot plate and the strap that arches across it.
+  const seat = shelf + B.body + DECAL_LIFT;
+  k.cylinder(
+    B.plateA,
+    0,
+    seat - 0.002,
+    seat + DECAL_LIFT,
+    B.plate,
+    B.sides,
+    s.tinted(BOARD_GREEN),
+  );
+  const arch = [
+    [-0.1, 0],
+    [-0.08, 0.7],
+    [-0.035, 1],
+    [0.035, 1],
+    [0.08, 0.7],
+    [0.1, 0],
+  ] as const;
+  const thick = 0.009;
+  const rise = top - thick - (seat - 0.002);
+  kitAt(yawed(ORIGIN, B.plateA, 0, Math.PI / 2 - 0.2)).loft(
+    arch.map(([a, h]) => {
+      const low = seat - 0.002 + h * rise;
+      return [
+        [a * 0.9, -B.strap, low],
+        [a * 0.9, B.strap, low],
+        [a, B.strap, low + thick],
+        [a, -B.strap, low + thick],
+      ] as const;
+    }),
+    pink,
+  );
+  deckLogo(
+    k,
+    B.logo,
+    lift + B.body + DECAL_LIFT,
+    s.tinted(DECK_LOGO_INK),
+    s.tinted(BOARD_YELLOW),
+  );
 };
 
-/** The cloud's body: a bright golden yellow. */
-const CLOUD_GOLD: Rgb = [0.95, 0.8, 0.2];
+/** The cloud's lit colour on its upper puffs: a pale yellow. */
+const CLOUD_PALE: Rgb = [1.0, 0.92, 0.42];
 
-/** The cloud's pale highlights on top. */
-const CLOUD_TOP: Rgb = [0.98, 0.92, 0.55];
+/** The cloud's yellow: the puffs round its sides. */
+const CLOUD_YELLOW: Rgb = [1.0, 0.83, 0.24];
 
-/** The cloud's warmer orange-yellow underside. */
-const CLOUD_UNDER: Rgb = [0.9, 0.6, 0.15];
+/** The cloud's gold: its lowest puffs, and the shade under an upper one. */
+const CLOUD_GOLD: Rgb = [0.95, 0.68, 0.1];
 
-/**
- * How flat a body lump's underside is: the height of its lower half over
- * its radius. Every body lump's underside rests on the lift, so the body
- * has one flat bottom.
- */
-const FLAT_UNDER = 0.35;
+/** The cloud's warm orange-yellow: the shade under its lower puffs. */
+const CLOUD_SHADE: Rgb = [0.82, 0.48, 0.06];
 
 /**
- * The body's lumps: `[a, d, r, up]`, each a squashed ball of radius `r`
- * whose lower half is `FLAT_UNDER * r` high and whose rounded upper half
- * is `up` high. They overlap heavily, so the body reads as one broad, low
- * puff about 1.35 m long, 0.85 m wide and 0.45 m tall, highest in its
- * middle.
+ * The cloud's puffs, `[a, d, h, r]` with `h` the middle's height over the
+ * lift: round balls in three sizes, heaped over a core so the outline is
+ * all bumps, above, at the sides and below. The heap is about 1.0 m wide,
+ * 1.2 m long and 0.55 m high, tallest a little before its middle and
+ * falling towards its back, where the tail leaves it. The lowest puffs rest
+ * on the lift.
  */
-const BODY: readonly (readonly [number, number, number, number])[] = [
-  [0, 0.22, 0.3, 0.32],
-  [0, 0.62, 0.28, 0.27],
-  [0, -0.16, 0.27, 0.26],
-  [0.22, 0.44, 0.22, 0.24],
-  [-0.22, 0.4, 0.22, 0.25],
-  [0.22, 0.02, 0.22, 0.23],
-  [-0.22, 0.04, 0.22, 0.24],
+const PUFFS: readonly (readonly [number, number, number, number])[] = [
+  // The crown.
+  [0.03, 0.4, 0.33, 0.21],
+  [-0.17, 0.16, 0.31, 0.18],
+  [0.18, 0.12, 0.28, 0.18],
+  [-0.21, 0.52, 0.27, 0.17],
+  [0.23, 0.5, 0.29, 0.16],
+  [0.0, -0.06, 0.25, 0.17],
+  [0.02, 0.68, 0.24, 0.17],
+  // Round the sides.
+  [-0.34, 0.33, 0.21, 0.155],
+  [0.345, 0.3, 0.22, 0.15],
+  [-0.31, 0.04, 0.19, 0.15],
+  [0.33, 0.02, 0.18, 0.14],
+  [-0.29, 0.64, 0.16, 0.14],
+  [0.3, 0.63, 0.17, 0.145],
+  [-0.12, 0.79, 0.15, 0.125],
+  [0.15, 0.78, 0.13, 0.13],
+  [-0.17, -0.18, 0.18, 0.13],
+  [0.17, -0.18, 0.17, 0.125],
+  // Below.
+  [0.0, 0.52, 0.15, 0.15],
+  [-0.19, 0.34, 0.14, 0.14],
+  [0.2, 0.36, 0.13, 0.13],
+  [0.02, 0.14, 0.14, 0.14],
+  [-0.2, 0.08, 0.115, 0.115],
+  [0.2, 0.1, 0.11, 0.11],
+  [0.02, -0.14, 0.13, 0.11],
+  // Small ones that break the big curves.
+  [0.41, 0.17, 0.29, 0.085],
+  [-0.4, 0.48, 0.28, 0.09],
+  [-0.12, 0.32, 0.46, 0.08],
+  [0.36, 0.47, 0.13, 0.09],
+  [-0.38, 0.17, 0.12, 0.09],
+  [0.14, 0.62, 0.36, 0.09],
 ];
 
 /**
- * The tail: a chain of `count` small squashed balls overlapping so closely
- * (each `spacing` of its radius on from the last) that it reads as one
- * wisp, tapering from `r0` at the body's back (`start`, on the lift) to
- * `r1` at its tip over `length` metres. It heads to `-d`, turning by
- * `turn` radians towards `+a` and rising by `rise` as it goes, so it curls
- * up and to one side. A tail ball's halves are each `squash` of its radius
- * high.
+ * The puffs' tones by the height of their middles over the lift, highest
+ * first: `[from, lit, shaded]`.
  */
-const TAIL = {
-  start: [0.02, -0.28],
-  length: 0.6,
-  count: 32,
-  r0: 0.2,
-  r1: 0.03,
-  turn: (100 * Math.PI) / 180,
-  rise: 0.45,
-  squash: 0.75,
-} as const;
+const TONES: readonly (readonly [number, Rgb, Rgb])[] = [
+  [0.235, CLOUD_PALE, CLOUD_GOLD],
+  [0.125, CLOUD_YELLOW, CLOUD_GOLD],
+  [0, CLOUD_GOLD, CLOUD_SHADE],
+];
+
+/** The core the puffs are heaped over: `[a, d, h, r]` balls, no gap shows through. */
+const CORE: readonly (readonly [number, number, number, number])[] = [
+  [0, 0.45, 0.24, 0.2],
+  [0, 0.1, 0.22, 0.18],
+];
 
 /**
- * The tail's balls, `[a, d, r, base]` (`base` over the lift), walked out
- * along the tail once: the radius shrinks geometrically, so a step of
- * the arc, proportional to the radius, keeps the overlap the same
- * everywhere.
+ * The tail: a chain of balls overlapping so closely (each `step` of its
+ * radius on from the last) that it reads as one wisp. It leaves the body's
+ * back (`start`, `[a, d, h]` over the lift) `r0` thick, thins quickly
+ * (`thin`) and runs out to `r1` at its tip over `length` metres. It heads
+ * to `-d`, runs level first, and then curls round by `turn` radians towards
+ * `+a` and up by `rise`, to the cloud's highest point.
  */
+const TAIL = {
+  start: [-0.08, -0.16, 0.22],
+  length: 0.92,
+  step: 0.52,
+  r0: 0.13,
+  r1: 0.016,
+  thin: 1.9,
+  turn: (150 * Math.PI) / 180,
+  rise: 0.36,
+} as const;
+
+/** The tail's balls, `[a, d, h, r]`, walked out along the tail once. */
 const TAIL_BALLS: readonly (readonly [number, number, number, number])[] =
   (() => {
-    const q = TAIL.r1 / TAIL.r0;
+    const T = TAIL;
     const out: [number, number, number, number][] = [];
-    let [a, d] = TAIL.start;
-    let prev = 0;
-    for (let i = 0; i < TAIL.count; i++) {
-      const f = i / (TAIL.count - 1);
-      const arc = (TAIL.length * (1 - q ** f)) / (1 - q);
-      // Walk from the last ball's arc to this one's in small steps.
-      const steps = 8;
-      for (let j = 1; j <= steps; j++) {
-        const s0 = prev + ((arc - prev) * (j - 0.5)) / steps;
-        const heading = TAIL.turn * (s0 / TAIL.length) ** 1.5;
-        a += (Math.sin(heading) * (arc - prev)) / steps;
-        d -= (Math.cos(heading) * (arc - prev)) / steps;
-      }
-      prev = arc;
-      out.push([
-        a,
-        d,
-        TAIL.r0 * q ** f,
-        TAIL.rise * (arc / TAIL.length) ** 2.2,
-      ]);
+    let [a, d]: [number, number] = [T.start[0], T.start[1]];
+    let arc = 0;
+    while (arc <= T.length) {
+      const t = arc / T.length;
+      const r = T.r1 + (T.r0 - T.r1) * (1 - t) ** T.thin;
+      out.push([a, d, T.start[2] + T.rise * t ** 2.4, r]);
+      const step = T.step * r;
+      const heading = T.turn * ((arc + step / 2) / T.length) ** 2.2;
+      a += Math.sin(heading) * step;
+      d -= Math.cos(heading) * step;
+      arc += step;
     }
     return out;
   })();
 
 /**
  * How a ball of the cloud is faceted: `sides` facets around, and the ring
- * angles of its lower and upper halves in degrees, bottom to top. From
- * `pale` up, a ball wears the pale crown; a tail ball (`pale` null) has
- * none. A body ball is rounder, a tail ball plainer, so the tail's many
- * balls stay within the triangle aim.
+ * angles of its shaded underside and its lit upper part in degrees, bottom
+ * to top. The two share the ring they meet at.
  */
 interface BallShape {
   sides: number;
-  lower: readonly number[];
-  upper: readonly number[];
-  pale: number | null;
+  under: readonly number[];
+  over: readonly number[];
 }
 
-/** A body ball: 9 facets, three rings on top, a pale crown from 55 degrees. */
-const BODY_BALL: BallShape = {
+/** A puff: nine facets, shaded up to its middle. */
+const PUFF_BALL: BallShape = {
   sides: 9,
-  lower: [-90, -45, 0],
-  upper: [0, 30, 55, 90],
-  pale: 55,
+  under: [-90, -42, 0],
+  over: [0, 30, 60, 90],
 };
 
-/** A tail ball: 5 facets, one ring in each half, all gold over its warm underside. */
+/** A tail ball: plainer, as the tail has many. */
 const TAIL_BALL: BallShape = {
-  sides: 5,
-  lower: [-90, -40, 0],
-  upper: [0, 50, 90],
-  pale: null,
+  sides: 6,
+  under: [-90, -15],
+  over: [-15, 35, 90],
 };
 
 /**
- * One ball of the cloud: radius `r` around the vertical axis at `(a, d)`,
- * its underside at `base`, a lower half `low` high in the warm underside
- * colour and a rounded upper half `up` high in gold, with a pale crown if
- * its shape has one. The bands share their rings, so they meet without a
- * seam.
+ * One ball of the cloud, `[a, d, h, r]` with `h` in the hero's own height:
+ * its underside in `under`, the rest in `over`. `turn` spins it about the
+ * vertical, so no two puffs show their facets the same way.
  */
 function ball(
-  k: Kit,
-  s: Surfaces,
-  [a, d, r]: readonly [number, number, number],
-  base: number,
-  low: number,
-  up: number,
+  kitAt: KitAt,
+  [a, d, h, r]: readonly [number, number, number, number],
+  turn: number,
   shape: BallShape,
+  under: Surface,
+  over: Surface,
 ): void {
-  const h = base + low;
   const ring = (deg: number): [number, number] => {
     const t = (deg * Math.PI) / 180;
-    const x = Math.abs(deg) === 90 ? 0 : r * Math.cos(t);
-    return [x, h + (deg < 0 ? low : up) * Math.sin(t)];
+    return [
+      Math.abs(deg) === 90 ? 0 : r * Math.cos(t),
+      h + (Math.abs(deg) === 90 ? Math.sign(deg) * r : r * Math.sin(t)),
+    ];
   };
-  k.lathe(a, d, shape.lower.map(ring), shape.sides, s.tinted(CLOUD_UNDER));
-  const upper = shape.upper.map(ring);
-  const cut = shape.pale === null ? -1 : shape.upper.indexOf(shape.pale);
-  if (cut < 0) {
-    k.lathe(a, d, upper, shape.sides, s.tinted(CLOUD_GOLD));
-    return;
-  }
-  k.lathe(a, d, upper.slice(0, cut + 1), shape.sides, s.tinted(CLOUD_GOLD));
-  k.lathe(a, d, upper.slice(cut), shape.sides, s.tinted(CLOUD_TOP));
+  const k = kitAt(yawed(ORIGIN, a, d, turn));
+  k.lathe(0, 0, shape.under.map(ring), shape.sides, under);
+  k.lathe(0, 0, shape.over.map(ring), shape.sides, over);
 }
 
-/** The flying cloud: the body's flat-bottomed puff on its lift, the tail at the back. */
-const flyingCloud: HeroRecipe = ({ k, s, variant, kind }) => {
+/** The flying cloud: the core, the heap of puffs over it and the tail at the back. */
+const flyingCloud: HeroRecipe = ({ kitAt, s, variant, kind }) => {
   const { lift } = heroHalf(kind, variant);
-  for (const [a, d, r, up] of BODY)
-    ball(k, s, [a, d, r], lift, FLAT_UNDER * r, up, BODY_BALL);
-  for (const [a, d, r, rise] of TAIL_BALLS)
+  const warm = s.tinted(CLOUD_SHADE);
+  const gold = s.tinted(CLOUD_GOLD);
+  for (const [a, d, h, r] of CORE)
+    ball(kitAt, [a, d, lift + h, r], 0, TAIL_BALL, warm, gold);
+  PUFFS.forEach(([a, d, h, r], i) => {
+    const [, lit, shaded] = TONES.find(([from]) => h >= from) ?? TONES[0]!;
     ball(
-      k,
-      s,
-      [a, d, r],
-      lift + rise,
-      TAIL.squash * r,
-      TAIL.squash * r,
-      TAIL_BALL,
+      kitAt,
+      [a, d, lift + h, r],
+      i * 0.4,
+      PUFF_BALL,
+      s.tinted(shaded),
+      s.tinted(lit),
     );
+  });
+  const yellow = s.tinted(CLOUD_YELLOW);
+  for (const [a, d, h, r] of TAIL_BALLS)
+    ball(kitAt, [a, d, lift + h, r], 0, TAIL_BALL, gold, yellow);
 };
 
 /** The floating kinds' recipes. */

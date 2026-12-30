@@ -51,14 +51,16 @@ import {
   wallPatternOf,
   type MeshData,
 } from "./geometry";
-import { DECAL_LIFT, createKit } from "./kit";
+import { DECAL_LIFT, createKit, frameAt } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
-import { positions, worstWinding } from "./modelChecks";
+import { positions, toLocal, worstWinding } from "./modelChecks";
+import { insideKey } from "./models/curios/vault";
 import { poseKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
 import { CONSOLE_SHELL } from "./models/interior/common";
+import { roomScreens } from "./screens/place";
 import { COLUMN } from "./models/interior/console";
 import { buildDecor, buildFixture, type ModelContext } from "./models";
 import { buildCurioMesh } from "./models/curios";
@@ -265,6 +267,60 @@ describe("buildRoomMesh details", () => {
     expect(worstWinding(withIt.static)).toBeGreaterThan(0.999);
   });
 
+  it.each([0, 1, 2, 3])(
+    "builds one pane for each live screen, on its layer and to its carrier's front (turn %i)",
+    (turn) => {
+      // Mutation caught: the pane built at the room's origin or without the
+      // carrier's turn, facing into the case, on the wrong layer, lit by the
+      // room, or built twice.
+      const gallery = galleryRoom();
+      const room: RoomSpec = {
+        ...gallery,
+        props: gallery.props.map((p) =>
+          p.kind === "designer-tower" ? { ...p, turn } : p,
+        ),
+        heroes: heroHallRoom()
+          .heroes.filter((h) => h.kind === "snow-screen")
+          .map((h) => ({ ...h, x: 10, y: 8, turn })),
+      };
+      const plan = layerPlan(room);
+      const mesh = buildRoomMesh(room, LOOK).static;
+      const screens = roomScreens(room);
+      expect(screens.map((s) => s.id)).toEqual(["defrag", "snow"]);
+      for (const s of screens) {
+        const { layer } = plan.lookup(s.key);
+        const quad = all(mesh).filter((v) => v.layer === layer);
+        expect(quad).toHaveLength(6);
+        const f = frameAt([s.x * CELL, 0, s.y * CELL], turn);
+        const at = quad.map((v) => toLocal(f, [...v.pos]));
+        for (const q of at) expect(q[1]).toBeCloseTo(s.pane.d + DECAL_LIFT, 5);
+        // The picture's lower left corner is the pane's, seen from in front.
+        quad.forEach((v, i) => {
+          const [a, , h] = at[i]!;
+          expect(a).toBeCloseTo(v.uv[0] === 0 ? s.pane.a0 : s.pane.a1, 5);
+          expect(h).toBeCloseTo(v.uv[1] === 0 ? s.pane.h0 : s.pane.h1, 5);
+          expect(v.flag).toBe(FLAG.emissive);
+          v.normal.forEach((n, c) => expect(n).toBeCloseTo(f.inward[c]!, 5));
+        });
+      }
+      expect(worstWinding(mesh)).toBeGreaterThan(0.999);
+    },
+  );
+
+  it("builds no pane in a room without a live screen", () => {
+    // Mutation caught: a pane for every tower, or on a layer nobody has.
+    const room = generateRoom(CANNED_BRIDGE);
+    expect(roomScreens(room)).toEqual([]);
+    const { count } = layerPlan(room);
+    expect(
+      all(buildRoomMesh(room, LOOK).static).filter((v) => v.layer >= count),
+    ).toEqual([]);
+    const gallery = galleryRoom();
+    const props = gallery.props.filter((p) => p.kind !== "designer-tower");
+    const vertices = (r: RoomSpec) => buildRoomMesh(r, LOOK).static.count;
+    expect(vertices({ ...gallery, props })).toBe(vertices(gallery) - 6);
+  });
+
   it("lights the hatch's word in a dark room alone", () => {
     // Mutation caught: the room's condition not handed on to the hatch.
     const glows = (condition: RoomSpec["condition"]) =>
@@ -460,7 +516,7 @@ describe("buildRoomMesh's hero movers", () => {
 });
 
 describe("buildRoomMesh's prop movers", () => {
-  it("lists the hoverboard, the flying cloud and each lit blade once, keyed by its place in the room", () => {
+  it("lists the hoverboard, the flying cloud, each lit blade, the can's two parts and the cup's rings once, keyed by its place in the room", () => {
     // Mutation caught: a prop mover not emitted (the prop would just be
     // missing), emitted twice, keyed by the wrong index or list, or a
     // blade without the slot of its slow pulse.
@@ -473,11 +529,19 @@ describe("buildRoomMesh's prop movers", () => {
     const blades = room.curios.flatMap((c, i) =>
       c.kind === "light-sword" && c.variant > 0 ? [poseKey("curios", i)] : [],
     );
+    const moving = room.curios.flatMap((c, i) =>
+      c.kind === "foam-can"
+        ? [poseKey("curios", i), insideKey(i)]
+        : c.kind === "water-cup" || blades.includes(poseKey("curios", i))
+          ? [poseKey("curios", i)]
+          : [],
+    );
     expect(boards).toHaveLength(2);
     expect(blades).toHaveLength(2);
+    expect(moving).toHaveLength(5);
     const { movers } = buildRoomMesh(room, LOOK);
     const props = movers.filter((m) => m.part === "prop");
-    expect(props.map((m) => m.key)).toEqual([...boards, ...blades]);
+    expect(props.map((m) => m.key)).toEqual([...boards, ...moving]);
     for (const m of props) {
       expect(m.mesh.count, m.key).toBeGreaterThan(0);
       expect(m.bank, m.key).toBe(
@@ -943,14 +1007,14 @@ describe("the hangar in the room mesh (M3 C15)", () => {
     // Mutation caught: the hangar's structure (or its stripe skip) built
     // for every deck. The count is the plain deck's static triangles,
     // first taken at c0799a87, the commit before the hangar was drawn, and
-    // taken again at GAME_VERSION 5, which moved the deck's seeds.
+    // taken again at GAME_VERSION 6, which moved the deck's seeds.
     const room = generateDeck(CANNED_DECK, 1);
     expect(room.hangar).toBeUndefined();
     const mesh = buildRoomMesh(room, LOOK).static;
     for (const v of all(mesh))
       expect(v.pos[1]).toBeLessThanOrEqual(room.ceiling + EPS);
     expect(room.ceiling).toBe(4);
-    expect(mesh.count / 3).toBe(2054);
+    expect(mesh.count / 3).toBe(2048);
   });
 });
 

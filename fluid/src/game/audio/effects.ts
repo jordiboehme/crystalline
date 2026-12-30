@@ -32,16 +32,19 @@
  *   patch, stopped by the director): two tones that take turns, the second
  *   above the first.
  * - **The props**: a blade's hum with a short edge of noise, rising as it
- *   comes out and falling as it goes in, the flying cloud's whoosh, the big
+ *   comes out and falling as it goes in, a foam can's dull twist and the
+ *   soft metal click it stops with, the flying cloud's whoosh, the big
  *   gun's shot, and three start-ups: the pack's fall into a rumble, the
- *   tower's beeps around its count and the handheld's two notes.
+ *   tower's beeps around its count and the handheld's two notes. The snow
+ *   screen breathes its hiss once as its line comes up, and the thud that
+ *   ripples the cup's water is the hatch lid's, lower and far away.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
  */
 
 import { seedFor } from "../core/seed";
-import { LIFT_RIDE_MS } from "../timing";
+import { CAN_S, CAN_TWIST_S, LIFT_RIDE_MS } from "../timing";
 import type { DoorSound, PropSound } from "./cues";
 import { arpeggio, midiHz, type Patch, type Step, type Voice } from "./patch";
 
@@ -519,6 +522,67 @@ function bladePatch(out: boolean): Patch {
 }
 
 /**
+ * A foam can opening (`open`) or shutting: the dull rub of its twist, first
+ * as it opens and last as it shuts, and at the end of its travel a soft
+ * click of metal, two short high tones over a tick of noise, lower as it
+ * comes home. It holds nothing under 200 Hz, so a small speaker plays it all.
+ * `travel` is how long the can still moves, in seconds: the click comes then,
+ * the twist has no longer than that, and a can that changed at once clicks
+ * alone.
+ */
+function canPatch(open: boolean, travel: number): Patch {
+  const twist = Math.min(CAN_TWIST_S, travel);
+  const twistAt = open ? 0 : travel - twist;
+  const ring = open ? 1 : 0.8;
+  const tone = (hz: number, gain: number, r: number) =>
+    voice(
+      "sine",
+      gain,
+      0.01,
+      { a: 0.001, d: 0.03, s: 0.3, r },
+      { at: travel, pitch: [{ at: 0, value: hz * ring }] },
+    );
+  const rub = voice(
+    "noise",
+    0.3,
+    Math.max(0, twist - 0.08),
+    { a: 0.04, d: 0.1, s: 0.6, r: 0.08 },
+    {
+      at: twistAt,
+      filter: {
+        type: "bandpass",
+        cutoff: open
+          ? sweep(420, 760, twistAt, twistAt + twist)
+          : sweep(760, 420, twistAt, twistAt + twist),
+        q: 1.4,
+      },
+    },
+  );
+  return {
+    name: open ? "can open" : "can close",
+    voices: [
+      ...(travel > 0 ? [rub] : []),
+      tone(1850, 0.12, 0.12),
+      tone(2990, 0.06, 0.07),
+      voice(
+        "noise",
+        0.26,
+        0.012,
+        { a: 0.001, d: 0.015, s: 0.2, r: 0.03 },
+        {
+          at: travel,
+          filter: {
+            type: "bandpass",
+            cutoff: [{ at: 0, value: 2400 * ring }],
+            q: 1.1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
  * The flying cloud as it leaves: a soft whoosh that opens over the first
  * second, while the cloud rises, then goes dull and fades as it moves off,
  * with a slow swing in it for the rounds it flies. A second, thinner layer
@@ -746,8 +810,84 @@ function handheldPatch(): Patch {
   };
 }
 
-/** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
-export function propPatch(sound: PropSound): Patch {
+/**
+ * The snow screen as its line comes up: one breath of its own hiss, 1.2 s of
+ * noise in a wide band that swells for 0.45 s and falls away for as long. The
+ * band opens a little with the swell. No pitch, no edge.
+ */
+function snowPatch(): Patch {
+  return {
+    name: "snow",
+    voices: [
+      voice(
+        "noise",
+        0.14,
+        0.7,
+        { a: 0.45, d: 0.25, s: 0.75, r: 0.5 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 1400 },
+              { at: 0.45, value: 2400, ramp: "exp" },
+              { at: 1.2, value: 1100, ramp: "exp" },
+            ],
+            q: 0.7,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/** How long the far thud's pitch takes to fall, in seconds. */
+const THUD_FALL_S = 0.35;
+
+/**
+ * The far thud that ripples the water in the cup: something heavy sets its
+ * foot down a long way off. The low sine of the hatch lid's thud, lower and a
+ * third as loud, with its next two overtones and dull noise. A small speaker
+ * plays nothing of the low sine: there the upper overtone and the noise are
+ * the thud. Measured over 120 Hz it lies between the room's drone and the
+ * lid, so a louder upper overtone would beat the lid there. The attack is
+ * soft, with no click.
+ */
+function thudPatch(): Patch {
+  const env = { a: 0.015, d: 0.12, s: 0.5, r: 0.3 };
+  return {
+    name: "thud",
+    voices: [
+      voice("sine", 0.5 / 3, 0.2, env, {
+        pitch: sweep(48, 34, 0, THUD_FALL_S),
+      }),
+      voice("sine", 0.12, 0.2, env, {
+        pitch: sweep(96, 68, 0, THUD_FALL_S),
+      }),
+      voice("sine", 0.05, 0.2, env, {
+        pitch: sweep(144, 102, 0, THUD_FALL_S),
+      }),
+      voice(
+        "noise",
+        0.35,
+        0.1,
+        { ...env, r: 0.2 },
+        {
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(320, 110, 0, THUD_FALL_S),
+            q: 0.7,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
+ * What a prop sounds as when it is used (the `prop` cue): a one-shot. Only a
+ * foam can reads `travel`, how long it still moves in seconds.
+ */
+export function propPatch(sound: PropSound, travel = CAN_S): Patch {
   switch (sound) {
     case "cloud":
       return cloudPatch();
@@ -755,6 +895,10 @@ export function propPatch(sound: PropSound): Patch {
       return bladePatch(true);
     case "blade-in":
       return bladePatch(false);
+    case "can-open":
+      return canPatch(true, travel);
+    case "can-close":
+      return canPatch(false, travel);
     case "gun":
       return gunPatch();
     case "pack":
@@ -763,6 +907,10 @@ export function propPatch(sound: PropSound): Patch {
       return towerPatch();
     case "handheld":
       return handheldPatch();
+    case "snow":
+      return snowPatch();
+    case "thud":
+      return thudPatch();
   }
 }
 

@@ -60,8 +60,11 @@ import {
   rawHero,
   standsFree,
   type HeroDraws,
+  HANGAR_HERO_KINDS,
+  PLACED_HERO_KINDS,
 } from "./heroes";
 import heroesSource from "./heroes.ts?raw";
+import { HANGAR_CEILING } from "./hangar";
 import { PLAYER_RADIUS, blockersFor } from "./move";
 import {
   DEGENERATE_PLACES,
@@ -125,7 +128,7 @@ function heroAt(kind: HeroKind, variant: number, side: Side = "s"): Hero {
 describe("the hero catalogue", () => {
   it("lists every kind once, with a size per variant and a footing that matches its placement", () => {
     expect(new Set(HERO_KINDS).size).toBe(HERO_KINDS.length);
-    expect(HERO_KINDS).toHaveLength(31);
+    expect(HERO_KINDS).toHaveLength(38);
     const footing = {
       wall: "flush",
       backed: "backed",
@@ -133,6 +136,7 @@ describe("the hero catalogue", () => {
       corner: "free",
       centre: "free",
       open: "free",
+      set: "free",
     } as const;
     for (const kind of HERO_KINDS) {
       const e = HERO_CATALOGUE[kind];
@@ -156,12 +160,21 @@ describe("the hero catalogue", () => {
     expect(HERO_KINDS.filter(isTallHero).sort()).toEqual([
       "black-slab",
       "garden-robot",
+      "hanging-eye",
       "moon-rocket",
       "police-box",
       "question-block",
+      "recruit-fighter",
+      "sphere-ship",
       "spider-tank",
     ]);
-    expect(HERO_MIN_CEILING).toEqual({ "garden-robot": 3.7 });
+    // The three hangar kinds stand under a hangar's ceiling alone.
+    expect(HERO_MIN_CEILING).toEqual({
+      "garden-robot": 3.7,
+      "hanging-eye": HANGAR_CEILING,
+      "sphere-ship": HANGAR_CEILING,
+      "recruit-fighter": HANGAR_CEILING,
+    });
     expect(generateRoom({ ...CANNED_WORKSHOP, salience: 0 }).ceiling).toBe(
       LOWEST_CEILING,
     );
@@ -172,11 +185,11 @@ describe("the hero catalogue", () => {
     expect(SLAB_TOP / slab.depth).toBeCloseTo(9);
   });
 
-  it("stands a tall hero only in the band, at the centre, free in the open or backed against a wall (C6)", () => {
+  it("stands a tall hero only in the band, at the centre, free in the open, backed against a wall or by hand (C6)", () => {
     // Mutation caught: the police box made a corner hero, where ceiling
     // props hang through its roof.
     for (const kind of HERO_KINDS.filter(isTallHero))
-      expect(["band", "centre", "open", "backed"], kind).toContain(
+      expect(["band", "centre", "open", "backed", "set"], kind).toContain(
         HERO_CATALOGUE[kind].placement,
       );
   });
@@ -188,26 +201,30 @@ describe("the hero catalogue", () => {
     expect(HERO_FOOTING["police-box"]).toBe("free");
     expect(
       HERO_KINDS.filter((k) => HERO_CATALOGUE[k].placement === "open"),
-    ).toEqual(["police-box"]);
+    ).toEqual(["police-box", "gold-chest", "steel-skeleton", "arm-case"]);
     expect(HERO_WALKWAY).toBe(0.9);
     // The moat is wider than the walkway, so the dressing's reserve keeps
     // the walkway clear of props.
     expect(HERO_CLEAR).toBeGreaterThanOrEqual(HERO_WALKWAY);
   });
 
-  it("names exactly three floating heroes and their lifts (C4)", () => {
+  it("names exactly four floating heroes and their lifts (C4)", () => {
+    // The fourth hangs: its underside is 3.4 m over a hangar's aisle, and it
+    // reaches up to the ceiling.
     expect(HERO_LIFT).toEqual({
       "question-block": 2.3,
       hoverboard: 0.25,
       "flying-cloud": 0.4,
+      "hanging-eye": 3.4,
     });
     for (const kind of HERO_KINDS)
       expect(heroLift(kind), kind).toBe(
         (HERO_LIFT as Partial<Record<HeroKind, number>>)[kind] ?? 0,
       );
-    // Only the block floats over a walking player's head.
+    // Only the block and the hanging one are over a walking player's head.
     expect(HERO_KINDS.filter((k) => heroLift(k) >= HERO_WALK_UNDER)).toEqual([
       "question-block",
+      "hanging-eye",
     ]);
   });
 
@@ -224,12 +241,13 @@ describe("the hero catalogue", () => {
     }
   });
 
-  it("draws pools from each archetype's own kinds; the slab, turret, block and any-archetype kinds apart", () => {
+  it("draws pools from each archetype's own kinds; the slab, turret, block, any-archetype and placed kinds apart", () => {
     const apart = new Set<HeroKind>([
       "turret",
       "black-slab",
       "question-block",
       ...ANY_POOL.map(([k]) => k),
+      ...PLACED_HERO_KINDS,
     ]);
     const pooled = new Set<HeroKind>();
     for (const a of ARCHETYPES) {
@@ -250,6 +268,20 @@ describe("the hero catalogue", () => {
       }
     }
     expect([...pooled, ...apart].sort()).toEqual([...HERO_KINDS].sort());
+    // The kinds no pool draws because they are stood by hand.
+    expect(PLACED_HERO_KINDS).toEqual([
+      "snow-screen",
+      "hanging-eye",
+      "sphere-ship",
+      "recruit-fighter",
+    ]);
+    expect(HANGAR_HERO_KINDS).toEqual([
+      "hanging-eye",
+      "sphere-ship",
+      "recruit-fighter",
+    ]);
+    for (const k of HANGAR_HERO_KINDS)
+      expect(HERO_CATALOGUE[k].placement, k).toBe("set");
     expect(ANY_POOL.map(([k]) => k)).toEqual([
       "hoverboard",
       "flying-cloud",
@@ -259,22 +291,73 @@ describe("the hero catalogue", () => {
     ]);
     // 2.6d C9, C17: the slab walker appended at the end of the engineering
     // pool, after the spider tank; the neon bike after it (0.25.1).
-    expect(HERO_POOLS.engineering.slice(-5)).toEqual([
+    // The prop round's kinds come after them all, at the rarest weight.
+    expect(HERO_POOLS.engineering.slice(-6)).toEqual([
       ["mech-head", 2],
       ["red-bike", 2],
       ["spider-tank", 2],
       ["slab-walker", 2],
       ["neon-bike", 2],
+      ["steel-skeleton", 1],
     ]);
-    expect(HERO_POOLS.archive.slice(-2)).toEqual([
+    expect(HERO_POOLS.archive.slice(-4)).toEqual([
       ["stone-hand", 2],
       ["camera", 2],
+      ["gold-chest", 1],
+      ["arm-case", 1],
     ]);
-    expect(HERO_POOLS.lab.slice(-3)).toEqual([
+    expect(HERO_POOLS.lab.slice(-5)).toEqual([
       ["stone-hand", 2],
       ["garden-robot", 2],
       ["camera", 2],
+      ["steel-skeleton", 1],
+      ["arm-case", 1],
     ]);
+    expect(HERO_POOLS.council.slice(-2)).toEqual([
+      ["turntable", 2],
+      ["gold-chest", 1],
+    ]);
+  });
+
+  it("catalogues the prop round's heroes with their envelopes", () => {
+    // Mutation caught: a size, a top or a placement off the plan's table, or
+    // a pool holding a kind of another archetype.
+    const want: [HeroKind, string, [number, number][], number][] = [
+      ["snow-screen", "backed", [[0.9, 0.6]], 1.1],
+      [
+        "gold-chest",
+        "open",
+        [
+          [2.2, 0.95],
+          [1.8, 1.25],
+        ],
+        1.3,
+      ],
+      ["hanging-eye", "set", [[3.2, 3.2]], 8.95],
+      ["steel-skeleton", "open", [[0.8, 0.5]], 1.85],
+      ["arm-case", "open", [[0.5, 0.5]], 1.75],
+      ["sphere-ship", "set", [[9, 9]], 7.3],
+      ["recruit-fighter", "set", [[12.5, 12.5]], 3.6],
+    ];
+    expect(HERO_KINDS.slice(-7)).toEqual(want.map(([k]) => k));
+    for (const [kind, placement, sizes, top] of want) {
+      expect(HERO_CATALOGUE[kind], kind).toMatchObject({
+        placement,
+        variants: sizes.length,
+        top,
+        surfaces: [],
+        under: [],
+        use: null,
+      });
+      expect(FOOTPRINTS.hero[kind], kind).toEqual(
+        sizes.map(([width, depth]) => ({ width, depth })),
+      );
+    }
+    const pools = (kind: HeroKind) =>
+      ARCHETYPES.filter((a) => HERO_POOLS[a].some(([k]) => k === kind));
+    expect(pools("gold-chest")).toEqual(["council", "archive"]);
+    expect(pools("steel-skeleton")).toEqual(["engineering", "lab"]);
+    expect(pools("arm-case")).toEqual(["archive", "lab"]);
   });
 
   it("draws the slab walker from the bridge and engineering pools at weight 2 (2.6d C9, 2.6f C3)", () => {
@@ -291,7 +374,7 @@ describe("the hero catalogue", () => {
     expect(isTallHero("slab-walker")).toBe(false);
   });
 
-  it("draws the turntable from the council pool alone, at weight 2, last (0.25.1)", () => {
+  it("draws the turntable from the council pool alone, at weight 2, after every older kind (0.25.1)", () => {
     // Mutation caught: the turntable missing from the council pool, put in
     // another archetype's, given another weight or placed before an older
     // kind (order is part of the seeded result).
@@ -299,7 +382,7 @@ describe("the hero catalogue", () => {
       const w = pool.find(([k]) => k === "turntable")?.[1] ?? 0;
       expect(w, a).toBe(a === "council" ? 2 : 0);
     }
-    expect(HERO_POOLS.council.at(-1)).toEqual(["turntable", 2]);
+    expect(HERO_POOLS.council.at(-2)).toEqual(["turntable", 2]);
     expect(HERO_CATALOGUE.turntable).toMatchObject({
       placement: "band",
       variants: 1,
@@ -311,15 +394,15 @@ describe("the hero catalogue", () => {
     expect(isTallHero("turntable")).toBe(false);
   });
 
-  it("draws the camera from the archive and lab pools, at weight 2, last (0.25.1)", () => {
+  it("draws the camera from the archive and lab pools, at weight 2, after every older kind (0.25.1)", () => {
     // Mutation caught: the camera missing from a pool, put in another
     // archetype's, given another weight or placed before an older kind.
     for (const [a, pool] of Object.entries(HERO_POOLS)) {
       const w = pool.find(([k]) => k === "camera")?.[1] ?? 0;
       expect(w, a).toBe(a === "archive" || a === "lab" ? 2 : 0);
     }
-    expect(HERO_POOLS.archive.at(-1)).toEqual(["camera", 2]);
-    expect(HERO_POOLS.lab.at(-1)).toEqual(["camera", 2]);
+    expect(HERO_POOLS.archive.at(-3)).toEqual(["camera", 2]);
+    expect(HERO_POOLS.lab.at(-3)).toEqual(["camera", 2]);
     expect(HERO_CATALOGUE.camera).toMatchObject({
       placement: "band",
       variants: 1,
@@ -331,7 +414,7 @@ describe("the hero catalogue", () => {
     expect(isTallHero("camera")).toBe(false);
   });
 
-  it("draws the neon bike from the bridge and engineering pools, at weight 2, last, standing like the red bike (0.25.1)", () => {
+  it("draws the neon bike from the bridge and engineering pools, at weight 2, after every older kind, standing like the red bike (0.25.1)", () => {
     // Mutation caught: the neon bike missing from a pool, put in another
     // archetype's, given another weight, placed before an older kind, or
     // standing other than the red bike does.
@@ -340,7 +423,7 @@ describe("the hero catalogue", () => {
       expect(w, a).toBe(a === "bridge" || a === "engineering" ? 2 : 0);
     }
     expect(HERO_POOLS.bridge.at(-1)).toEqual(["neon-bike", 2]);
-    expect(HERO_POOLS.engineering.at(-1)).toEqual(["neon-bike", 2]);
+    expect(HERO_POOLS.engineering.at(-2)).toEqual(["neon-bike", 2]);
     expect(HERO_CATALOGUE["neon-bike"]).toMatchObject({
       placement: HERO_CATALOGUE["red-bike"].placement,
       variants: 2,
@@ -595,12 +678,14 @@ describe("hero footprints", () => {
     expect((b.z0 + b.z1) / 2).toBeCloseTo(3 * CELL);
   });
 
-  it("blocks with every hero but the flush ones and the block over the player's head", () => {
+  it("blocks with every hero but the flush ones and the two over the player's head", () => {
     for (const kind of HERO_KINDS) {
       const h = heroAt(kind, 0);
       const blocks = heroBlocker(h) !== null;
       expect(blocks, kind).toBe(
-        HERO_FOOTING[kind] !== "flush" && kind !== "question-block",
+        HERO_FOOTING[kind] !== "flush" &&
+          kind !== "question-block" &&
+          kind !== "hanging-eye",
       );
       if (blocks) expect(heroBlocker(h)).toEqual(heroFootprint(h));
     }
@@ -1094,6 +1179,7 @@ describe("the hero pass", () => {
         ["arcade-cabinet", 1],
         ["recruit-cabinet", 1],
         ["turntable", 2],
+        ["gold-chest", 1],
       ],
       engineering: [
         ["helper-robot", 3],
@@ -1109,6 +1195,7 @@ describe("the hero pass", () => {
         ["spider-tank", 2],
         ["slab-walker", 2],
         ["neon-bike", 2],
+        ["steel-skeleton", 1],
       ],
       archive: [
         ["core-wall", 6],
@@ -1116,6 +1203,8 @@ describe("the hero pass", () => {
         ["recruit-cabinet", 1],
         ["stone-hand", 2],
         ["camera", 2],
+        ["gold-chest", 1],
+        ["arm-case", 1],
       ],
       lab: [
         ["photo-console", 3],
@@ -1128,6 +1217,8 @@ describe("the hero pass", () => {
         ["stone-hand", 2],
         ["garden-robot", 2],
         ["camera", 2],
+        ["steel-skeleton", 1],
+        ["arm-case", 1],
       ],
     });
   });
@@ -1447,6 +1538,8 @@ describe("the hero pass", () => {
       expect(pipes.length).toBeGreaterThan(0);
       for (const kind of HERO_KINDS.filter(isTallHero)) {
         if (kind === "black-slab") continue;
+        // Stood by hand in a hangar, never by this pass.
+        if (HANGAR_HERO_KINDS.includes(kind)) continue;
         // The robot is a lab kind: forced through the lab pool on this
         // engineering layout, under the 3.0 m ceiling it must never stand
         // under, so the ceiling assert below has a case that can fail.
@@ -1625,8 +1718,9 @@ describe("the hero pass", () => {
   }, 60_000);
 
   // One room per kind: the first reseeded workshop, hub or bridge layout
-  // that places it.
-  for (const kind of HERO_KINDS)
+  // that places it. The kinds stood by hand are walked past in
+  // `hangar.test.ts` and `deck.test.ts`.
+  for (const kind of HERO_KINDS.filter((k) => !PLACED_HERO_KINDS.includes(k)))
     it(`reaches with a ${kind} every target the room reaches without heroes and props`, () => {
       let found: RoomSpec | null = null;
       for (const { base } of EVERY_BASE) {
@@ -1692,34 +1786,33 @@ describe("the hero pass", () => {
   });
 
   it("pins the empty place's own hero exactly, so a change to the candidate order shows", () => {
-    // A 5 by 6 lab hall at its own seed (GAME_VERSION 5): its one pool slot
-    // rolls the photo console, which stands against the east wall on the
-    // row 3 edge, its back to it (turn 3), on the seed of that edge. The
-    // any-archetype draw places nothing.
+    // A 5 by 6 lab hall at its own seed (GAME_VERSION 6): its turret draw is
+    // taken, and the turret stands in the north wall's corner cell (1, 0),
+    // facing the hall (turn 2), on the seed of that cell.
     const room = generateRoom(DEGENERATE_PLACES.empty);
     expect(room.hall).toEqual({ x0: 0, y0: 0, x1: 5, y1: 6 });
     expect(room.ceiling).toBe(3.6);
     expect(room.heroes).toEqual([
       {
-        kind: "photo-console",
+        kind: "turret",
         variant: 0,
-        x: 5,
-        y: 3.5,
-        turn: 3,
-        seed: seedFor(room.seed, "hero", 4, 3, "wall-e"),
+        x: 1.5,
+        y: 0.5,
+        turn: 2,
+        seed: seedFor(room.seed, "hero", 1, 0, "corner"),
       },
     ]);
-    expect(room.heroes[0]?.seed).toBe(946803418174198);
+    expect(room.heroes[0]?.seed).toBe(49793420512701);
   });
 
   it("pins a hero of the any-archetype draw on its band candidate, when the pool slot stays empty", () => {
     // Another empty place, the same 5 by 6 lab hall: its pool slot is taken
     // but the kind it rolls has no place here, so the any-archetype draw
-    // places the flying cloud, on the seed of the half-cell point (5, 5) of
+    // places the moon rocket, on the seed of the half-cell point (5, 5) of
     // the band.
     const room = generateRoom({
       ...DEGENERATE_PLACES.empty,
-      permalink: "room-8",
+      permalink: "room-10",
     });
     const base = siteBase(room);
     const draws = heroDraws(base);
@@ -1730,15 +1823,15 @@ describe("the hero pass", () => {
     ).toEqual([]);
     expect(room.heroes).toEqual([
       {
-        kind: "flying-cloud",
+        kind: "moon-rocket",
         variant: 0,
         x: 2.5,
         y: 2.5,
-        turn: 0,
+        turn: 3,
         seed: seedFor(room.seed, "hero", 5, 5, "band"),
       },
     ]);
-    expect(room.heroes[0]?.seed).toBe(5567483459968961);
+    expect(room.heroes[0]?.seed).toBe(8708702456589761);
   });
 
   it("places heroes in degenerate rooms without breaking an invariant (Review Focus 1)", () => {

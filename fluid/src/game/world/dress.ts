@@ -108,11 +108,14 @@
  *     rules of step 5. The canisters and the console stand as any zone or
  *     wall-side floor prop does, carrying the rare token's seed; the tower
  *     backs onto its wall and is pushed along it until its near side is
- *     `TOWER_DESK_GAP` from the cell border on the desk's side. A kind that
- *     finds no spot is left out. The rare props obey the cap of step 13
+ *     `TOWER_DESK_GAP` from the cell border on the desk's side. Its
+ *     variant 1, the tower with a table (0.43.0), is tried first, on the
+ *     spots where the table comes to stand away from the desk; the bare
+ *     tower (variant 0) takes the first spot where that finds none. A kind
+ *     that finds no spot is left out. The rare props obey the cap of step 13
  *     like every other candidate: in a room near `PROP_CAP` (280) a rare
- *     floor prop, which comes before the ceiling candidates, can push out
- *     a late ceiling duct, tray or loop.
+ *     floor prop, which comes before the ceiling candidates, can push out a
+ *     late ceiling duct, tray or loop.
  * 11. The mark (2.6d C12), when `rare.mark.take` is drawn: the candidates
  *     so far that `markedVariant` accepts (a large crate or a crate stack,
  *     `MARK_FROM`), sorted by seed, then `y`, then `x`; the one at
@@ -185,7 +188,7 @@
  */
 
 import { createRng, seedFor, type Rng } from "../core/seed";
-import { FOOTPRINTS, propFootprint } from "./footprints";
+import { FOOTPRINTS, propFootprint, turnedPoint } from "./footprints";
 import { heroReserve } from "./heroes";
 import {
   CLUSTER_CLEAR,
@@ -233,6 +236,7 @@ import type {
   Prop,
   PropAnchor,
   PropKind,
+  Side,
   WallSlot,
 } from "./types";
 import { CELL } from "./units";
@@ -452,6 +456,17 @@ export function deskSides(
 }
 
 /**
+ * Which way along wall `side` the tower of the designer tower's variant 1
+ * stands from its table: +1 towards the higher x or y, -1 towards the lower,
+ * the directions `deskSides` gives. The model has the tower at its local
+ * `+a` end and the table at its `-a` end, and `turnedPoint` maps `a` so.
+ */
+function towerEnd(side: Side): 1 | -1 {
+  const end = turnedPoint(0, 0, turnForSide(side), 1, 0);
+  return end.x + end.z > 0 ? 1 : -1;
+}
+
+/**
  * Every prop the pass would place in a room, before the cap, each marked
  * mandatory or optional: steps 1 to 12 of the module doc. The room's own
  * heroes are always kept clear of (`heroReserve(room.heroes)`, H3); the
@@ -643,8 +658,14 @@ export function dressCandidates(
   // The designer tower (2.6d C13): backed to its wall like any wall-side
   // prop, and pushed along it so its near side stands TOWER_DESK_GAP from
   // the cell border on the desk's side (`toward`, from `deskSides`).
-  const besideDesk = (s: FloorSpot, toward: 1 | -1, seed: number): Prop => {
-    const size = FOOTPRINTS.prop["designer-tower"][0];
+  // Variant 1 stands with the tower at that side and its table beyond it.
+  const besideDesk = (
+    s: FloorSpot,
+    toward: 1 | -1,
+    seed: number,
+    variant: 0 | 1,
+  ): Prop => {
+    const size = FOOTPRINTS.prop["designer-tower"][variant];
     const wall = s.wall;
     if (size === undefined || wall === null)
       throw new Error("the tower backs onto a wall");
@@ -663,7 +684,7 @@ export function dressCandidates(
     else x = s.cx + 1 - out;
     return {
       kind: "designer-tower",
-      variant: 0,
+      variant,
       anchor: "floor",
       x: round3(x),
       y: round3(y),
@@ -777,15 +798,16 @@ export function dressCandidates(
     token: string,
     spots: readonly FloorSpot[],
     make: (s: FloorSpot, rng: Rng, seed: number) => Prop,
-  ) => {
+  ): boolean => {
     const seedOf = (s: FloorSpot) => propSeed(s.cx, s.cy, token);
     for (const s of [...spots].sort(
       (a, b) => seedOf(a) - seedOf(b) || a.cy - b.cy || a.cx - b.cx,
     )) {
       if (!free(s)) continue;
       const seed = seedOf(s);
-      if (place(make(s, createRng(seed), seed), s)) return;
+      if (place(make(s, createRng(seed), seed), s)) return true;
     }
+    return false;
   };
   const openSide = () => sites.wallSide.filter((s) => backing(s) !== "clear");
   if (rare.canisters)
@@ -804,11 +826,21 @@ export function dressCandidates(
       s.wall === null
         ? undefined
         : desks.get(`${String(s.cx)},${String(s.cy)},${s.wall}`);
-    rareOn(
-      "rare-tower",
-      openSide().filter((s) => toward(s) !== undefined),
-      (s, _rng, seed) => besideDesk(s, toward(s) ?? 1, seed),
-    );
+    const tower = (variant: 0 | 1, spots: readonly FloorSpot[]) =>
+      rareOn("rare-tower", spots, (s, _rng, seed) =>
+        besideDesk(s, toward(s) ?? 1, seed, variant),
+      );
+    const spots = openSide().filter((s) => toward(s) !== undefined);
+    // Variant 1 first, wherever its table comes to stand on the side away
+    // from the desk; a desk has such a side at one of its ends. Where none
+    // is free, the bare tower on the first spot, as without the table.
+    if (
+      !tower(
+        1,
+        spots.filter((s) => s.wall !== null && toward(s) === towerEnd(s.wall)),
+      )
+    )
+      tower(0, spots);
   }
 
   // Step 11 (2.6d C12): the mark, on one accepted large crate or crate

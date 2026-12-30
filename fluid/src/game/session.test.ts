@@ -56,6 +56,9 @@ import {
   NOTICE_MS,
   RECONFIGURING,
   RESHAPE_MIN_MS,
+  SNOW_LINE_MAX_S,
+  SNOW_LINE_S,
+  SNOW_REST_S,
   UP_LATCH_CLEAR,
   createSession,
   type HudSink,
@@ -66,6 +69,7 @@ import {
   spaceTarget,
   type SpaceView,
 } from "./session";
+import { RING_S, lastThud } from "./ripple";
 import { boxFocus, boxFront, type DomainRow } from "./world/box";
 import { airlockRoom } from "./world/airlock";
 import { atConsoleExit, consoleRoom } from "./world/consoleRoom";
@@ -77,6 +81,7 @@ import {
   CANNED_HANGAR,
   CANNED_HUB,
   CANNED_WORKSHOP,
+  cannedDeckRoom,
   galleryRoom,
   heroHallRoom,
   liftsHallRoom,
@@ -102,8 +107,11 @@ import {
   type ComputerPoint,
 } from "./world/reading";
 import { FLIGHT_S } from "./world/flight";
+import { CAN_S } from "./timing";
 import { propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
+import { insideKey } from "./render/models/curios/vault";
+import { REST_POSE } from "./render/parts";
 import { FLASH_PAUSE_S, FLASH_PEAK, FLASH_PEAK_DARK } from "./render/flash";
 import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
 import { dressingSites, wallAnchor } from "./world/sites";
@@ -137,7 +145,7 @@ import {
   diffRooms,
   settleSpot,
 } from "./world/diff";
-import { withPadHeroes } from "./world/hangar";
+import { withHallHeroes } from "./world/hangar";
 import { roomFor } from "./world/station";
 import type {
   Curio,
@@ -160,12 +168,24 @@ vi.mock("../api/client", async (importOriginal) => {
  * or null for the room's own spawn: a seam for the live-change tests,
  * which need a terminal or a door in reach without walking there. `edit`,
  * when set, changes the room `roomFor` built after that (the computer
- * tests put a curio in it).
+ * tests put a curio in it), and `dark` the room `darkened` made of it.
  */
 const facing = vi.hoisted(() => ({
   kind: null as "terminal" | "door" | "machine" | "poster" | null,
   edit: null as ((room: RoomSpec) => RoomSpec) | null,
+  dark: null as ((room: RoomSpec) => RoomSpec) | null,
 }));
+
+vi.mock("./world/diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./world/diff")>();
+  return {
+    ...actual,
+    darkened: (...args: Parameters<typeof actual.darkened>) => {
+      const dark = actual.darkened(...args);
+      return facing.dark === null ? dark : facing.dark(dark);
+    },
+  };
+});
 
 vi.mock("./world/station", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./world/station")>();
@@ -473,6 +493,7 @@ beforeEach(() => {
   sessions = [];
   facing.kind = null;
   facing.edit = null;
+  facing.dark = null;
   now = 0;
   pending = null;
   window.history.replaceState(null, "", "/");
@@ -1649,7 +1670,12 @@ describe("the frame's extras", () => {
     start({ client: null }).showCanned(CANNED_BRIDGE);
     frames(1);
     const call = renderer.draw.mock.calls.at(-1);
-    expect(call?.[6]).toEqual({ poses: new Map(), flash: 0, still: false });
+    expect(call?.[6]).toEqual({
+      poses: new Map(),
+      flash: 0,
+      still: false,
+      screen: { line: false },
+    });
   });
 
   it("tells the renderer to hold still with reduced motion, used things or not", () => {
@@ -1817,6 +1843,38 @@ describe("a GPU that does not come back", () => {
     expect(heldOffs(cues).sort()).toEqual(["hover", "klaxon"]);
     session.dispose();
     expect(heldOffs(cues)).toHaveLength(2);
+  });
+
+  it("ends the sounds of an open foam can, once", () => {
+    // Mutation caught: the can's sound left on for good over the notice, or
+    // once more ended with the session.
+    const { options, cues, lose } = losing();
+    const session = start({ client: null, ...options });
+    const hall = heroHallRoom();
+    const can = hall.curios.find((c) => c.kind === "foam-can")!;
+    const spawn = { x: 11, y: 14, yaw: 0 };
+    session.showRoom({
+      ...hall,
+      spawn,
+      fixtures: [],
+      heroes: [],
+      decor: [],
+      props: [],
+      curios: [
+        { ...can, x: spawn.x + 0.5, y: spawn.y + 0.5 - 1.2 / CELL, h: 0.8 },
+      ],
+    });
+    frames(1);
+    tapSpace();
+    frames(20);
+    const kinds = () => cues.map((c) => c.kind);
+    expect(propSounds(cues)).toEqual(["can-open"]);
+    expect(kinds()).not.toContain("can-gone");
+    lose();
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+    expect(kinds().filter((k) => k === "can-gone")).toHaveLength(1);
+    session.dispose();
+    expect(kinds().filter((k) => k === "can-gone")).toHaveLength(1);
   });
 
   /** Stands at a lift with its stops open; `pick` rides to one that is not here. */
@@ -4314,7 +4372,7 @@ describe("station addresses (M3)", () => {
       turn: 0,
       seed: pad.seed,
     };
-    const room = withPadHeroes(hangar, [...hangar.heroes, box]);
+    const room = withHallHeroes(hangar, [...hangar.heroes, box]);
     const at: StationAddress = {
       kind: "deck",
       domain: CANNED_HANGAR.domain,
@@ -6286,13 +6344,21 @@ describe("live changes (M4 C13 to C19)", () => {
       const a = built(placeOf());
       // The first change whose re-dressing covers a spot of `a`'s free
       // floor with a blocker: a few new doors, or another type, whose room
-      // has other furniture (no count of doors does since GAME_VERSION 5).
+      // has other furniture (no count of doors did at GAME_VERSION 5).
       const changed = [
         ...[1, 2, 3, 4].map((n) => redoored(n)),
         ...["decision", "runbook", "reference", "guide"].map((type) =>
           placeOf({ type }),
         ),
-      ].find((p) => blockedInB(a, built(p)) !== null);
+      ].find((p) => {
+        // One whose free cell's centre has room for the player's whole
+        // circle, so that they stand right there and are not pushed on.
+        const b = built(p);
+        const at = blockedInB(a, b);
+        if (at === null) return false;
+        const cell = settleSpot(b, at.x, at.z);
+        return !inBlocker(b, [cell.x, cell.z]);
+      });
       if (changed === undefined)
         throw new Error("no spot blocked in the new room only");
       const b = built(changed);
@@ -6377,6 +6443,549 @@ describe("live changes (M4 C13 to C19)", () => {
     inside.changed({ event: "reset" });
     await run(1000);
     expect(asked).toHaveLength(0);
+  });
+
+  describe("the snow screen's line", () => {
+    const SCREEN_ROOM = cannedDeckRoom(0);
+    const DECK_AT: StationAddress = {
+      kind: "deck",
+      domain: CANNED_DECK.domain,
+      folder: CANNED_DECK.folder,
+      section: 0,
+    };
+    /** A change in the deck's own domain, or in `domain`. */
+    const change = (domain = CANNED_DECK.domain) =>
+      frameOf({ domain, permalink: "x", path: "x.md" });
+
+    /**
+     * On the canned deck, with or without its screen. No re-check ever
+     * answers, so the room stays the one shown.
+     */
+    const standOnDeck = (room: RoomSpec = SCREEN_ROOM) => {
+      const { cues, sink } = recordSound();
+      const session = start({
+        load: () => new Promise<LoadedStation>(() => undefined),
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.showRoom(room, undefined, DECK_AT);
+      frames(1);
+      const snows = () =>
+        cues.filter((c) => c.kind === "prop" && c.sound === "snow");
+      return { session, snows };
+    };
+    const line = () => renderer.draw.mock.calls.at(-1)?.[6].screen.line;
+
+    it("comes with a change, with one sound from the set, and goes after its time", async () => {
+      // Mutation caught: no line, a line that stays, or a sound from
+      // anywhere but the set.
+      const { session, snows } = standOnDeck();
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      const set = SCREEN_ROOM.heroes.find((h) => h.kind === "snow-screen");
+      const at = heroPoint(set!, true)!;
+      const from = spawnPlayer(SCREEN_ROOM);
+      expect(snows()).toEqual([
+        { kind: "prop", sound: "snow", ...placeCue(from, at.x, at.z) },
+      ]);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+    });
+
+    it("stays longer for a second change, with no second sound", async () => {
+      // Mutation caught: a cue for every frame of a burst, or the end left
+      // where the first change set it.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run(1000);
+      session.changed(change());
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+    });
+
+    it("does not come in a room with no screen", () => {
+      const { session, snows } = standOnDeck({
+        ...SCREEN_ROOM,
+        heroes: SCREEN_ROOM.heroes.filter((h) => h.kind !== "snow-screen"),
+      });
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+    });
+
+    it("does not come for a change that does not concern the place", () => {
+      // Mutation caught: the line set before `concerns` is asked.
+      const { session, snows } = standOnDeck();
+      session.changed(change("far"));
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+    });
+
+    it("does not come for a reset, which says nothing about a change", async () => {
+      // Mutation caught: the line shown after every gap in the stream, or a
+      // reset that keeps a standing line longer.
+      const { session, snows } = standOnDeck();
+      session.changed({ event: "reset" });
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+      session.changed(change());
+      await run(SNOW_LINE_S * 1000 - 1000);
+      expect(line()).toBe(true);
+      session.changed({ event: "reset" });
+      await run(1200);
+      expect(line()).toBe(false);
+    });
+
+    /** A change every 2 s for `seconds`, each step's line in order. */
+    const busy = async (session: Session, seconds: number) => {
+      const seen: boolean[] = [];
+      for (let t = 0; t < seconds; t += 2) {
+        session.changed(change());
+        await run(2000);
+        seen.push(line() === true);
+      }
+      return seen;
+    };
+
+    it("goes after its longest time, however many changes come", async () => {
+      // Mutation caught: a busy domain that holds the line for good, or a
+      // longest time counted from the last change instead of the start.
+      const { session, snows } = standOnDeck();
+      const seen = await busy(session, SNOW_LINE_MAX_S - 2);
+      expect(seen).not.toContain(false);
+      session.changed(change());
+      await run(1800);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+    });
+
+    it("leaves the snow alone for a while after every line", async () => {
+      // Mutation caught: a rest after the longest line only, so that a change
+      // every 7 s brings the line and its sound back each time.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("does not count a pause as part of the snow's rest", async () => {
+      // Mutation caught: a rest counted on a clock that runs on under the
+      // pause, for a change that comes under it or after it.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.pause();
+      await run(SNOW_REST_S * 2000);
+      session.changed(change());
+      session.resume();
+      frames(1);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("leaves the snow alone for a while after its longest time", async () => {
+      // Mutation caught: the line and its sound back with the next change,
+      // or a rest that every change in it starts anew.
+      const { session, snows } = standOnDeck();
+      await busy(session, SNOW_LINE_MAX_S);
+      await run(200);
+      expect(line()).toBe(false);
+      const seen = await busy(session, SNOW_REST_S - 2);
+      expect(seen).not.toContain(true);
+      expect(snows()).toHaveLength(1);
+      await run(2000);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("is shown the same with reduced motion, on a screen that holds still", () => {
+      // Mutation caught: the line dropped with the motion, or `still` lost
+      // from the extras that carry it.
+      stubReducedMotion({ on: true });
+      try {
+        const { session, snows } = standOnDeck();
+        session.changed(change());
+        frames(1);
+        expect(line()).toBe(true);
+        expect(renderer.draw.mock.calls.at(-1)?.[6].still).toBe(true);
+        expect(snows()).toHaveLength(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("is left behind with the room, and kept through a re-check of it", async () => {
+      // Mutation caught: the line read in the next room, or dropped by the
+      // re-check that the same change starts.
+      const { session } = standOnDeck();
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      session.showRoom(SCREEN_ROOM, undefined, DECK_AT);
+      frames(1);
+      expect(line()).toBe(false);
+
+      facing.edit = (room) => ({ ...room, heroes: SCREEN_ROOM.heroes });
+      const hall = await standIn();
+      expect(line()).toBe(false);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await run(COALESCE_MS + DIP_SWAP_MS + 200);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(line()).toBe(true);
+    });
+
+    it("keeps its rest through a re-check of the room", async () => {
+      // Mutation caught: a rest forgotten, or a line brought back, by the
+      // room built anew for the change that came in it.
+      facing.edit = (room) => ({ ...room, heroes: SCREEN_ROOM.heroes });
+      const { cues, sink } = recordSound();
+      const hall = await standIn(placeOf(), { sound: sink });
+      const snows = () =>
+        cues.filter((c) => c.kind === "prop" && c.sound === "snow");
+      hall.changed(frameOf());
+      await run((SNOW_LINE_S + 1) * 1000);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await run(COALESCE_MS + DIP_SWAP_MS + 200);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(line()).toBe(false);
+      hall.changed(frameOf());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      hall.changed(frameOf());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("comes at once in the next place, whatever rest the last one had", async () => {
+      // Mutation caught: a rest that goes along to a set that read nothing.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      const next = { ...DECK_AT, domain: "annex" };
+      session.showRoom(SCREEN_ROOM, undefined, next);
+      frames(1);
+      expect(line()).toBe(false);
+      session.changed(change(next.domain));
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("stands still through a pause and reads the rest of its time after it", async () => {
+      // Mutation caught: a line whose end runs on under the pause, or one
+      // that begins anew, with its sound, when the pause ends.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run(2000);
+      session.pause();
+      await run(SNOW_LINE_S * 2000);
+      session.resume();
+      frames(1);
+      expect(line()).toBe(true);
+      await run((SNOW_LINE_S - 2) * 1000 - 300);
+      expect(line()).toBe(true);
+      await run(500);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+    });
+
+    it("waits out a pause in silence and is read after it", async () => {
+      // Mutation caught: a sound under the pause, or an end counted on a
+      // clock that runs on under it.
+      const { session, snows } = standOnDeck();
+      session.pause();
+      await run(20_000);
+      session.changed(change());
+      await run(20_000);
+      expect(snows()).toEqual([]);
+      session.resume();
+      frames(1);
+      expect(line()).toBe(true);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+    });
+  });
+
+  describe("the cup of water", () => {
+    const SEED = 7;
+    /** When the thud `n` falls, in seconds in the room. */
+    const thudTime = (n: number, seed = SEED) => {
+      let t = 0;
+      while ((lastThud(t, seed)?.index ?? -1) < n) t += 0.005;
+      return t;
+    };
+    const hall = heroHallRoom();
+    const cup: Curio = {
+      ...hall.curios.find((c) => c.kind === "water-cup")!,
+      seed: SEED,
+    };
+    /** The hero hall bare but for its cup, or with none. */
+    const cupRoom = (curios: Curio[] = [cup]): RoomSpec => ({
+      ...hall,
+      heroes: [],
+      props: [],
+      curios,
+    });
+    const thudsOf = (cues: readonly Cue[]) =>
+      cues.filter((c) => c.kind === "prop" && c.sound === "thud");
+    const stand = (room = cupRoom()) => {
+      const { cues, sink } = recordSound();
+      const session = start({
+        client: null,
+        load: () => new Promise<LoadedStation>(() => undefined),
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.showRoom(room, undefined, HALL_ADDRESS);
+      const from = now;
+      /** Runs the frames up to `t` seconds after the room was shown. */
+      const until = (t: number) => {
+        while (now - from < t * 1000) frames(1);
+      };
+      return { session, thuds: () => thudsOf(cues), until };
+    };
+    const pose = () => bladeOf(0);
+    const extras = () => renderer.draw.mock.calls.at(-1)![6];
+
+    it("sounds once for each thud, from its place, with its rings", () => {
+      // Mutation caught: a cue a frame, a thud with no rings or rings with
+      // no thud, or a sound from anywhere but the cup.
+      const { thuds, until } = stand();
+      const first = thudTime(0);
+      until(first - 0.1);
+      expect(thuds()).toEqual([]);
+      expect(pose()).toBeUndefined();
+      until(first + 0.1);
+      const from = spawnPlayer(cupRoom());
+      expect(thuds()).toEqual([
+        {
+          kind: "prop",
+          sound: "thud",
+          ...placeCue(from, cup.x * CELL, cup.y * CELL),
+        },
+      ]);
+      expect(pose()?.offset[1]).toBeGreaterThan(0.003);
+      until(first + RING_S + 0.1);
+      expect(pose()).toBeUndefined();
+      expect(thuds()).toHaveLength(1);
+      until(thudTime(3) + 0.1);
+      expect(thuds()).toHaveLength(4);
+      expect(pose()).toBeDefined();
+    });
+
+    it("is silent in a room with no cup", () => {
+      const { thuds, until } = stand(cupRoom([]));
+      until(thudTime(2));
+      expect(thuds()).toEqual([]);
+      expect(extras().poses.size).toBe(0);
+    });
+
+    it("is silent and flat with reduced motion, also for a thud it was switched off in", () => {
+      // Mutation caught: the sound left on without its rings, or a thud
+      // kept for when the setting goes.
+      const motion = { on: true };
+      stubReducedMotion(motion);
+      try {
+        const { thuds, until } = stand();
+        until(thudTime(0) + 0.1);
+        expect(thuds()).toEqual([]);
+        expect(pose()).toBeUndefined();
+        motion.on = false;
+        until(thudTime(0) + 0.3);
+        expect(thuds()).toEqual([]);
+        expect(pose()).toBeUndefined();
+        until(thudTime(1) + 0.1);
+        expect(thuds()).toHaveLength(1);
+        expect(pose()).toBeDefined();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("waits out a pause and goes on where it was", () => {
+      // Mutation caught: a clock that runs on under the pause, so that the
+      // thuds of that time come at its end.
+      const { session, thuds, until } = stand();
+      until(thudTime(0) - 0.5);
+      session.pause();
+      frames(35 * 120);
+      expect(thuds()).toEqual([]);
+      session.resume();
+      frames(1);
+      expect(thuds()).toEqual([]);
+      frames(10);
+      expect(thuds()).toEqual([]);
+      frames(10);
+      expect(thuds()).toHaveLength(1);
+    });
+
+    it("sounds once, with its rings, in a slow frame", () => {
+      // Mutation caught: a limit for a tab that slept that also drops the
+      // thud of a frame that only took long.
+      for (const ms of [100, 200, 240]) {
+        const { thuds, until } = stand();
+        until(thudTime(0) - 0.06);
+        expect(thuds()).toEqual([]);
+        now += ms - 1000 / 35;
+        frames(1);
+        expect(thuds(), `${String(ms)} ms`).toHaveLength(1);
+        expect(pose()).toBeDefined();
+        frames(3);
+        expect(thuds()).toHaveLength(1);
+      }
+    });
+
+    it("starts its time with a room that lands under a pause, at the pause's end", async () => {
+      // Mutation caught: a start read from the clock before the pause is cut
+      // out of it, which has the first thud late by the pause.
+      const { cues, sink } = recordSound();
+      facing.edit = (room) => ({ ...room, curios: [cup] });
+      const landing = deferred<LoadedStation>();
+      const session = start({
+        client: null,
+        load: () => landing.promise,
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.go(ROOM_AT);
+      session.pause();
+      now += 60 * 1000;
+      landing.resolve(engramOf(placeOf()));
+      await micro();
+      expect(session.current).toEqual(ROOM_AT);
+      now += 30 * 1000;
+      session.resume();
+      const from = now;
+      while (now - from < (thudTime(0) - 0.1) * 1000) frames(1);
+      expect(thudsOf(cues)).toEqual([]);
+      frames(7);
+      expect(thudsOf(cues)).toHaveLength(1);
+    });
+
+    it("drops the thuds of a tab that slept, their rings too", () => {
+      // Mutation caught: a stored thud, or several, as the tab wakes.
+      const { thuds, until } = stand();
+      const second = thudTime(1);
+      until(thudTime(0) - 0.5);
+      now += (second - thudTime(0) + 0.5) * 1000 + 100;
+      frames(1);
+      // It wakes just after the second thud, in the time of its rings.
+      expect(thuds()).toEqual([]);
+      expect(pose()).toBeUndefined();
+      until(thudTime(2) + 0.1);
+      expect(thuds()).toHaveLength(1);
+      expect(pose()).toBeDefined();
+      now += 3600 * 1000;
+      frames(1);
+      expect(thuds()).toHaveLength(1);
+    });
+
+    it("starts its time over in a new place", () => {
+      // Mutation caught: a room clock that is the station's.
+      const { session, thuds, until } = stand();
+      until(thudTime(0) + 0.1);
+      expect(thuds()).toHaveLength(1);
+      session.showRoom(cupRoom(), undefined, HALL_ADDRESS);
+      frames(1);
+      expect(pose()).toBeUndefined();
+      const quiet = now + (thudTime(0) - 0.2) * 1000;
+      while (now < quiet) frames(1);
+      expect(thuds()).toHaveLength(1);
+      frames(12);
+      expect(thuds()).toHaveLength(2);
+    });
+
+    it("keeps its time through a re-check of the same place", async () => {
+      // Mutation caught: a re-check that starts the time over, or one that
+      // sounds a thud again.
+      const { cues, sink } = recordSound();
+      facing.edit = (room) => ({ ...room, curios: [cup] });
+      const hall = await standIn(undefined, { client: null, sound: sink });
+      const entered = now;
+      const until = async (t: number) => run(t * 1000 - (now - entered));
+      await until(4);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await until(thudTime(0) - 0.4);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(thudsOf(cues)).toEqual([]);
+      await until(thudTime(0) + 0.2);
+      expect(thudsOf(cues)).toHaveLength(1);
+      answers.set("hall", engramOf(redoored(2)));
+      hall.changed(frameOf());
+      await until(thudTime(1) - 0.3);
+      expect(thudsOf(cues)).toHaveLength(1);
+    });
+
+    it("is not heard in the console room", async () => {
+      // Mutation caught: the thuds of the room left behind heard inside.
+      const { cues, sink } = recordSound();
+      const inside = start({
+        load: liveLoad,
+        consoleRoom: {
+          domains: () => Promise.resolve([row(HALL), row("ops")]),
+        },
+        sound: sink,
+      });
+      standAtBox(inside, { ...heroHallRoom(), curios: [cup] });
+      walkIn();
+      frames(1);
+      expect(isConsole(lastRoom())).toBe(true);
+      const heard = thudsOf(cues).length;
+      await run(thudTime(2) * 1000);
+      expect(isConsole(lastRoom())).toBe(true);
+      expect(thudsOf(cues)).toHaveLength(heard);
+      expect(heard).toBe(0);
+    });
   });
 
   it("re-reads the airlock as it was entered, so a frame changes nothing there", async () => {
@@ -6916,6 +7525,73 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(1000);
       expect(bladeOf(0)?.stretch).toBe(0);
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE EXTEND");
+    });
+
+    it("keeps a can open through a text change and forgets it with a reshape that takes it away", async () => {
+      // Mutation caught: the can shut by a re-check, or its pose left on
+      // whatever curio takes its place in the list.
+      let there = true;
+      facing.edit = (r) => {
+        const can: Curio = {
+          ...heroHallRoom().curios.find((c) => c.kind === "foam-can")!,
+          x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * 1.2) / CELL,
+          y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * 1.2) / CELL,
+          h: 0.8,
+        };
+        return { ...r, curios: there ? [can] : [] };
+      };
+      const { cues, sink } = recordSound();
+      const goneCues = () => cues.filter((c) => c.kind === "can-gone").length;
+      const session = await standIn(placeOf(), { sound: sink });
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      tapSpace();
+      frames(40);
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(bladeOf(0)?.offset[1]).toBeCloseTo(0.07, 9);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+      expect(goneCues()).toBe(0);
+      there = false;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(bladeOf(0)).toBeUndefined();
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.has(insideKey(0))).toBe(
+        false,
+      );
+      expect(goneCues()).toBe(1);
+    });
+
+    it("follows an open can to its new place in the dark room's list", async () => {
+      // Mutation caught: the switch kept by index, so the can that stands
+      // first in the new list opens and the player's own is shut.
+      const can = (r: RoomSpec, ahead: number): Curio => ({
+        ...heroHallRoom().curios.find((c) => c.kind === "foam-can")!,
+        x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * ahead) / CELL,
+        y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * ahead) / CELL,
+        h: 0.8,
+      });
+      let own: Curio | undefined;
+      let other: Curio | undefined;
+      facing.edit = (r) => {
+        own ??= can(r, 1.2);
+        other ??= can(r, -3);
+        return { ...r, curios: [own, other] };
+      };
+      facing.dark = (r) => ({ ...r, curios: [other!, own!] });
+      const session = await standIn();
+      tapSpace();
+      frames(40);
+      expect(bladeOf(0)?.offset[1]).toBeCloseTo(0.07, 9);
+      const count = rooms.length;
+      answers.set("hall", { kind: "missing" });
+      session.changed(frameOf());
+      await run(3000);
+      expect(rooms.length).toBe(count + 1);
+      expect(bladeOf(0)).toBeUndefined();
+      expect(bladeOf(1)?.offset[1]).toBeCloseTo(0.07, 9);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
     });
 
     it("puts the blades out again with a reshape", async () => {
@@ -9567,6 +10243,164 @@ describe("the swords", () => {
   });
 });
 
+describe("the foam can", () => {
+  const hall = heroHallRoom();
+  const found = hall.curios.find((c) => c.kind === "foam-can")!;
+  const spawn = { x: 11, y: 14, yaw: 0 };
+  /** An open hall with one can on nothing, 1.2 m north of the player. */
+  const withCan: RoomSpec = {
+    ...hall,
+    spawn,
+    fixtures: [],
+    heroes: [],
+    decor: [],
+    props: [],
+    curios: [
+      { ...found, x: spawn.x + 0.5, y: spawn.y + 0.5 - 1.2 / CELL, h: 0.8 },
+    ],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stand(options: Parameters<typeof start>[0] = {}) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(withCan);
+    frames(1);
+    return { session, cues };
+  }
+  const lift = () => bladeOf(0)?.offset[1];
+  const yaw = () => bladeOf(0)?.yaw;
+  const inside = () =>
+    renderer.draw.mock.calls.at(-1)?.[6].poses.get(insideKey(0));
+  /** The travel each press at the can told the sound of. */
+  const travels = (cues: readonly Cue[]) =>
+    cues.flatMap((c) => (c.kind === "prop" ? [c.travel] : []));
+  const goneCues = (cues: readonly Cue[]) =>
+    cues.filter((c) => c.kind === "can-gone").length;
+  /** 0.9 s at the tick's rate, a few over for the press's own tick. */
+  const WHOLE = Math.ceil(CAN_S * 35) + 3;
+
+  it("starts shut, turns, rises and shuts again, with one sound a press", () => {
+    // Mutations caught: the prompt the wrong way round, the wrong sound or
+    // two of them, a can that jumps, stops short or rises before it turned.
+    const { cues } = stand();
+    expect(bladeOf(0)).toBeUndefined();
+    expect(inside()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    tapSpace();
+    frames(5);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+    expect(yaw()!).toBeGreaterThan(0.05);
+    expect(lift()).toBe(0);
+    expect(inside()).toBeNull();
+    let last = 0;
+    frames(5);
+    // Its twist is at its most here, and goes back while the can rises.
+    expect(yaw()!).toBeGreaterThan(0.6);
+    for (let t = 0; t < 15; t++) {
+      frames(1);
+      expect(lift()!).toBeGreaterThan(last);
+      last = lift()!;
+    }
+    frames(WHOLE);
+    expect(yaw()).toBeCloseTo(0, 9);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    expect(inside()).toEqual(REST_POSE);
+    expect(propSounds(cues)).toEqual(["can-open"]);
+    tapSpace();
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    frames(WHOLE);
+    expect(bladeOf(0)).toEqual(REST_POSE);
+    expect(inside()).toBeNull();
+    expect(propSounds(cues)).toEqual(["can-open", "can-close"]);
+    expect(renderer.setGone).not.toHaveBeenCalled();
+  });
+
+  it("turns round where it is on a press in the middle", () => {
+    // Mutation caught: a press that lets the can finish first, or starts
+    // from one of its ends.
+    const { cues } = stand();
+    tapSpace();
+    frames(18);
+    const mid = lift()!;
+    expect(mid).toBeGreaterThan(0.01);
+    expect(mid).toBeLessThan(0.06);
+    tapSpace();
+    frames(1);
+    expect(Math.abs(lift()! - mid)).toBeLessThan(0.01);
+    frames(4);
+    expect(lift()!).toBeLessThan(mid);
+    frames(WHOLE);
+    expect(bladeOf(0)).toEqual(REST_POSE);
+    expect(propSounds(cues)).toEqual(["can-open", "can-close"]);
+    // Mutation caught: a click for the whole way after a press midway.
+    const [first, second] = travels(cues);
+    expect(first).toBeCloseTo(CAN_S, 9);
+    expect(second).toBeGreaterThan(0.4);
+    expect(second).toBeLessThan(0.6);
+  });
+
+  it("changes at once with reduced motion, and does not run later", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    const { cues } = stand();
+    tapSpace();
+    expect(lift()).toBeCloseTo(0.07, 9);
+    expect(travels(cues)).toEqual([0]);
+    reduced.on = false;
+    frames(1);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    reduced.on = true;
+    tapSpace();
+    frames(1);
+    expect(lift()).toBe(0);
+    expect(inside()).toBeNull();
+  });
+
+  it("holds still in a pause", () => {
+    const { session } = stand({ onPause: () => undefined });
+    tapSpace();
+    frames(18);
+    const mid = lift()!;
+    session.pause();
+    now += 10_000;
+    session.resume();
+    frames(1);
+    expect(Math.abs(lift()! - mid)).toBeLessThan(0.01);
+  });
+
+  it("is shut again on the next visit", () => {
+    const { session, cues } = stand();
+    session.showRoom(withCan);
+    frames(1);
+    // Mutation caught: a can nobody touched said to be gone, or the sound of
+    // one that was opened not told that it is.
+    expect(goneCues(cues)).toBe(0);
+    tapSpace();
+    frames(WHOLE);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    session.showRoom(withCan);
+    frames(1);
+    expect(goneCues(cues)).toBe(1);
+    expect(bladeOf(0)).toBeUndefined();
+    expect(inside()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+
+  it("falls silent with the session", () => {
+    // Mutation caught: the click of a can that nobody moves any more.
+    const { session, cues } = stand();
+    tapSpace();
+    frames(5);
+    session.dispose();
+    expect(goneCues(cues)).toBe(1);
+  });
+});
+
 describe("the start-ups", () => {
   const hall = heroHallRoom();
   const spawn = { x: 11, y: 14, yaw: 0 };
@@ -9839,7 +10673,7 @@ describe("what Space means", () => {
       consoles: gravityConsolesOf(room),
       uses: propUsesOf(room, computers),
       busy: NO_KEYS,
-      retracted: NO_KEYS,
+      switched: NO_KEYS,
       computers,
       escape: undefined,
       riding: false,
@@ -10137,10 +10971,10 @@ describe("what Space means", () => {
       decor: [],
     };
     const spot = [w.x + w.inward[0] * 1.5, w.z + w.inward[1] * 1.5] as const;
-    const seen = (height: number, retracted: ReadonlySet<string>) => {
+    const seen = (height: number, switched: ReadonlySet<string>) => {
       const at = [sword.x * CELL, height, sword.y * CELL] as const;
       const player = looking(spot, at, EYE_HEIGHT);
-      return spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+      return spaceTarget({ ...viewOf(room, player), switched }).prompt;
     };
     const hilt = sword.h + SWORD_HILT_MID;
     const drawn = new Set([poseKey("curios", 0)]);
@@ -10182,12 +11016,12 @@ describe("what Space means", () => {
       decor: [],
     };
     const spot = by(0.35 + 1.1, 0.55);
-    for (const [retracted, words] of [
+    for (const [switched, words] of [
       [NO_KEYS, "SPACE RETRACT"],
       [new Set([poseKey("curios", 0)]), "SPACE EXTEND"],
     ] as const) {
       const seen = (player: Player) =>
-        spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+        spaceTarget({ ...viewOf(room, player), switched }).prompt;
       const ahead = looking(spot, [x, EYE_HEIGHT, z], EYE_HEIGHT);
       for (let down = 3; down <= 30; down += 0.5)
         expect(

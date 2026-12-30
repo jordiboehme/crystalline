@@ -22,9 +22,11 @@
  *   never in one plane facing the same way. A band of the case colour
  *   stays free between the back row and the recess's back wall, so the
  *   wall shows over the keys from where a player stands.
+ *   Along the back of each run its sockets: a wide slot, three round ones
+ *   and a second slot.
  * - The breadbin computer is the chunky brown-beige wedge with a rounded
  *   back, a seam round its lower shell and darker grooves across its back.
- *   Its keys are dark brown and its function keys light grey. On the
+ *   Its keys are a nearly black brown and its function keys light grey. On the
  *   recess's back wall, left, a dark badge carries the maker's logo
  *   (`COMPUTER_LOGO`, in `LOGO_TINT`), the lower-case word in light
  *   letters, then five stacked stripes (red at the top, blue at the
@@ -67,7 +69,7 @@ import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import { profileAlong, yawed, type KitAt } from "../common";
+import { discOutline, profileAlong, yawed, type KitAt } from "../common";
 import { MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
 import { COMPUTER_LOGO, MARKS, SPACE_BADGE } from "../marks";
 import { curioHalf, type CurioRecipe } from "./common";
@@ -80,8 +82,8 @@ type Profile = readonly (readonly [number, number])[];
 
 // --- The computers -----------------------------------------------------------
 
-/** The breadbin's dark brown keys: found by the tests, so no other part shares the tint. */
-export const KEY_BROWN: Rgb = [0.3, 0.2, 0.14];
+/** The breadbin's keys, a brown that is nearly black: found by the tests, so no other part shares the tint. */
+export const KEY_BROWN: Rgb = [0.15, 0.115, 0.095];
 /** The breadbin's four light grey function keys: found by the tests, so no other part shares it. */
 export const FUNCTION_GREY: Rgb = [0.72, 0.72, 0.7];
 /** The badge's five stripes, top to bottom: red, orange, yellow, green and blue. */
@@ -108,22 +110,24 @@ export const BADGE_TEXT: Readonly<
  */
 export const LOGO_TINT: Rgb = [0.88, 0.88, 0.84];
 /** The breadbin's brown-beige case. */
-const BREAD_CASE: Rgb = [0.72, 0.64, 0.5];
+const BREAD_CASE: Rgb = [0.78, 0.71, 0.56];
 /** The breadbin's grooves: its case colour in shade. */
-const BREAD_GROOVE: Rgb = [0.52, 0.46, 0.36];
+const BREAD_GROOVE: Rgb = [0.5, 0.44, 0.33];
+/** The pale print on the breadbin's keys. */
+const KEY_PRINT: Rgb = [0.62, 0.6, 0.55];
 /** The breadbin's recess floor, seen between the keys: a dark brown. */
-const BREAD_FLOOR: Rgb = [0.12, 0.09, 0.07];
+const BREAD_FLOOR: Rgb = [0.012, 0.01, 0.01];
 /** The breadbin's badge field and the power light's plate: a dark warm grey. */
-const BADGE_FIELD: Rgb = [0.3, 0.28, 0.26];
+const BADGE_FIELD: Rgb = [0.16, 0.15, 0.14];
 /** The power light's ring. */
 const LIGHT_RING: Rgb = [0.05, 0.05, 0.05];
 
 /** The slim computer's off-white case. */
-const SLIM_CASE: Rgb = [0.9, 0.88, 0.82];
+const SLIM_CASE: Rgb = [0.84, 0.81, 0.71];
 /** The slim computer's light cream keys. */
-const SLIM_KEY: Rgb = [0.86, 0.84, 0.78];
+const SLIM_KEY: Rgb = [0.95, 0.94, 0.9];
 /** The slim computer's function keys: a darker warm grey, as the original's. */
-const SLIM_FUNCTION: Rgb = [0.64, 0.61, 0.56];
+const SLIM_FUNCTION: Rgb = [0.55, 0.52, 0.47];
 /** The slim computer's vent lines across its back. */
 const SLIM_VENT: Rgb = [0.5, 0.49, 0.46];
 /** The slim computer's recess floor: a dark grey. */
@@ -190,6 +194,8 @@ interface Computer {
   keyTint: Rgb;
   fnTint: Rgb;
   floorTint: Rgb;
+  /** The print on the fronts of the keys, where they carry one. */
+  printTint?: Rgb;
 }
 
 /** The case's top at depth `d`: the profile's top edge, between its vertices. */
@@ -369,7 +375,22 @@ function computer(kitAt: KitAt, s: Tints, hw: number, c: Computer) {
   KEY_ROWS.forEach((widths, r) => {
     let a = KEYS_A0;
     for (const w of widths) {
-      key(kitAt, floor, a, a + w * KEY_PITCH - KEY_GAP, row(r), keyTint);
+      const end = a + w * KEY_PITCH - KEY_GAP;
+      key(kitAt, floor, a, end, row(r), keyTint);
+      // The print, high on the key's front where the row before shows it.
+      if (c.printTint) {
+        const d = row(r) + KEY_DEPTH / 2 - KEY_TAPER * 0.6;
+        const h = floor(d) + KEY_HEIGHT * 0.92;
+        const m = (a + end) / 2;
+        kitAt(ORIGIN).panel(
+          m - 0.0035,
+          m + 0.0035,
+          d + 0.0003,
+          h - 0.0035,
+          h,
+          s.tinted(c.printTint),
+        );
+      }
       a += w * KEY_PITCH;
     }
     key(kitAt, floor, FN_A0, FN_A1, row(r), fnTint);
@@ -409,11 +430,32 @@ function powerLight(
   );
 }
 
+/**
+ * The sockets along a computer's back at depth `d`: the wide cartridge
+ * slot, three round sockets and the user port, dark openings.
+ */
+function sockets(kitAt: KitAt, s: Tints, d: number, rim: Rgb): void {
+  const k = kitAt(yawed(ORIGIN, 0, 0, Math.PI));
+  const edge = s.tinted(rim);
+  const hole = s.tinted(LIGHT_RING);
+  for (const [a0, a1, h0, h1] of [
+    [-0.155, -0.075, 0.019, 0.036],
+    [0.075, 0.14, 0.02, 0.034],
+  ] as const) {
+    k.panel(a0, a1, -d + 0.0007, h0, h1, edge);
+    k.panel(a0 + 0.003, a1 - 0.003, -d + 0.0014, h0 + 0.003, h1 - 0.003, hole);
+  }
+  for (const a of [-0.035, 0, 0.035])
+    k.extrude(discOutline(a, 0.0275, 0.0075, 7), -d - 0.001, -d + 0.0014, hole);
+}
+
 /** The badge line's pixel rows, and its word's and its number's columns. */
 const BADGE_ROWS = textRows(MARKS.computerBadge);
 const WORD_COLS = MARKS.computerBadge.indexOf(" ") * 4 - 1;
 const NUMBER_COL = (MARKS.computerBadge.indexOf(" ") + 1) * 4;
 
+/** The breadbin's back face, so far inside the box that its sockets fit. */
+const BREAD_BACK = -0.1035;
 /** The breadbin's side profile over its lower shell: a low front, a sloped top, a rounded back. */
 const BREAD_PROFILE: Profile = [
   [0.105, 0.012],
@@ -422,8 +464,8 @@ const BREAD_PROFILE: Profile = [
   [-0.02, 0.058],
   [-0.06, 0.07],
   [-0.09, 0.075],
-  [-0.105, 0.068],
-  [-0.105, 0.012],
+  [BREAD_BACK, 0.068],
+  [BREAD_BACK, 0.012],
 ];
 /** The breadbin's lower shell's top: the seam. */
 const BREAD_SEAM = 0.012;
@@ -458,12 +500,13 @@ const breadbinComputer: CurioRecipe = ({ k, kitAt, s }) => {
     keyTint: KEY_BROWN,
     fnTint: FUNCTION_GREY,
     floorTint: BREAD_FLOOR,
+    printTint: KEY_PRINT,
   };
   // The lower shell, set in a little under the upper so the seam shows.
   k.box(
     -hw + SEAM_INSET,
     hw - SEAM_INSET,
-    -hd + SEAM_INSET,
+    BREAD_BACK + SEAM_INSET,
     hd - SEAM_INSET,
     0,
     BREAD_SEAM + 0.0005,
@@ -473,6 +516,7 @@ const breadbinComputer: CurioRecipe = ({ k, kitAt, s }) => {
   const groove = s.tinted(BREAD_GROOVE);
   for (const d of BREAD_GROOVES)
     strip(kitAt, BREAD_PROFILE, d, 0.0016, -hw + 0.008, hw - 0.008, groove);
+  sockets(kitAt, s, BREAD_BACK, BREAD_GROOVE);
   // The badge on the wall's left: the logo, the word, the stripes, the
   // number.
   const wall = BREAD_WALL;
@@ -548,14 +592,16 @@ const breadbinComputer: CurioRecipe = ({ k, kitAt, s }) => {
   powerLight(k, s, wall + 0.0012 - 0.0005, BREAD_LIGHT_A, mid);
 };
 
+/** The slim computer's back face, so far inside the box that its sockets fit. */
+const SLIM_BACK = -0.1235;
 /** The slim computer's side profile: a thin front, one long slope, a flat angular back. */
 const SLIM_PROFILE: Profile = [
   [0.1235, 0],
   [0.1235, 0.018],
   [0.08, 0.03],
   [-0.07, 0.062],
-  [-0.125, 0.07],
-  [-0.125, 0],
+  [SLIM_BACK, 0.07],
+  [SLIM_BACK, 0],
 ];
 /** The slim computer's recess back wall. */
 const SLIM_WALL = -0.042;
@@ -586,6 +632,7 @@ const slimComputer: CurioRecipe = ({ k, kitAt, s }) => {
   const vent = s.tinted(SLIM_VENT);
   for (const d of SLIM_VENTS)
     strip(kitAt, SLIM_PROFILE, d, 0.0016, -VENT_HW, VENT_HW, vent);
+  sockets(kitAt, s, SLIM_BACK, SLIM_VENT);
   // The badge, dark grey on the case front, low on the right.
   const letters = s.tinted(BADGE_TEXT["slim-computer"]);
   pixelPanel(
@@ -756,7 +803,10 @@ const SCREEN_OUTLINE: readonly (readonly [number, number])[] = [
   [ga(7) - SEAM, L2],
   [ga(5) - 0.0005, L3],
 ];
-const SCREEN_D: readonly [number, number] = [gd(-2) + SEAM, gd(2) - SEAM];
+const SCREEN_D: readonly [number, number] = [
+  gd(-2) + 2 * SEAM,
+  gd(2) - 2 * SEAM,
+];
 /** The two engines behind the engine block: their `d`, their radius and their length. */
 const ENGINE_D = STUD;
 const ENGINE_R = 0.0032 * TOY_SCALE;
@@ -1000,41 +1050,46 @@ function figure(k: Kit, s: Tints): void {
   k.cylinder(x, z, torsoTop, headTop, f(0.0045), 6, yellow);
   const eye = s.tinted(FIGURE_EYE);
   for (const side of [-1, 1])
-    k.box(
-      x + side * f(0.0017) - f(0.0005),
-      x + side * f(0.0017) + f(0.0005),
-      z + f(0.0036),
-      z + f(0.0047),
-      f(0.0312),
-      f(0.0322),
+    k.panel(
+      x + side * f(0.0016) - f(0.00055),
+      x + side * f(0.0016) + f(0.00055),
+      z + f(0.0045),
+      f(0.0305),
+      f(0.032),
       eye,
     );
-  k.box(
-    x - f(0.0056),
-    x + f(0.0056),
-    z - f(0.0056),
-    z + f(0.0008),
-    torsoTop + f(0.001),
-    helmetTop,
+  // The helmet: a round dome over the head, its wall down the back and the
+  // sides, open at the face.
+  const brim = f(0.0338);
+  k.lathe(
+    x,
+    z,
+    [
+      [f(0.0061), brim],
+      [f(0.0061), f(0.0358)],
+      [f(0.0042), f(0.0388)],
+      [0, helmetTop],
+    ],
+    8,
     red,
   );
   k.box(
-    x - f(0.0056),
-    x + f(0.0056),
-    z + f(0.0008),
-    z + f(0.0052),
-    headTop - f(0.0008),
-    helmetTop,
+    x - f(0.0043),
+    x + f(0.0043),
+    z - f(0.0056),
+    z - f(0.0008),
+    torsoTop + f(0.0004),
+    brim,
     red,
   );
   for (const side of [-1, 1])
     k.box(
-      x + side * f(0.0048) - f(0.0008),
-      x + side * f(0.0048) + f(0.0008),
-      z + f(0.0008),
-      z + f(0.0046),
-      torsoTop + f(0.001),
-      headTop,
+      x + side * f(0.0049) - f(0.0008),
+      x + side * f(0.0049) + f(0.0008),
+      z - f(0.0038),
+      z + f(0.0028),
+      torsoTop + f(0.0004),
+      brim,
       red,
     );
   // The air tank on its back.

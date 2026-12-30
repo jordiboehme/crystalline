@@ -15,13 +15,11 @@ import { describe, expect, it } from "vitest";
 import type { CurioKind } from "../../../world/types";
 import { createBuilder, type V3 } from "../../geometry";
 import { frameAt, type Frame } from "../../kit";
-import { LAYER } from "../../layers";
 import { LOOK } from "../../looks";
 import {
   cellsOf,
   inked,
   recordingKitAt,
-  runsOfLines,
   shape,
   toLocal,
   trimmed,
@@ -30,13 +28,16 @@ import {
 } from "../../modelChecks";
 import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb, pixelRects } from "./common";
 import { buildCurio } from "./index";
 import {
   CASE_LABEL_INK,
-  LABEL_YELLOW,
+  LABEL_WHITE,
+  STAR_RED,
   STICKER_CREAM,
-  STRIPE_RED,
+  TRAP_ALU,
+  TRAP_TUBE,
+  TRAP_YELLOW,
   TREFOIL_BLACK,
 } from "./keepsakes";
 
@@ -65,12 +66,26 @@ const inLocal =
     at(toLocal(ORIGIN, q));
 
 describe("star ball", () => {
-  it("sets four stars into the surface, its lowest point at 0", () => {
+  it("lays four red stars on its front and four on its back, one point up", () => {
     const parts = partsOf("star-ball");
-    const stars = parts.filter((p) => p.method === "extrude");
-    expect(stars).toHaveLength(4);
+    const { top } = curioHalf("star-ball", 0);
+    const red = inked(parts, STAR_RED).map(localShape);
+    // Five kites of two pieces a star.
+    expect(red).toHaveLength(8 * 5 * 2);
+    for (const side of [-1, 1]) {
+      const half = red.filter((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      expect(half).toHaveLength(4 * 5 * 2);
+      // Spread over the face: right and left, over and under the middle.
+      expect(Math.max(...half.map((p) => p.hi[0]))).toBeGreaterThan(top / 5);
+      expect(Math.min(...half.map((p) => p.lo[0]))).toBeLessThan(-top / 5);
+      expect(Math.max(...half.map((p) => p.hi[2]))).toBeGreaterThan(top * 0.85);
+      expect(Math.min(...half.map((p) => p.lo[2]))).toBeLessThan(top * 0.45);
+    }
+  });
+
+  it("rests on 0", () => {
     const lowest = Math.min(
-      ...parts.flatMap((p) => p.points.map((q) => toLocal(ORIGIN, q)[2] ?? 0)),
+      ...partsOf("star-ball").flatMap((p) => local(p).map((q) => q[2])),
     );
     expect(lowest).toBeCloseTo(0, 6);
   });
@@ -87,41 +102,64 @@ describe("catch ball", () => {
     expect(halves.some((s) => s.lo[2] >= r - 1e-6)).toBe(true);
     expect(halves.some((s) => s.hi[2] <= r + 1e-6)).toBe(true);
   });
+
+  it("has a white button in a black ring on its front, the button in front", () => {
+    const { top } = curioHalf("catch-ball", 0);
+    const discs = partsOf("catch-ball")
+      .filter((p) => p.method === "extrude")
+      .map(localShape);
+    const ring = discs.reduce((x, y) => (y.hi[0] > x.hi[0] ? y : x));
+    const button = discs.reduce((x, y) => (y.hi[1] > x.hi[1] ? y : x));
+    for (const p of discs)
+      expect((p.lo[2] + p.hi[2]) / 2).toBeCloseTo(top / 2, 3);
+    expect(button.hi[0]).toBeLessThan(ring.hi[0] * 0.7);
+    expect(button.hi[1]).toBeGreaterThan(ring.hi[1]);
+  });
 });
 
 describe("trap box", () => {
-  it("stripes both long sides with hazard panels", () => {
-    const hazard = partsOf("trap-box")
-      .filter((p) => p.layer === LAYER.hazard)
-      .map(localShape);
-    expect(hazard).toHaveLength(2);
-    expect(hazard.some((s) => s.hi[1] <= 0)).toBe(true);
-    expect(hazard.some((s) => s.lo[1] >= 0)).toBe(true);
+  it("lays yellow stripes on both doors on its top, a gap between the doors", () => {
+    const stripes = inked(partsOf("trap-box"), facetRgb(TRAP_YELLOW)).map(
+      localShape,
+    );
+    for (const side of [-1, 1])
+      expect(
+        stripes.filter((p) => (p.lo[1] + p.hi[1]) * side > 0).length,
+      ).toBeGreaterThan(8);
+    // Flat on the top, none over the middle line.
+    for (const p of stripes) {
+      expect(p.hi[2] - p.lo[2]).toBeCloseTo(0, 6);
+      expect(p.lo[1] * p.hi[1]).toBeGreaterThan(0);
+    }
   });
 
-  it("touches the hazard panel with the two side tubes, no more than a millimetre apart", () => {
+  it("carries a plate and two red tubes on each long side, the tubes touching their plate's mounts", () => {
     const parts = partsOf("trap-box");
-    const panel = parts
-      .filter((p) => p.layer === LAYER.hazard)
+    const tubes = inked(parts, TRAP_TUBE).map(localShape);
+    const plates = inked(parts, TRAP_ALU)
       .map(localShape)
-      .find((s) => s.hi[1] <= 0);
-    if (!panel) throw new Error("back hazard panel missing");
-    const tubes = parts
-      .filter((p) => p.method === "cylinderAlong")
-      .map(localShape)
-      .filter((s) => s.hi[2] < 0.1);
-    expect(tubes).toHaveLength(2);
-    for (const tube of tubes)
-      expect(Math.abs(tube.hi[1] - panel.lo[1])).toBeLessThan(0.001);
+      .filter((p) => p.hi[0] - p.lo[0] > 0.2);
+    expect(plates).toHaveLength(2);
+    for (const side of [-1, 1]) {
+      const mine = tubes.filter((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      expect(mine).toHaveLength(2);
+      const plate = plates.find((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      const face = side > 0 ? plate?.hi[1] : plate?.lo[1];
+      for (const p of mine)
+        expect(p.lo[1] < (face ?? NaN) && p.hi[1] > (face ?? NaN)).toBe(true);
+    }
   });
 
   it("keeps the pedal apart from the trap, its cable touching both", () => {
     const parts = partsOf("trap-box");
     const trapBody = parts.find((p) => p.method === "bevelBox");
-    const pedal = parts.find((p) => p.method === "extrude");
-    if (!trapBody || !pedal) throw new Error("trap or pedal missing");
+    if (!trapBody) throw new Error("trap missing");
     const trapShape = localShape(trapBody);
-    const pedalShape = localShape(pedal);
+    const pedalShape = parts
+      .filter((p) => p.method === "extrude")
+      .map(localShape)
+      .find((p) => p.lo[0] > trapShape.hi[0]);
+    if (!pedalShape) throw new Error("pedal missing");
     expect(pedalShape.lo[0]).toBeGreaterThan(trapShape.hi[0]);
 
     const cable = parts
@@ -143,7 +181,7 @@ describe("trap box", () => {
 describe("fuel case", () => {
   const parts = partsOf("fuel-case");
   const label = localShape(
-    inked(parts, LABEL_YELLOW)[0] ??
+    inked(parts, LABEL_WHITE)[0] ??
       (() => {
         throw new Error("the label");
       })(),
@@ -154,29 +192,38 @@ describe("fuel case", () => {
       local(p).every((q) => Math.abs(q[axis] - (at + out * MARK_PROUD)) < 1e-9),
     );
 
-  it("prints all three labels as the font's runs, no more (2.6f C13)", () => {
+  it("prints all three labels as the font's strokes, no more (2.6f C13)", () => {
     // Mutation caught: a label left off, or drawn twice.
     expect(inked(parts, CASE_LABEL_INK)).toHaveLength(
-      runsOfLines(MARKS.caseLabels),
+      MARKS.caseLabels.flatMap((l) => pixelRects(textRows(l))).length,
     );
   });
 
-  it("carries three trefoil sectors and a centre disc on the label", () => {
-    const shapes = parts.filter((p) => p.method === "extrude").map(localShape);
+  it("carries three trefoil sectors and a centre disc on the label's upper half", () => {
+    const shapes = parts
+      .filter(
+        (p) =>
+          p.method === "extrude" &&
+          p.tint?.join() === TREFOIL_BLACK.join() &&
+          localShape(p).lo[1] >= label.hi[1],
+      )
+      .map(localShape);
     expect(shapes).toHaveLength(4);
     const diagonal = (s: Shape) =>
       Math.hypot(s.hi[0] - s.lo[0], s.hi[2] - s.lo[2]);
-    const sectors = shapes.filter((s) => diagonal(s) > 0.025);
-    const disc = shapes.filter((s) => diagonal(s) <= 0.025);
-    expect(sectors).toHaveLength(3);
-    expect(disc).toHaveLength(1);
+    expect(shapes.filter((s) => diagonal(s) > 0.012)).toHaveLength(3);
+    for (const s of shapes)
+      expect(s.lo[2]).toBeGreaterThan((label.lo[2] + label.hi[2]) / 2);
   });
 
-  it("prints the hazard class line on the yellow label under the trefoil, one mark proud (2.6f C13)", () => {
+  it("prints the hazard class line on the label under the trefoil, one mark proud (2.6f C13)", () => {
     // Mutation caught: the line missing, over the trefoil, off the label,
     // turned about or mirrored, floating or sunk, or under the 1 mm floor.
     const trefoil = parts.filter(
-      (p) => p.method === "extrude" && p.tint?.join() === TREFOIL_BLACK.join(),
+      (p) =>
+        p.method === "extrude" &&
+        p.tint?.join() === TREFOIL_BLACK.join() &&
+        localShape(p).lo[1] >= label.hi[1],
     );
     expect(trefoil).toHaveLength(4);
     const trefoilLow = Math.min(...trefoil.flatMap(local).map((q) => q[2]));
@@ -195,17 +242,12 @@ describe("fuel case", () => {
     }
   });
 
-  it("prints the handling line on the case's front under the red stripe, one mark proud (2.6f C13)", () => {
-    // Mutation caught: the line left off, on the stripe or over it, turned
+  it("prints the handling line on the case's front under the label, one mark proud (2.6f C13)", () => {
+    // Mutation caught: the line left off, on the label or over it, turned
     // about or mirrored, floating or sunk, or under the 1 mm floor.
     const body = parts.find((p) => p.method === "bevelBox");
     if (!body) throw new Error("the case body");
     const front = localShape(body).hi[1];
-    const stripeLow = Math.min(
-      ...inked(parts, STRIPE_RED)
-        .flatMap(local)
-        .map((q) => q[2]),
-    );
     const line = onPlane(inked(parts, CASE_LABEL_INK), 1, front);
     const text = cellsOf(
       line,
@@ -213,7 +255,7 @@ describe("fuel case", () => {
     );
     expect(text.rows).toEqual(trimmed(textRows(MARKS.caseLabels[2])));
     expect(text.px).toBeGreaterThanOrEqual(0.001 - 1e-9);
-    for (const q of line.flatMap(local)) expect(q[2]).toBeLessThan(stripeLow);
+    for (const q of line.flatMap(local)) expect(q[2]).toBeLessThan(label.lo[2]);
   });
 
   it("prints the caution line on a cream sticker on the case's own right side, reading from that side (2.6f C13)", () => {
@@ -252,19 +294,25 @@ describe("fuel case", () => {
     }
   });
 
-  it("wraps the red stripe round all four faces", () => {
+  it("edges all twelve sides in metal", () => {
+    // Mutation caught: an edge left bare.
     const { hw, hd } = curioHalf("fuel-case", 0);
-    const stripe = parts
+    const long = parts
       .filter((p) => p.method === "box")
       .map(localShape)
-      .filter(
-        (s) =>
-          Math.abs(s.lo[2] - 0.07) < 1e-6 && Math.abs(s.hi[2] - 0.1) < 1e-6,
+      .filter((s) =>
+        ([0, 1, 2] as const).some((axis) =>
+          ([0, 1, 2] as const).every((i) =>
+            i === axis
+              ? s.hi[i] - s.lo[i] > 0.15
+              : Math.abs(s.hi[i] - s.lo[i] - 0.014) < 1e-9,
+          ),
+        ),
       );
-    expect(stripe).toHaveLength(4);
-    expect(stripe.some((s) => s.hi[0] >= hw - 0.03)).toBe(true);
-    expect(stripe.some((s) => s.lo[0] <= -hw + 0.03)).toBe(true);
-    expect(stripe.some((s) => s.hi[1] >= hd - 0.03)).toBe(true);
-    expect(stripe.some((s) => s.lo[1] <= -hd + 0.03)).toBe(true);
+    expect(long).toHaveLength(12);
+    for (const s of long) {
+      expect(s.hi[0]).toBeLessThanOrEqual(hw);
+      expect(s.hi[1]).toBeLessThanOrEqual(hd);
+    }
   });
 });

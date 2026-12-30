@@ -35,6 +35,7 @@ import {
   heroFootprint,
   pipeRunBox,
   propFootprint,
+  turnedPoint,
 } from "./footprints";
 import { generateRoom } from "./generate";
 import generateSource from "./generate.ts?raw";
@@ -2209,8 +2210,10 @@ describe("rare props (2.6d C9 to C13)", () => {
     // Between two desks: the gallery's west wall holds terminals at y 12
     // and 14 with cell (0, 13) between them. With the bay benches taken
     // out and cell (0, 11) reserved, (0, 13) is the tower's only place. It
-    // goes to the lower desk (y 12) in either fixture order.
-    const gallery = galleryRoom();
+    // goes to the lower desk (y 12) in either fixture order. The gallery is
+    // reseeded so that no other floor prop takes that cell first
+    // (GAME_VERSION 6).
+    const gallery = { ...galleryRoom(), seed: seedFor("between", 0) };
     const walls = gallery.fixtures.filter(
       (f) => f.kind !== "machine" || !isDesk(f),
     );
@@ -2230,6 +2233,68 @@ describe("rare props (2.6d C9 to C13)", () => {
       expect(between).toBe(true);
       expect(Math.abs(gap - TOWER_DESK_GAP)).toBeLessThanOrEqual(1.01e-3);
     }
+  });
+
+  it("stands the tower with its table where one fits, the table away from the desk, else the bare tower", () => {
+    // Mutation caught: variant 1 never tried, its table between the tower and
+    // the desk, or no tower at all where only the bare one fits.
+    const forced: RareDraws = { ...NO_RARE, tower: true };
+    const wide = FOOTPRINTS.prop["designer-tower"][1];
+    expect(wide).toEqual({ width: 0.95, depth: 0.45 });
+    if (wide === undefined) throw new Error("no wide tower");
+    const towerOf = (room: RoomBase, reserved = NO_RESERVE) =>
+      dressRoom(room, reserved, forced).find(
+        (p) => p.kind === "designer-tower",
+      );
+    let tables = 0;
+    for (const room of [...ALL.map((a) => a.room), ...SEEDS]) {
+      const t = towerOf(room);
+      if (t?.variant !== 1) continue;
+      tables++;
+      const side = SIDE_OF_TURN[t.turn];
+      if (side === undefined) throw new Error("a tower backs onto a wall");
+      const toward = deskSides(room).get(
+        `${String(Math.floor(t.x))},${String(Math.floor(t.y))},${side}`,
+      );
+      // The tower stands at the model's `+a` end, the table at its `-a` end.
+      const end = turnedPoint(t.x, t.y, t.turn, wide.width / 2, 0);
+      const along =
+        side === "n" || side === "s" ? end.x - t.x * CELL : end.z - t.y * CELL;
+      expect(Math.sign(along)).toBe(toward);
+      // The same room with all but 0.3 m of that cell taken keeps the bare one.
+      const box = boxOf(t);
+      const n = side === "n" || side === "s";
+      const keep = 0.3 + TOWER_DESK_GAP;
+      const cell = {
+        x0: Math.floor(t.x) * CELL,
+        z0: Math.floor(t.y) * CELL,
+      };
+      const [c0, c1] = n
+        ? [cell.x0, cell.x0 + CELL]
+        : [cell.z0, cell.z0 + CELL];
+      const [r0, r1] = toward === 1 ? [c0, c1 - keep] : [c0 + keep, c1];
+      const rest: Box = n
+        ? { x0: r0, x1: r1, z0: box.z0, z1: box.z1 }
+        : { x0: box.x0, x1: box.x1, z0: r0, z1: r1 };
+      const only = [...deskSides(room).keys()]
+        .map((k) => k.split(","))
+        .filter(
+          ([x, y]) =>
+            Number(x) !== Math.floor(t.x) || Number(y) !== Math.floor(t.y),
+        )
+        .map(([x, y]) => ({
+          x0: Number(x) * CELL,
+          x1: (Number(x) + 1) * CELL,
+          z0: Number(y) * CELL,
+          z1: (Number(y) + 1) * CELL,
+        }));
+      const bare = towerOf(room, {
+        boxes: [rest, ...only],
+        edges: new Set<string>(),
+      });
+      expect(bare?.variant).toBe(0);
+    }
+    expect(tables).toBeGreaterThan(0);
   });
 });
 

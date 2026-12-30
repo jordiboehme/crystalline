@@ -18,6 +18,7 @@ import {
   terminalPatch,
 } from "./effects";
 import { FLASH_RISE_S } from "../render/flash";
+import { CAN_S, CAN_TWIST_S } from "../timing";
 import { midiHz, patchLength, valueAt, type Patch, type Voice } from "./patch";
 import { FIVE_TONES } from "./signature";
 
@@ -32,10 +33,14 @@ const PROPS = Object.keys({
   cloud: true,
   "blade-out": true,
   "blade-in": true,
+  "can-open": true,
+  "can-close": true,
   gun: true,
   pack: true,
   tower: true,
   handheld: true,
+  snow: true,
+  thud: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
@@ -177,6 +182,70 @@ describe("effects", () => {
     }
   });
 
+  // Mutations caught: one sound for both ways, a click before the can has
+  // stopped, a sound a laptop's speakers cannot play, or one as loud as the
+  // escape hatch's lid.
+  it("twists dully and ends in a soft metal click as the can stops", () => {
+    const [open, close] = [propPatch("can-open"), propPatch("can-close")];
+    expect(open.voices).not.toEqual(close.voices);
+    const loudest = (p: Patch) => Math.max(...p.voices.map((v) => v.gain));
+    for (const patch of [open, close]) {
+      expect(patch.loop).not.toBe(true);
+      expect(patchLength(patch)).toBeLessThan(CAN_S + 0.4);
+      expect(loudest(patch)).toBeLessThan(loudest(escapePatch(false)) * 0.75);
+      for (const v of patch.voices) {
+        const steps = v.wave === "noise" ? v.filter!.cutoff : v.pitch;
+        for (const step of steps) expect(step.value).toBeGreaterThan(200);
+      }
+      const click = patch.voices.filter((v) => v.at >= CAN_S - 0.02);
+      const twist = patch.voices.filter((v) => v.at < CAN_S - 0.02);
+      expect(click.length).toBeGreaterThan(1);
+      expect(twist.length).toBeGreaterThan(0);
+      for (const v of click) expect(v.env.a).toBeLessThanOrEqual(0.003);
+      expect(
+        Math.max(
+          ...click
+            .filter((v) => v.wave !== "noise")
+            .map((v) => valueAt(v.pitch, v.at)),
+        ),
+      ).toBeGreaterThan(1000);
+      for (const v of twist) {
+        expect(v.wave).toBe("noise");
+        expect(Math.max(...v.filter!.cutoff.map((x) => x.value))).toBeLessThan(
+          1200,
+        );
+      }
+    }
+    // The twist goes first as it opens and last as it shuts.
+    const first = (p: Patch) => Math.min(...p.voices.map((v) => v.at));
+    expect(first(open)).toBe(0);
+    expect(first(close)).toBeGreaterThan(0.5);
+  });
+
+  // Mutations caught: a click for the whole way after a press midway, a rub
+  // that outlasts the way, or any rub at a can that changed at once.
+  it("clicks when a can that starts midway or at once stops", () => {
+    for (const sound of ["can-open", "can-close"] as const) {
+      const whole = propPatch(sound, CAN_S).voices;
+      expect(propPatch(sound).voices).toEqual(whole);
+      const clicks = whole.filter((v) => v.at === CAN_S);
+      for (const travel of [0.6, 0.1]) {
+        const { voices } = propPatch(sound, travel);
+        const [rub, ...others] = voices.filter((v) => v.at < travel);
+        expect(others).toEqual([]);
+        const twist = Math.min(CAN_TWIST_S, travel);
+        expect(rub!.at).toBeCloseTo(sound === "can-open" ? 0 : travel - twist);
+        expect(rub!.at + rub!.length).toBeLessThanOrEqual(travel);
+        expect(voices.filter((v) => v !== rub)).toEqual(
+          clicks.map((v) => ({ ...v, at: travel })),
+        );
+      }
+      expect(propPatch(sound, 0).voices).toEqual(
+        clicks.map((v) => ({ ...v, at: 0 })),
+      );
+    }
+  });
+
   // Mutation caught: a whoosh that starts with a click, stays as bright as it
   // began (it does not move off) or is over long before the cloud is.
   it("lets the cloud's whoosh swell softly, then dull and fade as it moves off", () => {
@@ -284,6 +353,73 @@ describe("effects", () => {
     for (const known of [12, 5])
       expect(Math.abs(Math.abs(semitones) - known)).toBeGreaterThan(0.5);
     expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
+  });
+
+  // Mutations caught: a pitched voice or a voice-like thin whistle, a start
+  // or an end that clicks, a sweep of the filter that is heard as a melody,
+  // or a sound as loud as the tower's beep.
+  it("breathes the snow's noise once, with a slow swell and a slow fall", () => {
+    const snow = propPatch("snow");
+    expect(snow.loop).not.toBe(true);
+    expect(patchLength(snow)).toBeCloseTo(1.2, 9);
+    for (const v of snow.voices) {
+      expect(v.wave).toBe("noise");
+      expect(v.pitch).toEqual([]);
+      expect(v.at).toBe(0);
+      expect(v.env.a).toBeGreaterThanOrEqual(0.3);
+      expect(v.env.r).toBeGreaterThanOrEqual(0.4);
+      expect(v.filter?.type).toBe("bandpass");
+      expect(v.filter!.q).toBeLessThanOrEqual(1);
+      expect(v.tremolo).toBeUndefined();
+    }
+    const beep = propPatch("tower").voices[0]!.gain;
+    const all = snow.voices.reduce((sum, v) => sum + v.gain, 0);
+    expect(all).toBeLessThan(0.6 * beep);
+  });
+
+  // Mutations caught: a thud that small speakers cannot play, overtones out
+  // of tune or louder than what they stand on, a click at the start, a hiss,
+  // or one as loud as the hatch lid's.
+  it("thuds from far away: a low falling sine, its overtones and dull noise", () => {
+    const thud = propPatch("thud");
+    expect(thud.loop).not.toBe(true);
+    const sines = thud.voices.filter((v) => v.wave === "sine");
+    const [dull] = thud.voices.filter((v) => v.wave === "noise") as [Voice];
+    expect(thud.voices).toHaveLength(sines.length + 1);
+    const [low] = sines as [Voice];
+    expect(valueAt(low.pitch, 0)).toBe(48);
+    expect(valueAt(low.pitch, 0.35)).toBeCloseTo(34, 6);
+    sines.forEach((v, i) => {
+      for (const t of [0, 0.1, 0.35])
+        expect(valueAt(v.pitch, t)).toBeCloseTo(
+          (i + 1) * valueAt(low.pitch, t),
+          3,
+        );
+      if (i > 0) expect(v.gain).toBeLessThan(sines[i - 1]!.gain);
+    });
+    // A small speaker plays from about 120 Hz up: a sine and the noise reach
+    // over that for the whole of the hit, at half the low sine's gain and more.
+    const heard = sines.filter((v) => valueAt(v.pitch, 0.1) > 120);
+    expect(heard.length).toBeGreaterThan(0);
+    // The noise is the most of that, so it may not fade away unseen.
+    expect(dull.gain).toBeGreaterThan(0.25);
+    // From 0.055 on it is louder than the lid there (measured).
+    for (const v of heard) expect(v.gain).toBeLessThan(0.055);
+    expect(valueAt(dull.filter!.cutoff, 0.1)).toBeGreaterThan(180);
+    expect(heard.reduce((sum, v) => sum + v.gain, dull.gain)).toBeGreaterThan(
+      low.gain / 2,
+    );
+    for (const v of thud.voices) {
+      expect(v.at).toBe(0);
+      expect(v.env.a).toBe(0.015);
+      expect(v.env.r).toBeGreaterThanOrEqual(0.15);
+    }
+    expect(dull.filter?.type).toBe("lowpass");
+    for (const step of dull.filter!.cutoff)
+      expect(step.value).toBeLessThanOrEqual(400);
+    expect(patchLength(thud)).toBeLessThan(0.8);
+    const loud = (p: Patch) => p.voices.reduce((sum, v) => sum + v.gain, 0);
+    expect(loud(thud)).toBeLessThan(0.8 * loud(escapePatch(false)));
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

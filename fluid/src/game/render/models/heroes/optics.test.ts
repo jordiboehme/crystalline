@@ -6,11 +6,11 @@
  * too, the slab keeps its 1 : 4 : 9, the turret's eye looks out of its
  * front and a seam splits its shell, the eye panel is a portrait plate
  * at the original's true size with a small dot at the middle of its
- * lens, the photo console's picture leans back, and the laser desk's
+ * lens, the photo console's cross lies over its photograph, and the laser desk's
  * laser stands on the floor behind its stool and fires into the sitter's
  * back (0.25.1). The marks: the eye panel's two words on its badge, the
- * first on the black and the last on the blue field, the photo console's
- * wordmark on the lip beside its print slot, and the laser desk
+ * first on the blue field and the last on the black, the photo console's
+ * wordmark on the plate under its tube, and the laser desk
  * terminal's two blue lines and its boxed mark on its screen.
  */
 
@@ -95,12 +95,11 @@ const EYE_PANEL_SIZE = {
 };
 
 /**
- * The photo console's lip under its screen, as `PHOTO_CONSOLE` builds it:
- * the upright strip of the hood at d 0.45 from the deck's back edge (h
- * 0.95) to the screen face's foot (h 1.0), out to the hood's half width;
- * the print slot takes `a` -0.2 to 0.2 of it.
+ * The photo console's small plate under its tube, as `PHOTO_CONSOLE`
+ * builds it: its span and height band and its front, 8 mm proud of the
+ * case's face at d 0.6.
  */
-const LIP = { d: 0.45, h0: 0.95, h1: 1.0, slot: 0.2, half: 0.52 };
+const PLATE = { d: 0.608, a0: -0.222, a1: 0.002, h0: 0.905, h1: 0.975 };
 
 /** The one part of a list, failing the test when there is not exactly one. */
 function one(parts: readonly Part[]): Part {
@@ -108,6 +107,14 @@ function one(parts: readonly Part[]): Part {
   const p = parts[0];
   if (!p) throw new Error("no part");
   return p;
+}
+
+/** The one box of a list, failing the test when there is not exactly one. */
+function only(boxes: readonly { lo: V3; hi: V3 }[]): { lo: V3; hi: V3 } {
+  expect(boxes).toHaveLength(1);
+  const b = boxes[0];
+  if (!b) throw new Error("no box");
+  return b;
 }
 
 /** The bounds of a list of local points. */
@@ -174,8 +181,28 @@ describe("optics hero models", () => {
     const eye = one(partsOf("turret").filter((p) => p.flag === blinkFlag(0)));
     const [, d, h] = centre(local(eye));
     expect(d).toBeGreaterThan(0.2);
-    expect(h).toBeGreaterThan(0.95);
-    expect(h).toBeLessThan(1.1);
+    // A little under the middle of its egg (h 0.4 to 1.16), as the
+    // original's.
+    expect(h).toBeGreaterThan(0.7);
+    expect(h).toBeLessThan(0.78);
+  });
+
+  it("the turret's side shells stand open, off its middle shell", () => {
+    // Mutation caught: the side shells back in the egg's own surface, or a
+    // light part that closes the gap seen from the front.
+    const light = partsOf("turret").filter(
+      (p) => p.flag === FLAG.lit && Math.min(...(p.tint ?? [0])) > 0.85,
+    );
+    const atEye = light
+      .map((p) => bounds(local(p)))
+      .filter((b) => b.lo[2] < 0.9 && b.hi[2] > 0.9 && b.hi[1] > 0);
+    const reach = atEye.map((b) =>
+      b.lo[0] >= 0 ? [b.lo[0], b.hi[0]] : [-b.hi[0], -b.lo[0]],
+    );
+    const spine = reach.filter(([lo = 0]) => lo < 0.1).map(([, hi = 0]) => hi);
+    const wing = reach.filter(([lo = 0]) => lo >= 0.1).map(([lo = 0]) => lo);
+    expect(wing.length).toBeGreaterThan(0);
+    expect(Math.min(...wing) - Math.max(...spine)).toBeGreaterThan(0.03);
   });
 
   it("stands the laser on the floor behind the stool, aimed at the sitter's back (0.25.1)", () => {
@@ -369,7 +396,7 @@ describe("optics hero models", () => {
       return (
         p.flag === FLAG.lit &&
         Math.max(Math.abs(b.lo[0]), Math.abs(b.hi[0])) < 0.006 &&
-        b.hi[1] > 0.27 &&
+        b.hi[1] > 0.2 &&
         b.lo[2] < 0.45
       );
     });
@@ -426,23 +453,30 @@ describe("optics hero models", () => {
     }
   });
 
-  it("the photo console's picture leans back", () => {
+  it("the photo console's cross crosses in the middle of its photograph, in front of it", () => {
+    // Mutation caught: the cross off the middle, behind the picture, or the
+    // picture not filling the tube.
     const glows = partsOf("photo-console")
       .filter((p) => p.flag === FLAG.emissive)
-      .map(local);
-    const picture = glows.reduce((f, p) => {
-      const area = (q: V3[]) => {
-        const b = bounds(q);
-        return (b.hi[0] - b.lo[0]) * (b.hi[2] - b.lo[2]);
-      };
-      return area(p) > area(f) ? p : f;
-    });
-    const b = bounds(picture);
-    const dAt = (h: number) =>
-      Math.max(
-        ...picture.filter((q) => Math.abs(q[2] - h) < 0.01).map((q) => q[1]),
-      );
-    expect(dAt(b.lo[2]) - dAt(b.hi[2])).toBeGreaterThan(0.05);
+      .map((p) => bounds(local(p)));
+    const wide = (b: { lo: V3; hi: V3 }) => b.hi[0] - b.lo[0];
+    const tall = (b: { lo: V3; hi: V3 }) => b.hi[2] - b.lo[2];
+    const front = Math.max(...glows.map((b) => b.hi[1]));
+    const cross = glows.filter((b) => b.hi[1] > front - 1e-6);
+    const bar = only(cross.filter((b) => wide(b) > 0.4));
+    const post = only(cross.filter((b) => tall(b) > 0.4));
+    const all = {
+      lo: Math.min(...glows.map((b) => b.lo[0])),
+      hi: Math.max(...glows.map((b) => b.hi[0])),
+    };
+    const mid = (post.lo[0] + post.hi[0]) / 2;
+    expect(mid).toBeCloseTo((all.lo + all.hi) / 2, 6);
+    expect((bar.lo[2] + bar.hi[2]) / 2).toBeCloseTo(
+      (post.lo[2] + post.hi[2]) / 2,
+      6,
+    );
+    const back = Math.min(...glows.map((b) => b.lo[1]));
+    expect(front - back).toBeGreaterThan(0.005);
   });
 
   it("names the eye panel on its badge, the words split as the original splits them (2.6f C13)", () => {
@@ -458,15 +492,15 @@ describe("optics hero models", () => {
     expect(badge.length).toBeGreaterThan(0);
     for (const p of ink)
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
-    // The last word sits on the blue field.
-    const last = MARKS.panelName.at(-1) ?? "";
+    // The first word sits on the blue field.
+    const first = MARKS.panelName.at(0) ?? "";
     const onBlue = ink.filter((p) =>
-      local(p).every((q) => q[0] >= Math.min(...badge.map((b) => b[0])) - 1e-6),
+      local(p).every((q) => q[0] <= Math.max(...badge.map((b) => b[0])) + 1e-6),
     );
-    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(last));
+    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(first));
   });
 
-  it("sets the first word on the black and the last inside the blue field, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
+  it("sets the first word inside the blue field and the last on the black, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
     // Mutation caught: both words on the blue, a word off the badge, the
     // ink sunk into or floating off its field, or the two words at two
     // different sizes.
@@ -489,10 +523,10 @@ describe("optics hero models", () => {
       local(p).every((q) => inside(q, b0, b1, c0, c1)),
     );
     const onBlack = ink.filter((p) =>
-      local(p).every((q) => inside(q, BADGE.a0, b0, BADGE.h0, BADGE.h1)),
+      local(p).every((q) => inside(q, b1, BADGE.a1, BADGE.h0, BADGE.h1)),
     );
-    expect(onBlue).toHaveLength(runsOfLines(last));
-    expect(onBlack).toHaveLength(runsOfLines(first));
+    expect(onBlue).toHaveLength(runsOfLines(first));
+    expect(onBlack).toHaveLength(runsOfLines(last));
     for (const p of onBlack)
       for (const q of local(p))
         expect(q[1]).toBeCloseTo(BADGE.front + BADGE_INK_LIFT, 9);
@@ -505,20 +539,20 @@ describe("optics hero models", () => {
     for (const h of sizes) expect(h).toBeCloseTo(sizes[0] ?? NaN, 9);
   });
 
-  it("prints the photo console's wordmark in its own dark ink on the lip beside the print slot (2.6f C13)", () => {
+  it("prints the photo console's wordmark in its own dark ink on the plate under its tube (2.6f C13)", () => {
     // Mutation caught: the wordmark missing or set from the wrong string,
-    // over the slot, off the lip, floating or sunk, or below the floor.
+    // off its plate, floating or sunk, or below the floor.
     expect(runsOfLines(MARKS.deskBadge)).toBeGreaterThan(3);
     const ink = inked(partsOf("photo-console"), DESK_BADGE_INK, "panel");
     expect(ink).toHaveLength(runsOfLines(MARKS.deskBadge));
     for (const p of ink) {
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
       for (const q of local(p)) {
-        expect(q[1]).toBeCloseTo(LIP.d + DECAL_LIFT, 9);
-        expect(q[2]).toBeGreaterThanOrEqual(LIP.h0 - 1e-9);
-        expect(q[2]).toBeLessThanOrEqual(LIP.h1 + 1e-9);
-        expect(q[0]).toBeGreaterThanOrEqual(LIP.slot - 1e-9);
-        expect(q[0]).toBeLessThanOrEqual(LIP.half + 1e-9);
+        expect(q[1]).toBeCloseTo(PLATE.d + DECAL_LIFT, 9);
+        expect(q[2]).toBeGreaterThanOrEqual(PLATE.h0 - 1e-9);
+        expect(q[2]).toBeLessThanOrEqual(PLATE.h1 + 1e-9);
+        expect(q[0]).toBeGreaterThanOrEqual(PLATE.a0 - 1e-9);
+        expect(q[0]).toBeLessThanOrEqual(PLATE.a1 + 1e-9);
       }
     }
   });

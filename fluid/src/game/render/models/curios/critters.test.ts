@@ -3,8 +3,8 @@
  * checks do not pin for the hover drone and the soot puffs. Parts are
  * found by their lighting flag, their tint and their primitive, in the
  * recipe's own local `(a, d, h)` terms. The drone hovers wholly at its
- * lift, its shell split into plates round a round dark core, its eye
- * breathing on its front. The puffs huddle three or five fuzzy black
+ * lift, its shell eight white wedges round a dark core with orange tips and a
+ * level gap, its eye breathing on its front. The puffs huddle three or five fuzzy black
  * balls on the floor, each with two white eyes and black pupils facing
  * the front, a few crumbs round them.
  */
@@ -16,18 +16,20 @@ import type { CurioKind } from "../../../world/types";
 import { BLINK_GROUPS, bankSlot, createBlink } from "../../blink";
 import { blinkFlag, createBuilder, FLAG, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
-import { LOOK } from "../../looks";
+import { LOOK, type Rgb } from "../../looks";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
-import { curioHalf } from "./common";
+import { curioHalf, facetTint } from "./common";
 import {
   CORE_DARK,
   CRUMB,
   EYE_WHITE,
   PUPIL_BLACK,
-  SHELL_GREY,
+  SHELL_WHITE,
   SOOT_BLACK,
+  TIP_ORANGE,
 } from "./critters";
 import { buildCurio } from "./index";
+import { surfaces } from "../common";
 
 /** A curio kind's recorded parts, built once at the origin. */
 function recorded(kind: CurioKind, variant = 0): Part[] {
@@ -50,6 +52,10 @@ const span = (pts: readonly V3[], i: 0 | 1 | 2) => {
     mid: (Math.min(...v) + Math.max(...v)) / 2,
   };
 };
+
+/** Whether a part is a flat face in `tint` (`facetTint`). */
+const isTint = (p: Part, tint: Rgb) =>
+  p.tint?.join() === facetTint(surfaces(LOOK), tint).tint.join();
 
 describe("the critters' models", () => {
   it("hovers the whole drone at its lift, its eye breathing on its front", () => {
@@ -107,17 +113,76 @@ describe("the critters' models", () => {
     }
   });
 
-  it("splits the drone's shell into at least four plates around a round core", () => {
-    // Mutation caught: the shell drawn as one closed ball.
+  it("makes the drone's shell of eight white wedges round a dark core, a cleft between front and back", () => {
+    // Mutation caught: an eighth missing or not mirrored, a wedge laid flat,
+    // or the shell drawn as one closed ball.
     const parts = recorded("hover-drone");
-    expect(
-      parts.filter((p) => p.tint?.join() === SHELL_GREY.join()).length,
-    ).toBeGreaterThanOrEqual(4);
+    const { hw, top } = curioHalf("hover-drone", 0);
+    const white = parts.filter((p) => isTint(p, SHELL_WHITE)).flatMap(local);
+    expect(white.length).toBeGreaterThan(0);
+    const mid = (curioLift("hover-drone") + top) / 2;
+    for (const sa of [-1, 1])
+      for (const sd of [-1, 1])
+        for (const sh of [-1, 1]) {
+          const wedge = white.filter(
+            ([a, d, h]) => sa * a > 0.001 && sd * d > 0 && sh * (h - mid) > 0,
+          );
+          const label = [sa, sd, sh].join();
+          expect(Math.max(...wedge.map((q) => sa * q[0])), label).toBeCloseTo(
+            hw,
+            6,
+          );
+          expect(
+            Math.max(...wedge.map((q) => sh * (q[2] - mid))),
+            label,
+          ).toBeCloseTo(top - mid, 6);
+        }
+    // In the middle plane between front and back the shell stays low.
+    const cleft = white.filter((q) => Math.abs(q[1]) < 1e-6);
+    expect(cleft.length).toBeGreaterThan(0);
+    expect(Math.max(...cleft.map((q) => q[2]))).toBeLessThan(
+      mid + 0.7 * (top - mid),
+    );
     expect(
       parts.some(
         (p) => p.method === "lathe" && p.tint?.join() === CORE_DARK.join(),
       ),
     ).toBe(true);
+  });
+
+  it("tips the drone's upper and lower points in orange and leaves its side points white", () => {
+    // Mutation caught: the tips left white, or the side points dyed too.
+    const orange = recorded("hover-drone")
+      .filter((p) => isTint(p, TIP_ORANGE))
+      .flatMap(local);
+    const { hw, top } = curioHalf("hover-drone", 0);
+    const lift = curioLift("hover-drone");
+    const mid = (lift + top) / 2;
+    expect(span(orange, 2).lo).toBeCloseTo(lift, 6);
+    expect(span(orange, 2).hi).toBeCloseTo(top, 6);
+    for (const [a, , h] of orange) {
+      expect(Math.abs(h - mid)).toBeGreaterThan(0.75 * (top - mid));
+      expect(Math.abs(a)).toBeLessThan(hw / 3);
+    }
+    for (const sd of [-1, 1])
+      for (const sh of [-1, 1])
+        expect(
+          orange.some((q) => sd * q[1] > 0 && sh * (q[2] - mid) > 0),
+          [sd, sh].join(),
+        ).toBe(true);
+  });
+
+  it("keeps a level gap between the drone's upper and lower plates", () => {
+    // Mutation caught: the plates closed over the dark band.
+    const { top } = curioHalf("hover-drone", 0);
+    const mid = (curioLift("hover-drone") + top) / 2;
+    const plates = recorded("hover-drone").filter((p) =>
+      isTint(p, SHELL_WHITE),
+    );
+    for (const p of plates) {
+      const { lo, hi } = span(local(p), 2);
+      expect(lo > mid + 0.004 || hi < mid - 0.004).toBe(true);
+    }
   });
 
   it("huddles three puffs in v0 and five in v1, each on the floor with two white eyes and black pupils, crumbs around", () => {
@@ -146,8 +211,19 @@ describe("the critters' models", () => {
       );
       expect(crumbs.length, `crumbs ${String(v)}`).toBeGreaterThanOrEqual(3);
       const whites = parts.filter((p) => p.tint?.join() === EYE_WHITE.join());
-      for (const w of whites)
-        expect(span(local(w), 1).mid, "eyes face the front").toBeGreaterThan(0);
+      for (const w of whites) {
+        const a = span(local(w), 0).mid;
+        const own = [...bodies].sort(
+          (x, y) =>
+            Math.abs(span(local(x), 0).mid - a) -
+            Math.abs(span(local(y), 0).mid - a),
+        )[0];
+        if (!own) throw new Error("no body");
+        expect(
+          span(local(w), 1).mid - span(local(own), 1).mid,
+          "eyes on the front of their own body",
+        ).toBeGreaterThan(0.01);
+      }
     }
   });
 });

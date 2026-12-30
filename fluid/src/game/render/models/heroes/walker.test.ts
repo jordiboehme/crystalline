@@ -1,17 +1,18 @@
 /**
  * The slab walker's shape tests: what `heroModels.test.ts` does not check
- * for every kind. Its two inner slabs stand on the floor and its two outer
- * slabs swing on their hinges, one foot forward and one back, just off the
- * floor; the four stand side by side across its width, the swung ones
- * outside; and one small indicator near the top of an inner slab is its
- * only light.
+ * for every kind. Its four slabs stand on the floor side by side across its
+ * width, the inner pair leaning back and the outer pair leaning forward, so
+ * they cross like an A; two unlit black panels lie across the inner pair;
+ * amber marks stand under the upper one; and one small indicator near the
+ * top of an inner slab is its only light.
  */
 
 import { describe, expect, it } from "vitest";
 
 import { FLAG, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
-import { partsOf, toLocal, type Part } from "../../modelChecks";
+import { inked, partsOf, toLocal, type Part } from "../../modelChecks";
+import { MARK_AMBER, PANEL_DARK, WALKER } from "./walker";
 
 /** A part's points in the recipe's local `[a, d, h]`. */
 const local = (p: Part): V3[] =>
@@ -28,45 +29,84 @@ const span = (pts: readonly V3[], i: 0 | 1 | 2) => {
 };
 
 describe("the slab walker's model", () => {
-  const slabs = () =>
-    partsOf("slab-walker").filter(
-      (p) => span(local(p), 2).hi - span(local(p), 2).lo > 1.5,
-    );
+  /** The parts of slab `i`, 0 to 3 from `-a`, by the middle of each. */
+  const slabParts = (i: number) => {
+    const at = (i - 1.5) * (WALKER.slab + WALKER.gap);
+    return partsOf("slab-walker").filter((p) => {
+      const { lo, hi } = span(local(p), 0);
+      return (
+        lo > at - WALKER.slab / 2 - 1e-6 && hi < at + WALKER.slab / 2 + 1e-6
+      );
+    });
+  };
 
-  it("stands the two inner slabs on the floor and swings the outer two, one foot forward and one back, just off the floor", () => {
-    // Mutation caught: an outer slab left upright, both swung the same way,
-    // or a foot on the floor (no mid-step).
-    const all = slabs();
-    const inner = all.filter((p) => span(local(p), 2).lo < 1e-6);
-    const outer = all.filter((p) => span(local(p), 2).lo >= 1e-6);
-    expect(inner).toHaveLength(2);
-    expect(outer).toHaveLength(2);
-    const feet = outer.map((p) =>
-      local(p).reduce((m, q) => (q[2] < m[2] ? q : m)),
-    );
-    for (const f of feet) {
-      expect(f[2]).toBeGreaterThan(0.05);
-      expect(f[2]).toBeLessThan(0.15);
-      expect(Math.abs(f[1])).toBeGreaterThan(0.4);
-    }
-    expect(feet.map((f) => Math.sign(f[1])).sort()).toEqual([-1, 1]);
+  it("stands all four slabs on the floor, the inner pair leaning back and the outer pair leaning forward", () => {
+    // Mutation caught: a slab left upright or off the floor, a pair that
+    // splits its lean, or both pairs leaning the same way.
+    const leans = [0, 1, 2, 3].map((i) => {
+      const pts = slabParts(i).flatMap(local);
+      const foot = pts.reduce((m, q) => (q[2] < m[2] ? q : m));
+      const head = pts.reduce((m, q) => (q[2] > m[2] ? q : m));
+      expect(foot[2]).toBeCloseTo(0, 6);
+      expect(head[2]).toBeCloseTo(1.8, 6);
+      return head[1] - foot[1];
+    });
+    for (const i of [1, 2]) expect(leans[i]).toBeLessThan(-0.15);
+    for (const i of [0, 3]) expect(leans[i]).toBeGreaterThan(0.15);
+    // The feet stand well apart.
+    const foot = (i: number) =>
+      span(
+        slabParts(i)
+          .flatMap(local)
+          .filter((q) => q[2] < 0.1),
+        1,
+      ).mid;
+    expect(foot(1) - foot(0)).toBeGreaterThan(0.6);
+    expect(foot(2)).toBeCloseTo(foot(1), 6);
+    expect(foot(3)).toBeCloseTo(foot(0), 6);
   });
 
-  it("sets the four slabs side by side across its width, the swung ones outside", () => {
-    // Mutation caught: the inner and outer slabs swapped.
-    const mids = slabs()
-      .map((p) => span(local(p), 0).mid)
-      .sort((x, y) => x - y);
-    expect(mids).toHaveLength(4);
-    [-0.35, -0.1167, 0.1167, 0.35].forEach((want, i) =>
-      expect(mids[i]).toBeCloseTo(want, 2),
-    );
-    for (const p of slabs().filter((q) => span(local(q), 2).lo >= 1e-6))
-      expect(Math.abs(span(local(p), 0).mid)).toBeGreaterThan(0.3);
+  it("sets the four slabs side by side across its width, each cut by a groove down its length", () => {
+    // Mutation caught: a slab missing or out of line, or one left as a
+    // single plain block.
+    [0, 1, 2, 3].forEach((i) => {
+      const parts = slabParts(i);
+      const all = span(parts.flatMap(local), 0);
+      expect(all.hi - all.lo).toBeCloseTo(WALKER.slab, 6);
+      const narrow = parts.filter((p) => {
+        const w = span(local(p), 0);
+        return p.flag === FLAG.lit && w.hi - w.lo < 0.6 * WALKER.slab;
+      });
+      expect(narrow.length, String(i)).toBeGreaterThanOrEqual(8);
+    });
+    const whole = span(partsOf("slab-walker").flatMap(local), 0);
+    expect(whole.hi - whole.lo).toBeLessThanOrEqual(0.9);
+    expect(whole.hi - whole.lo).toBeGreaterThan(0.88);
+  });
+
+  it("lays two unlit black panels across the inner pair, one high and one low, with amber marks under the upper one", () => {
+    // Mutation caught: a panel that glows, one missing or on an outer slab,
+    // or the marks set on the panel or below the slab's middle.
+    const panels = inked(partsOf("slab-walker"), PANEL_DARK, "extrude");
+    expect(panels).toHaveLength(4);
+    for (const p of panels) {
+      expect(p.flag).toBe(FLAG.lit);
+      const w = span(local(p), 0);
+      expect(Math.max(Math.abs(w.lo), Math.abs(w.hi))).toBeLessThan(0.23);
+    }
+    const mids = panels.map((p) => span(local(p), 2).mid);
+    expect(mids.filter((h) => h > 1.35 && h < 1.6)).toHaveLength(2);
+    expect(mids.filter((h) => h > 0.2 && h < 0.5)).toHaveLength(2);
+    const marks = inked(partsOf("slab-walker"), MARK_AMBER, "extrude");
+    expect(marks.length).toBeGreaterThan(10);
+    const pts = marks.flatMap(local);
+    expect(span(pts, 0).hi).toBeLessThan(0);
+    expect(span(pts, 2).hi).toBeLessThan(1.4);
+    expect(span(pts, 2).lo).toBeGreaterThan(0.9);
   });
 
   it("glows at one small indicator near the top of an inner slab, and nowhere else", () => {
-    // Mutation caught: a display strip added (the spec says none).
+    // Mutation caught: a panel or a mark that glows.
     const lit = partsOf("slab-walker").filter((p) => p.flag !== FLAG.lit);
     expect(lit).toHaveLength(1);
     const [light] = lit;

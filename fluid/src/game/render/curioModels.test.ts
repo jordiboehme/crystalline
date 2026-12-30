@@ -25,7 +25,7 @@ import type { Curio, CurioKind } from "../world/types";
 import { CELL } from "../world/units";
 import { FLAG, createBuilder, type MeshData, type V3 } from "./geometry";
 import { bankSlot } from "./blink";
-import { createKit } from "./kit";
+import { createKit, frameAt, type Frame } from "./kit";
 import { LOOK } from "./looks";
 import {
   floatingGlow,
@@ -39,10 +39,12 @@ import {
   worstWinding,
   type Part,
 } from "./modelChecks";
-import { poseKey } from "./models/common";
+import { poseKey, surfaces } from "./models/common";
 import { buildCurio, buildCurioMesh, buildCurioMovers } from "./models/curios";
 import { CURIO_BANK, curioHalf } from "./models/curios/common";
 import { HILT, SWORD } from "./models/curios/gear";
+import { canPoses, canShell, insideKey } from "./models/curios/vault";
+import { moverDraw, swungPoint, type MoverPose } from "./parts";
 
 const EPS = 1e-4;
 /** The instance height every curio is placed at: a surface 0.9 m up. */
@@ -195,12 +197,115 @@ describe("curio models", () => {
       }
   });
 
+  it("draws the cup's rings once, as a mover, at every turn", () => {
+    // Mutation caught: rings drawn twice or not at all, or built off their
+    // cup's anchor, height or turn.
+    for (let t = 0; t < 4; t++) {
+      const at: V3 = [AT.x * CELL, H, AT.y * CELL];
+      const curio: Curio = {
+        kind: "water-cup",
+        variant: 0,
+        ...AT,
+        h: H,
+        turn: t,
+        seed: 0,
+      };
+      const movers = buildCurioMovers(curio, 5, LOOK);
+      expect(movers).toHaveLength(1);
+      const body = buildCurioMesh("water-cup", 0, LOOK);
+      const { mesh } = buildRecorded("water-cup", 0);
+      expect(
+        sameTriangles(
+          [placeMesh(body, t, at), ...movers.map((m) => m.mesh)],
+          [placeMesh(mesh, t, at)],
+        ),
+        `t${String(t)}`,
+      ).toBe(true);
+    }
+  });
+
+  it("draws the foam can whole, shut and open, at every turn", () => {
+    // Mutations caught: a part drawn twice or not at all, built off the
+    // can's anchor, height or turn, turned the wrong way round, or an
+    // inside that is drawn with nobody asking for it.
+    const { mesh: open } = buildRecorded("foam-can", 0);
+    const body = buildCurioMesh("foam-can", 0, LOOK);
+    const shut = createBuilder();
+    const shutKit = (f: Frame) => createKit(shut, f);
+    buildCurio(shutKit, "foam-can", 0, LOOK, false);
+    canShell(shutKit, surfaces(LOOK), frameAt([0, 0, 0], 0));
+    const shutMesh = shut.build();
+    for (let t = 0; t < 4; t++) {
+      const at: V3 = [AT.x * CELL, H, AT.y * CELL];
+      const curio: Curio = {
+        kind: "foam-can",
+        variant: 0,
+        ...AT,
+        h: H,
+        turn: t,
+        seed: 0,
+      };
+      const movers = buildCurioMovers(curio, 5, LOOK);
+      expect(movers.map((m) => m.key)).toEqual([
+        poseKey("curios", 5),
+        insideKey(5),
+      ]);
+      /** What is drawn of the can with `poses`, as the renderer draws it. */
+      const drawn = (poses: readonly (MoverPose | null | undefined)[]) => [
+        placeMesh(body, t, at),
+        ...movers.flatMap((m, i) => {
+          const d = moverDraw(
+            { ...m, slide: [0, 0, 0] },
+            0,
+            undefined,
+            0,
+            poses[i],
+          );
+          if (d === null) return [];
+          expect(d.gain).toBe(1);
+          const vertices = new Float32Array(m.mesh.vertices);
+          const size = vertices.length / m.mesh.count;
+          for (let v = 0; v < m.mesh.count; v++) {
+            const o = v * size;
+            const p = swungPoint(
+              [vertices[o]!, vertices[o + 1]!, vertices[o + 2]!],
+              d.pivot,
+              d.yaw,
+            );
+            const n = swungPoint(
+              [vertices[o + 3]!, vertices[o + 4]!, vertices[o + 5]!],
+              [0, 0, 0],
+              d.yaw,
+            );
+            vertices.set([p[0], p[1] + d.offset[1], p[2], ...n], o);
+          }
+          return [{ ...m.mesh, vertices }];
+        }),
+      ];
+      const label = `t${String(t)}`;
+      const whole = placeMesh(open, t, at);
+      const closed = placeMesh(shutMesh, t, at);
+      const opened = canPoses(1);
+      const back = canPoses(0);
+      expect(sameTriangles(drawn([]), [closed]), label).toBe(true);
+      expect(
+        sameTriangles(drawn([back.shell, back.inside]), [closed]),
+        label,
+      ).toBe(true);
+      expect(
+        sameTriangles(drawn([opened.shell, opened.inside]), [whole]),
+        label,
+      ).toBe(true);
+    }
+  });
+
   it("gives the sword in its cradle and every other curio no mover and its whole mesh", () => {
     // Mutation caught: a mover for the bladeless sword, or another
     // curio's part left out of its instanced mesh.
     for (const kind of CURIO_KINDS)
       for (let v = 0; v < CURIO_CATALOGUE[kind].variants; v++) {
         if (kind === "light-sword" && v > 0) continue;
+        if (kind === "water-cup" || kind === "foam-can") continue;
         const curio: Curio = {
           kind,
           variant: v,

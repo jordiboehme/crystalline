@@ -38,8 +38,8 @@ import type { Rgb } from "../looks";
 
 /** Every approved string of 2.6d and 2.6f, by the prop that draws it. */
 export const MARKS = {
-  /** The saucer poster's caption, white on its dark lower band. */
-  poster: "I WANT TO BELIEVE",
+  /** The saucer poster's caption, white on the dark wood of its picture, in two lines. */
+  poster: ["I WANT TO", "BELIEVE"],
   /** The capsule maker's word, under its round C: capsule case, marked crate, gravity console. */
   capsuleWord: "CAPSULE CORP.",
   /** The five capsules' numbers, one each. */
@@ -85,19 +85,22 @@ export const MARKS = {
   reportDate: "DATE",
   /** The radio set's note, hand-written (0.25.1 D-5). */
   radioNote: "Melmac?",
+  /** The frequency in the radio set's window, one digit a cell: 14.205.0 MHz. */
+  radioFrequency: "142050",
   /** The spray-painted tag on a rough room's wall (0.25.1 D-4). */
   sprayTag: "COWABUNGA!",
   /** The six numbers of the lottery ticket (`curios/office.ts`) and of the wall scribble and the door plate (`decals.ts`), each set on its own (0.25.1 D-2). */
   numbers: ["4", "8", "15", "16", "23", "42"],
 
-  /** The eye panel's badge: two separate fields, not one block, "HAL" on the panel's own dark trim and "9000" on a blue field. */
+  /** The eye panel's badge: two separate fields, not one block, "HAL" on a blue field and "9000" on the badge's black. */
   panelName: ["HAL", "9000"],
   /** The photo console's small wordmark plate, below the screen. */
   deskBadge: "esper",
-  /** The tube bench's two embossed labels, separate marks: the short one on the bottom rail under the tubes, the long one along the strip over the status lights. */
+  /** The tube bench's embossed labels: the first across the window over the lowest tube, the other two one under the other over the window. */
   benchLabels: [
     "SHIELD EYES FROM LIGHT",
-    "DISCONNECT CAPACITOR DRIVE BEFORE OPENING",
+    "DISCONNECT CAPACITOR DRIVE",
+    "BEFORE OPENING",
   ],
   /** The recruitment cabinet's marquee, steady and lit. */
   recruitMarquee: "STARFIGHTER",
@@ -165,6 +168,16 @@ export const MARKS = {
 
   /** The airlock's floor stencils inside its hazard ring (M3 C24). */
   cycleWord: "CYCLE",
+
+  /** The gold chest's crate's stencil, three black lines: the first, the owner beside the number, the warning (0.43.0). */
+  crateSecret: "TOP SECRET",
+  crateOwner: "ARMY INTEL",
+  crateNumber: "9906753",
+  crateWarning: "DO NOT OPEN!",
+  /** The line the snow screen reads when something in its domain changes. */
+  snowLine: "THEY'RE HERE.",
+  /** The flask's stand: the maker's name, cut into two lines at its space (0.43.0). */
+  flaskMaker: "CYBERDYNE SYSTEMS",
 } as const;
 
 /**
@@ -186,6 +199,7 @@ export function wordMarks(word: StencilWord): readonly (readonly string[])[] {
  */
 export const SCREEN_TEXT_KEYS = [
   "handleLines",
+  "snowLine",
 ] as const satisfies readonly (keyof typeof MARKS)[];
 
 /**
@@ -298,3 +312,39 @@ export const HAMMER_RUNES: readonly string[] = [
   "#...#.#...#.#.",
   "#...#.##.#..#.",
 ];
+
+/**
+ * The words of the block map screen (0.43.0, `screens/defrag.ts`), drawn as
+ * plain text on a grid of 40 columns by 16 rows. They are neutral words of
+ * the station's own, each exactly as long as the word that may take its
+ * place, so a swap here moves nothing on the screen. `corner` is the last
+ * line's right end, 16 letters wide: it stays empty until its word is
+ * approved.
+ */
+export const BLOCK_MAP_WORDS = {
+  menu: "Disk Map",
+  help: "Running",
+  status: "Report",
+  legend: "Blocks",
+  cluster: "Section",
+  elapsed: "Runtime:",
+  task: "Sorting all files",
+  used: "Full",
+  unused: "Vacant",
+  read: "Load",
+  write: "Store",
+  bad: "Off",
+  unmovable: "Stays put",
+  drive: "Volume A",
+  reading: "Loading...",
+  writing: "Storing...",
+  corner: "",
+} as const;
+
+/** The block map's letters, each alone in its block: being read, being written, bad, unmovable. */
+export const BLOCK_MAP_LETTERS = {
+  read: "r",
+  write: "W",
+  bad: "B",
+  unmovable: "X",
+} as const;

@@ -501,7 +501,15 @@ export type HeroKind =
   | "slab-walker"
   | "turntable"
   | "camera"
-  | "neon-bike";
+  | "neon-bike"
+  // 0.43.0: the prop round
+  | "snow-screen"
+  | "gold-chest"
+  | "hanging-eye"
+  | "steel-skeleton"
+  | "arm-case"
+  | "sphere-ship"
+  | "recruit-fighter";
 
 /**
  * Where a hero kind stands (H8): flush on one or two hall wall edges
@@ -509,10 +517,11 @@ export type HeroKind =
  * free in the hall's interior band (`band`), centred on a hall corner zone
  * (`corner`), at the hall centre (`centre`, the slab), or free on the
  * hall's floor with a walkway all round it and its front to the hall's
- * centre (`open`, the police box, 2.6e).
+ * centre (`open`, the police box, 2.6e). A kind stood by hand alone (`set`,
+ * the three hangar heroes) has no candidate in the hero pass.
  */
 export type HeroPlacement =
-  "wall" | "backed" | "band" | "corner" | "centre" | "open";
+  "wall" | "backed" | "band" | "corner" | "centre" | "open" | "set";
 
 /**
  * One hero prop. `x` and `y` follow `Decor`'s continuous cell units: the
@@ -628,7 +637,11 @@ export type CurioKind =
   // 0.25.1: the figure, paper and radio slots
   | "penguin-figure"
   | "report-sheets"
-  | "radio-set";
+  | "radio-set"
+  // 0.43.0: the vault and cup slots
+  | "chip-flask"
+  | "foam-can"
+  | "water-cup";
 
 /**
  * One curio (C1): `x` and `y` in `Decor`'s continuous cell units, the
@@ -808,7 +821,7 @@ export interface Decal {
 /**
  * A landing pad on a hangar's floor (M3 C14): a square of cells, `x1` and
  * `y1` exclusive, its own seed, and the hero envelope it keeps for the
- * hangar heroes the pad hero seam stands on it (`withPadHeroes`), `w`
+ * hangar heroes the pad hero seam stands on it (`withHallHeroes`), `w`
  * across, `l` along and `h` up, in metres.
  */
 export interface Pad {

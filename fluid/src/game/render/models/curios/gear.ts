@@ -5,9 +5,10 @@
  * stay in this file, which imports only `common.ts` of the curio batches.
  *
  * Each follows its original's shape closely and copies no name or marking:
- * - The sword's hilt is a long thin metal tube with a flared emitter and
+ * - The sword's hilt is a long thin chrome tube with a flared emitter and
  *   two clip tabs at its top, a small glass eye below them, a flat clamp
- *   band round the upper third carrying a round red button, seven black
+ *   box on the upper third carrying a gold ribbed strip and
+ *   a round red button, a screw on its side, black rings, seven black
  *   grip ribs round the lower half and a bottom cap with a small D-ring
  *   (`hilt`). Lying, it rests in a low dark cradle whose two forks rise to
  *   the curio's top; upright, it stands pommel down in a round dark stand
@@ -15,19 +16,20 @@
  *   own (`bladeMovers`), so it can go in and out. The blade and its rounded
  *   tip are one `lathe`, so the whole blade touches the emitter (the glow
  *   check's host).
- * - The pistol is a grey-white handheld with a darker grip angled down and
- *   back, a short front nozzle with a dark flared tip, a knob on its side,
- *   and a bulbous chamber of glowing green fluid on its top in a grey
- *   collar; a thin strut under the nozzle lets it stand.
- * - The gadget is an asymmetric pink blob on a flat oval base: a lower
- *   mass, a pinched waist wrapped by a mauve band, a top bulb set off the
- *   axis, a knobby stalk, two tendrils with juice-tinted tips hanging off
- *   one side and a small grey handle out of the other (`gadget`); the
- *   cluster is three of them in a loose row.
- * - The meter is a black box on a short grip and a flared foot, with a
- *   faceplate holding a small green readout and two tiny knobs, and two
- *   silver wings hinged near its upper corners, fanned out and up, each
- *   carrying amber lights on its front face.
+ * - The pistol is a flat light grey box that goes over into a round grip
+ *   angled down and back, with three green lenses in a dark recess of its
+ *   slanted front, a tall dome of glowing green fluid upright on its top in
+ *   a round collar, a red display behind that and a black dial at the back
+ *   edge; a small stand under its front holds it level.
+ * - The gadget is a skin-coloured drum standing on its edge in a pale
+ *   cradle on a round foot, red fronds spread like a star out of its
+ *   front, on its top a neck with two pale prongs and a cluster of pink
+ *   balls (`gadget`); the cluster is three of them in a loose row.
+ * - The meter is a black shield-shaped body with bevelled edges on a slim
+ *   grip and a round foot. A hood stands out over its slanted green screen,
+ *   under that sit three small lights, a bar and two red lights, and two
+ *   silver wings curve up and out from its sides, each carrying amber
+ *   lights on its front face.
  *
  * Blinking follows the curio bank rule (C16): the sword's blade (and, in
  * the cradle, its glass eye) and the pistol's chamber are group 0 of the
@@ -50,6 +52,8 @@ import {
   discOutline,
   profileAlong,
   poseKey,
+  propMover,
+  strut,
   surfaces,
   tiltedBar,
   yawed,
@@ -57,7 +61,15 @@ import {
   type Mover,
   type Surfaces,
 } from "../common";
-import { CURIO_BANK, curioHalf, type CurioRecipe } from "./common";
+import {
+  CURIO_BANK,
+  curioHalf,
+  flatFace,
+  smoothLathe,
+  facetTint,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every recipe's main frame: at the origin, facing north (`frameAt([0, 0, 0], 0)`). */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -66,10 +78,14 @@ const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 const QUARTER = Math.PI / 2;
 
 /** The hilt's tube, cap and emitter: a worn brushed silver-grey metal. */
-const HILT_METAL: Rgb = [0.62, 0.62, 0.63];
+const HILT_METAL: Rgb = [0.92, 0.93, 0.96];
 
 /** The hilt's clamp band: a darker steel than the tube. */
-const CLAMP_STEEL: Rgb = [0.45, 0.45, 0.47];
+const CLAMP_STEEL: Rgb = [0.6, 0.61, 0.64];
+
+/** The ribbed strip on the hilt's clamp: a gold, and the gaps in it. */
+const STRIP_GOLD: Rgb = [0.95, 0.72, 0.2];
+const STRIP_GAP: Rgb = [0.35, 0.22, 0.04];
 
 /** The hilt's seven grip ribs: a black plastic. */
 const RIB_BLACK: Rgb = [0.05, 0.05, 0.05];
@@ -95,32 +111,45 @@ const BLADE_BLUE: Rgb = [0.35, 0.6, 1.0];
 /** The green sword's blade (variant 2). */
 const BLADE_GREEN: Rgb = [0.4, 1.0, 0.45];
 
-/** The pistol's body and knob cap: a grey-white plastic. */
-const PISTOL_BODY: Rgb = [0.85, 0.86, 0.84];
+/** The pistol's body, grip and collar: a light grey. */
+const PISTOL_BODY: Rgb = [0.62, 0.63, 0.65];
 
-/** The pistol's grip and the chamber's collar: a dark grey. */
-const PISTOL_GRIP: Rgb = [0.3, 0.31, 0.33];
+/** The recess in the pistol's front, its dial and the frame round its display: a near black. */
+const PISTOL_DARK: Rgb = [0.07, 0.07, 0.08];
 
-/** The pistol's flared nozzle tip: a near black trim. */
-const PISTOL_TRIM: Rgb = [0.12, 0.12, 0.13];
+/** The rims round the pistol's front lenses: a mid grey. */
+const PISTOL_RIM: Rgb = [0.45, 0.46, 0.47];
 
-/** The pistol's side knob: a black plastic. */
-const PISTOL_KNOB: Rgb = [0.08, 0.08, 0.08];
+/** The stand the pistol rests on: a dark grey. */
+const PISTOL_STAND: Rgb = [0.2, 0.2, 0.22];
 
 /** The pistol's chamber: a bright glowing green fluid. */
-const FLUID_GREEN: Rgb = [0.25, 0.95, 0.25];
+const FLUID_GREEN: Rgb = [0.3, 0.95, 0.2];
 
-/** The gadget's body: a soft pink flesh tone. */
-const GADGET_PINK: Rgb = [0.85, 0.55, 0.58];
+/**
+ * The fluid's dark foot in the collar, which breathes with the dome so it
+ * stays the darker one, and the pale shine on the dome's glass.
+ */
+const FLUID_FOOT: Rgb = [0.08, 0.42, 0.06];
+const GLASS_SHINE: Rgb = [0.55, 0.95, 0.45];
 
-/** The gadget's folds, base and waist band: a darker mauve pink. */
-const GADGET_FOLD: Rgb = [0.65, 0.35, 0.4];
+/** The pistol's three front lenses: the fluid's green, steady. */
+const LENS_GREEN: Rgb = [0.22, 0.8, 0.16];
 
-/** The tips of the gadget's tendrils: a pale yellowish juice tint. */
-const GADGET_JUICE: Rgb = [0.88, 0.7, 0.55];
+/** The pistol's display: a steady red. */
+const DISPLAY_RED: Rgb = [0.7, 0.06, 0.04];
 
-/** The gadget's small handle: a plain grey. */
-const GADGET_HANDLE: Rgb = [0.55, 0.55, 0.57];
+/** The gadget's drum and neck: a peach skin tone. */
+export const GADGET_SKIN: Rgb = [0.95, 0.7, 0.54];
+
+/** The fronds on the gadget's front: a wet red. */
+export const GADGET_RED: Rgb = [0.98, 0.1, 0.13];
+
+/** The balls on the gadget's neck: a bright pink. */
+export const GADGET_PINK: Rgb = [0.94, 0.42, 0.52];
+
+/** The gadget's foot, cradle and prongs: a pale cool grey. */
+export const GADGET_GREY: Rgb = [0.74, 0.78, 0.84];
 
 /** The meter's body, display bezel and knobs: a matte black. */
 const METER_BLACK: Rgb = [0.06, 0.06, 0.07];
@@ -129,13 +158,23 @@ const METER_BLACK: Rgb = [0.06, 0.06, 0.07];
 const METER_GRIP: Rgb = [0.18, 0.18, 0.2];
 
 /** The meter's wings and hinge knuckles: a metallic silver. */
-const WING_SILVER: Rgb = [0.6, 0.6, 0.62];
+const WING_SILVER: Rgb = [0.85, 0.86, 0.89];
 
 /** The meter's wing lights: an amber. */
 const WING_AMBER: Rgb = [1.0, 0.6, 0.12];
 
 /** The meter's small readout: a green glow. */
-const READOUT_GREEN: Rgb = [0.1, 0.8, 0.3];
+const READOUT_GREEN: Rgb = [0.08, 0.62, 0.2];
+
+/** The grid over the meter's screen: a near black green. */
+const SCREEN_GRID: Rgb = [0.01, 0.12, 0.04];
+
+/** The three small lights under the screen: amber, red and green. */
+const LAMP_TINTS = [
+  [0.75, 0.42, 0.05],
+  [0.62, 0.03, 0.02],
+  [0.05, 0.6, 0.18],
+] as const satisfies readonly Rgb[];
 
 /**
  * The sword's hilt, in metres, every distance along it (`e`) measured from
@@ -144,8 +183,8 @@ const READOUT_GREEN: Rgb = [0.1, 0.8, 0.3];
  * start, where it steps out from the tube); the two clip tabs past the
  * emitter's rim (how far past, their half width and how far in from the
  * rim they sit); the glass eye (where, its bezel's and centre's radii, how
- * far the centre stands out); the clamp band (from and to, its half
- * section); the red button (radius, how far it stands proud of the clamp);
+ * far the centre stands out); the clamp's box on the tube (from and
+ * to, how far its face stands from the axis, its half width); the red button (where, its radius, how far it stands proud of the clamp);
  * the seven ribs (their start, length, section across the tube and how
  * far they stand proud, each sunk 1 mm into the tube's facets); the bottom
  * cap (length, radius) and the D-ring (radius to the tube's middle and the
@@ -161,7 +200,21 @@ export const HILT = {
   eye: { e: 0.05, bezel: 0.0055, centre: 0.0035, out: 0.0015 },
   clamp: [0.07, 0.11],
   clampHalf: 0.0205,
-  button: { r: 0.004, proud: 0.005 },
+  clampWide: 0.0118,
+  button: { e: 0.0745, r: 0.0035, proud: 0.005 },
+  /** The gold strip on the clamp: from and to, half width, proud, gaps. */
+  strip: { e: [0.0795, 0.1085], half: 0.0085, proud: 0.003, gaps: 6 },
+  /** Black rings round the tube: from and to, all this radius. */
+  rings: {
+    r: 0.0187,
+    at: [
+      [0.0305, 0.035],
+      [0.1105, 0.115],
+      [0.146, 0.153],
+    ],
+  },
+  /** The knurled screw on the tube's side. */
+  screw: { e: 0.0605, r: 0.0062, out: 0.0075 },
   rib: { e0: 0.155, length: 0.092, width: 0.006, proud: 0.004, sink: 0.001 },
   cap: { length: 0.012, r: 0.019 },
   dRing: { radius: 0.0055, tube: 0.0015 },
@@ -198,7 +251,7 @@ export const SWORD = {
  * From the emitter end: the flared emitter (two steps lying, a `lathe`
  * upright) with two small clip tabs past its rim, the glass eye (a bezel
  * disc with its centre standing out of it, facing up when lying and out
- * of the front when upright), the flattened clamp band with the round red
+ * of the front when upright), the clamp's box with the round red
  * button on its outer face (the top when lying, the front upright), the
  * seven black grip ribs spaced evenly round the lower half (lying: each a
  * `profileAlong` of a small rotated rectangle; upright: a box in a
@@ -229,6 +282,70 @@ export function hilt(
   const rc = H.r - H.rib.sink + (H.rib.proud + H.rib.sink) / 2;
   const ribRadial = H.rib.proud + H.rib.sink;
   const ribAngle = (i: number) => QUARTER + (2 * Math.PI * i) / 7;
+  // The details that lie and stand alike: `e` along the hilt, `x` across it
+  // and `o` out of its face (up when lying, forward when upright).
+  const place = (e: number, x: number, o: number): Point =>
+    lying ? [L / 2 - e, x, base + o] : [x, o, base + L - e];
+  const block = (
+    e: readonly [number, number],
+    x: readonly [number, number],
+    o: readonly [number, number],
+    c: Surface,
+  ) => {
+    const p = place(e[0], x[0], o[0]);
+    const q = place(e[1], x[1], o[1]);
+    const lo = (i: 0 | 1 | 2) => Math.min(p[i], q[i]);
+    const hi = (i: 0 | 1 | 2) => Math.max(p[i], q[i]);
+    k.box(lo(0), hi(0), lo(1), hi(1), lo(2), hi(2), c);
+  };
+  for (const [e0, e1] of H.rings.at) {
+    if (lying)
+      k.cylinderAlong(L / 2 - e1, L / 2 - e0, 0, base, H.rings.r, H.sides, rib);
+    else
+      k.cylinder(0, 0, base + L - e1, base + L - e0, H.rings.r, H.sides, rib);
+  }
+  const T = H.strip;
+  const face = ch + T.proud;
+  block(T.e, [-T.half, T.half], [ch - 0.001, face], s.tinted(STRIP_GOLD));
+  const pitch = (T.e[1] - T.e[0]) / (T.gaps + 1);
+  for (let i = 1; i <= T.gaps; i++) {
+    const e = T.e[0] + i * pitch;
+    const line = (x: number, de: number) => place(e + de, x, face + 0.0004);
+    const w = T.half - 0.0012;
+    flatFace(
+      kitAt,
+      [line(-w, -0.0008), line(w, -0.0008), line(w, 0.0008), line(-w, 0.0008)],
+      place(e, 0, 0),
+      facetTint(s, STRIP_GAP),
+    );
+  }
+  const W = H.screw;
+  if (lying) {
+    k.extrude(
+      discOutline(L / 2 - W.e, base, W.r, 8),
+      H.r - 0.002,
+      H.r + W.out,
+      steel,
+    );
+    k.extrude(
+      discOutline(L / 2 - W.e, base, W.r * 0.55, 6),
+      H.r + W.out,
+      H.r + W.out + 0.0015,
+      rib,
+    );
+  } else {
+    const h = base + L - W.e;
+    k.cylinderAlong(H.r - 0.002, H.r + W.out, 0, h, W.r, 8, steel);
+    k.cylinderAlong(
+      H.r + W.out,
+      H.r + W.out + 0.0015,
+      0,
+      h,
+      W.r * 0.55,
+      6,
+      rib,
+    );
+  }
   if (lying) {
     const x = (e: number) => L / 2 - e;
     k.cylinderAlong(
@@ -282,9 +399,9 @@ export function hilt(
       6,
       eye,
     );
-    k.box(x(c1), x(c0), -ch, ch, base - ch, base + ch, steel);
+    k.box(x(c1), x(c0), -H.clampWide, H.clampWide, base, base + ch, steel);
     k.cylinder(
-      x((c0 + c1) / 2),
+      x(H.button.e),
       0,
       base + ch - 0.0005,
       base + ch + H.button.proud,
@@ -373,12 +490,12 @@ export function hilt(
     front + 2 * H.eye.out,
     eye,
   );
-  k.box(-ch, ch, -ch, ch, y(c1), y(c0), steel);
+  k.box(-H.clampWide, H.clampWide, 0, ch, y(c1), y(c0), steel);
   kitAt(yawed(ORIGIN, 0, 0, QUARTER)).cylinderAlong(
     ch - 0.0005,
     ch + H.button.proud,
     0,
-    y((c0 + c1) / 2),
+    y(H.button.e),
     H.button.r,
     6,
     red,
@@ -436,18 +553,12 @@ export function bladeMovers(curio: Curio, index: number, look: Look): Mover[] {
   const k = createKit(b, frameAt([x, curio.h, z], curio.turn));
   blade(k, surfaces(look), curio.variant);
   return [
-    {
-      key: poseKey("curios", index),
-      part: "prop",
-      fixture: -1,
-      mesh: b.build(),
-      axis: [0, 0, 0],
-      travel: 0,
-      pivot: [x, curio.h + BLADE_FOOT, z],
-      rest: 1,
-      swing: 0,
-      bank: bankSlot(CURIO_BANK["light-sword"]),
-    },
+    propMover(
+      poseKey("curios", index),
+      b.build(),
+      [x, curio.h + BLADE_FOOT, z],
+      { bank: bankSlot(CURIO_BANK["light-sword"]) },
+    ),
   ];
 }
 
@@ -492,177 +603,354 @@ const lightSword: CurioRecipe = ({ k, kitAt, s, variant, kind, movers }) => {
 };
 
 /**
- * The pistol's measures, in metres, its long axis along `a` and the
- * nozzle towards `+a`: the body (`a`, half depth, `h`, bevel); the grip
- * (its centre along `a`, its lean from `+a`, length, width and half depth;
- * it is lifted so its lowest corner stands at `h` 0); the front strut
- * (`a`, half depth); the nozzle (`a`, axis height, radius) and its flared
- * tip (`a`, radius); the chamber (its centre along `a`, the collar's
- * radius and tube, and the bulb's profile as `[r, h]` from the body's top
- * up to the curio's top, closed on the axis); the side knob (along `a`,
- * height, radius, how far out; its cap's radius and length).
+ * The pistol's measures, in metres, its long axis along `a` and its front
+ * towards `+a`: the body's `h`; the sections its skin runs through from the
+ * slanted front to the end of the grip (`Section`), so the box goes over
+ * into the round grip in one piece; the recess in the front (how much
+ * smaller than the front it is, how deep); the lenses in it (how far apart
+ * across, their rim's and their own radius); the chamber (its place along
+ * `a`, the collar's profile and the dome's as `[r, h]` from the body's top
+ * up, closed on the axis at the curio's top; the fluid's dark foot and the
+ * shine on the glass, both just outside the dome); the display behind it (its
+ * `a`, half width, frame and how far frame and display stand up); the
+ * ribbed dial at the back edge; the stand (its foot's `a`, half depth and
+ * height, its post's `a` and half depth).
  */
 export const PISTOL = {
-  body: { a: [-0.11, 0.07], hd: 0.035, h: [0.06, 0.12], bevel: 0.008 },
-  grip: { a: -0.075, lean: Math.PI / 3, length: 0.09, width: 0.035, hd: 0.022 },
-  strut: { a: [0.084, 0.094], hd: 0.006 },
-  nozzle: { a: [0.07, 0.11], h: 0.09, r: 0.022 },
-  tip: { a: [0.104, 0.125], r: 0.026 },
+  body: { a: [-0.04, 0.116], hd: 0.036, h: [0.062, 0.098] },
+  skin: [
+    [0.119, 0.08, 0.036, 0.0183, 0.002, -0.17],
+    [-0.04, 0.08, 0.036, 0.018, 0.004, 0],
+    [-0.058, 0.0785, 0.032, 0.0178, 0.008, 0.2],
+    [-0.074, 0.071, 0.022, 0.0165, 0.0085, 0.66],
+    [-0.087, 0.054, 0.0145, 0.0138, 0.0075, 1.05],
+    [-0.098, 0.032, 0.0145, 0.0145, 0.0082, 1.13],
+    [-0.107, 0.014, 0.0135, 0.0135, 0.0078, 1.13],
+    [-0.112, 0.0055, 0.008, 0.008, 0.0045, 1.13],
+  ],
+  recess: { rim: 0.0035, deep: 0.012 },
+  lens: { apart: 0.0212, rim: 0.0102, r: 0.0078 },
   chamber: {
-    a: -0.035,
-    collar: { radius: 0.021, tube: 0.004 },
-    bulb: [
-      [0.018, 0],
-      [0.03, 0.008],
-      [0.035, 0.022],
-      [0.032, 0.036],
-      [0.02, 0.047],
+    a: 0.045,
+    collar: [
+      [0.028, 0],
+      [0.028, 0.005],
+      [0.0255, 0.0085],
+      [0.02, 0.0085],
     ],
+    dome: [
+      [0.0225, 0],
+      [0.0225, 0.049],
+      [0.0205, 0.059],
+      [0.0145, 0.067],
+      [0.0075, 0.071],
+    ],
+    foot: { r: 0.0233, h: 0.014 },
+    shine: { r: 0.0232, at: 0.62, half: 0.09, h: [0.024, 0.049] },
   },
-  knob: { a: -0.07, h: 0.09, r: 0.011, out: 0.008, cap: 0.007, capOut: 0.004 },
+  display: {
+    a: [-0.024, 0.006],
+    hd: 0.023,
+    frame: 0.003,
+    out: [0.001, 0.0025],
+  },
+  dial: { a: -0.06, h: 0.092, r: 0.0115, up: 0.0095, lean: 0.28, ribs: 12 },
+  stand: {
+    foot: [0.04, 0.1],
+    hd: 0.026,
+    h: 0.004,
+    post: [0.066, 0.074],
+    half: 0.012,
+  },
 } as const;
 
 /**
- * The green pistol: the bevelled grey-white body, the darker grip under
- * its rear leaning down and back to the surface, a thin strut from under
- * the nozzle down to the surface so it stands, the short nozzle with its
- * dark flared tip, the black knob on its `+d` side (a cylinder in a
- * `yawed` quarter frame, so it runs along `d`) with a lighter cap, and on
- * the body's top a grey collar holding the bulbous chamber of green fluid
- * that breathes in blink group 0 and is the highest part.
+ * One section of a skin in the plane of `a` and `h`: its middle, its half
+ * width along `d`, its half height, the cut of its corners and how far its
+ * top leans back from upright, in radians.
+ */
+type Section = readonly [
+  a: number,
+  h: number,
+  w: number,
+  t: number,
+  cut: number,
+  lean: number,
+];
+
+/** A section's eight corners, once round. */
+function corners([a, h, w, t, cut, lean]: Section): Point[] {
+  const at = (d: number, up: number): Point => [
+    a - up * Math.sin(lean),
+    d,
+    h + up * Math.cos(lean),
+  ];
+  return [
+    at(w - cut, t),
+    at(w, t - cut),
+    at(w, cut - t),
+    at(w - cut, -t),
+    at(cut - w, -t),
+    at(-w, cut - t),
+    at(-w, t - cut),
+    at(cut - w, t),
+  ];
+}
+
+/**
+ * The skin through `sections`, one after the other: eight faces between
+ * each two, seen from outside, or from within when `hollow`. Its ends stay
+ * open.
+ */
+function skin(
+  kitAt: KitAt,
+  sections: readonly Section[],
+  s: Surface,
+  hollow = false,
+): void {
+  sections.slice(1).forEach((next, i) => {
+    const from = sections[i] ?? next;
+    const [p, q] = [corners(from), corners(next)];
+    const mid: Point = [(from[0] + next[0]) / 2, 0, (from[1] + next[1]) / 2];
+    p.forEach((p0, j) => {
+      const n = (j + 1) % p.length;
+      const [p1, q0, q1] = [p[n] ?? p0, q[j] ?? p0, q[n] ?? p0];
+      const face = [p0, p1, q1, q0];
+      const over = (k: 0 | 1 | 2) =>
+        face.reduce((sum, c) => sum + c[k], 0) / 2 - mid[k];
+      flatFace(kitAt, face, hollow ? [over(0), over(1), over(2)] : mid, s);
+    });
+  });
+}
+
+/**
+ * The green pistol, a toy-like prop of a gadget: a flat light grey box that
+ * goes over into a round grip leaning down and back in one skin, no barrel,
+ * in its slanted front a dark recess with three green lenses side by side,
+ * on its top a tall clear dome of green fluid upright in a round collar,
+ * behind it a red display in a dark frame and at the back edge a black
+ * ribbed dial. A small dark stand under its front holds it level. The dome
+ * breathes in blink group 0 and is the highest part; lenses and display
+ * are steady.
  */
 const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const P = PISTOL;
-  const body = s.tinted(PISTOL_BODY);
-  const grip = s.tinted(PISTOL_GRIP);
-  const [b0, b1] = P.body.h;
-  k.bevelBox(
-    P.body.a[0],
-    P.body.a[1],
-    -P.body.hd,
-    P.body.hd,
-    b0,
-    b1,
-    P.body.bevel,
-    body,
-  );
-  const G = P.grip;
-  const lift =
-    (G.length / 2) * Math.sin(G.lean) + (G.width / 2) * Math.cos(G.lean);
-  k.extrude(tiltedBar(G.a, lift, G.lean, G.length, G.width), -G.hd, G.hd, grip);
-  const N = P.nozzle;
-  k.box(
-    P.strut.a[0],
-    P.strut.a[1],
-    -P.strut.hd,
-    P.strut.hd,
-    0,
-    N.h - N.r + 0.002,
-    grip,
-  );
-  k.cylinderAlong(N.a[0] - 0.002, N.a[1], 0, N.h, N.r, 10, body);
-  k.cylinderAlong(
-    P.tip.a[0],
-    P.tip.a[1],
-    0,
-    N.h,
-    P.tip.r,
-    10,
-    s.tinted(PISTOL_TRIM),
-  );
+  const body = facetTint(s, PISTOL_BODY);
+  const dark = s.tinted(PISTOL_DARK);
+  const b1 = P.body.h[1];
+  skin(kitAt, P.skin, body);
+  const [front, tail] = [P.skin[0], P.skin[P.skin.length - 1] ?? P.skin[0]];
+  const [fa, fh, fw, ft, , lean] = front;
+  flatFace(kitAt, corners(tail), [0, 0, 0.08], body);
+  // The recess: the rim round it, its walls and its floor.
+  const R = P.recess;
+  const mouth: Section = [fa, fh, fw - R.rim, ft - R.rim, 0.001, lean];
+  const floor: Section = [fa - R.deep, fh, fw - R.rim, ft - R.rim, 0.001, lean];
+  const [rim, hole] = [corners(front), corners(mouth)];
+  rim.forEach((p0, j) => {
+    const n = (j + 1) % rim.length;
+    flatFace(
+      kitAt,
+      [p0, rim[n] ?? p0, hole[n] ?? p0, hole[j] ?? p0],
+      [0, 0, fh],
+      body,
+    );
+  });
+  const inner = facetTint(s, PISTOL_DARK);
+  skin(kitAt, [mouth, floor], inner, true);
+  flatFace(kitAt, corners(floor), [0, 0, fh], inner);
+  // The lenses, on the recess's floor and just behind its mouth.
+  const L = P.lens;
+  for (const side of [-1, 0, 1]) {
+    const d = side * L.apart;
+    const back = fa - R.deep - 0.006;
+    k.cylinderAlong(back, fa - 0.007, d, fh, L.rim, 10, s.tinted(PISTOL_RIM));
+    k.cylinderAlong(
+      back + 0.001,
+      fa - 0.0045,
+      d,
+      fh,
+      L.r,
+      10,
+      s.signal(LENS_GREEN),
+    );
+  }
+  // The chamber in its collar.
   const C = P.chamber;
-  k.ring(C.a, 0, b1 + 0.002, C.collar.radius, C.collar.tube, 3, 10, grip, "up");
+  const onTop = ([r, h]: readonly [number, number]) => [r, b1 + h] as const;
+  k.lathe(C.a, 0, C.collar.map(onTop), 16, s.tinted(PISTOL_BODY));
   k.lathe(
     C.a,
     0,
-    [[0, b1], ...C.bulb.map(([r, h]) => [r, b1 + h] as const), [0, top]],
-    10,
+    [[0, b1], ...C.dome.map(onTop), [0, top]],
+    16,
     s.blink(FLUID_GREEN, 0),
   );
-  const K = P.knob;
-  const side = kitAt(yawed(ORIGIN, 0, 0, QUARTER));
-  side.cylinderAlong(
-    P.body.hd - 0.001,
-    P.body.hd + K.out,
-    -K.a,
-    K.h,
-    K.r,
-    8,
-    s.tinted(PISTOL_KNOB),
+  k.cylinder(
+    C.a,
+    0,
+    b1 + 0.004,
+    b1 + C.foot.h,
+    C.foot.r,
+    16,
+    s.blink(FLUID_FOOT, 0),
+    false,
   );
-  side.cylinderAlong(
-    P.body.hd + K.out,
-    P.body.hd + K.out + K.capOut,
-    -K.a,
-    K.h,
-    K.cap,
-    8,
-    body,
+  // The shine: an upright streak on the glass, on either side.
+  for (const side of [0, Math.PI]) {
+    const [t0, t1] = [
+      side + C.shine.at - C.shine.half,
+      side + C.shine.at + C.shine.half,
+    ];
+    const on = (t: number): readonly [number, number] => [
+      C.shine.r * Math.sin(t),
+      C.shine.r * Math.cos(t),
+    ];
+    const [[x0, y0], [x1, y1]] = [on(t0), on(t1)];
+    const streak = kitAt({
+      origin: [ORIGIN.along[0] * (C.a + x0), 0, ORIGIN.inward[2] * y0],
+      along: [ORIGIN.along[0] * (x1 - x0), 0, ORIGIN.inward[2] * (y1 - y0)],
+      inward: [
+        (ORIGIN.along[0] * (x0 + x1)) / 2 / C.shine.r,
+        0,
+        (ORIGIN.inward[2] * (y0 + y1)) / 2 / C.shine.r,
+      ],
+    });
+    streak.box(
+      0,
+      1,
+      -0.0015,
+      0.0003,
+      b1 + C.shine.h[0],
+      b1 + C.shine.h[1],
+      s.signal(GLASS_SHINE),
+    );
+  }
+  // The display, in its frame.
+  const D = P.display;
+  const [a0, a1] = D.a;
+  const f = D.frame;
+  k.box(a0, a1, -D.hd, D.hd, b1 - 0.002, b1 + D.out[0], dark);
+  k.box(
+    a0 + f,
+    a1 - f,
+    f - D.hd,
+    D.hd - f,
+    b1 - 0.001,
+    b1 + D.out[1],
+    s.signal(DISPLAY_RED),
+  );
+  // The dial, leaning back with the edge it sits on, ribbed round its side.
+  const K = P.dial;
+  const dial = kitAt({
+    origin: [ORIGIN.along[0] * K.a, K.h, ORIGIN.along[2] * K.a],
+    along: [ORIGIN.along[0], K.lean, ORIGIN.along[2]],
+    inward: ORIGIN.inward,
+  });
+  dial.cylinder(0, 0, 0, K.up, K.r - 0.0015, K.ribs, dark);
+  for (let i = 0; i < K.ribs / 2; i++) {
+    const t = (Math.PI * i) / (K.ribs / 2);
+    const [x, y] = [Math.cos(t) * K.r, Math.sin(t) * K.r];
+    for (const side of [-1, 1])
+      dial.cylinder(side * x, side * y, 0, K.up - 0.0015, 0.0018, 3, dark);
+  }
+  // The stand: a foot and a slim post up into the body.
+  const S = P.stand;
+  const stand = s.tinted(PISTOL_STAND);
+  k.box(S.foot[0], S.foot[1], -S.hd, S.hd, 0, S.h, stand);
+  k.box(
+    S.post[0],
+    S.post[1],
+    -S.half,
+    S.half,
+    S.h - 0.001,
+    P.body.h[0] + 0.004,
+    stand,
   );
 };
 
 /**
- * One gadget's measures at scale 1, in metres, centred on its base: the
- * flat oval base (the half length of its middle box, its half width,
- * which is also the end cylinders' radius, and its height); the lower
- * mass and pinched waist as one profile `[r, h]` from the base's top; the
- * mauve band round the waist (height, radius to its tube's middle, tube);
- * the top bulb (its offset along `a` off the base's axis, its foot `h0`,
- * its profile); the stalk (its foot and radius there; its tip is the
- * curio's top); the knobs (`[a, d, h0, h1, r]`, `a` from the base's
- * axis); the two tendrils (`[root a, root h, tip a, tip h, d]`, their tip
- * share in juice, width and half thickness); and the handle (`a` range,
- * axis height, radius).
+ * One gadget's measures at scale 1, in metres, centred on its foot: the
+ * drum standing on its edge (its middle's height, radius and `d` range);
+ * the cradle round its lower side (radii, `d` range, how far it reaches
+ * round from straight down, in radians); the foot's radius; the neck
+ * (radius and `h` range); the balls (their radius and how the rings of
+ * them lie round the neck: how many, how far off its axis, how high); the
+ * fronds (their thickness); the prongs' thickness and their three points
+ * on the `+a` side.
  */
 export const GADGET = {
-  base: { half: 0.02, hd: 0.03, h: 0.015 },
-  lower: [
-    [0, 0.015],
-    [0.036, 0.015],
-    [0.05, 0.04],
-    [0.047, 0.07],
-    [0.034, 0.091],
-    [0.025, 0.1],
-    [0.025, 0.12],
-    [0, 0.12],
-  ],
-  band: { h: 0.11, radius: 0.025, tube: 0.006 },
-  bulb: {
-    a: 0.01,
-    h0: 0.12,
-    profile: [
-      [0, 0.12],
-      [0.032, 0.124],
-      [0.045, 0.148],
-      [0.04, 0.178],
-      [0.02, 0.197],
-      [0, 0.2],
+  drum: { h: 0.083, r: 0.054, d: [-0.03, 0.0275] },
+  cradle: { r: [0.052, 0.0578], d: [-0.026, 0.0295], half: 1.12 },
+  foot: { r: 0.0495, neck: 0.011, h: 0.0285 },
+  neck: { r: 0.0115, h: [0.13, 0.185] },
+  ball: 0.0168,
+  frond: 0.0056,
+  prong: {
+    width: 0.0038,
+    points: [
+      [0.009, -0.014, 0.134],
+      [0.026, -0.014, 0.153],
+      [0.02, 0.016, 0.157],
     ],
   },
-  stalk: { h0: 0.195, r: 0.01 },
-  knobs: [
-    [0.009, 0.003, 0.2, 0.207, 0.0045],
-    [0.005, -0.005, 0.212, 0.218, 0.004],
-    [-0.012, 0.02, 0.183, 0.192, 0.005],
-  ],
-  tendrils: [
-    [-0.03, 0.162, -0.055, 0.12, -0.012],
-    [-0.03, 0.15, -0.05, 0.118, 0.012],
-  ],
-  tendril: { juice: 0.28, width: 0.006, hd: 0.003 },
-  handle: { a: [0.04, 0.058], h: 0.05, r: 0.007 },
 } as const;
 
 /**
- * One pink gadget at `(a, d)`, scaled by `scale` in every dimension and,
- * with `flip`, turned half round (its tendrils to `+a`), up to `top` at
- * scale 1: the flat oval base (a box with two end cylinders), the lower
- * mass and pinched waist (one `lathe`), the mauve band round the waist,
- * the top bulb set off the axis, the thin knobby stalk up to the top, the
- * two tendrils hanging off one side with juice-tinted tips (each an
- * `extrude`d `tiltedBar`, rooted inside the bulb), and the small grey
- * handle out of the lower mass's other side.
+ * The fronds of a gadget: `[turn, out, length]`, the way each points on
+ * the drum's front (0 to `+a`, a quarter turn up), how far it leans off
+ * the front, both in degrees, and its length in metres.
+ */
+const FRONDS = [
+  [92, 24, 0.043],
+  [52, 26, 0.045],
+  [18, 22, 0.044],
+  [-14, 28, 0.043],
+  [-48, 20, 0.047],
+  [-88, 24, 0.043],
+  [-146, 26, 0.041],
+  [152, 30, 0.036],
+  [116, 42, 0.036],
+  [70, 48, 0.037],
+  [-32, 46, 0.036],
+  [-108, 46, 0.034],
+] as const;
+
+/**
+ * How finely a gadget is built: the one alone in full, the three of the
+ * cluster coarser, so that they stay under the budget together.
+ */
+const GADGET_FINE = {
+  sides: 24,
+  arc: 9,
+  foot: 18,
+  fronds: 12,
+  ball: { sides: 8, bands: 5 },
+  rings: [
+    [5, 0.0195, 0.2],
+    [5, 0.0185, 0.1785],
+  ],
+} as const;
+const GADGET_COARSE = {
+  sides: 14,
+  arc: 5,
+  foot: 8,
+  fronds: 7,
+  ball: { sides: 6, bands: 3 },
+  rings: [
+    [4, 0.0185, 0.2],
+    [4, 0.0185, 0.1785],
+  ],
+} as const;
+
+/**
+ * One gadget at `(a, d)`, scaled by `scale` in every dimension and turned
+ * by `turn`, up to `top` at scale 1: a pale round foot that rises to a
+ * cradle, in it a skin-coloured drum standing on its edge, red fronds
+ * spread like a star out of the middle of its front, on its top a neck
+ * with two pale prongs at its foot, and round the neck's end a cluster of
+ * pink balls, the topmost reaching the top.
  */
 function gadget(
   kitAt: KitAt,
@@ -670,88 +958,157 @@ function gadget(
   a: number,
   d: number,
   scale: number,
-  flip: boolean,
+  turn: number,
   top: number,
+  fine: boolean,
 ): void {
   const G = GADGET;
-  const k = kitAt(yawed(ORIGIN, a, d, flip ? Math.PI : 0));
+  const Q = fine ? GADGET_FINE : GADGET_COARSE;
+  const own = yawed(ORIGIN, a, d, turn);
+  const k = kitAt(own);
   const z = (x: number) => x * scale;
-  const pink = s.tinted(GADGET_PINK);
-  const fold = s.tinted(GADGET_FOLD);
-  const B = G.base;
-  k.box(z(-B.half), z(B.half), z(-B.hd), z(B.hd), 0, z(B.h), fold);
-  for (const end of [-1, 1])
-    k.cylinder(z(end * B.half), 0, 0, z(B.h), z(B.hd), 6, fold);
+  const skinTone = s.tinted(GADGET_SKIN);
+  const red = s.tinted(GADGET_RED);
+  const pink = facetTint(s, GADGET_PINK);
+  const grey = s.tinted(GADGET_GREY);
+  // The foot, a flat cone hollowed towards its neck.
+  const F = G.foot;
+  const foot: readonly (readonly [number, number])[] = fine
+    ? [
+        [0, 0],
+        [F.r, 0],
+        [F.r, 0.003],
+        [0.03, 0.0105],
+        [0.016, 0.018],
+        [F.neck, F.h],
+      ]
+    : [
+        [0, 0],
+        [F.r, 0],
+        [F.r, 0.003],
+        [F.neck, F.h],
+      ];
   k.lathe(
     0,
     0,
-    G.lower.map(([r, h]) => [z(r), z(h)] as const),
-    8,
-    pink,
+    foot.map(([r, h]) => [z(r), z(h)] as const),
+    Q.foot,
+    grey,
   );
-  k.ring(0, 0, z(G.band.h), z(G.band.radius), z(G.band.tube), 3, 8, fold, "up");
-  const U = G.bulb;
-  k.lathe(
-    z(U.a),
-    0,
-    U.profile.map(([r, h]) => [z(r), z(h)] as const),
-    8,
-    pink,
+  // The cradle, an open band under the drum.
+  const D = G.drum;
+  const C = G.cradle;
+  const arc = (r: number) =>
+    Array.from({ length: Q.arc + 1 }, (_, i): [number, number] => {
+      const t = -Math.PI / 2 + C.half * ((2 * i) / Q.arc - 1);
+      return [z(r * Math.cos(t)), z(D.h + r * Math.sin(t))];
+    });
+  k.extrude(
+    [...arc(C.r[1]), ...arc(C.r[0]).reverse()],
+    z(C.d[0]),
+    z(C.d[1]),
+    grey,
   );
-  k.lathe(
-    z(U.a),
-    0,
-    [
-      [0, z(G.stalk.h0)],
-      [z(G.stalk.r), z(G.stalk.h0)],
-      [0, z(top)],
-    ],
-    6,
-    pink,
+  // The drum, round the way the gadget faces; the one alone has its front
+  // edge set in.
+  const [d0, d1] = D.d;
+  const lip = fine ? 0.0025 : 0;
+  const drum = kitAt(yawed(own, 0, 0, QUARTER));
+  const tube = (from: number, to: number, radius: number) => {
+    drum.cylinderAlong(z(from), z(to), 0, z(D.h), z(radius), Q.sides, skinTone);
+  };
+  tube(d0, d1 - lip, D.r);
+  // Its front is a face of its own, which the plates' seams stay off: a
+  // round step on the one alone, on the others no more than the face.
+  k.extrude(
+    discOutline(0, z(D.h), z(D.r - lip), Q.sides),
+    z(d1 + (fine ? -lip - 0.001 : 0.0008)),
+    z(d1 + (fine ? 0 : 0.0008)),
+    skinTone,
   );
-  for (const [ka, kd, h0, h1, r] of G.knobs)
-    k.cylinder(z(U.a + ka), z(kd), z(h0), z(h1), z(r), 5, fold);
-  const T = G.tendril;
-  for (const [ra, rh, ta, th, td] of G.tendrils) {
-    const ang = Math.atan2(th - rh, ta - ra);
-    const cut = 1 - T.juice;
-    const [ma, mh] = [ra + (ta - ra) * cut, rh + (th - rh) * cut];
-    const bar = (x0: number, y0: number, x1: number, y1: number) =>
-      tiltedBar(
-        z((x0 + x1) / 2),
-        z((y0 + y1) / 2),
-        ang,
-        z(Math.hypot(x1 - x0, y1 - y0)),
-        z(T.width),
-      );
-    k.extrude(bar(ra, rh, ma, mh), z(td - T.hd), z(td + T.hd), pink);
-    k.extrude(
-      bar(ma, mh, ta, th),
-      z(td - T.hd),
-      z(td + T.hd),
-      s.tinted(GADGET_JUICE),
+  // The fronds, each a finger in the upright plane it points in.
+  const w = z(G.frond);
+  for (const [deg, lean, length] of FRONDS.slice(0, Q.fronds)) {
+    const [t, g] = [(deg * Math.PI) / 180, (lean * Math.PI) / 180];
+    const [side, out] = [Math.cos(g) * Math.cos(t), Math.sin(g)];
+    const run = Math.hypot(side, out);
+    const rise = Math.cos(g) * Math.sin(t);
+    // `e` along the finger, `v` across it.
+    const at = (e: number, v: number): [number, number] => [
+      run * z(length) * e - rise * w * v,
+      z(D.h) + rise * z(length) * e + run * w * v,
+    ];
+    const outline = fine
+      ? [
+          at(0, -0.35),
+          at(0.75, -0.5),
+          at(1, -0.2),
+          at(1, 0.2),
+          at(0.75, 0.5),
+          at(0, 0.35),
+        ]
+      : [at(0, -0.4), at(1, -0.4), at(1, 0.4), at(0, 0.4)];
+    kitAt(yawed(own, 0, z(d1 - 0.002), Math.atan2(out, side))).extrude(
+      outline,
+      -w / 2,
+      w / 2,
+      red,
     );
   }
-  const Hd = G.handle;
-  k.cylinderAlong(
-    z(Hd.a[0]),
-    z(Hd.a[1]),
+  // The neck and the prongs at its foot.
+  const N = G.neck;
+  k.cylinder(
     0,
-    z(Hd.h),
-    z(Hd.r),
-    6,
-    s.tinted(GADGET_HANDLE),
+    0,
+    z(N.h[0]),
+    z(N.h[1]),
+    z(N.r),
+    fine ? 12 : 5,
+    skinTone,
+    false,
   );
+  const P = G.prong;
+  for (const side of [-1, 1]) {
+    const [p0, p1, p2] = P.points.map(
+      ([x, y, h]) => [side * z(x), z(y), z(h)] as const,
+    );
+    if (!p0 || !p1 || !p2) continue;
+    if (fine) strut(kitAt, own, p0, p1, z(P.width), grey);
+    strut(kitAt, own, fine ? p1 : p0, p2, z(P.width), grey);
+  }
+  // The balls: one on top, the others in rings round the neck's end.
+  const B = Q.ball;
+  const ball = (x: number, y: number, h: number) => {
+    const profile = Array.from(
+      { length: B.bands + 1 },
+      (_, i): [number, number] => {
+        const t = -Math.PI / 2 + (Math.PI * i) / B.bands;
+        const pole = i === 0 || i === B.bands;
+        return [
+          pole ? 0 : z(G.ball * Math.cos(t)),
+          z(h + G.ball * Math.sin(t)),
+        ];
+      },
+    );
+    smoothLathe(kitAt, z(x), z(y), profile, B.sides, pink, 0, 1, own);
+  };
+  ball(0, 0, top - G.ball);
+  Q.rings.forEach(([n, r, h], ring) => {
+    for (let i = 0; i < n; i++) {
+      const t = (2 * Math.PI * (i + ring / 2)) / n + 0.35;
+      ball(r * Math.cos(t), r * Math.sin(t), h + (i % 2 ? 0.0025 : -0.0015));
+    }
+  });
 }
 
 /**
- * The cluster's three gadgets: `[a, d, scale, flip]`, a loose row whose
+ * The cluster's three gadgets: `[a, d, scale, turn]`, a loose row whose
  * first, at scale 1, reaches the curio's top.
  */
 const CLUSTER = [
-  [-0.12, 0.02, 1, false],
-  [0, -0.02, 0.85, true],
-  [0.12, 0.02, 0.95, false],
+  [-0.12, 0.004, 1, 0.12],
+  [0, -0.02, 0.86, -0.2],
+  [0.12, 0.008, 0.94, -0.12],
 ] as const;
 
 /**
@@ -761,73 +1118,84 @@ const CLUSTER = [
 const pinkGadget: CurioRecipe = ({ kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   if (variant === 0) {
-    gadget(kitAt, s, 0, 0, 1, false, top);
+    gadget(kitAt, s, 0, 0, 1, 0, top, true);
     return;
   }
-  for (const [a, d, scale, flip] of CLUSTER)
-    gadget(kitAt, s, a, d, scale, flip, top);
+  for (const [a, d, scale, turn] of CLUSTER)
+    gadget(kitAt, s, a, d, scale, turn, top, false);
 };
 
 /**
- * The meter's measures, in metres: the body (half width, `d`, `h`, bevel),
- * the grip (half width, half depth, `h`), the foot plate (half width, half
- * depth, height); on the front, the faceplate (half width, `d`, `h`), the
- * display's bezel and readout (half widths, their `d` and `h`) and the two
- * knobs (`a` either side, height, radius, how far out); the wings (their
- * hinge's `a` either side at the body's side, the knuckle's radius and
- * half length along `d`, the fan angle up from `a`, length, width and half
- * thickness) and the lights (side, how far they stand proud of the wing's
- * front face, and their distances from the hinge, root to tip, the same
- * on both wings, so the two rows mirror each other). The light at place
- * `i` from the root takes chase group `i` on both wings, so the chase
- * bank lights each pair in turn from the hinge out and up to the tips and
- * holds its dark beat on the groups beyond the last light.
- *
- * The hinge's height is not in the table: it is set so the wings' upper
- * edge ends exactly at the curio's top (`wingHinge`).
+ * The meter's measures, in metres. The body is a shield: `body` is its
+ * outline as `[a, h]`, right half, from the bottom up, and `depth` how far
+ * its straight sides reach, its bevels and its face (shrunk by `bevel`).
+ * The hood is a wedge that stands out over the slanted screen, as `[d, h]`
+ * points; the screen's grid counts lines across and up. Under it stand
+ * three small lights, a bar and two red lights. The wings are arcs: where
+ * they leave the body (`a`, their hinge's height follows from the top, see
+ * `wingHinge`), the way they start and end (angles up from `a`), their
+ * radius, half width and half thickness, and how many pieces make one. The
+ * lights sit on the wing's front at fractions of its arc, root to tip, the
+ * same on both wings, so the two rows mirror each other. The light at place
+ * `i` from the root takes chase group `i` on both wings, so the chase bank
+ * lights each pair in turn from the hinge out and up to the tips and holds
+ * its dark beat on the groups beyond the last light.
  */
 export const METER = {
-  body: { hw: 0.04, d: [-0.035, 0.035], h: [0.11, 0.24], bevel: 0.006 },
-  grip: { hw: 0.02, hd: 0.022, h: [0.012, 0.11] },
-  foot: { hw: 0.035, hd: 0.03, h: 0.012 },
-  face: { hw: 0.032, d: [0.035, 0.039], h: [0.128, 0.228] },
-  bezel: { hw: 0.022, d: [0.039, 0.041], h: [0.172, 0.212] },
-  readout: { hw: 0.017, d: [0.041, 0.0425], h: [0.177, 0.207] },
-  knob: { a: 0.013, h: 0.148, r: 0.005, out: 0.007 },
+  body: [
+    [0.021, 0.098],
+    [0.034, 0.126],
+    [0.0395, 0.165],
+    [0.0395, 0.222],
+    [0.029, 0.258],
+    [0.015, 0.266],
+  ],
+  depth: { side: 0.022, face: 0.032, bevel: 0.007 },
+  hood: {
+    hw: 0.0215,
+    side: [
+      [0.031, 0.186],
+      [0.035, 0.186],
+      [0.0475, 0.226],
+      [0.0475, 0.234],
+      [0.031, 0.246],
+    ],
+  },
+  screen: { hw: 0.0175, from: 0.08, to: 0.94, lines: 4 },
+  lamps: { h: [0.1725, 0.1785], a: [-0.0125, 0, 0.0125], hw: 0.0042 },
+  bar: { h: 0.161, hw: 0.013, r: 0.0036 },
+  reds: { h: [0.1325, 0.1385], a: [-0.0095, 0.0095], hw: 0.004 },
+  grip: { hw: 0.0165, hd: 0.0175, h: [0.008, 0.108] },
+  foot: { r: 0.034, h: 0.01 },
   wing: {
-    a: 0.04,
-    knuckle: { r: 0.008, hd: 0.012 },
-    angle: (40 * Math.PI) / 180,
-    length: 0.13,
-    width: 0.018,
-    hd: 0.006,
+    a: 0.036,
+    from: (60 * Math.PI) / 180,
+    to: (4 * Math.PI) / 180,
+    radius: 0.146,
+    half: 0.0085,
+    hd: 0.005,
+    steps: 7,
   },
-  light: {
-    side: 0.012,
-    proud: 0.005,
-    at: [0.032, 0.058, 0.084, 0.11],
-  },
+  light: { side: 0.0095, proud: 0.004, at: [0.28, 0.5, 0.72, 0.94] },
 } as const;
 
 /**
- * The height of the wings' hinges for a meter `top` tall: so low under
- * the body's upper corners that a wing fanned out and up at
- * `METER.wing.angle` ends with its upper edge exactly at `top`.
+ * The height of the wings' hinges for a meter `top` tall: so low that the
+ * tip's upper edge ends exactly at `top`.
  */
 function wingHinge(top: number): number {
-  const W = METER.wing;
-  return top - W.length * Math.sin(W.angle) - (W.width / 2) * Math.cos(W.angle);
+  const { from, to, radius, half } = METER.wing;
+  return top - (radius + half) * Math.cos(to) + radius * Math.cos(from);
 }
 
 /**
- * The winged meter: the black body on its short grip and flared foot
- * plate, the dark faceplate on its front with the display (a black bezel
- * and the green readout, a steady `s.signal`) and two tiny knobs, and the
- * two silver wings, each on a hinge knuckle at the body's side near its
- * upper corner, fanned out and up. The eight amber lights stand on the
- * wings' front faces, rotated with them, four on each wing at the same
- * distances from the hinge, and each takes the chase group of its place
- * from the root, so the light climbs both wings at once.
+ * The winged meter: the black shield of a body with bevelled edges on a
+ * slim grip and a round foot, on its front the hood over the slanted green
+ * screen, three small lights, a bar and two red lights, all steady, and the
+ * two silver wings, which leave the body's sides and curve up and out. The
+ * eight amber lights stand on the wings' front faces, four on each wing at
+ * the same places, and each takes the chase group of its place from the
+ * root, so the light climbs both wings at once.
  */
 const wingMeter: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
@@ -835,83 +1203,148 @@ const wingMeter: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const black = s.tinted(METER_BLACK);
   const dark = s.tinted(METER_GRIP);
   const silver = s.tinted(WING_SILVER, LAYER.metal);
-  k.box(-M.foot.hw, M.foot.hw, -M.foot.hd, M.foot.hd, 0, M.foot.h, dark);
-  k.box(
-    -M.grip.hw,
-    M.grip.hw,
-    -M.grip.hd,
-    M.grip.hd,
-    M.grip.h[0],
-    M.grip.h[1],
-    dark,
-  );
-  const [bd0, bd1] = M.body.d;
-  k.bevelBox(
-    -M.body.hw,
-    M.body.hw,
-    bd0,
-    bd1,
-    M.body.h[0],
-    M.body.h[1],
-    M.body.bevel,
-    black,
-  );
-  k.box(
-    -M.face.hw,
-    M.face.hw,
-    M.face.d[0] - 0.001,
-    M.face.d[1],
-    M.face.h[0],
-    M.face.h[1],
-    dark,
-  );
-  k.box(
-    -M.bezel.hw,
-    M.bezel.hw,
-    M.bezel.d[0],
-    M.bezel.d[1],
-    M.bezel.h[0],
-    M.bezel.h[1],
-    black,
-  );
-  const R = M.readout;
-  k.box(-R.hw, R.hw, R.d[0], R.d[1], R.h[0], R.h[1], s.signal(READOUT_GREEN));
-  const side = kitAt(yawed(ORIGIN, 0, 0, QUARTER));
-  for (const a of [-M.knob.a, M.knob.a])
-    side.cylinderAlong(
-      M.face.d[1] - 0.0005,
-      M.face.d[1] + M.knob.out,
-      -a,
-      M.knob.h,
-      M.knob.r,
-      6,
-      black,
+  // The body: its straight sides, then a bevel to its face and to its back.
+  const outline = [
+    ...M.body,
+    ...[...M.body].reverse().map(([a, h]) => [-a, h] as const),
+  ];
+  const D = M.depth;
+  k.extrude(outline, -D.side, D.side, black);
+  const mid = 0.182;
+  const shrunk = outline.map(([a, h]): readonly [number, number] => {
+    const r = Math.hypot(a, h - mid);
+    const f = (r - D.bevel) / r;
+    return [a * f, mid + (h - mid) * f];
+  });
+  const skin = facetTint(s, METER_BLACK);
+  const edge = facetTint(s, METER_GRIP);
+  for (const dir of [-1, 1]) {
+    outline.forEach((p, i) => {
+      const j = (i + 1) % outline.length;
+      const q = outline[j] ?? p;
+      const [u, v] = [shrunk[i] ?? p, shrunk[j] ?? q];
+      flatFace(
+        kitAt,
+        [
+          [p[0], dir * D.side, p[1]],
+          [q[0], dir * D.side, q[1]],
+          [v[0], dir * D.face, v[1]],
+          [u[0], dir * D.face, u[1]],
+        ],
+        [0, 0, mid],
+        edge,
+      );
+    });
+    flatFace(
+      kitAt,
+      shrunk.map(([a, h]): Point => [a, dir * D.face, h]),
+      [0, 0, mid],
+      skin,
     );
+  }
+  // The hood, its slanted front the screen with a fine dark grid.
+  const H = M.hood;
+  profileAlong(kitAt, ORIGIN, H.side, -H.hw, H.hw, dark);
+  const [, foot, brow] = H.side;
+  const S = M.screen;
+  const slope = (a: number, f: number, out: number): Point => [
+    a,
+    foot[0] + (brow[0] - foot[0]) * f + out,
+    foot[1] + (brow[1] - foot[1]) * f,
+  ];
+  const onSlope = (
+    a0: number,
+    a1: number,
+    f0: number,
+    f1: number,
+    out: number,
+    c: Surface,
+  ) => {
+    flatFace(
+      kitAt,
+      [
+        slope(a0, f0, out),
+        slope(a1, f0, out),
+        slope(a1, f1, out),
+        slope(a0, f1, out),
+      ],
+      [0, 0, 0.2],
+      c,
+    );
+  };
+  onSlope(-S.hw, S.hw, S.from, S.to, 0.0008, s.signal(READOUT_GREEN));
+  for (let i = 1; i < S.lines; i++) {
+    const a = -S.hw + (i * 2 * S.hw) / S.lines;
+    const f = S.from + (i * (S.to - S.from)) / S.lines;
+    const line = facetTint(s, SCREEN_GRID);
+    onSlope(a - 0.0006, a + 0.0006, S.from, S.to, 0.0014, line);
+    onSlope(-S.hw, S.hw, f - 0.013, f + 0.013, 0.0014, line);
+  }
+  // The small lights, the bar on its two posts, and the red pair.
+  const f = D.face;
+  LAMP_TINTS.forEach((c, i) => {
+    const a = M.lamps.a[i] ?? 0;
+    const [h0, h1] = M.lamps.h;
+    k.box(a - M.lamps.hw, a + M.lamps.hw, f, f + 0.0025, h0, h1, s.signal(c));
+  });
+  for (const a of M.reds.a) {
+    const [h0, h1] = M.reds.h;
+    k.box(
+      a - M.reds.hw,
+      a + M.reds.hw,
+      f,
+      f + 0.0025,
+      h0,
+      h1,
+      s.signal(LAMP_TINTS[1]),
+    );
+    k.panel(a - 0.003, a + 0.003, f + 0.0012, h0 - 0.007, h0 - 0.004, silver);
+  }
+  const B = M.bar;
+  k.cylinderAlong(-B.hw, B.hw, f + 0.0045, B.h, B.r, 8, silver);
+  for (const a of [-B.hw + 0.003, B.hw - 0.003])
+    k.box(a - 0.002, a + 0.002, f, f + 0.004, B.h - 0.0025, B.h + 0.0025, dark);
+  // The grip with two silver screws at its top, and the round foot.
+  const G = M.grip;
+  k.bevelBox(-G.hw, G.hw, -G.hd, G.hd, G.h[0], G.h[1], 0.005, dark);
+  for (const a of [-0.007, 0.007])
+    k.extrude(
+      discOutline(a, G.h[1] - 0.018, 0.0028, 6),
+      G.hd,
+      G.hd + 0.0015,
+      silver,
+    );
+  k.cylinder(0, 0, 0, M.foot.h, M.foot.r, 12, black);
+  // The wings.
   const W = M.wing;
   const hinge = wingHinge(top);
   const L = M.light;
+  const turn = (t: number) => W.from + (W.to - W.from) * t;
   for (const dir of [-1, 1]) {
-    const ha = dir * W.a;
-    side.cylinderAlong(
-      -W.knuckle.hd,
-      W.knuckle.hd,
-      -ha,
-      hinge,
-      W.knuckle.r,
-      8,
+    // `off` across the wing from its middle line, up and in positive.
+    const at = (t: number, off: number): [number, number] => [
+      dir *
+        (W.a +
+          W.radius * Math.sin(W.from) -
+          (W.radius + off) * Math.sin(turn(t))),
+      hinge +
+        (W.radius + off) * Math.cos(turn(t)) -
+        W.radius * Math.cos(W.from),
+    ];
+    const steps = Array.from({ length: W.steps + 1 }, (_, i) => i / W.steps);
+    k.extrude(
+      [
+        ...steps.map((t) => at(t, W.half)),
+        ...[...steps].reverse().map((t) => at(t, -W.half)),
+      ],
+      -W.hd,
+      W.hd,
       silver,
     );
-    const ang = dir < 0 ? Math.PI - W.angle : W.angle;
-    const along = (t: number): [number, number] => [
-      ha + t * Math.cos(ang),
-      hinge + t * Math.sin(ang),
-    ];
-    const [ca, ch] = along(W.length / 2);
-    k.extrude(tiltedBar(ca, ch, ang, W.length, W.width), -W.hd, W.hd, silver);
     L.at.forEach((t, i) => {
-      const [la, lh] = along(t);
+      const [la, lh] = at(t, 0);
       k.extrude(
-        tiltedBar(la, lh, ang, L.side, L.side),
+        tiltedBar(la, lh, dir * turn(t), L.side, L.side),
         W.hd,
         W.hd + L.proud,
         s.blink(WING_AMBER, i),

@@ -46,8 +46,9 @@
  * workbench's lower shelf.
  *
  * `heroHallRoom` (H15) is the gallery's second hand-built room, for the
- * `?hall=heroes` dev route: one of every hero kind and variant, hand-placed
- * in a 23 by 24 hall with no fixture but the placard, four round tables
+ * `?hall=heroes` dev route: one of every hero kind and variant but the
+ * hangar's own (`HANGAR_HERO_KINDS`, which `cannedHangarRoom` shows), hand-placed
+ * in a 23 by 24 hall with no fixture but the placard, five round tables
  * and a lab island that carry the curios, and no props, so nothing
  * competes with a hero for a screenshot. It holds one of every curio kind
  * and variant, hand-placed on the hero, round-table and island surfaces
@@ -84,13 +85,20 @@ import {
 } from "./curios";
 import type { AirlockInput } from "./airlock";
 import type { BridgeInput } from "./bridge";
-import type { DeckInput, DeckRow } from "./deck";
+import {
+  generateDeck,
+  screenAt,
+  withDeckHeroes,
+  type DeckInput,
+  type DeckRow,
+} from "./deck";
 import { bayNumber, deckNumber } from "./decals";
 import { PROP_ORDER } from "./dress";
 import { plainFinish } from "./finish";
 import { FOOTPRINTS, PIPE_HALF } from "./footprints";
 import { MACHINE_KINDS, NOT_FOUND, NO_ROUTE, scaffoldFor } from "./generate";
-import { faceCentre, HERO_ORDER } from "./heroes";
+import { padHeroes, withHallHeroes } from "./hangar";
+import { faceCentre, HANGAR_HERO_KINDS, HERO_ORDER } from "./heroes";
 import {
   createSlotPool,
   planLayout,
@@ -501,6 +509,31 @@ export const CANNED_HANGAR: DeckInput = {
   truncated: false,
 };
 
+/**
+ * Section `section` of the canned deck as the gallery shows it: the deck
+ * `generateDeck` builds, with the snow screen of a root deck stood in it.
+ * `CANNED_DECK` is a folder's deck, which never draws one.
+ */
+export function cannedDeckRoom(section: number): RoomSpec {
+  const room = generateDeck(CANNED_DECK, section);
+  const screen = screenAt(room, 0);
+  if (screen.length === 0) throw new Error("canned deck: no free wall edge");
+  return withDeckHeroes(room, screen);
+}
+
+/**
+ * The canned hangar as the gallery shows it: the hangar `generateDeck`
+ * builds, with both ships on the pads and the figure over the aisle,
+ * whatever its seed drew.
+ */
+export function cannedHangarRoom(): RoomSpec {
+  const room = generateDeck(CANNED_HANGAR, 0);
+  return withHallHeroes(room, [
+    ...room.heroes.filter((h) => !HANGAR_HERO_KINDS.includes(h.kind)),
+    ...padHeroes(room, ["sphere-ship", "recruit-fighter"]),
+  ]);
+}
+
 /** The gallery's domain and permalink; no engram lives there. */
 const GALLERY: PlaceAddress = { domain: "station", permalink: "gallery" };
 
@@ -564,7 +597,8 @@ const GALLERY_LIGHT = 210;
  *   variant as a segment hung over row 6. The rare floor kinds stand in the
  *   hall instead, at `GALLERY_HALL_PROPS` (2.6d C19): the canisters, the
  *   console and the marked crates east of the specimen tank, the designer
- *   tower north of the west wall's northern terminal.
+ *   tower north of the west wall's northern terminal, and the tower with
+ *   its table south of the console.
  * - **Decals.** The pixel wall decals alone, laid by hand on bay 3's and
  *   bay 4's free walls (`galleryDecals`): a tag, a scribble and a plate.
  * - **Light.** One steady zone per block of four by four cells, so every
@@ -1010,7 +1044,7 @@ function edgeQueue(runsIn: readonly WallSlot[][]): {
  * The gallery's rare floor props (2.6d C19), each at a fixed point, as
  * `[kind, variant, x, y, turn]` in cell units. Bays 3 and 4 offer 44 floor
  * cells, 41 of them used by the regular floor kinds and one closed by the
- * rare poster's keep-clear, so the six rare kind-variants would overflow
+ * rare poster's keep-clear, so the seven rare kind-variants would overflow
  * them: they stand in the hall instead. The canisters, the console and the
  * marked crates stand in two rows east of the specimen tank, turn 2,
  * facing the entrance, each off every lane, fixture and piece of furniture;
@@ -1027,6 +1061,7 @@ export const GALLERY_HALL_PROPS = [
   ["marked-crate", 0, 10.5, 12.5, 2],
   ["marked-crate", 1, 12.5, 12.5, 2],
   ["designer-tower", 0, 0.1325, 11.9125, 1],
+  ["designer-tower", 1, 14.5, 12.5, 2],
 ] as const satisfies readonly (readonly [
   FloorPropKind,
   number,
@@ -1280,7 +1315,7 @@ function heroHallLights(roomSeed: number, layout: Layout): LightZone[] {
 /**
  * The hero hall's round tables, `[x, y]` in cell units, each at turn 0:
  * the first carries the 2.6d curios, the second, the third and the fourth
- * the 0.25.1 ones (`heroHallCurios`). Each stands clear of every hero, of
+ * the 0.25.1 ones, the fifth the 0.43.0 ones (`heroHallCurios`). Each stands clear of every hero, of
  * the entrance lane up column 11 and of the other tables.
  */
 const HERO_HALL_TABLES: readonly (readonly [number, number])[] = [
@@ -1288,6 +1323,7 @@ const HERO_HALL_TABLES: readonly (readonly [number, number])[] = [
   [8.5, 16.5],
   [14, 22],
   [7, 22.5],
+  [3.5, 13],
 ];
 
 /**
@@ -1300,7 +1336,8 @@ const HERO_HALL_ISLAND: readonly [number, number] = [2, 18.5];
 
 /**
  * The hero hall (H15): a room built by hand rather than generated, holding
- * one of every hero kind and variant, for judging them in the dev-only
+ * one of every hero kind and variant that fits under its ceiling, for
+ * judging them in the dev-only
  * route `/π/dev/gallery?hall=heroes` and for the `?at=prop:<kind>:<n>`
  * spots that frame each one (`spotSpawn` in `dev/spots.ts`).
  *
@@ -1328,7 +1365,11 @@ const HERO_HALL_ISLAND: readonly [number, number] = [2, 18.5];
  * at (21, 11), turn 2, a band hero clear of every other one. The 0.25.1
  * turntable and camera stand at (8.5, 3) and (12.5, 3), turn 2, in the free
  * north part of the hall, and the neon bike at (18, 22.5), turn 0, south
- * of the mess table, its side to the north. Each one frames
+ * of the mess table, its side to the north. The 0.43.0 chests stand at
+ * (9, 10.75) and (14.5, 11), the steel skeleton at (9.5, 20.5) and the arm
+ * in its case at (13.5, 17), all turn 2, and the snow screen against the
+ * east wall at y 19; the three hangar kinds (`HANGAR_HERO_KINDS`) are too
+ * tall for this hall, and `cannedHangarRoom` shows them. Each one frames
  * from the front with a clear sight line, and none meets another hero, a
  * pinned hero or prop spot, or a curio host's framing side. Every hero's seed
  * is `seedFor(seed, "hero", kind, variant)`, keyed by its kind and variant
@@ -1337,9 +1378,9 @@ const HERO_HALL_ISLAND: readonly [number, number] = [2, 18.5];
  * heroes keep.
  *
  * No fixture but the placard, which tells the visitor how to frame one hero
- * at a time (`?AT=PROP:KIND:N`); four round tables at turn 0
+ * at a time (`?AT=PROP:KIND:N`); five round tables at turn 0
  * (`HERO_HALL_TABLES`), the first at (20, 16.5) carrying the 2.6d curios
- * and the other three the 0.25.1 ones, and the lab island
+ * and the others the 0.25.1 and 0.43.0 ones, and the lab island
  * (`HERO_HALL_ISLAND`) with the radio set; no props, so nothing but the
  * heroes, those tables and the island stands between the camera and what
  * is being judged. One
@@ -1422,6 +1463,13 @@ export function heroHallRoom(): RoomSpec {
     // 0.25.2: the open variant in the free north part of the west half,
     // between the exhibit row and the laser desk, framed from its side.
     at("neon-bike", 1, 10, 6, 0),
+    // 0.43.0: the prop round's kinds in the free middle of the hall, facing
+    // the entrance, and the snow screen against the east wall.
+    at("gold-chest", 0, 9, 10.75, 2),
+    at("gold-chest", 1, 14.5, 11, 2),
+    at("steel-skeleton", 0, 9.5, 20.5, 2),
+    at("arm-case", 0, 13.5, 17, 2),
+    wall("snow-screen", 0, { x: 22, y: 19, side: "e" }),
   ].sort(HERO_ORDER);
 
   const base: RoomSpec = {
@@ -2291,7 +2339,9 @@ export function row(
  *   stack and tall stack, and place 3 the radio set with its note, each
  *   alone, since each fills most of a place's 0.41 m budget;
  * - the lab island's top: the radio set with its sheet beside it, alone,
- *   since its 0.54 m fit no round table's place.
+ *   since its 0.54 m fit no round table's place;
+ * - the fifth round table's places 0, 1 and 3 (0.43.0), turned out the same
+ *   way: the flask, the foam can and the water cup. Place 2 is free.
  *
  * Every seed is `seedFor(seed, "curio", kind, variant)`, and the output is
  * sorted by `CURIO_ORDER`.
@@ -2402,5 +2452,9 @@ function heroHallCurios(seed: number, room: RoomSpec): Curio[] {
     one("decor-round-table-2", "report-sheets", 2, 0, 3),
     one("decor-round-table-3", "radio-set", 0, 1, 3),
     one("decor-lab-island-0", "radio-set", 1),
+    // 0.43.0: three of the fifth table's four places, place 2 is free.
+    one("decor-round-table-0", "chip-flask", 0, 2, 4),
+    one("decor-round-table-1", "foam-can", 0, 3, 4),
+    one("decor-round-table-3", "water-cup", 0, 1, 4),
   ].sort(CURIO_ORDER);
 }

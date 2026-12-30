@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 import { OUTSIDE_IDS, type OutsideId } from "../../world/escape";
 import { SIDE } from "./brush";
 import { OUTSIDE_FPS, OUTSIDE_SIZE, drawOutside, stillAt } from "./index";
-import { paintingContext, recordingContext } from "./recorder";
+import {
+  changed as changedIn,
+  jumpsPerSecond as jumpsIn,
+  paintingContext,
+  recordingContext,
+} from "./recorder";
 
 const LINES = [
   "ENG",
@@ -25,46 +30,12 @@ function painted(id: OutsideId, t: number, step = 1): Uint8Array {
   return pixels;
 }
 
-/** A sample counts as changed from a tenth of the full range, in any colour. */
-const SEEN = 26;
+/** The share of the round view that differs between two pictures. */
+const changed = (a: Uint8Array, b: Uint8Array) => changedIn(a, b, true);
 
-/**
- * The share of the round view that differs between two pictures. The corners
- * of the square are outside the bore, so nobody sees them.
- */
-function changed(a: Uint8Array, b: Uint8Array): number {
-  const side = Math.round(Math.sqrt(a.length / 3));
-  let n = 0;
-  let seen = 0;
-  for (let i = 0; i < a.length; i += 3) {
-    const x = ((i / 3) % side) + 0.5 - side / 2;
-    const y = Math.floor(i / 3 / side) + 0.5 - side / 2;
-    if (x * x + y * y > (side / 2) ** 2) continue;
-    seen++;
-    if (
-      Math.abs(a[i]! - b[i]!) >= SEEN ||
-      Math.abs(a[i + 1]! - b[i + 1]!) >= SEEN ||
-      Math.abs(a[i + 2]! - b[i + 2]!) >= SEEN
-    )
-      n++;
-  }
-  return n / seen;
-}
-
-/** The most jumps of more than a quarter of the pane within one second. */
-function jumpsPerSecond(frame: (i: number) => Uint8Array, frames: number) {
-  const jumps: number[] = [];
-  let before = frame(0);
-  for (let i = 1; i < frames; i++) {
-    const next = frame(i);
-    if (changed(before, next) > 0.25) jumps.push(i);
-    before = next;
-  }
-  return Math.max(
-    0,
-    ...jumps.map((i) => jumps.filter((j) => j >= i && j < i + 12).length),
-  );
-}
+/** The most jumps of more than a quarter of the round view within one second. */
+const jumpsPerSecond = (frame: (i: number) => Uint8Array, frames: number) =>
+  jumpsIn(frame, frames, OUTSIDE_FPS, true);
 
 describe("the views outside", () => {
   it("fill a canvas that goes twice into a layer", () => {

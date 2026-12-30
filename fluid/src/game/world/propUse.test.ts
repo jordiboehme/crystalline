@@ -16,18 +16,20 @@ import {
   BLADE_IN_S,
   BLADE_OUT_S,
   aimedUse,
-  bladeStretch,
-  bladesAfter,
   boardAfter,
+  flipSwitch,
   heroAfter,
   promptOf,
   propFocus,
   propUsesOf,
-  switchBlade,
   propUseKey,
+  switchAt,
+  travelLeft,
+  switchesAfter,
   type PropUse,
   type PropUseKind,
 } from "./propUse";
+import { CAN_S } from "../timing";
 import { CELL } from "./units";
 import { computersOf, facingPoint } from "./reading";
 
@@ -340,6 +342,7 @@ describe("promptOf", () => {
     pack: true,
     tower: true,
     handheld: true,
+    can: true,
   } satisfies Record<PropUseKind, true>) as PropUseKind[];
 
   it("has words of its own for every kind there is", () => {
@@ -352,6 +355,12 @@ describe("promptOf", () => {
   it("says what the next press does to a blade", () => {
     expect(promptOf("sword")).toBe("SPACE RETRACT");
     expect(promptOf("sword", true)).toBe("SPACE EXTEND");
+  });
+
+  it("says what the next press does to a can", () => {
+    // Mutation caught: the two words the wrong way round.
+    expect(promptOf("can")).toBe("SPACE OPEN");
+    expect(promptOf("can", true)).toBe("SPACE CLOSE");
   });
 });
 
@@ -366,49 +375,97 @@ describe("propUseKey", () => {
 describe("a blade", () => {
   it("goes in and comes out in its own time, evenly, and stays there", () => {
     // Mutation caught: the two times swapped, or a stretch past its ends.
-    const inward = switchBlade(undefined, 10, false);
+    const inward = flipSwitch("sword", undefined, 10, false);
     expect(inward.to).toBe(0);
-    expect(bladeStretch(inward, 10, false)).toBe(1);
-    expect(bladeStretch(inward, 9.99, false)).toBe(1);
-    expect(bladeStretch(inward, 10 + BLADE_IN_S / 2, false)).toBeCloseTo(0.5);
-    expect(bladeStretch(inward, 10 + BLADE_IN_S, false)).toBeCloseTo(0);
-    expect(bladeStretch(inward, 99, false)).toBe(0);
-    const outward = switchBlade(inward, 20, false);
+    expect(switchAt(inward, 10, false)).toBe(1);
+    expect(switchAt(inward, 9.99, false)).toBe(1);
+    expect(switchAt(inward, 10 + BLADE_IN_S / 2, false)).toBeCloseTo(0.5);
+    expect(switchAt(inward, 10 + BLADE_IN_S, false)).toBeCloseTo(0);
+    expect(switchAt(inward, 99, false)).toBe(0);
+    const outward = flipSwitch("sword", inward, 20, false);
     expect(outward.to).toBe(1);
-    expect(bladeStretch(outward, 20, false)).toBe(0);
-    expect(bladeStretch(outward, 20 + BLADE_OUT_S / 2, false)).toBeCloseTo(0.5);
-    expect(bladeStretch(outward, 99, false)).toBe(1);
+    expect(switchAt(outward, 20, false)).toBe(0);
+    expect(switchAt(outward, 20 + BLADE_OUT_S / 2, false)).toBeCloseTo(0.5);
+    expect(switchAt(outward, 99, false)).toBe(1);
     expect([BLADE_OUT_S, BLADE_IN_S]).toEqual([0.35, 0.45]);
   });
 
   it("turns round from where it is", () => {
     // Mutation caught: a second press that starts at one of the ends.
-    const inward = switchBlade(undefined, 0, false);
-    const back = switchBlade(inward, BLADE_IN_S / 3, false);
+    const inward = flipSwitch("sword", undefined, 0, false);
+    const back = flipSwitch("sword", inward, BLADE_IN_S / 3, false);
     expect(back.to).toBe(1);
-    expect(bladeStretch(back, BLADE_IN_S / 3, false)).toBeCloseTo(2 / 3);
+    expect(switchAt(back, BLADE_IN_S / 3, false)).toBeCloseTo(2 / 3);
     // A third of the way is left, so it takes a third of the time.
     const end = BLADE_IN_S / 3 + BLADE_OUT_S / 3;
-    expect(bladeStretch(back, end - 0.01, false)).toBeLessThan(1);
-    expect(bladeStretch(back, end + 1e-9, false)).toBe(1);
+    expect(switchAt(back, end - 0.01, false)).toBeLessThan(1);
+    expect(switchAt(back, end + 1e-9, false)).toBe(1);
   });
 
   it("switches at once when asked to keep still", () => {
-    const inward = switchBlade(undefined, 5, true);
-    expect(bladeStretch(inward, 5, true)).toBe(0);
-    expect(bladeStretch(switchBlade(inward, 5, true), 5, true)).toBe(1);
+    const inward = flipSwitch("sword", undefined, 5, true);
+    expect(switchAt(inward, 5, true)).toBe(0);
+    expect(switchAt(flipSwitch("sword", inward, 5, true), 5, true)).toBe(1);
   });
 
   it("is at its end for good when switched at once", () => {
     // Mutation caught: a blade that runs after all once the setting is off.
-    const inward = switchBlade(undefined, 5, true);
-    expect(bladeStretch(inward, 5, false)).toBe(0);
-    const outward = switchBlade(inward, 6, true);
-    expect(bladeStretch(outward, 6, false)).toBe(1);
+    const inward = flipSwitch("sword", undefined, 5, true);
+    expect(switchAt(inward, 5, false)).toBe(0);
+    const outward = flipSwitch("sword", inward, 6, true);
+    expect(switchAt(outward, 6, false)).toBe(1);
   });
 });
 
-describe("bladesAfter", () => {
+describe("a foam can", () => {
+  it("starts shut, opens and shuts in 0.9 s, and stays there", () => {
+    // Mutation caught: a can that starts open as a blade starts out, or one
+    // that takes a blade's time.
+    expect(CAN_S).toBe(0.9);
+    const opening = flipSwitch("can", undefined, 10, false);
+    expect(opening.to).toBe(1);
+    expect(switchAt(opening, 10, false)).toBe(0);
+    expect(switchAt(opening, 10 + CAN_S / 3, false)).toBeCloseTo(1 / 3);
+    expect(switchAt(opening, 99, false)).toBe(1);
+    const shutting = flipSwitch("can", opening, 20, false);
+    expect(shutting.to).toBe(0);
+    expect(switchAt(shutting, 20 + CAN_S / 3, false)).toBeCloseTo(2 / 3);
+    expect(switchAt(shutting, 99, false)).toBe(0);
+  });
+
+  it("turns round from where it is, and is there at once when still", () => {
+    const opening = flipSwitch("can", undefined, 0, false);
+    const back = flipSwitch("can", opening, CAN_S / 3, false);
+    expect(back.to).toBe(0);
+    expect(switchAt(back, CAN_S / 3, false)).toBeCloseTo(1 / 3);
+    expect(switchAt(back, (2 * CAN_S) / 3 + 1e-9, false)).toBeCloseTo(0);
+    const still = flipSwitch("can", undefined, 5, true);
+    expect(switchAt(still, 5, true)).toBe(1);
+    expect(switchAt(still, 5, false)).toBe(1);
+  });
+
+  it("says how long it still moves after a press", () => {
+    // Mutation caught: the whole 0.9 s after a press midway, or after one
+    // that changed it at once.
+    const opening = flipSwitch("can", undefined, 0, false);
+    expect(travelLeft(opening)).toBeCloseTo(CAN_S);
+    expect(
+      travelLeft(flipSwitch("can", opening, CAN_S / 3, false)),
+    ).toBeCloseTo(CAN_S / 3);
+    expect(travelLeft(flipSwitch("can", undefined, 0, true))).toBe(0);
+  });
+
+  it("is used from any side, at its middle", () => {
+    const can = hall.curios.find((c) => c.kind === "foam-can")!;
+    const uses = propUsesOf({ ...hall, heroes: [], props: [], curios: [can] });
+    expect(uses).toMatchObject([
+      { kind: "can", list: "curios", index: 0, wall: false },
+    ]);
+    expect(uses[0]!.mid).toBe(curioMid(can));
+  });
+});
+
+describe("switchesAfter", () => {
   const lit = galleryRoom().curios.find(
     (c) => c.kind === "light-sword" && c.variant > 0,
   )!;
@@ -418,10 +475,10 @@ describe("bladesAfter", () => {
   it("follows a sword to its new place in the list, and forgets one that is not there", () => {
     // Mutation caught: the switch kept by index, so another sword's blade is
     // in after the dark room laid its curios out anew.
-    const drawn = switchBlade(undefined, 1, false);
+    const drawn = flipSwitch("sword", undefined, 1, false);
     const blades = new Map([[0, drawn]]);
     const after = (...curios: (typeof lit)[]) => [
-      ...bladesAfter(blades, room(lit), room(...curios)),
+      ...switchesAfter(blades, room(lit), room(...curios)),
     ];
     expect(after(lit)).toEqual([[0, drawn]]);
     expect(after(other, { ...lit, seed: 9 })).toEqual([[1, drawn]]);

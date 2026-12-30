@@ -104,7 +104,11 @@ describe("the goldens", () => {
   });
 
   it("puts heroes right after decor and scaffold, then props, curios, the finish and the decals, before the lights", () => {
-    const keys = Object.keys(generateRoom(CANNED_WORKSHOP));
+    // A room with no hatch, which would stand between the decals and the
+    // lights (the canned workshop has one since GAME_VERSION 6).
+    const room = generateRoom(CANNED_BRIDGE);
+    expect(room.escape).toBeUndefined();
+    const keys = Object.keys(room);
     const at = (k: string) => keys.indexOf(k);
     expect(at("decor")).toBeLessThan(at("scaffold"));
     expect(at("heroes")).toBe(at("scaffold") + 1);
@@ -1073,9 +1077,9 @@ describe("withHeroes (2.6e C15)", () => {
     // starts from a room already dressed as the generator dresses it, so
     // it cannot see a skipped pass; this one starts from a bare room. The
     // reseeded workshop is one whose neighbours skip a curio it would
-    // otherwise draw (manifest-0 at GAME_VERSION 5; the canned
+    // otherwise draw (manifest-4 at GAME_VERSION 6; the canned
     // places' curios read no neighbour).
-    const skips = { ...CANNED_WORKSHOP, permalink: "manifest-0" };
+    const skips = { ...CANNED_WORKSHOP, permalink: "manifest-4" };
     const own = generateRoom(skips);
     expect(placeCurios(own, curioDrawsOf(own.seed))).not.toEqual(own.curios);
     const places = [CANNED_BRIDGE, CANNED_WORKSHOP, CANNED_HUB, skips];

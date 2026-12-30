@@ -58,16 +58,16 @@ const local = (p: Part): V3[] =>
 
 /**
  * The recruitment cabinet's hood face in the side view, as its profile
- * builds it: from `[d, h]` 0.72, 1.84 at its foot to 0.64, 2.0 at its top,
- * leaning back; the marquee plate covers `u` 0.08 to 0.92 of it and `a`
- * -0.38 to 0.38.
+ * builds it: from `[d, h]` 0.72, 1.84 at its foot to 0.64, 1.99 at its top,
+ * leaning back; the title has `u` 0.09 to 0.91 of it, between the
+ * marquee's two lines, and `a` -0.41 to 0.41.
  */
 const HOOD = {
   p: [0.72, 1.84],
-  q: [0.64, 2.0],
-  u0: 0.08,
-  u1: 0.92,
-  half: 0.38,
+  q: [0.64, 1.99],
+  u0: 0.09,
+  u1: 0.91,
+  half: 0.41,
 };
 
 /**
@@ -172,7 +172,9 @@ describe("arcade hero models", () => {
       expect(width, g.title).toBeGreaterThan(0);
       for (const row of g.demo) {
         expect(row, g.title).toHaveLength(width);
-        expect(row, g.title).toMatch(/^[.asw]+$/);
+        expect(row, g.title).toMatch(
+          g.title === RECRUIT_TITLE ? /^[.gobrw]+$/ : /^[.asw]+$/,
+        );
       }
     }
   });
@@ -210,7 +212,7 @@ describe("arcade hero models", () => {
       }
   });
 
-  it("the recruitment cabinet is wider and deeper than the arcade cabinet and its side panels glow", () => {
+  it("the recruitment cabinet is wider and deeper than the arcade cabinet and its side panels are lit along their edges", () => {
     const extents = (kind: HeroKind) => {
       const ps = positions(buildHeroMesh(kind, 0, LOOK));
       const span = (i: 0 | 2) =>
@@ -229,12 +231,33 @@ describe("arcade hero models", () => {
         const out = ps.map((q) => side * q[0]);
         const hs = ps.map((q) => q[2]);
         return (
-          Math.min(...out) >= 0.46 - 1e-6 &&
-          Math.max(...hs) - Math.min(...hs) > 1.5
+          Math.min(...out) >= 0.44 - 1e-6 &&
+          Math.max(...hs) - Math.min(...hs) > 1.3
         );
       });
       expect(panels.length, `side ${String(side)}`).toBeGreaterThan(0);
     }
+  });
+
+  it("the recruitment cabinet reaches out with two arms, a stick on each and a gap between them", () => {
+    // Mutation caught: the two arms joined into one deck, or one of them
+    // left without its stick.
+    const { d1 } = heroHalf("recruit-cabinet", 0);
+    const parts = partsOf("recruit-cabinet", 0).map(local);
+    const far = parts.filter((ps) => ps.some((q) => q[1] > d1 - 0.1));
+    for (const side of [1, -1]) {
+      expect(
+        far.some((ps) => ps.every((q) => side * q[0] > 0.1 && q[2] > 0.6)),
+      ).toBe(true);
+      const sticks = parts.filter(
+        (ps) =>
+          ps.every((q) => side * q[0] > 0.2 && q[1] > 0.75) &&
+          Math.max(...ps.map((q) => q[2])) > 1.1 &&
+          Math.max(...ps.map((q) => Math.abs(q[0]))) < 0.4,
+      );
+      expect(sticks.length, `side ${String(side)}`).toBeGreaterThan(0);
+    }
+    expect(far.some((ps) => ps.some((q) => Math.abs(q[0]) < 0.1))).toBe(false);
   });
 
   it("no part reaches the use point", () => {
@@ -288,9 +311,9 @@ describe("arcade hero models", () => {
     expect(RECRUIT_TITLE).not.toBe(MARKS.recruitMarquee);
   });
 
-  it("lays the marquee title on the plate's face, one lift proud of it, inside the plate and over the floor (2.6f C17)", () => {
+  it("lays the marquee title on the hood's face, standing on it between the two lines and over the floor (2.6f C17)", () => {
     // Mutation caught: the title off the hood (floating, sunk or upright
-    // instead of leaning with it), past the plate's ends, or below the
+    // instead of leaning with it), past the hood's ends or its lines, or below the
     // floor.
     const [pd = 0, ph = 0] = HOOD.p;
     const [qd = 0, qh = 0] = HOOD.q;
@@ -305,8 +328,8 @@ describe("arcade hero models", () => {
         expect(Math.abs(q[0])).toBeLessThanOrEqual(HOOD.half + 1e-9);
         expect(h?.s).toBeGreaterThanOrEqual(HOOD.u0 * len - 1e-9);
         expect(h?.s).toBeLessThanOrEqual(HOOD.u1 * len + 1e-9);
-        expect(h?.n).toBeGreaterThanOrEqual(DECAL_LIFT - 1e-9);
-        expect(h?.n).toBeLessThanOrEqual(2 * DECAL_LIFT + 1e-9);
+        expect(h?.n).toBeGreaterThanOrEqual(-1e-9);
+        expect(h?.n).toBeLessThanOrEqual(DECAL_LIFT + 1e-9);
       }
       const ss = on.map((h) => h.s);
       expect(Math.max(...ss) - Math.min(...ss)).toBeGreaterThanOrEqual(
