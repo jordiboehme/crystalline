@@ -2,14 +2,21 @@
 //! model): on the Metal GPU of an Apple Silicon Mac when one is usable, on the
 //! CPU otherwise. Each model makes the pick on its own load.
 //!
+//! Two engines can run a model: candle, which is built in, and ONNX Runtime,
+//! which comes with the optional GPU add-on for Windows. A load goes through
+//! a list of candidates (`load_on_best`), and the first one that builds and
+//! passes its warm-up wins. candle on the CPU is behind every list, so a
+//! candidate that fails costs a reason in the report and never the model.
+//!
 //! On an Apple Silicon Mac the loader first tries Metal device 0, builds the
 //! model there and runs one warm-up forward pass, reading the result back so
 //! an error the GPU only reports at sync surfaces here. Any failure on that
 //! path (no device, an unsupported op, a failed warm-up) falls back to the CPU
 //! with one warn line, and the report says why. Only a failure on the CPU is
 //! returned to the caller, so a GPU problem never triggers the corrupt-cache
-//! self-heal. Every other platform (Linux, Windows, Intel Macs) runs on the
-//! CPU and reports plain `cpu`, because there was nothing to fall back from.
+//! self-heal. Without the add-on every other platform (Linux, Windows, Intel
+//! Macs) runs on the CPU and reports plain `cpu`, because there was nothing
+//! to fall back from.
 //!
 //! The pick also covers the time after the load. When an inference call on
 //! the GPU fails or panics after a good load and warm-up, the model's
@@ -32,8 +39,11 @@ use std::fmt;
 /// The environment variable that forces the CPU when set to `off`.
 pub const ACCELERATION_ENV: &str = "CRYSTALLINE_ACCELERATION";
 
-/// Whether this build can run a local model on a GPU at all: an Apple Silicon
-/// Mac with the local model stack compiled in.
+/// The setting that forces the CPU when it is `off`.
+const ACCELERATION_SETTING: &str = "embeddings.acceleration";
+
+/// Whether this build can run a local model on a GPU without an add-on: an
+/// Apple Silicon Mac with the local model stack compiled in.
 pub const ACCELERATION_BUILT_IN: bool = cfg!(all(
     feature = "local-embeddings",
     target_os = "macos",
@@ -45,6 +55,8 @@ pub const ACCELERATION_BUILT_IN: bool = cfg!(all(
 pub enum DeviceKind {
     Cpu,
     Metal,
+    /// A graphics card, through the GPU add-on.
+    WebGpu,
 }
 
 impl DeviceKind {
@@ -53,19 +65,56 @@ impl DeviceKind {
         match self {
             DeviceKind::Cpu => "cpu",
             DeviceKind::Metal => "metal",
+            DeviceKind::WebGpu => "webgpu",
         }
     }
 }
 
-/// Why a model runs on the CPU although this build could use a GPU.
+/// What runs a local model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// Built in, and the last fallback for everybody.
+    Candle,
+    /// From the GPU add-on, on a graphics card or on the CPU.
+    OnnxRuntime,
+}
+
+/// Who switched the GPU off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffBy {
+    /// [`ACCELERATION_ENV`].
+    Environment,
+    /// The setting `embeddings.acceleration`.
+    Setting,
+}
+
+/// What is known about a Windows Developer Mode that forbids the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeveloperModeWhy {
+    On,
+    /// It could not be read, which counts as on.
+    Unknown,
+}
+
+/// Why a model runs on the CPU although a GPU was possible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CpuReason {
-    /// [`ACCELERATION_ENV`] is `off`.
-    Off,
+    /// Somebody switched the GPU off.
+    Off(OffBy),
     /// The optional GPU add-on is not installed. That is the normal case, so
     /// the report prints no reason.
     NoAddon,
-    /// The GPU was tried and refused: the reason, one line.
+    /// This machine has no card that may run the model: why, one line. Normal
+    /// on many machines, so it is no warning.
+    NoCard(String),
+    /// Windows Developer Mode is on, and a card would end the process.
+    DeveloperMode(DeveloperModeWhy),
+    /// Nothing proved that the right card ran the model: the whole phrase,
+    /// one line.
+    NotProven(String),
+    /// The process ended badly twice while a model was on the card.
+    BadEnds,
+    /// The GPU, or ONNX Runtime, was tried and refused: the reason, one line.
     Fallback(String),
     /// The model loaded on the GPU, then an inference call failed there and
     /// the model moved to the CPU for the rest of the process: the whole
@@ -73,26 +122,74 @@ pub enum CpuReason {
     Runtime(String),
 }
 
-/// The device a loaded model runs on, and why it is the CPU when a GPU was
-/// possible.
+/// The words that status, doctor and the log print. [`CpuReason::NoAddon`]
+/// has none.
+impl fmt::Display for CpuReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CpuReason::Off(OffBy::Environment) => write!(f, "off by {ACCELERATION_ENV}"),
+            CpuReason::Off(OffBy::Setting) => write!(f, "off by {ACCELERATION_SETTING}"),
+            CpuReason::NoAddon => Ok(()),
+            CpuReason::NoCard(why) => write!(f, "no dedicated card: {why}"),
+            CpuReason::DeveloperMode(DeveloperModeWhy::On) => f.write_str(
+                "Windows Developer Mode is on, the graphics card cannot be used with it",
+            ),
+            CpuReason::DeveloperMode(DeveloperModeWhy::Unknown) => {
+                f.write_str("could not read whether Windows Developer Mode is on")
+            }
+            CpuReason::BadEnds => {
+                f.write_str("the GPU run ended badly twice, run crystalline gpu retry")
+            }
+            CpuReason::Fallback(why) => write!(f, "fallback: {why}"),
+            CpuReason::NotProven(phrase) | CpuReason::Runtime(phrase) => f.write_str(phrase),
+        }
+    }
+}
+
+/// The device a loaded model runs on, what runs it there, and why it is the
+/// CPU when a GPU was possible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceReport {
     pub kind: DeviceKind,
+    /// The name of the graphics card, for [`DeviceKind::WebGpu`].
+    pub card: Option<String>,
+    pub engine: Engine,
     pub reason: Option<CpuReason>,
 }
 
 impl DeviceReport {
+    /// candle on the CPU.
     pub fn cpu() -> DeviceReport {
         DeviceReport {
             kind: DeviceKind::Cpu,
+            card: None,
+            engine: Engine::Candle,
             reason: None,
         }
     }
 
+    /// candle on the GPU of an Apple Silicon Mac.
     pub fn metal() -> DeviceReport {
         DeviceReport {
             kind: DeviceKind::Metal,
-            reason: None,
+            ..DeviceReport::cpu()
+        }
+    }
+
+    /// ONNX Runtime on the CPU.
+    pub fn onnx_cpu() -> DeviceReport {
+        DeviceReport {
+            engine: Engine::OnnxRuntime,
+            ..DeviceReport::cpu()
+        }
+    }
+
+    /// ONNX Runtime on the graphics card of this name.
+    pub fn webgpu(card: impl Into<String>) -> DeviceReport {
+        DeviceReport {
+            kind: DeviceKind::WebGpu,
+            card: Some(card.into()),
+            ..DeviceReport::onnx_cpu()
         }
     }
 
@@ -115,13 +212,21 @@ impl DeviceReport {
 
 impl fmt::Display for DeviceReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = self.kind.as_str();
-        match &self.reason {
-            Some(CpuReason::Fallback(reason)) => write!(f, "{kind} (fallback: {reason})"),
-            Some(CpuReason::Runtime(reason)) => write!(f, "{kind} ({reason})"),
-            Some(CpuReason::Off) => write!(f, "{kind} (off by {ACCELERATION_ENV})"),
-            Some(CpuReason::NoAddon) | None => f.write_str(kind),
+        let mut notes: Vec<String> = self.card.iter().cloned().collect();
+        // A card always runs ONNX Runtime, so only the CPU says it.
+        if self.kind == DeviceKind::Cpu && self.engine == Engine::OnnxRuntime {
+            notes.push("onnx runtime".to_string());
         }
+        if let Some(reason) = &self.reason
+            && *reason != CpuReason::NoAddon
+        {
+            notes.push(reason.to_string());
+        }
+        f.write_str(self.kind.as_str())?;
+        if !notes.is_empty() {
+            write!(f, " ({})", notes.join("; "))?;
+        }
+        Ok(())
     }
 }
 
@@ -179,8 +284,10 @@ mod loader {
     use candle_core::Device;
 
     use super::slot::failed_at_runtime;
-    use super::{ACCELERATION_BUILT_IN, CpuReason, DeviceKind, DeviceReport, acceleration_off};
-    use crate::error::Result;
+    use super::{
+        ACCELERATION_BUILT_IN, CpuReason, DeviceKind, DeviceReport, Engine, OffBy, acceleration_off,
+    };
+    use crate::error::{IndexError, Result};
 
     /// What the loader tries first.
     pub(crate) enum Accelerator {
@@ -264,30 +371,172 @@ mod loader {
 
     /// [`super::probe`] for a build with the local model stack.
     pub(super) fn probe() -> DeviceReport {
-        match accelerator(acceleration_off()) {
-            Accelerator::None => DeviceReport::cpu(),
-            Accelerator::Off => DeviceReport {
-                kind: DeviceKind::Cpu,
-                reason: Some(CpuReason::Off),
+        match accelerator(acceleration_off()).candidate() {
+            None => DeviceReport::cpu(),
+            Some(Ok((_, kind))) => DeviceReport {
+                kind,
+                ..DeviceReport::cpu()
             },
-            Accelerator::Unusable(reason) => DeviceReport {
-                kind: DeviceKind::Cpu,
-                reason: Some(CpuReason::Fallback(reason)),
+            Some(Err(reason)) => DeviceReport {
+                reason: Some(reason),
+                ..DeviceReport::cpu()
             },
-            Accelerator::FailedAtRuntime(reason) => DeviceReport {
-                kind: DeviceKind::Cpu,
-                reason: Some(CpuReason::Runtime(reason)),
-            },
-            Accelerator::Device(_, kind) => DeviceReport { kind, reason: None },
         }
     }
 
-    /// Build a model on the best device: the accelerator when one is usable
-    /// and the model both builds and passes `warm` there, the CPU otherwise.
-    /// Only a CPU failure is returned as an error, so a caller's recovery
-    /// (the corrupt-cache self-heal) never runs because of a GPU. A model
-    /// that already failed on the GPU at runtime in this process loads on the
-    /// CPU without the GPU being opened.
+    impl Accelerator {
+        /// What candle can try before the CPU: a device, a reason why not, or
+        /// nothing.
+        fn candidate(self) -> Option<std::result::Result<(Device, DeviceKind), CpuReason>> {
+            match self {
+                Accelerator::None => None,
+                Accelerator::Off => Some(Err(CpuReason::Off(OffBy::Environment))),
+                Accelerator::Unusable(reason) => Some(Err(CpuReason::Fallback(reason))),
+                Accelerator::FailedAtRuntime(reason) => Some(Err(CpuReason::Runtime(reason))),
+                Accelerator::Device(device, kind) => Some(Ok((device, kind))),
+            }
+        }
+    }
+
+    /// One way to run a model, tried by [`load_on_best`].
+    pub(crate) struct Candidate<'a, T> {
+        /// What the model runs on when this candidate wins. The loader fills
+        /// in the reason.
+        pub report: DeviceReport,
+        /// Builds the model there.
+        pub build: Box<dyn FnOnce() -> Result<T> + 'a>,
+    }
+
+    /// Load a model with the first candidate that builds and passes `warm`,
+    /// or with `last`, which is candle on the CPU and runs no warm-up.
+    ///
+    /// An `Err` in the list is a candidate that is out from the start, and
+    /// why. Such a reason, and that of a candidate that fails or panics,
+    /// travels on to the report of what wins on the CPU. The first one is
+    /// kept, except that a normal state (no add-on, no dedicated card) makes
+    /// room for a real problem. A build or a warm-up that knows its reason
+    /// gives it as [`IndexError::Device`]; any other error is a fallback that
+    /// names the candidate.
+    ///
+    /// Each problem is one warn line: the kept one is in the line that says
+    /// where the model runs, and every other one has a line of its own. When
+    /// `last` fails there is no such line, only the error.
+    ///
+    /// Only a failure of `last` is returned as an error, so a caller's
+    /// recovery (the corrupt-cache self-heal) never runs because of a GPU or
+    /// the add-on. A model that already failed on a GPU at runtime in this
+    /// process gets no candidate on a GPU again.
+    pub(crate) fn load_on_best<T>(
+        what: &str,
+        candidates: Vec<std::result::Result<Candidate<'_, T>, CpuReason>>,
+        last: impl Fn() -> Result<T>,
+        warm: impl Fn(&T, &DeviceReport) -> Result<()>,
+    ) -> Result<(T, DeviceReport)> {
+        let mut kept = failed_at_runtime(what).map(CpuReason::Runtime);
+        let gpu_given_up = kept.is_some();
+        for candidate in candidates {
+            let reason = match candidate {
+                Err(reason) => reason,
+                Ok(Candidate { report, .. }) if gpu_given_up && report.kind != DeviceKind::Cpu => {
+                    continue;
+                }
+                Ok(Candidate { report, build }) => {
+                    // A panic is caught here, so it falls back like an error
+                    // instead of unwinding out of the caller's blocking task,
+                    // where it would read as a corrupt cache and trigger the
+                    // re-download. candle's GPU code unwraps in places.
+                    let attempt = catch_unwind(AssertUnwindSafe(|| {
+                        build().and_then(|model| warm(&model, &report).map(|()| model))
+                    }));
+                    match attempt {
+                        Ok(Ok(model)) => return Ok((model, announced(what, report, kept))),
+                        Ok(Err(IndexError::Device(reason))) => reason,
+                        Ok(Err(e)) => CpuReason::Fallback(format!(
+                            "{} failed: {}",
+                            tried(&report),
+                            one_line(&e.to_string())
+                        )),
+                        Err(payload) => CpuReason::Fallback(format!(
+                            "{} panicked: {}",
+                            tried(&report),
+                            panic_text(payload.as_ref())
+                        )),
+                    }
+                }
+            };
+            keep(what, &mut kept, reason);
+        }
+        let model = last()?;
+        Ok((model, announced(what, DeviceReport::cpu(), kept)))
+    }
+
+    /// What a failed candidate is called in the reason.
+    fn tried(report: &DeviceReport) -> &'static str {
+        match (report.kind, report.engine) {
+            (DeviceKind::Cpu, Engine::OnnxRuntime) => "onnx runtime",
+            (kind, _) => kind.as_str(),
+        }
+    }
+
+    /// Nothing went wrong and nobody chose it: the machine is just like that.
+    fn is_normal(reason: &CpuReason) -> bool {
+        matches!(reason, CpuReason::NoAddon | CpuReason::NoCard(_))
+    }
+
+    /// Whether the log warns about it. A runtime failure was warned about
+    /// when it happened.
+    fn is_warning(reason: &CpuReason) -> bool {
+        match reason {
+            CpuReason::Fallback(_)
+            | CpuReason::DeveloperMode(_)
+            | CpuReason::NotProven(_)
+            | CpuReason::BadEnds => true,
+            CpuReason::Off(_)
+            | CpuReason::NoAddon
+            | CpuReason::NoCard(_)
+            | CpuReason::Runtime(_) => false,
+        }
+    }
+
+    /// Keeps the reason for the report, or logs it when there is one already
+    /// that matters more.
+    fn keep(what: &str, kept: &mut Option<CpuReason>, next: CpuReason) {
+        match kept {
+            Some(first) if !is_normal(first) || is_normal(&next) => {
+                if is_warning(&next) {
+                    tracing::warn!("{what}: {next}");
+                }
+            }
+            _ => *kept = Some(next),
+        }
+    }
+
+    /// The report of what won, after the log line that names it.
+    fn announced(what: &str, won: DeviceReport, kept: Option<CpuReason>) -> DeviceReport {
+        let warning = kept.as_ref().is_some_and(is_warning);
+        if won.kind != DeviceKind::Cpu {
+            // A GPU has no reason to be the CPU, so the log has to say it.
+            if let Some(reason) = kept.filter(|_| warning) {
+                tracing::warn!("{what}: {reason}");
+            }
+            tracing::info!("{what}: running on {won}");
+            return won;
+        }
+        let report = DeviceReport {
+            reason: kept,
+            ..won
+        };
+        if warning {
+            tracing::warn!("{what}: running on {report}");
+        } else {
+            tracing::info!("{what}: running on {report}");
+        }
+        report
+    }
+
+    /// [`load_on_best`] for candle alone: the accelerator when one is usable,
+    /// the CPU otherwise. A model that already failed on the GPU at runtime in
+    /// this process loads on the CPU without the GPU being opened.
     pub(crate) fn load_on_best_device<T>(
         what: &str,
         build: impl Fn(&Device) -> Result<T>,
@@ -308,53 +557,22 @@ mod loader {
         build: impl Fn(&Device) -> Result<T>,
         warm: impl Fn(&T) -> Result<()>,
     ) -> Result<(T, DeviceReport)> {
-        // The remembered runtime failure wins over any device handed in.
-        let accelerator = match failed_at_runtime(what) {
-            Some(reason) => Accelerator::FailedAtRuntime(reason),
-            None => accelerator,
-        };
-        let reason = match accelerator {
-            Accelerator::None => None,
-            Accelerator::Off => Some(CpuReason::Off),
-            Accelerator::Unusable(reason) => Some(CpuReason::Fallback(reason)),
-            Accelerator::FailedAtRuntime(reason) => Some(CpuReason::Runtime(reason)),
-            Accelerator::Device(device, kind) => {
-                // A panic in candle's GPU code (it unwraps in places) is caught
-                // here, so it falls back like an error instead of unwinding
-                // out of the caller's blocking task, where it would read as a
-                // corrupt cache and trigger the re-download.
-                let attempt = catch_unwind(AssertUnwindSafe(|| {
-                    build(&device).and_then(|model| warm(&model).map(|()| model))
-                }));
-                match attempt {
-                    Ok(Ok(model)) => {
-                        tracing::info!("{what}: running on {}", kind.as_str());
-                        return Ok((model, DeviceReport { kind, reason: None }));
-                    }
-                    Ok(Err(e)) => Some(CpuReason::Fallback(format!(
-                        "{} failed: {}",
-                        kind.as_str(),
-                        one_line(&e.to_string())
-                    ))),
-                    Err(payload) => Some(CpuReason::Fallback(format!(
-                        "{} panicked: {}",
-                        kind.as_str(),
-                        panic_text(payload.as_ref())
-                    ))),
-                }
-            }
-        };
-        let model = build(&Device::Cpu)?;
-        let report = DeviceReport {
-            kind: DeviceKind::Cpu,
-            reason,
-        };
-        if report.fallback().is_some() {
-            tracing::warn!("{what}: running on {report}");
-        } else {
-            tracing::info!("{what}: running on {report}");
-        }
-        Ok((model, report))
+        let build = &build;
+        let candidates = accelerator.candidate().map(|candidate| {
+            candidate.map(|(device, kind)| Candidate {
+                report: DeviceReport {
+                    kind,
+                    ..DeviceReport::cpu()
+                },
+                build: Box::new(move || build(&device)),
+            })
+        });
+        load_on_best(
+            what,
+            candidates.into_iter().collect(),
+            || build(&Device::Cpu),
+            |model, _| warm(model),
+        )
     }
 
     /// The first line of an error, so a report stays one line.
@@ -399,7 +617,7 @@ mod slot {
     }
 
     /// One loaded model and the device it runs on, moved to the CPU when the
-    /// GPU fails after a good load.
+    /// GPU fails after a good load. The CPU model it moves to is candle's.
     ///
     /// [`ModelSlot::run`] hands every inference call the current model. A call
     /// on the CPU runs as it is. A call on the GPU runs under `catch_unwind`;
@@ -540,8 +758,8 @@ mod slot {
                     remember_runtime_failure(self.what, &reason);
                     live.model = None;
                     live.report = DeviceReport {
-                        kind: DeviceKind::Cpu,
                         reason: Some(CpuReason::Runtime(reason)),
+                        ..DeviceReport::cpu()
                     };
                 }
             }
@@ -581,47 +799,96 @@ mod slot {
 mod tests {
     use super::*;
 
+    /// Every reason with the words it prints, and none for a missing add-on.
+    fn reasons() -> Vec<(CpuReason, Option<&'static str>)> {
+        vec![
+            (CpuReason::NoAddon, None),
+            (
+                CpuReason::Off(OffBy::Environment),
+                Some("off by CRYSTALLINE_ACCELERATION"),
+            ),
+            (
+                CpuReason::Off(OffBy::Setting),
+                Some("off by embeddings.acceleration"),
+            ),
+            (
+                CpuReason::NoCard("Some GPU is integrated".to_string()),
+                Some("no dedicated card: Some GPU is integrated"),
+            ),
+            (
+                CpuReason::DeveloperMode(DeveloperModeWhy::On),
+                Some("Windows Developer Mode is on, the graphics card cannot be used with it"),
+            ),
+            (
+                CpuReason::DeveloperMode(DeveloperModeWhy::Unknown),
+                Some("could not read whether Windows Developer Mode is on"),
+            ),
+            (
+                CpuReason::NotProven("could not confirm which graphics card ran: x".to_string()),
+                Some("could not confirm which graphics card ran: x"),
+            ),
+            (
+                CpuReason::BadEnds,
+                Some("the GPU run ended badly twice, run crystalline gpu retry"),
+            ),
+            (
+                CpuReason::Fallback("no usable Metal device: none found".to_string()),
+                Some("fallback: no usable Metal device: none found"),
+            ),
+            (
+                CpuReason::Runtime("metal failed at runtime: inference: lost".to_string()),
+                Some("metal failed at runtime: inference: lost"),
+            ),
+        ]
+    }
+
     #[test]
-    fn the_report_renders_the_device_and_why_it_is_the_cpu() {
-        assert_eq!(DeviceReport::cpu().to_string(), "cpu");
-        assert_eq!(DeviceReport::metal().to_string(), "metal");
-        let fell = DeviceReport {
-            kind: DeviceKind::Cpu,
-            reason: Some(CpuReason::Fallback(
-                "no usable Metal device: none found".to_string(),
-            )),
-        };
-        assert_eq!(
-            fell.to_string(),
-            "cpu (fallback: no usable Metal device: none found)"
-        );
-        assert_eq!(fell.fallback(), Some("no usable Metal device: none found"));
-        let off = DeviceReport {
-            kind: DeviceKind::Cpu,
-            reason: Some(CpuReason::Off),
-        };
-        assert_eq!(off.to_string(), "cpu (off by CRYSTALLINE_ACCELERATION)");
-        let no_addon = DeviceReport {
-            kind: DeviceKind::Cpu,
-            reason: Some(CpuReason::NoAddon),
-        };
-        assert_eq!(no_addon.to_string(), "cpu");
-        assert_eq!(off.fallback(), None);
-        let runtime = DeviceReport {
-            kind: DeviceKind::Cpu,
-            reason: Some(CpuReason::Runtime(
-                "metal failed at runtime: inference: lost".to_string(),
-            )),
-        };
-        assert_eq!(
-            runtime.to_string(),
-            "cpu (metal failed at runtime: inference: lost)"
-        );
-        assert_eq!(runtime.fallback(), None);
-        assert_eq!(
-            runtime.runtime_failure(),
-            Some("metal failed at runtime: inference: lost")
-        );
+    fn a_device_report_without_a_reason_names_the_device() {
+        for (report, text) in [
+            (DeviceReport::cpu(), "cpu"),
+            (DeviceReport::metal(), "metal"),
+            (DeviceReport::onnx_cpu(), "cpu (onnx runtime)"),
+            (DeviceReport::webgpu("Some Card 5"), "webgpu (Some Card 5)"),
+        ] {
+            assert_eq!(report.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_device_report_says_why_it_is_the_cpu_for_both_engines() {
+        for (reason, words) in reasons() {
+            let report = |engine| DeviceReport {
+                engine,
+                reason: Some(reason.clone()),
+                ..DeviceReport::cpu()
+            };
+            let (candle, onnx) = match words {
+                Some(words) => (
+                    format!("cpu ({words})"),
+                    format!("cpu (onnx runtime; {words})"),
+                ),
+                None => ("cpu".to_string(), "cpu (onnx runtime)".to_string()),
+            };
+            assert_eq!(report(Engine::Candle).to_string(), candle);
+            assert_eq!(report(Engine::OnnxRuntime).to_string(), onnx);
+        }
+    }
+
+    #[test]
+    fn a_device_report_tells_a_load_failure_from_a_runtime_failure() {
+        for (reason, _) in reasons() {
+            let report = DeviceReport {
+                reason: Some(reason.clone()),
+                ..DeviceReport::cpu()
+            };
+            let (load, runtime) = match &reason {
+                CpuReason::Fallback(why) => (Some(why.as_str()), None),
+                CpuReason::Runtime(why) => (None, Some(why.as_str())),
+                _ => (None, None),
+            };
+            assert_eq!(report.fallback(), load, "{report}");
+            assert_eq!(report.runtime_failure(), runtime, "{report}");
+        }
     }
 
     #[test]
@@ -651,7 +918,7 @@ mod tests {
         use candle_core::Device;
 
         use super::super::loader::{Accelerator, accelerator, guarded_open, load_with};
-        use super::super::{ACCELERATION_BUILT_IN, CpuReason, DeviceKind, DeviceReport};
+        use super::super::{ACCELERATION_BUILT_IN, CpuReason, DeviceKind, DeviceReport, OffBy};
         use crate::error::IndexError;
 
         /// The CPU stands in for the GPU: the seam only needs a device the
@@ -739,7 +1006,7 @@ mod tests {
                 |_| panic!("the CPU path runs no warm-up"),
             )
             .unwrap();
-            assert_eq!(report.reason, Some(CpuReason::Off));
+            assert_eq!(report.reason, Some(CpuReason::Off(OffBy::Environment)));
             // And the switch reaches the pick on a build that has a GPU; a
             // build without one reports plain CPU either way.
             let (off, none) = match accelerator(true) {
@@ -851,6 +1118,369 @@ mod tests {
             const { assert!(!ACCELERATION_BUILT_IN) };
             assert!(matches!(accelerator(false), Accelerator::None));
             assert!(matches!(accelerator(true), Accelerator::None));
+        }
+    }
+
+    /// The list of candidates, with stand-ins for the card and for ONNX
+    /// Runtime.
+    #[cfg(feature = "local-embeddings")]
+    mod candidates {
+        use std::cell::RefCell;
+
+        use super::super::loader::{Candidate, load_on_best};
+        use super::super::{CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, OffBy};
+        use super::log_lines::logged;
+        use crate::error::{IndexError, Result};
+
+        type Listed<'a> = std::result::Result<Candidate<'a, &'static str>, CpuReason>;
+
+        fn error<T>(text: &str) -> Result<T> {
+            Err(IndexError::Embedding(text.to_string()))
+        }
+
+        fn card(build: impl FnOnce() -> Result<&'static str> + 'static) -> Listed<'static> {
+            Ok(Candidate {
+                report: DeviceReport::webgpu("Card"),
+                build: Box::new(build),
+            })
+        }
+
+        fn onnx_cpu(build: impl FnOnce() -> Result<&'static str> + 'static) -> Listed<'static> {
+            Ok(Candidate {
+                report: DeviceReport::onnx_cpu(),
+                build: Box::new(build),
+            })
+        }
+
+        fn no_card() -> CpuReason {
+            CpuReason::NoCard("Some GPU is integrated".to_string())
+        }
+
+        /// Loads with a warm-up that always passes: the model that won, its
+        /// report as text, and the log.
+        fn load(candidates: Vec<Listed<'_>>) -> (&'static str, String, Vec<String>) {
+            load_warmed(candidates, |_, _| Ok(()))
+        }
+
+        fn load_warmed(
+            candidates: Vec<Listed<'_>>,
+            warm: impl Fn(&&'static str, &DeviceReport) -> Result<()>,
+        ) -> (&'static str, String, Vec<String>) {
+            let mut won = None;
+            let log = logged(|| {
+                won = Some(load_on_best("a model", candidates, || Ok("candle"), warm).unwrap());
+            });
+            let (model, report) = won.unwrap();
+            (model, report.to_string(), log)
+        }
+
+        #[test]
+        fn without_a_candidate_or_an_add_on_candle_runs_as_before() {
+            for candidates in [vec![], vec![Err(CpuReason::NoAddon)]] {
+                assert_eq!(
+                    load(candidates),
+                    (
+                        "candle",
+                        "cpu".to_string(),
+                        vec!["INFO a model: running on cpu".to_string()]
+                    )
+                );
+            }
+        }
+
+        #[test]
+        fn off_runs_on_candle_and_names_who_switched_it_off() {
+            for (by, text) in [
+                (OffBy::Environment, "cpu (off by CRYSTALLINE_ACCELERATION)"),
+                (OffBy::Setting, "cpu (off by embeddings.acceleration)"),
+            ] {
+                let (model, report, log) = load(vec![Err(CpuReason::Off(by))]);
+                assert_eq!((model, report.as_str()), ("candle", text));
+                assert_eq!(log, [format!("INFO a model: running on {text}")]);
+            }
+        }
+
+        #[test]
+        fn the_first_candidate_that_works_wins_and_the_rest_is_not_built() {
+            let (model, report, log) = load(vec![
+                card(|| Ok("card")),
+                onnx_cpu(|| panic!("the card already runs it")),
+            ]);
+            assert_eq!((model, report.as_str()), ("card", "webgpu (Card)"));
+            assert_eq!(log, ["INFO a model: running on webgpu (Card)"]);
+        }
+
+        #[test]
+        fn no_dedicated_card_is_told_without_a_warning() {
+            let (model, report, log) = load(vec![Err(no_card()), onnx_cpu(|| Ok("onnx"))]);
+            let text = "cpu (onnx runtime; no dedicated card: Some GPU is integrated)";
+            assert_eq!((model, report.as_str()), ("onnx", text));
+            assert_eq!(log, [format!("INFO a model: running on {text}")]);
+        }
+
+        #[test]
+        fn a_reason_that_somebody_can_act_on_is_a_warning() {
+            for reason in [
+                CpuReason::DeveloperMode(DeveloperModeWhy::On),
+                CpuReason::DeveloperMode(DeveloperModeWhy::Unknown),
+                CpuReason::NotProven("not proven".to_string()),
+                CpuReason::BadEnds,
+            ] {
+                let text = format!("cpu (onnx runtime; {reason})");
+                let (model, report, log) = load(vec![Err(reason), onnx_cpu(|| Ok("onnx"))]);
+                assert_eq!((model, &report), ("onnx", &text));
+                assert_eq!(log, [format!("WARN a model: running on {text}")]);
+            }
+        }
+
+        #[test]
+        fn a_card_that_fails_to_build_leaves_its_reason_on_the_next_candidate() {
+            let (model, report, log) = load(vec![
+                card(|| error("no memory\nmore")),
+                onnx_cpu(|| Ok("onnx")),
+            ]);
+            let text = "cpu (onnx runtime; fallback: webgpu failed: embedding error: no memory)";
+            assert_eq!((model, report.as_str()), ("onnx", text));
+            assert_eq!(log, [format!("WARN a model: running on {text}")]);
+        }
+
+        #[test]
+        fn a_card_that_panics_leaves_its_reason_on_the_next_candidate() {
+            let (model, report, _) = load(vec![
+                card(|| panic!("device lost\nmore")),
+                onnx_cpu(|| Ok("onnx")),
+            ]);
+            assert_eq!(model, "onnx");
+            assert_eq!(
+                report,
+                "cpu (onnx runtime; fallback: webgpu panicked: device lost)"
+            );
+        }
+
+        #[test]
+        fn a_failed_warm_up_moves_on_with_its_text_and_sees_each_report() {
+            let seen = RefCell::new(Vec::new());
+            let (model, report, _) = load_warmed(
+                vec![card(|| Ok("card")), onnx_cpu(|| Ok("onnx"))],
+                |model, report| {
+                    seen.borrow_mut().push(format!("{model} on {report}"));
+                    match *model {
+                        "card" => error("wrong numbers"),
+                        _ => Ok(()),
+                    }
+                },
+            );
+            assert_eq!(model, "onnx");
+            assert_eq!(
+                report,
+                "cpu (onnx runtime; fallback: webgpu failed: embedding error: wrong numbers)"
+            );
+            assert_eq!(
+                seen.into_inner(),
+                ["card on webgpu (Card)", "onnx on cpu (onnx runtime)"]
+            );
+        }
+
+        #[test]
+        fn a_warm_up_can_give_the_reason_itself() {
+            let (model, report, _) = load_warmed(
+                vec![card(|| Ok("card")), onnx_cpu(|| Ok("onnx"))],
+                |model, _| match *model {
+                    "card" => Err(IndexError::Device(CpuReason::NotProven(
+                        "the model ran on another card".to_string(),
+                    ))),
+                    _ => Ok(()),
+                },
+            );
+            assert_eq!(model, "onnx");
+            assert_eq!(report, "cpu (onnx runtime; the model ran on another card)");
+        }
+
+        #[test]
+        fn when_every_candidate_fails_candle_wins_with_the_first_reason() {
+            let (model, report, log) =
+                load(vec![card(|| error("first")), onnx_cpu(|| error("second"))]);
+            let text = "cpu (fallback: webgpu failed: embedding error: first)";
+            assert_eq!((model, report.as_str()), ("candle", text));
+            assert_eq!(
+                log,
+                [
+                    "WARN a model: fallback: onnx runtime failed: embedding error: second"
+                        .to_string(),
+                    format!("WARN a model: running on {text}"),
+                ],
+                "one warning for each failure"
+            );
+        }
+
+        #[test]
+        fn a_failure_is_not_hidden_behind_a_normal_state() {
+            for normal in [no_card(), CpuReason::NoAddon] {
+                let (model, report, log) = load(vec![Err(normal), onnx_cpu(|| error("broken"))]);
+                let text = "cpu (fallback: onnx runtime failed: embedding error: broken)";
+                assert_eq!((model, report.as_str()), ("candle", text));
+                assert_eq!(log, [format!("WARN a model: running on {text}")]);
+            }
+        }
+
+        #[test]
+        fn a_problem_before_a_working_gpu_is_still_logged() {
+            let (_, report, log) = load(vec![
+                Err(CpuReason::Fallback("the first way".to_string())),
+                card(|| Ok("card")),
+            ]);
+            assert_eq!(report, "webgpu (Card)");
+            assert_eq!(
+                log,
+                [
+                    "WARN a model: fallback: the first way",
+                    "INFO a model: running on webgpu (Card)"
+                ]
+            );
+        }
+
+        #[test]
+        fn only_a_failure_of_candle_is_an_error() {
+            let failed = load_on_best(
+                "a model",
+                vec![card(|| error("card")), onnx_cpu(|| error("onnx"))],
+                || error("corrupt weights"),
+                |_, _| Ok(()),
+            );
+            let why = failed.unwrap_err().to_string();
+            assert_eq!(why, "embedding error: corrupt weights");
+        }
+
+        /// The card fails after a good load: candle takes over at once, and a
+        /// later load may use ONNX Runtime on the CPU but not the card.
+        #[test]
+        fn a_card_that_failed_at_runtime_is_not_tried_again() {
+            const WHAT: &str = "a card that failed at runtime";
+            let slot = ModelSlot::new(
+                WHAT,
+                "card",
+                DeviceReport::webgpu("Card"),
+                IndexError::Embedding,
+                || Ok("candle"),
+            );
+            let used = slot.run(|model| match *model {
+                "card" => error("device lost"),
+                other => Ok(other),
+            });
+            assert_eq!(used.unwrap(), "candle");
+            let why = "webgpu failed at runtime: embedding error: device lost";
+            assert_eq!(slot.report().to_string(), format!("cpu ({why})"));
+
+            let (model, report) = load_on_best(
+                WHAT,
+                vec![
+                    card(|| panic!("the card is not opened again")),
+                    onnx_cpu(|| Ok("onnx")),
+                ],
+                || Ok("candle"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(model, "onnx");
+            assert_eq!(report.to_string(), format!("cpu (onnx runtime; {why})"));
+        }
+    }
+
+    /// What a load writes to the log, word for word. People without the GPU
+    /// add-on must see no difference when the loader learns something new.
+    #[cfg(feature = "local-embeddings")]
+    mod log_lines {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        use candle_core::Device;
+
+        use super::super::DeviceKind;
+        use super::super::loader::{Accelerator, load_with};
+        use crate::error::IndexError;
+
+        #[derive(Clone, Default)]
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// The lines `load` logs, as "LEVEL text".
+        pub(super) fn logged(load: impl FnOnce()) -> Vec<String> {
+            let sink = Sink::default();
+            let writer = sink.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .without_time()
+                .with_target(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::with_default(subscriber, load);
+            let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+            text.lines().map(|line| line.trim().to_string()).collect()
+        }
+
+        #[test]
+        fn a_candle_load_logs_one_line_as_it_always_did() {
+            let gpu = || Accelerator::Device(Device::Cpu, DeviceKind::Metal);
+            // Each GPU attempt is the first build.
+            let load = |accelerator, fails: &str| {
+                let builds = std::cell::Cell::new(0);
+                logged(|| {
+                    load_with(
+                        "a model",
+                        accelerator,
+                        |_| {
+                            builds.set(builds.get() + 1);
+                            match (builds.get(), fails) {
+                                (1, "error") => Err(IndexError::Embedding("no memory\nx".into())),
+                                (1, "panic") => panic!("lost\nx"),
+                                _ => Ok(()),
+                            }
+                        },
+                        |_| Ok(()),
+                    )
+                    .unwrap();
+                })
+            };
+            for (accelerator, fails, line) in [
+                (Accelerator::None, "", "INFO a model: running on cpu"),
+                (
+                    Accelerator::Off,
+                    "",
+                    "INFO a model: running on cpu (off by CRYSTALLINE_ACCELERATION)",
+                ),
+                (
+                    Accelerator::Unusable("no device".to_string()),
+                    "",
+                    "WARN a model: running on cpu (fallback: no device)",
+                ),
+                (
+                    Accelerator::FailedAtRuntime("metal failed at runtime: x".to_string()),
+                    "",
+                    "INFO a model: running on cpu (metal failed at runtime: x)",
+                ),
+                (gpu(), "", "INFO a model: running on metal"),
+                (
+                    gpu(),
+                    "error",
+                    "WARN a model: running on cpu (fallback: metal failed: embedding error: no memory)",
+                ),
+                (
+                    gpu(),
+                    "panic",
+                    "WARN a model: running on cpu (fallback: metal panicked: lost)",
+                ),
+            ] {
+                assert_eq!(load(accelerator, fails), [line]);
+            }
         }
     }
 
