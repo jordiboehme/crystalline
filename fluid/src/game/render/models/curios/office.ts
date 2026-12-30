@@ -135,7 +135,7 @@ const FLOPPY_DARK: Rgb = [0.03, 0.03, 0.035];
 const FLOPPY_HEAD: Rgb = [0.75, 0.08, 0.07];
 
 /** The label's lines: a pale blue grey. */
-const FLOPPY_LINE: Rgb = [0.55, 0.62, 0.72];
+const FLOPPY_LINE: Rgb = [0.62, 0.68, 0.77];
 
 /**
  * The letters wider than the font's on both labels: in three columns a K
@@ -201,8 +201,8 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   spot(op.a0, op.a1, -hd + op.d0, -hd + op.d1);
   // The slot the shutter slides open in, and the holes in the front corners.
   const mark = leaf(kitAt, t + 0.0003, dark);
-  mark(sh.a1, hw - 0.007, -hd + sh.reach - 0.0006, -hd + sh.reach);
-  mark(hw - 0.0076, hw - 0.007, -hd + 0.004, -hd + sh.reach);
+  mark(sh.a1, hw - 0.007, -hd + sh.reach - 0.0011, -hd + sh.reach);
+  mark(hw - 0.0081, hw - 0.007, -hd + 0.004, -hd + sh.reach);
   const o = FLOPPY.hole;
   for (const a of [-o.a, o.a])
     mark(a - o.half, a + o.half, o.d - o.half, o.d + o.half);
@@ -213,7 +213,7 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     facetTint(s, FLOPPY_LINE),
   );
   for (const d of FLOPPY.lines)
-    ruled(l.a0 + 0.003, l.a1 - 0.003, d, d + 0.0005);
+    ruled(l.a0 + 0.003, l.a1 - 0.003, d, d + 0.0011);
   if (variant === 1) {
     // The second label: the band and the white part side by side, each
     // up to the label's top, and the print on them up to the catalogue's
@@ -529,7 +529,7 @@ const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     last[3] + 0.0018,
   ];
   const frame = leaf(kitAt, low, facetTint(s, TICKET_FRAME));
-  const w = 0.0007;
+  const w = 0.0011;
   frame(a0, a1, d0, d0 + w);
   frame(a0, a1, d1 - w, d1);
   frame(a0, a0 + w, d0 + w, d1 - w);
@@ -612,10 +612,10 @@ const disk525: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   // The folds along the two sides and the front.
   const fold = leaf(kitAt, t + 0.0002, facetTint(s, DISK_FOLD));
   const f = DISK.fold;
-  fold(-hw + f, -hw + f + 0.0007, DISK.label.d1 + 0.004, hd - f);
-  fold(hw - f - 0.0007, hw - f, DISK.label.d1 + 0.004, hd - f);
-  fold(-hw + f, -DISK.window.half - 0.004, hd - f, hd - f + 0.0007);
-  fold(DISK.window.half + 0.004, hw - f, hd - f, hd - f + 0.0007);
+  fold(-hw + f, -hw + f + 0.0014, DISK.label.d1 + 0.004, hd - f);
+  fold(hw - f - 0.0014, hw - f, DISK.label.d1 + 0.004, hd - f);
+  fold(-hw + f, -DISK.window.half - 0.004, hd - f, hd - f + 0.0014);
+  fold(DISK.window.half + 0.004, hw - f, hd - f, hd - f + 0.0014);
   // The hub: the medium in the sleeve's opening, the ring on it and the
   // hole in the ring, each a little prouder than the last.
   const lift = 0.0001;
@@ -659,8 +659,8 @@ const disk525: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   leaf(kitAt, DISK.labelTop + 0.0003, facetTint(s, DISK_LINE))(
     l.a0 + 0.004,
     l.a1 - 0.004,
-    l.d1 - 0.0035,
-    l.d1 - 0.003,
+    l.d1 - 0.004,
+    l.d1 - 0.0028,
   );
   const g = DISK.globe;
   k.cylinder(
