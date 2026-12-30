@@ -28,6 +28,9 @@
 //! `addons/gpu` and everything below it must be real: a link there is damage.
 //! `addons` itself, like the state folder, may be a link, for somebody who
 //! keeps it on another drive.
+//!
+//! Beside all this, the file `gpu-in-use` in the state folder remembers runs
+//! that ended badly while a model was on the graphics card ([`CardUse`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -41,6 +44,12 @@ use crate::config::write_fence;
 use crate::lock_file::lock_file;
 use crate::update::Sha256Digest;
 use crate::update::verify::printable;
+
+mod marker;
+
+pub use marker::{
+    CardUse, GpuAllowed, MAX_BAD_ENDS, Marker, marker_path, on_start, read_marker, retry,
+};
 
 /// The version of the add-on this build works with, the one `pins.txt`
 /// names. It changes when a pinned package does, not with every release.
