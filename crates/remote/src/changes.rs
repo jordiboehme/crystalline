@@ -324,6 +324,8 @@ pub(crate) async fn plain_changes_off_runtime(
 /// asked there. That opens each file, which is slow on a large tree, so the
 /// calls of one batch run side by side ([`stats_of`]).
 fn metadata_now(entry: &DirEntry) -> std::io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    walk_log::stat(entry.path());
     #[cfg(windows)]
     let meta = std::fs::symlink_metadata(entry.path());
     #[cfg(not(windows))]
@@ -332,7 +334,12 @@ fn metadata_now(entry: &DirEntry) -> std::io::Result<std::fs::Metadata> {
 }
 
 /// How a walk asks its files for their stat: so many files at a time, on so
-/// many threads. It changes how long a walk takes and nothing it reports.
+/// many threads. For a tree at rest it changes only how long the walk takes.
+///
+/// The files of a batch are read after all of them were asked, so a larger
+/// batch means an older stat at the read, and a file deleted in between ends
+/// the walk with an error. That is why the batch is no larger than threads
+/// need, and one file where there are no threads.
 #[derive(Debug, Clone, Copy)]
 struct StatPlan {
     batch: usize,
@@ -343,17 +350,19 @@ impl StatPlan {
     /// The fewest files that are worth starting threads for.
     const WORTH_THREADS: usize = 256;
 
-    /// The plan for this machine. Only Windows gets threads: elsewhere a stat
-    /// opens no file.
+    /// The plan for this machine. Only Windows gets batches and threads:
+    /// elsewhere a stat opens no file.
     fn here() -> StatPlan {
-        let threads = if cfg!(windows) {
-            std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4))
+        if cfg!(windows) {
+            StatPlan {
+                batch: StatPlan::WORTH_THREADS,
+                threads: std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4)),
+            }
         } else {
-            1
-        };
-        StatPlan {
-            batch: 2048,
-            threads,
+            StatPlan {
+                batch: 1,
+                threads: 1,
+            }
         }
     }
 }
@@ -544,6 +553,29 @@ pub mod walk_log {
         }
     }
 
+    #[cfg(test)]
+    static STATS: Mutex<Vec<(PathBuf, ThreadId)>> = Mutex::new(Vec::new());
+
+    #[cfg(test)]
+    pub(super) fn stat(path: &Path) {
+        STATS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path.to_path_buf(), std::thread::current().id()));
+    }
+
+    /// The threads that asked files under `root` for their stat so far, one
+    /// entry per file, removed from the log.
+    #[cfg(test)]
+    pub(super) fn take_stat_threads(root: &Path) -> Vec<ThreadId> {
+        let mut stats = STATS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, kept): (Vec<_>, Vec<_>) = stats
+            .drain(..)
+            .partition(|(path, _)| path.starts_with(root));
+        *stats = kept;
+        taken.into_iter().map(|(_, thread)| thread).collect()
+    }
+
     /// The files under `root` that walks have read the bytes of so far,
     /// relative and sorted, removed from the log.
     pub fn take_reads(root: &Path) -> Vec<String> {
@@ -722,21 +754,28 @@ fn compare_tree(
         tally.files += entries.len();
         for ((entry, rel), meta) in entries.iter().zip(rels).zip(stats) {
             let meta = meta.map_err(|e| RemoteError::working_tree(rel.clone(), e))?;
-            let size = meta.len();
             seen.insert(rel.clone());
 
-            if size > MAX_SHARED_FILE_BYTES {
+            let mut size = meta.len();
+            let mut read = None;
+            if size <= MAX_SHARED_FILE_BYTES {
+                let (sha256, bytes) = digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
+                // The stat may be behind the bytes, and the digest is theirs.
+                if let Some(bytes) = &bytes {
+                    size = bytes.len() as u64;
+                }
+                read = Some((sha256, bytes));
+            }
+            let Some((sha256, bytes)) = read.filter(|_| size <= MAX_SHARED_FILE_BYTES) else {
                 if !base.contains_key(rel.as_str()) {
                     unmatched.push((rel.clone(), size, None));
                 }
                 skipped_large.push((rel, size));
                 continue;
-            }
+            };
 
             match base.get(rel.as_str()) {
                 Some(stamp) => {
-                    let (sha256, bytes) =
-                        digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
                     let lf = lf_digests.and_then(|m| m.get(&rel)).map(String::as_str);
                     // A path the map covers is decided by its digest; only one it
                     // does not cover (a state from 0.22.0) reads the base copy.
@@ -753,10 +792,7 @@ fn compare_tree(
                         changes.push(LocalChange::Modified { path: rel, sha256 });
                     }
                 }
-                None => {
-                    let (sha256, _) = digest_of(entry.path(), &rel, &meta, recall.as_deref_mut())?;
-                    unmatched.push((rel, size, Some(sha256)));
-                }
+                None => unmatched.push((rel, size, Some(sha256))),
             }
         }
         Ok::<(), RemoteError>(())
@@ -2666,6 +2702,23 @@ mod tests {
         batch: usize::MAX,
         threads: 1,
     };
+    /// The plan of macOS and Linux, and what the others are compared with.
+    const ONE_BY_ONE: StatPlan = StatPlan {
+        batch: 1,
+        threads: 1,
+    };
+    const PLANS: [StatPlan; 3] = [ONE_BY_ONE, IN_BATCHES, ALL_AT_ONCE];
+
+    #[test]
+    fn only_windows_asks_for_stats_in_batches() {
+        let plan = StatPlan::here();
+        if cfg!(windows) {
+            assert_eq!(plan.batch, StatPlan::WORTH_THREADS);
+            assert!((1..=4).contains(&plan.threads), "{plan:?}");
+        } else {
+            assert_eq!((plan.batch, plan.threads), (1, 1));
+        }
+    }
 
     /// 50 files in nested folders, untouched for a minute, and a base in which
     /// some of them are missing, different, spelled in another letter case or
@@ -2713,9 +2766,11 @@ mod tests {
             .collect()
     }
 
-    /// What `walk_tree` does, with the plan of the test. Every base entry has
-    /// an LF digest, as a recorded state has: without one, a changed file is
-    /// read again on every walk to compare its line endings.
+    /// What `walk_tree` does, with the plan of the test. Every base entry gets
+    /// an LF digest here, which a real state has only for a file the origin
+    /// holds as CRLF. Without one a changed file is read again from the second
+    /// walk on, to compare its line endings, and these tests count the reads
+    /// that the memory saves.
     fn walk_planned(
         root: &Path,
         base: &BTreeMap<String, BaseStamp>,
@@ -2723,15 +2778,25 @@ mod tests {
         plan: StatPlan,
     ) -> Result<LocalChanges, RemoteError> {
         let lf_digests = base.keys().map(|rel| (rel.clone(), String::new()));
-        let lf_digests = lf_digests.collect();
+        walk_against(root, base, None, Some(&lf_digests.collect()), memory, plan)
+    }
+
+    fn walk_against(
+        root: &Path,
+        base: &BTreeMap<String, BaseStamp>,
+        base_copies: Option<&Path>,
+        lf_digests: Option<&BTreeMap<String, String>>,
+        memory: &DigestMemory,
+        plan: StatPlan,
+    ) -> Result<LocalChanges, RemoteError> {
         let mut recall = Recall::begin(memory, Digests::Remembered);
         let found = compare_tree(
             root,
             base,
             GeneratedIndexes::Local,
             ReflectionMode::Off,
-            None,
-            Some(&lf_digests),
+            base_copies,
+            lf_digests,
             Some(&mut recall),
             plan,
             &mut StatTally::default(),
@@ -2744,12 +2809,14 @@ mod tests {
     fn a_batched_walk_reports_the_same_changes_in_the_same_order() {
         let (root, base) = wide_tree();
         let root = root.path();
-        let [batched, whole] = [IN_BATCHES, ALL_AT_ONCE]
-            .map(|plan| walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap());
-        assert_eq!(batched.changes, whole.changes);
-        assert_eq!(batched.skipped_large, whole.skipped_large);
-        assert_eq!(batched.disk_paths, whole.disk_paths);
-        assert_eq!(batched, whole);
+        let [whole, others @ ..] =
+            PLANS.map(|plan| walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap());
+        for batched in others {
+            assert_eq!(batched.changes, whole.changes);
+            assert_eq!(batched.skipped_large, whole.skipped_large);
+            assert_eq!(batched.disk_paths, whole.disk_paths);
+            assert_eq!(batched, whole);
+        }
 
         let count = |is: fn(&LocalChange) -> bool| whole.changes.iter().filter(|c| is(c)).count();
         assert_eq!(count(|c| matches!(c, LocalChange::Added { .. })), 5);
@@ -2765,9 +2832,45 @@ mod tests {
         let mut expected = in_walk_order(root);
         expected.retain(|rel| !is_large(rel));
         assert_eq!(expected.len(), 48);
-        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+        for plan in PLANS {
             walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap();
             assert_eq!(walk_log::take_reads_in_order(root), expected, "{plan:?}");
+        }
+    }
+
+    /// The same without a recorded LF digest, where the base copies say what is
+    /// only another line ending: the same answer from the same reads, also once
+    /// the digests are remembered.
+    #[test]
+    fn a_batched_walk_compares_with_the_base_copies_as_well() {
+        let (root, mut base) = wide_tree();
+        let root = root.path();
+        let state = tempfile::tempdir().unwrap();
+        let order = in_walk_order(root);
+        let mut rewritten = Vec::new();
+        for name in ["note05.md", "note25.md"] {
+            let rel = order.iter().find(|rel| rel.ends_with(name)).unwrap();
+            write(root, rel, b"one\ntwo\n");
+            age(&root.join(rel), 60);
+            write(&state.path().join("base"), rel, b"one\r\ntwo\r\n");
+            base.insert(rel.clone(), stamp_for(b"one\r\ntwo\r\n"));
+            rewritten.push(rel.clone());
+        }
+        let [whole, others @ ..] = PLANS.map(|plan| {
+            let memory = DigestMemory::new(root);
+            [(); 2].map(|()| {
+                let found = walk_against(root, &base, Some(state.path()), None, &memory, plan);
+                (found.unwrap(), walk_log::take_reads_in_order(root))
+            })
+        });
+        for batched in others {
+            assert_eq!(batched, whole);
+        }
+        let [(first, _), (second, read_again)] = whole;
+        assert_eq!(first, second);
+        for rel in rewritten {
+            assert!(first.changes.iter().all(|c| c.path() != rel), "{rel}");
+            assert!(read_again.contains(&rel), "{rel}");
         }
     }
 
@@ -2796,7 +2899,16 @@ mod tests {
                 batch: 2048,
                 threads,
             };
+            walk_log::take_stat_threads(root.path());
             let stats = stats_of(&entries, plan);
+            let asked_on = walk_log::take_stat_threads(root.path());
+            assert_eq!(asked_on.len(), entries.len(), "each file once");
+            let distinct: std::collections::HashSet<_> = asked_on.into_iter().collect();
+            let here = distinct.contains(&std::thread::current().id());
+            // 301 files in 64 parts are 5 files each, so 61 parts.
+            let expected_threads = if threads == 64 { 61 } else { threads.max(1) };
+            assert_eq!(distinct.len(), expected_threads);
+            assert_eq!(here, threads <= 1, "{threads} threads");
             for stat in &stats {
                 if let Err(e) = stat {
                     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
@@ -2842,13 +2954,15 @@ mod tests {
                 return;
             }
         }
-        let [batched, whole] = [IN_BATCHES, ALL_AT_ONCE].map(|plan| {
+        let [whole, others @ ..] = PLANS.map(|plan| {
             walk_planned(root, &base, &DigestMemory::new(root), plan)
                 .expect_err("a file that cannot be read must refuse the plan")
                 .to_string()
         });
-        assert!(batched.contains(&first), "{batched}");
-        assert_eq!(batched, whole);
+        assert!(whole.contains(&first), "{whole}");
+        for batched in others {
+            assert_eq!(batched, whole);
+        }
     }
 
     #[cfg(unix)]
@@ -2865,7 +2979,7 @@ mod tests {
         }
         let mut until_failure = order[..=at].to_vec();
         until_failure.retain(|rel| !is_large(rel));
-        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+        for plan in PLANS {
             let memory = DigestMemory::new(root);
             for reads in [until_failure.clone(), vec![failing.clone()]] {
                 walk_planned(root, &base, &memory, plan)
@@ -2893,7 +3007,7 @@ mod tests {
         let mut before = in_walk_order(root);
         before.retain(|rel| !is_large(rel));
         let mut told = Vec::new();
-        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+        for plan in PLANS {
             let memory = DigestMemory::new(root);
             for reads in [before.clone(), Vec::new()] {
                 let found = walk_planned(root, &base, &memory, plan);
@@ -2916,18 +3030,25 @@ mod tests {
         assert!(err.to_string().contains(unread), "{err}");
     }
 
+    /// The first file a walk reads and the last one it reads of its first
+    /// batch.
+    fn ends_of_first_batch(root: &Path) -> (String, String) {
+        let mut order = in_walk_order(root);
+        order.truncate(IN_BATCHES.batch);
+        order.retain(|rel| !is_large(rel));
+        (order[0].clone(), order.pop().unwrap())
+    }
+
     /// The stat of a whole batch is older than the reads of it. A file that
     /// changes in between is remembered under the older one, so the next walk
-    /// does not take the memory's word for it.
+    /// does not take the memory's word for it. One by one the stat comes after
+    /// the change, and there is nothing to read again.
     #[test]
     fn a_file_that_changed_after_its_stat_is_read_again_next_time() {
-        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+        for (plan, again) in [(ONE_BY_ONE, false), (IN_BATCHES, true), (ALL_AT_ONCE, true)] {
             let (root, base) = wide_tree();
             let root = root.path();
-            let mut order = in_walk_order(root);
-            order.truncate(IN_BATCHES.batch);
-            order.retain(|rel| !is_large(rel));
-            let (first, later) = (order[0].clone(), order.pop().unwrap());
+            let (first, later) = ends_of_first_batch(root);
             let path = root.join(&later);
             walk_log::on_read(&root.join(first), move || {
                 std::fs::write(&path, b"changed").unwrap();
@@ -2938,9 +3059,77 @@ mod tests {
             let memory = DigestMemory::new(root);
             let told = walk_planned(root, &base, &memory, plan).unwrap();
             assert_eq!(walk_log::take_reads(root).len(), 48);
-            for reads in [vec![later], Vec::new()] {
+            let next = if again { vec![later] } else { Vec::new() };
+            for reads in [next, Vec::new()] {
                 assert_eq!(walk_planned(root, &base, &memory, plan).unwrap(), told);
                 assert_eq!(walk_log::take_reads(root), reads, "{plan:?}");
+            }
+        }
+    }
+
+    /// A file that goes between its stat and its read refuses the plan by name:
+    /// the walk does not guess that it was deleted. What was read before it is
+    /// remembered.
+    #[test]
+    fn a_file_deleted_after_its_stat_ends_a_batched_walk_and_is_named() {
+        for plan in [IN_BATCHES, ALL_AT_ONCE] {
+            let (root, base) = wide_tree();
+            let root = root.path();
+            let mut order = in_walk_order(root);
+            order.retain(|rel| !is_large(rel));
+            let (first, gone) = ends_of_first_batch(root);
+            let at = order.iter().position(|rel| *rel == gone).unwrap();
+            let path = root.join(&gone);
+            walk_log::on_read(&root.join(first), move || {
+                std::fs::remove_file(&path).unwrap();
+            });
+
+            let memory = DigestMemory::new(root);
+            let err = walk_planned(root, &base, &memory, plan)
+                .expect_err("a file that is gone must refuse the plan");
+            assert!(err.to_string().contains(&gone), "{err}");
+            assert_eq!(walk_log::take_reads_in_order(root), order[..=at]);
+
+            walk_planned(root, &base, &memory, plan).unwrap();
+            let read = walk_log::take_reads_in_order(root);
+            assert_eq!(read, order[at + 1..], "{plan:?}");
+        }
+    }
+
+    /// A file that changes between its stat and its read is judged by the bytes
+    /// that were read, their number included.
+    #[test]
+    fn a_file_is_measured_by_the_bytes_that_were_read() {
+        let large = MAX_SHARED_FILE_BYTES + 1;
+        for plan in PLANS {
+            let (root, base) = wide_tree();
+            let root = root.path();
+            let order = in_walk_order(root);
+            let find = |name: &str| order.iter().find(|rel| rel.ends_with(name)).unwrap();
+            // One the base knows, one it does not.
+            let grown = [find("note00.md"), find("note11.md")];
+            for rel in grown {
+                let path = root.join(rel);
+                walk_log::on_read(&path.clone(), move || {
+                    let file = std::fs::File::options().write(true).open(&path).unwrap();
+                    file.set_len(large).unwrap();
+                });
+            }
+            let undone = find("note04.md");
+            write(root, undone, b"a longer text");
+            let path = root.join(undone);
+            walk_log::on_read(&path.clone(), move || {
+                std::fs::write(&path, b"note 04").unwrap()
+            });
+
+            let found = walk_planned(root, &base, &DigestMemory::new(root), plan).unwrap();
+            for rel in grown {
+                let skipped = (rel.clone(), large);
+                assert!(found.skipped_large.contains(&skipped), "{rel}, {plan:?}");
+            }
+            for rel in grown.into_iter().chain([undone]) {
+                let change = found.changes.iter().find(|c| c.path() == rel);
+                assert_eq!(change, None, "{plan:?}");
             }
         }
     }
