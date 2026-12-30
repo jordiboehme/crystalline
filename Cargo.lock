@@ -1779,6 +1779,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "turso",
  "walkdir",
  "windows-sys 0.61.2",
  "zip",

@@ -505,29 +505,17 @@ impl Engine {
     /// walk's report and never holds up the others.
     async fn reparse_walked(&self, only: Option<&str>, run: &mut WalkedDomains) -> Result<()> {
         for ((name, root), (domain, report)) in run.domains.iter().zip(&mut run.applied) {
-            // The domain was free between its walk and now: one that is being
-            // renamed or restored, or that is another one or lies elsewhere
-            // by now, is left to the sync that follows such a change.
-            let Some(_pass) = self.try_enter_sync(name) else {
-                continue;
-            };
+            // One whose Reflection folder is replaced now is left to the sync
+            // that follows the swap.
             let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
                 continue;
             };
-            match self.is_still(name, *domain, root).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(e) => {
-                    tracing::warn!(domain = name.as_str(), error = %e, "reparse of '{name}' skipped: {e}");
-                    run.failed
-                        .push(json!({ "domain": name, "error": e.to_string() }));
-                    continue;
-                }
-            }
-            self.take_reparse_hold().await;
-            let (reparsed, failure) = self
-                .reparse_domain(name, *domain, Some(root), run.asked)
-                .await;
+            let Some((reparsed, failure)) = self
+                .reparse_one_walked(name, *domain, root, run.asked)
+                .await
+            else {
+                continue;
+            };
             run.reparsed |= changed_anything(&reparsed);
             report.add_reparse(reparsed);
             if let Some(why) = failure {
@@ -537,6 +525,32 @@ impl Engine {
         // The virtual domains have no files to walk; theirs is the content
         // the database stores.
         self.reparse_virtual_domains(only, run).await
+    }
+
+    /// Reparse one file domain after its walk, for a sync and for a reindex:
+    /// what the reparse did and, when it failed, why
+    /// ([`Engine::reparse_domain`]). `None` when the domain is not free any
+    /// more. The caller holds the takeover pass of the domain.
+    pub(super) async fn reparse_one_walked(
+        &self,
+        name: &str,
+        domain: DomainId,
+        root: &Path,
+        asked: bool,
+    ) -> Option<(SyncReport, Option<String>)> {
+        // The domain was free between its walk and now: one that is being
+        // renamed, or that is another one or lies elsewhere by now, is left to
+        // the sync that follows such a change.
+        let _pass = self.try_enter_sync(name)?;
+        match self.is_still(name, domain, root).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                tracing::warn!(domain = name, error = %e, "reparse of '{name}' skipped: {e}");
+                return Some((SyncReport::default(), Some(e.to_string())));
+            }
+        }
+        Some(self.reparse_domain(name, domain, Some(root), asked).await)
     }
 
     /// Bind what one domain's own pass could not: the references that point
@@ -1121,6 +1135,9 @@ impl Engine {
         let Some(_running) = ReparseRunning::enter(&self.reparsing, name) else {
             return (report, None);
         };
+        if root.is_some() {
+            self.take_reparse_hold().await;
+        }
         if !asked && self.reparse_can_wait(name, domain).await {
             tracing::debug!(
                 domain = name,

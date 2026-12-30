@@ -3548,9 +3548,11 @@ impl Engine {
         }
     }
 
-    /// Hold the reparse of the next file domain a sync compares after a
-    /// parser change, before its first batch: it signals `entered` there and
-    /// waits for `release`. Lets a test see what goes on beside a reparse.
+    /// Hold the reparse of the next file domain a sync or a reindex compares
+    /// after a parser change, before its first batch: it signals `entered`
+    /// there and waits for `release`. The domain counts as being compared
+    /// then, so another sync leaves it alone. Lets a test see what goes on
+    /// beside a reparse.
     /// Armed for one domain and consumed by it, and compiled out of a
     /// released binary like the seams above.
     #[cfg(any(test, feature = "testing"))]
@@ -14457,8 +14459,9 @@ fn json_to_yaml(v: &Value) -> YamlValue {
 struct DaemonReindexHooks<'a> {
     engine: &'a Engine,
     collab: bool,
-    /// The domains whose walk was not applied because another instance took
-    /// them over meanwhile, with the reason, for the run's answer.
+    /// The domains whose walk was not applied, because another instance took
+    /// them over meanwhile for example, and the ones whose reparse failed,
+    /// with the reason, for the run's answer.
     lost: std::sync::Mutex<Vec<Value>>,
     /// The domains this run left out before walking them, with the reason.
     skipped: std::sync::Mutex<Vec<Value>>,
@@ -14526,6 +14529,25 @@ impl ReindexHooks for DaemonReindexHooks<'_> {
         }
         self.engine.announce_report(name, report, None);
         self.engine.after_host_move_resolved(name, report);
+    }
+
+    /// The reparse of a sync, with its guards and its announcements: a domain
+    /// a sync compares right now is left to it, and what this one leaves out
+    /// is remembered. Never `None`, which would have the driver compare the
+    /// domain without them. A domain whose reparse failed is named in the
+    /// run's answer, and the run goes on. [`Engine::reindex`] holds the
+    /// takeover pass of every domain it walks.
+    async fn reparse(&self, name: &str, domain: DomainId, root: &Path) -> Option<SyncReport> {
+        let ran = self.engine.reparse_one_walked(name, domain, root, true);
+        let (report, failure) = ran.await.unwrap_or_default();
+        if let Some(why) = failure {
+            self.lost
+                .lock()
+                .unwrap()
+                .push(json!({ "domain": name, "error": why }));
+        }
+        self.engine.after_host_move_resolved(name, &report);
+        Some(report)
     }
 
     /// A walk of `name` was not applied: the run's answer names it, and when

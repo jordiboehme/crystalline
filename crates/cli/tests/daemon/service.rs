@@ -7926,3 +7926,55 @@ fn a_loopback_public_url_keeps_auth_mcp_off() {
     let _ = env.run(&["ctl", "shutdown"]);
     let _ = child.wait();
 }
+
+/// `crystalline reindex` on a daemon that cannot compare one domain after a
+/// parser change: the answer names the domain and the reason, the other one is
+/// in it, and the command ends with exit code 0, as it does when files of a
+/// domain could not be read.
+#[test]
+fn a_reindex_with_a_domain_that_cannot_be_compared_names_it_and_ends_well() {
+    let env = Env::new("reparsefail");
+    env.setup_domain("eng");
+    env.setup_domain("ops");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let db = env.state_dir().join("index.db");
+        let database = turso::Builder::new_local(db.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let conn = database.connect().unwrap();
+        for sql in [
+            "UPDATE domain SET parse_generation = 0",
+            "CREATE TRIGGER refuse_eng BEFORE UPDATE OF parse_generation ON domain \
+             WHEN NEW.name = 'eng' BEGIN SELECT RAISE(ABORT, 'eng is refused'); END",
+        ] {
+            conn.execute(sql, ()).await.unwrap();
+        }
+    });
+    let mut mcp = Mcp::spawn(&env);
+    mcp.initialize();
+    env.wait_ready();
+
+    // While the daemon's first sync still compares `eng`, a reindex leaves it
+    // to that sync and names nothing.
+    let started = Instant::now();
+    let answer = loop {
+        let (ok, out, err) = env.run_full(&["reindex", "--json"]);
+        assert!(ok, "exit code 0: {out}{err}");
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        if answer["failed"] != json!([]) || started.elapsed() > Duration::from_secs(20) {
+            break answer;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(answer["failed"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["failed"][0]["domain"], "eng", "{answer}");
+    let why = answer["failed"][0]["error"].as_str().unwrap();
+    assert!(why.contains("eng is refused"), "{answer}");
+    let reports = answer["reports"].as_array().unwrap();
+    assert!(reports.iter().any(|r| r["domain"] == "ops"), "{answer}");
+
+    drop(mcp);
+    let _ = env.run(&["ctl", "shutdown"]);
+}
