@@ -1,9 +1,9 @@
 /**
  * The rare props that carry a painted mark (2.6d): the marked crate and
  * the gravity console. Both carry the capsule maker's round C over its
- * word (`CAPSULE_LOGO`, `MARKS.capsuleWord`) in dark blue (`MARK_BLUE`),
- * drawn with `pixelPanel` at `DECAL_LIFT` off their faces, as every large
- * mark is (C16).
+ * word (`CAPSULE_LOGO`, `MARKS.capsuleWord`) in dark blue (`MARK_BLUE`) at
+ * `DECAL_LIFT` off their faces (C16): the word with `pixelPanel`, the C
+ * with true curves (`roundC`).
  *
  * - **Marked crate.** A sturdy pale grey cargo crate, 1.0 by 0.8 by 0.8 m,
  *   with dark grey corner guards up all four corners and edge ribs along
@@ -12,8 +12,9 @@
  *   way the crate turns and wherever it is seen from, a mark faces the
  *   viewer. The rare step's mark relabels one
  *   accepted crate (C12): variant 0 stands alone, variant 1 tops a large
- *   plain crate in the look's machine colour, 1.2 by 1.1 by 0.85 m, the
- *   station's own crate body, so the stack is 1.65 m. No light.
+ *   framed crate in the look's machine colour, 1.2 by 1.1 by 0.85 m, with
+ *   pockets for a lifter's forks (`baseCrate`), so the stack is 1.65 m.
+ *   The marked crate has a lid with clasps, slats and handles. No light.
  * - **Gravity console.** A short white pillar at waist height on a dark
  *   plinth, under a light grey deck that slants up towards the back. At
  *   the back an upright white facia stands above the deck and carries one
@@ -46,6 +47,7 @@ import { FOOTPRINTS } from "../../../world/footprints";
 import type { FloorPropKind } from "../../../world/types";
 import { GRAVITY_GROUP } from "../../blink";
 import { DECAL_LIFT, frameAt, type Kit } from "../../kit";
+import type { Surface } from "../../geometry";
 import type { Rgb } from "../../looks";
 import {
   discOutline,
@@ -55,6 +57,7 @@ import {
   type KitAt,
   type Surfaces,
 } from "../common";
+import { quadFace, type P3 } from "../heroes/facets";
 import { fit, pixelPanel, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
 import type { PropRecipe } from "./common";
@@ -81,6 +84,9 @@ const GUARD_GREY: Rgb = [0.45, 0.47, 0.5];
 /** The marked crate's own height in metres; its half-width and half-depth come from its variant 0 footprint (`halfSize`). */
 const CRATE_H = 0.8;
 
+/** The height of the seam under its lid: over the mark's highest point. */
+const LID_H = 0.705;
+
 /** How far the crate's body sits inside its footprint, in metres. */
 const CRATE_INSET = 0.015;
 
@@ -94,7 +100,7 @@ const RIB_H = 0.04;
  * How far the body's top sits under the guards' and ribs' tops, in
  * metres, so no top face is shared.
  */
-const TOP_DROP = 0.003;
+const TOP_DROP = 0.012;
 
 /** The round C's pixel size on the crate, in metres: 11 pixels, 0.374 m. */
 const CRATE_LOGO_PX = 0.034;
@@ -223,6 +229,30 @@ export function sharedRows(
 const widthOf = (rows: readonly string[], px: number) =>
   (rows[0]?.length ?? 0) * px;
 
+/** How many pieces a full round of the mark's ring is drawn in. */
+const MARK_SIDES = 28;
+
+/** Half the opening of the round C, to its right, in pieces of the ring. */
+const MARK_GAP = 3;
+
+/**
+ * The round C (`CAPSULE_LOGO`) with true curves, as wide as the picture is
+ * at pixel size `px`: a ring, and inside it a C open to the right. On a
+ * crate's side the picture's own pixels would be as big as a hand.
+ */
+function roundC(k: Kit, d: number, mid: number, px: number, s: Surface): void {
+  const arc = (r0: number, r1: number, from: number, to: number) => {
+    const at = (r: number, i: number): P3 => {
+      const t = (2 * Math.PI * i) / MARK_SIDES;
+      return [r * px * Math.cos(t), d, mid + r * px * Math.sin(t)];
+    };
+    for (let i = from; i < to; i++)
+      quadFace(k, at(r1, i), at(r1, i + 1), at(r0, i + 1), at(r0, i), s);
+  };
+  arc(4.65, CAPSULE_LOGO.length / 2, 0, MARK_SIDES);
+  arc(2.1, 3.4, MARK_GAP, MARK_SIDES - MARK_GAP);
+}
+
 /**
  * The round C over the word, centred on `a` 0 at depth `d` of kit `k`,
  * facing `+d` in blue: the logo's middle at `logoMid`, the word's at
@@ -240,18 +270,16 @@ function mark(
   const blue = s.tinted(MARK_BLUE);
   const lit = (ch: string) => (ch === "." ? null : blue);
   const word = textRows(MARKS.capsuleWord);
-  const at = (rows: readonly string[], px: number, mid: number) =>
-    pixelPanel(
-      k,
-      rows,
-      -widthOf(rows, px) / 2,
-      mid + (rows.length * px) / 2,
-      px,
-      d,
-      lit,
-    );
-  at(CAPSULE_LOGO, logoPx, logoMid);
-  at(word, wordPx, wordMid);
+  roundC(k, d, logoMid, logoPx, blue);
+  pixelPanel(
+    k,
+    word,
+    -widthOf(word, wordPx) / 2,
+    wordMid + (word.length * wordPx) / 2,
+    wordPx,
+    d,
+    lit,
+  );
 }
 
 /**
@@ -290,6 +318,47 @@ function markedBox(k: Kit, kitAt: KitAt, s: Surfaces, h0: number): void {
       k.box(-ia, ia, sgn * (bd - CRATE_INSET), sgn * hd, r0, r1, grey);
       k.box(sgn * (bw - CRATE_INSET), sgn * hw, -id, id, r0, r1, grey);
     }
+  // The lid: a seam all round under it, a clasp at each corner of the two
+  // long sides, and on its top four slats and two folded handles.
+  const dark = s.tinted(PLINTH_DARK);
+  const top = h0 + h - TOP_DROP;
+  for (const sgn of [-1, 1] as const) {
+    const [f0, f1] = [sgn * (bd - 0.01), sgn * (bd + DECAL_LIFT)];
+    k.box(-ia, ia, f0, f1, h0 + LID_H, h0 + LID_H + 0.008, dark);
+    const [e0, e1] = [sgn * (bw - 0.01), sgn * (bw + DECAL_LIFT)];
+    k.box(e0, e1, -id, id, h0 + LID_H, h0 + LID_H + 0.008, dark);
+    for (const a of [-0.36, 0.36]) {
+      k.box(
+        a - 0.035,
+        a + 0.035,
+        f0,
+        sgn * (bd + 0.004),
+        h0 + LID_H - 0.05,
+        h0 + LID_H + 0.035,
+        grey,
+      );
+      k.box(
+        a - 0.015,
+        a + 0.015,
+        f0,
+        sgn * hd,
+        h0 + LID_H - 0.035,
+        h0 + LID_H + 0.02,
+        dark,
+      );
+    }
+    k.box(
+      -0.1,
+      0.1,
+      sgn * (bd - 0.13),
+      sgn * (bd - 0.17),
+      top - 0.01,
+      top + DECAL_LIFT,
+      dark,
+    );
+  }
+  for (const a of [-0.3, -0.1, 0.1, 0.3])
+    k.box(a - 0.03, a + 0.03, -0.16, 0.16, top - 0.01, top + DECAL_LIFT, grey);
   const markOn = (kk: Kit, face: number) =>
     mark(
       kk,
@@ -313,23 +382,50 @@ function markedBox(k: Kit, kitAt: KitAt, s: Surfaces, h0: number): void {
     markOn(yaw === 0 ? k : kitAt(yawed(ORIGIN, 0, 0, yaw)), face);
 }
 
+/**
+ * The large crate under the stack's marked one, `hw` by `hd` at its
+ * widest: the body in the look's machine colour, dark corner posts and
+ * rails, two uprights on each side, and in the foot of the long sides two
+ * pockets for a lifter's forks.
+ */
+function baseCrate(k: Kit, kitAt: KitAt, s: Surfaces): void {
+  const { hw, hd } = halfSize("marked-crate", 1);
+  const [bw, bd] = [hw - 0.045, hd - 0.045];
+  const [ow, od] = [hw - STACK_INSET, hd - STACK_INSET];
+  const h = STACK_BASE_H;
+  // The frame rises round the crate that stands on the body's top.
+  const rim = h + TOP_DROP;
+  const grey = s.tinted(GUARD_GREY);
+  const dark = s.tinted(PLINTH_DARK);
+  k.box(-bw, bw, -bd, bd, 0.01, h, s.body);
+  for (const sa of [-1, 1] as const)
+    for (const sd of [-1, 1] as const)
+      k.box(sa * (ow - 0.08), sa * ow, sd * (od - 0.08), sd * od, 0, rim, grey);
+  for (const [yaw, half, out] of [
+    [0, ow, od],
+    [Math.PI, ow, od],
+    [Math.PI / 2, od, ow],
+    [-Math.PI / 2, od, ow],
+  ] as const) {
+    const ks = kitAt(yawed(ORIGIN, 0, 0, yaw));
+    const run = half - 0.08;
+    ks.box(-run, run, out - 0.08, out - 0.012, 0, 0.14, grey);
+    ks.box(-run, run, out - 0.08, out - 0.012, h - 0.07, rim, grey);
+    for (const a of [-0.19, 0.19])
+      ks.box(a - 0.03, a + 0.03, out - 0.04, out - 0.022, 0.13, h - 0.06, grey);
+    if (half === ow)
+      for (const a of [-0.28, 0.28])
+        ks.box(a - 0.09, a + 0.09, out - 0.02, out, 0.03, 0.105, dark);
+  }
+}
+
 /** The marked crate: alone, or on top of a large plain crate. */
 const markedCrate: PropRecipe = ({ k, kitAt, s, variant }) => {
   if (variant === 0) {
     markedBox(k, kitAt, s, 0);
     return;
   }
-  const { hw, hd } = halfSize("marked-crate", variant);
-  k.bevelBox(
-    -hw + STACK_INSET,
-    hw - STACK_INSET,
-    -hd + STACK_INSET,
-    hd - STACK_INSET,
-    0,
-    STACK_BASE_H,
-    0.03,
-    s.body,
-  );
+  baseCrate(k, kitAt, s);
   markedBox(k, kitAt, s, STACK_BASE_H);
 };
 
