@@ -774,8 +774,9 @@ impl EnvOverlay {
     /// The `embeddings` block the `CRYSTALLINE_EMBEDDINGS_*` variables make
     /// over `file`, the block the configuration carries. Each variable wins
     /// over the same key; a key no variable sets keeps the file's value. With
-    /// no file block the variables make the block alone, so the provider and
-    /// the model must both be set. The result goes through the same checks a
+    /// no file block, or one that names no model
+    /// ([`config::EmbeddingsConfig::names_no_model`]), the provider and the
+    /// model must both be set. The result goes through the same checks a
     /// file block does ([`config::EmbeddingsConfig::check`]), and a refusal
     /// names the variables that were set. No variable set returns `file` as
     /// it is.
@@ -787,25 +788,25 @@ impl EnvOverlay {
         if env.set.is_empty() {
             return Ok(file.cloned());
         }
-        let mut block = match (file, &env.provider, &env.model) {
-            (Some(file), _, _) => file.clone(),
-            (None, Some(provider), Some(model)) => config::EmbeddingsConfig {
-                provider: provider.clone(),
-                model: model.clone(),
-                endpoint: None,
-                api_key_env: None,
-                region: None,
-                dimensions: None,
-                background_requests_per_minute: None,
-                acceleration: Default::default(),
-            },
-            (None, _, _) => {
-                return Err(OverlayError(format!(
-                    "invalid environment {}: the configuration has no embeddings block, so CRYSTALLINE_EMBEDDINGS_PROVIDER and CRYSTALLINE_EMBEDDINGS_MODEL must both be set",
-                    env.named()
-                )));
-            }
-        };
+        // A block that only holds other keys, such as `acceleration`, is no
+        // block for this check. What it holds stays.
+        let named = file.is_some_and(|block| !block.names_no_model());
+        if !named && (env.provider.is_none() || env.model.is_none()) {
+            return Err(OverlayError(format!(
+                "invalid environment {}: the configuration has no embeddings block, so CRYSTALLINE_EMBEDDINGS_PROVIDER and CRYSTALLINE_EMBEDDINGS_MODEL must both be set",
+                env.named()
+            )));
+        }
+        let mut block = file.cloned().unwrap_or_else(|| config::EmbeddingsConfig {
+            provider: String::new(),
+            model: String::new(),
+            endpoint: None,
+            api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
+            acceleration: None,
+        });
         if let Some(provider) = &env.provider {
             block.provider = provider.clone();
         }
@@ -3176,6 +3177,25 @@ mod tests {
         let file = bedrock_file_block();
         let e = ov.embeddings_over(Some(&file)).unwrap().unwrap();
         assert_eq!(e.model, "us.cohere.embed-v4:0");
+    }
+
+    /// A block that only holds `embeddings.acceleration` is no block for the
+    /// start check, and its value stays.
+    #[test]
+    fn a_block_that_names_no_model_needs_both_variables() {
+        let file: config::EmbeddingsConfig =
+            serde_yaml_ng::from_str("acceleration: off\n").unwrap();
+        let alone = overlay(&[("CRYSTALLINE_EMBEDDINGS_PROVIDER", "openai-compatible")]).unwrap();
+        let msg = alone.embeddings_over(Some(&file)).unwrap_err().to_string();
+        assert!(msg.contains("must both be set"), "{msg}");
+        let both = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "openai-compatible"),
+            ("CRYSTALLINE_EMBEDDINGS_MODEL", "text-embedding-3-small"),
+        ])
+        .unwrap();
+        let block = both.embeddings_over(Some(&file)).unwrap().unwrap();
+        assert_eq!(block.model, "text-embedding-3-small");
+        assert_eq!(serde_json::to_value(&block).unwrap()["acceleration"], "off");
     }
 
     /// The merged block goes through the file's checks, and a refusal names

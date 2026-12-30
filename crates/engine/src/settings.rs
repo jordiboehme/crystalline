@@ -18,6 +18,7 @@ use crystalline_core::config::{
     ReflectionConfig, RemoteConfig, ResponseFormat, SearchConfig, ServiceConfig, ShareIdentityMode,
     SkillsConfig, SkillsServe, UpdateConfig, WebhookConfig,
 };
+use crystalline_index::device::{ACCELERATION_ENV, acceleration_off_value};
 use crystalline_index::{DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT};
 use crystalline_remote::{MAX_IDENTITY_NAME_BYTES, valid_identity_name};
 
@@ -882,6 +883,12 @@ pub struct SettingView {
 /// `config set` against a running daemon, or against an env-overridden key,
 /// never reads as silently ignored.
 pub fn change_note(key: &str, overlay: &EnvOverlay) -> Option<String> {
+    let variable = std::env::var(ACCELERATION_ENV).ok();
+    change_note_with(key, overlay, acceleration_off_value(variable.as_deref()))
+}
+
+/// [`change_note`] with what [`ACCELERATION_ENV`] says handed in.
+fn change_note_with(key: &str, overlay: &EnvOverlay, switched_off: bool) -> Option<String> {
     let spec = find(key).ok()?;
     let mut notes: Vec<String> = Vec::new();
     if spec.startup_effective {
@@ -894,6 +901,11 @@ pub fn change_note(key: &str, overlay: &EnvOverlay) -> Option<String> {
         notes.push(format!(
             "the environment variable {} currently overrides this key; the saved value takes effect once that variable is removed",
             spec.env_var()
+        ));
+    }
+    if switched_off && key == "embeddings.acceleration" {
+        notes.push(format!(
+            "the environment variable {ACCELERATION_ENV}=off is set and still wins"
         ));
     }
     if notes.is_empty() {
@@ -1785,7 +1797,7 @@ fn bare_embeddings() -> EmbeddingsConfig {
         region: None,
         dimensions: None,
         background_requests_per_minute: None,
-        acceleration: Acceleration::Auto,
+        acceleration: None,
     }
 }
 
@@ -1795,21 +1807,16 @@ fn set_acceleration(config: &mut GlobalConfig, value: &str) -> Result<(), Settin
             "embeddings.acceleration must be auto or off, got '{value}'"
         ))
     })?;
-    match parsed {
-        Acceleration::Auto => clear_acceleration(config),
-        Acceleration::Off => {
-            config
-                .embeddings
-                .get_or_insert_with(bare_embeddings)
-                .acceleration = parsed;
-        }
-    }
+    config
+        .embeddings
+        .get_or_insert_with(bare_embeddings)
+        .acceleration = Some(parsed);
     Ok(())
 }
 
 fn clear_acceleration(config: &mut GlobalConfig) {
     if let Some(e) = config.embeddings.as_mut() {
-        e.acceleration = Acceleration::Auto;
+        e.acceleration = None;
     }
     if config.embeddings == Some(bare_embeddings()) {
         config.embeddings = None;
@@ -1817,13 +1824,11 @@ fn clear_acceleration(config: &mut GlobalConfig) {
 }
 
 fn acceleration_effective(config: &GlobalConfig) -> (String, bool) {
-    let off = config.acceleration_off();
-    let value = if off {
-        Acceleration::Off
-    } else {
-        Acceleration::Auto
-    };
-    (value.as_str().to_string(), !off)
+    let chosen = config.embeddings.as_ref().and_then(|e| e.acceleration);
+    (
+        chosen.unwrap_or_default().as_str().to_string(),
+        chosen.is_none(),
+    )
 }
 
 // --- service.response_format ------------------------------------------------
@@ -3800,8 +3805,14 @@ mod tests {
         assert!(!spec.operator_only && !spec.secret);
         let mut cfg = GlobalConfig::default();
         assert_eq!(spec.display(&cfg), ("auto".to_string(), true));
-        // The default is not written.
+        // A chosen default is written, so it can stand over another layer.
         apply(&mut cfg, KEY, "auto").unwrap();
+        assert_eq!(spec.display(&cfg), ("auto".to_string(), false));
+        assert_eq!(
+            serde_json::to_value(&cfg).unwrap()["embeddings"]["acceleration"],
+            "auto"
+        );
+        unset(&mut cfg, KEY).unwrap();
         assert_eq!(cfg.embeddings, None);
         apply(&mut cfg, KEY, "off").unwrap();
         assert!(cfg.acceleration_off());
@@ -3863,6 +3874,21 @@ mod tests {
         assert!(change_note("auth.oidc.redirect_uri", &no_env).is_some());
         assert!(change_note("auth.proxy_headers", &no_env).is_some());
         assert!(change_note("github.bogus", &no_env).is_none());
+    }
+
+    #[test]
+    fn change_note_says_that_the_acceleration_variable_still_wins() {
+        let none = EnvOverlay::default();
+        const KEY: &str = "embeddings.acceleration";
+        let note = change_note_with(KEY, &none, true).unwrap();
+        assert!(
+            note.contains("CRYSTALLINE_ACCELERATION=off is set and still wins"),
+            "{note}"
+        );
+        for (key, off) in [(KEY, false), ("github.enabled", true)] {
+            let note = change_note_with(key, &none, off).unwrap_or_default();
+            assert!(!note.contains("CRYSTALLINE_ACCELERATION"), "{key}: {note}");
+        }
     }
 
     #[test]

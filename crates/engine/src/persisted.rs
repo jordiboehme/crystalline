@@ -100,6 +100,9 @@ pub fn document_body(cfg: &GlobalConfig) -> Result<serde_json::Value> {
     let mut body = serde_json::to_value(cfg)
         .map_err(|e| EngineError::Internal(format!("failed to encode the configuration: {e}")))?;
     strip_database(&mut body);
+    if let Some(map) = body.as_object_mut() {
+        strip_unnamed_model(map);
+    }
     if let Some(map) = body.as_object_mut()
         && !cfg.domains.is_empty()
     {
@@ -126,6 +129,23 @@ pub fn read_back(
         _ => false,
     };
     Ok((stored, landed))
+}
+
+/// Leave `provider: local` with an empty `model` out of the `embeddings`
+/// block. A document merges over `config.yaml` key by key, so the pair that a
+/// file always carries would replace the provider and the model under it.
+fn strip_unnamed_model(map: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(block) = map
+        .get_mut("embeddings")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let text = |key: &str| block.get(key).and_then(serde_json::Value::as_str);
+    if text("provider") == Some("local") && text("model") == Some("") {
+        block.remove("provider");
+        block.remove("model");
+    }
 }
 
 /// Remove the `database` block from a document body. Whether one was there.
@@ -193,6 +213,7 @@ fn settings_map(cfg: &GlobalConfig) -> Result<serde_json::Map<String, serde_json
         Ok(serde_json::Value::Object(mut map)) => {
             map.remove("domains");
             map.remove(DATABASE_KEY);
+            strip_unnamed_model(&mut map);
             Ok(map)
         }
         Ok(other) => Err(EngineError::Internal(format!(
@@ -388,7 +409,14 @@ mod tests {
         .unwrap();
         let mut doc = GlobalConfig::default();
         crate::settings::apply(&mut doc, "embeddings.acceleration", "off").unwrap();
-        let (read, _) = config_from_document(document_body(&doc).unwrap()).unwrap();
+        // The stored document says nothing about a provider it has no model
+        // for.
+        let body = document_body(&doc).unwrap();
+        assert_eq!(
+            body["embeddings"],
+            serde_json::json!({ "acceleration": "off" })
+        );
+        let (read, _) = config_from_document(body).unwrap();
         let merged = merge(&base, &read).unwrap();
         let block = merged.embeddings.as_ref().unwrap();
         assert_eq!(block.provider, "bedrock");

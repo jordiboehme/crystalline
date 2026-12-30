@@ -332,6 +332,13 @@ mod tests {
         if std::env::var_os(crate::device::ACCELERATION_ENV).is_some() {
             return;
         }
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                set_acceleration_setting(self.0);
+            }
+        }
+        let _put_back = PutBack(crate::device::acceleration_off() == Some(OffBy::Setting));
         set_acceleration_setting(true);
         assert_eq!(runtime().err(), Some(CpuReason::Off(OffBy::Setting)));
     }

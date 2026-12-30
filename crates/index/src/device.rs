@@ -947,6 +947,13 @@ mod tests {
     fn the_setting_switches_acceleration_off() {
         // What the variable says in this run of the tests, when it says so.
         let env = acceleration_off_value(std::env::var(ACCELERATION_ENV).ok().as_deref());
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                set_acceleration_setting(self.0);
+            }
+        }
+        let _put_back = PutBack(OFF_BY_SETTING.load(Ordering::Relaxed));
         set_acceleration_setting(true);
         let on = acceleration_off();
         set_acceleration_setting(false);

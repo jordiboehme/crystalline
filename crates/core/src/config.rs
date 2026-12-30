@@ -166,7 +166,7 @@ impl GlobalConfig {
     pub fn acceleration_off(&self) -> bool {
         self.embeddings
             .as_ref()
-            .is_some_and(|e| e.acceleration == Acceleration::Off)
+            .is_some_and(|e| e.acceleration == Some(Acceleration::Off))
     }
 
     /// Whether the served content API is read-only, from `service.read_only`.
@@ -1965,10 +1965,6 @@ impl Acceleration {
             Acceleration::Off => "off",
         }
     }
-
-    fn is_auto(&self) -> bool {
-        *self == Acceleration::Auto
-    }
 }
 
 /// Embedding provider configuration.
@@ -1977,74 +1973,41 @@ impl Acceleration {
 /// set and its `dimensions`, when set, must be one of [`BEDROCK_DIMENSIONS`].
 /// The Region is not checked here, because a load never reads the environment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "EmbeddingsConfigRaw", into = "EmbeddingsConfigOut")]
+#[serde(try_from = "EmbeddingsConfigRaw")]
 pub struct EmbeddingsConfig {
     /// The provider name, for example `local`, `openai-compatible` or `bedrock`.
-    /// A block without it means `local`.
+    /// A block without it means `local`. It and `model` are always written:
+    /// versions before 0.43.0 require both.
     pub provider: String,
     /// The model identifier. Empty means the local provider's default model.
     pub model: String,
     /// The endpoint for a remote provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     /// The environment variable holding the API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
     /// The AWS Region of the Bedrock endpoint. Absent means the AWS chain
     /// decides (`AWS_REGION`, then the profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     /// The output dimension. For `bedrock` one of 256, 512, 1024 or 1536,
     /// default 1024. The other providers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<usize>,
     /// The most provider calls a minute the background embedding pass may
     /// make on this instance. Absent means no cap, except for `bedrock`, where
     /// absent means 30. Search queries never count against it. Each instance
     /// keeps its own count, so on several pods that share one database the
     /// account sees up to this many calls a minute from every pod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_requests_per_minute: Option<u32>,
     /// Whether the local models may use a GPU. Both of them follow it, also
-    /// while the embedding provider is a remote one. Written only when `off`.
-    pub acceleration: Acceleration,
-}
-
-/// The shape `EmbeddingsConfig` is written in.
-///
-/// A block that names no model says nothing about the provider, so `local`
-/// is left out of it. A configuration document merges over `config.yaml` key
-/// by key, and a `provider: local` written beside one other key would replace
-/// the provider of that file.
-#[derive(Serialize)]
-struct EmbeddingsConfigOut {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_key_env: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    region: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dimensions: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    background_requests_per_minute: Option<u32>,
-    #[serde(skip_serializing_if = "Acceleration::is_auto")]
-    acceleration: Acceleration,
-}
-
-impl From<EmbeddingsConfig> for EmbeddingsConfigOut {
-    fn from(c: EmbeddingsConfig) -> EmbeddingsConfigOut {
-        let says_nothing = c.model.is_empty() && c.provider == default_embeddings_provider();
-        EmbeddingsConfigOut {
-            provider: (!says_nothing).then_some(c.provider),
-            model: c.model,
-            endpoint: c.endpoint,
-            api_key_env: c.api_key_env,
-            region: c.region,
-            dimensions: c.dimensions,
-            background_requests_per_minute: c.background_requests_per_minute,
-            acceleration: c.acceleration,
-        }
-    }
+    /// while the embedding provider is a remote one. `None` means nobody
+    /// chose, which is `auto`; a chosen `auto` is written, so it can stand
+    /// over an `off` of another layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceleration: Option<Acceleration>,
 }
 
 /// The shape `EmbeddingsConfig` is read in, before its checks run.
@@ -2092,15 +2055,13 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
                     })?,
             ),
         };
-        let acceleration = match raw.acceleration {
-            None | Some(serde_json::Value::Null) => Acceleration::Auto,
-            Some(value) => value
-                .as_str()
-                .and_then(Acceleration::parse)
-                .ok_or_else(|| {
-                    format!("embeddings.acceleration must be auto or off, got {value}")
-                })?,
-        };
+        let acceleration =
+            match raw.acceleration {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => Some(value.as_str().and_then(Acceleration::parse).ok_or_else(
+                    || format!("embeddings.acceleration must be auto or off, got {value}"),
+                )?),
+            };
         let config = EmbeddingsConfig {
             provider: raw.provider,
             model: raw.model,
@@ -2117,6 +2078,12 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
 }
 
 impl EmbeddingsConfig {
+    /// Whether the block names no model and keeps the default provider, so it
+    /// says nothing about either.
+    pub fn names_no_model(&self) -> bool {
+        self.model.is_empty() && self.provider == default_embeddings_provider()
+    }
+
     /// The checks a block passes before it is used, wherever it came from:
     /// `config.yaml` runs them when it loads, and the environment overlay runs
     /// them on the block it makes from `CRYSTALLINE_EMBEDDINGS_*`. A `bedrock`
@@ -4657,38 +4624,77 @@ mod tests {
         )));
     }
 
+    /// The `embeddings` block as 0.42.1 reads it: both fields are required.
+    #[derive(Deserialize)]
+    struct OlderConfig {
+        embeddings: OlderEmbeddings,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OlderEmbeddings {
+        provider: String,
+        model: String,
+    }
+
+    fn older(provider: &str, model: &str) -> OlderEmbeddings {
+        OlderEmbeddings {
+            provider: provider.to_string(),
+            model: model.to_string(),
+        }
+    }
+
+    /// The `embeddings.acceleration` a configuration writes.
+    fn written_acceleration(cfg: &GlobalConfig) -> serde_json::Value {
+        serde_json::to_value(cfg).unwrap()["embeddings"]["acceleration"].clone()
+    }
+
     #[test]
     fn an_embeddings_block_with_only_acceleration_parses() {
-        // Unquoted, as a person writes it.
-        let cfg: GlobalConfig =
-            serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap();
-        assert!(cfg.acceleration_off());
-        let block = cfg.embeddings.as_ref().unwrap();
-        assert_eq!(block.provider, "local");
-        assert_eq!(block.model, "");
-        assert_eq!(block.acceleration, Acceleration::Off);
-        // What is written reads back the same.
-        let written = serde_yaml_ng::to_string(&cfg).unwrap();
-        assert_eq!(written, "domains: {}\nembeddings:\n  acceleration: off\n");
-        let read: GlobalConfig = serde_yaml_ng::from_str(&written).unwrap();
-        assert_eq!(read, cfg);
+        // Unquoted, as a person writes it, and an empty block.
+        for (yaml, off) in [
+            ("embeddings:\n  acceleration: off\n", true),
+            ("embeddings: {}\n", false),
+        ] {
+            let cfg: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(cfg.acceleration_off(), off, "{yaml}");
+            let block = cfg.embeddings.as_ref().unwrap();
+            assert_eq!(block.provider, "local");
+            assert_eq!(block.model, "");
+            // What is written reads back the same, and an older version
+            // reads it too.
+            let written = serde_yaml_ng::to_string(&cfg).unwrap();
+            let read: GlobalConfig = serde_yaml_ng::from_str(&written).unwrap();
+            assert_eq!(read, cfg);
+            let before: OlderConfig =
+                serde_yaml_ng::from_str(&written).unwrap_or_else(|e| panic!("{e}: {written}"));
+            assert_eq!(before.embeddings, older("local", ""), "{written}");
+        }
         assert!(!GlobalConfig::default().acceleration_off());
     }
 
     #[test]
+    fn a_block_with_an_empty_model_keeps_both_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "embeddings:\n  provider: local\n  model: ''\n").unwrap();
+        let cfg: GlobalConfig = load_yaml(&path).unwrap();
+        save_yaml(&path, &cfg).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        let before: OlderConfig =
+            serde_yaml_ng::from_str(&written).unwrap_or_else(|e| panic!("{e}: {written}"));
+        assert_eq!(before.embeddings, older("local", ""), "{written}");
+    }
+
+    #[test]
     fn a_config_without_the_key_writes_none_back() {
-        for yaml in [
-            "embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n",
-            "embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n  acceleration: auto\n",
-        ] {
-            let cfg: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
-            assert_eq!(
-                cfg.embeddings.as_ref().unwrap().acceleration,
-                Acceleration::Auto
-            );
-            let written = serde_yaml_ng::to_string(&cfg).unwrap();
-            assert!(!written.contains("acceleration"), "{written}");
-        }
+        let block = "embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(block).unwrap();
+        let written = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(!written.contains("acceleration"), "{written}");
+        // A written `auto` is somebody's choice and stays.
+        let cfg: GlobalConfig =
+            serde_yaml_ng::from_str(&format!("{block}  acceleration: auto\n")).unwrap();
+        assert_eq!(written_acceleration(&cfg), "auto");
     }
 
     #[test]
