@@ -174,8 +174,28 @@ describe("optics hero models", () => {
     const eye = one(partsOf("turret").filter((p) => p.flag === blinkFlag(0)));
     const [, d, h] = centre(local(eye));
     expect(d).toBeGreaterThan(0.2);
-    expect(h).toBeGreaterThan(0.95);
-    expect(h).toBeLessThan(1.1);
+    // A little under the middle of its egg (h 0.4 to 1.16), as the
+    // original's.
+    expect(h).toBeGreaterThan(0.7);
+    expect(h).toBeLessThan(0.78);
+  });
+
+  it("the turret's side shells stand open, off its middle shell", () => {
+    // Mutation caught: the side shells back in the egg's own surface, or a
+    // light part that closes the gap seen from the front.
+    const light = partsOf("turret").filter(
+      (p) => p.flag === FLAG.lit && Math.min(...(p.tint ?? [0])) > 0.85,
+    );
+    const atEye = light
+      .map((p) => bounds(local(p)))
+      .filter((b) => b.lo[2] < 0.9 && b.hi[2] > 0.9 && b.hi[1] > 0);
+    const reach = atEye.map((b) =>
+      b.lo[0] >= 0 ? [b.lo[0], b.hi[0]] : [-b.hi[0], -b.lo[0]],
+    );
+    const spine = reach.filter(([lo = 0]) => lo < 0.1).map(([, hi = 0]) => hi);
+    const wing = reach.filter(([lo = 0]) => lo >= 0.1).map(([lo = 0]) => lo);
+    expect(wing.length).toBeGreaterThan(0);
+    expect(Math.min(...wing) - Math.max(...spine)).toBeGreaterThan(0.03);
   });
 
   it("stands the laser on the floor behind the stool, aimed at the sitter's back (0.25.1)", () => {
@@ -369,7 +389,7 @@ describe("optics hero models", () => {
       return (
         p.flag === FLAG.lit &&
         Math.max(Math.abs(b.lo[0]), Math.abs(b.hi[0])) < 0.006 &&
-        b.hi[1] > 0.27 &&
+        b.hi[1] > 0.2 &&
         b.lo[2] < 0.45
       );
     });

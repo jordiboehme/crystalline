@@ -204,6 +204,17 @@ export interface Kit {
     u0?: number,
     v0?: number,
   ): void;
+  /**
+   * One flat triangle through three `[a, d, h]` points, counter-clockwise
+   * seen from outside, for the bent shells no other primitive draws. One
+   * with no area gives nothing. 3 vertices.
+   */
+  facet(
+    p: readonly [a: number, d: number, h: number],
+    q: readonly [a: number, d: number, h: number],
+    r: readonly [a: number, d: number, h: number],
+    s: Surface,
+  ): void;
 }
 
 /** Points closer than this are the same point. */
@@ -740,6 +751,10 @@ export function createKit(builder: Builder, frame: Frame): Kit {
           s,
         );
       });
+    },
+
+    facet(p, q, r, s) {
+      face([p, q, r], s);
     },
 
     panel(a0, a1, d, h0, h1, s, uw = 1, vh = 1, u0 = 0, v0 = 0) {

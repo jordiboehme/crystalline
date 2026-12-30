@@ -49,16 +49,26 @@ import {
   STATUS_GREEN,
   type HeroRecipe,
 } from "./common";
+import { type P3, sheet } from "./facets";
 import { fit, MARK_PROUD, markLines, pixelPanel, textRows } from "./pixels";
 
 /** The turret's shell: a clean glossy white, the same in every look. */
 const WHITE_SHELL: Rgb = [0.92, 0.92, 0.9];
 
 /**
- * The turret's black trim: its legs, hub, seam, eye socket and the gaps
- * round its side panels, a near black with a hint of blue.
+ * The turret's black trim: its legs, hub, seam, eye socket and the works
+ * between its shells, a near black with a hint of blue.
  */
 const TURRET_BLACK: Rgb = [0.12, 0.12, 0.13];
+
+/** The turret's shells seen from inside and on their cut edges. */
+const SHELL_INSIDE: Rgb = [0.6, 0.6, 0.6];
+
+/** The turret's hoses and the arms that hold its side shells. */
+const HOSE_GREY: Rgb = [0.36, 0.37, 0.39];
+
+/** The red marks in the turret's works: a dull red, well under the eye's. */
+const WORKS_RED: Rgb = [0.5, 0.05, 0.03];
 
 /**
  * A deep warning red, for every red light here: the lenses and the red
@@ -332,217 +342,296 @@ export function labStool(
 }
 
 /**
- * The turret's measures, in metres: the legs' hub and foot ends (`[d, h]`
- * in a leg's own side view, the foot's `d` measured in from the box's
- * edge), their width, the foot pads and the hub; the egg's profile
- * (`[r, h]`, a flat-ish base, widest at the shoulders near h 1.0) and its
- * facets; the vertical seam (how far it stands proud of the shell, the
- * share of the radius its inner edge keeps, its half thickness, its foot
- * and `apex`, the height where its inner edge meets over the crown, just
- * under the crown's point so the band keeps some thickness there); the
- * side panels (their foot and head, the yaw of the two seam planes that
- * bound them, a lathe corner's multiple so they ride ridges, and the
- * middle yaws of the two facets between those planes, where the black
- * bars that close each panel at its foot and head lie); and the eye: its
- * height, its plane (`d`, just proud of the shell), its socket's back and
- * radius, and the lens radius.
+ * The turret's measures, in metres. The body is one upright egg (`egg`: the
+ * height of its middle, and its half width, half depth and half height),
+ * cut into a middle shell and two side shells that stand open:
+ * - `spine`: the middle shell: how far round from the front (and from the
+ *   back) it reaches at its middle, in radians, and the share of the half
+ *   height above which it closes to a whole cap;
+ * - `wing`: a side shell: how far out it stands, how far round to each
+ *   side of the egg's widest point it reaches, and its foot and head as
+ *   shares of the half height;
+ * - `wall`: the shells' inner face as a share of their outer one, `core`
+ *   the dark works inside likewise;
+ * - `seam`: the black line down the middle, proud of the shell, its inner
+ *   edge and its half width;
+ * - `eye`: its height, its plane, the white collar and the black socket
+ *   round the lens, the lens and the dark blades over it;
+ * - `leg`: in a leg's side view (`[out, h]`): the bent hose from the hub,
+ *   the white knee cover and the black blade, with their half widths;
+ * - `hub`: the joint under the egg; `antenna`: the bent rod on the crown
+ *   (`[d, h]`) and the short one behind it.
  */
 const TURRET = {
-  legHub: [0.03, 0.42],
-  legFootIn: 0.06,
-  legFootH: 0.03,
-  legWidth: 0.03,
-  pad: { r: 0.04, h: 0.03 },
-  hub: { r: 0.06, h0: 0.36, h1: 0.46 },
-  egg: [
-    [0, 0.38],
-    [0.1, 0.39],
-    [0.17, 0.44],
-    [0.215, 0.53],
-    [0.25, 0.66],
-    [0.27, 0.82],
-    [0.276, 0.98],
-    [0.26, 1.1],
-    [0.215, 1.2],
-    [0.14, 1.27],
-    [0, 1.3],
-  ],
-  eggSides: 12,
-  seam: { out: 0.008, inner: 0.9, half: 0.005, h0: 0.4, apex: 1.285 },
-  pod: {
-    h0: 0.62,
-    h1: 1.08,
-    yaw: Math.PI / 3,
-    facets: [(5 * Math.PI) / 12, (7 * Math.PI) / 12],
+  egg: { h: 0.78, a: 0.185, d: 0.225, half: 0.385 },
+  spine: { round: 0.52, cap: 0.66 },
+  wing: { out: 0.06, round: 0.98, foot: -0.93, head: 0.64 },
+  wall: 0.93,
+  core: 0.84,
+  seam: { out: 0.004, inner: 0.95, half: 0.004 },
+  eye: { h: 0.75, d: 0.226, collar: 0.074, socket: 0.064, r: 0.046 },
+  leg: {
+    hose: [
+      [0.04, 0.4],
+      [0.1, 0.345],
+      [0.17, 0.36],
+      [0.215, 0.45],
+    ],
+    hoseWidth: 0.02,
+    knee: [
+      [0.15, 0.47],
+      [0.2, 0.505],
+      [0.255, 0.495],
+      [0.305, 0.45],
+      [0.335, 0.375],
+      [0.268, 0.352],
+      [0.245, 0.41],
+      [0.21, 0.445],
+    ],
+    kneeHalf: 0.03,
+    blade: [
+      [0.275, 0.4],
+      [0.32, 0.4],
+      [0.352, 0.24],
+      [0.395, 0],
+      [0.378, 0],
+      [0.312, 0.2],
+    ],
+    bladeHalf: 0.016,
   },
-  eye: { h: 1.04, d: 0.27, socketBack: 0.15, socketR: 0.09, r: 0.06 },
+  hub: { r: 0.05, h0: 0.37, h1: 0.46 },
+  antenna: {
+    long: [
+      [-0.045, 1.13],
+      [-0.045, 1.205],
+      [-0.015, 1.232],
+      [-0.015, 1.3],
+    ],
+    short: [
+      [-0.075, 1.1],
+      [-0.075, 1.185],
+    ],
+    width: 0.008,
+  },
 } as const;
 
-/** The turret egg's radius at height `h`, read off its profile by straight lines. */
-function eggRadius(h: number): number {
-  const p = TURRET.egg;
-  for (let i = 0; i + 1 < p.length; i++) {
-    const [r0, h0] = p[i] ?? [0, 0];
-    const [r1, h1] = p[i + 1] ?? [0, 0];
-    if (h >= h0 && h <= h1) return r0 + ((h - h0) * (r1 - r0)) / (h1 - h0);
-  }
-  return 0;
-}
+/** The gaps the seam leaves for the eye, as heights. */
+const EYE_GAP = [
+  TURRET.eye.h - TURRET.eye.collar,
+  TURRET.eye.h + TURRET.eye.collar,
+] as const;
 
-/** The heights a seam run samples from `h0` up to `h1`: both ends and every egg profile height between them. */
-function eggHeights(h0: number, h1: number): number[] {
+/**
+ * A point of the turret's egg: `round` radians from the front towards `+a`,
+ * at the share `up` (-1 to 1) of its half height, scaled by `size`.
+ */
+function eggPoint(round: number, up: number, size = 1): P3 {
+  const { egg } = TURRET;
+  const c = size * Math.sqrt(Math.max(0, 1 - up * up));
   return [
-    h0,
-    ...TURRET.egg.map(([, h]) => h).filter((h) => h > h0 && h < h1),
-    h1,
+    egg.a * c * Math.sin(round),
+    egg.d * c * Math.cos(round),
+    egg.h + egg.half * size * up,
   ];
 }
 
-/** A seam's outer edge at height `h`: `seam.out` proud of the egg, pushed out sideways only. */
-function seamOuter(h: number): number {
-  return eggRadius(h) + TURRET.seam.out;
-}
-
-/** A seam's inner edge at height `h`: a share of the egg's radius, inside the shell. */
-function seamInner(h: number): number {
-  return eggRadius(h) * TURRET.seam.inner;
-}
-
-/**
- * A straight run of the turret's seam in the side view (`[d, h]`), from
- * `h0` up to `h1` on the `+d` face (`side` 1) or the `-d` face (`side`
- * -1): a band from `seamOuter` to `seamInner`, pushed across a plane
- * through the egg's axis.
- */
-function seamBand(h0: number, h1: number, side: 1 | -1): [number, number][] {
-  const hs = eggHeights(h0, h1);
-  return [
-    ...hs.map((h): [number, number] => [side * seamOuter(h), h]),
-    ...[...hs].reverse().map((h): [number, number] => [side * seamInner(h), h]),
-  ];
+/** The side view of the egg's front edge from `h0` up to `h1`, `n` steps, scaled by `size`: `[d, h]`. */
+function eggEdge(h0: number, h1: number, n: number, size: number) {
+  const { egg } = TURRET;
+  return Array.from({ length: n + 1 }, (_, i): [number, number] => {
+    const h = h0 + ((h1 - h0) * i) / n;
+    const up = Math.min(1, Math.max(-1, (h - egg.h) / egg.half));
+    return [egg.d * Math.sqrt(1 - up * up) * size, egg.h + (h - egg.h) * size];
+  });
 }
 
 /**
- * The turret's vertical seam as two outlines in the side view (`[d, h]`),
- * to push a hair across the plane `a = 0`: `below`, on the front from the
- * seam's foot up to the eye socket (a `seamBand`), and `over`, from the
- * socket's top up over the crown and down the back to the foot, its inner
- * edge meeting at `seam.apex` so the crown stays at the top. The lathe
- * puts a corner on `+d` and `-d`, so the band rides that ridge.
+ * The turret: a white egg of thin shells on three legs, with one red eye.
+ * - The middle shell is a slim spindle down the front and the back that
+ *   closes to a cap on top; a side shell stands open on each flank, and in
+ *   the gaps between them the dark works show.
+ * - A thin black seam runs down the middle of both faces, broken only by
+ *   the eye: a red `lens` (blink group 0, which the breathe bank pulses
+ *   slowly) under dark blades, in a black socket in a white collar.
+ * - Each leg is a black blade under a white bent knee cover, held by a
+ *   hose from the hub under the egg. One points back.
+ * - A thin bent antenna stands on the crown with a short one behind it.
  */
-function seamOutlines(): {
-  below: [number, number][];
-  over: [number, number][];
-} {
-  const { seam, eye, egg } = TURRET;
-  const crown = egg[egg.length - 1]?.[1] ?? 0;
-  const neck = egg[egg.length - 2]?.[1] ?? 0;
-  const lo = eye.h - eye.socketR;
-  const hi = eye.h + eye.socketR;
-  const over: [number, number][] = [
-    ...eggHeights(hi, crown).map((h): [number, number] => [seamOuter(h), h]),
-    ...eggHeights(seam.h0, crown)
-      .reverse()
-      .map((h): [number, number] => [-seamOuter(h), h]),
-    ...eggHeights(seam.h0, neck).map((h): [number, number] => [
-      -seamInner(h),
-      h,
-    ]),
-    [0, seam.apex],
-    ...eggHeights(hi, neck)
-      .reverse()
-      .map((h): [number, number] => [seamInner(h), h]),
-  ];
-  return { below: seamBand(seam.h0, lo, 1), over };
-}
-
-/**
- * The turret: a glossy white egg on three thin black legs, with one red
- * eye.
- * - The legs run from a black hub under the egg (h 0.42) out to near the
- *   box's edge on the floor, 120 degrees apart with one pointing back
- *   (`-d`), each a `tiltedBar` in a yawed frame's side view on a small
- *   foot pad.
- * - The egg is a 12-sided lathe from h 0.38 to 1.3 with a flat-ish base,
- *   widest (r 0.276) at the shoulders near h 1.0.
- * - A thin black seam splits it front to back in the plane `a = 0`, over
- *   the crown and down both faces, broken only by the eye socket.
- * - A small side panel on `+a` and on `-a` (h 0.62 to 1.08), closed all
- *   round in black: two seams 60 and 120 degrees round from the front, and
- *   a short bar across each of the two facets between them at the panel's
- *   foot and head, so the sides look as if they could swing open.
- * - The eye sits high on the front (h 1.04) in a black socket: a red
- *   `lens` of r 0.06, blink group 0, which the breathe bank pulses slowly.
- */
-const turret: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
+const turret: HeroRecipe = ({ k, kitAt, s }) => {
   const T = TURRET;
-  const black = s.tinted(TURRET_BLACK);
-  const white = s.tinted(WHITE_SHELL);
-  const { d1 } = heroHalf(kind, variant);
-  const [d0, h0] = T.legHub;
-  const [dF, hF] = [d1 - T.legFootIn, T.legFootH];
-  const leg = tiltedBar(
-    (d0 + dF) / 2,
-    (h0 + hF) / 2,
-    Math.atan2(hF - h0, dF - d0),
-    Math.hypot(dF - d0, hF - h0),
-    T.legWidth,
-  );
-  const half = T.legWidth / 2;
-  for (const yaw of [Math.PI, Math.PI / 3, -Math.PI / 3]) {
-    const fl = yawed(ORIGIN, 0, 0, yaw);
-    profileAlong(kitAt, fl, leg, -half, half, black);
-    kitAt(fl).cylinder(0, dF, 0, T.pad.h, T.pad.r, 8, black);
-  }
-  k.cylinder(0, 0, T.hub.h0, T.hub.h1, T.hub.r, 10, black);
-  k.lathe(0, 0, T.egg, T.eggSides, white);
-  const { below, over } = seamOutlines();
-  for (const band of [below, over])
-    profileAlong(kitAt, ORIGIN, band, -T.seam.half, T.seam.half, black);
-  const P = T.pod;
-  for (const yaw of [P.yaw, -P.yaw]) {
-    const fp = yawed(ORIGIN, 0, 0, yaw);
-    for (const side of [1, -1] as const)
-      profileAlong(
-        kitAt,
-        fp,
-        seamBand(P.h0, P.h1, side),
-        -T.seam.half,
-        T.seam.half,
-        black,
-      );
-  }
-  // The bars: each lies on a facet's flat face (its apothem, `cos` of the
-  // facet's half angle times the radius), spanning it corner to corner, so
-  // its ends meet the two seams on the ridges.
-  const halfAngle = Math.PI / T.eggSides;
-  for (const mid of P.facets)
-    for (const yaw of [mid, -mid]) {
-      const kb = kitAt(yawed(ORIGIN, 0, 0, yaw));
-      for (const h of [P.h0, P.h1]) {
-        const [lo, hi] = [h - T.seam.half, h + T.seam.half];
-        const rLo = Math.min(eggRadius(lo), eggRadius(hi));
-        const rHi = Math.max(eggRadius(lo), eggRadius(hi));
-        const w = eggRadius(h) * Math.sin(halfAngle);
-        kb.box(
-          -w,
-          w,
-          rLo * T.seam.inner * Math.cos(halfAngle),
-          rHi * Math.cos(halfAngle) + T.seam.out,
-          lo,
-          hi,
-          black,
-        );
-      }
-    }
-  const e = T.eye;
-  k.extrude(
-    discOutline(0, e.h, e.socketR, LENS_SIDES),
-    e.socketBack,
-    e.d,
+  const plain = (tint: Rgb) => s.tinted(tint, LAYER.decal);
+  const black = plain(TURRET_BLACK);
+  const white = plain(WHITE_SHELL);
+  const inner = plain(SHELL_INSIDE);
+  const steel = plain(HOSE_GREY);
+
+  // The works, seen in the gaps: a dark egg inside the shells.
+  kitAt({
+    ...ORIGIN,
+    along: [ORIGIN.along[0] * (T.egg.a / T.egg.d), 0, 0],
+  }).lathe(
+    0,
+    0,
+    Array.from({ length: 9 }, (_, i): [number, number] => {
+      const t = -Math.PI / 2 + (Math.PI * i) / 8;
+      return [
+        i % 8 === 0 ? 0 : T.egg.d * T.core * Math.cos(t),
+        T.egg.h + T.egg.half * T.core * Math.sin(t),
+      ];
+    }),
+    12,
     black,
   );
-  lens(k, s, 0, e.d, e.h, e.r, SIGNAL_RED, 0);
+
+  const { spine, wing } = T;
+  const lowUp = (v: number) => -1 + (1 + spine.cap) * v;
+  const spineRound = (v: number) =>
+    spine.round * (v > 0.75 ? 1 + 0.5 * (v - 0.75) * 4 : 1);
+  for (const face of [0, Math.PI]) {
+    sheet(
+      k,
+      (u, v) => eggPoint(face + (2 * u - 1) * spineRound(v), lowUp(v)),
+      4,
+      8,
+      white,
+    );
+    for (const side of [1, -1] as const)
+      sheet(
+        k,
+        (u, v) =>
+          eggPoint(
+            face + side * spineRound(v),
+            lowUp(v),
+            side > 0 ? 1 - (1 - T.core) * u : T.core + (1 - T.core) * u,
+          ),
+        1,
+        8,
+        inner,
+      );
+  }
+  // The cap: a whole crown, its rim closed underneath.
+  const capUp = (v: number) => 1 - (1 - spine.cap) * (1 - v) ** 1.6;
+  sheet(k, (u, v) => eggPoint((2 * u - 1) * Math.PI, capUp(v)), 16, 3, white);
+  sheet(
+    k,
+    (u, v) =>
+      eggPoint((2 * u - 1) * Math.PI, spine.cap, T.core + (1 - T.core) * v),
+    16,
+    1,
+    inner,
+  );
+
+  // The side shells: an outer face, a grey inner face and a rim.
+  const wingUp = (v: number) => wing.foot + (wing.head - wing.foot) * v;
+  const wingRound = (v: number) =>
+    wing.round * Math.max(0, 1 - (2 * v - 1) ** 4) ** 0.6;
+  for (const side of [1, -1] as const) {
+    const at = (u: number, v: number, size: number): P3 => {
+      const [a, d, h] = eggPoint(
+        side * (Math.PI / 2) + (2 * u - 1) * wingRound(v),
+        wingUp(v),
+        size,
+      );
+      return [a + side * wing.out, d, h];
+    };
+    sheet(k, (u, v) => at(u, v, 1), 5, 10, white);
+    sheet(k, (u, v) => at(1 - u, v, T.wall), 5, 10, inner);
+    sheet(k, (u, v) => at(1, v, 1 - (1 - T.wall) * u), 1, 10, white);
+    sheet(k, (u, v) => at(0, v, T.wall + (1 - T.wall) * u), 1, 10, white);
+    // The arm that carries it, with two red marks in the gap, and its slot.
+    const [a0, a1] = [side * 0.12, side * 0.212];
+    for (const h of [T.egg.h - 0.1, T.egg.h + 0.08])
+      k.box(a0, a1, -0.05, 0.05, h - 0.03, h + 0.03, steel);
+    for (const h of [T.egg.h - 0.1, T.egg.h + 0.08])
+      k.box(
+        a0 * 1.25,
+        a0 * 1.62,
+        0.05,
+        0.058,
+        h - 0.013,
+        h + 0.013,
+        s.signal(WORKS_RED),
+      );
+    k.box(
+      side * 0.22,
+      side * 0.2475,
+      -0.075,
+      -0.005,
+      T.egg.h - 0.008,
+      T.egg.h + 0.008,
+      steel,
+    );
+  }
+
+  // The seam, a hair wide, in two runs that leave out the eye.
+  const { seam, egg } = T;
+  const [foot, crown] = [egg.h - egg.half * 0.93, egg.h + egg.half * 0.985];
+  const [out, inn] = [1 + seam.out / egg.d, seam.inner];
+  const seamRun = (h0: number, h1: number, face: 1 | -1) =>
+    profileAlong(
+      kitAt,
+      ORIGIN,
+      [...eggEdge(h0, h1, 10, out), ...eggEdge(h0, h1, 10, inn).reverse()].map(
+        ([d, h]) => [face * d, h] as const,
+      ),
+      -seam.half,
+      seam.half,
+      black,
+    );
+  seamRun(foot, EYE_GAP[0], 1);
+  seamRun(EYE_GAP[1], crown, 1);
+  seamRun(foot, crown, -1);
+
+  const e = T.eye;
+  k.extrude(discOutline(0, e.h, e.collar, 18), 0.12, e.d + 0.006, white);
+  k.extrude(discOutline(0, e.h, e.socket, 18), 0.12, e.d + 0.016, black);
+  lens(k, s, 0, e.d + 0.016, e.h, e.r, SIGNAL_RED, 0);
+  const lensFront = e.d + 0.016 + Math.max(BEZEL_MIN, e.r * BEZEL_SHARE) / 2;
+  for (let i = 0; i < 12; i++) {
+    const t = (2 * Math.PI * i) / 12;
+    const r = e.r * 0.68;
+    k.extrude(
+      tiltedBar(r * Math.cos(t), e.h + r * Math.sin(t), t, e.r * 0.6, 0.005),
+      lensFront - 0.004,
+      lensFront + 0.01,
+      black,
+    );
+  }
+
+  k.cylinder(0, 0, T.hub.h0, T.hub.h1, T.hub.r, 10, black);
+  for (const yaw of [Math.PI, Math.PI / 3, -Math.PI / 3]) {
+    const f = yawed(ORIGIN, 0, 0, yaw);
+    const { hose, knee, blade, kneeHalf, bladeHalf, hoseWidth } = T.leg;
+    for (let i = 0; i + 1 < hose.length; i++) {
+      const [p, q] = [hose[i], hose[i + 1]];
+      if (p && q)
+        strut(kitAt, f, [0, p[0], p[1]], [0, q[0], q[1]], hoseWidth, steel);
+    }
+    profileAlong(kitAt, f, blade, -bladeHalf, bladeHalf, black);
+    profileAlong(kitAt, f, knee, -kneeHalf, kneeHalf, white);
+  }
+
+  for (const rod of [T.antenna.long, T.antenna.short])
+    for (let i = 0; i + 1 < rod.length; i++) {
+      const [p, q] = [rod[i], rod[i + 1]];
+      if (!p || !q) continue;
+      const w = T.antenna.width / 2;
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      profileAlong(
+        kitAt,
+        ORIGIN,
+        tiltedBar(
+          (p[0] + q[0]) / 2,
+          (p[1] + q[1]) / 2,
+          Math.atan2(q[1] - p[1], q[0] - p[0]),
+          len + (i + 2 < rod.length ? 2 * w : 0),
+          2 * w,
+        ),
+        -w,
+        w,
+        black,
+      );
+    }
 };
 
 /**

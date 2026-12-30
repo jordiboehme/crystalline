@@ -465,6 +465,20 @@ describe("the modelling kit", () => {
     });
   }
 
+  it("draws a facet as one triangle facing out, and nothing without an area", () => {
+    const build = (...pts: [V3, V3, V3]) => {
+      const b = createBuilder();
+      createKit(b, frameAt([0, 0, 0], 0)).facet(...pts, S);
+      return b.build();
+    };
+    const m = build([-1, 0.5, 0], [1, 0.5, 0], [0, 0.5, 1]);
+    expect(m.count).toBe(3);
+    // Out to the front is -z at turn 0.
+    for (const v of vertices(m)) expect(v.normal[2]).toBeCloseTo(-1, 6);
+    expect(build([0, 0, 0], [1, 0, 0], [2, 0, 0]).count).toBe(0);
+    expect(build([0, 0, 0], [1, 0, 0], [1, 0, 0]).count).toBe(0);
+  });
+
   it("faces a panel straight into the room", () => {
     for (const [, f] of FRAMES) {
       const m = emitIn(f, (k) => {
