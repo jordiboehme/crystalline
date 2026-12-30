@@ -53,7 +53,7 @@ const CHROME_SIDE: Rgb = [0.37, 0.41, 0.48];
 /** The tint of a face that looks down, and of the dark stripes. */
 const CHROME_UNDER: Rgb = [0.09, 0.1, 0.13];
 /** The joints, the gaps between plates and the cables. */
-const CHROME_JOINT: Rgb = [0.03, 0.03, 0.036];
+export const CHROME_JOINT: Rgb = [0.03, 0.03, 0.036];
 
 /**
  * Chrome without reflections: a light tint on faces that look up, a mid
@@ -512,7 +512,7 @@ function forearm(
 // centimetres from the chin's height.
 
 /** Where the skull's own centimetres stand: its chin and its scale. */
-const SKULL = { h: 1.59, d: 0.012, cm: 0.0104 } as const;
+export const SKULL = { h: 1.59, d: 0.012, cm: 0.0104 } as const;
 
 /** The colour of the teeth: worn ivory, as a man's are. */
 export const IVORY: Rgb = [0.84, 0.79, 0.64];
@@ -732,9 +732,18 @@ function skull(k: Kit, kitAt: KitAt, s: Surfaces, c: Chrome): void {
       m.disc([E.a, E.d, E.h], [0, 1, 0], E.ring, 8, c.side);
       m.disc([E.a, E.d + 0.4, E.h], [0, 1, 0], E.r, 8, s.blink(EYE_RED, 0));
       m.piston([5.9, 6.6, 9.8], [5.6, 6.0, 3.4], 0.5);
-      // The works behind the temple, in their round hole.
-      m.disc([8.5, -3, 18.0], [1, 0, 0.05], 2.9, 8, c.joint);
-      m.disc([8.9, -3, 18.0], [1, 0, 0.05], 1.5, 6, c.side);
+      // A dark wall in the skull's middle, from behind the nose up under the
+      // brow: no way to see from one socket out through the other.
+      m.quad(
+        [0.05, 5.3, 11.8],
+        [0.05, 10.05, 13],
+        [0.05, 9.55, 17.4],
+        [0.05, 5.3, 23],
+        c.joint,
+      );
+      // The works behind the temple: a short drum out of the skull.
+      m.bar([6, -3, 18], [8.25, -3, 18], 2.3, { caps: "end" });
+      m.disc([8.6, -3, 18], [1, 0, 0], 1.5, 6, c.joint);
     },
     at,
   );
@@ -813,6 +822,17 @@ const TRUNK = {
 /** The spine's nine discs: the lowest one's height, their pitch and size. */
 const SPINE = { h: 0.99, pitch: 0.05, r: 0.046, thick: 0.034 } as const;
 
+/**
+ * The trunk's pistons on the `+a` side, `[from, to, thickness]`: the
+ * collar's and the breast's to the shoulder's ball, and the belly's from
+ * the works in the breast to those between the hips.
+ */
+export const TRUNK_PISTONS: readonly (readonly [P3, P3, number])[] = [
+  [[0.045, 0.066, 1.494], [0.215, 0.012, 1.475], 0.0145],
+  [[0.14, 0.055, 1.31], [0.207, 0.02, 1.425], 0.015],
+  [[0.093, 0.03, 1.225], [0.08, 0.01, 0.985], 0.0195],
+];
+
 /** The trunk: neck, breast, back, spine and hips. */
 function trunk(k: Kit, kitAt: KitAt, c: Chrome): void {
   // Neck, and the spine from the hips up behind the breast.
@@ -826,7 +846,8 @@ function trunk(k: Kit, kitAt: KitAt, c: Chrome): void {
   // The works inside the breast and between the hips.
   k.box(-0.1, 0.1, -0.05, 0.07, 1.2, 1.46, c.joint);
   k.box(-0.09, 0.09, -0.055, 0.045, 0.93, 1.0, c.joint);
-  k.box(-0.021, 0.021, 0.0, 0.098, 1.2, 1.4, c.under);
+  // The breastbone, behind the gap between the two plates.
+  k.panel(-0.03, 0.03, 0.098, 1.205, 1.4, c.under);
   roller(kitAt, c, -0.12, 0.12, [0, 0.945], 0.03, 6);
   for (const sg of [-1, 1]) {
     roller(kitAt, c, sg * 0.05, sg * 0.165, [0, 1.445], 0.036, 6);
@@ -865,10 +886,7 @@ function trunk(k: Kit, kitAt: KitAt, c: Chrome): void {
       w.quad(p, q, r, t);
       if (i > 0 && i < 4) w.quad(t, r, q, p, c.under);
     }
-    // The collar's pistons, the breast's to the shoulder, the belly's.
-    w.piston([0.045, 0.062, 1.503], [0.215, 0.03, 1.505], 0.0145);
-    w.piston([0.14, 0.055, 1.31], [0.2, 0.035, 1.41], 0.015);
-    w.piston([0.125, 0.03, 1.22], [0.11, 0.01, 1.03], 0.0195);
+    for (const [p, q, r] of TRUNK_PISTONS) w.piston(p, q, r);
     // The neck's piston, and the cable that hangs from the skull.
     w.piston([0.058, 0.035, 1.495], [0.05, 0.022, 1.635], 0.012);
     w.cable([0.064, -0.015, 1.69], [0.085, 0.035, 1.46], 0.0055);
@@ -973,13 +991,13 @@ function legs(k: Kit, kitAt: KitAt, c: Chrome): void {
         0.0135,
       );
     m.piston(
-      plus(down(0.24), [0, 0.026, 0]),
+      plus(down(0.24), [0, 0.029, 0]),
       plus(down(0.95), [0, 0.016, 0]),
       0.0165,
       0.6,
     );
     m.piston(
-      plus(down(0.24), [0, -0.026, 0]),
+      plus(down(0.24), [0, -0.029, 0]),
       plus(down(0.95), [0, -0.018, 0]),
       0.0145,
       0.5,

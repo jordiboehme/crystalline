@@ -9,14 +9,25 @@ import { frameAt } from "../../kit";
 import {
   GLOWING,
   boxOfParts,
+  closestOnTriangle,
+  cross,
+  dot,
   expectBox,
   inked,
   partsOf,
+  sub,
   toLocal,
   type Part,
 } from "../../modelChecks";
 import { GLASS_EDGE } from "../curios/finds";
-import { ARM_POSE, CASE, IVORY } from "./chrome";
+import {
+  ARM_POSE,
+  CASE,
+  CHROME_JOINT,
+  IVORY,
+  SKULL,
+  TRUNK_PISTONS,
+} from "./chrome";
 
 const AT = frameAt([0, 0, 0], 0);
 /** A part's points as `[a, d, h]`. */
@@ -28,17 +39,41 @@ const lit = (parts: readonly Part[]) =>
 const middle = (pts: readonly V3[], i: 0 | 1 | 2) =>
   pts.reduce((n, q) => n + q[i], 0) / pts.length;
 
-/** What stands in the case's glass: every part between its two caps. */
-function insideGlass(): V3[][] {
-  const { foot, head } = CASE.glass;
-  return partsOf("arm-case")
-    .filter((p) => p.tint?.join() !== GLASS_EDGE.join())
-    .map(local)
-    .filter(
-      (pts) =>
-        pts.length > 0 &&
-        pts.every((q) => q[2] > foot + 0.02 && q[2] < head - 0.02),
-    );
+/**
+ * The arm in the case, its parts as `[a, d, h]`: everything drawn after the
+ * pin it stands on, the last round part that rises from the case's floor.
+ */
+function armParts(): V3[][] {
+  const parts = partsOf("arm-case").map(local);
+  const pin = parts.findLastIndex(
+    (pts) =>
+      pts.length > 0 &&
+      Math.abs(Math.min(...pts.map((q) => q[2])) - CASE.glass.foot) < 1e-4 &&
+      Math.max(...pts.map((q) => Math.hypot(q[0], q[1]))) < 0.01,
+  );
+  expect(pin).toBeGreaterThan(0);
+  return parts.slice(pin + 1).filter((pts) => pts.length > 0);
+}
+
+/** A part's triangles. */
+const facesOf = (pts: readonly V3[]) =>
+  Array.from(
+    { length: pts.length / 3 },
+    (_, i) => pts.slice(3 * i, 3 * i + 3) as [V3, V3, V3],
+  );
+
+/** Where the way from `p` to `q` crosses a triangle, 0 at `p`, or null. */
+function crossing(p: V3, q: V3, [a, b, c]: [V3, V3, V3]): number | null {
+  const [e, f, way] = [sub(b, a), sub(c, a), sub(q, p)];
+  const n = cross(way, f);
+  const det = dot(e, n);
+  if (Math.abs(det) < 1e-12) return null;
+  const from = sub(p, a);
+  const u = dot(from, n) / det;
+  const m = cross(from, e);
+  const v = dot(way, m) / det;
+  const t = dot(f, m) / det;
+  return u >= 0 && v >= 0 && u + v <= 1 && t >= 0 && t <= 1 ? t : null;
 }
 
 describe("the chrome heroes", () => {
@@ -84,6 +119,63 @@ describe("the chrome heroes", () => {
     expect(sides.sort()).toEqual([-1, 1]);
   });
 
+  it("shut the way from one eye socket to the other with something dark", () => {
+    // Mutation caught: the room seen through the head from the side.
+    const dark = inked(partsOf("steel-skeleton"), CHROME_JOINT)
+      .map(local)
+      .flatMap(facesOf);
+    // `[depth, height]` in the skull's centimetres, level and from below, as
+    // a player close by looks up through the socket.
+    for (const [d, h] of [
+      [5.6, 12.8],
+      [5.6, 14],
+      [6.5, 15.2],
+      [7.5, 13.2],
+      [7.5, 17],
+      [8.6, 14],
+      [8.6, 17.8],
+      [9.6, 14.5],
+    ] as const)
+      for (const rise of [0, 0.007]) {
+        const [y, z] = [SKULL.d + d * SKULL.cm, SKULL.h + h * SKULL.cm];
+        const shut = dark.some(
+          (f) =>
+            crossing([0.03, y, z - rise], [-0.03, y, z + rise], f) !== null,
+        );
+        expect(shut, `d ${d}, h ${h}, rise ${rise}`).toBe(true);
+      }
+  });
+
+  it("hold both ends of the trunk's pistons on or in another part", () => {
+    // Mutation caught: a rod that ends in the air before the ball.
+    const parts = partsOf("steel-skeleton").map(local);
+    TRUNK_PISTONS.forEach(([p, q, r], i) => {
+      const [from, to]: [V3, V3] = [[...p], [...q]];
+      const long = Math.hypot(...sub(to, from));
+      const off = (x: V3) => {
+        const t = dot(sub(x, from), sub(to, from)) / (long * long);
+        const near = from.map(
+          (v, k) => v + Math.min(1, Math.max(0, t)) * ((to[k] ?? 0) - v),
+        ) as V3;
+        return Math.hypot(...sub(x, near));
+      };
+      const others = parts
+        .filter((pts) => pts.some((x) => off(x) > 1.1 * r))
+        .flatMap(facesOf);
+      for (const [end, start, thick] of [
+        [from, to, r],
+        [to, from, r / 2],
+      ] as const) {
+        const held = others.some((f) => {
+          const near = Math.hypot(...sub(closestOnTriangle(end, ...f), end));
+          const t = crossing(end, start, f);
+          return near < thick || (t !== null && t * long < 0.04);
+        });
+        expect(held, `piston ${i}, h ${end[2]}`).toBe(true);
+      }
+    });
+  });
+
   it("bare two rows of eight teeth with gaps between them", () => {
     // Mutation caught: a row missing, or teeth so wide they run together.
     const teeth = inked(partsOf("steel-skeleton"), IVORY).map(local);
@@ -103,14 +195,18 @@ describe("the chrome heroes", () => {
   });
 
   it("keep the arm inside its glass, lit by steady lights only", () => {
-    // Mutation caught: a finger or a torn cable through the glass.
+    // Mutation caught: a finger or a torn cable through the glass, the
+    // floor or the lid.
     const parts = partsOf("arm-case");
     const bars = inked(parts, GLASS_EDGE, "box").flatMap(local);
     const glass = Math.min(...bars.map((q) => Math.hypot(q[0], q[1])));
-    const arm = insideGlass();
+    const arm = armParts();
     expect(arm.length).toBeGreaterThan(100);
-    for (const q of arm.flat())
+    for (const q of arm.flat()) {
       expect(Math.hypot(q[0], q[1])).toBeLessThan(glass - 0.01);
+      expect(q[2]).toBeGreaterThan(CASE.glass.foot + 0.01);
+      expect(q[2]).toBeLessThan(CASE.glass.head - 0.01);
+    }
     expect(new Set(lit(parts).map((p) => p.flag))).toEqual(
       new Set([FLAG.emissive]),
     );
@@ -122,7 +218,7 @@ describe("the chrome heroes", () => {
       pts.map((q) => q.map((v) => (v + 5).toFixed(4)).join()).join(" ");
     const own = new Set(partsOf("steel-skeleton").map((p) => key(local(p))));
     // From the cuff to the wrist: the torn end is below, the fingers above.
-    const shared = insideGlass()
+    const shared = armParts()
       .map((pts) => pts.map(([a, d, h]) => [a, d, h - CASE.elbow] satisfies V3))
       .filter((pts) => pts.every((q) => q[2] > 0.025 && q[2] < 0.2745));
     expect(shared.length).toBeGreaterThan(40);
