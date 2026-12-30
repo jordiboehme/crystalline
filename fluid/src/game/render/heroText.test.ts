@@ -229,6 +229,11 @@ const READABLE = new Set([
   "QUARANTINE",
   // The card in the void behind a hatch.
   "THE END?",
+  // The gold chest's crate's stencil (0.43.0).
+  "TOP SECRET",
+  "ARMY INTEL",
+  "9906753",
+  "DO NOT OPEN!",
 ]);
 
 /**
@@ -311,6 +316,10 @@ const MARKS_ONLY = [
   "DO NOT OPEN",
   "QUARANTINE",
   "THE END?",
+  "TOP SECRET",
+  "ARMY INTEL",
+  "9906753",
+  "DO NOT OPEN!",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */

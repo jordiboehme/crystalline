@@ -165,6 +165,12 @@ export const MARKS = {
 
   /** The airlock's floor stencils inside its hazard ring (M3 C24). */
   cycleWord: "CYCLE",
+
+  /** The gold chest's crate's stencil, three black lines: the first, the owner beside the number, the warning (0.43.0). */
+  crateSecret: "TOP SECRET",
+  crateOwner: "ARMY INTEL",
+  crateNumber: "9906753",
+  crateWarning: "DO NOT OPEN!",
 } as const;
 
 /**
