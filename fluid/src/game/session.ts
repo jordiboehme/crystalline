@@ -245,7 +245,9 @@
  * the screen read its line for `SNOW_LINE_S`, at once and whatever the
  * re-check finds: `FrameExtras.screen.line` until the end, and one `prop` cue
  * `snow` from the set. A frame while the line stands moves its end and sends
- * no cue. A new place drops the line, a re-entry of this one keeps it.
+ * no cue, up to `SNOW_LINE_MAX_S` from the line's start; then the snow is
+ * left alone for `SNOW_REST_S`. A `reset` names no change and shows no line.
+ * A new place drops the line, a re-entry of this one keeps it.
  *
  * Nothing changes under the pause: a re-check owed waits for `resume`, an
  * answer that lands while paused is dropped and the re-check owed again,
@@ -736,6 +738,12 @@ export const RESHAPE_MIN_MS = 3000;
 /** How long the screen reads its line after a change, in seconds. */
 export const SNOW_LINE_S = 6;
 
+/** The longest the line stands from its start, whatever changes, in seconds. */
+export const SNOW_LINE_MAX_S = 20;
+
+/** How long the snow is left alone after such a longest line, in seconds. */
+export const SNOW_REST_S = 10;
+
 /** The notice over a power dip (M4 C17). */
 export const RECONFIGURING = "STATION RECONFIGURING";
 
@@ -819,7 +827,7 @@ const LINE_SHOWN: ScreenState = { line: true };
 const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
 
 /** The renderer on a real WebGL2 context. */
-const defaultFactory: RendererFactory = (canvas, options) => {
+export const defaultFactory: RendererFactory = (canvas, options) => {
   const context = createContext(canvas, options);
   if (context === null) return null;
   return {
@@ -1052,6 +1060,8 @@ export function createSession(opts: SessionOptions): Session {
    * station's clock; a new place drops it, a re-check of this one does not.
    */
   let lineUntil = -Infinity;
+  /** When that line began, on the same clock. */
+  let lineFrom = -Infinity;
   /**
    * The heroes that are not in their place, by index (the board ridden and
    * the clouds sent off): a new set on every change, made by `applyGone`.
@@ -1634,7 +1644,7 @@ export function createSession(opts: SessionOptions): Session {
     input.dropPresses();
     place = next;
     flashFrom = -Infinity;
-    if (!sameVisit) lineUntil = -Infinity;
+    if (!sameVisit) lineFrom = lineUntil = -Infinity;
     sent = sameVisit ? sentAfter(built) : new Map();
     blades =
       keep && room !== null ? bladesAfter(blades, room, built) : new Map();
@@ -2482,7 +2492,9 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Has the room's snow screen, if it has one, read its line from now on,
    * with its sound from the front of the set. A change while it reads only
-   * keeps the line longer. Under a pause the line waits, with no sound.
+   * keeps the line longer, up to `SNOW_LINE_MAX_S` from its start; a line
+   * that stood so long leaves the snow alone for `SNOW_REST_S`. Under a pause
+   * the line waits, with no sound.
    */
   const readLine = () => {
     const set = room?.heroes.find((h) => h.kind === "snow-screen");
@@ -2490,8 +2502,15 @@ export function createSession(opts: SessionOptions): Session {
     if (player === null || from === null) return;
     // The clock is only put right for a pause as it ends.
     const at = stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
-    if (!paused && at >= lineUntil)
+    const longest = lineFrom + SNOW_LINE_MAX_S;
+    if (at < lineUntil) {
+      lineUntil = Math.min(at + SNOW_LINE_S, longest);
+      return;
+    }
+    if (lineUntil >= longest && at < lineUntil + SNOW_REST_S) return;
+    if (!paused)
       cue({ kind: "prop", sound: "snow", ...placeCue(player, from.x, from.z) });
+    lineFrom = at;
     lineUntil = at + SNOW_LINE_S;
   };
 
@@ -2501,7 +2520,8 @@ export function createSession(opts: SessionOptions): Session {
     const moved = inside === null ? movedTo(event, target ?? current) : null;
     if (moved !== null) target = moved;
     if (!concerns(event, watchOf(current, room, inside !== null))) return;
-    readLine();
+    // A reset comes after a gap in the stream: it names no change to read.
+    if (event.event !== "reset") readLine();
     // A window, not a debounce: frames that come inside it join it.
     checkTimer ??= setTimeout(() => {
       checkTimer = null;

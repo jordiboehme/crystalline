@@ -122,14 +122,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { detectEnvironment, refusalReason, type Refusal } from "../device";
-import { createContext, hasWebGL2 } from "../gl/context";
+import { hasWebGL2 } from "../gl/context";
 import {
   createSession,
+  defaultFactory,
   type PlaceLoader,
   type RendererFactory,
   type Session,
 } from "../session";
-import { createRenderer } from "../render/renderer";
 import { DeviceRefusal } from "../ui/DeviceRefusal";
 import { CLASSIC_KEYS } from "../ui/keys";
 import { StationView } from "../ui/StationView";
@@ -156,16 +156,16 @@ import { spotView } from "./spots";
 /** The keys, along the top of the screen. */
 const LEGEND = `MODEL GALLERY · ${CLASSIC_KEYS} · WASD MOUSE · I INVERT`;
 
-/** The renderer on a real context, whose live screens always show their line. */
+/** The session's own renderer, whose live screens always show their line. */
 const withLine: RendererFactory = (canvas, options) => {
-  const made = createContext(canvas, options);
+  const made = defaultFactory(canvas, options);
   if (made === null) return null;
-  const renderer = createRenderer(made.gl, made.caps);
+  const { renderer } = made;
   const draw: typeof renderer.draw = (...args) => {
     const extras = { ...args[6], screen: { line: true } };
     renderer.draw(args[0], args[1], args[2], args[3], args[4], args[5], extras);
   };
-  return { renderer: { ...renderer, draw }, color: made.caps.color };
+  return { ...made, renderer: { ...renderer, draw } };
 };
 
 /** F goes nowhere from the gallery: there is no engram to open. */

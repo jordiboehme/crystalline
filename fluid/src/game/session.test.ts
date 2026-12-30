@@ -56,7 +56,9 @@ import {
   NOTICE_MS,
   RECONFIGURING,
   RESHAPE_MIN_MS,
+  SNOW_LINE_MAX_S,
   SNOW_LINE_S,
+  SNOW_REST_S,
   UP_LATCH_CLEAR,
   createSession,
   type HudSink,
@@ -6484,6 +6486,65 @@ describe("live changes (M4 C13 to C19)", () => {
       frames(1);
       expect(line()).toBe(false);
       expect(snows()).toEqual([]);
+    });
+
+    it("does not come for a reset, which says nothing about a change", async () => {
+      // Mutation caught: the line shown after every gap in the stream, or a
+      // reset that keeps a standing line longer.
+      const { session, snows } = standOnDeck();
+      session.changed({ event: "reset" });
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+      session.changed(change());
+      await run(SNOW_LINE_S * 1000 - 1000);
+      expect(line()).toBe(true);
+      session.changed({ event: "reset" });
+      await run(1200);
+      expect(line()).toBe(false);
+    });
+
+    /** A change every 2 s for `seconds`, each step's line in order. */
+    const busy = async (session: Session, seconds: number) => {
+      const seen: boolean[] = [];
+      for (let t = 0; t < seconds; t += 2) {
+        session.changed(change());
+        await run(2000);
+        seen.push(line() === true);
+      }
+      return seen;
+    };
+
+    it("goes after its longest time, however many changes come", async () => {
+      // Mutation caught: a busy domain that holds the line for good, or a
+      // longest time counted from the last change instead of the start.
+      const { session, snows } = standOnDeck();
+      const seen = await busy(session, SNOW_LINE_MAX_S - 2);
+      expect(seen).not.toContain(false);
+      session.changed(change());
+      await run(1800);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+    });
+
+    it("leaves the snow alone for a while after its longest time", async () => {
+      // Mutation caught: the line and its sound back with the next change,
+      // or a rest that every change in it starts anew.
+      const { session, snows } = standOnDeck();
+      await busy(session, SNOW_LINE_MAX_S);
+      await run(200);
+      expect(line()).toBe(false);
+      const seen = await busy(session, SNOW_REST_S - 2);
+      expect(seen).not.toContain(true);
+      expect(snows()).toHaveLength(1);
+      await run(2000);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
     });
 
     it("is shown the same with reduced motion, on a screen that holds still", () => {

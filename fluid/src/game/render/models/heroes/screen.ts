@@ -45,15 +45,13 @@ const BUTTON: Rgb = [0.34, 0.34, 0.37];
 const CLOCK_GREEN: Rgb = [0.18, 0.95, 0.5];
 /** The lamps beside the buttons. */
 const LAMP: Rgb = [0.42, 0.48, 0.58];
-/** What the tube throws on the floor: a dim cold blue. */
-const SPILL: Rgb = [0.13, 0.17, 0.25];
 
 /** The cabinet: half its width, back, the front's rim, floor and top. */
 const CAB = { hw: 0.425, d0: 0.04, d1: 0.575, h0: 0.53, h1: 1.1 } as const;
 /** How thick the cabinet's sides are, and its top. */
 const WALL = 0.03;
-/** From here on forward the sides are one piece, the front's rim. */
-const RIM = 0.52;
+/** The thin facing of the sides' front edges; the grain runs up to it. */
+const RIM = 0.567;
 /** How far out the black front stands: behind the wooden rim. */
 const FRONT = 0.55;
 /** How far out the inner mask stands: 1 cm in front of the picture. */
@@ -73,23 +71,23 @@ const STREAKS: readonly (readonly [
   change: number,
 ])[] = [
   [5, 1, 1, 0.3],
-  [1, 0.7, 0.98, 0.2],
+  [1, 0.83, 0.98, 0.2],
   [7, 0.95, 0.95, 0.3],
-  [1, 0.93, 0.68, 0.34],
+  [1, 0.93, 0.82, 0.34],
   [4, 1.04, 1.04, 0.3],
-  [1.4, 0.76, 0.76, 0.3],
+  [1.4, 0.87, 0.87, 0.3],
   [6, 1.0, 1.0, 0.3],
-  [1, 0.98, 0.72, 0.16],
+  [1, 0.98, 0.85, 0.16],
   [3, 0.93, 0.93, 0.3],
-  [1, 0.66, 0.92, 0.41],
+  [1, 0.81, 0.92, 0.41],
   [8, 1.02, 1.02, 0.3],
-  [1.4, 0.78, 0.98, 0.12],
+  [1.4, 0.88, 0.98, 0.12],
   [5, 0.96, 0.96, 0.3],
-  [1, 0.72, 0.72, 0.3],
+  [1, 0.85, 0.85, 0.3],
   [4, 1.05, 1.05, 0.3],
-  [1, 1.03, 0.74, 0.27],
+  [1, 1.03, 0.86, 0.27],
   [7, 0.97, 0.97, 0.3],
-  [1.4, 0.7, 0.94, 0.36],
+  [1.4, 0.83, 0.94, 0.36],
   [5, 1.02, 1.02, 0.3],
 ];
 
@@ -308,40 +306,10 @@ function trolley(k: Kit, side: Kit, s: Surfaces): void {
     }
 }
 
-/** The pool of light on the floor: its middle, half width and half depth. */
-const POOL = { a: -0.04, d: 0.44, hw: 0.36, hd: 0.16 } as const;
-/** The tiles the pool is laid in, across and out. */
-const POOL_TILES = [14, 7] as const;
-
-/**
- * The tube's light on the floor under its front: tiles side by side, never
- * one over another, dimmer towards the pool's round edge. Each row lies in a
- * dark strip that nothing shows of, since a light needs a body.
- */
-function spill(k: Kit, s: Surfaces): void {
-  const [across, out] = POOL_TILES;
-  const [w, h] = [(2 * POOL.hw) / across, (2 * POOL.hd) / out];
-  for (let j = 0; j < out; j++) {
-    const v = (2 * j + 1) / out - 1;
-    const d = POOL.d - POOL.hd + j * h;
-    const row = Math.sqrt(1 - v * v) * POOL.hw - w;
-    k.box(POOL.a - row, POOL.a + row, d + 0.01, d + h - 0.01, 0, 0.004, s.dark);
-    for (let i = 0; i < across; i++) {
-      const u = (2 * i + 1) / across - 1;
-      const near = 1 - (u * u + v * v);
-      if (near <= 0) continue;
-      const a = POOL.a - POOL.hw + i * w;
-      const tint = shade(SPILL, 0.3 + 0.7 * near);
-      k.box(a, a + w, d, d + h, 0.002, 0.014, s.signal(tint));
-    }
-  }
-}
-
 const snowScreen: HeroRecipe = ({ k, kitAt, s }) => {
   cabinet(k, s);
   front(k, s);
   trolley(k, kitAt(sideways(frameAt([0, 0, 0], 0))), s);
-  spill(k, s);
 };
 
 /** This file's recipes. */

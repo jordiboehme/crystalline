@@ -423,7 +423,7 @@ function withoutErrorMessages(code: string): string {
  * that holds a digit or a mark, or capitals and no lower case. Each literal
  * is cut out whole first and then tested against the class, so the code
  * between two literals is never taken for one. The class covers letters,
- * digits, spaces and the marks `.?<=>&!,:-`; a registered kind name
+ * digits, spaces and the marks `.?<=>&!,:'-`; a registered kind name
  * (`KIND_NAMES`) is skipped. A literal of separators only
  * (spaces, commas, colons, periods) is skipped; a literal of marks alone
  * ("?", "<=>") is scanned. A literal inside a `${}` of a template is not
@@ -434,10 +434,10 @@ function scanLiterals(code: string): string[] {
     .map((m) => m[1] ?? m[2] ?? "")
     .filter(
       (t) =>
-        /^[A-Za-z0-9 .?<=>&!,:-]+$/.test(t) &&
+        /^[A-Za-z0-9 .?<=>&!,:'-]+$/.test(t) &&
         !/^[ ,:.]+$/.test(t) &&
         !KIND_NAMES.has(t) &&
-        (/[0-9?<=>&!,:-]/.test(t) || (/[A-Z]/.test(t) && !/[a-z]/.test(t))),
+        (/[0-9?<=>&!,:'-]/.test(t) || (/[A-Z]/.test(t) && !/[a-z]/.test(t))),
     );
 }
 
@@ -447,6 +447,14 @@ describe("readable text in the recipes", () => {
     // skips "HACK THE PLANET!" and any line with a comma.
     const found = scanLiterals('const a = "FOO BAR!"; const b = "A, B";');
     expect(found).toEqual(["FOO BAR!", "A, B"]);
+  });
+
+  it("catches a literal with an apostrophe (0.43.0)", () => {
+    // Mutation caught: the scan class left without `'`, which skips the snow
+    // screen's line and every other line with an apostrophe.
+    expect(
+      scanLiterals(`const a = "IT'S ON"; const b = "Here's one.";`),
+    ).toEqual(["IT'S ON", "Here's one."]);
   });
 
   it("catches a literal with a hyphen and skips the registered kind names (0.25.1)", () => {
