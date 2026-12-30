@@ -195,7 +195,7 @@ Pact files and a page's settings are a curator's in every session. Only a curato
 
 ## Verify a release
 
-Every release has a `SHA256SUMS` file that lists every other asset except its own signatures, `SHA256SUMS.minisig` and, since 0.38.0, `SHA256SUMS.minisig2`.
+Every release has a `SHA256SUMS` file that lists every other asset except its own signatures, `SHA256SUMS.minisig` and, since 0.38.0, `SHA256SUMS.minisig2`. The optional GPU add-on for Windows, `crystalline-gpu-v<version>-windows-amd64.zip` (since 0.43.0), is listed there like every other asset.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing

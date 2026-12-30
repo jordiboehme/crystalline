@@ -144,7 +144,7 @@ jobs:
           - {target: "x86_64-apple-darwin", platform: "macos-intel", os: "macos-15-intel", archive_ext: "tar.gz", codesign: true}
           - {target: "x86_64-unknown-linux-musl", platform: "linux-amd64", os: "ubuntu-latest", archive_ext: "tar.gz", musl: true, deb_arch: "amd64"}
           - {target: "aarch64-unknown-linux-musl", platform: "linux-arm64", os: "ubuntu-24.04-arm", archive_ext: "tar.gz", musl: true, deb_arch: "arm64", rustflags: "-C target-feature=+fp16"}
-          - {target: "x86_64-pc-windows-msvc", platform: "windows-amd64", os: "windows-latest", archive_ext: "zip", rustflags: "-C target-feature=+crt-static", msi: true}
+          - {target: "x86_64-pc-windows-msvc", platform: "windows-amd64", os: "windows-latest", archive_ext: "zip", rustflags: "-C target-feature=+crt-static", msi: true, gpu_addon: true}
           - {target: "aarch64-pc-windows-msvc", platform: "windows-arm64", os: "windows-11-arm", archive_ext: "zip", rustflags: "-C target-feature=+crt-static,+fp16", msi: true}
     # The matrix reaches the shell steps as environment variables, never as
     # `${{ }}` text pasted into a script.
@@ -447,6 +447,29 @@ jobs:
         with:
           name: crystalline-${{ matrix.platform }}
           path: dist/${{ steps.stage.outputs.name }}.${{ matrix.archive_ext }}
+          overwrite: true
+          if-no-files-found: error
+
+      # The optional GPU add-on, for Windows x64 only: Microsoft's ONNX
+      # Runtime, its WebGPU plugin and the shader compiler, from the packages
+      # pinned in crates/core/src/addon/pins.txt. The binary built above
+      # checks every file against the same table. A folder of its own, so the
+      # packaging steps that glob dist/ never see it. The artifact's name
+      # starts with crystalline-, so release.yml collects the zip, and
+      # SHA256SUMS lists it, like every other archive.
+      - name: Build the GPU add-on
+        if: matrix.gpu_addon
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/gpu-addon.sh dist-gpu "$RELEASE_VERSION"
+
+      - name: Upload the GPU add-on
+        if: matrix.gpu_addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crystalline-gpu-${{ matrix.platform }}
+          path: dist-gpu/crystalline-gpu-*.zip
           overwrite: true
           if-no-files-found: error
 
