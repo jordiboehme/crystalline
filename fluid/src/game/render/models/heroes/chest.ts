@@ -24,7 +24,7 @@
  */
 
 import type { HeroKind } from "../../../world/types";
-import { frameAt, type Frame, type Kit } from "../../kit";
+import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import { LAYER } from "../../layers";
 import type { Rgb } from "../../looks";
 import {
@@ -61,7 +61,7 @@ export const WING_LOW = 0.84;
 const GOLD_LIGHT: Rgb = [1.2, 0.9, 0.38];
 /** The warm gold of posts, frames, ribs and feathers. */
 const GOLD: Rgb = [0.96, 0.6, 0.15];
-/** The redder gold of the lid's field and the figures' robes. */
+/** The redder gold of the lid's field, which the pale figures stand out from. */
 const GOLD_MID: Rgb = [0.84, 0.45, 0.085];
 /** The deep amber of the fields. */
 const GOLD_DEEP: Rgb = [0.6, 0.32, 0.065];
@@ -110,8 +110,9 @@ function sidesOf(
 /**
  * The bare chest's measures, in metres. `post` is a corner post's radius,
  * `paw` its foot's height, `field` the body between the posts, `glow` the
- * strip of light, then the ribbed `cornice`, its `lip` and the `lid`: each
- * from `h0` to `h1`, `hw` and `hd` half its width and depth. `ribs` and
+ * strip of light (`t` deep), then the ribbed `cornice`, its `lip` and the
+ * `lid`: each from `h0` to `h1`, `hw` and `hd` half its width and depth.
+ * `ribs` and
  * `finials` are counts per side; a pole lies at the depth `d` and the
  * height `h`, `half` its half length.
  */
@@ -119,11 +120,11 @@ const CHEST = {
   post: 0.036,
   paw: 0.1,
   field: { hw: 0.55, hd: 0.3, h0: 0.12, h1: 0.6 },
-  glow: { h0: 0.594, h1: 0.617, hw: 0.612, hd: 0.362 },
-  cornice: { h0: 0.617, h1: 0.7, hw: 0.605, hd: 0.355, flare: 0.06 },
+  glow: { h0: 0.594, h1: 0.617, hw: 0.612, hd: 0.362, t: 0.07 },
+  cornice: { h0: 0.617, h1: 0.7, hw: 0.605, hd: 0.355 },
   ribs: { long: 18, short: 10 },
-  lip: { h0: 0.7, h1: 0.722, hw: 0.675, hd: 0.425 },
-  lid: { h1: 0.742, hw: 0.63, hd: 0.38 },
+  lip: { h0: 0.7, h1: 0.722, hw: 0.735, hd: 0.46 },
+  lid: { h1: 0.742, hw: 0.69, hd: 0.415 },
   finials: { long: 9, short: 5 },
   pole: { d: 0.396, h: 0.475, r: 0.02, half: 1.075 },
   ring: { r: 0.031, tube: 0.008 },
@@ -164,15 +165,15 @@ function chestSide(
   k.panel(
     -w,
     w,
-    face + 0.004,
+    face + DECAL_LIFT,
     p0,
     p1,
     s.tinted(shade(GOLD_DEEP, 0.72), LAYER.metal),
   );
-  k.box(-w - t, w + t, face, face + 0.02, p0 - t, p0, g.light);
-  k.box(-w - t, w + t, face, face + 0.02, p1, p1 + t, g.gold);
+  k.box(-w - t, w + t, face, face + 0.03, p0 - t, p0, g.light);
+  k.box(-w - t, w + t, face, face + 0.03, p1, p1 + t, g.gold);
   for (const e of [-1, 1])
-    k.box(e * w, e * (w + t), face, face + 0.02, p0, p1, g.gold);
+    k.box(e * w, e * (w + t), face, face + 0.03, p0, p1, g.gold);
   const at = (y: number) => p0 + y * (p1 - p0);
   for (const [i, { tone, line }] of RELIEF.entries()) {
     // An end's panel is half as wide, so it shows half of the sweep.
@@ -186,7 +187,7 @@ function chestSide(
     k.extrude(
       [...edge(0), ...edge(1).reverse()],
       face,
-      face + 0.01 + 0.003 * (i % 2),
+      face + 0.021 + 0.003 * (i % 2),
       g[tone],
     );
   }
@@ -195,6 +196,7 @@ function chestSide(
   const [cf, ch] = long
     ? [C.cornice.hd, C.cornice.hw]
     : [C.cornice.hw, C.cornice.hd];
+  const [lf, lh] = long ? [C.lip.hd, C.lip.hw] : [C.lip.hw, C.lip.hd];
   const step = (2 * (ch + 0.03)) / n;
   for (let i = 0; i < n; i++) {
     const a = -ch - 0.03 + (i + 0.5) * step;
@@ -203,7 +205,7 @@ function chestSide(
       f,
       [
         [cf - 0.002, C.cornice.h0 + 0.014],
-        [cf + C.cornice.flare, C.cornice.h1],
+        [lf - 0.01, C.cornice.h1],
         [cf - 0.002, C.cornice.h1],
       ],
       a - step * 0.33,
@@ -213,7 +215,6 @@ function chestSide(
   }
   // The railing: pointed finials along the lid's edge, tied by a thin bar.
   const m = long ? C.finials.long : C.finials.short;
-  const [lf, lh] = long ? [C.lip.hd, C.lip.hw] : [C.lip.hw, C.lip.hd];
   const e = lf - 0.022;
   const gap = (2 * (lh - 0.022)) / m;
   k.box(-lh + 0.022, lh - 0.022, e - 0.003, e + 0.003, 0.742, 0.748, g.gold);
@@ -302,44 +303,40 @@ function chestPole(k: Kit, kitAt: KitAt, s: Surfaces, d: number): void {
 /**
  * A kneeling figure's measures in its own side view, `[x, y]` in metres:
  * `x` from the back edge of its plinth towards the other figure, `y` up
- * from the lid. `robe` is the whole kneeling body from the feet over the
- * bent back to the shoulders, `skirt` the broad folds round the knees.
- * `folds` are bars `[x, y, angle, length]` on the skirt.
+ * from the lid. `robe` is the upright back, from the heels it sits on up
+ * to the bent shoulders, at the plinth's rear; `skirt` the lap, whose knees
+ * bulge forward over the plinth. `fold` is the line between the thigh and
+ * the shin, a bar `[x, y, angle, length]`.
  */
 const FIGURE = {
   base: -0.45,
   plinth: 0.026,
   robe: [
-    [0.02, 0.02],
-    [0.2, 0.02],
-    [0.205, 0.05],
-    [0.17, 0.085],
-    [0.128, 0.1],
-    [0.145, 0.16],
-    [0.145, 0.19],
-    [0.115, 0.212],
-    [0.075, 0.203],
-    [0.058, 0.165],
-    [0.082, 0.105],
-    [0.055, 0.075],
-    [0.025, 0.05],
+    [0.03, 0.03],
+    [0.12, 0.03],
+    [0.108, 0.085],
+    [0.094, 0.118],
+    [0.15, 0.165],
+    [0.148, 0.195],
+    [0.11, 0.216],
+    [0.068, 0.206],
+    [0.04, 0.17],
+    [0.036, 0.125],
+    [0.05, 0.095],
+    [0.026, 0.06],
   ],
   skirt: [
-    [0.015, 0.02],
-    [0.212, 0.02],
-    [0.216, 0.045],
-    [0.19, 0.078],
-    [0.135, 0.1],
-    [0.09, 0.102],
-    [0.048, 0.07],
-    [0.018, 0.042],
+    [0.045, 0.02],
+    [0.2, 0.02],
+    [0.226, 0.032],
+    [0.238, 0.053],
+    [0.228, 0.074],
+    [0.2, 0.084],
+    [0.1, 0.078],
+    [0.04, 0.06],
   ],
-  folds: [
-    [0.075, 0.056, 0.9, 0.06],
-    [0.115, 0.055, 1.2, 0.055],
-    [0.155, 0.05, 2.2, 0.052],
-  ],
-  head: { x: 0.142, y: 0.206, r: 0.035 },
+  fold: [0.135, 0.049, 0.03, 0.18],
+  head: { x: 0.15, y: 0.199, r: 0.039 },
 } as const;
 
 /**
@@ -352,7 +349,7 @@ const FIGURE = {
 const WING = [
   {
     out: 0,
-    tone: "light",
+    tone: "gold",
     outline: [
       [0, 0.168],
       [0.04, 0.196],
@@ -372,7 +369,7 @@ const WING = [
   },
   {
     out: 0.008,
-    tone: "gold",
+    tone: "deep",
     outline: [
       [0.004, 0.168],
       [0.042, 0.199],
@@ -414,24 +411,32 @@ function figure(kitAt: KitAt, s: Surfaces, f0: Frame): void {
   const lid = CHEST.lid.h1;
   const up = (pts: readonly (readonly [number, number])[]) =>
     pts.map(([x, y]) => [x, lid + y] as const);
-  k.bevelBox(0, 0.23, -0.085, 0.085, lid - 0.005, lid + 0.014, 0.005, g.gold);
-  k.box(0.008, 0.222, -0.077, 0.077, lid + 0.014, lid + F.plinth, g.light);
-  k.extrude(up(F.skirt), -0.062, 0.062, g.gold);
-  k.extrude(up(F.robe), -0.044, 0.044, g.mid);
+  k.bevelBox(
+    0.01,
+    0.225,
+    -0.085,
+    0.085,
+    lid - 0.005,
+    lid + 0.014,
+    0.005,
+    g.gold,
+  );
+  k.box(0.018, 0.217, -0.077, 0.077, lid + 0.014, lid + F.plinth, g.deep);
+  k.extrude(up(F.skirt), -0.062, 0.062, g.light);
+  k.extrude(up(F.robe), -0.044, 0.044, g.light);
   for (const side of [-1, 1]) {
-    for (const [x, y, angle, len] of F.folds)
-      k.extrude(
-        tiltedBar(x, lid + y, angle, len, 0.011),
-        side * 0.058,
-        side * 0.069,
-        g.light,
-      );
+    k.extrude(
+      tiltedBar(F.fold[0], lid + F.fold[1], F.fold[2], F.fold[3], 0.011),
+      side * 0.058,
+      side * 0.069,
+      g.deep,
+    );
     // The arm, folded from the shoulder down to the lap.
     k.extrude(
       tiltedBar(0.142, lid + 0.126, -1.15, 0.085, 0.022),
       side * 0.03,
       side * 0.052,
-      g.light,
+      g.gold,
     );
   }
   // The bowed head: a low ball under a hood, its brow band and its face
@@ -494,11 +499,14 @@ const bareChest: HeroRecipe = ({ k, kitAt, s }) => {
         a * (CHEST_BODY.hw - C.post),
         d * (CHEST_BODY.hd - C.post),
       );
-  sidesOf(C.glow.hw, C.glow.hd).forEach(({ f, half, face }, q) => {
+  // The end strips stop at the inside of the long ones, so no two share a
+  // plane at the corners.
+  sidesOf(C.glow.hw, C.glow.hd).forEach(({ f, half, face, long }, q) => {
+    const reach = long ? half : half - C.glow.t;
     kitAt(f).box(
-      -half,
-      half,
-      face - 0.07,
+      -reach,
+      reach,
+      face - C.glow.t,
       face,
       C.glow.h0,
       C.glow.h1,
@@ -562,8 +570,31 @@ const CRATE = {
   lid: { hw: 0.845, hd: 0.542, slide: -0.006, turn: 0.08, h1: 1.262 },
 } as const;
 
-/** The stencil: its pixel's size, how much it climbs and how far it stands off the boards, in metres. */
-const STENCIL = { px: 0.0165, climb: 0.1, proud: 0.004, h: 0.7 } as const;
+/** The stencil: its pixel's size, its climb per metre and its middle's height. */
+const STENCIL = { px: 0.0165, climb: 0.1, h: 0.7 } as const;
+
+/**
+ * The stencil's own N, a column wider than the font's: in three columns an
+ * N has no room for its slant and reads as a small n.
+ */
+export const WIDE_N: readonly string[] = [
+  "#..#",
+  "##.#",
+  "#.##",
+  "#..#",
+  "#..#",
+];
+
+/** A mark's rows in the font, every N of it drawn as `WIDE_N`. */
+function stencilMark(mark: string): string[] {
+  return textRows(mark).map((row, y) =>
+    [...mark]
+      .map((c, i) =>
+        c === "N" ? (WIDE_N[y] ?? "") : row.slice(4 * i, 4 * i + 3),
+      )
+      .join("."),
+  );
+}
 
 /**
  * The stencil's three lines as one picture, centred: the owner and the
@@ -571,12 +602,12 @@ const STENCIL = { px: 0.0165, climb: 0.1, proud: 0.004, h: 0.7 } as const;
  * font's own space between them.
  */
 function stencilRows(): string[] {
-  const owner = textRows(MARKS.crateOwner);
-  const number = textRows(MARKS.crateNumber);
+  const owner = stencilMark(MARKS.crateOwner);
+  const number = stencilMark(MARKS.crateNumber);
   const lines = [
-    textRows(MARKS.crateSecret),
+    stencilMark(MARKS.crateSecret),
     owner.map((r, i) => `${r}.....${number[i] ?? ""}`),
-    textRows(MARKS.crateWarning),
+    stencilMark(MARKS.crateWarning),
   ];
   const width = Math.max(...lines.map((l) => l[0]?.length ?? 0));
   return lines.flatMap((rows, i) => {
@@ -627,6 +658,8 @@ function crateSide(
       0.004,
       pine(e > 0 ? 1.1 : 1.04),
     );
+    // Nail heads need no `DECAL_LIFT`: 2 mm holds to about 25 m, where a
+    // head of 12 mm is far smaller than a pixel.
     for (let i = 0; i < C.boards; i++)
       for (const [da, dh] of [
         [-0.025, 0.045],
@@ -668,7 +701,9 @@ function crateLid(kitAt: KitAt, s: Surfaces, top: number): void {
   const k = kitAt(yawed(ORIGIN, 0, L.slide, L.turn));
   const pine = (x: number) => s.tinted(shade(PINE, x), LAYER.metal);
   const h0 = C.rim + C.gap;
-  k.box(-L.hw, L.hw, -L.hd, L.hd, h0, h0 + 0.012, pine(0.55));
+  // The underboard, set back so it shares no plane with the boards' ends.
+  const [uw, ud] = [L.hw - 0.01, L.hd - 0.01];
+  k.box(-uw, uw, -ud, ud, h0, h0 + 0.012, pine(0.55));
   const n = 6;
   const step = (2 * L.hd) / n;
   for (let i = 0; i < n; i++)
@@ -747,10 +782,12 @@ const cratedChest: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   sidesOf(C.hw, C.hd).forEach((side, q) => {
     crateSide(kitAt, s, q, side);
   });
-  sidesOf(iw + 0.01, id + 0.01).forEach(({ f, half, face }, q) => {
+  sidesOf(iw + 0.01, id + 0.01).forEach(({ f, half, face, long }, q) => {
+    // As on the bare chest: the end strips stop inside the long ones.
+    const reach = long ? half : half - 0.02;
     kitAt(f).box(
-      -half,
-      half,
+      -reach,
+      reach,
       face - 0.02,
       face,
       C.rim - 0.02,
@@ -760,9 +797,12 @@ const cratedChest: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   });
   crateLid(kitAt, s, heroHalf(kind, variant).top);
   crowbar(kitAt, s);
-  // The stencil climbs: its frame's `along` rises, so every line slants up
-  // to the right while the letters stay upright on the boards.
-  const { px, climb, proud, h } = STENCIL;
+  // The stencil climbs. `Frame.along` is a horizontal unit vector everywhere
+  // else; here it rises by `climb` and is a little longer than 1, on
+  // purpose: every line slants up to the right while the letters stay
+  // upright. The quads stay in the wall's plane, so `panel`'s normal, the
+  // frame's `inward`, is still theirs.
+  const { px, climb, h } = STENCIL;
   const rows = stencilRows();
   const ink = s.tinted(STENCIL_INK);
   pixelPanel(
@@ -774,7 +814,7 @@ const cratedChest: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     (-(rows[0]?.length ?? 0) * px) / 2,
     h + (rows.length * px) / 2,
     px,
-    C.hd - C.batten + proud,
+    C.hd - C.batten + DECAL_LIFT,
     (ch) => (ch === "#" ? ink : null),
   );
 };

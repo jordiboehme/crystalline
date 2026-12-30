@@ -234,6 +234,8 @@ const READABLE = new Set([
   "ARMY INTEL",
   "9906753",
   "DO NOT OPEN!",
+  // The one letter that stencil draws in a shape of its own.
+  "N",
 ]);
 
 /**
@@ -350,6 +352,8 @@ const APPROVED_PICTURES = new Set([
   "COMPUTER_LOGO",
   "HAMMER_RUNES",
   "GNOME",
+  // The wider N of the gold chest's crate's stencil, a letter's shape.
+  "WIDE_N",
 ]);
 
 /** Every top-level `readonly string[]` constant's name, across `SOURCES`. */
