@@ -471,7 +471,16 @@ const lotteryTicket: CurioRecipe = ({ k, s, kind, variant }) => {
 export const DISK_SLEEVE: Rgb = [0.07, 0.07, 0.08];
 
 /** The medium seen through the sleeve's openings: an oxide brown. */
-export const DISK_MEDIUM: Rgb = [0.34, 0.22, 0.13];
+export const DISK_MEDIUM: Rgb = [0.27, 0.16, 0.09];
+
+/** The folds of the sleeve's three glued edges: a black a shade lighter. */
+const DISK_FOLD: Rgb = [0.17, 0.17, 0.19];
+
+/** The label's stripe: a blue. */
+const DISK_STRIPE: Rgb = [0.08, 0.25, 0.62];
+
+/** The label's lines: a pale grey. */
+const DISK_LINE: Rgb = [0.6, 0.62, 0.66];
 
 /** The reinforcement ring around the hub hole: a pale plastic. */
 export const DISK_RING: Rgb = [0.82, 0.8, 0.74];
@@ -505,20 +514,37 @@ export const DISK = {
   notch: { d0: -0.0365, d1: -0.0305, reach: 0.004 },
   label: { a0: -0.05, a1: 0.05, d0: -0.0635, d1: -0.035 },
   labelTop: 0.0025,
-  print: [-0.03, 0.02, -0.056, -0.042],
+  print: [-0.034, 0.024, -0.0565, -0.0405],
   globe: { a: 0.038, d: -0.049, r: 0.007 },
+  /** The two small notches in the front edge, beside the head window: their middle, half width and depth. */
+  nick: { a: 0.0135, half: 0.002, deep: 0.003 },
+  /** How far in from the edge the folds end. */
+  fold: 0.0085,
 } as const;
 
 /** The 5.25 inch disk: sleeve and notch, hub, head window, index hole, label and print. */
-const disk525: CurioRecipe = ({ k, s, kind, variant }) => {
+const disk525: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
   const t = DISK.sleeve;
   const sleeve = s.tinted(DISK_SLEEVE);
   // The sleeve, the notch left out of its right edge.
   const n = DISK.notch;
-  k.box(-hw, hw - n.reach, -hd, hd, 0, t, sleeve);
+  const c = DISK.nick;
+  const front = hd - c.deep;
+  k.box(-hw, hw - n.reach, -hd, front, 0, t, sleeve);
   k.box(hw - n.reach, hw, -hd, n.d0, 0, t, sleeve);
-  k.box(hw - n.reach, hw, n.d1, hd, 0, t, sleeve);
+  k.box(hw - n.reach, hw, n.d1, front, 0, t, sleeve);
+  // Its front edge, two small notches left out.
+  k.box(-hw, -c.a - c.half, front, hd, 0, t, sleeve);
+  k.box(-c.a + c.half, c.a - c.half, front, hd, 0, t, sleeve);
+  k.box(c.a + c.half, hw, front, hd, 0, t, sleeve);
+  // The folds along the two sides and the front.
+  const fold = leaf(kitAt, t + 0.0002, facetTint(s, DISK_FOLD));
+  const f = DISK.fold;
+  fold(-hw + f, -hw + f + 0.0007, DISK.label.d1 + 0.004, hd - f);
+  fold(hw - f - 0.0007, hw - f, DISK.label.d1 + 0.004, hd - f);
+  fold(-hw + f, -DISK.window.half - 0.004, hd - f, hd - f + 0.0007);
+  fold(DISK.window.half + 0.004, hw - f, hd - f, hd - f + 0.0007);
   // The hub: the medium in the sleeve's opening, the ring on it and the
   // hole in the ring, each a little prouder than the last.
   const lift = 0.0001;
@@ -553,6 +579,18 @@ const disk525: CurioRecipe = ({ k, s, kind, variant }) => {
     DISK.labelTop,
     s.tinted(DISK_LABEL),
   );
+  leaf(kitAt, DISK.labelTop + 0.0003, facetTint(s, DISK_STRIPE))(
+    l.a0,
+    l.a1,
+    l.d0,
+    l.d0 + 0.0045,
+  );
+  leaf(kitAt, DISK.labelTop + 0.0003, facetTint(s, DISK_LINE))(
+    l.a0 + 0.004,
+    l.a1 - 0.004,
+    l.d1 - 0.0035,
+    l.d1 - 0.003,
+  );
   const g = DISK.globe;
   k.cylinder(
     g.a,
@@ -566,7 +604,7 @@ const disk525: CurioRecipe = ({ k, s, kind, variant }) => {
   flatText(
     MARKS.diskLabel,
     DISK.print,
-    slab(k, DISK.labelTop, top, s.tinted(DISK_PRINT)),
+    leaf(kitAt, top, facetTint(s, DISK_PRINT)),
   );
 };
 

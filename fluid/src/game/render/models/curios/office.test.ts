@@ -277,14 +277,14 @@ describe("the office models", () => {
     const label = tinted(parts, DISK_LABEL);
     expect(label).toHaveLength(1);
     expect(within(label, [l.a0, l.a1, l.d0, l.d1])).toHaveLength(1);
-    const print = tinted(parts, DISK_PRINT);
+    const print = tinted(parts, facetRgb(DISK_PRINT));
     expect(print.length).toBeGreaterThan(0);
     expect(within(print, [l.a0, l.a1, l.d0, l.d1])).toHaveLength(print.length);
     const { rows, px } = cellsOf(print, (q) => [q[0], q[1]]);
     expect(rows).toEqual(trimmed(textRows(MARKS.diskLabel)));
     expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
     const hs = pointsOf(print).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(DISK.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(top, 9);
     expect(Math.max(...hs)).toBeCloseTo(top, 9);
     const globe = tinted(parts, DISK_GLOBE);
     expect(globe).toHaveLength(1);
