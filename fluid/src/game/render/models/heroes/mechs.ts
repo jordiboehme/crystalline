@@ -30,16 +30,16 @@
  *   forearm and three grey fingers; and four stout tapering legs, each
  *   rising from its hip to a high knee and down to a white cuff and a
  *   round wheel foot on the floor, the wheels turned to roll along `d`.
- * - The garden robot is weathered rust with moss: a round body, broad at
- *   its shoulders and narrowing to its hips, in bands of rust that differ
- *   a little in shade; two stubby block legs with flat feet; a row of dark
- *   plates round its middle; round shoulder joints; very long thin arms
- *   of flat segments on a dark core, bent a little at the elbow, with
- *   three-fingered hands hanging almost to the floor; a small domed head
- *   on a thin neck, with one amber eye in a dark socket on a lighter face
- *   plate; moss draped over its upper body and capping its shoulders; a
- *   small bird on its right shoulder (`+a`); and a few flowers growing
- *   from a crack in its front.
+ * - The garden robot is weathered olive-brown with moss: an egg of a body,
+ *   wide at its shoulders and narrow at its waist, split by one level seam,
+ *   with two long lobes and a small red mark on its chest; a thin dark
+ *   waist and a ball of hips; long banded legs on small feet; very long
+ *   thick arms of eight bands, each hanging from a shoulder ball almost to
+ *   the floor, with four-fingered hands; a small bullet-shaped head on a
+ *   thin neck, with a face plate that sits off its middle and carries two
+ *   lenses of unequal size, of which only the larger one glows; moss draped
+ *   over its upper body, its shoulders and its head; a small bird on its
+ *   right shoulder (`+a`) and a few flowers on its left.
  *
  * The numbers each kind is built to are named in a table above its
  * recipe: `HEAD`, `TANK` with `TANK_LENSES`, `TANK_ARMS` and `TANK_LEGS`,
@@ -954,20 +954,26 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     tankLeg(kitAt, s, yawed(ORIGIN, 0, d, turn));
 };
 
-/** The robot's rust: a weathered red-brown. */
-const ROBOT_RUST: Rgb = [0.45, 0.28, 0.18];
+/** The robot's shell: a weathered olive-brown. */
+const ROBOT_OLIVE: Rgb = [0.47, 0.41, 0.24];
 
-/** The robot's darker rust: legs, feet, plates, joints and arm cores. */
-const ROBOT_DARK: Rgb = [0.3, 0.18, 0.12];
+/** What shows between its shells: neck, waist and joints. */
+const ROBOT_DARK: Rgb = [0.13, 0.12, 0.1];
 
 /** The moss on its top and shoulders. */
-const ROBOT_MOSS: Rgb = [0.32, 0.5, 0.2];
+const ROBOT_MOSS: Rgb = [0.28, 0.48, 0.16];
 
-/** The eye socket and the crack: near black. */
-const ROBOT_SOCKET: Rgb = [0.07, 0.05, 0.04];
+/** The lens sockets: near black. */
+const ROBOT_SOCKET: Rgb = [0.05, 0.045, 0.04];
 
-/** The eye: a faint amber that breathes. */
+/** The small lens: dark glass, which never glows. */
+export const ROBOT_GLASS: Rgb = [0.2, 0.2, 0.22];
+
+/** The large lens: a faint amber that breathes. */
 const ROBOT_EYE: Rgb = [1.0, 0.65, 0.2];
+
+/** The small mark on its chest: a dark red. */
+const ROBOT_MARK: Rgb = [0.5, 0.06, 0.08];
 
 /** The bird: a small blue songbird. */
 const BIRD_BLUE: Rgb = [0.25, 0.45, 0.8];
@@ -987,314 +993,456 @@ const FLOWER_TINTS: readonly Rgb[] = [
 
 /**
  * The garden robot's measures, in metres (the footprint is ±0.9 by
- * ±0.75; its top is the catalogue's, read through `heroHalf`):
- * - `legs`: the two stubby block legs, `a` from `in` to `out`, their half
- *   depth, heights and bevel; `feet`: their flat feet, `a` from `in` to
- *   `out`, `d` and `h` ranges;
- * - `body`: the body's profile `[r, h]`, broad at the shoulders and
- *   narrowing to the hips, split into `bands` (`[first, last, shade]`
- *   index ranges that share their end rings) each in its own shade of
- *   rust, so the body reads weathered, not moulded;
- * - `plates`: the ten dark plates round the middle, each in a frame
- *   turned by a tenth of a turn: half width, `d` and `h` ranges;
- * - `shoulder`: the round shoulder joints' `a` and height, and their
- *   profile `[r, dh]` round that height;
- * - `arm`: the shoulder, elbow and wrist `[a, h]` (on the `+a` side,
- *   mirrored for `-a`); the dark core runs the whole length, `core` wide
- *   and `coreHalf` thick, and the flat rust segments on it, `width` wide
- *   and `half` thick, `upper` and `lower` of them on the two parts with a
- *   `gap` between; `elbowR` the elbow ball's radius;
- * - `palm`: the hand's block round the wrist, `below` it and `above` it;
- *   `fingers`: the three fingers' `d` and half side, from `grip` inside
- *   the palm down to `reach` below the wrist, ten centimetres off the
- *   floor. The hand hangs from the wrist, so a higher wrist lifts it;
- * - `neck` and `head`: the thin neck from inside the body, the domed
- *   head's profile `[r, h]` and the `knob` on top, up to the hero's top
- *   (`heroHalf`'s `top`);
- * - `face`: the lighter face plate's radius and depth range; `eye`: the
- *   socket's and the glowing eye's radius, height and depth ranges;
- * - `moss`: patches draped over the upper body, `[turn, half width, h0,
- *   h1, shade]` (each follows the body's profile from `h0` to `h1` in
- *   `steps`, `thick` proud and `sink` inside it, in its own shade of
- *   moss), and a cap on each shoulder, its profile `[r, dh]` round the
- *   shoulder's height;
- * - `bird`: where on the right shoulder's cap it perches;
- * - `crack`: the dark crack on the body's front, and `flowers`: `[a,
- *   top]` for each stem from the crack, its head `flowerHead` on a side.
+ * ±0.75; its top is the catalogue's, read through `heroHalf`). Limbs are
+ * given on the `+a` side and mirrored:
+ * - `sides`: the facets round the body;
+ * - `lower` and `upper`: the body's two shells `[r, h]`, an egg widest at
+ *   the `seam` they meet at, wide at the shoulders and narrow at the waist;
+ *   `seam` is the dark groove between them;
+ * - `flaps`: the two long lobes hanging on its chest, `a`, `d` and profile;
+ *   `mark`: the small shield over them;
+ * - `waist` and `hip`: the thin dark waist and the ball of the hips;
+ * - `leg` and `arm`: the bands of a limb from its top down, `[a, r]` each,
+ *   between `h1` and `h0`, all of one height; `d` how far the limb stands
+ *   forward. A band's rim turns in by `lip` over `roll`, and a dark collar
+ *   closes the joint to the next. The collar covers both rims, so two
+ *   neighbours may differ only a little in `a` and `r`;
+ * - `foot`: the instep and the lower toes, `[a0, a1, d0, d1, h0, h1]`;
+ * - `shoulder`: the ball the arm hangs from;
+ * - `palm`: the hand's block round the arm's last `a`, half width, half
+ *   depth and heights; `fingers`: `[a, tip]` round it, ten centimetres off
+ *   the floor at the lowest, from `root` down; `thumb` on the inner side,
+ *   from and to `[a, h]`;
+ * - `neck` and `head`: the thin dark neck and the bullet-shaped head, up to
+ *   the hero's top;
+ * - `plate`: the face plate, two discs of unequal size `[a, h, r]` and the
+ *   band between them, its small end reaching past the head's side; `big`
+ *   and `small`: the lenses' sockets and glass; `holes`: the pinholes;
+ * - `moss`: a cover over the top of the body down to `from`, and the drapes
+ *   that hang from it, `[first, count, h0]` in facets of the body and the
+ *   height each hangs down to, all `off` outside the shell;
+ *   `cap` the moss on each shoulder, `head` the drape down the back of the
+ *   head and `clumps` `[a, d, h, r]`;
+ * - `bird`: where on the right shoulder it perches; `flowers`: `[a, d,
+ *   top]` for each stem on the left shoulder.
  */
 const ROBOT = {
-  legs: { in: 0.12, out: 0.42, half: 0.16, h: [0.08, 0.7], bevel: 0.04 },
-  feet: { in: 0.08, out: 0.48, d0: -0.22, d1: 0.3, h0: 0, h1: 0.1 },
-  body: [
-    [0, 0.62],
-    [0.3, 0.64],
-    [0.42, 0.85],
-    [0.5, 1.15],
-    [0.62, 1.6],
-    [0.68, 2.0],
-    [0.64, 2.3],
-    [0.48, 2.52],
-    [0.22, 2.62],
-    [0, 2.64],
+  sides: 16,
+  lower: [
+    [0, 1.97],
+    [0.15, 1.97],
+    [0.25, 2.04],
+    [0.36, 2.18],
+    [0.445, 2.35],
+    [0.49, 2.5],
+    [0.495, 2.55],
   ],
-  bands: [
-    [0, 2, 0.8],
-    [2, 4, 0.95],
-    [4, 5, 1.06],
-    [5, 6, 1.0],
-    [6, 9, 0.9],
+  seam: [
+    [0.495, 2.55],
+    [0.47, 2.56],
+    [0.492, 2.57],
   ],
-  plates: { half: 0.17, d0: 0.58, d1: 0.68, h0: 1.5, h1: 1.75 },
-  shoulder: {
-    a: 0.66,
-    h: 2.12,
+  upper: [
+    [0.492, 2.57],
+    [0.478, 2.67],
+    [0.43, 2.77],
+    [0.34, 2.86],
+    [0.2, 2.915],
+    [0, 2.94],
+  ],
+  flaps: {
+    a: 0.26,
+    d: 0.39,
     ball: [
-      [0, -0.13],
-      [0.09, -0.1],
-      [0.13, 0],
-      [0.09, 0.1],
-      [0, 0.13],
+      [0, 2.24],
+      [0.045, 2.275],
+      [0.068, 2.38],
+      [0.068, 2.54],
+      [0.045, 2.63],
+      [0, 2.665],
+    ],
+  },
+  mark: { a: -0.02, h: 2.69, d: [0.4, 0.482] },
+  waist: { r: 0.13, h: [1.86, 2.0] },
+  hip: [
+    [0, 1.5],
+    [0.12, 1.51],
+    [0.2, 1.57],
+    [0.23, 1.68],
+    [0.23, 1.8],
+    [0.2, 1.88],
+    [0, 1.9],
+  ],
+  lip: 0.035,
+  roll: 0.028,
+  leg: {
+    h0: 0.16,
+    h1: 1.66,
+    d: 0,
+    bands: [
+      [0.243, 0.195],
+      [0.25, 0.207],
+      [0.248, 0.21],
+      [0.236, 0.203],
+      [0.226, 0.188],
+      [0.214, 0.172],
     ],
   },
   arm: {
-    shoulder: [0.72, 2.05],
-    elbow: [0.8, 1.3],
-    wrist: [0.82, 0.42],
-    core: 0.05,
-    coreHalf: 0.04,
-    width: 0.1,
-    half: 0.06,
-    upper: 3,
-    lower: 3,
-    gap: 0.04,
-    elbowR: 0.07,
+    h0: 0.56,
+    h1: 2.8,
+    d: 0.03,
+    bands: [
+      [0.68, 0.165],
+      [0.692, 0.172],
+      [0.703, 0.177],
+      [0.712, 0.18],
+      [0.718, 0.18],
+      [0.718, 0.175],
+      [0.715, 0.165],
+      [0.71, 0.15],
+    ],
   },
-  palm: { a: 0.05, d: 0.09, below: 0.12, above: 0.04 },
-  fingers: { d: [-0.065, 0, 0.065], half: 0.018, grip: 0.03, reach: 0.32 },
-  neck: { r: 0.07, h: [2.58, 2.84] },
+  foot: {
+    instep: [0.07, 0.33, -0.17, 0.2, 0, 0.2],
+    toes: [0.055, 0.345, 0.12, 0.36, 0.004, 0.11],
+  },
+  shoulder: {
+    a: 0.53,
+    h: 2.72,
+    ball: [
+      [0, -0.11],
+      [0.075, -0.08],
+      [0.11, 0],
+      [0.075, 0.08],
+      [0, 0.11],
+    ],
+  },
+  palm: { half: 0.13, d: 0.065, h: [0.36, 0.62] },
+  fingers: {
+    r: 0.03,
+    root: 0.42,
+    at: [
+      [-0.1, 0.13],
+      [-0.034, 0.1],
+      [0.034, 0.105],
+      [0.1, 0.15],
+    ],
+  },
+  thumb: { from: [-0.11, 0.54], to: [-0.18, 0.3], width: 0.06, half: 0.03 },
+  neck: [
+    [0.075, 2.92],
+    [0.055, 2.96],
+    [0.035, 3.02],
+    [0.03, 3.1],
+  ],
   head: [
-    [0, 2.8],
-    [0.22, 2.8],
-    [0.27, 2.87],
-    [0.28, 3.0],
-    [0.26, 3.15],
-    [0.19, 3.28],
-    [0.09, 3.35],
-    [0, 3.36],
+    [0, 3.08],
+    [0.138, 3.08],
+    [0.145, 3.1],
+    [0.145, 3.24],
+    [0.133, 3.32],
+    [0.103, 3.385],
+    [0.055, 3.428],
   ],
-  knob: { r: 0.04, h0: 3.35 },
-  face: { r: 0.17, d: [0.22, 0.28] },
-  eye: { h: 3.04, socket: 0.1, glow: 0.06, d: [0.26, 0.29, 0.3] },
-  moss: {
-    patches: [
-      [0.3, 0.22, 2.05, 2.6, 1.0],
-      [1.3, 0.16, 2.25, 2.6, 0.85],
-      [2.2, 0.24, 2.0, 2.58, 1.1],
-      [3.2, 0.18, 2.2, 2.6, 0.9],
-      [4.1, 0.22, 2.1, 2.56, 1.05],
-      [5.2, 0.17, 2.3, 2.6, 0.8],
+  plate: {
+    discs: [
+      [0.025, 3.245, 0.092],
+      [-0.125, 3.225, 0.056],
     ],
-    steps: 3,
-    thick: 0.02,
-    sink: 0.05,
+    d: [0.06, 0.18],
+  },
+  big: { at: [0.025, 3.25], socket: 0.052, glass: 0.032 },
+  small: { at: [-0.125, 3.225], socket: 0.034, glass: 0.018 },
+  lensD: [0.17, 0.19, 0.2],
+  holes: [
+    [-0.052, 3.275],
+    [-0.056, 3.205],
+  ],
+  moss: {
+    from: 2.86,
+    drapes: [
+      [1, 3, 2.67],
+      [5, 2, 2.77],
+      [8, 3, 2.67],
+      [12, 2, 2.77],
+    ],
+    off: 0.018,
     cap: [
-      [0.14, 0.02],
-      [0.1, 0.11],
-      [0, 0.145],
+      [0.1, 0],
+      [0.118, 0.01],
+      [0.085, 0.09],
+      [0, 0.128],
+    ],
+    head: { facets: [4, 3], from: 3.32, off: 0.01 },
+    clumps: [
+      [0.665, 0.03, 2.8, 0.09],
+      [-0.665, 0.03, 2.8, 0.1],
     ],
   },
-  bird: { a: 0.66, d: 0.0 },
-  crack: { a: 0.02, d0: 0.63, d1: 0.675, h0: 1.8, h1: 2.02 },
+  bird: { a: 0.53, d: 0.02 },
   flowers: [
-    [-0.035, 2.05],
-    [0.02, 2.1],
-    [0.06, 2.01],
+    [-0.5, 0.03, 2.97],
+    [-0.56, 0.05, 3.03],
+    [-0.54, -0.03, 2.95],
   ],
-  flowerHead: 0.028,
 } as const;
 
-/** The body's radius at height `h`, read off `ROBOT.body` by straight lines. */
-function bodyRadius(h: number): number {
-  const b = ROBOT.body;
-  for (let i = 0; i + 1 < b.length; i++) {
-    const [r0, h0] = b[i] ?? [0, 0];
-    const [r1, h1] = b[i + 1] ?? [0, 0];
-    if (h >= h0 && h <= h1) return r0 + ((r1 - r0) * (h - h0)) / (h1 - h0);
-  }
-  return 0;
-}
-
 /**
- * One arm's run from `p` to `q` on the `sg` side: a dark core over the
- * whole run and `n` flat rust segments on it with a `gap` between them.
+ * One banded limb on the `sg` side: its bands from the top down, each a
+ * barrel whose rims turn in, its own shade of olive, and at every joint a
+ * dark collar that closes the two open rims. The first band's top and the
+ * last one's end are closed.
  */
-function armRun(
-  kitAt: KitAt,
+function bandedLimb(
+  k: Kit,
   s: Surfaces,
-  p: P2,
-  q: P2,
-  n: number,
-  shadeOf: (i: number) => number,
+  sg: 1 | -1,
+  limb: typeof ROBOT.arm | typeof ROBOT.leg,
 ): void {
-  const A = ROBOT.arm;
-  const k = kitAt(ORIGIN);
-  k.extrude(
-    barBetween(p, q, A.core),
-    -A.coreHalf,
-    A.coreHalf,
-    s.tinted(ROBOT_DARK),
-  );
-  const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-  const g = A.gap / len;
-  for (let i = 0; i < n; i++) {
-    const a = lerp2(p, q, i / n + g / 2);
-    const b = lerp2(p, q, (i + 1) / n - g / 2);
-    k.extrude(
-      barBetween(a, b, A.width),
-      -A.half,
-      A.half,
-      s.tinted(shade(ROBOT_RUST, shadeOf(i))),
+  const { lip, roll } = ROBOT;
+  const n = limb.bands.length;
+  const tall = (limb.h1 - limb.h0) / n;
+  limb.bands.forEach(([a, r], i) => {
+    const h1 = limb.h1 - i * tall;
+    const h0 = h1 - tall;
+    k.lathe(
+      sg * a,
+      limb.d,
+      [
+        ...(i === n - 1 ? [[0, h0] as const] : []),
+        [r - lip, h0],
+        [r, h0 + roll],
+        [r, h1 - roll],
+        [r - lip, h1],
+        ...(i === 0 ? [[0, h1] as const] : []),
+      ],
+      8,
+      s.tinted(shade(ROBOT_OLIVE, i % 2 === 0 ? 1 : 0.9)),
     );
-  }
+    const next = limb.bands[i + 1];
+    if (next === undefined) return;
+    k.cylinder(
+      (sg * (a + next[0])) / 2,
+      limb.d,
+      h0 - roll * 0.6,
+      h0 + roll * 0.6,
+      Math.max(r, next[1]) - lip + Math.abs(a - next[0]) / 2 + 0.004,
+      8,
+      s.tinted(ROBOT_DARK),
+      false,
+    );
+  });
+}
+
+/** One hand on the `sg` side: the palm, four fingers and the thumb, hanging. */
+function robotHand(k: Kit, s: Surfaces, sg: 1 | -1): void {
+  const A = ROBOT.arm;
+  const at = A.bands[A.bands.length - 1]?.[0] ?? 0;
+  const P = ROBOT.palm;
+  const F = ROBOT.fingers;
+  const T = ROBOT.thumb;
+  const shell = s.tinted(ROBOT_OLIVE);
+  const finger = s.tinted(shade(ROBOT_OLIVE, 0.85));
+  k.bevelBox(
+    sg * (at - P.half),
+    sg * (at + P.half),
+    A.d - P.d,
+    A.d + P.d,
+    P.h[0],
+    P.h[1],
+    0.035,
+    shell,
+  );
+  for (const [a, tip] of F.at)
+    k.lathe(
+      sg * (at + a),
+      A.d + 0.01,
+      [
+        [0, tip],
+        [F.r * 0.7, tip + 0.012],
+        [F.r, (tip + F.root) / 2],
+        [F.r, F.root],
+      ],
+      5,
+      finger,
+    );
+  const thumb = ([a, h]: P2): P2 => [sg * (at + a), h];
+  k.extrude(
+    barBetween(thumb(T.from), thumb(T.to), T.width),
+    A.d - T.half,
+    A.d + T.half,
+    finger,
+  );
+}
+
+/** The face plate's outline: a small disc and a large one in one skin. */
+function plateOutline(): [number, number][] {
+  const [big, small] = ROBOT.plate.discs;
+  const [dx, dy] = [small[0] - big[0], small[1] - big[1]];
+  const heading = Math.atan2(dy, dx);
+  // Where the skin's straight edges leave the discs.
+  const leave = Math.acos((big[2] - small[2]) / Math.hypot(dx, dy));
+  const arc = (
+    [a, h, r]: readonly [number, number, number],
+    from: number,
+    to: number,
+    n: number,
+  ) =>
+    Array.from({ length: n + 1 }, (_, i): [number, number] => {
+      const t = from + ((to - from) * i) / n;
+      return [a + r * Math.cos(t), h + r * Math.sin(t)];
+    });
+  return [
+    ...arc(big, heading + leave, heading + 2 * Math.PI - leave, 9),
+    ...arc(small, heading - leave, heading + leave, 4),
+  ];
 }
 
 /**
- * The garden robot: legs and feet, the banded body, the plates, the
- * shoulders and arms with their hands, the neck, the head with its face
- * and eye, the moss, the bird and the flowers in their crack.
+ * A strip of moss over a round part: `profile` from its hem up, `sides`
+ * and `only` as the part's own lathe, with a hem that turns in and a thin
+ * wall down each side, so nothing shows between the moss and the shell.
+ */
+function drape(
+  kitAt: KitAt,
+  profile: readonly P2[],
+  sides: number,
+  only: readonly [first: number, count: number],
+  sf: Surface,
+): void {
+  const [r0, h0] = profile[0] ?? [0, 0];
+  const hem: P2 = [r0 - 0.03, h0 - 0.02];
+  kitAt(ORIGIN).lathe(0, 0, [hem, ...profile], sides, sf, only);
+  const last = profile[profile.length - 1] ?? hem;
+  const inner: P2 = [Math.max(0, last[0] - 0.05), last[1] - 0.04];
+  for (const facet of [only[0], only[0] + only[1]])
+    kitAt(
+      yawed(ORIGIN, 0, 0, Math.PI / 2 - (2 * Math.PI * facet) / sides),
+    ).extrude([hem, ...profile, inner], -0.001, 0.001, sf);
+}
+
+/**
+ * The garden robot: feet, banded legs, hips and waist, the egg of its body
+ * with its flaps and its mark, the banded arms with their hands, the neck,
+ * the head with its face plate and two lenses, and what grows and sits on
+ * it.
  */
 const gardenRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = heroHalf(kind, variant);
-  const rust = (x: number) => s.tinted(shade(ROBOT_RUST, x));
+  const R = ROBOT;
+  const olive = (x: number) => s.tinted(shade(ROBOT_OLIVE, x));
   const dark = s.tinted(ROBOT_DARK);
   const moss = s.tinted(ROBOT_MOSS);
-  const Lg = ROBOT.legs;
-  const Ft = ROBOT.feet;
-  for (const sg of [-1, 1]) {
-    k.bevelBox(
-      sg * Lg.in,
-      sg * Lg.out,
-      -Lg.half,
-      Lg.half,
-      Lg.h[0],
-      Lg.h[1],
-      Lg.bevel,
-      dark,
-    );
-    k.box(sg * Ft.in, sg * Ft.out, Ft.d0, Ft.d1, Ft.h0, Ft.h1, dark);
-  }
-  for (const [i0, i1, x] of ROBOT.bands)
-    k.lathe(0, 0, ROBOT.body.slice(i0, i1 + 1), 14, rust(x));
-  const P = ROBOT.plates;
-  for (let j = 0; j < 10; j++)
-    kitAt(yawed(ORIGIN, 0, 0, (j * Math.PI) / 5)).box(
-      -P.half,
-      P.half,
-      P.d0,
-      P.d1,
-      P.h0,
-      P.h1,
-      dark,
-    );
-  const Sh = ROBOT.shoulder;
-  const A = ROBOT.arm;
-  const Pm = ROBOT.palm;
-  const Fg = ROBOT.fingers;
-  const M = ROBOT.moss;
-  for (const sg of [-1, 1]) {
+  const Sh = R.shoulder;
+  const M = R.moss;
+  for (const sg of [-1, 1] as const) {
+    for (const [part, x, bevel] of [
+      [R.foot.instep, 0.95, 0.05],
+      [R.foot.toes, 0.85, 0.035],
+    ] as const) {
+      const [a0, a1, d0, d1, h0, h1] = part;
+      k.bevelBox(sg * a0, sg * a1, d0, d1, h0, h1, bevel, olive(x));
+    }
+    bandedLimb(k, s, sg, R.leg);
+    bandedLimb(k, s, sg, R.arm);
+    robotHand(k, s, sg);
+    k.lathe(sg * R.flaps.a, R.flaps.d, R.flaps.ball, 6, olive(1.06));
     const round = (pts: readonly P2[]) =>
       pts.map(([r, dh]) => [r, Sh.h + dh] as const);
-    k.lathe(sg * Sh.a, 0, round(Sh.ball), 6, rust(0.85));
+    k.lathe(sg * Sh.a, 0, round(Sh.ball), 6, olive(0.92));
     k.lathe(sg * Sh.a, 0, round(M.cap), 6, moss);
-    const m = (p: P2): P2 => [sg * p[0], p[1]];
-    armRun(
-      kitAt,
-      s,
-      m(A.shoulder),
-      m(A.elbow),
-      A.upper,
-      (i) => 0.95 - 0.06 * i,
-    );
-    armRun(
-      kitAt,
-      s,
-      m(A.elbow),
-      m(A.wrist),
-      A.lower,
-      (i) => 0.9 - 0.05 * (i % 2),
-    );
-    const [ea, eh] = A.elbow;
-    k.lathe(
-      sg * ea,
-      0,
-      [
-        [0, eh - A.elbowR],
-        [A.elbowR, eh - A.elbowR / 2],
-        [A.elbowR, eh + A.elbowR / 2],
-        [0, eh + A.elbowR],
-      ],
-      6,
-      dark,
-    );
-    const [wa0, wh] = A.wrist;
-    const wa = sg * wa0;
-    const palm0 = wh - Pm.below;
-    k.box(wa - Pm.a, wa + Pm.a, -Pm.d, Pm.d, palm0, wh + Pm.above, dark);
-    for (const d of Fg.d)
-      k.box(
-        wa - Fg.half,
-        wa + Fg.half,
-        d - Fg.half,
-        d + Fg.half,
-        wh - Fg.reach,
-        palm0 + Fg.grip,
-        rust(0.75),
-      );
   }
-  const Nk = ROBOT.neck;
-  k.cylinder(0, 0, Nk.h[0], Nk.h[1], Nk.r, 8, dark, false);
-  k.lathe(0, 0, ROBOT.head, 10, rust(1.0));
-  const Kn = ROBOT.knob;
-  k.cylinder(0, 0, Kn.h0, top, Kn.r, 6, dark);
-  const E = ROBOT.eye;
-  const Fc = ROBOT.face;
-  k.extrude(discOutline(0, E.h, Fc.r, 10), Fc.d[0], Fc.d[1], rust(1.35));
-  const [ed0, ed1, ed2] = E.d;
+  k.lathe(0, 0, R.hip, 8, olive(0.95));
+  k.cylinder(0, 0, R.waist.h[0], R.waist.h[1], R.waist.r, 8, dark, false);
+  k.lathe(0, 0, R.lower, R.sides, olive(0.97));
+  k.lathe(0, 0, R.seam, R.sides, dark);
+  k.lathe(0, 0, R.upper, R.sides, olive(1.05));
+  const Mk = R.mark;
   k.extrude(
-    discOutline(0, E.h, E.socket, 10),
-    ed0,
-    ed1,
-    s.tinted(ROBOT_SOCKET),
+    [
+      [Mk.a - 0.028, Mk.h + 0.022],
+      [Mk.a - 0.024, Mk.h - 0.01],
+      [Mk.a, Mk.h - 0.036],
+      [Mk.a + 0.024, Mk.h - 0.01],
+      [Mk.a + 0.028, Mk.h + 0.022],
+    ],
+    Mk.d[0],
+    Mk.d[1],
+    s.tinted(ROBOT_MARK),
   );
-  k.extrude(discOutline(0, E.h, E.glow, 10), ed1, ed2, s.blink(ROBOT_EYE, 0));
-  // The moss patches: strips that follow the body's upper profile, each
-  // in a frame turned to its patch, so its `a` runs out from the axis.
-  for (const [turn, w, h0, h1, x] of M.patches) {
-    const n = M.steps;
-    const hs = Array.from(
-      { length: n + 1 },
-      (_, i) => h0 + ((h1 - h0) * i) / n,
-    );
-    const outer = hs.map((h): [number, number] => [bodyRadius(h) + M.thick, h]);
-    const inner = hs
-      .map((h): [number, number] => [bodyRadius(h) - M.sink, h])
-      .reverse();
-    kitAt(yawed(ORIGIN, 0, 0, turn)).extrude(
-      [...outer, ...inner],
-      -w,
-      w,
-      s.tinted(shade(ROBOT_MOSS, x)),
-    );
+  k.lathe(0, 0, R.neck, 8, dark);
+  k.lathe(0, 0, [...R.head, [0, top]], 10, olive(1));
+
+  const [p0, p1] = R.plate.d;
+  k.extrude(plateOutline(), p0, p1, olive(1.2));
+  const socket = s.tinted(ROBOT_SOCKET);
+  const [l0, l1, l2] = R.lensD;
+  for (const [lens, glass] of [
+    [R.big, s.blink(ROBOT_EYE, 0)],
+    [R.small, s.tinted(ROBOT_GLASS)],
+  ] as const) {
+    const [a, h] = lens.at;
+    k.extrude(discOutline(a, h, lens.socket, 10), l0, l1, socket);
+    k.extrude(discOutline(a, h, lens.glass, 8), l1 - 0.005, l2, glass);
   }
-  // The bird on the right shoulder's cap.
-  const Bd = ROBOT.bird;
-  const b0 = Sh.h + (M.cap[2]?.[1] ?? 0);
+  for (const [a, h] of R.holes)
+    k.box(a - 0.007, a + 0.007, l0, l1, h - 0.007, h + 0.007, socket);
+
+  // The moss: the cover, its drapes, one down the back of the head, then
+  // the clumps on the arms.
+  const upper = R.upper.map(
+    ([r, h]) => [r === 0 ? 0 : r + M.off, h + M.off * 0.8] as const,
+  );
+  const cover = upper.filter((_, i) => (R.upper[i]?.[1] ?? 0) >= M.from - 1e-9);
+  const [v0, v1] = cover[0] ?? [0, 0];
+  k.lathe(0, 0, [[v0 - 0.03, v1 - 0.02], ...cover], R.sides, moss);
+  for (const [first, count, h0] of M.drapes)
+    drape(
+      kitAt,
+      upper.filter((_, i) => {
+        const h = R.upper[i]?.[1] ?? 0;
+        return h >= h0 - 1e-9 && h <= M.from + 1e-9;
+      }),
+      R.sides,
+      [first, count],
+      s.tinted(shade(ROBOT_MOSS, first % 2 === 0 ? 0.92 : 1.06)),
+    );
+  drape(
+    kitAt,
+    [
+      ...R.head
+        .filter(([, h]) => h >= M.head.from - 1e-9)
+        .map(([r, h]) => [r + M.head.off, h + 0.004] as const),
+      [0, top],
+    ],
+    10,
+    M.head.facets,
+    moss,
+  );
+  for (const [a, d, h, r] of M.clumps)
+    k.lathe(
+      a,
+      d,
+      [
+        [r, h - 0.07],
+        [r * 0.95, h + r * 0.15],
+        [r * 0.55, h + r * 0.42],
+        [0, h + r * 0.5],
+      ],
+      5,
+      s.tinted(shade(ROBOT_MOSS, 1.1)),
+    );
+
+  // The bird on the right shoulder.
+  const Bd = R.bird;
+  const b0 = Sh.h + (M.cap[3]?.[1] ?? 0);
   const blue = s.tinted(BIRD_BLUE);
   k.lathe(
     Bd.a,
     Bd.d,
     [
-      [0, b0 - 0.01],
+      [0, b0 - 0.015],
       [0.035, b0 + 0.005],
       [0.05, b0 + 0.04],
       [0.03, b0 + 0.075],
@@ -1333,30 +1481,21 @@ const gardenRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     b0 + 0.035,
     blue,
   );
-  // The crack and the flowers growing out of it.
-  const Cr = ROBOT.crack;
-  k.box(-Cr.a, Cr.a, Cr.d0, Cr.d1, Cr.h0, Cr.h1, s.tinted(ROBOT_SOCKET));
+
+  // The flowers on the left shoulder.
   const stem = s.tinted(STEM_GREEN);
-  const fh = ROBOT.flowerHead;
-  ROBOT.flowers.forEach(([a, top], i) => {
-    k.box(
-      a - 0.006,
-      a + 0.006,
-      Cr.d1 - 0.015,
-      Cr.d1 + 0.008,
-      Cr.h0 + 0.1,
-      top,
-      stem,
-    );
-    const tint = FLOWER_TINTS[i] ?? ROBOT_MOSS;
-    k.box(
-      a - fh,
-      a + fh,
-      Cr.d1 - 0.012,
-      Cr.d1 + 0.025,
-      top - 0.005,
-      top + fh,
-      s.tinted(tint),
+  R.flowers.forEach(([a, d, tip], i) => {
+    k.box(a - 0.006, a + 0.006, d - 0.006, d + 0.006, Sh.h + 0.05, tip, stem);
+    k.lathe(
+      a,
+      d,
+      [
+        [0, tip - 0.012],
+        [0.032, tip + 0.008],
+        [0, tip + 0.022],
+      ],
+      6,
+      s.tinted(FLOWER_TINTS[i] ?? ROBOT_MOSS),
     );
   });
 };

@@ -3,8 +3,9 @@
  * two eyes; the tank's four legs end in wheels on the floor, its lower
  * lens is the largest, each lens carries three pinholes, its tall pod is
  * split by three darker seams, and two three-fingered arms and the
- * snout's gun hang under its head; the garden robot's arms hang almost to
- * the floor and it has one eye.
+ * snout's gun hang under its head; the garden robot's banded arms hang
+ * almost to the floor, it stands on long banded legs and its small head
+ * has two unequal lenses, of which one glows.
  */
 
 import { describe, expect, it } from "vitest";
@@ -12,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { FLAG, blinkFlag, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
 import { partsOf, toLocal, type Part } from "../../modelChecks";
-import { TANK_BEZEL } from "./mechs";
+import { ROBOT_GLASS, TANK_BEZEL } from "./mechs";
 
 const local = (p: Part): V3[] =>
   p.points.map((q) => toLocal(frameAt([0, 0, 0], 0), q));
@@ -141,18 +142,86 @@ describe("mech hero models", () => {
     expect(guns).toHaveLength(1);
   });
 
-  it("hangs the garden robot's arms almost to the floor and gives it one eye", () => {
-    // Mutation caught: short arms (a wrist 0.2 m higher lifts the fingers
-    // from 0.1 m to 0.3 m), one arm missing, or a second eye.
+  it("hangs the garden robot's two banded arms almost to the floor beside its body", () => {
+    // Mutation caught: thin or short arms (a hand 0.2 m higher lifts the
+    // fingers from 0.1 m to 0.3 m), one arm missing, or an arm that runs
+    // into the body.
     const parts = partsOf("garden-robot");
-    const arms = parts.filter((p) => {
-      const pts = local(p);
-      return Math.min(...pts.map((q) => Math.abs(q[0]))) > 0.62 && lo(p) < 0.2;
-    });
-    for (const sign of [-1, 1])
+    const mid = (p: Part, i: 0 | 1 | 2) => {
+      const v = local(p).map((q) => q[i]);
+      return (Math.min(...v) + Math.max(...v)) / 2;
+    };
+    const body = parts.filter(
+      (p) =>
+        p.method === "lathe" &&
+        Math.abs(mid(p, 0)) < 1e-6 &&
+        lo(p) > 1.9 &&
+        lo(p) < 2.6 &&
+        hi(p) < 2.945,
+    );
+    const half = Math.max(...body.map((p) => extent(local(p), 0))) / 2;
+    expect(half).toBeGreaterThan(0.45);
+    for (const sign of [-1, 1]) {
+      const side = parts.filter((p) => sign * mid(p, 0) > 0.6);
+      const bands = side.filter(
+        (p) => p.method === "lathe" && extent(local(p), 0) > 0.29,
+      );
+      expect(bands).toHaveLength(8);
+      for (const b of bands.filter((p) => mid(p, 2) < 2.5))
+        expect(Math.min(...local(b).map((q) => sign * q[0]))).toBeGreaterThan(
+          half,
+        );
+      expect(Math.max(...bands.map(hi))).toBeGreaterThan(2.7);
+      const reach = Math.min(...side.map(lo));
+      expect(reach).toBeGreaterThan(0.05);
+      expect(reach).toBeLessThan(0.15);
+    }
+  });
+
+  it("stands the garden robot on two long banded legs", () => {
+    // Mutation caught: the stubby block legs, or a leg missing.
+    const parts = partsOf("garden-robot");
+    for (const sign of [-1, 1]) {
+      const bands = parts.filter((p) => {
+        const a = local(p).map((q) => sign * q[0]);
+        const mid = (Math.min(...a) + Math.max(...a)) / 2;
+        return (
+          p.method === "lathe" &&
+          mid > 0.19 &&
+          mid < 0.257 &&
+          hi(p) < 1.7 &&
+          extent(local(p), 0) > 0.29
+        );
+      });
+      expect(bands).toHaveLength(6);
       expect(
-        arms.filter((p) => Math.sign(local(p)[0]?.[0] ?? 0) === sign).length,
-      ).toBeGreaterThan(0);
-    expect(parts.filter((p) => p.flag >= FLAG.blink)).toHaveLength(1);
+        Math.max(...bands.map(hi)) - Math.min(...bands.map(lo)),
+      ).toBeCloseTo(1.5, 1);
+    }
+  });
+
+  it("gives the garden robot a small head with two unequal lenses off its middle, of which the larger glows", () => {
+    // Mutation caught: a second glowing eye, one centred eye, two alike, or
+    // the glow in the small one.
+    const parts = partsOf("garden-robot");
+    const glowing = parts.filter((p) => p.flag >= FLAG.blink);
+    const glass = parts.filter((p) =>
+      p.tint?.every((c, i) => c === ROBOT_GLASS[i]),
+    );
+    expect(glowing).toHaveLength(1);
+    expect(glass).toHaveLength(1);
+    const [big, small] = [glowing[0] as Part, glass[0] as Part];
+    expect(extent(local(big), 0)).toBeGreaterThan(
+      1.4 * extent(local(small), 0),
+    );
+    const at = (p: Part) => {
+      const a = local(p).map((q) => q[0]);
+      return (Math.min(...a) + Math.max(...a)) / 2;
+    };
+    expect(at(big) - at(small)).toBeGreaterThan(0.1);
+    expect(Math.abs(at(big) + at(small))).toBeGreaterThan(0.05);
+    const head = parts.filter((p) => p.method === "lathe" && hi(p) > 3.43);
+    const wide = Math.max(...head.map((p) => extent(local(p), 0)));
+    expect(wide).toBeLessThan(0.32);
   });
 });
