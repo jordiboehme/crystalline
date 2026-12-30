@@ -29,13 +29,7 @@ import type { HeroKind } from "../../../world/types";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import type { Surface } from "../../geometry";
-import {
-  sideways,
-  tiltedBar,
-  yawed,
-  type KitAt,
-  type Surfaces,
-} from "../common";
+import { sideways, strut, yawed, type KitAt, type Surfaces } from "../common";
 import { ALUMINIUM, heroHalf, type HeroRecipe } from "./common";
 
 /** The mess table, its benches and the sleep pods' shells: a clean warm off-white. */
@@ -429,40 +423,6 @@ function domePositions(count: number): number[] {
   return Array.from(
     { length: count },
     (_, i) => (i - (count - 1) / 2) * spacing,
-  );
-}
-
-/**
- * One straight strut of `width` square from `p` to `q` (each `[a, d, h]`
- * in `f`'s terms): a bar extruded in the vertical plane through both
- * points, so it may run at any slope and heading. The bar runs a strut's
- * width past each end so struts meeting at a joint close it. Kept local to
- * this file: the lattice is its only user.
- */
-function strut(
-  kitAt: KitAt,
-  f: Frame,
-  p: readonly [number, number, number],
-  q: readonly [number, number, number],
-  width: number,
-  s: Surface,
-): void {
-  const da = q[0] - p[0];
-  const dd = q[1] - p[1];
-  const run = Math.hypot(da, dd);
-  const rise = q[2] - p[2];
-  const fs = yawed(f, p[0], p[1], Math.atan2(dd, da));
-  kitAt(fs).extrude(
-    tiltedBar(
-      run / 2,
-      (p[2] + q[2]) / 2,
-      Math.atan2(rise, run),
-      Math.hypot(run, rise) + width,
-      width,
-    ),
-    -width / 2,
-    width / 2,
-    s,
   );
 }
 

@@ -292,6 +292,37 @@ export function tiltedBar(
 }
 
 /**
+ * One straight square bar of `width` from `p` to `q` (each `[a, d, h]` in
+ * `f`'s terms): a bar extruded in the upright plane through both points, so
+ * it may run at any slope and heading. It runs half its width past each end,
+ * so two bars that meet at a point close the joint.
+ */
+export function strut(
+  kitAt: KitAt,
+  f: Frame,
+  p: readonly [a: number, d: number, h: number],
+  q: readonly [a: number, d: number, h: number],
+  width: number,
+  s: Surface,
+): void {
+  const [da, dd] = [q[0] - p[0], q[1] - p[1]];
+  const run = Math.hypot(da, dd);
+  const rise = q[2] - p[2];
+  kitAt(yawed(f, p[0], p[1], Math.atan2(dd, da))).extrude(
+    tiltedBar(
+      run / 2,
+      (p[2] + q[2]) / 2,
+      Math.atan2(rise, run),
+      Math.hypot(run, rise) + width,
+      width,
+    ),
+    -width / 2,
+    width / 2,
+    s,
+  );
+}
+
+/**
  * A regular polygon outline of `sides` corners on a circle of radius `r`
  * around `(a0, h0)`: a flat disc for `k.extrude` to push out of the wall
  * plane, facing the room (a gauge face, a lens, an eye socket, a portal's

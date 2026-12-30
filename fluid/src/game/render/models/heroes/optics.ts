@@ -35,6 +35,7 @@ import type { Rgb } from "../../looks";
 import {
   discOutline,
   profileAlong,
+  strut,
   tiltedBar,
   yawed,
   type KitAt,
@@ -1021,37 +1022,6 @@ const photoConsole: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
 const LIGHT_DEPTH = 0.01;
 
 /**
- * One straight square bar of `width` from `p` to `q` (each `[a, d, h]` in
- * the recipe's frame): a bar extruded in the upright plane through both
- * points, so it may run at any slope and heading, and a bar's width past
- * each end so two bars meeting at a point close the joint. The laser
- * desk's hose is a chain of these.
- */
-function strut(
-  kitAt: KitAt,
-  p: readonly [number, number, number],
-  q: readonly [number, number, number],
-  width: number,
-  s: Surface,
-): void {
-  const run = Math.hypot(q[0] - p[0], q[1] - p[1]);
-  const rise = q[2] - p[2];
-  const fs = yawed(ORIGIN, p[0], p[1], Math.atan2(q[1] - p[1], q[0] - p[0]));
-  kitAt(fs).extrude(
-    tiltedBar(
-      run / 2,
-      (p[2] + q[2]) / 2,
-      Math.atan2(rise, run),
-      Math.hypot(run, rise) + width,
-      width,
-    ),
-    -width / 2,
-    width / 2,
-    s,
-  );
-}
-
-/**
  * The laser desk's measures, in metres (0.25.1, after the film's frames).
  * The desk: its top's depth range, underside and top, the legs' inset and
  * half side, and the rails' height band. The terminal: the front case and
@@ -1392,6 +1362,7 @@ const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     if (!p || !q2) continue;
     strut(
       kitAt,
+      ORIGIN,
       [la + p[0], ld + p[1], p[2]],
       [la + q2[0], ld + q2[1], q2[2]],
       L.hoseWidth,

@@ -28,7 +28,7 @@ import {
   RECESS,
   discOutline,
   profileAlong,
-  tiltedBar,
+  strut,
   yawed,
   type KitAt,
   type Surfaces,
@@ -403,35 +403,6 @@ const RAMP = {
 } as const;
 
 /**
- * A straight square bar of `width` from `p` to `q` (each `[a, d, h]` in
- * `f`'s terms), at any slope and heading, a bar's width past both ends so
- * two that meet close the joint.
- */
-function bar(
-  kitAt: KitAt,
-  f: Frame,
-  p: readonly [number, number, number],
-  q: readonly [number, number, number],
-  width: number,
-  face: Surface,
-): void {
-  const run = Math.hypot(q[0] - p[0], q[1] - p[1]);
-  const rise = q[2] - p[2];
-  kitAt(yawed(f, p[0], p[1], Math.atan2(q[1] - p[1], q[0] - p[0]))).extrude(
-    tiltedBar(
-      run / 2,
-      (p[2] + q[2]) / 2,
-      Math.atan2(rise, run),
-      Math.hypot(run, rise) + width,
-      width,
-    ),
-    -width / 2,
-    width / 2,
-    face,
-  );
-}
-
-/**
  * The hatch's door, folded down: a white plate with a round end that rests
  * on the floor, a grey tread with dark bars, a low rail on both sides and
  * the two struts that hold it from inside the frame.
@@ -473,7 +444,7 @@ function ramp(kitAt: KitAt, s: Surfaces): void {
   for (const side of [-1, 1] as const) {
     k.box(side * half, side * (half - inset), 0, turn, 0, 0.1, white);
     const a = side * (half - 0.03);
-    bar(
+    strut(
       kitAt,
       ORIGIN,
       [a, 3.0, 2.75],
@@ -519,8 +490,8 @@ function leg(kitAt: KitAt, s: Surfaces, lon: number): void {
   k.box(-0.25, 0.25, 2.0, out, cover - 0.11, cover, blue);
   for (const a of [-0.2, 0.2]) {
     k.box(a - 0.05, a + 0.05, 2.0, out, 0.84, 0.93, blue);
-    bar(kitAt, f, [a, 2.2, 0.9], [a, 2.95, 1.2], 0.06, blue);
-    bar(kitAt, f, [a, 2.95, 1.2], [a, 3.8, 0.9], 0.06, blue);
+    strut(kitAt, f, [a, 2.2, 0.9], [a, 2.95, 1.2], 0.06, blue);
+    strut(kitAt, f, [a, 2.95, 1.2], [a, 3.8, 0.9], 0.06, blue);
   }
 
   // The post, its piston and its foot.
