@@ -49,8 +49,8 @@ export type Ambience =
 /**
  * What a prop sounds as when Space is pressed at it: the cloud as it leaves,
  * a sword's blade, the big gun's shot, and the start-ups of the field pack,
- * the computer tower and the handheld. The snow screen sounds by itself, as a
- * line comes up in its snow.
+ * the computer tower and the handheld. Two sound by themselves: the snow screen
+ * as a line comes up in its snow, and the cup's far thud.
  */
 export type PropSound =
   | "cloud"
@@ -60,7 +60,8 @@ export type PropSound =
   | "pack"
   | "tower"
   | "handheld"
-  | "snow";
+  | "snow"
+  | "thud";
 
 /**
  * One moment that makes a sound.
@@ -85,8 +86,8 @@ export type PropSound =
  *   thud) or off (a soft lift).
  * - `hover`: the player got on the hoverboard or off it. The hum it starts
  *   runs until the `on: false`, through every room between them.
- * - `prop`: a prop was used, or the snow screen reads its line, by its sound,
- *   placed.
+ * - `prop`: a prop was used, the snow screen reads its line or a far thud
+ *   ripples the cup's water, by its sound, placed.
  * - `jump`: the level select's jump.
  * - `answer`: a terminal answered (Task 9), placed.
  * - `room`: a room was entered, with its ambience and seed.

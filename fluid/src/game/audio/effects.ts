@@ -35,7 +35,8 @@
  *   comes out and falling as it goes in, the flying cloud's whoosh, the big
  *   gun's shot, and three start-ups: the pack's fall into a rumble, the
  *   tower's beeps around its count and the handheld's two notes. The snow
- *   screen breathes its hiss once as its line comes up.
+ *   screen breathes its hiss once as its line comes up, and the thud that
+ *   ripples the cup's water is the hatch lid's, lower and far away.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -777,6 +778,40 @@ function snowPatch(): Patch {
   };
 }
 
+/** How long the far thud's pitch takes to fall, in seconds. */
+const THUD_FALL_S = 0.35;
+
+/**
+ * The far thud that ripples the water in the cup: something heavy sets its
+ * foot down a long way off. The low sine of the hatch lid's thud, lower and a
+ * third as loud, under a little noise with only its lowest part left. The
+ * attack is soft: it is felt more than heard, with no click.
+ */
+function thudPatch(): Patch {
+  const env = { a: 0.015, d: 0.12, s: 0.5, r: 0.3 };
+  return {
+    name: "thud",
+    voices: [
+      voice("sine", 0.5 / 3, 0.2, env, {
+        pitch: sweep(48, 34, 0, THUD_FALL_S),
+      }),
+      voice(
+        "noise",
+        0.12,
+        0.1,
+        { ...env, r: 0.2 },
+        {
+          filter: {
+            type: "lowpass",
+            cutoff: sweep(180, 70, 0, THUD_FALL_S),
+            q: 0.7,
+          },
+        },
+      ),
+    ],
+  };
+}
+
 /** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
 export function propPatch(sound: PropSound): Patch {
   switch (sound) {
@@ -796,6 +831,8 @@ export function propPatch(sound: PropSound): Patch {
       return handheldPatch();
     case "snow":
       return snowPatch();
+    case "thud":
+      return thudPatch();
   }
 }
 

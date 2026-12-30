@@ -515,7 +515,7 @@ describe("buildRoomMesh's hero movers", () => {
 });
 
 describe("buildRoomMesh's prop movers", () => {
-  it("lists the hoverboard, the flying cloud and each lit blade once, keyed by its place in the room", () => {
+  it("lists the hoverboard, the flying cloud, each lit blade and the cup's rings once, keyed by its place in the room", () => {
     // Mutation caught: a prop mover not emitted (the prop would just be
     // missing), emitted twice, keyed by the wrong index or list, or a
     // blade without the slot of its slow pulse.
@@ -528,11 +528,17 @@ describe("buildRoomMesh's prop movers", () => {
     const blades = room.curios.flatMap((c, i) =>
       c.kind === "light-sword" && c.variant > 0 ? [poseKey("curios", i)] : [],
     );
+    const moving = room.curios.flatMap((c, i) =>
+      c.kind === "water-cup" || blades.includes(poseKey("curios", i))
+        ? [poseKey("curios", i)]
+        : [],
+    );
     expect(boards).toHaveLength(2);
     expect(blades).toHaveLength(2);
+    expect(moving).toHaveLength(3);
     const { movers } = buildRoomMesh(room, LOOK);
     const props = movers.filter((m) => m.part === "prop");
-    expect(props.map((m) => m.key)).toEqual([...boards, ...blades]);
+    expect(props.map((m) => m.key)).toEqual([...boards, ...moving]);
     for (const m of props) {
       expect(m.mesh.count, m.key).toBeGreaterThan(0);
       expect(m.bank, m.key).toBe(

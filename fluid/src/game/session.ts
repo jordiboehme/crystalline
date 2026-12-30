@@ -250,6 +250,13 @@
  * shows no line. A new place drops the line, a re-entry of this one keeps
  * it.
  *
+ * In a room with a cup of water the far thuds of `ripple.ts` fall in the
+ * room's own time, which starts with the visit, stands still under the pause
+ * and goes on through a re-check. The frame a thud falls in sends one `prop`
+ * cue `thud` from the cup and poses the cup's rings for `RING_S`. A thud
+ * nobody could hear (a tab that slept, reduced motion) is dropped with its
+ * rings, never sent late.
+ *
  * Nothing changes under the pause: a re-check owed waits for `resume`, an
  * answer that lands while paused is dropped and the re-check owed again,
  * and a flicker or a dip holds still with the shader's clock and goes on
@@ -277,7 +284,8 @@
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
  * `prop` when a cloud is sent off, a blade switched, the big gun fired or
- * the snow screen starts to read its line, placed at it. `terminal` carries
+ * the snow screen starts to read its line, placed at it, and for a far thud
+ * that ripples the water in the room's cup, placed at the cup. `terminal` carries
  * `dial` at a terminal that shows a handle (`handleOf`). `escape` for each
  * press at the escape hatch, placed at it, with `tones` when the light
  * dome's picture starts anew; `klaxon` off when a hatch that was used is
@@ -315,7 +323,7 @@ import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import { createCheatReader } from "./core/cheat";
 import { createInput } from "./core/input";
-import { createLoop, type Clock } from "./core/loop";
+import { MAX_FRAME_MS, createLoop, type Clock } from "./core/loop";
 import { reducedMotionQuery } from "./core/reducedMotion";
 import { concerns, movedTo, watchOf } from "./data/changes";
 import { prefetchPlace } from "./data/source";
@@ -338,6 +346,7 @@ import { flashAt, FLASH_PAUSE_S } from "./render/flash";
 import { handleOf } from "./render/handles";
 import { createLights, type LightState } from "./render/lights";
 import { poseKey } from "./render/models/common";
+import { ripplePose } from "./render/models/curios/cup";
 import { REST_POSE, type MoverPose } from "./render/parts";
 import {
   createRenderer,
@@ -345,6 +354,7 @@ import {
   type Renderer,
 } from "./render/renderer";
 import { NO_SCREEN_STATE, type ScreenState } from "./render/screens";
+import { ringPhase, thudAt } from "./ripple";
 import {
   boxEntry,
   boxFocus,
@@ -416,6 +426,7 @@ import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
 import { readerBody } from "./ui/crt";
 import { flightPose } from "./world/flight";
+import { CELL } from "./world/units";
 import {
   aimedUse,
   bladeStretch,
@@ -1064,6 +1075,15 @@ export function createSession(opts: SessionOptions): Session {
   /** When that line began, on the same clock. */
   let lineFrom = -Infinity;
   /**
+   * When this visit to the room began, in seconds on the station's clock: the
+   * room's own time, which the cup's thuds fall in. A re-check keeps it.
+   */
+  let enteredAt = 0;
+  /** The last frame that asked for a thud, on the same clock. */
+  let thudAsked = 0;
+  /** The last thud that sounded, by its index: only it has rings. */
+  let struck: number | null = null;
+  /**
    * The heroes that are not in their place, by index (the board ridden and
    * the clouds sent off): a new set on every change, made by `applyGone`.
    */
@@ -1432,6 +1452,40 @@ export function createSession(opts: SessionOptions): Session {
         blades = new Map(blades).set(index, { ...blade, from: blade.to });
   };
 
+  /**
+   * The rings on the water of the room's cup in a frame at `seconds` on the
+   * station's clock: the cup's index and how far they have died away, null
+   * while the water is flat. A thud that fell since the last frame sounds
+   * now, from the cup. One that fell in a longer gap than a frame can have (a
+   * tab that slept) is dropped with its rings, and so is every thud with
+   * reduced motion: nothing is kept to be played later.
+   */
+  const ringsAt = (
+    seconds: number,
+  ): { index: number; phase: number } | null => {
+    const before = thudAsked;
+    thudAsked = seconds;
+    const index = room?.curios.findIndex((c) => c.kind === "water-cup") ?? -1;
+    const cup = room?.curios[index];
+    if (cup === undefined || player === null || keepStill()) {
+      struck = null;
+      return null;
+    }
+    const last = thudAt(seconds - enteredAt, cup.seed);
+    if (last !== thudAt(before - enteredAt, cup.seed)) {
+      struck = (seconds - before) * 1000 > MAX_FRAME_MS ? null : last;
+      if (struck !== null)
+        cue({
+          kind: "prop",
+          sound: "thud",
+          ...placeCue(player, cup.x * CELL, cup.y * CELL),
+        });
+    }
+    if (struck !== last) return null;
+    const phase = ringPhase(seconds - enteredAt, cup.seed);
+    return phase > 0 ? { index, phase } : null;
+  };
+
   /** What a frame at `seconds` on the station's clock adds to the room itself. */
   const extrasAt = (seconds: number): FrameExtras => {
     const still = keepStill();
@@ -1441,7 +1495,11 @@ export function createSession(opts: SessionOptions): Session {
       dark || room?.condition === "derelict",
     );
     const screen = seconds < lineUntil ? LINE_SHOWN : NO_SCREEN_STATE;
-    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0)) {
+    const rings = ringsAt(seconds);
+    if (
+      room === null ||
+      (gone.size === 0 && blades.size === 0 && glow === 0 && rings === null)
+    ) {
       const rest = still ? UNTOUCHED_STILL : UNTOUCHED;
       return screen.line ? { ...rest, screen } : rest;
     }
@@ -1461,6 +1519,8 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
+    if (rings !== null)
+      poses.set(poseKey("curios", rings.index), ripplePose(rings.phase));
     return { poses, flash: glow, still, screen };
   };
 
@@ -1645,7 +1705,11 @@ export function createSession(opts: SessionOptions): Session {
     input.dropPresses();
     place = next;
     flashFrom = -Infinity;
-    if (!sameVisit) lineFrom = lineUntil = -Infinity;
+    if (!sameVisit) {
+      lineFrom = lineUntil = -Infinity;
+      enteredAt = thudAsked = stationSeconds();
+      struck = null;
+    }
     sent = sameVisit ? sentAfter(built) : new Map();
     blades =
       keep && room !== null ? bladesAfter(blades, room, built) : new Map();

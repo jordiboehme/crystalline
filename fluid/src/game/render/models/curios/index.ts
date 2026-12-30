@@ -11,8 +11,8 @@
  * recipe is a pure function of kind, variant and look. Its slot is its
  * kind's blink bank (`CURIO_BANK`), which its blinking lights pulse with.
  *
- * A curio's moving part (a lit sword's blade) is not in its instanced mesh:
- * `buildCurioMovers` builds it as a mover in world space at the curio's
+ * A curio's moving part (a lit sword's blade, the rings on the water in the
+ * cup) is not in its instanced mesh: `buildCurioMovers` builds it as a mover in world space at the curio's
  * anchor, height and turn, which `buildRoomMesh` hands the renderer with the
  * heroes' movers. `buildCurio` builds it in place by default, so the model
  * checks see the whole curio; `buildCurioMesh` leaves it out.
@@ -38,7 +38,7 @@ import type { Look } from "../../looks";
 import { surfaces, type KitAt, type Mover } from "../common";
 import type { CurioRecipe } from "./common";
 import { CRITTER_RECIPES } from "./critters";
-import { CUP_RECIPES } from "./cup";
+import { CUP_RECIPES, cupMovers } from "./cup";
 import { DESKTOP_RECIPES } from "./desktop";
 import { FIGURE_RECIPES } from "./figures";
 import { FIND_RECIPES } from "./finds";
@@ -113,14 +113,21 @@ export function buildCurioMesh(
 /**
  * The moving parts of the curio at `index` in `room.curios`, as movers in
  * world space at its anchor, height and turn: a lit light sword's blade
- * (`bladeMovers`), nothing for every other kind and for the sword without a
- * blade. Together with `buildCurioMesh` they make exactly the whole curio
- * `buildCurio` builds.
+ * (`bladeMovers`) and the water cup's rings (`cupMovers`), nothing for every
+ * other kind and for the sword without a blade. Together with
+ * `buildCurioMesh` they make exactly the whole curio `buildCurio` builds.
  */
 export function buildCurioMovers(
   curio: Curio,
   index: number,
   look: Look,
 ): Mover[] {
-  return curio.kind === "light-sword" ? bladeMovers(curio, index, look) : [];
+  switch (curio.kind) {
+    case "light-sword":
+      return bladeMovers(curio, index, look);
+    case "water-cup":
+      return cupMovers(curio, index, look);
+    default:
+      return [];
+  }
 }

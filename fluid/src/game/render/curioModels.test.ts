@@ -195,12 +195,40 @@ describe("curio models", () => {
       }
   });
 
+  it("draws the cup's rings once, as a mover, at every turn", () => {
+    // Mutation caught: rings drawn twice or not at all, or built off their
+    // cup's anchor, height or turn.
+    for (let t = 0; t < 4; t++) {
+      const at: V3 = [AT.x * CELL, H, AT.y * CELL];
+      const curio: Curio = {
+        kind: "water-cup",
+        variant: 0,
+        ...AT,
+        h: H,
+        turn: t,
+        seed: 0,
+      };
+      const movers = buildCurioMovers(curio, 5, LOOK);
+      expect(movers).toHaveLength(1);
+      const body = buildCurioMesh("water-cup", 0, LOOK);
+      const { mesh } = buildRecorded("water-cup", 0);
+      expect(
+        sameTriangles(
+          [placeMesh(body, t, at), ...movers.map((m) => m.mesh)],
+          [placeMesh(mesh, t, at)],
+        ),
+        `t${String(t)}`,
+      ).toBe(true);
+    }
+  });
+
   it("gives the sword in its cradle and every other curio no mover and its whole mesh", () => {
     // Mutation caught: a mover for the bladeless sword, or another
     // curio's part left out of its instanced mesh.
     for (const kind of CURIO_KINDS)
       for (let v = 0; v < CURIO_CATALOGUE[kind].variants; v++) {
         if (kind === "light-sword" && v > 0) continue;
+        if (kind === "water-cup") continue;
         const curio: Curio = {
           kind,
           variant: v,

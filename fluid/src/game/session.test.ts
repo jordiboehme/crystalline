@@ -69,6 +69,7 @@ import {
   spaceTarget,
   type SpaceView,
 } from "./session";
+import { RING_S, thudAt } from "./ripple";
 import { boxFocus, boxFront, type DomainRow } from "./world/box";
 import { airlockRoom } from "./world/airlock";
 import { atConsoleExit, consoleRoom } from "./world/consoleRoom";
@@ -6637,6 +6638,197 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(line()).toBe(true);
       await run(300);
       expect(line()).toBe(false);
+    });
+  });
+
+  describe("the cup of water", () => {
+    const SEED = 7;
+    /** When the thud `n` falls, in seconds in the room. */
+    const thudTime = (n: number, seed = SEED) => {
+      let t = 0;
+      while (thudAt(t, seed) < n) t += 0.005;
+      return t;
+    };
+    const hall = heroHallRoom();
+    const cup: Curio = {
+      ...hall.curios.find((c) => c.kind === "water-cup")!,
+      seed: SEED,
+    };
+    /** The hero hall bare but for its cup, or with none. */
+    const cupRoom = (curios: Curio[] = [cup]): RoomSpec => ({
+      ...hall,
+      heroes: [],
+      props: [],
+      curios,
+    });
+    const thudsOf = (cues: readonly Cue[]) =>
+      cues.filter((c) => c.kind === "prop" && c.sound === "thud");
+    const stand = (room = cupRoom()) => {
+      const { cues, sink } = recordSound();
+      const session = start({
+        client: null,
+        load: () => new Promise<LoadedStation>(() => undefined),
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.showRoom(room, undefined, HALL_ADDRESS);
+      const from = now;
+      /** Runs the frames up to `t` seconds after the room was shown. */
+      const until = (t: number) => {
+        while (now - from < t * 1000) frames(1);
+      };
+      return { session, thuds: () => thudsOf(cues), until };
+    };
+    const pose = () => bladeOf(0);
+    const extras = () => renderer.draw.mock.calls.at(-1)![6];
+
+    it("sounds once for each thud, from its place, with its rings", () => {
+      // Mutation caught: a cue a frame, a thud with no rings or rings with
+      // no thud, or a sound from anywhere but the cup.
+      const { thuds, until } = stand();
+      const first = thudTime(0);
+      until(first - 0.1);
+      expect(thuds()).toEqual([]);
+      expect(pose()).toBeUndefined();
+      until(first + 0.1);
+      const from = spawnPlayer(cupRoom());
+      expect(thuds()).toEqual([
+        {
+          kind: "prop",
+          sound: "thud",
+          ...placeCue(from, cup.x * CELL, cup.y * CELL),
+        },
+      ]);
+      expect(pose()?.offset[1]).toBeGreaterThan(0.003);
+      until(first + RING_S + 0.1);
+      expect(pose()).toBeUndefined();
+      expect(thuds()).toHaveLength(1);
+      until(thudTime(3) + 0.1);
+      expect(thuds()).toHaveLength(4);
+      expect(pose()).toBeDefined();
+    });
+
+    it("is silent in a room with no cup", () => {
+      const { thuds, until } = stand(cupRoom([]));
+      until(thudTime(2));
+      expect(thuds()).toEqual([]);
+      expect(extras().poses.size).toBe(0);
+    });
+
+    it("is silent and flat with reduced motion, also for a thud it was switched off in", () => {
+      // Mutation caught: the sound left on without its rings, or a thud
+      // kept for when the setting goes.
+      const motion = { on: true };
+      stubReducedMotion(motion);
+      try {
+        const { thuds, until } = stand();
+        until(thudTime(0) + 0.1);
+        expect(thuds()).toEqual([]);
+        expect(pose()).toBeUndefined();
+        motion.on = false;
+        until(thudTime(0) + 0.3);
+        expect(thuds()).toEqual([]);
+        expect(pose()).toBeUndefined();
+        until(thudTime(1) + 0.1);
+        expect(thuds()).toHaveLength(1);
+        expect(pose()).toBeDefined();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("waits out a pause and goes on where it was", () => {
+      // Mutation caught: a clock that runs on under the pause, so that the
+      // thuds of that time come at its end.
+      const { session, thuds, until } = stand();
+      until(thudTime(0) - 0.5);
+      session.pause();
+      frames(35 * 120);
+      expect(thuds()).toEqual([]);
+      session.resume();
+      frames(1);
+      expect(thuds()).toEqual([]);
+      frames(10);
+      expect(thuds()).toEqual([]);
+      frames(10);
+      expect(thuds()).toHaveLength(1);
+    });
+
+    it("drops the thuds of a tab that slept, their rings too", () => {
+      // Mutation caught: a stored thud, or several, as the tab wakes.
+      const { thuds, until } = stand();
+      const second = thudTime(1);
+      until(thudTime(0) - 0.5);
+      now += (second - thudTime(0) + 0.5) * 1000 + 100;
+      frames(1);
+      // It wakes just after the second thud, in the time of its rings.
+      expect(thuds()).toEqual([]);
+      expect(pose()).toBeUndefined();
+      until(thudTime(2) + 0.1);
+      expect(thuds()).toHaveLength(1);
+      expect(pose()).toBeDefined();
+      now += 3600 * 1000;
+      frames(1);
+      expect(thuds()).toHaveLength(1);
+    });
+
+    it("starts its time over in a new place", () => {
+      // Mutation caught: a room clock that is the station's.
+      const { session, thuds, until } = stand();
+      until(thudTime(0) + 0.1);
+      expect(thuds()).toHaveLength(1);
+      session.showRoom(cupRoom(), undefined, HALL_ADDRESS);
+      frames(1);
+      expect(pose()).toBeUndefined();
+      const quiet = now + (thudTime(0) - 0.2) * 1000;
+      while (now < quiet) frames(1);
+      expect(thuds()).toHaveLength(1);
+      frames(12);
+      expect(thuds()).toHaveLength(2);
+    });
+
+    it("keeps its time through a re-check of the same place", async () => {
+      // Mutation caught: a re-check that starts the time over, or one that
+      // sounds a thud again.
+      const { cues, sink } = recordSound();
+      facing.edit = (room) => ({ ...room, curios: [cup] });
+      const hall = await standIn(undefined, { client: null, sound: sink });
+      const entered = now;
+      const until = async (t: number) => run(t * 1000 - (now - entered));
+      await until(4);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await until(thudTime(0) - 0.4);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(thudsOf(cues)).toEqual([]);
+      await until(thudTime(0) + 0.2);
+      expect(thudsOf(cues)).toHaveLength(1);
+      answers.set("hall", engramOf(redoored(2)));
+      hall.changed(frameOf());
+      await until(thudTime(1) - 0.3);
+      expect(thudsOf(cues)).toHaveLength(1);
+    });
+
+    it("is not heard in the console room", async () => {
+      // Mutation caught: the thuds of the room left behind heard inside.
+      const { cues, sink } = recordSound();
+      const inside = start({
+        load: liveLoad,
+        consoleRoom: {
+          domains: () => Promise.resolve([row(HALL), row("ops")]),
+        },
+        sound: sink,
+      });
+      standAtBox(inside, { ...heroHallRoom(), curios: [cup] });
+      walkIn();
+      frames(1);
+      expect(isConsole(lastRoom())).toBe(true);
+      const heard = thudsOf(cues).length;
+      await run(thudTime(2) * 1000);
+      expect(isConsole(lastRoom())).toBe(true);
+      expect(thudsOf(cues)).toHaveLength(heard);
+      expect(heard).toBe(0);
     });
   });
 

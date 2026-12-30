@@ -51,6 +51,7 @@ const PROP_SOUNDS = Object.keys({
   tower: true,
   handheld: true,
   snow: true,
+  thud: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 
 /** Every patch the station plays, by a readable name. */
