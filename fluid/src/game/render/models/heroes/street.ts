@@ -87,13 +87,14 @@
  *   each side face near the outer edge (`OPEN_SIDE_GLOW`, 0.25.2) as on
  *   the full size cycle's photos. A low glossy body (`OPEN_BODY`)
  *   bridges them as a long flat wedge, reaching into each ring's open
- *   middle down to the axle line over its upper inner quarter only, and
- *   rising to its highest
- *   point at the tail behind the empty rider's place: a saddle hollow
- *   (`OPEN_SADDLE`) with a seat pad and a glowing seat line, two short
+ *   middle down to the axle line over its upper inner quarter only. A
+ *   cowl hoods each wheel: the front one (`OPEN_COWL`) rises back past
+ *   the handles to its highest point, a free tip over the empty rider's
+ *   place, a saddle hollow (`OPEN_SADDLE`) with a seat pad and a glowing seat line, two short
  *   handles at the front and two footrests at the back. Thin glowing
- *   lines run along each flank and over the top, in the closed one's
- *   light group.
+ *   lines run along each flank, down the front cowl's sides and along the
+ *   rear one's ridge, and an engine window in each flank (`OPEN_ENGINE`)
+ *   carries three short ones, all in the closed one's light group.
  *
  * The numbers each kind is built to are named above its recipe: `BIKE`,
  * `BIKE_WHEELS` and the profiles (`CORE`, `SKIRT`, `COWL`) for the bike,
@@ -1387,12 +1388,11 @@ const neonBikeClosed: HeroRecipe = ({ k, s }) => {
 
 /**
  * The open variant's size, in metres: `length` from tyre to tyre, the
- * same as the closed one's, and `top`, the crown of its tail behind the
- * empty rider's place. The full size cycle it follows has no canopy and
- * no roof: its highest point is the rider's back, and without a rider
- * the tail behind the seat, about a third of its length up. That is
- * lower than the kind's catalogue top (`CYCLE.top`), which the closed
- * variant sets.
+ * same as the closed one's, and `top`, the ridge of its front cowl near
+ * the tip (`OPEN_COWL`). The full size cycle it follows has no canopy and
+ * no roof: without a rider its highest point is that tip, about a third of
+ * its length up. That is lower than the kind's catalogue top (`CYCLE.top`),
+ * which the closed variant sets.
  */
 export const CYCLE_OPEN = { length: 2.9, top: 0.93 } as const;
 
@@ -1488,6 +1488,16 @@ function openRing(
  */
 function openWheel(k: Kit, s: Surfaces, w: OpenWheel, glow: Surface): void {
   openRing(k, w, w.open, w.r, -w.half, w.half, s.tinted(OPEN_TYRE));
+  const lip = w.half + OPEN_FACE.t / 2;
+  openRing(
+    k,
+    w,
+    w.open - OPEN_LINING,
+    w.open + 0.006,
+    -lip,
+    lip,
+    s.tinted(OPEN_STEEL),
+  );
   const face = s.tinted(OPEN_SIDE);
   const G = OPEN_SIDE_GLOW;
   for (const sg of [-1, 1]) {
@@ -1519,12 +1529,12 @@ const OPEN_CREST = { half: 0.085, g: 0.02 } as const;
  * between the tank in front and the tail behind.
  */
 export const OPEN_SADDLE: readonly P2[] = [
-  [0.3, 0.8],
-  [0.2, 0.765],
-  [0.08, 0.74],
-  [-0.12, 0.74],
-  [-0.26, 0.765],
-  [-0.36, 0.82],
+  [0.34, 0.78],
+  [0.22, 0.72],
+  [0.08, 0.69],
+  [-0.12, 0.69],
+  [-0.26, 0.71],
+  [-0.36, 0.75],
 ];
 
 /**
@@ -1540,14 +1550,91 @@ const OPEN_TOP: readonly P2[] = [
   [0.7, 0.79],
   [0.45, 0.805],
   ...OPEN_SADDLE,
-  [-0.5, 0.885],
-  [-0.68, 0.92],
-  [-0.86, CYCLE_OPEN.top],
-  [-1.04, 0.92],
-  [-1.2, 0.885],
-  [-1.32, 0.82],
-  [-1.38, 0.76],
+  [-0.5, 0.79],
+  [-0.68, 0.82],
+  [-0.86, 0.825],
+  [-1.04, 0.815],
+  [-1.2, 0.785],
+  [-1.32, 0.725],
 ];
+
+/**
+ * One station of a cowl over a wheel: its place `a`, its half width `w`,
+ * and the heights of its lower edge, of its shoulder and of its ridge.
+ */
+type Station = readonly [
+  a: number,
+  w: number,
+  low: number,
+  shoulder: number,
+  ridge: number,
+];
+
+/**
+ * The front cowl: from the front wheel's top it widens over the tyre,
+ * rises back past the handles and runs out into a point that hangs free
+ * over the saddle, the cycle's most telling line from the side.
+ */
+export const OPEN_COWL: readonly Station[] = [
+  [1.3, 0.13, 0.665, 0.685, 0.7],
+  [1.2, 0.172, 0.715, 0.735, 0.765],
+  [1.06, 0.182, 0.735, 0.77, 0.815],
+  [0.9, 0.182, 0.68, 0.795, 0.855],
+  [0.74, 0.172, 0.62, 0.82, 0.885],
+  [0.58, 0.155, 0.66, 0.85, 0.905],
+  [0.44, 0.13, 0.77, 0.88, 0.92],
+  [0.3, 0.1, 0.855, 0.905, 0.93],
+  [0.16, 0.065, 0.905, 0.925, CYCLE_OPEN.top + 0.005],
+  [0.08, 0.03, 0.928, 0.935, 0.94],
+];
+
+/** The rear cowl: up from the saddle's back and over the rear tyre. */
+const OPEN_HOOD: readonly Station[] = [
+  [-0.4, 0.09, 0.69, 0.75, 0.79],
+  [-0.55, 0.14, 0.64, 0.78, 0.845],
+  [-0.74, 0.178, 0.61, 0.79, 0.87],
+  [-0.92, 0.182, 0.695, 0.795, 0.87],
+  [-1.08, 0.182, 0.735, 0.785, 0.85],
+  [-1.22, 0.172, 0.71, 0.745, 0.805],
+  [-1.34, 0.13, 0.64, 0.68, 0.725],
+];
+
+/** A cowl's skin over its stations, its ridge a third as wide as it is. */
+function cowl(k: Kit, stations: readonly Station[], surf: Surface): void {
+  k.loft(
+    stations.map(([a, w, low, shoulder, ridge]) => {
+      const flat = w / 3;
+      return [
+        [a, -w, low],
+        [a, -w, shoulder],
+        [a, -flat, ridge],
+        [a, flat, ridge],
+        [a, w, shoulder],
+        [a, w, low],
+      ] as const;
+    }),
+    surf,
+  );
+}
+
+/**
+ * The glowing line on each side of the front cowl: from the tip forward
+ * and down over its flank, where the flank's own sweep (`OPEN_SWEEP`)
+ * takes it on. For each station from the tip on, its height.
+ */
+const OPEN_COWL_LINE = [0.9315, 0.915, 0.883, 0.855, 0.815, 0.765, 0.715];
+
+/**
+ * The window in each flank under the saddle, with the engine's lights in
+ * it: an oval round `(a, h)`, `ra` by `rh`, one `DECAL_LIFT` proud.
+ */
+const OPEN_ENGINE = { a: -0.14, h: 0.45, ra: 0.27, rh: 0.095 } as const;
+
+/** The engine window's and the wheels' inner steel. */
+const OPEN_STEEL: Rgb = [0.2, 0.21, 0.24];
+
+/** How thick the steel lining of a wheel's open middle is. */
+const OPEN_LINING = 0.003;
 
 /**
  * The open variant's body, `[a, h]`: a long low wedge bridging the two
@@ -1561,8 +1648,7 @@ const OPEN_TOP: readonly P2[] = [
  */
 export const OPEN_BODY: readonly P2[] = [
   ...OPEN_TOP,
-  [-1.3, 0.735],
-  [-1.18, 0.76],
+  [-1.18, 0.745],
   [-1.1, 0.74],
   [-1.09, 0.48],
   [-1.06, 0.415],
@@ -1630,11 +1716,11 @@ const OPEN_LINE_IN = 0.04;
 
 /**
  * The open variant's glowing flank line, `[a, h]`, as an open polyline:
- * the body's top traced `OPEN_LINE_IN` under it, from the front ring
- * back to the tail, dipping with the saddle hollow.
+ * the body's top traced `OPEN_LINE_IN` under it from cowl to cowl,
+ * dipping with the saddle hollow.
  */
 function openFlankLine(): P2[] {
-  return grown(OPEN_BODY, -OPEN_LINE_IN).slice(1, OPEN_TOP.length - 1);
+  return grown(OPEN_BODY, -OPEN_LINE_IN).slice(3, OPEN_TOP.length - 5);
 }
 
 /**
@@ -1659,11 +1745,12 @@ const OPEN_SWEEP: readonly P2[] = [
  * rings round an open middle, with a glowing ring on each side face
  * near the outer edge; the low glossy body bridging them as a long
  * wedge, reaching into each ring's open middle over its upper inner
- * quarter; the empty rider's
- * place, a saddle hollow with a seat pad and its glowing seat line, two
+ * quarter; a cowl over each wheel, the front one running back into a free
+ * tip over the saddle; in each flank a window with the engine's lights;
+ * the empty rider's place, a saddle hollow with a seat pad and its glowing seat line, two
  * short handles at the front and two footrests at the back; on each
  * flank a glowing line under the top and a lower one sweeping down to
- * the belly (`OPEN_SWEEP`), and one over the top's middle.
+ * the belly (`OPEN_SWEEP`), and one along the rear cowl's ridge.
  * Every light is in one group and breathes, as on the closed variant.
  */
 const neonBikeOpen: HeroRecipe = ({ k, s }) => {
@@ -1726,13 +1813,54 @@ const neonBikeOpen: HeroRecipe = ({ k, s }) => {
       glow,
     );
   }
-  // Over the top: one line along the middle of the tank and one along
-  // the tail, laid on the top, the seat pad between them.
-  const ridge = crest.map(([a, h]): P2 => [a, h + out]);
-  const tank = ridge.slice(1, 5);
-  const tail = ridge.slice(OPEN_SADDLE.length + 5, OPEN_TOP.length - 1);
-  for (const line of [tank, tail])
-    profileLine(k, line, width, -width, width, glow);
+  // The cowls over both wheels, the front one's line down each side and
+  // one line along the rear one's ridge.
+  const dark = s.tinted(CYCLE_SHINE);
+  cowl(k, OPEN_COWL, dark);
+  cowl(k, OPEN_HOOD, dark);
+  const tip = [...OPEN_COWL].reverse();
+  for (const d of [-1, 1])
+    k.loft(
+      OPEN_COWL_LINE.map((h, i) => {
+        const [a = 0, w = 0] = tip[i] ?? [];
+        const t = i === 0 ? 0.003 : 0.009;
+        return [
+          [a, d * (w - 0.01), h - t],
+          [a, d * (w - 0.01), h + t],
+          [a, d * (w + out), h + t],
+          [a, d * (w + out), h - t],
+        ] as const;
+      }),
+      glow,
+    );
+  const ridge = OPEN_HOOD.slice(0, -1).map((q): P2 => [q[0], q[4]]);
+  profileLine(k, ridge, width, -width, width, glow);
+
+  // The engine window: an oval of steel with three short lights in it.
+  const E = OPEN_ENGINE;
+  const oval = Array.from({ length: 16 }, (_, i): P2 => {
+    const t = (i / 8) * Math.PI;
+    const bow = (x: number) => Math.sign(x) * Math.abs(x) ** 0.6;
+    return [E.a + E.ra * bow(Math.cos(t)), E.h + E.rh * bow(Math.sin(t))];
+  });
+  const face = OPEN_HALF + DECAL_LIFT;
+  for (const d of [-1, 1]) {
+    k.extrude(oval, d * (OPEN_HALF - 0.01), d * face, s.tinted(OPEN_STEEL));
+    for (const [a0, a1, h] of [
+      [-0.35, -0.02, 0.485],
+      [-0.27, 0.07, 0.45],
+      [-0.35, -0.1, 0.415],
+    ] as const)
+      k.box(
+        a0,
+        a1,
+        d * (face - 0.002),
+        d * (face + DECAL_LIFT),
+        h - 0.009,
+        h + 0.009,
+        glow,
+      );
+  }
 };
 
 /**
