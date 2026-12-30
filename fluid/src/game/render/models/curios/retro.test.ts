@@ -55,6 +55,7 @@ import {
   LAPTOP_LID,
   LAPTOP_INK,
   LAPTOP_SCREEN,
+  LAPTOP_SIDE_KEY,
   LAPTOP_SLOT,
   MARK_PX,
   PLAYER_BADGE_INK,
@@ -444,9 +445,9 @@ describe("retro curio models", () => {
   describe("beige laptop", () => {
     const parts = partsOf("beige-laptop");
 
-    it("stays under 900 triangles", () => {
+    it("stays under 1300 triangles", () => {
       expect(buildCurioMesh("beige-laptop", 0, LOOK).count / 3).toBeLessThan(
-        900,
+        1300,
       );
     });
 
@@ -492,13 +493,13 @@ describe("retro curio models", () => {
       expect(runs).toEqual(pixelRuns(rows));
     });
 
-    it("draws nothing on the lid's back any more", () => {
-      // Mutation caught: the old back mark kept beside the new one (its
-      // slabs run from o = -behind the back face, high up the
-      // lid). The base and band sit below the hinge, so s > 0.01 leaves
+    it("draws no mark on the lid's back any more", () => {
+      // Mutation caught: the old back mark kept beside the new one, high up
+      // the lid. The base and band sit below the hinge, so s > 0.01 leaves
       // them out.
       const L = LAPTOP_LID;
       const behind = parts.filter((p) => {
+        if (!inTint(p, LAPTOP_INK)) return false;
         const pts = p.points.map((q) => {
           const d = q[1] - L.hingeD;
           const h = q[2] - L.hingeH;
@@ -543,7 +544,9 @@ describe("retro curio models", () => {
 
     it("has five rows of chunky keys and a palm rest in front of them", () => {
       const { hd } = curioHalf("beige-laptop", 0);
-      const keys = parts.filter((p) => inTint(p, LAPTOP_KEY)).map(bounds);
+      const keys = parts
+        .filter((p) => inTint(p, LAPTOP_KEY) || inTint(p, LAPTOP_SIDE_KEY))
+        .map(bounds);
       expect(keys.length).toBeGreaterThanOrEqual(48);
       expect(keys.length).toBeLessThanOrEqual(56);
       const rows = new Set(keys.map((b) => b.lo[1].toFixed(6)));

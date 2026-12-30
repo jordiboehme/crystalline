@@ -98,6 +98,7 @@ import {
   facet,
   facetTint,
   flatText,
+  leaf,
   smoothLathe,
   type CurioRecipe,
   type Point,
@@ -1248,6 +1249,18 @@ const LAPTOP_BEIGE: Rgb = [0.8, 0.75, 0.63];
 /** The keys: a light cream. */
 export const LAPTOP_KEY: Rgb = [0.88, 0.86, 0.8];
 
+/** The keys at both ends of a row: a brown grey a step darker. */
+export const LAPTOP_SIDE_KEY: Rgb = [0.6, 0.56, 0.48];
+
+/** The bezel round the screen, the vents and the hinge: the case in shade. */
+const LAPTOP_SHADE: Rgb = [0.56, 0.52, 0.43];
+
+/** The two small lights on the band: green and amber. */
+const LAPTOP_LIGHTS = [
+  [0.08, 0.6, 0.14],
+  [0.75, 0.4, 0.04],
+] as const satisfies readonly Rgb[];
+
 /** The key well round the keys: a dark warm grey. */
 const LAPTOP_WELL: Rgb = [0.3, 0.29, 0.27];
 
@@ -1386,6 +1399,7 @@ const beigeLaptop: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const bandFront = back + B.band;
   k.box(-inner, inner, back + B.bevel, bandFront, B.height, B.bandH, beige);
   const slot = s.tinted(LAPTOP_SLOT);
+  const slotGrey = s.tinted(LAPTOP_WELL);
   const slotH = (B.height + B.bandH) / 2;
   for (const side of [-1, 1] as const) {
     const [x0, x1] = [side * 0.0225, side * 0.1175];
@@ -1409,6 +1423,35 @@ const beigeLaptop: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     s.tinted(LAPTOP_LATCH),
   );
 
+  // On the band: two small lights at the left, vents in its top at both
+  // sides. On the base's back: the ports under a lip.
+  LAPTOP_LIGHTS.forEach((c, i) => {
+    const a = -0.178 + i * 0.016;
+    k.box(
+      a,
+      a + 0.008,
+      bandFront,
+      bandFront + 0.0012,
+      slotH - 0.0015,
+      slotH + 0.0015,
+      s.signal(c),
+    );
+  });
+  const shade = s.tinted(LAPTOP_SHADE);
+  const vent = leaf(kitAt, B.bandH + 0.0006, facetTint(s, LAPTOP_SHADE));
+  for (const side of [-1, 1])
+    for (let i = 0; i < 6; i++) {
+      const a = side * (0.105 + i * 0.013);
+      vent(a - 0.0025, a + 0.0025, bandFront - 0.02, bandFront - 0.005);
+    }
+  const rear = kitAt(yawed(ORIGIN, 0, 0, Math.PI));
+  for (const [a0, a1] of [
+    [-0.15, -0.09],
+    [-0.07, -0.03],
+    [0.06, 0.15],
+  ] as const)
+    rear.box(a0, a1, -back - 0.001, -back + 0.0015, 0.009, 0.024, slotGrey);
+
   // The key well and the keys: four rows and the front row with the bar,
   // then the plain beige palm rest to the front edge.
   const keyRows = KEY_ROWS.length + 1;
@@ -1422,12 +1465,14 @@ const beigeLaptop: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const rowPitch = B.rowPitch;
   const keyD = rowPitch - 0.006;
   const key = s.tinted(LAPTOP_KEY);
+  const sideKey = s.tinted(LAPTOP_SIDE_KEY);
   const rowD = (r: number) => well0 + 0.004 + r * rowPitch;
   KEY_ROWS.forEach((n, r) => {
     const start = -(n * pitch) / 2;
     for (let i = 0; i < n; i++) {
       const a0 = start + i * pitch + 0.002;
-      k.box(a0, a0 + keyW, rowD(r), rowD(r) + keyD, keyH, keyH + 0.005, key);
+      const c = i === 0 || i === n - 1 ? sideKey : key;
+      k.box(a0, a0 + keyW, rowD(r), rowD(r) + keyD, keyH, keyH + 0.005, c);
     }
   });
   const barRow = rowD(KEY_ROWS.length);
@@ -1449,12 +1494,27 @@ const beigeLaptop: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
       barRow + keyD,
       keyH,
       keyH + 0.005,
-      key,
+      span > 1 ? key : sideKey,
     );
   }
 
   // The lid, the screen in its wide bezel, and the mark on the screen's face.
   lidSlab(kitAt, 0, L.length, 0, L.thickness, -L.width / 2, L.width / 2, beige);
+  const S = LAPTOP_SCREEN;
+  const lip = [L.thickness - 0.001, L.thickness + 0.003] as const;
+  const rail = 0.004;
+  lidSlab(kitAt, S.s1, S.s1 + rail, ...lip, -S.a - rail, S.a + rail, shade);
+  lidSlab(kitAt, S.s0 - rail, S.s0, ...lip, -S.a - rail, S.a + rail, shade);
+  for (const a of [-S.a - rail, S.a])
+    lidSlab(kitAt, S.s0, S.s1, ...lip, a, a + rail, shade);
+  // The lid's back: a raised panel, grip ribs above it, the hinge below.
+  lidSlab(kitAt, 0.03, 0.2, -0.0018, 0.0005, -0.18, 0.18, beige);
+  for (let i = 0; i < 4; i++) {
+    const s0 = 0.212 + i * 0.008;
+    lidSlab(kitAt, s0, s0 + 0.004, -0.0015, 0.0005, -0.06, 0.06, shade);
+  }
+  for (const a of [-0.15, 0.1])
+    k.cylinderAlong(a, a + 0.05, L.hingeD + 0.003, L.hingeH, 0.006, 8, shade);
   lidSlab(
     kitAt,
     LAPTOP_SCREEN.s0,
