@@ -58,6 +58,7 @@ import {
   LAPTOP_SLOT,
   MARK_PX,
   PLAYER_BADGE_INK,
+  PLAYER_BLUE,
   PLAYER_FOAM,
   PLAYER_LABEL,
   PLAYER_ORANGE,
@@ -328,7 +329,7 @@ describe("retro curio models", () => {
     const parts = partsOf("tape-player");
 
     it("has two foam pads lying flat, one on each earcup", () => {
-      const pads = parts.filter((p) => inTint(p, PLAYER_FOAM));
+      const pads = parts.filter((p) => inTint(p, facetRgb(PLAYER_FOAM)));
       expect(pads).toHaveLength(2);
       const centre = (b: { lo: V3; hi: V3 }) => [
         (b.lo[0] + b.hi[0]) / 2,
@@ -336,14 +337,14 @@ describe("retro curio models", () => {
       ];
       for (const p of pads) {
         const b = bounds(p);
-        expect(p.method).toBe("cylinder");
-        // A 10-sided pad of radius 0.022: at most 0.044 across.
+        expect(p.method).toBe("lathe");
+        // A 14-sided pad of radius 0.022: at most 0.044 across.
         expect(b.hi[0] - b.lo[0]).toBeGreaterThan(0.04);
         expect(b.hi[0] - b.lo[0]).toBeLessThanOrEqual(0.044 + 1e-9);
         expect(b.hi[2] - b.lo[2]).toBeLessThan(b.hi[0] - b.lo[0]);
         const [ca, cd] = centre(b);
         const cups = parts.filter((q) => {
-          if (q.method !== "cylinder" || inTint(q, PLAYER_FOAM)) return false;
+          if (q.method !== "cylinder") return false;
           const c = bounds(q);
           const [qa, qd] = centre(c);
           return (
@@ -364,26 +365,21 @@ describe("retro curio models", () => {
       expect(bounds(orange[0] as Part).hi[0]).toBeLessThan(-hw + 0.088);
     });
 
-    it("sets its buttons flush with the top end edge, up to the curio's top", () => {
+    it("sets its four keys in a row on the silver strip beside the blue lid, up to the curio's top", () => {
+      // Mutation caught: a key dropped, off the strip or on the blue.
       const { top } = curioHalf("tape-player", 0);
-      const orange = bounds(
-        parts.find((p) => inTint(p, PLAYER_ORANGE)) as Part,
-      );
-      const buttons = parts
+      const blue = bounds(parts.find((p) => inTint(p, PLAYER_BLUE)) as Part);
+      const keys = parts
         .filter((p) => p.method === "box")
         .map(bounds)
-        .filter(
-          (b) =>
-            Math.abs(b.hi[1] - orange.hi[1]) < 1e-9 &&
-            Math.abs(b.hi[2] - top) < 1e-9,
-        );
-      expect(buttons).toHaveLength(4);
-      const body = parts
-        .filter((p) => p.method === "box")
-        .map(bounds)
-        .filter((b) => b.lo[2] === 0);
-      const end = Math.max(...body.map((b) => b.hi[1]));
-      expect(orange.hi[1]).toBeCloseTo(end, 9);
+        .filter((b) => Math.abs(b.hi[2] - top) < 1e-9);
+      expect(keys).toHaveLength(4);
+      for (const b of keys) {
+        expect(b.lo[0]).toBeGreaterThan(blue.hi[0]);
+        expect(b.lo[0]).toBeCloseTo((keys[0] as { lo: V3 }).lo[0], 9);
+        expect(b.lo[1]).toBeGreaterThan(blue.lo[1]);
+        expect(b.hi[1]).toBeLessThan(blue.hi[1]);
+      }
     });
 
     it("runs the cassette's label strip along the line of its two hubs", () => {
@@ -393,16 +389,14 @@ describe("retro curio models", () => {
       );
     });
 
-    it("prints the maker's word by the buttons and the model's at the far end, flat on the lid and reading from the front (2.6f C13)", () => {
+    it("prints the maker's word at the top end and the model's at the far end, flat on the lid and reading from the front (2.6f C13)", () => {
       // Mutation caught: the lid left bare, a word dropped or over the
       // window, the two words swapped, turned about or mirrored, floating
       // over the lid or sunk into it, or under the 1 mm floor.
       const ink = inked(parts, PLAYER_BADGE_INK);
       const window = bounds(parts.find((p) => inTint(p, PLAYER_SMOKE)) as Part);
-      const orange = bounds(
-        parts.find((p) => inTint(p, PLAYER_ORANGE)) as Part,
-      );
-      const lidTop = window.lo[2];
+      const blue = bounds(parts.find((p) => inTint(p, PLAYER_BLUE)) as Part);
+      const lidTop = blue.hi[2];
       const mid = (p: Part) => (bounds(p).lo[1] + bounds(p).hi[1]) / 2;
       const maker = ink.filter((p) => mid(p) > 0);
       const model = ink.filter((p) => mid(p) < 0);
@@ -423,21 +417,16 @@ describe("retro curio models", () => {
         expect(p.method).toBe("box");
         expect(b.lo[2]).toBeCloseTo(lidTop, 9);
         expect(b.hi[2]).toBeCloseTo(lidTop + MARK_PROUD, 9);
-        expect(b.lo[0]).toBeGreaterThanOrEqual(window.lo[0] - 0.008);
-        expect(b.hi[0]).toBeLessThanOrEqual(window.hi[0] + 0.008);
+        expect(b.lo[0]).toBeGreaterThanOrEqual(blue.lo[0]);
+        expect(b.hi[0]).toBeLessThanOrEqual(blue.hi[0]);
       }
-      const body = parts
-        .filter((p) => p.method === "box")
-        .map(bounds)
-        .filter((b) => b.lo[2] === 0);
-      const end = Math.min(...body.map((b) => b.lo[1]));
       for (const p of maker) {
         expect(bounds(p).lo[1]).toBeGreaterThan(window.hi[1]);
-        expect(bounds(p).hi[1]).toBeLessThan(orange.lo[1]);
+        expect(bounds(p).hi[1]).toBeLessThan(blue.hi[1]);
       }
       for (const p of model) {
         expect(bounds(p).hi[1]).toBeLessThan(window.lo[1]);
-        expect(bounds(p).lo[1]).toBeGreaterThan(end);
+        expect(bounds(p).lo[1]).toBeGreaterThan(blue.lo[1]);
       }
     });
   });

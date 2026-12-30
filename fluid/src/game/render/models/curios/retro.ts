@@ -26,12 +26,12 @@
  *   keys along its front edge (the first one darker), a
  *   small counter window with a pale strip and a reset knob, and a thick
  *   dark cable leaving the back and lying along it.
- * - The tape player lies flat: silver faces over a dark blue band round
- *   its edges, a lid window showing a cassette (a pale label strip, two
- *   dark hubs), a row of small buttons at its top end with one bright
- *   orange, two jacks and a slide switch on its side. Beside it lie the
- *   headphones: two thin dark earcups with thick orange foam pads, joined
- *   by a thin wire band lying on the surface, and a thin cable from one
+ * - The tape player lies flat: a blue body with a silver strip along
+ *   one side, a framed lid window showing a cassette (a pale label strip,
+ *   two hubs), a row of keys on the strip with one bright orange, two
+ *   jacks and a slide switch on its side. Beside it lie the headphones:
+ *   two thin dark earcups with thick round orange foam pads, joined by
+ *   dark arms and a thin wire band lying on the surface, and a thin cable from one
  *   cup to a jack.
  * - The video tape is a black brick in a white card sleeve with a blue end
  *   and four slanted coloured bars, open at one short end where the tape
@@ -51,8 +51,8 @@
  * faces that look up, where no quad can lie (a kit frame only turns about
  * the upright), so each is built from thin pieces `MARK_PROUD` thick
  * instead: the drive's word as slabs on the lid's slope in front of its
- * window, the player's two words as boxes on its lid, the maker's by the
- * buttons and the model's at the far end. Each piece is a run of lit
+ * window, the player's two words as boxes on its lid, the maker's at the
+ * top end and the model's at the far end. Each piece is a run of lit
  * cells merged with the runs straight under it (`pixelRects`), which
  * keeps the player inside the curio budget. Both read from the curio's
  * front (`+d`), their first row towards `-d`.
@@ -732,11 +732,11 @@ const tapeDrive: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
 
 // --- Tape player -----------------------------------------------------------
 
-/** The player's faces: brushed silver. */
-const PLAYER_SILVER: Rgb = [0.75, 0.75, 0.77];
+/** The strip along the player's side and the wire band: a bright silver. */
+const PLAYER_SILVER: Rgb = [0.86, 0.87, 0.9];
 
-/** The band round the player's edges: a dark blue. */
-const PLAYER_TRIM: Rgb = [0.12, 0.18, 0.4];
+/** The player's body: a metallic blue. */
+export const PLAYER_BLUE: Rgb = [0.13, 0.22, 0.56];
 
 /** The one bright button: orange. */
 export const PLAYER_ORANGE: Rgb = [0.9, 0.45, 0.08];
@@ -745,36 +745,34 @@ export const PLAYER_ORANGE: Rgb = [0.9, 0.45, 0.08];
 const PLAYER_DARK: Rgb = [0.15, 0.15, 0.15];
 
 /** The headphones' foam pads: orange. */
-export const PLAYER_FOAM: Rgb = [0.95, 0.5, 0.1];
+export const PLAYER_FOAM: Rgb = [1.0, 0.42, 0.04];
 
 /** The cassette's label strip seen through the lid: an off white. */
 export const PLAYER_LABEL: Rgb = [0.85, 0.84, 0.8];
 
 /** The lid's window: a smoky blue-grey, light enough for the dark hubs to show. */
-export const PLAYER_SMOKE: Rgb = [0.3, 0.31, 0.35];
+export const PLAYER_SMOKE: Rgb = [0.24, 0.24, 0.27];
 
-/** The badges' letters on the lid: a dark navy on the silver. */
-export const PLAYER_BADGE_INK: Rgb = [0.07, 0.09, 0.2];
+/** The badges' letters on the lid: a silver white on the blue. */
+export const PLAYER_BADGE_INK: Rgb = [0.93, 0.94, 0.96];
 
 /**
- * The player's two badges (2.6f C13), each the `d0..d1` strip of the lid
- * its word is fitted into, centred along the player: the maker's word
- * between the window's top edge (0.034) and the buttons (0.054), the
- * model's between the far end (-0.067) and the window's bottom edge
- * (-0.058), where the original carries its name label. The strips' depth
- * sets the pixels, 2.4 mm and 1.4 mm.
+ * The player's two badges (2.6f C13), each the `d0..d1` strip of the blue
+ * lid its word is fitted into, centred on it: the maker's word at the top
+ * end, the model's at the far end, either side of the window. The strips'
+ * width and depth set the pixels, 2.2 mm and 1.8 mm.
  */
 const PLAYER_BADGE = {
-  maker: [0.038, 0.05],
-  model: [-0.066, -0.059],
+  maker: [0.043, 0.054],
+  model: [-0.061, -0.051],
 } as const;
 
 /**
  * The tape player's layout in metres:
  * - `width`, `depth`, `height`: the player's body (`a`, `d`, `h`), lying
  *   at the `-a` end of the curio's box;
- * - `low`, `high`: the heights where the blue band round the edges starts
- *   and ends, silver below and above;
+ * - `strip`: how wide the silver strip along its side is;
+ * - `window`: the lid window's half width and its `d0`, `d1`;
  * - `cups`: the headphones' centre `(a, d)`; the earcups lie `band` either
  *   side of it along `a`, joined by the wire band's half circle towards
  *   `+d`;
@@ -784,66 +782,107 @@ const PLAYER = {
   width: 0.088,
   depth: 0.134,
   height: 0.029,
-  low: 0.006,
-  high: 0.023,
+  strip: 0.0215,
+  window: { half: 0.0185, d: [-0.044, 0.035] },
   cups: [0.05, -0.03],
   band: 0.07,
-  cup: 0.02,
+  cup: 0.018,
   pad: 0.022,
 } as const;
 
-/** The buttons on the player's top end, and which one is orange. */
+/** The keys on the silver strip, and which one is orange. */
 const PLAYER_BUTTONS = 4;
 
-/** The index of the orange button in the row. */
-const ORANGE_BUTTON = 3;
+/** The index of the orange key in the row, from the top end. */
+const ORANGE_BUTTON = 0;
 
 /** The wire band's segments round its half circle. */
-const BAND_SEGMENTS = 8;
+const BAND_SEGMENTS = 10;
+
+/** A foam pad's round, dished outline as `[radius, height]`. */
+const PAD_PROFILE = [
+  [0, 0.007],
+  [0.018, 0.007],
+  [PLAYER.pad, 0.0115],
+  [PLAYER.pad, 0.0155],
+  [0.0175, 0.0205],
+  [0.0085, 0.0195],
+  [0, 0.0175],
+] as const;
 
 /**
- * The portable tape player lying flat at the curio's `-a` end, its
- * headphones lying beside it. Its buttons stand on the lid at the top
- * (`+d`) end and reach the curio's top; the jacks and the slide switch sit
- * on the side facing the headphones.
+ * The portable tape player lying flat at the curio's `-a` end, blue with a
+ * silver strip along the side that faces its headphones, which lie beside
+ * it. Its keys stand on the strip and reach the curio's top; the jacks and
+ * the slide switch sit on the strip's side.
  */
 const tapePlayer: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, top } = curioHalf(kind, variant);
   const P = PLAYER;
   const a0 = -hw;
   const a1 = a0 + P.width;
+  const seam = a1 - P.strip;
   const dh = P.depth / 2;
+  const lidTop = P.height;
   const silver = s.tinted(PLAYER_SILVER);
   const dark = s.tinted(PLAYER_DARK);
 
-  k.box(a0, a1, -dh, dh, 0, P.low, silver);
-  k.box(a0, a1, -dh, dh, P.low, P.high, s.tinted(PLAYER_TRIM));
-  k.box(a0, a1, -dh, dh, P.high, P.height, silver);
-
-  // The lid window with the cassette behind it: two hubs on a line along
-  // the player, and the pale label strip running beside that line.
-  const mid = (a0 + a1) / 2;
-  const lidTop = P.height;
+  k.box(a0, seam - 0.0008, -dh, dh, 0, lidTop, s.tinted(PLAYER_BLUE));
   k.box(
-    a0 + 0.008,
-    a1 - 0.008,
-    -0.058,
-    0.034,
-    lidTop,
-    lidTop + 0.0006,
+    seam - 0.0008,
+    seam,
+    -dh + 0.001,
+    dh - 0.001,
+    0.001,
+    lidTop - 0.001,
+    dark,
+  );
+  k.box(seam, a1, -dh, dh, 0, lidTop, silver);
+
+  // The lid window in its silver frame with the cassette behind it: two
+  // hubs on a line along the player, and the pale label strip beside it.
+  const mid = (a0 + seam) / 2;
+  const [w0, w1] = P.window.d;
+  const wh = P.window.half;
+  k.box(mid - wh, mid + wh, w0, w1, lidTop, lidTop + 0.0008, silver);
+  k.box(
+    mid - wh + 0.0016,
+    mid + wh - 0.0016,
+    w0 + 0.0016,
+    w1 - 0.0016,
+    lidTop + 0.0008,
+    lidTop + 0.0016,
     s.tinted(PLAYER_SMOKE),
   );
   k.box(
-    mid + 0.011,
-    mid + 0.024,
-    -0.052,
-    0.014,
-    lidTop + 0.0006,
-    lidTop + 0.0012,
+    mid + 0.006,
+    mid + 0.0145,
+    w0 + 0.012,
+    w1 - 0.012,
+    lidTop + 0.0016,
+    lidTop + 0.0024,
     s.tinted(PLAYER_LABEL),
   );
-  for (const d of [-0.04, 0.002])
-    k.cylinder(mid, d, lidTop + 0.0006, lidTop + 0.0014, 0.0065, 6, dark);
+  for (const d of [w0 + 0.019, w1 - 0.019]) {
+    k.cylinder(
+      mid - 0.003,
+      d,
+      lidTop + 0.0016,
+      lidTop + 0.0024,
+      0.0075,
+      10,
+      silver,
+    );
+    k.cylinder(
+      mid - 0.003,
+      d,
+      lidTop + 0.0024,
+      lidTop + 0.0032,
+      0.0045,
+      6,
+      dark,
+    );
+  }
 
   // The badges on the lid, flat boxes `MARK_PROUD` thick.
   const badge = s.tinted(PLAYER_BADGE_INK);
@@ -852,44 +891,46 @@ const tapePlayer: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     [makerWord, PLAYER_BADGE.maker],
     [modelWord, PLAYER_BADGE.model],
   ] as const)
-    flatText(word, [a0 + 0.008, a1 - 0.008, d0, d1], (x0, x1, y0, y1) =>
+    flatText(word, [a0 + 0.004, seam - 0.004, d0, d1], (x0, x1, y0, y1) =>
       k.box(x0, x1, y0, y1, lidTop, lidTop + MARK_PROUD, badge),
     );
 
-  // The row of buttons flush with the top end edge, one orange.
+  // The row of keys on the silver strip, the one at the top end orange.
   for (let i = 0; i < PLAYER_BUTTONS; i++) {
-    const b0 = a0 + 0.008 + i * 0.018;
+    const d1 = dh - 0.006 - i * 0.0185;
     const face = i === ORANGE_BUTTON ? s.tinted(PLAYER_ORANGE) : dark;
-    k.box(b0, b0 + 0.014, dh - 0.013, dh, lidTop, top, face);
+    k.box(seam + 0.0055, a1 - 0.0045, d1 - 0.015, d1, lidTop, top, face);
   }
 
   // Two jacks and the slide switch on the side facing the headphones.
-  const jackH = (P.low + P.high) / 2;
+  const jackH = P.height / 2;
   for (const d of [0.048, 0.058])
     k.cylinderAlong(a1, a1 + 0.0035, d, jackH, 0.0028, 6, dark);
   k.box(a1, a1 + 0.0025, -0.035, -0.018, jackH - 0.0035, jackH + 0.0035, dark);
 
   // The headphones: earcups with foam pads, the wire band and the cable.
   const [ca, cd] = P.cups;
-  const foam = s.tinted(PLAYER_FOAM);
+  const foam = facetTint(s, PLAYER_FOAM);
   for (const a of [ca - P.band, ca + P.band]) {
-    k.cylinder(a, cd, 0, 0.008, P.cup, 8, dark);
-    k.cylinder(a, cd, 0.008, 0.019, P.pad, 10, foam);
+    k.cylinder(a, cd, 0, 0.007, P.cup, 10, dark);
+    smoothLathe(kitAt, a, cd, PAD_PROFILE, 14, foam);
   }
   const wire = s.tinted(PLAYER_SILVER);
   for (let i = 0; i < BAND_SEGMENTS; i++) {
     const t0 = (Math.PI * i) / BAND_SEGMENTS;
     const t1 = (Math.PI * (i + 1)) / BAND_SEGMENTS;
+    // The band's ends are the cups' dark arms.
+    const arm = i < 2 || i >= BAND_SEGMENTS - 2;
     planBar(
       kitAt,
       ca + P.band * Math.cos(t0),
       cd + P.band * Math.sin(t0),
       ca + P.band * Math.cos(t1),
       cd + P.band * Math.sin(t1),
-      0.0025,
+      arm ? 0.007 : 0.0025,
       0,
-      0.003,
-      wire,
+      arm ? 0.005 : 0.003,
+      arm ? dark : wire,
     );
   }
   const plugD = 0.048;
