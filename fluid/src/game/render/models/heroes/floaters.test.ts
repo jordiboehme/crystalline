@@ -123,6 +123,41 @@ describe("floating hero models", () => {
     expect(Math.abs(mean)).toBeGreaterThan(0.1);
   });
 
+  it("heaps the cloud of many round puffs, each darker under its middle", () => {
+    // Mutation caught: a handful of domes, balls of one size, a flat
+    // underside, or a puff in one tone. Each ball is two lathes, its
+    // underside first, and the body's balls are those that reach a middle
+    // before the tail.
+    const parts = partsOf("flying-cloud");
+    expect(parts.length % 2).toBe(0);
+    const puffs = parts.flatMap((under, i) => {
+      const over = parts[i + 1];
+      if (i % 2 === 1 || over === undefined) return [];
+      const pts = [...local(under), ...local(over)];
+      const at = (k: 0 | 1 | 2) => pts.map((q) => q[k]);
+      return [
+        {
+          d: (Math.min(...at(1)) + Math.max(...at(1))) / 2,
+          low: Math.min(...at(2)),
+          r: (Math.max(...at(2)) - Math.min(...at(2))) / 2,
+          bright: (p: Part) => (p.tint ?? []).reduce((n, c) => n + c, 0),
+          under,
+          over,
+        },
+      ];
+    });
+    for (const p of puffs)
+      expect(p.bright(p.over)).toBeGreaterThan(p.bright(p.under));
+    const body = puffs.filter((p) => p.d > -0.1);
+    expect(body.length).toBeGreaterThanOrEqual(25);
+    const sizes = body.map((p) => p.r);
+    expect(Math.max(...sizes)).toBeGreaterThan(2 * Math.min(...sizes));
+    const lift = heroLift("flying-cloud");
+    const resting = body.filter((p) => p.low < lift + 1e-6);
+    expect(resting.length).toBeGreaterThan(0);
+    expect(resting.length).toBeLessThan(body.length / 3);
+  });
+
   it("prints the wordmark on the board's deck between the pads, over the floor (2.6f C13)", () => {
     // Mutation caught: the wordmark missing, set from the wrong lines, on
     // a kick instead of the flat, off its patch (sunk into it or floating
