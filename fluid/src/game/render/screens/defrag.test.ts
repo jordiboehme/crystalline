@@ -20,6 +20,7 @@ import {
   DEFRAG_PASS,
   DEFRAG_RUN,
   MAP_COLS,
+  MAP_FPS,
   MAP_ROWS,
   defrag,
   defragCells,
@@ -53,13 +54,33 @@ describe("defragCells", () => {
     for (const c of first) expect(Object.values(BLOCK)).toContain(c);
   });
 
-  it("holds exactly one read and one write mark at any time", () => {
-    // Mutation caught: a mark left behind, or both on one cell.
-    for (const t of times(0, 2 * DEFRAG_PASS + 5)) {
+  it("holds one read and one write mark and changes three cells at most, over some hundred passes", () => {
+    // Whole passes, so the rests and the restarts are in it too. The faults
+    // are gathered and looked at once, since an `expect` for each of so many
+    // pictures would take most of the time. Mutation caught: the write mark
+    // set on the block still being read, which every third pass or so comes to,
+    // a mark left behind, or a new layout put up in one go.
+    const faults: string[] = [];
+    let before = defragCells(0);
+    for (const t of times(0, 150 * DEFRAG_PASS)) {
       const cells = defragCells(t);
-      expect(count(cells, BLOCK.reading), String(t)).toBe(1);
-      expect(count(cells, BLOCK.writing), String(t)).toBe(1);
+      let [reading, writing, moved] = [0, 0, 0];
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] === BLOCK.reading) reading++;
+        if (cells[i] === BLOCK.writing) writing++;
+        if (cells[i] !== before[i]) moved++;
+      }
+      if (reading !== 1 || writing !== 1 || moved > 3)
+        faults.push(`${String(t)}: ${[reading, writing, moved].join(" ")}`);
+      before = cells;
     }
+    expect(faults).toEqual([]);
+  }, 30_000);
+
+  it("moves as often as its pictures are shown", () => {
+    // Mutation caught: one of the two rates changed alone, so that marks jump
+    // or pictures repeat.
+    expect(MAP_FPS).toBe(SCREEN_FPS.defrag);
   });
 
   it("grows one done run from the top left, which never shrinks in a pass", () => {
@@ -94,17 +115,6 @@ describe("defragCells", () => {
       expect(count(defragCells(t + 2), BLOCK.done)).toBeGreaterThan(
         count(defragCells(t), BLOCK.done),
       );
-  });
-
-  it("changes at most three cells between two pictures, also into the next pass", () => {
-    // Mutation caught: a new layout put up in one go.
-    let before = defragCells(0);
-    for (const t of times(PICTURE, 2 * DEFRAG_PASS + 5)) {
-      const cells = defragCells(t);
-      const moved = cells.filter((c, i) => c !== before[i]).length;
-      expect(moved, String(t)).toBeLessThanOrEqual(3);
-      before = cells;
-    }
   });
 
   it("starts every pass with a layout of its own, on the same disk", () => {
@@ -183,10 +193,10 @@ describe("the block map's picture", () => {
     ).toBe(false);
   });
 
-  it("reads its words from the marks, row by row", () => {
-    // Mutation caught: a word left out, or set across another one.
+  /** The words on the screen at `t`, 40 letters a row; fails on two in one place. */
+  const textAt = (t: number): string => {
     const { ctx, calls } = recordingContext();
-    defrag(ctx, screenStillAt("defrag"));
+    defrag(ctx, t);
     const rows = new Map<number, Map<number, string>>();
     for (const [name, letter, x, y] of calls) {
       if (name !== "fillText") continue;
@@ -195,16 +205,29 @@ describe("the block map's picture", () => {
       expect(row.has(col), `${String(letter)} on another letter`).toBe(false);
       rows.set(y as number, row.set(col, letter as string));
     }
-    const text = [...rows]
+    return [...rows]
       .sort(([a], [b]) => a - b)
       .map(([, row]) =>
         Array.from({ length: 40 }, (_, col) => row.get(col) ?? " ").join(""),
       )
       .join("\n");
+  };
+
+  it("reads its words from the marks, row by row", () => {
+    // Mutation caught: a word left out, or set across another one.
+    const text = textAt(screenStillAt("defrag"));
     const { reading, writing, ...always } = BLOCK_MAP_WORDS;
     for (const word of Object.values(always)) expect(text).toContain(word);
     expect(text.includes(reading) || text.includes(writing)).toBe(true);
     expect(text).toMatch(/\d%/);
     expect(text).toMatch(/00:0\d:\d\d/);
+  });
+
+  it("keeps the place and the share apart, at the end of a pass too", () => {
+    // Mutation caught: the full share set right behind the longest number.
+    for (const pass of [0, 1, 2])
+      expect(textAt(pass * DEFRAG_PASS + DEFRAG_RUN)).toMatch(
+        /\w \d,\d{3} 100%/,
+      );
   });
 });

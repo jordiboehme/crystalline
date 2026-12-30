@@ -36,8 +36,8 @@ export const MAP_COLS = 38;
 export const MAP_ROWS = 9;
 const CELLS = MAP_COLS * MAP_ROWS;
 
-/** Pictures a second the map moves in, as many as are shown (`SCREEN_FPS`). */
-const FPS = 4;
+/** Pictures a second the map moves in: as many as are shown (`SCREEN_FPS`), which the test holds. */
+export const MAP_FPS = 4;
 
 /** The blocks that stay where they are in every pass. */
 const FIXED: ReadonlyMap<number, number> = new Map([
@@ -64,8 +64,8 @@ const READ_FRAMES = Math.ceil((CELLS - HEAD - FIXED.size) / 2) + 3;
 const PASS_FRAMES = RUN_FRAMES + REST_FRAMES + READ_FRAMES;
 
 /** How long the run of a pass and the whole pass take, in seconds. */
-export const DEFRAG_RUN = RUN_FRAMES / FPS;
-export const DEFRAG_PASS = PASS_FRAMES / FPS;
+export const DEFRAG_RUN = RUN_FRAMES / MAP_FPS;
+export const DEFRAG_PASS = PASS_FRAMES / MAP_FPS;
 
 /** The blocks after the head that can move, in order. */
 const MOVABLE: readonly number[] = Array.from(
@@ -99,34 +99,47 @@ function layoutOf(pass: number): Uint8Array {
 }
 
 /**
+ * Where the read mark stands when nothing is left to read: the last block of
+ * the map, which is unused by then.
+ */
+const PARKED = CELLS - 1;
+
+/**
+ * Puts one block in order: what is read at `source` goes to `front`, and a
+ * used block in the way there goes where the read one came from. From
+ * `PARKED` nothing is read, since the block at the front is the last one and
+ * in its place.
+ */
+function move(cells: Uint8Array, front: number, source: number): void {
+  if (cells[source] === BLOCK.used) cells[source] = cells[front]!;
+  cells[front] = BLOCK.done;
+}
+
+/**
  * Where each step of a pass reads from. Blocks of one file lie side by side,
  * so the next one is often the neighbour; else the head jumps to somewhere in
- * the last part of the disk. A used block in the way of the front goes where
- * the read one came from.
+ * the last part of the disk.
  */
 function sourcesOf(pass: number, layout: Uint8Array): number[] {
   const rng = createRng(seedFor("block map reads", pass));
   const cells = layout.slice();
   const sources: number[] = [];
   for (let k = 0; k < STEPS; k++) {
-    const front = frontAt(k);
     const last = sources[k - 1];
     const far = MOVABLE.slice(k + 1).filter((i) => cells[i] === BLOCK.used);
-    // The last block may lie in its place already: then the mark stays.
-    let source = last ?? CELLS - 1;
+    let source = PARKED;
     if (far.length > 0)
       source =
         last !== undefined && far.includes(last + 1) && rng.chance(0.6)
           ? last + 1
           : far[far.length - 1 - rng.int(0, Math.min(59, far.length - 1))]!;
     sources.push(source);
-    if (far.length > 0) cells[source] = cells[front]!;
-    cells[front] = BLOCK.done;
+    move(cells, frontAt(k), source);
   }
   return sources;
 }
 
-/** A pass, worked out once: its layout, its reads and its last look. */
+/** A pass, worked out once: the layout it starts from and where each step reads. */
 interface Pass {
   layout: Uint8Array;
   sources: readonly number[];
@@ -157,50 +170,57 @@ interface Moment {
   seconds: number;
 }
 
-/** The map after `frame` pictures of a pass's run, without its two marks. */
-function ran({ layout, sources }: Pass, frame: number): Uint8Array {
+/**
+ * How many blocks picture `frame` of a pass shows as written. A block is
+ * written in the last picture of its step, and the write mark moves on to the
+ * next one. If that is the block the read mark still stands on, the write mark
+ * waits one picture, until the read mark has gone on, so both are always seen.
+ */
+function writtenBy({ sources }: Pass, frame: number): number {
+  if (frame >= RUN_FRAMES) return STEPS;
+  const step = Math.floor(frame / STEP_FRAMES);
+  const writes = frame % STEP_FRAMES === STEP_FRAMES - 1;
+  return writes && sources[step] !== frontAt(step + 1) ? step + 1 : step;
+}
+
+/** The map of a pass with `written` blocks put in order, without its two marks. */
+function ran({ layout, sources }: Pass, written: number): Uint8Array {
   const cells = layout.slice();
-  const written = Math.min(STEPS, Math.floor((frame + 1) / STEP_FRAMES));
-  for (let k = 0; k < written; k++) {
-    const [front, source] = [frontAt(k), sources[k]!];
-    if (source > front && cells[source] === BLOCK.used)
-      cells[source] = cells[front]!;
-    cells[front] = BLOCK.done;
-  }
+  for (let k = 0; k < written; k++) move(cells, frontAt(k), sources[k]!);
   return cells;
 }
 
 function momentAt(t: number): Moment {
-  const at = Math.floor(t * FPS + 1e-6);
+  const at = Math.floor(t * MAP_FPS + 1e-6);
   const pass = Math.floor(at / PASS_FRAMES);
   const frame = at - pass * PASS_FRAMES;
   const now = passOf(pass);
   const again = frame - RUN_FRAMES - REST_FRAMES;
   if (again < 0) {
-    const cells = ran(now, frame);
-    const written = Math.min(STEPS, Math.floor((frame + 1) / STEP_FRAMES));
-    const read = Math.min(STEPS - 1, Math.floor(frame / STEP_FRAMES));
-    cells[now.sources[read]!] = BLOCK.reading;
+    const written = writtenBy(now, frame);
+    const cells = ran(now, written);
+    // In the rest nothing is read any more.
+    cells[now.sources[Math.floor(frame / STEP_FRAMES)] ?? PARKED] =
+      BLOCK.reading;
     cells[frontAt(written)] = BLOCK.writing;
     return {
       cells,
       done: written,
       reading: frame < RUN_FRAMES && frame % STEP_FRAMES === 0,
-      seconds: Math.floor(Math.min(frame, RUN_FRAMES) / FPS),
+      seconds: Math.floor(Math.min(frame, RUN_FRAMES) / MAP_FPS),
     };
   }
   // The disk is read again: the write mark goes home first, then the read
   // mark goes down the map and leaves the next pass's layout behind it.
   const next = passOf(pass + 1);
-  const cells = ran(now, RUN_FRAMES);
+  const cells = ran(now, STEPS);
   const old = MOVABLE.filter((i) => cells[i] !== next.layout[i]);
   const shown = Math.max(0, 2 * (again - 1));
   for (const i of old.slice(0, shown)) cells[i] = next.layout[i]!;
   // The front cell belongs to the write mark from the first picture on.
   const home = frontAt(0);
   const ahead = old.slice(shown).find((i) => i !== home);
-  cells[again === 0 ? now.sources[STEPS - 1]! : (ahead ?? next.sources[0]!)] =
-    BLOCK.reading;
+  cells[again === 0 ? PARKED : (ahead ?? next.sources[0]!)] = BLOCK.reading;
   cells[home] = BLOCK.writing;
   return { cells, done: 0, reading: true, seconds: 0 };
 }
@@ -388,20 +408,21 @@ export function defrag(ctx: Ctx, t: number): void {
     block(ctx, state, 1 + (i % MAP_COLS), 1 + Math.floor(i / MAP_COLS));
   });
 
-  // The left box: how far it is.
+  // The left box: how far it is. Its first row is as wide as the box allows,
+  // so that a space stays between the longest number and the full share.
   frame(ctx, words.status, 0, 20);
   const cluster =
     CLUSTERS * cells.indexOf(reading ? BLOCK.reading : BLOCK.writing);
   write(
     ctx,
     `${words.cluster} ${cluster.toLocaleString("en-US")}`,
-    1.5,
+    1,
     11,
     WHITE,
   );
   const share = `${String(Math.floor((100 * done) / STEPS))}%`;
-  write(ctx, share, 18.5 - share.length, 11, WHITE);
-  const [x0, x1] = [colX(1.5), colX(18.5)];
+  write(ctx, share, 19 - share.length, 11, WHITE);
+  const [x0, x1] = [colX(1), colX(19)];
   const x = Math.round(x0 + ((x1 - x0) * done) / STEPS);
   ctx.fillStyle = UNUSED;
   ctx.fillRect(x, 12 * CELL_H + 1, x1 - x, CELL_H - 3);
