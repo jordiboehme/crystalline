@@ -8,28 +8,25 @@
  *   as a spare part in a low dark-grey maintenance cradle: two rails and
  *   two cross beams on the floor, a saddle under its neck, uprights on
  *   the rails, a clamp from each side in to the neck and three black
- *   hoses from the rails into the neck. The helmet is deep violet with
- *   lime-green trim lines: a long, narrow skull swept back and up, built
- *   of a row of overlapping squashed balls; a dark face with two narrow,
- *   slanted yellow-green eyes deep under a hard chevron brow; a forehead
- *   ridge from which one horn grows just above the brow, curving forward
- *   and up in tapering segments to the hero's top, with a lime band; a
- *   long jaw guard jutting to a point, its upper edge stepped like teeth
- *   and a lime line along its lower edge, narrowing in three slices;
- *   cheek plates on both sides sweeping back and up, edged in lime; and a
- *   hooked crest at the skull's back. No number, no emblem.
- * - The tank is pale sky blue with white joints and darker grey
- *   underparts: a tall rounded pod at its back, its panels split by three
- *   darker seams, with a hatch outline on its front and its back, two
- *   amber marker lights, white ball sensors on its flanks and a fourth,
- *   unlit eye under it; a low round head in front with a seam at its
- *   widest line, three white eye balls on its face (`TANK_LENSES`: two
- *   side by side, the larger one below), each with a glowing lens and
- *   three dark pinholes, and a periscope on its top; a short round gun in
- *   the snout under the head; two arms under its front, each with a white
- *   forearm and three grey fingers; and four stout tapering legs, each
- *   rising from its hip to a high knee and down to a white cuff and a
- *   round wheel foot on the floor, the wheels turned to roll along `d`.
+ *   hoses from the rails into the neck. The neck is orange in front. The
+ *   helmet is violet: a lid with a long six-sided horn, a crest raised a
+ *   step behind it, a mask with a blunt snout, and between lid and mask a
+ *   dark gap with two slanted yellow eyes; cheek plates sweep back on both
+ *   sides, each with a green fin and a red vent; below hangs the grey lower
+ *   face, its jaw running down to a long point with a green chin. No
+ *   number, no emblem.
+ * - The tank is strong blue with white joints and silver trim: a tall
+ *   square pod with rounded corners at its back, its panels split by three
+ *   darker seams, with a hatch outline on its front and its back, two red
+ *   marker eyes, white ball sensors on its flanks and a fourth, unlit eye
+ *   under it; a domed head in front over a silver rim, three big white eye
+ *   balls on it (`TANK_LENSES`: one to each side, the larger one below in
+ *   the middle), each with a glowing lens and three dark pinholes, and a
+ *   periscope on its top; a short round drum in the snout under the head;
+ *   two arms under its front, each with a white forearm and three grey
+ *   fingers; and four thick bent legs, each rising from its hip to a round
+ *   knee and down to a white cuff and a round wheel foot on the floor, the
+ *   wheels turned to roll along `d`.
  * - The garden robot is weathered olive-brown with moss: an egg of a body,
  *   wide at its shoulders and narrow at its waist, split by one level seam,
  *   with two long lobes and a small red mark on its chest; a thin dark
@@ -83,12 +80,6 @@ function barBetween(p: P2, q: P2, width: number): [number, number][] {
     width,
   );
 }
-
-/** The point `t` of the way from `p` to `q`. */
-const lerp2 = (p: P2, q: P2, t: number): [number, number] => [
-  p[0] + (q[0] - p[0]) * t,
-  p[1] + (q[1] - p[1]) * t,
-];
 
 /**
  * A side profile of `[d, h]` points made ready for `extrude` in
@@ -154,47 +145,6 @@ function ovoid(
     return [x, h + (deg < 0 ? down : up) * Math.sin(t)];
   };
   k.lathe(a, d, [-90, -60, -30, 0, 30, 60, 90].map(ring), sides, s);
-}
-
-/**
- * A tapered bar through `pts` (`[d, h]`) in the side plane, `widths`
- * wide at each point (0 at a sharp tip). At an inner point its edge
- * follows the mean of the two segments' normals, so the pieces meet
- * edge to edge. One outline per segment, so a caller can give each its
- * own thickness.
- */
-function taperedSegments(
-  pts: readonly P2[],
-  widths: readonly number[],
-): [number, number][][] {
-  const normal = (p: P2, q: P2): [number, number] => {
-    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    return [-(q[1] - p[1]) / len, (q[0] - p[0]) / len];
-  };
-  const at = pts.map((p, i) => {
-    const prev = pts[i - 1];
-    const next = pts[i + 1];
-    const n0 = prev ? normal(prev, p) : null;
-    const n1 = next ? normal(p, next) : null;
-    const n = n0 && n1 ? [n0[0] + n1[0], n0[1] + n1[1]] : (n0 ?? n1 ?? [0, 1]);
-    const len = Math.hypot(n[0] ?? 0, n[1] ?? 1);
-    const w = (widths[i] ?? 0) / 2;
-    const nx = ((n[0] ?? 0) / len) * w;
-    const ny = ((n[1] ?? 1) / len) * w;
-    return {
-      lo: [p[0] - nx, p[1] - ny] as [number, number],
-      hi: [p[0] + nx, p[1] + ny] as [number, number],
-      tip: w === 0,
-    };
-  });
-  const out: [number, number][][] = [];
-  for (let i = 0; i + 1 < at.length; i++) {
-    const p = at[i];
-    const q = at[i + 1];
-    if (!p || !q) continue;
-    out.push(q.tip ? [p.lo, q.lo, p.hi] : [p.lo, q.lo, q.hi, p.hi]);
-  }
-  return out;
 }
 
 /**
@@ -565,11 +515,11 @@ const mechHead: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   });
 };
 
-/** The tank's body: a pale sky blue. */
-const TANK_BLUE: Rgb = [0.55, 0.75, 0.95];
+/** The tank's body: a strong clear blue. */
+const TANK_BLUE: Rgb = [0.14, 0.37, 0.82];
 
 /** The seams between the tank's body panels: a deeper blue. */
-const TANK_SEAM: Rgb = [0.34, 0.5, 0.68];
+const TANK_SEAM: Rgb = [0.05, 0.15, 0.4];
 
 /** The tank's joints, eyes, sensors and arms: white. */
 const TANK_WHITE: Rgb = [0.92, 0.93, 0.95];
@@ -580,8 +530,11 @@ const TANK_GREY: Rgb = [0.3, 0.32, 0.35];
 /** The eyes' pinholes and the gun's muzzle: near black. */
 export const TANK_BEZEL: Rgb = [0.08, 0.08, 0.1];
 
-/** The small marker lights near the pod's top: amber, not lit. */
-const TANK_AMBER: Rgb = [0.95, 0.6, 0.2];
+/** The rim round the tank's head: silver. */
+const TANK_RIM: Rgb = [0.7, 0.72, 0.75];
+
+/** The small marker eyes near the pod's top: red, not lit. */
+const TANK_RED: Rgb = [0.7, 0.08, 0.06];
 
 /** The lenses' glow: a pale cyan that breathes. */
 const TANK_LENS: Rgb = [0.5, 0.9, 1.0];
@@ -600,32 +553,33 @@ export const TANK_LENSES: readonly {
   h: number;
   r: number;
 }[] = [
-  { a: -0.24, d: 0.98, h: 1.58, r: 0.1 },
-  { a: 0.24, d: 0.98, h: 1.58, r: 0.1 },
-  { a: 0, d: 1.1, h: 1.33, r: 0.15 },
+  { a: -0.47, d: 0.87, h: 1.6, r: 0.17 },
+  { a: 0.47, d: 0.87, h: 1.6, r: 0.17 },
+  { a: 0, d: 1.08, h: 1.5, r: 0.2 },
 ];
 
 /**
  * The spider tank's body measures, in metres (the footprint is ±1.2 by
  * ±1.75; its top is the catalogue's, read through `heroHalf`):
- * - `pod`: the tall rear pod at `d`, a profile of `[r, h]` closed at the
- *   hero's top (`heroHalf`'s `top`), turned in `sides` facets with a
- *   corner pointing straight ahead and straight back, and its `bands`
- *   (`[first, last, colour]` index ranges that share their end rings,
- *   `colour` a shade of the body blue or `"seam"`), so three narrow
+ * - `pod`: the tall rear pod at `d`, a box with rounded corners that
+ *   narrows upwards: a profile of `[half width, h]` closed at the hero's
+ *   top (`heroHalf`'s `top`), as deep as it is wide, cut by `corner`, and
+ *   its `bands` (`[first, last, colour]` index ranges that share their end
+ *   rings, `colour` a shade of the body blue or `"seam"`), so three narrow
  *   darker bands read as the seams between its panels;
  * - `hatches`: the two hatch outlines on the pod, each `[side, i0, i1]`
  *   (`side` 1 on its front above the head, -1 on its back) between the
  *   seams at profile points `i0` and `i1`: two upright seam strips at
- *   `±hatchA`, `hatchHalf` wide, following the pod's facets from `sink`
+ *   `±hatchA`, `hatchHalf` wide, following the pod's face from `sink`
  *   inside the face to `proud` outside it;
- * - `markers`: the two amber marker lights on the pod's front, at `±a`
+ * - `markers`: the two red marker eyes on the pod's front, at `±a`
  *   and height `h`, half side `half`;
  * - `sensors`: the white ball sensors on the pod's flanks, `[a, d, h,
  *   r]` (`a` mirrored), and `belly` the fourth eye under the pod, white
  *   and unlit;
  * - `head`: the low round head at `d`, a profile of `[r, h]` in `sides`
- *   facets and its `bands`, the seam at its widest line;
+ *   facets and its `bands`: a dome over a silver rim at its widest line;
+ *   `rivets`: small white studs on the dome, `[a, d, h, r]`;
  * - `under`: the grey underparts joining the pod and the head;
  * - `lens`: each glowing lens's share of its eye's radius, how far in
  *   front of the ball it stands (`proud`) and from how deep it starts
@@ -633,26 +587,32 @@ export const TANK_LENSES: readonly {
  *   each lens, their share of the radius and of the distance out from the
  *   centre, and their thickness;
  * - `scope`: the periscope stalk on the head's top, `a`, `d`, radius and
- *   heights, and its cap;
+ *   heights, under its wider
+ *   foot;
  * - `gun`: the short round gun in the snout under the head, its `h`, `d`
  *   range, radius, collar and muzzle slot.
  */
 const TANK = {
   pod: {
     d: -0.65,
-    sides: 16,
+    corner: [
+      [1, 0.52],
+      [0.86, 0.86],
+      [0.52, 1],
+    ],
     profile: [
-      [0, 0.98],
-      [0.45, 1.02],
-      [0.62, 1.22],
-      [0.69, 1.48],
-      [0.7, 1.52],
-      [0.71, 1.8],
-      [0.7, 1.96],
-      [0.69, 2.0],
-      [0.6, 2.24],
-      [0.56, 2.29],
-      [0.34, 2.45],
+      [0.4, 0.98],
+      [0.56, 1.02],
+      [0.68, 1.14],
+      [0.7, 1.32],
+      [0.7, 1.35],
+      [0.68, 1.68],
+      [0.64, 2.0],
+      [0.636, 2.03],
+      [0.6, 2.25],
+      [0.594, 2.28],
+      [0.54, 2.39],
+      [0.38, 2.47],
     ],
     bands: [
       [0, 3, 0.9],
@@ -661,19 +621,19 @@ const TANK = {
       [6, 7, "seam"],
       [7, 8, 1],
       [8, 9, "seam"],
-      [9, 11, 1.03],
+      [9, 12, 1.03],
     ],
   },
   hatches: [
-    [1, 7, 8],
+    [1, 4, 6],
     [-1, 4, 6],
   ],
   hatchA: 0.2,
   hatchHalf: 0.012,
   sink: 0.012,
   proud: 0.006,
-  markers: { a: 0.3, h: 2.12, half: 0.025, sink: 0.03, proud: 0.012 },
-  sensors: { a: 0.7, d: -0.65, h: 1.75, r: 0.11 },
+  markers: { a: 0.27, h: 2.13, half: 0.03, sink: 0.04, proud: 0.03 },
+  sensors: { a: 0.66, d: -0.6, h: 1.84, r: 0.15 },
   belly: { a: 0, d: -0.95, h: 0.99, r: 0.08 },
   head: {
     d: 0.6,
@@ -681,39 +641,48 @@ const TANK = {
     profile: [
       [0, 0.98],
       [0.42, 1.0],
-      [0.53, 1.14],
-      [0.56, 1.3],
-      [0.56, 1.35],
-      [0.52, 1.52],
-      [0.42, 1.66],
-      [0.24, 1.77],
-      [0, 1.8],
+      [0.6, 1.1],
+      [0.67, 1.21],
+      [0.7, 1.225],
+      [0.7, 1.255],
+      [0.67, 1.27],
+      [0.63, 1.42],
+      [0.53, 1.58],
+      [0.38, 1.71],
+      [0.2, 1.79],
+      [0, 1.81],
     ],
     bands: [
       [0, 3, 0.94],
-      [3, 4, "seam"],
-      [4, 8, 1],
+      [3, 6, "rim"],
+      [6, 11, 1],
+    ],
+    rivets: [
+      [-0.3, 1.13, 1.37, 0.035],
+      [0.3, 1.13, 1.37, 0.035],
+      [-0.16, 0.94, 1.7, 0.03],
+      [0.16, 0.94, 1.7, 0.03],
     ],
   },
   under: { a: 0.34, d0: -0.55, d1: 0.5, h0: 0.88, h1: 1.04, bevel: 0.05 },
-  lens: { share: 0.6, proud: 0.006, sink: 0.6 },
+  lens: { share: 0.5, proud: 0.006, sink: 0.6 },
   pins: { share: 0.16, out: 0.5, thick: 0.004 },
   scope: {
-    a: 0.12,
-    d: 0.55,
-    r: 0.035,
-    h0: 1.7,
-    h1: 2.02,
-    cap: 0.055,
-    top: 2.08,
+    a: 0,
+    d: 0.5,
+    r: 0.04,
+    h0: 1.76,
+    h1: 1.94,
+    cap: 0.06,
+    top: 2.16,
   },
   gun: {
     h: 1.04,
     d0: 0.85,
     d1: 1.3,
-    r: 0.075,
-    collar: { d0: 1.16, d1: 1.2, r: 0.09 },
-    slot: { half: 0.045, h: 0.01, thick: 0.008 },
+    r: 0.098,
+    collar: { d0: 1.1, d1: 1.18, r: 0.125 },
+    slot: { half: 0.065, h: 0.01, thick: 0.008 },
   },
 } as const;
 
@@ -731,10 +700,10 @@ const TANK_ARMS = {
   shoulder: [0.85, 0.98],
   elbow: [1.15, 0.78],
   wrist: [1.45, 0.82],
-  upper: 0.11,
+  upper: 0.15,
   fore: 0.09,
-  half: 0.055,
-  pin: { r: 0.06, half: 0.07 },
+  half: 0.065,
+  pin: { r: 0.08, half: 0.08 },
   tip: [1.63, 0.7],
   side: [1.59, 0.68],
   spread: 0.04,
@@ -748,13 +717,12 @@ const TANK_ARMS = {
  * - `hips`: `[d, turn]` for the four legs: the frame's origin on the
  *   centre line at `d` and its turn from `+a`, the front pair splayed
  *   forward and the back pair back, each wheel inside the footprint;
- * - `hip`, `knee`, `foot`: the joints' `[a, h]` along the leg; the leg
- *   tapers from `widths[0]` at the hip through `widths[1]` at the knee to
- *   `widths[2]` at the foot, `half` thick; `cuff`: the white cuff over the
- *   wheel, from `cuff.t0` to `cuff.t1` of the way down the lower leg,
- *   `cuff.width` wide and `cuff.half` thick;
- * - `joint`: the white joint pins' radius and half length across the
- *   leg; `wheel`: the wheel's radius (its lowest corner on the floor, the
+ * - `path`: the leg's thick bent body as rings `[a, h, r]` along the leg,
+ *   from the hip up over the knee and down, with `sides` facets; `cuff`:
+ *   the white cuff over the wheel in the same terms; `strut`: the white
+ *   strut's half side from the cuff down to the wheel's hub;
+ * - `hip`: the white hip ball, `[a, h, r]`; `foot`: the wheel's centre;
+ * - `wheel`: the wheel's radius (its lowest corner on the floor, the
  *   outline starting at its top so a corner points straight down), half
  *   width and facets; `hub`: the white hub's radius and how far it
  *   stands off each face.
@@ -766,36 +734,26 @@ const TANK_LEGS = {
     [-0.6, -(39 * Math.PI) / 180],
     [-0.6, Math.PI + (39 * Math.PI) / 180],
   ],
-  hip: [0.3, 1.3],
-  knee: [0.95, 1.75],
+  hip: [0.42, 1.1, 0.15],
   foot: [1.35, 0.24],
-  widths: [0.28, 0.24, 0.15],
-  half: 0.11,
-  cuff: { t0: 0.72, t1: 0.84, width: 0.21, half: 0.125 },
-  joint: { r: 0.13, half: 0.14 },
+  sides: 8,
+  path: [
+    [0.42, 1.1, 0.1],
+    [0.58, 1.29, 0.15],
+    [0.82, 1.41, 0.19],
+    [1.04, 1.28, 0.2],
+    [1.15, 1.0, 0.185],
+    [1.27, 0.64, 0.14],
+  ],
+  cuff: [
+    [1.235, 0.75, 0.17],
+    [1.285, 0.6, 0.16],
+    [1.308, 0.53, 0.12],
+  ],
+  strut: 0.07,
   wheel: { r: 0.24, half: 0.09, sides: 12 },
   hub: { r: 0.1, off: 0.015 },
 } as const;
-
-/**
- * How far from the axis a lathe of `sides` facets with a corner straight
- * ahead (as `k.lathe` turns one) has its face at `x` to the side of that
- * corner, for a profile radius `r`: the flat facet's depth, not the
- * circle's, so a part laid on it sits flush with the facets.
- */
-function facetDepth(r: number, x: number, sides: number): number {
-  const step = (2 * Math.PI) / sides;
-  const ax = Math.abs(x);
-  for (let j = 0; j < sides / 4; j++) {
-    const [x0, y0] = [r * Math.sin(j * step), r * Math.cos(j * step)];
-    const [x1, y1] = [
-      r * Math.sin((j + 1) * step),
-      r * Math.cos((j + 1) * step),
-    ];
-    if (ax <= x1) return y0 + ((y1 - y0) * (ax - x0)) / (x1 - x0);
-  }
-  return 0;
-}
 
 /**
  * A frame at `a` along frame `f`, facing as the recipe's own frame does:
@@ -814,35 +772,52 @@ function footFrame(f: Frame, a: number): Frame {
 }
 
 /**
- * One of the tank's legs in frame `f`: the blue leg tapering from the
- * white hip pin over the white knee pin down to the wheel, a white cuff
- * just above the wheel, and the grey wheel with a white hub on each
- * face, turned to roll along `d` and resting on the floor.
+ * A round limb in the side plane of `k`'s frame through `rings` `[a, h,
+ * r]`, each ring square to the way its neighbours run.
+ */
+function bentLimb(
+  k: Kit,
+  rings: readonly (readonly [number, number, number])[],
+  sides: number,
+  s: Surface,
+): void {
+  k.loft(
+    rings.map(([a, h, r], i) => {
+      const p = rings[i - 1] ?? rings[i] ?? [a, h, r];
+      const q = rings[i + 1] ?? rings[i] ?? [a, h, r];
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const [ua, uh] = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+      return Array.from({ length: sides }, (_, j) => {
+        const w = (2 * Math.PI * (j + 0.5)) / sides;
+        const y = r * Math.cos(w);
+        return [a - uh * y, r * Math.sin(w), h + ua * y] as const;
+      });
+    }),
+    s,
+  );
+}
+
+/**
+ * One of the tank's legs in frame `f`: the thick blue leg from the white
+ * hip ball up over its knee and down, the white cuff at its end, the strut
+ * and the grey wheel with a white hub on each face, turned to roll along
+ * `d` and resting on the floor.
  */
 function tankLeg(kitAt: KitAt, s: Surfaces, f: Frame): void {
   const L = TANK_LEGS;
   const k = kitAt(f);
-  const blue = s.tinted(TANK_BLUE);
   const white = s.tinted(TANK_WHITE);
-  for (const seg of taperedSegments([L.hip, L.knee, L.foot], L.widths))
-    k.extrude(seg, -L.half, L.half, blue);
-  const C = L.cuff;
+  const [ha, hh, hr] = L.hip;
+  ovoid(k, [ha, 0, hh, hr, hr, hr], 8, white);
+  bentLimb(k, L.path, L.sides, s.tinted(TANK_BLUE));
+  bentLimb(k, L.cuff, L.sides, white);
+  const [fa, fh] = L.foot;
   k.extrude(
-    barBetween(
-      lerp2(L.knee, L.foot, C.t0),
-      lerp2(L.knee, L.foot, C.t1),
-      C.width,
-    ),
-    -C.half,
-    C.half,
+    barBetween([1.29, 0.6], [fa, fh], 2 * L.strut),
+    -L.strut,
+    L.strut,
     white,
   );
-  // A pin across the leg: in the leg's sideways frame `cylinderAlong`
-  // runs along the leg's `d`, with the leg's `a` as its depth.
-  const pins = kitAt(sideways(f));
-  for (const [a, h] of [L.hip, L.knee])
-    pins.cylinderAlong(-L.joint.half, L.joint.half, a, h, L.joint.r, 8, white);
-  const [fa, fh] = L.foot;
   const wheel = kitAt(sideways(footFrame(f, fa)));
   const W = L.wheel;
   wheel.extrude(
@@ -898,8 +873,8 @@ function tankArm(k: Kit, kitAt: KitAt, s: Surfaces, a: number): void {
 
 /**
  * The spider tank: the tall rear pod in bands split by darker seams,
- * with a hatch outline on its front and its back, two amber marker
- * lights, two white ball sensors on its flanks and a fourth, unlit eye
+ * with a hatch outline on its front and its back, two red marker
+ * eyes, two white ball sensors on its flanks and a fourth, unlit eye
  * under it; the grey underparts; the round head with its seam; the three
  * white eye balls, each with a glowing lens and three dark pinholes; the
  * periscope on the head; the short gun in the snout; the two arms; and
@@ -912,23 +887,35 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const dark = s.tinted(TANK_BEZEL);
   const seam = s.tinted(TANK_SEAM);
   const P = TANK.pod;
-  const pod: readonly P2[] = [...P.profile, [0, top]];
-  const band = (x: number | "seam") =>
-    x === "seam" ? seam : s.tinted(shade(TANK_BLUE, x));
+  const pod: readonly P2[] = [...P.profile, [P.profile[11][0] * 0.4, top]];
+  const band = (x: number | "seam" | "rim") =>
+    x === "seam"
+      ? seam
+      : x === "rim"
+        ? s.tinted(TANK_RIM)
+        : s.tinted(shade(TANK_BLUE, x));
+  // One ring of the pod: a square with its corners cut twice.
+  const podRing = ([w, h]: P2) =>
+    [0, 1, 2, 3].flatMap((quarter) =>
+      P.corner.map(([x, y]) => {
+        const [u, v] = [x * w, y * w];
+        const [a, d] = [
+          [u, v],
+          [-v, u],
+          [-u, -v],
+          [v, -u],
+        ][quarter] ?? [u, v];
+        return [a ?? u, P.d + (d ?? v), h] as const;
+      }),
+    );
   for (const [i0, i1, x] of P.bands)
-    k.lathe(0, P.d, pod.slice(i0, i1 + 1), P.sides, band(x));
+    k.loft(pod.slice(i0, i1 + 1).map(podRing), band(x));
   const side = kitAt(sideways(ORIGIN));
   for (const [dir, i0, i1] of TANK.hatches) {
     const at = (inset: number) =>
       pod
         .slice(i0, i1 + 1)
-        .map(
-          ([r, h]) =>
-            [
-              P.d + dir * (facetDepth(r, TANK.hatchA, P.sides) + inset),
-              h,
-            ] as const,
-        );
+        .map(([w, h]) => [P.d + dir * (w + inset), h] as const);
     const outline = [...at(TANK.proud), ...at(-TANK.sink).reverse()];
     for (const sg of [-1, 1])
       side.extrude(
@@ -942,7 +929,7 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const [mr0, mh0] = pod[7] ?? [0, 0];
   const [mr1, mh1] = pod[8] ?? [0, 0];
   const mr = mr0 + ((mr1 - mr0) * (M.h - mh0)) / (mh1 - mh0);
-  const md = P.d + facetDepth(mr, M.a, P.sides);
+  const md = P.d + mr;
   for (const sg of [-1, 1])
     k.box(
       sg * M.a - M.half,
@@ -951,7 +938,7 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
       md + M.proud,
       M.h - M.half,
       M.h + M.half,
-      s.tinted(TANK_AMBER),
+      s.tinted(TANK_RED),
     );
   const Sn = TANK.sensors;
   for (const sg of [-1, 1])
@@ -963,6 +950,7 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const H = TANK.head;
   for (const [i0, i1, x] of H.bands)
     k.lathe(0, H.d, H.profile.slice(i0, i1 + 1), H.sides, band(x));
+  for (const [a, d, h, r] of H.rivets) ovoid(k, [a, d, h, r, r, r], 6, white);
   const Ln = TANK.lens;
   const Pn = TANK.pins;
   TANK_LENSES.forEach(({ a, d, h, r }, g) => {
@@ -992,13 +980,13 @@ const spiderTank: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     }
   });
   const Sc = TANK.scope;
-  k.cylinder(Sc.a, Sc.d, Sc.h0, Sc.h1, Sc.r, 8, white);
-  k.cylinder(Sc.a, Sc.d, Sc.h1, Sc.top, Sc.cap, 8, grey);
+  k.cylinder(Sc.a, Sc.d, Sc.h0, Sc.h1, Sc.cap, 8, band(1));
+  k.cylinder(Sc.a, Sc.d, Sc.h1, Sc.top, Sc.r, 8, band(1));
   // The gun lies along `d`: in the sideways frame `cylinderAlong` runs
   // along `-d`, with the recipe's `a` as its depth.
   const G = TANK.gun;
-  side.cylinderAlong(-G.d1, -G.d0, 0, G.h, G.r, 10, grey);
-  side.cylinderAlong(-G.collar.d1, -G.collar.d0, 0, G.h, G.collar.r, 10, white);
+  side.cylinderAlong(-G.d1, -G.d0, 0, G.h, G.r, 12, s.tinted(TANK_RIM));
+  side.cylinderAlong(-G.collar.d1, -G.collar.d0, 0, G.h, G.collar.r, 12, white);
   k.box(
     -G.slot.half,
     G.slot.half,

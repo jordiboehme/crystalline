@@ -112,7 +112,7 @@ describe("mech hero models", () => {
         const d =
           (Math.min(...l.map((q) => q[1])) + Math.max(...l.map((q) => q[1]))) /
           2;
-        return p.method === "lathe" && d < -0.3 && extent(l, 0) > 1;
+        return p.method === "loft" && d < -0.3 && extent(l, 0) > 1;
       })
       .sort((x, y) => lo(x) - lo(y));
     expect(bands.length).toBeGreaterThanOrEqual(6);
