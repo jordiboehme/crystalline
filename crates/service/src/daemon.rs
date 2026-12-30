@@ -1123,22 +1123,11 @@ pub async fn run_serve(
             let _ = watches_ready_rx.await;
             // The startup sync claims each file domain's host lock (take_over
             // forces a migration); a domain held by another live instance is
-            // skipped and served read-from-database.
-            if let Err(err) = e.sync_take_over(None, take_over).await {
-                tracing::warn!("initial sync failed: {err}");
-            }
-            // Once the first sync has returned: the one-time catch-up for a
-            // configuration from before 0.20.0, any domain_name a MANIFEST
-            // gained while the daemon was down, and one resolve pass over
-            // every domain for what an index upgrade left pending.
-            e.settle_after_initial_sync().await;
-            // The index refresh memo of each file domain fills in its own
-            // task, so neither the embed pass below nor a first write waits
-            // on a walk of every domain.
-            {
-                let e = e.clone();
-                tokio::spawn(async move { e.warm_index_files().await });
-            }
+            // skipped and served read-from-database. It returns once every
+            // domain is walked: the reparse of a large domain after a parser
+            // change goes on beside the steps below, so nobody waits for it
+            // to search by meaning.
+            drop(e.first_sync(take_over).await);
             // Bootstrap env-defined team domains that have no local state
             // yet: the zero-config read-only node's first contact with GitHub.
             // Runs before the embedding provider is built so it is not gated on

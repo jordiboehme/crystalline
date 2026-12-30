@@ -102,7 +102,7 @@ services:
     command: [crystalline-runner, evolve, --runner, docker, --max-items, "20"]
 
   proxy:
-    image: ubuntu/squid:7.2-26.04_stable@sha256:70dc38bde1704c88ec1d8c1e05a915f88ea0530236468b53b19942aafa264698
+    image: ubuntu/squid:7.2-26.04_stable@sha256:804e006966ccaf619cc08a95f1a87a4baad89bf653c0b4737311d3d33e25b6e3
     entrypoint: ["/bin/sh", "/proxy-start.sh"]
     environment:
       CRYSTALLINE_HOST: ${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST in .env}

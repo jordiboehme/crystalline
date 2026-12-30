@@ -29,6 +29,7 @@ pub mod postgres;
 pub mod rank;
 pub mod reader;
 pub mod reflection;
+pub mod reparse;
 mod snippet;
 mod store;
 mod store_lock;
@@ -59,13 +60,14 @@ pub use hosting::{
     ACCEPT_DISK_NEEDS_DOMAIN, Claimed, HostLease, MAX_ENV_SECS, claim_host_marking_moves,
     claim_window, give_back, held_claim, instance_label, stale_secs,
 };
+pub use reparse::{Reparse, ReparseStore, Reparsed};
 /// Reachable for the hot-statement registry, as the statement builders below are.
 #[doc(hidden)]
 pub use store::DOMAINS_WITH_MANIFEST_SQL;
 pub use store::{
     AssetTable, AttachmentRow, AutomationLease, AutomationRun, BrowseLevel, ChunkJob,
     ChunkModelCount, ChunkTable, CitedEngram, ContentMention, ContradictionRow, CoverageGroup,
-    DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT, DomainHost, DomainId, DomainKind,
+    DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT, DerivedRow, DomainHost, DomainId, DomainKind,
     DomainLookup, DomainStats, DueKey, EdgeKind, EmbeddingCoverage, EmbeddingRow, EngramDescriptor,
     EngramId, EngramRecord, EngramSummary, FileStamp, FilterOp, FtsMode, GraphEdge, GraphNode,
     GraphSlice, HitKind, HostClaim, HostMove, InboundHit, InboundPage, InboundQuery, InboundRef,
@@ -111,10 +113,9 @@ pub use sweep::{
 };
 pub use sync::{
     DomainScan, NoReindexHooks, PathChange, PathChangeKind, ReflectionPathChange,
-    ReflectionPathKind, ReflectionWalk, ReindexHooks, ReparseSeam, ReparseStep, SYNC_STAMP_REFRESH,
-    SyncReport, apply_scan, apply_scan_with_slab, forget_unreadable, pending_engrams,
-    reflection_effective, reflection_files_on_disk, reflection_mode, refresh_tag_aliases,
-    reindex_domains, reparse_due, reparse_stored_domain, reparse_stored_domain_with,
+    ReflectionPathKind, ReflectionWalk, ReindexHooks, SYNC_STAMP_REFRESH, SyncReport, apply_scan,
+    apply_scan_with_slab, forget_unreadable, pending_engrams, reflection_effective,
+    reflection_files_on_disk, reflection_mode, refresh_tag_aliases, reindex_domains,
     resolve_forward_refs, scan_domain, scan_paths, sync_domain, sync_domain_with,
 };
 pub use turso::TursoStore;

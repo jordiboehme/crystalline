@@ -1087,6 +1087,26 @@ async fn a_change_during_the_first_registration_is_not_lost() {
     assert!(skills.iter().any(|s| s.name == "gamma"));
 }
 
+/// The first sync of a daemon tells a reader that subscribed before it about
+/// a skill that came while nothing ran, as every other sync does, when its
+/// walks are in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_sync_announces_a_skill_it_found() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _guard = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let gamma = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("ops"),
+        "gamma",
+        &[("SKILL.md", gamma.as_bytes())],
+    );
+    drop(engine.first_sync(false).await);
+    assert_eq!(sink.resources(), 1);
+}
+
 /// A reader subscribed with a read limit is pinned to the domains it could
 /// read then: a hidden domain renamed after the subscribe stays hidden, so
 /// a skill written there tells it nothing, while the control without a

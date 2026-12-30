@@ -14,7 +14,7 @@
 //! (see [`CURRENT_STATUS_CLASS`]), so a domain written before the vocabulary
 //! flip and a foreign OKF bundle both stay first-class.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -89,10 +89,9 @@ pub struct ObservationRecord {
 /// by the primary key costs no sorter at all, on either arm.
 ///
 /// `candidates` says whose rows may answer. [`ReferenceCandidates::Base`]
-/// emits the text this expression has always emitted plus the new tie-break,
-/// so a base row's references and a direct domain's index pass are otherwise
-/// byte for byte what they were; the other two read one actor's view, with
-/// that actor's own row preferred at an address the base also answers.
+/// reads the base rows alone, through the screen the backend spells; the other
+/// two read one actor's view, with that actor's own row preferred at an
+/// address the base also answers.
 ///
 /// Five readings. The first three and the last are the order
 /// [`crystalline_core::address::resolve`] tries them: the whole target text
@@ -167,10 +166,10 @@ pub(crate) fn reference_match(table: &str, candidates: ReferenceCandidates<'_>) 
     // path ordering costs this one, so they are two answers on purpose.
     let id_order = "e.id";
     // Which rows may answer, and - when more than one may - which of them wins
-    // at the same address. `Base` is the literal base predicate and no
+    // at the same address. `Base` is the backend's base predicate and no
     // preference beyond the id tie-break.
     let (actor_screen, prefer) = match candidates {
-        ReferenceCandidates::Base => ("e.actor = ''", format!(" ORDER BY {id_order}")),
+        ReferenceCandidates::Base { screen } => (screen, format!(" ORDER BY {id_order}")),
         ReferenceCandidates::View { screen } | ReferenceCandidates::DraftsOnly { screen } => (
             screen,
             // The author's own row first, said as an ordering rather than as
@@ -209,8 +208,9 @@ pub(crate) enum ReferenceCandidates<'a> {
     /// The base rows alone: what the domain's files say, which is what a base
     /// row's own references resolve against and what every reader who names no
     /// actor reads. There is one base and many readers, so a base row's edges
-    /// are never resolved in anybody's view.
-    Base,
+    /// are never resolved in anybody's view. `screen` is the backend's own
+    /// `REFERENCE_BASE_SCREEN`.
+    Base { screen: &'a str },
     /// One actor's view - their own live drafts laid over the base - with their
     /// own row preferred wherever both answer at the same address. `screen` is
     /// that actor's composed screen, built by the caller's own backend so the
@@ -240,21 +240,21 @@ pub const DOMAINS_WITH_MANIFEST_SQL: &str = "SELECT d.name FROM domain d WHERE E
 /// no domain - the whole bracket text at home; see [`reference_match`].
 ///
 /// Shared by both backends because the text is the same in both dialects down
-/// to the bind placeholder, which is the one argument: `?1` for turso, `$1` for
-/// postgres. Built here rather than inline in the four trait methods so the
-/// plan guards - `the_reference_resolve_pass_seeks_the_title_index` in
+/// to the bind placeholder (`?1` for turso, `$1` for postgres) and `base`, the
+/// base screen, each backend's own `REFERENCE_BASE_SCREEN`. Built here rather
+/// than inline in the four trait methods so the plan guards - `the_reference_resolve_pass_seeks_the_title_index` in
 /// `turso/mod.rs` and the registry in `tests/it/plans.rs` - explain the statement
 /// the stores actually issue. The pass runs on every sync of every domain and
 /// is O(dangling references), so each of its six arms has to be an index seek;
 /// a hand-copied literal in a test is what let the title arm lose its index
 /// once already.
 #[doc(hidden)]
-pub fn resolve_pending_sql(table: &str, placeholder: &str) -> String {
+pub fn resolve_pending_sql(table: &str, placeholder: &str, base: &str) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} \
          WHERE {table}.to_id IS NULL AND {table}.domain_id = {placeholder} \
          AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -268,12 +268,12 @@ pub fn resolve_pending_sql(table: &str, placeholder: &str) -> String {
 /// binds nothing. This read needs no ephemeral table, so a pass with nothing
 /// to bind touches neither the database nor the temporary folder.
 #[doc(hidden)]
-pub fn resolve_pending_probe_sql(table: &str, placeholder: &str) -> String {
+pub fn resolve_pending_probe_sql(table: &str, placeholder: &str, base: &str) -> String {
     format!(
         "SELECT 1 FROM {table} \
          WHERE {table}.to_id IS NULL AND {table}.domain_id = {placeholder} \
          AND {resolved} IS NOT NULL LIMIT 1",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -389,12 +389,12 @@ pub fn reset_spelled_references_sql(table: &str, list: &str) -> String {
 /// rule every resolve pass uses. The `to_domain IS NOT NULL` term repeats the
 /// partial index's own condition, as in [`reset_spelled_references_sql`].
 #[doc(hidden)]
-pub fn resolve_spelled_references_sql(table: &str, list: &str) -> String {
+pub fn resolve_spelled_references_sql(table: &str, list: &str, base: &str) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} \
          WHERE {table}.to_domain IS NOT NULL AND {table}.to_domain IN ({list}) \
          AND {table}.to_id IS NULL AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -406,13 +406,19 @@ pub fn resolve_spelled_references_sql(table: &str, list: &str) -> String {
 /// that the base candidates now answer. The `to_domain IS NOT NULL` term
 /// repeats the partial index's own condition, as in
 /// [`reset_spelled_references_sql`].
-fn references_to_where(table: &str, domain: &str, spellings: &str, targets: &str) -> String {
+fn references_to_where(
+    table: &str,
+    domain: &str,
+    spellings: &str,
+    targets: &str,
+    base: &str,
+) -> String {
     format!(
         "{table}.to_domain IS NOT NULL AND {table}.to_domain IN ({spellings}) \
          AND {table}.to_id IS NULL AND {table}.domain_id <> {domain} \
          AND (lower({table}.to_target) IN ({targets}) OR lower({table}.to_whole) IN ({targets})) \
          AND {resolved} IS NOT NULL",
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -425,10 +431,11 @@ pub fn count_references_to_sql(
     domain: &str,
     spellings: &str,
     targets: &str,
+    base: &str,
 ) -> String {
     format!(
         "SELECT {table}.domain_id, count(*) FROM {table} WHERE {} GROUP BY {table}.domain_id",
-        references_to_where(table, domain, spellings, targets)
+        references_to_where(table, domain, spellings, targets, base)
     )
 }
 
@@ -439,11 +446,12 @@ pub fn resolve_references_to_sql(
     domain: &str,
     spellings: &str,
     targets: &str,
+    base: &str,
 ) -> String {
     format!(
         "UPDATE {table} SET to_id = {resolved} WHERE {}",
-        references_to_where(table, domain, spellings, targets),
-        resolved = reference_match(table, ReferenceCandidates::Base)
+        references_to_where(table, domain, spellings, targets, base),
+        resolved = reference_match(table, ReferenceCandidates::Base { screen: base })
     )
 }
 
@@ -965,6 +973,266 @@ impl EngramRecord {
     }
 }
 
+/// What the index holds for one engram, read back whole: the row's own
+/// columns, the rows [`Store::upsert_engram`] derives from the text beside
+/// it and its frontmatter values. [`ReadStore::derived_rows`] answers it and
+/// the reparse after a parser change holds it against what the parser reads
+/// now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerivedRow {
+    /// The row's id.
+    pub id: EngramId,
+    /// The row as a record. Its `content` is the stored text: the body of a
+    /// file domain's engram, the whole document of a virtual domain's. Its
+    /// child rows are in no particular order.
+    pub record: EngramRecord,
+    /// The engram's `engram_meta_value` rows, in no particular order.
+    pub meta_values: Vec<(String, String)>,
+}
+
+impl DerivedRow {
+    /// Whether a write of `record` would leave this row's columns and child
+    /// rows as they are.
+    ///
+    /// Compared is everything the write derives from the text. Child rows are
+    /// compared without their order, which no reader relies on, and tags as
+    /// the set of lowercase names the tag tables hold. Left out are the file
+    /// stamp (a parser does not derive it), a reference's resolved `to_id`
+    /// (the resolve pass owns it) and the chunks, whose fingerprint also
+    /// moves with the embedding model: a changed title, description or body
+    /// is a difference here already.
+    pub fn agrees_with(&self, record: &EngramRecord) -> bool {
+        let stored = &self.record;
+        // Destructured, so a new field of the record does not compile until
+        // somebody decides whether it is compared.
+        let EngramRecord {
+            path,
+            permalink,
+            title,
+            engram_type,
+            status,
+            recorded_at,
+            valid_from,
+            valid_to,
+            timestamp,
+            description,
+            content,
+            metadata,
+            tags,
+            observations,
+            relations,
+            links,
+            stamp: _,
+            actor,
+            tombstone,
+        } = record;
+        stored.path == *path
+            && stored.permalink == *permalink
+            && stored.title == *title
+            && stored.engram_type == *engram_type
+            && stored.status == *status
+            && stored.recorded_at == *recorded_at
+            && stored.valid_from == *valid_from
+            && stored.valid_to == *valid_to
+            && stored.timestamp == *timestamp
+            && stored.description == *description
+            && stored.content == *content
+            && stored.actor == *actor
+            && stored.tombstone == *tombstone
+            && same_json(&stored.metadata, &reread(metadata))
+            && tag_set(&stored.tags) == tag_set(tags)
+            && same_observations(&stored.observations, observations)
+            && sorted(&stored.relations, relation_key) == sorted(relations, relation_key)
+            && sorted(&stored.links, link_key) == sorted(links, link_key)
+            && self.meta_values.iter().collect::<BTreeSet<_>>()
+                == meta_value_rows(metadata).iter().collect::<BTreeSet<_>>()
+    }
+}
+
+/// `value` as a store reads it back from the text it wrote, so a number that
+/// a print and a parse round differently still equals its stored self.
+fn reread(value: &serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&value.to_string()).unwrap_or_else(|_| value.clone())
+}
+
+/// JSON equality as `jsonb` keeps it: a number is its value and not its
+/// spelling, since Postgres prints `1e16` back as an integer.
+fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x == y || ((x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, x)| y.get(key).is_some_and(|y| same_json(x, y)))
+        }
+        _ => a == b,
+    }
+}
+
+/// The names a list of tags is stored under: folded, each once.
+fn tag_set(tags: &[String]) -> BTreeSet<String> {
+    tags.iter().map(|tag| tag.to_lowercase()).collect()
+}
+
+fn same_observations(stored: &[ObservationRecord], derived: &[ObservationRecord]) -> bool {
+    fn key(o: &ObservationRecord) -> (usize, &str, &str, Option<&str>, BTreeSet<String>) {
+        (
+            o.line,
+            &o.category,
+            &o.content,
+            o.context.as_deref(),
+            tag_set(&o.tags),
+        )
+    }
+    let mut stored: Vec<_> = stored.iter().map(key).collect();
+    let mut derived: Vec<_> = derived.iter().map(key).collect();
+    stored.sort();
+    derived.sort();
+    stored == derived
+}
+
+type RelationKey<'a> = (usize, &'a str, [Option<&'a str>; 5]);
+
+fn relation_key(r: &RelationRecord) -> RelationKey<'_> {
+    (
+        r.line,
+        &r.rel_type,
+        [
+            Some(&r.to_target),
+            r.to_domain.as_deref(),
+            Some(&r.to_raw),
+            r.to_alias.as_deref(),
+            r.to_whole.as_deref(),
+        ],
+    )
+}
+
+fn link_key(l: &LinkRecord) -> RelationKey<'_> {
+    (
+        l.line,
+        "",
+        [
+            Some(&l.to_target),
+            l.to_domain.as_deref(),
+            Some(&l.to_raw),
+            l.to_alias.as_deref(),
+            l.to_whole.as_deref(),
+        ],
+    )
+}
+
+fn sorted<T>(rows: &[T], key: fn(&T) -> RelationKey<'_>) -> Vec<RelationKey<'_>> {
+    let mut keys: Vec<_> = rows.iter().map(key).collect();
+    keys.sort();
+    keys
+}
+
+/// Whether the chunks `held` in the store, each with whether it has a vector,
+/// are the ones a write is about to put there, so the write can leave them.
+///
+/// Not when a held chunk without a vector could take the one of another with
+/// the same fingerprint: the rewrite carries it over, which is what a forced
+/// reindex repairs that way.
+pub(crate) fn already_stored<C: PartialEq>(
+    held: impl ExactSizeIterator<Item = (C, bool)>,
+    chunks: &[C],
+    hash: impl Fn(&C) -> &String,
+) -> bool {
+    if held.len() != chunks.len() {
+        return false;
+    }
+    let (held, embedded): (Vec<C>, Vec<bool>) = held.unzip();
+    let with_vector: HashSet<&String> = held
+        .iter()
+        .zip(&embedded)
+        .filter(|(_, embedded)| **embedded)
+        .map(|(chunk, _)| hash(chunk))
+        .collect();
+    held == chunks
+        && held
+            .iter()
+            .zip(&embedded)
+            .all(|(chunk, embedded)| *embedded || !with_vector.contains(hash(chunk)))
+}
+
+/// The [`DerivedRow`]s of one read, filled table by table: the engram rows
+/// first, then every child row by the id it hangs on. A child of an engram
+/// that is not among them is dropped.
+#[derive(Default)]
+pub(crate) struct DerivedRows {
+    rows: Vec<DerivedRow>,
+    at: HashMap<i64, usize>,
+    /// Each observation's id, to its engram's place and its own.
+    observations: HashMap<i64, (usize, usize)>,
+}
+
+impl DerivedRows {
+    pub(crate) fn push(&mut self, id: i64, record: EngramRecord) {
+        self.at.insert(id, self.rows.len());
+        self.rows.push(DerivedRow {
+            id: EngramId(id),
+            record,
+            meta_values: Vec::new(),
+        });
+    }
+
+    pub(crate) fn ids(&self) -> Vec<i64> {
+        self.rows.iter().map(|row| row.id.0).collect()
+    }
+
+    fn row(&mut self, id: i64) -> Option<&mut DerivedRow> {
+        self.at.get(&id).map(|at| &mut self.rows[*at])
+    }
+
+    pub(crate) fn observation(&mut self, engram: i64, id: i64, row: ObservationRecord) {
+        if let Some(&at) = self.at.get(&engram) {
+            let list = &mut self.rows[at].record.observations;
+            self.observations.insert(id, (at, list.len()));
+            list.push(row);
+        }
+    }
+
+    pub(crate) fn observation_tag(&mut self, observation: i64, tag: String) {
+        if let Some(&(at, n)) = self.observations.get(&observation) {
+            self.rows[at].record.observations[n].tags.push(tag);
+        }
+    }
+
+    pub(crate) fn relation(&mut self, engram: i64, row: RelationRecord) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.relations.push(row);
+        }
+    }
+
+    pub(crate) fn link(&mut self, engram: i64, row: LinkRecord) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.links.push(row);
+        }
+    }
+
+    pub(crate) fn tag(&mut self, engram: i64, tag: String) {
+        if let Some(derived) = self.row(engram) {
+            derived.record.tags.push(tag);
+        }
+    }
+
+    pub(crate) fn meta_value(&mut self, engram: i64, key: String, value: String) {
+        if let Some(derived) = self.row(engram) {
+            derived.meta_values.push((key, value));
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<DerivedRow> {
+        self.rows
+    }
+}
+
 /// How a search query is matched.
 ///
 /// `Text`, `Title` and `Permalink` are the lexical modes. `Semantic` and
@@ -1276,9 +1544,10 @@ pub struct SearchQuery {
     pub min_similarity: Option<f32>,
     /// The salience-prior weight for hybrid ranking; `None` uses the store
     /// default (`DEFAULT_SALIENCE_WEIGHT`). The maximum lift a fully-salient
-    /// engram receives on the normalized relevance score. A soft additive
-    /// prior, never a filter: it can reorder within a relevance band but never
-    /// excludes a result.
+    /// engram receives on the normalized relevance score; a hit only the
+    /// semantic half found gets a share of it (`rank::hybrid_score`). A soft
+    /// additive prior, never a filter: it can reorder within a relevance band
+    /// but never excludes a result.
     pub salience_weight: Option<f64>,
     /// The multiplicative retired-status fade weight, in `[0, 1]`; `None` uses
     /// the store default (`DEFAULT_RETIRED_WEIGHT`). A soft reorder, never a
@@ -1465,14 +1734,18 @@ const SALIENCE_SCALE: f64 = 10.0;
 /// The default salience-prior weight when a query does not override it: the
 /// maximum lift a fully-salient engram gets on the normalized `[0,1]` relevance
 /// score. Small on purpose so relevance dominates and the prior only reorders
-/// within a relevance band, never filters.
+/// within a relevance band, never filters. A hit only the semantic half found
+/// scores in a much narrower range, so `rank::hybrid_score` scales the prior
+/// down to that range (about 0.028 at most with the defaults).
 pub const DEFAULT_SALIENCE_WEIGHT: f64 = 0.15;
 
 /// The bounded, non-negative salience prior added to a normalized relevance
 /// score. `salience` is the raw frontmatter value (`None` or non-positive means
 /// no lift); `weight` is the maximum lift. The result is never negative and
 /// never exceeds `weight`, so it can reorder within a relevance band but can
-/// never exclude a result. build_context ranking is the other consumer: it
+/// never exclude a result. Hybrid search adds it through `rank::hybrid_score`,
+/// which scales it down for a hit only the semantic half found. build_context
+/// ranking is the other consumer: it
 /// multiplies a neighbor's propagated mass by `1 + prior`, so the same
 /// bounded [0, weight] contract holds there too.
 pub fn salience_prior(salience: Option<f64>, weight: f64) -> f64 {
@@ -3113,6 +3386,10 @@ pub trait ReadStore: Send + Sync {
     /// The recorded file stamps for a domain, keyed by domain-relative path.
     async fn file_stamps(&self, domain: DomainId) -> Result<HashMap<String, FileStamp>>;
 
+    /// The id and the path of every base engram row of a domain, in no
+    /// particular order: what the reparse after a parser change goes through.
+    async fn engram_paths(&self, domain: DomainId) -> Result<Vec<(EngramId, String)>>;
+
     /// Up to `limit` paths of the domain's base engram rows whose first path
     /// segment is the Reflection's folder in any ASCII letter case, in no
     /// particular order. The Reflection gate's fast path (R82): a domain that
@@ -3169,6 +3446,20 @@ pub trait ReadStore: Send + Sync {
     /// ordered by path. Base rows only: no actor's draft or deletion is among
     /// them. For `domain export` and for the evolve sweep of a virtual domain.
     async fn all_engram_contents(&self, domain: DomainId) -> Result<Vec<StoredEngram>>;
+
+    /// The base engram rows of `domain` at `paths`, each with its text and
+    /// every row a write derives from it: what the reparse after a parser
+    /// change compares. A path without a base row has no answer, and the
+    /// order is unspecified. Index seeks only, so a call costs its paths and
+    /// never the domain; the caller bounds how many texts it holds.
+    async fn derived_rows(&self, domain: DomainId, paths: &[String]) -> Result<Vec<DerivedRow>>;
+
+    /// The chunks stored for one reflection page, by `seq`.
+    async fn reflection_chunks(
+        &self,
+        domain: DomainId,
+        path: &str,
+    ) -> Result<Vec<NewReflectionChunk>>;
 
     // --- lookups -------------------------------------------------------------
     // Repository-level addressing helpers used by the service layer to turn a
@@ -3598,7 +3889,8 @@ pub trait ReadStore: Send + Sync {
     /// The parser generation ([`crystalline_core::PARSE_GENERATION`]) the
     /// domain's rows were last derived with: 0 for a domain an upgrade found,
     /// the current generation for a row created since. A sync that reads an
-    /// older value than the current one reparses the domain whole once.
+    /// older value than the current one compares every row of the domain with
+    /// what the parser reads now, once.
     async fn parse_generation(&self, domain: DomainId) -> Result<u32>;
 
     /// One actor's draft at a domain-relative path, or `None` when that actor
@@ -4087,7 +4379,8 @@ pub trait Store: ReadStore {
     /// Replace an engram's chunk rows with a freshly computed set, carrying over
     /// the embedding of any chunk whose fingerprint is unchanged so an edit only
     /// re-embeds the paragraphs that actually changed. Called by the sync engine
-    /// after each upsert.
+    /// after each upsert. A set the engram already holds writes nothing, so its
+    /// chunk rows keep their ids and vectors.
     async fn replace_chunks(&self, engram_id: EngramId, chunks: &[NewChunk]) -> Result<()>;
 
     /// Store a batch of embeddings against their chunks in `table` for the
@@ -4282,9 +4575,10 @@ pub trait Store: ReadStore {
     async fn end_rebuild(&self, domain: DomainId) -> Result<()>;
 
     /// Record the parser generation a domain's rows were derived with. Called
-    /// inside the transaction that commits a whole-domain reparse, so the
-    /// stamp moves exactly when that reparse is complete and a run that died
-    /// before it leaves the old value standing for the next one to repeat.
+    /// when a reparse left no row out, in a small transaction of its own, and
+    /// inside the transaction that commits a forced rebuild. Either way the
+    /// stamp moves only when every row is this parser's, and a run that died
+    /// before it leaves the old value standing for the next one to go on.
     async fn set_parse_generation(&self, domain: DomainId, generation: u32) -> Result<()>;
 
     /// The unreadable database this store was opened beside, when it was opened

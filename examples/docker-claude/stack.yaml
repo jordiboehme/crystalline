@@ -3,8 +3,8 @@
 #
 # 1. A Swarm does not build. Build the runner image, push it to your registry
 #    and name it in RUNNER_IMAGE below:
-#      docker build -t registry.example.com/crystalline-runner:0.42.0 ../runner
-#      docker push registry.example.com/crystalline-runner:0.42.0
+#      docker build -t registry.example.com/crystalline-runner:0.42.1 ../runner
+#      docker push registry.example.com/crystalline-runner:0.42.1
 # 2. Put the two tokens into the Swarm's secrets. `-` reads the token from the
 #    keyboard: paste it, press Enter and then Ctrl-D.
 #      docker secret create crystalline-token -
@@ -15,7 +15,7 @@
 # 4. Start it, in this folder. `docker stack` does not read .env, so give the
 #    values here:
 #      CRYSTALLINE_HOST=crystalline.example.com \
-#      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.0 \
+#      RUNNER_IMAGE=registry.example.com/crystalline-runner:0.42.1 \
 #        docker stack deploy --with-registry-auth -c stack.yaml crystalline-loops
 #
 # A Swarm cannot change a secret or a config. For a new token, remove the stack
@@ -75,7 +75,7 @@ services:
     command: [crystalline-runner, evolve, --runner, docker, --max-items, "20"]
 
   proxy:
-    image: ubuntu/squid:7.2-26.04_stable@sha256:70dc38bde1704c88ec1d8c1e05a915f88ea0530236468b53b19942aafa264698
+    image: ubuntu/squid:7.2-26.04_stable@sha256:804e006966ccaf619cc08a95f1a87a4baad89bf653c0b4737311d3d33e25b6e3
     entrypoint: ["/bin/sh", "/proxy-start.sh"]
     environment:
       CRYSTALLINE_HOST: ${CRYSTALLINE_HOST:?set CRYSTALLINE_HOST}

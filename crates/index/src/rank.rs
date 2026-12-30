@@ -45,6 +45,31 @@ pub fn blend(text: Option<f64>, semantic: Option<f64>) -> f64 {
     }
 }
 
+/// The hybrid score of a hit before the retired fade: its [`blend`] plus the
+/// salience prior ([`salience_prior`](crate::store::salience_prior)).
+///
+/// The prior is sized for scores that spread over the whole `[0, 1]` range. A
+/// hit the lexical half found has such a score and gets it in full. A hit only
+/// the semantic half found does not: its similarity lies between
+/// `min_similarity` and 1.0, so its score spreads over
+/// `SINGLE_SOURCE_PENALTY * (1 - min_similarity)`, 0.187 at the default floor.
+/// There the full prior would decide the order instead of the meaning, so it
+/// is scaled by that range: with the defaults a full salience is worth about
+/// 0.028. `min_similarity` is the floor the query really used; it is clamped
+/// to `[0, 1]`.
+pub fn hybrid_score(
+    text: Option<f64>,
+    semantic: Option<f64>,
+    prior: f64,
+    min_similarity: f64,
+) -> f64 {
+    let share = match (text, semantic) {
+        (None, Some(_)) => SINGLE_SOURCE_PENALTY * (1.0 - min_similarity.clamp(0.0, 1.0)),
+        _ => 1.0,
+    };
+    blend(text, semantic) + prior * share
+}
+
 /// A lexical score scaled by the query's best, so the best lexical hit is 1.0.
 pub fn normalized(score: f64, best: f64) -> f64 {
     if best > 0.0 { score / best } else { 0.0 }
@@ -160,6 +185,29 @@ mod tests {
             0.0,
             "no lexical best, no lexical signal"
         );
+    }
+
+    #[test]
+    fn a_semantic_only_hit_gets_the_prior_scaled_to_its_range() {
+        let lift = |text, semantic, min_similarity| {
+            hybrid_score(text, semantic, 0.15, min_similarity) - blend(text, semantic)
+        };
+        let close =
+            |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} is not {want}");
+        // 0.85 * 0.22 of the whole prior at the default floor.
+        close(lift(None, Some(0.9), 0.78), 0.15 * 0.187);
+        // Every similarity can score: only the single-source penalty is left.
+        close(lift(None, Some(0.9), 0.0), 0.15 * 0.85);
+        // Only an exact match can score: there is no range, so no lift.
+        close(lift(None, Some(1.0), 1.0), 0.0);
+        // A floor outside [0, 1] neither grows the lift nor turns it around.
+        close(lift(None, Some(0.9), -1.0), 0.15 * 0.85);
+        close(lift(None, Some(0.9), 2.0), 0.0);
+        // A hit the lexical half found keeps the whole prior at any floor.
+        for min_similarity in [0.0, 0.78, 1.0] {
+            close(lift(Some(0.5), None, min_similarity), 0.15);
+            close(lift(Some(0.5), Some(0.9), min_similarity), 0.15);
+        }
     }
 
     #[test]

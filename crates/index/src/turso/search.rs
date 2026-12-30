@@ -484,6 +484,8 @@ async fn run_semantic(
 /// `0.4 * lexical + 0.6 * semantic`. An engram found by only one keeps that
 /// signal's normalized score scaled by a `0.85` penalty, so a both-signal hit
 /// (up to `1.0`) can outrank an equally strong single-signal hit (up to `0.85`).
+/// The salience prior goes on top through [`rank::hybrid_score`], which scales it
+/// down for a hit only the semantic half found.
 /// Hits are deduplicated per engram, keeping the best score, and every filter is
 /// pushed into the SQL of both halves rather than dropped afterwards.
 async fn run_hybrid(
@@ -557,8 +559,8 @@ async fn run_hybrid(
     let mut ranked: Vec<(f64, Merged)> = merged
         .into_values()
         .map(|m| {
-            let relevance = rank::blend(m.text, m.sem);
-            let score = (relevance + salience_prior(m.cand.salience, salience_weight))
+            let prior = salience_prior(m.cand.salience, salience_weight);
+            let score = rank::hybrid_score(m.text, m.sem, prior, min_sim)
                 * retired_factor(&m.cand.status, retired_weight);
             (score, m)
         })

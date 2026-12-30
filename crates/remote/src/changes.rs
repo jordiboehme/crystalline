@@ -342,10 +342,10 @@ fn digest_of(
     path: &Path,
     rel: &str,
     meta: &std::fs::Metadata,
-    recall: Option<&mut Recall>,
+    mut recall: Option<&mut Recall>,
 ) -> Result<(String, Option<Vec<u8>>), RemoteError> {
     let stat = StatKey::of(meta);
-    if let Some(sha256) = recall.as_ref().and_then(|r| r.digest(rel, &stat)) {
+    if let Some(sha256) = recall.as_deref_mut().and_then(|r| r.digest(rel, &stat)) {
         return Ok((sha256, None));
     }
     let bytes = read_walked(path, rel)?;
@@ -1158,6 +1158,8 @@ mod tests {
         let result = reflecting(dir.path(), &BTreeMap::new());
         let paths: Vec<&str> = result.changes.iter().map(|c| c.path()).collect();
         assert_eq!(paths, ["notes/a.md"]);
+        // Nor read, which is why the rows of the Reflection seed no digest.
+        assert_eq!(walk_log::take_reads(dir.path()), ["notes/a.md"]);
     }
 
     #[test]

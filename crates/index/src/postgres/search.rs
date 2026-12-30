@@ -566,8 +566,8 @@ async fn run_hybrid(
     let mut ranked: Vec<(f64, Merged)> = merged
         .into_values()
         .map(|m| {
-            let relevance = rank::blend(m.text, m.sem);
-            let score = (relevance + salience_prior(m.cand.salience, salience_weight))
+            let prior = salience_prior(m.cand.salience, salience_weight);
+            let score = rank::hybrid_score(m.text, m.sem, prior, min_sim)
                 * retired_factor(&m.cand.status, retired_weight);
             (score, m)
         })

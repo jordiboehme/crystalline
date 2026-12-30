@@ -202,7 +202,7 @@ async fn next_control_syncing(
 #[tokio::test]
 async fn a_clean_external_edit_merges_into_the_room_and_the_file() {
     let (tmp, engine, _scratch) = engine_fixture().await;
-    let sessions = CollabSessions::new(engine);
+    let sessions = CollabSessions::new(engine.clone());
     let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
     let doc = sync_client(&joined).await;
     // Mine: refine the heading. Theirs: an external append at the end,
@@ -239,6 +239,14 @@ async fn a_clean_external_edit_merges_into_the_room_and_the_file() {
     let (file_now, dirty) = joined.session.snapshot().await;
     assert_eq!(file_now, on_disk);
     assert!(!dirty);
+    // The row describes the bytes on disk, which a status after a restart
+    // relies on instead of reading the file.
+    let store = engine.store();
+    let store = store.lock().await;
+    let id = store.domain_id("eng").await.unwrap().unwrap();
+    let row = store.file_stamps(id).await.unwrap()["alpha.md"].clone();
+    assert_eq!(row.sha256, support::sha256_hex(on_disk.as_bytes()));
+    assert_eq!(row.size, on_disk.len() as u64);
 }
 
 #[tokio::test]

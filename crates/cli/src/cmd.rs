@@ -641,7 +641,7 @@ pub(crate) async fn sync_domain_direct(
         // First lock window: resolve the domain id, claim the host lock on a
         // shared database and snapshot its stamps. The scan then runs with no
         // lock held; the second window applies transactionally.
-        let (domain, snapshot, force) = {
+        let (domain, snapshot) = {
             let store = store.lock().await;
             let domain = store
                 .upsert_domain(name, Some(&root.to_string_lossy()), DomainKind::File)
@@ -653,24 +653,60 @@ pub(crate) async fn sync_domain_direct(
                 }
             }
             let snapshot = store.file_stamps(domain).await?;
-            // A domain an older parser derived is walked whole, once.
-            let force = crystalline_index::reparse_due(&*store, domain).await?;
-            (domain, snapshot, force)
+            (domain, snapshot)
         };
-        let mut scan = scan_domain(name, root, snapshot, &params, force).await?;
+        let mut scan = scan_domain(name, root, snapshot, &params, false).await?;
         if let Some(host) = &host {
             scan.walked_by(&host.instance_id);
         }
-        let store = store.lock().await;
-        apply_scan(&*store, domain, scan)
+        let mut report = {
+            let store = store.lock().await;
+            apply_scan(&*store, domain, scan).await
+        }
+        .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+        let mut reparsed = crystalline_index::SyncReport::default();
+        direct_reparse(&store, name, domain, Some(root), &params, host.as_ref())
             .await
-            .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))
+            .run(&mut reparsed)
+            .await
+            .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+        report.add_reparse(reparsed);
+        Ok(report)
     }
     .await;
     if let Some(host) = &host {
         host.release(&store, &claimed).await;
     }
     applied
+}
+
+/// The reparse a sync without a daemon runs after a parser change, `root` the
+/// folder of a file domain. It does nothing where the rows are this parser's.
+async fn direct_reparse<'a>(
+    store: &'a Arc<StoreLock<dyn Store>>,
+    name: &'a str,
+    domain: crystalline_index::DomainId,
+    root: Option<&'a Path>,
+    chunk_params: &'a crystalline_index::ChunkParams,
+    host: Option<&'a DirectHost>,
+) -> crystalline_index::Reparse<'a, dyn Store> {
+    crystalline_index::Reparse {
+        store: crystalline_index::ReparseStore::locked(&**store).await,
+        name,
+        domain,
+        root,
+        chunk_params,
+        walker: root.and(host).map(|host| host.instance_id.as_str()),
+    }
+}
+
+/// Say what a finished reparse did, the way a sync without a daemon says it.
+fn print_reparsed(name: &str, run: crystalline_index::Reparsed) {
+    println!(
+        "reparsed {} of '{name}' after a parser change, {} rewritten",
+        plural(run.checked, "engram", "engrams"),
+        run.rewritten
+    );
 }
 
 /// The host lock a sync without a daemon takes on a shared database, as
@@ -2977,8 +3013,8 @@ pub async fn sync(
     // `--json` consumer still gets the complete document before this fails
     // the process. The direct path has no equivalent of a whole domain
     // skipped by a scan error: `scan_domain` above is called with `?`, so
-    // that class already aborts the whole command immediately rather than
-    // being collected here - `scan_failed` is always empty on this path, and
+    // that class ends the walks and fails the command rather than being
+    // collected here - `scan_failed` is always empty on this path, and
     // only the daemon-routed path in `sync_dispatch` (`main.rs`) passes one.
     if let Some(err) = sync_failure(&reports, &[]) {
         return Err(err);
@@ -3007,26 +3043,118 @@ async fn sync_targets(
     // Each domain this run applied, paired with the report its apply produced,
     // for the final cross-domain resolution pass below.
     let mut applied: Vec<(crystalline_index::DomainId, crystalline_index::SyncReport)> = Vec::new();
-    for (name, entry) in targets {
-        // Virtual domains have no files to sync, but a parser change leaves
-        // their stored rows behind, and the daemon's own reparse is not here
-        // to catch it up.
-        let Some(path) = resolve_domain_path(&entry) else {
-            let store = store.lock().await;
-            let Some(domain) = store.domain_id(&name).await? else {
+    // The same domains by name and folder, in the same order.
+    let mut walked = Vec::new();
+    let walk = walk_targets(
+        store,
+        only,
+        &targets,
+        &params,
+        flags,
+        host,
+        claimed,
+        json,
+        &mut applied,
+        &mut walked,
+    )
+    .await;
+    let walk = match walk {
+        Err(e) if only.is_some() => return Err(e),
+        walk => walk,
+    };
+
+    // Every walk is in; now the rows an older parser derived. After the
+    // walks, so a small domain never waits for the comparison of a large one,
+    // and after a walk that ended in an error too: a domain that fails every
+    // time must not keep the others behind.
+    let mut refused = Vec::new();
+    let after: Result<()> = async {
+        for ((name, path), (domain, report)) in walked.iter().zip(&mut applied) {
+            let mut reparsed = crystalline_index::SyncReport::default();
+            let run = direct_reparse(store, name, *domain, Some(path), &params, host)
+                .await
+                .run(&mut reparsed)
+                .await;
+            report.add_reparse(reparsed);
+            match run {
+                Ok(run) => {
+                    if let Some(run) = run.filter(|_| !json) {
+                        print_reparsed(name, run);
+                    }
+                }
+                // The walk is in, the rest of the comparison is the new host's.
+                Err(e @ crystalline_index::IndexError::NotHost(_)) if only.is_none() => {
+                    eprintln!("skipped: {e}");
+                }
+                Err(e) => bail!("sync of '{name}' failed: {e}"),
+            }
+        }
+        // Virtual domains have no files to sync, but a parser change leaves their
+        // stored rows behind, and the daemon's own reparse is not here to catch it
+        // up. One with an engram the index refused is reported, as a daemon does.
+        for (name, entry) in &targets {
+            if resolve_domain_path(entry).is_some() {
+                continue;
+            }
+            let Some(domain) = store.lock().await.domain_id(name).await? else {
                 continue;
             };
-            if crystalline_index::reparse_due(&*store, domain).await? {
-                let n = crystalline_index::reparse_stored_domain(&*store, &name, domain, &params)
-                    .await
-                    .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
-                if !json {
-                    println!(
-                        "reparsed {} of '{name}' after a parser change",
-                        plural(n, "engram", "engrams")
-                    );
-                }
+            let mut report = crystalline_index::SyncReport {
+                domain: name.clone(),
+                ..Default::default()
+            };
+            let run = direct_reparse(store, name, domain, None, &params, None)
+                .await
+                .run(&mut report)
+                .await
+                .map_err(|e| anyhow!("sync of '{name}' failed: {e}"))?;
+            if let Some(run) = run.filter(|_| !json) {
+                print_reparsed(name, run);
             }
+            if !report.failed.is_empty() {
+                refused.push(report);
+            }
+        }
+
+        // Every domain of this run is in now, so a reference that pointed forward
+        // into a domain later in the loop resolves here rather than waiting for the
+        // next sync. A single-domain run is a no-op inside the pass.
+        {
+            let store = store.lock().await;
+            resolve_forward_refs(&*store, &mut applied)
+                .await
+                .map_err(|e| anyhow!("resolving forward references failed: {e}"))?;
+        }
+        Ok(())
+    }
+    .await;
+    // The error of the walk is the one to report.
+    walk?;
+    after?;
+    Ok(applied
+        .into_iter()
+        .map(|(_, report)| report)
+        .chain(refused)
+        .collect())
+}
+
+/// The walks of [`sync_targets`], one file domain after another. After an
+/// error `applied` and `walked` hold the domains applied before it.
+#[allow(clippy::too_many_arguments)]
+async fn walk_targets(
+    store: &Arc<StoreLock<dyn Store>>,
+    only: Option<&str>,
+    targets: &[(String, DomainEntry)],
+    params: &crystalline_index::ChunkParams,
+    flags: SyncFlags,
+    host: Option<&DirectHost>,
+    claimed: &mut Vec<(crystalline_index::DomainId, crystalline_index::HostLease)>,
+    json: bool,
+    applied: &mut Vec<(crystalline_index::DomainId, crystalline_index::SyncReport)>,
+    walked: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
+    for (name, entry) in targets {
+        let Some(path) = resolve_domain_path(entry) else {
             continue;
         };
         // A large domain's walk-and-hash pass can take a while with no
@@ -3038,16 +3166,16 @@ async fn sync_targets(
         // First lock window: snapshot the stamps; scan with no lock held so the
         // walk-and-hash pass does not block concurrent readers; second window:
         // apply transactionally with the TOCTOU guards.
-        let (domain, snapshot, force) = {
+        let (domain, snapshot) = {
             let store = store.lock().await;
             let domain = store
-                .upsert_domain(&name, Some(&path.to_string_lossy()), DomainKind::File)
+                .upsert_domain(name, Some(&path.to_string_lossy()), DomainKind::File)
                 .await?;
             if let Some(host) = host {
                 match host.claim(&*store, domain, flags.take_over).await? {
                     DirectClaim::Taken(lease) => claimed.push((domain, lease)),
                     DirectClaim::Refused(holder) => {
-                        let refusal = direct_host_refusal(&name, &holder);
+                        let refusal = direct_host_refusal(name, &holder);
                         if only.is_some() {
                             bail!(refusal);
                         }
@@ -3057,11 +3185,9 @@ async fn sync_targets(
                 }
             }
             let snapshot = store.file_stamps(domain).await?;
-            // A domain an older parser derived is walked whole, once.
-            let force = crystalline_index::reparse_due(&*store, domain).await?;
-            (domain, snapshot, force)
+            (domain, snapshot)
         };
-        let mut scan = scan_domain(&name, &path, snapshot, &params, force).await?;
+        let mut scan = scan_domain(name, &path, snapshot, params, false).await?;
         if flags.accept_disk {
             scan.accept_disk();
         }
@@ -3086,18 +3212,9 @@ async fn sync_targets(
             Err(e) => bail!("sync of '{name}' failed: {e}"),
         };
         applied.push((domain, report));
+        walked.push((name.clone(), path));
     }
-
-    // Every domain of this run is in now, so a reference that pointed forward
-    // into a domain later in the loop resolves here rather than waiting for the
-    // next sync. A single-domain run is a no-op inside the pass.
-    {
-        let store = store.lock().await;
-        resolve_forward_refs(&*store, &mut applied)
-            .await
-            .map_err(|e| anyhow!("resolving forward references failed: {e}"))?;
-    }
-    Ok(applied.into_iter().map(|(_, report)| report).collect())
+    Ok(())
 }
 
 /// The error `sync` fails with when either failure class is present, or

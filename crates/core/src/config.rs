@@ -2069,7 +2069,8 @@ pub struct PromptRule {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchConfig {
     /// The salience-prior weight for hybrid ranking. Absent uses the store
-    /// default. The maximum lift a fully-salient engram receives.
+    /// default. The maximum lift a fully-salient engram receives; a hit found
+    /// only by the semantic half gets a smaller share of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub salience_weight: Option<f64>,
     /// The ranking multiplier for engrams whose status is deprecated,

@@ -21,6 +21,7 @@ mod embed_pace;
 mod embed_tick;
 mod engine_writes;
 mod file_stamps;
+mod first_sync;
 mod graph;
 mod idle_sync;
 mod index_files;

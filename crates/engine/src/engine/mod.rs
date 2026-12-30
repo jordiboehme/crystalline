@@ -1203,6 +1203,12 @@ pub struct Engine {
     // `EngineError::ReadOnly`. Set at construction from the effective mode
     // (explicit flag or `service.read_only`). Index maintenance is unaffected.
     read_only: bool,
+    /// The domains a sync compares after a parser change right now, so a
+    /// second sync of one does not compare it again beside the first.
+    reparsing: std::sync::Mutex<HashSet<String>>,
+    /// The domains whose last reparse left engrams out and so no stamp, by
+    /// name, in memory: a restart compares them again.
+    reparse_waits: std::sync::Mutex<HashMap<String, sync::ReparseWait>>,
     /// The effective `auth.mcp` the daemon resolved from the address its HTTP
     /// endpoint binds, or `None` for an engine with no door (the CLI, tests
     /// that never pin it), which answers from the configured address.
@@ -1314,6 +1320,11 @@ pub struct Engine {
     // `release`. See `Engine::hold_next_apply_until`.
     #[cfg(any(test, feature = "testing"))]
     hold_next_apply: std::sync::Mutex<Option<RoomScreenGate>>,
+    // A gate: when armed, the next reparse of a file domain signals
+    // `entered` before it starts, then waits for `release`. See
+    // `Engine::hold_next_reparse_until`.
+    #[cfg(any(test, feature = "testing"))]
+    hold_next_reparse: std::sync::Mutex<Option<RoomScreenGate>>,
     // A gate: when armed, the next share that opened or amended a proposal
     // signals `entered` before it records what the proposal holds of each
     // draft, then waits for `release`. See
@@ -1399,7 +1410,8 @@ pub struct Engine {
         std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<crate::index_files::ListingMemo>>>>,
     // The digests of each team domain's files by domain name, so a status
     // reads only what changed since the last walk. In memory only: the first
-    // walk after a start reads every file. See `walks_of`.
+    // report after a start asks the index what it knows. See `walks_of` and
+    // `report_walks_of`.
     digest_memories:
         std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
@@ -2995,6 +3007,8 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             hold_next_apply: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
+            hold_next_reparse: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
             hold_next_proposal_record: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             hold_next_live_compose: std::sync::Mutex::new(None),
@@ -3018,6 +3032,8 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             digest_memories: std::sync::Mutex::new(HashMap::new()),
+            reparsing: std::sync::Mutex::new(HashSet::new()),
+            reparse_waits: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
             share_jobs: std::sync::Mutex::new(HashMap::new()),
             share_wait: share_job::SHARE_WAIT,
@@ -3498,6 +3514,36 @@ impl Engine {
         handles
     }
 
+    /// End every wait of [`Engine::sync`] before it compares a domain again
+    /// that a reparse left without a stamp, as if the hour were over.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn end_reparse_waits(&self) {
+        for wait in self.reparse_waits.lock().unwrap().values_mut() {
+            wait.until = std::time::Instant::now();
+        }
+    }
+
+    /// Hold the reparse of the next file domain a sync compares after a
+    /// parser change, before its first batch: it signals `entered` there and
+    /// waits for `release`. Lets a test see what goes on beside a reparse.
+    /// Armed for one domain and consumed by it, and compiled out of a
+    /// released binary like the seams above.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_reparse_until(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let gate = RoomScreenGate {
+            entered: std::sync::Arc::new(tokio::sync::Notify::new()),
+            release: std::sync::Arc::new(tokio::sync::Notify::new()),
+        };
+        let handles = (gate.entered.clone(), gate.release.clone());
+        *self.hold_next_reparse.lock().unwrap() = Some(gate);
+        handles
+    }
+
     /// The per-path write lock of `abs`, the one every file write takes, so
     /// an integration test can hold it from outside and line writers up
     /// behind it in a known order (the lock is fair: first come, first
@@ -3688,6 +3734,19 @@ impl Engine {
         #[cfg(any(test, feature = "testing"))]
         {
             let gate = self.hold_next_apply.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
+    }
+
+    /// The gate above, consuming the arming; returns at once when none is
+    /// armed. Does nothing at all outside a test build.
+    pub(crate) async fn take_reparse_hold(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let gate = self.hold_next_reparse.lock().unwrap().take();
             if let Some(gate) = gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
@@ -9816,6 +9875,7 @@ impl Engine {
         self.coedit_save_failures.forget(name);
         self.team_record_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
+        self.reparse_waits.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.digest_memories.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);

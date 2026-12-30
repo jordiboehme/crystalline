@@ -581,7 +581,14 @@ describe("a list that was empty and then could not be read", () => {
     expect(
       await screen.findByRole("alert", {}, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/^There is nothing to move/)).toBeNull();
+    // Each request of the page fails for itself, so the first error can show
+    // a moment before this one's text goes.
+    await waitFor(
+      () => {
+        expect(screen.queryByText(/^There is nothing to move/)).toBeNull();
+      },
+      { timeout: 4000 },
+    );
     focusManager.setFocused(undefined);
   }, 15000);
 });

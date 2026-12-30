@@ -27,10 +27,10 @@ use crate::yaml::YamlValue;
 /// **Bump it in the same change whenever the parser starts extracting
 /// something different from the same text.** The index records the
 /// generation each domain was last parsed with, and a sync that finds an
-/// older one reparses every engram of that domain once - a file domain from
-/// its files, a virtual domain from the content the database stores -
-/// without rewriting a byte of either, and then records this value. Without
-/// the bump, an engram nobody edits keeps the rows an older parser derived
+/// older one compares every engram of that domain once with what this parser
+/// reads - from its file, or in a virtual domain from the content the
+/// database stores - without changing a byte of either, rewrites the rows
+/// that differ and then records this value. Without the bump, an engram nobody edits keeps the rows an older parser derived
 /// until its next write.
 ///
 /// - 0: every index before the generation was recorded.

@@ -125,6 +125,7 @@ macro_rules! read_store_methods {
             fn engrams_referencing_domains(&self, spellings: &[String]) -> Result<Vec<(String, String)>>;
             fn spelled_references(&self, domain: DomainId, spellings: &[String]) -> Result<Vec<SpelledRef>>;
             fn file_stamps(&self, domain: DomainId) -> Result<HashMap<String, FileStamp>>;
+            fn engram_paths(&self, domain: DomainId) -> Result<Vec<(EngramId, String)>>;
             fn engram_rows_under_reflections(&self, domain: DomainId, limit: usize) -> Result<Vec<String>>;
             fn has_engram_rows(&self, domain: DomainId) -> Result<bool>;
             fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool>;
@@ -133,6 +134,8 @@ macro_rules! read_store_methods {
             fn cited_engrams(&self, domain: DomainId, permalinks: &[String]) -> Result<Vec<CitedEngram>>;
             fn engram_content(&self, domain: DomainId, path: &str) -> Result<Option<String>>;
             fn all_engram_contents(&self, domain: DomainId) -> Result<Vec<StoredEngram>>;
+            fn derived_rows(&self, domain: DomainId, paths: &[String]) -> Result<Vec<DerivedRow>>;
+            fn reflection_chunks(&self, domain: DomainId, path: &str) -> Result<Vec<NewReflectionChunk>>;
             fn lookup_id(&self, domain: &str, permalink: &str) -> Result<Option<EngramId>>;
             fn find_engram(&self, domain: &str, key: &str) -> Result<Option<EngramDescriptor>>;
             fn find_engram_any(&self, key: &str) -> Result<Vec<EngramDescriptor>>;
@@ -255,6 +258,7 @@ mod locked {
 pub struct CountingReader {
     inner: Arc<dyn ReadStore>,
     calls: std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>,
+    fails: std::sync::Mutex<Option<&'static str>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -263,6 +267,7 @@ impl CountingReader {
         CountingReader {
             inner,
             calls: std::sync::Mutex::default(),
+            fails: std::sync::Mutex::default(),
         }
     }
 
@@ -270,6 +275,19 @@ impl CountingReader {
     /// called left out.
     pub fn take(&self) -> std::collections::BTreeMap<&'static str, usize> {
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    /// Let the next call of `method` fail.
+    pub fn fail_next(&self, method: &'static str) {
+        *self.fails.lock().unwrap() = Some(method);
+    }
+
+    fn fails(&self, method: &'static str) -> bool {
+        self.fails
+            .lock()
+            .unwrap()
+            .take_if(|m| *m == method)
+            .is_some()
     }
 
     fn note(&self, method: &'static str) {
@@ -281,6 +299,9 @@ impl CountingReader {
 macro_rules! counted_call {
     ($self:ident, $name:ident, ($($arg:ident),*)) => {{
         $self.note(stringify!($name));
+        if $self.fails(stringify!($name)) {
+            return Err(crate::IndexError::db("a test let this read fail"));
+        }
         $self.inner.$name($($arg),*).await
     }};
 }

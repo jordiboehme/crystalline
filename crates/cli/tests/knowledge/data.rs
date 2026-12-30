@@ -2779,3 +2779,192 @@ fn a_sync_without_a_daemon_reparses_a_virtual_domain() {
     let row = rows.iter().find(|r| r.permalink == "wrapped").unwrap();
     assert_eq!(row.sha256, stored.1);
 }
+
+/// A sync without a daemon walks every file domain before it compares the
+/// first one after a parser change. Both streams go into one file, so the
+/// order of the lines is the order of the work.
+#[test]
+fn a_sync_without_a_daemon_walks_every_domain_before_it_reparses_one() {
+    use crystalline_index::{ReadStore, Store, TursoStore};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    let db = work.path().join("state/index.db");
+    let mut domains = "domains:\n".to_string();
+    for name in ["one", "two"] {
+        let root = work.path().join(name);
+        write(
+            &root,
+            "note.md",
+            "---\ntype: engram\ntitle: Note\npermalink: note\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\nA note.\n",
+        );
+        domains += &format!("  {name}:\n    path: '{}'\n", root.display());
+    }
+    std::fs::write(&config, domains).unwrap();
+    // Runs a sync and answers what it said, both streams in one.
+    let sync = || {
+        let said = work.path().join("said.txt");
+        let file = std::fs::File::create(&said).unwrap();
+        let status = crate::common::crystalline_std()
+            .arg("sync")
+            .arg("--config")
+            .arg(&config)
+            .arg("--db")
+            .arg(&db)
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let text = std::fs::read_to_string(&said).unwrap();
+        assert!(status.success(), "{text}");
+        text
+    };
+    sync();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let store = TursoStore::open(&db).await.unwrap();
+        for name in ["one", "two"] {
+            let domain = store.domain_id(name).await.unwrap().unwrap();
+            store.set_parse_generation(domain, 0).await.unwrap();
+        }
+    });
+
+    let text = sync();
+    let at = |line: &str| {
+        text.find(line)
+            .unwrap_or_else(|| panic!("`{line}` is missing: {text}"))
+    };
+    assert!(
+        at("syncing two") < at("of 'one' after a parser change"),
+        "{text}"
+    );
+    assert!(
+        at("of 'one' after a parser change") < at("of 'two' after a parser change"),
+        "{text}"
+    );
+}
+
+/// Without a daemon too, a domain whose walk ends in an error fails the sync,
+/// and the ones walked before it and the virtual ones are reparsed all the
+/// same.
+#[test]
+fn a_failed_walk_without_a_daemon_leaves_the_others_their_reparse() {
+    use crystalline_core::PARSE_GENERATION;
+    use crystalline_index::{DomainKind, ReadStore, Store, TursoStore};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    let db = work.path().join("state/index.db");
+    let note = "---\ntype: engram\ntitle: Note\npermalink: note\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\nA note.\n";
+    write(&work.path().join("one"), "note.md", note);
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  one:\n    path: '{}'\n  two:\n    path: '{}'\n  va:\n    virtual: true\n",
+            work.path().join("one").display(),
+            work.path().join("gone").display()
+        ),
+    )
+    .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let root = work.path().join("one").display().to_string();
+    rt.block_on(async {
+        let store = TursoStore::open(&db).await.unwrap();
+        for (name, root, kind) in [
+            ("one", Some(root.as_str()), DomainKind::File),
+            ("va", None, DomainKind::Virtual),
+        ] {
+            let domain = store.upsert_domain(name, root, kind).await.unwrap();
+            store.set_parse_generation(domain, 0).await.unwrap();
+        }
+    });
+
+    let out = crate::common::crystalline_std()
+        .args(["sync", "--config"])
+        .arg(&config)
+        .arg("--db")
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+
+    rt.block_on(async {
+        let store = TursoStore::open(&db).await.unwrap();
+        for name in ["one", "va"] {
+            let domain = store.domain_id(name).await.unwrap().unwrap();
+            assert_eq!(
+                store.parse_generation(domain).await.unwrap(),
+                PARSE_GENERATION,
+                "{name}: {out:?}"
+            );
+        }
+    });
+}
+
+/// An engram of a virtual domain the index refused after a parser change fails
+/// a sync without a daemon, as it does through one, and `--json` names it.
+#[test]
+fn a_refused_virtual_engram_fails_a_sync_without_a_daemon() {
+    use crystalline_core::parse_engram;
+    use crystalline_index::{DomainKind, EngramRecord, FileStamp, Store, TursoStore};
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    std::fs::write(&config, "domains:\n  va:\n    virtual: true\n").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for json in [false, true] {
+        let db = work.path().join(format!("state-{json}/index.db"));
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        // Both texts claim the permalink `note`; the second row has another.
+        rt.block_on(async {
+            let store = TursoStore::open(&db).await.unwrap();
+            let domain = store
+                .upsert_domain("va", None, DomainKind::Virtual)
+                .await
+                .unwrap();
+            let text = "---\ntype: engram\ntitle: Note\npermalink: note\ntags:\n  - t\nstatus: current\nrecorded_at: 2026-01-01\n---\n\nA note.\n";
+            for (path, permalink) in [("a.md", "note"), ("b.md", "other")] {
+                let stamp = FileStamp {
+                    mtime: 1_700_000_000,
+                    size: text.len() as u64,
+                    sha256: path.to_string(),
+                };
+                let mut record =
+                    EngramRecord::from_engram(&parse_engram(text).unwrap(), path, stamp);
+                record.permalink = permalink.to_string();
+                record.content = text.to_string();
+                store.upsert_engram(domain, &record).await.unwrap();
+            }
+            store.set_parse_generation(domain, 0).await.unwrap();
+        });
+
+        let mut cmd = crate::common::crystalline_std();
+        cmd.args(["sync", "--config"])
+            .arg(&config)
+            .arg("--db")
+            .arg(&db);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stdout.clone()).unwrap();
+        if json {
+            let reports: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(reports[0]["domain"], "va", "{reports}");
+            assert_eq!(reports[0]["failed"][0][0], "b.md", "{reports}");
+        } else {
+            assert!(said.contains("failed: b.md"), "{out:?}");
+        }
+    }
+}

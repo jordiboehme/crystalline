@@ -1907,8 +1907,15 @@ describe("an empty review that then could not be read", () => {
     expect(
       await screen.findByRole("alert", {}, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(screen.queryByText("The queue is empty.")).toBeNull();
-    expect(screen.queryByText("Nobody is waiting.")).toBeNull();
+    // Each request of the page fails for itself, so the first error can show
+    // a moment before this one's text goes.
+    await waitFor(
+      () => {
+        expect(screen.queryByText("The queue is empty.")).toBeNull();
+        expect(screen.queryByText("Nobody is waiting.")).toBeNull();
+      },
+      { timeout: 4000 },
+    );
     focusManager.setFocused(undefined);
   }, 15000);
 });

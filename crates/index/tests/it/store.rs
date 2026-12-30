@@ -6500,8 +6500,8 @@ parity!(
 /// same byte order.
 ///
 /// `domain_names` exists so the serving screen - which asks on every read which
-/// domains the index holds - does not pay for `domain_stats`' six correlated
-/// counting scans per domain to learn a name. Two answers for one question is
+/// domains the index holds - does not pay for `domain_stats`' counts
+/// over every table to learn a name. Two answers for one question is
 /// how they drift, so this pins them together; the mixed case is here because a
 /// Postgres locale collation would order the two differently without the
 /// explicit `COLLATE "C"`.
@@ -6537,6 +6537,111 @@ async fn names_and_stats_describe_the_same_domains(store: &dyn Store) {
 parity!(
     domain_names_matches_domain_stats,
     names_and_stats_describe_the_same_domains
+);
+
+/// Every domain gets its own counts, whatever the others hold: resolved and
+/// unresolved references apart, a domain without an engram with zeros, and a
+/// draft with children of every kind counted nowhere.
+async fn every_domain_is_counted_alone(store: &dyn Store) {
+    let sync = async |name: &str, files: &[(&str, String)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            write(dir.path(), path, text);
+        }
+        sync_domain(store, name, dir.path()).await.unwrap();
+        store.domain_id(name).await.unwrap().unwrap()
+    };
+    let one = sync(
+        "one",
+        &[
+            (
+                "a.md",
+                engram(
+                    "A",
+                    "a",
+                    "engram",
+                    "",
+                    "- [fact] first\n- [fact] second\n- relates_to [[b]]\n- relates_to [[gone]]\n\nSee [[b]] and [[lost]].\n",
+                ),
+            ),
+            ("b.md", engram("B", "b", "engram", "", "- [fact] third\n")),
+        ],
+    )
+    .await;
+    store
+        .upsert_domain("empty", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    sync(
+        "two",
+        &[(
+            "c.md",
+            engram("C", "c", "engram", "", "- needs [[nobody]]\n\nplain\n"),
+        )],
+    )
+    .await;
+    // Only a draft: no base row, so nothing to count.
+    let drafts = store
+        .upsert_domain("drafts", None, DomainKind::Virtual)
+        .await
+        .unwrap();
+    for domain in [one, drafts] {
+        let text = engram(
+            "Draft",
+            "draft",
+            "engram",
+            "",
+            "- [fact] mine\n- relates_to [[a]]\n- relates_to [[away]]\n\nSee [[a]] and [[away]].\n",
+        );
+        let record = EngramRecord::from_engram(
+            &crystalline_core::parse_engram(&text).unwrap(),
+            "draft.md",
+            FileStamp {
+                mtime: 0,
+                size: 0,
+                sha256: "draft".to_string(),
+            },
+        );
+        store
+            .upsert_overlay(domain, "alice", &record)
+            .await
+            .unwrap();
+        store.resolve_pending_relations(domain).await.unwrap();
+        store.resolve_pending_links(domain).await.unwrap();
+    }
+
+    let counted: Vec<(String, [i64; 6])> = store
+        .domain_stats()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| {
+            (
+                s.name,
+                [
+                    s.engrams,
+                    s.observations,
+                    s.relations,
+                    s.unresolved_relations,
+                    s.links,
+                    s.unresolved_links,
+                ],
+            )
+        })
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            ("one".to_string(), [2, 3, 2, 1, 2, 1]),
+            ("empty".to_string(), [0; 6]),
+            ("two".to_string(), [1, 0, 1, 1, 0, 0]),
+            ("drafts".to_string(), [0; 6]),
+        ]
+    );
+}
+parity!(
+    domain_stats_count_every_domain_alone,
+    every_domain_is_counted_alone
 );
 
 /// A domain has a MANIFEST when its shared rows hold one: a domain without it
@@ -13023,7 +13128,7 @@ parity!(
 /// scan would never know. Every such statement that feeds a base-facing answer
 /// has been given a join onto `engram` for exactly that reason, which is what
 /// puts it back inside this census (the graph frontier in both `search.rs`,
-/// `domain_stats`' four edge counts, and `vocabulary`'s unscoped branches and
+/// `domain_stats`' edge counts, and `vocabulary`'s unscoped branches and
 /// its relation-type scan). The behavioural counterpart is
 /// `a_draft_never_reaches_a_base_count_or_the_base_graph`, which gives a draft
 /// child rows of every kind and then asks those surfaces; a new statement over
@@ -13048,9 +13153,9 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
         census.failures.join("\n")
     );
     assert_eq!(
-        census.sites, 194,
+        census.sites, 196,
         "the engram statement census moved; every new one needs a predicate or a waiver. \
-         79 per backend in mod.rs (`HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, is the newest, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
+         81 in turso's mod.rs and 79 in postgres', whose `DOMAIN_STATS_SQL` counts the unresolved references beside all of them (`ENGRAM_PATHS_SQL`, the ids and paths the reparse goes through, is the newest, on the base rows; before it the engram read of `DERIVED_ROWS_SQL`, what the reparse compares, on the base rows; before it `HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
          `ENGRAM_ROWS_UNDER_REFLECTIONS_SQL` and `HAS_ENGRAM_ROWS_SQL`, are the newest, \
          both on the base rows; before them the `LIMIT 1` probe of `folder_holds_other`, \
          on the base rows; before it the path listing of `overlay_paths`, on \
@@ -13179,6 +13284,8 @@ const ACTOR_PREDICATES: &[&str] = &[
     "actor = $",
     "actor=$",
     "actor=excluded",
+    // The postgres upsert probe, which keeps the actor from the index choice.
+    "actor || '' = $",
     // The overlay counts ask for every actor but the base one, which is as
     // much a statement about whose rows it means as the base predicate is.
     "actor <> ''",
@@ -13703,6 +13810,170 @@ async fn hybrid_search_blends_its_two_signals(store: &dyn Store) {
 parity!(
     hybrid_search_blends_its_two_signals_on_both_backends,
     hybrid_search_blends_its_two_signals
+);
+
+/// One engram of a salience ranking case: its title, its salience, how often
+/// its body says "zebra", and its cosine to the query vector (`None` stores a
+/// vector at a right angle, which the semantic half never finds).
+struct SalienceCase {
+    title: String,
+    salience: Option<u8>,
+    zebras: usize,
+    cosine: Option<f32>,
+}
+
+impl SalienceCase {
+    fn new(title: &str, salience: Option<u8>, zebras: usize, cosine: Option<f32>) -> Self {
+        SalienceCase {
+            title: title.to_string(),
+            salience,
+            zebras,
+            cosine,
+        }
+    }
+}
+
+/// Hybrid search for "zebra" over `cases` with the default salience weight and
+/// the default similarity floor: the titles and scores of the first ten hits,
+/// and the total.
+async fn salience_ranking(
+    store: &dyn Store,
+    cases: &[SalienceCase],
+) -> (Vec<(String, f64)>, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for case in cases {
+        let permalink = case.title.to_lowercase();
+        let salience = case
+            .salience
+            .map(|s| format!("salience: {s}\n"))
+            .unwrap_or_default();
+        let body = format!("words {}", vec!["zebra"; case.zebras].join(" "));
+        write(
+            root,
+            &format!("{permalink}.md"),
+            &engram(&case.title, &permalink, "engram", &salience, &body),
+        );
+    }
+    sync_domain(store, "d", root).await.unwrap();
+
+    let jobs = store
+        .chunks_needing_embedding("fake", None, 100, None)
+        .await
+        .unwrap();
+    let batch: Vec<EmbeddingRow> = jobs
+        .iter()
+        .map(|job| {
+            let case = cases
+                .iter()
+                .find(|c| job.text.contains(&c.title))
+                .expect("every chunk names its engram");
+            let mut embedding = vec![0f32; 8];
+            match case.cosine {
+                Some(cos) => {
+                    embedding[0] = cos;
+                    embedding[1] = (1.0 - cos * cos).sqrt();
+                }
+                None => embedding[2] = 1.0,
+            }
+            EmbeddingRow {
+                chunk_id: job.chunk_id,
+                embedding,
+                dims: 8,
+            }
+        })
+        .collect();
+    assert_eq!(batch.len(), cases.len(), "one chunk per engram: {jobs:?}");
+    store.store_embeddings(&batch, "fake").await.unwrap();
+
+    let mut query_vector = vec![0f32; 8];
+    query_vector[0] = 1.0;
+    let page = store
+        .search(&SearchQuery {
+            text: Some("zebra".into()),
+            mode: SearchMode::Hybrid,
+            query_embedding: Some(query_vector),
+            active_model: Some("fake".into()),
+            limit: 10,
+            page: 1,
+            ..SearchQuery::default()
+        })
+        .await
+        .unwrap();
+    let hits = page.items.into_iter().map(|h| (h.title, h.score)).collect();
+    (hits, page.total)
+}
+
+/// Each `(title, score)` of `want`, in order, is what `got` starts with.
+fn assert_ranked(got: &[(String, f64)], want: &[(&str, f64)]) {
+    for (i, (title, score)) in want.iter().enumerate() {
+        assert_eq!(got[i].0, *title, "{got:?}");
+        assert!(
+            (got[i].1 - score).abs() < 1e-4,
+            "{title} scores {}, not {score}: {got:?}",
+            got[i].1
+        );
+    }
+}
+
+/// The lexical half finds nothing, and one engram leads clearly by meaning
+/// (cosine 0.897, no salience) over twelve weaker ones (0.825 and below) with
+/// salience 8. The lead decides: 0.897 * 0.85 = 0.7625 against
+/// 0.825 * 0.85 + 0.12 * 0.85 * 0.22 = 0.7237. With the whole prior on top the
+/// second one reached 0.821 and the first was not on the page at all.
+async fn salience_does_not_outrank_a_clear_semantic_lead(store: &dyn Store) {
+    let mut cases = vec![SalienceCase::new("Meaning", None, 0, Some(0.897))];
+    for i in 0..12u8 {
+        cases.push(SalienceCase::new(
+            &format!("Salient{}", char::from(b'A' + i)),
+            Some(8),
+            0,
+            Some(0.825 - 0.003 * f32::from(i)),
+        ));
+    }
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 13, "salience never filters: {got:?}");
+    assert_ranked(&got, &[("Meaning", 0.76245), ("SalientA", 0.72369)]);
+}
+parity!(
+    salience_does_not_outrank_a_clear_semantic_lead_on_both_backends,
+    salience_does_not_outrank_a_clear_semantic_lead
+);
+
+/// Between two hits only the semantic half found, at nearly the same cosine,
+/// salience still decides: 0.875 * 0.85 + 0.12 * 0.85 * 0.22 = 0.7662 against
+/// 0.880 * 0.85 = 0.7480.
+async fn salience_decides_between_near_equal_semantic_hits(store: &dyn Store) {
+    let cases = [
+        SalienceCase::new("Plain", None, 0, Some(0.880)),
+        SalienceCase::new("Salient", Some(8), 0, Some(0.875)),
+    ];
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 2);
+    assert_ranked(&got, &[("Salient", 0.76619), ("Plain", 0.748)]);
+}
+parity!(
+    salience_decides_between_near_equal_semantic_hits_on_both_backends,
+    salience_decides_between_near_equal_semantic_hits
+);
+
+/// A hit the lexical half found keeps the whole prior, with a semantic hit
+/// beside it or without one. `Lexical`: 0.85 + 0.15 = 1.0. `Both`: "zebra" 4
+/// of 5 times and cosine 0.80, 0.4 * 0.8 + 0.6 * 0.8 + 0.15 = 0.95. `Plain`:
+/// 0.85.
+async fn salience_lifts_a_lexical_hit_in_full(store: &dyn Store) {
+    let cases = [
+        SalienceCase::new("Plain", None, 5, None),
+        SalienceCase::new("Lexical", Some(10), 5, None),
+        SalienceCase::new("Both", Some(10), 4, Some(0.80)),
+    ];
+    let (got, total) = salience_ranking(store, &cases).await;
+    assert_eq!(total, 3);
+    assert_ranked(&got, &[("Lexical", 1.0), ("Both", 0.95), ("Plain", 0.85)]);
+}
+parity!(
+    salience_lifts_a_lexical_hit_in_full_on_both_backends,
+    salience_lifts_a_lexical_hit_in_full
 );
 
 /// A host lock records the instance's name as its label: the first instance
