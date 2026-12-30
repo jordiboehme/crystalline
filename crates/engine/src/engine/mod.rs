@@ -2919,6 +2919,7 @@ impl Engine {
         provider: Option<Arc<dyn EmbeddingProvider>>,
         config_path: Option<PathBuf>,
     ) -> Engine {
+        take_acceleration(&config);
         let model_id = configured_model_id(config.embeddings.as_ref());
         let provider_name = configured_provider(&config);
         let chunk_params = ChunkParams::for_model(model_id.clone());
@@ -5315,6 +5316,7 @@ impl Engine {
         self.persisted = Some(persisted);
         let effective = self.effective_of(&self.file_config.read().unwrap())?;
         self.skills_serve = effective.skills_serve();
+        take_acceleration(&effective);
         *self.config.write().unwrap() = effective;
         Ok(self)
     }
@@ -5331,6 +5333,7 @@ impl Engine {
             self.overlay.apply(&file)
         });
         self.skills_serve = effective.skills_serve();
+        take_acceleration(&effective);
         *self.config.write().unwrap() = effective;
     }
 
@@ -11768,6 +11771,13 @@ pub async fn open_standalone_with_store(
     Ok(engine)
 }
 
+/// Takes `embeddings.acceleration` for the process. The engine calls it while
+/// it is built, once for each layer of the configuration, so a change of the
+/// setting on a running engine waits for the next start.
+fn take_acceleration(config: &GlobalConfig) {
+    crystalline_index::device::set_acceleration_setting(config.acceleration_off());
+}
+
 /// The name of the configured embedding provider, `local` without a block.
 fn configured_provider(config: &GlobalConfig) -> String {
     config
@@ -11792,6 +11802,7 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             });
     match provider_from_config(&ecfg).await {
         Ok(p) => Some(Arc::from(p)),

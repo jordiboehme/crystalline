@@ -587,6 +587,7 @@ mod tests {
             region: Some("us-west-2".to_string()),
             dimensions,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }
     }
 

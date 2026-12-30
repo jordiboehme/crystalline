@@ -162,6 +162,13 @@ pub struct GlobalConfig {
 }
 
 impl GlobalConfig {
+    /// Whether `embeddings.acceleration` is `off`.
+    pub fn acceleration_off(&self) -> bool {
+        self.embeddings
+            .as_ref()
+            .is_some_and(|e| e.acceleration == Acceleration::Off)
+    }
+
     /// Whether the served content API is read-only, from `service.read_only`.
     /// Absent config or an absent key means read-write (false). This is the
     /// config layer of the effective mode; an explicit `--read-only` flag on
@@ -1929,45 +1936,123 @@ pub enum ResponseFormat {
 /// The output dimensions a `bedrock` embeddings provider accepts.
 pub const BEDROCK_DIMENSIONS: [usize; 4] = [256, 512, 1024, 1536];
 
+/// The `embeddings.acceleration` value: whether the local models may run on
+/// a graphics card or through the GPU add-on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Acceleration {
+    /// What the machine can do.
+    #[default]
+    Auto,
+    /// The CPU and the built-in engine only, and no GPU add-on.
+    Off,
+}
+
+impl Acceleration {
+    /// The value of this text, or `None` for any other text.
+    pub fn parse(text: &str) -> Option<Acceleration> {
+        match text.trim() {
+            "auto" => Some(Acceleration::Auto),
+            "off" => Some(Acceleration::Off),
+            _ => None,
+        }
+    }
+
+    /// The value as the configuration writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Acceleration::Auto => "auto",
+            Acceleration::Off => "off",
+        }
+    }
+
+    fn is_auto(&self) -> bool {
+        *self == Acceleration::Auto
+    }
+}
+
 /// Embedding provider configuration.
 ///
 /// A `bedrock` provider is checked when the config loads: its `model` must be
 /// set and its `dimensions`, when set, must be one of [`BEDROCK_DIMENSIONS`].
 /// The Region is not checked here, because a load never reads the environment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "EmbeddingsConfigRaw")]
+#[serde(try_from = "EmbeddingsConfigRaw", into = "EmbeddingsConfigOut")]
 pub struct EmbeddingsConfig {
     /// The provider name, for example `local`, `openai-compatible` or `bedrock`.
+    /// A block without it means `local`.
     pub provider: String,
-    /// The model identifier.
+    /// The model identifier. Empty means the local provider's default model.
     pub model: String,
     /// The endpoint for a remote provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     /// The environment variable holding the API key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
     /// The AWS Region of the Bedrock endpoint. Absent means the AWS chain
     /// decides (`AWS_REGION`, then the profile).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     /// The output dimension. For `bedrock` one of 256, 512, 1024 or 1536,
     /// default 1024. The other providers ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<usize>,
     /// The most provider calls a minute the background embedding pass may
     /// make on this instance. Absent means no cap, except for `bedrock`, where
     /// absent means 30. Search queries never count against it. Each instance
     /// keeps its own count, so on several pods that share one database the
     /// account sees up to this many calls a minute from every pod.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_requests_per_minute: Option<u32>,
+    /// Whether the local models may use a GPU. Both of them follow it, also
+    /// while the embedding provider is a remote one. Written only when `off`.
+    pub acceleration: Acceleration,
+}
+
+/// The shape `EmbeddingsConfig` is written in.
+///
+/// A block that names no model says nothing about the provider, so `local`
+/// is left out of it. A configuration document merges over `config.yaml` key
+/// by key, and a `provider: local` written beside one other key would replace
+/// the provider of that file.
+#[derive(Serialize)]
+struct EmbeddingsConfigOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key_env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background_requests_per_minute: Option<u32>,
+    #[serde(skip_serializing_if = "Acceleration::is_auto")]
+    acceleration: Acceleration,
+}
+
+impl From<EmbeddingsConfig> for EmbeddingsConfigOut {
+    fn from(c: EmbeddingsConfig) -> EmbeddingsConfigOut {
+        let says_nothing = c.model.is_empty() && c.provider == default_embeddings_provider();
+        EmbeddingsConfigOut {
+            provider: (!says_nothing).then_some(c.provider),
+            model: c.model,
+            endpoint: c.endpoint,
+            api_key_env: c.api_key_env,
+            region: c.region,
+            dimensions: c.dimensions,
+            background_requests_per_minute: c.background_requests_per_minute,
+            acceleration: c.acceleration,
+        }
+    }
 }
 
 /// The shape `EmbeddingsConfig` is read in, before its checks run.
 #[derive(Deserialize)]
 struct EmbeddingsConfigRaw {
+    #[serde(default = "default_embeddings_provider")]
     provider: String,
+    #[serde(default)]
     model: String,
     #[serde(default)]
     endpoint: Option<String>,
@@ -1980,6 +2065,13 @@ struct EmbeddingsConfigRaw {
     /// Read as any value, so a wrong one gets a message that names the key.
     #[serde(default)]
     background_requests_per_minute: Option<serde_json::Value>,
+    /// Read as any value, for the same reason.
+    #[serde(default)]
+    acceleration: Option<serde_json::Value>,
+}
+
+fn default_embeddings_provider() -> String {
+    "local".to_string()
 }
 
 impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
@@ -2000,6 +2092,15 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
                     })?,
             ),
         };
+        let acceleration = match raw.acceleration {
+            None | Some(serde_json::Value::Null) => Acceleration::Auto,
+            Some(value) => value
+                .as_str()
+                .and_then(Acceleration::parse)
+                .ok_or_else(|| {
+                    format!("embeddings.acceleration must be auto or off, got {value}")
+                })?,
+        };
         let config = EmbeddingsConfig {
             provider: raw.provider,
             model: raw.model,
@@ -2008,6 +2109,7 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
             region: raw.region,
             dimensions: raw.dimensions,
             background_requests_per_minute,
+            acceleration,
         };
         config.check()?;
         Ok(config)
@@ -4063,6 +4165,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert!(block("bedrock", "us.cohere.embed-v4:0").check().is_ok());
         let msg = block("bedrock", " ").check().unwrap_err();
@@ -4552,5 +4655,54 @@ mod tests {
         assert!(!names_package_local_cache(std::path::Path::new(
             r"D:\u\AppData\Roaming"
         )));
+    }
+
+    #[test]
+    fn an_embeddings_block_with_only_acceleration_parses() {
+        // Unquoted, as a person writes it.
+        let cfg: GlobalConfig =
+            serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap();
+        assert!(cfg.acceleration_off());
+        let block = cfg.embeddings.as_ref().unwrap();
+        assert_eq!(block.provider, "local");
+        assert_eq!(block.model, "");
+        assert_eq!(block.acceleration, Acceleration::Off);
+        // What is written reads back the same.
+        let written = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert_eq!(written, "domains: {}\nembeddings:\n  acceleration: off\n");
+        let read: GlobalConfig = serde_yaml_ng::from_str(&written).unwrap();
+        assert_eq!(read, cfg);
+        assert!(!GlobalConfig::default().acceleration_off());
+    }
+
+    #[test]
+    fn a_config_without_the_key_writes_none_back() {
+        for yaml in [
+            "embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n",
+            "embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n  acceleration: auto\n",
+        ] {
+            let cfg: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(
+                cfg.embeddings.as_ref().unwrap().acceleration,
+                Acceleration::Auto
+            );
+            let written = serde_yaml_ng::to_string(&cfg).unwrap();
+            assert!(!written.contains("acceleration"), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_acceleration_value_names_the_key() {
+        for value in ["fast", "3", "true", "[]"] {
+            let msg = serde_yaml_ng::from_str::<GlobalConfig>(&format!(
+                "embeddings:\n  acceleration: {value}\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                msg.contains("embeddings.acceleration must be auto or off"),
+                "{value}: {msg}"
+            );
+        }
     }
 }

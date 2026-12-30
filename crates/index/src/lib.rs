@@ -40,14 +40,16 @@ pub mod turso;
 pub mod vocab;
 
 pub use alias::AliasMap;
-pub use device::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport};
+pub use device::{
+    ACCELERATION_ENV, CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, Engine, OffBy,
+};
 pub use embed::{
     Architecture, ChunkParams, EMBED_PAGE_SIZE, EmbedErrorKind, EmbedReport, EmbeddingProvider,
-    LocalModel, ModelDownload, SnapshotChoice, cached_model_dirs, choose_snapshot, chunk_engram,
-    chunk_reflection, configured_model_id, download_local_model, hub_dir_name, local_model,
-    lookup_local_model, older_snapshot_warning, order_jobs_for_batching, provider_from_config,
-    prune_model_cache, remove_stale_model_lock_dirs, retire_older_snapshots, run_embedding_pass,
-    run_embedding_pass_with_page, stale_model_lock_dirs, update_local_model,
+    LocalModel, ModelDownload, OnnxFile, SnapshotChoice, cached_model_dirs, choose_snapshot,
+    chunk_engram, chunk_reflection, configured_model_id, download_local_model, hub_dir_name,
+    local_model, lookup_local_model, older_snapshot_warning, order_jobs_for_batching,
+    provider_from_config, prune_model_cache, remove_stale_model_lock_dirs, retire_older_snapshots,
+    run_embedding_pass, run_embedding_pass_with_page, stale_model_lock_dirs, update_local_model,
 };
 /// The size of the write pool, for the tests that fill it.
 #[cfg(feature = "postgres")]

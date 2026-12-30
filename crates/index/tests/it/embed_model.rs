@@ -50,6 +50,7 @@ fn local_config() -> EmbeddingsConfig {
         region: None,
         dimensions: None,
         background_requests_per_minute: None,
+        acceleration: Default::default(),
     }
 }
 
@@ -238,7 +239,8 @@ async fn a_german_statement_is_closer_to_its_english_twin_than_to_an_unrelated_o
 /// activation lands at cosine 0.78 to 0.88 and never trips a shape error, so
 /// this is the only thing that proves the vectors are right. One text per
 /// call first (no padding can differ), then the five as one padded batch,
-/// which is the pad-id and mask check.
+/// which is the pad-id and mask check. The fixture's long texts and its batch
+/// of mixed lengths follow, against vectors of ONNX Runtime 1.32.
 #[tokio::test]
 #[ignore = "downloads the real granite model"]
 async fn the_vendored_modernbert_reproduces_the_onnx_reference_vectors() {
@@ -247,6 +249,8 @@ async fn the_vendored_modernbert_reproduces_the_onnx_reference_vectors() {
     struct Fixture {
         tolerance: Tolerance,
         items: Vec<Item>,
+        long_items: Vec<Item>,
+        padded_batch: Vec<Item>,
     }
     #[derive(serde::Deserialize)]
     struct Tolerance {
@@ -307,6 +311,28 @@ async fn the_vendored_modernbert_reproduces_the_onnx_reference_vectors() {
             "{}: the padded batch differs from the single call by {diff}",
             item.label
         );
+    }
+
+    let calls = fixture
+        .long_items
+        .chunks(1)
+        .chain([fixture.padded_batch.as_slice()]);
+    for call in calls {
+        let texts: Vec<String> = call.iter().map(|i| i.text.clone()).collect();
+        let vectors = provider.embed(&texts).await.unwrap();
+        for (item, v) in call.iter().zip(&vectors) {
+            let diff = v
+                .iter()
+                .zip(&item.vector)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            eprintln!("{}: max abs diff {diff:.2e}", item.label);
+            assert!(
+                diff <= fixture.tolerance.max_abs_diff,
+                "{}: max abs diff {diff}",
+                item.label
+            );
+        }
     }
 }
 

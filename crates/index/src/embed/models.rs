@@ -63,6 +63,9 @@ pub struct LocalModel {
     /// The approximate first-use download, in megabytes, for the notice and
     /// for doctor.
     pub download_mb: u64,
+    /// The same model for ONNX Runtime, at the same commit. `None` for a model
+    /// that only candle runs.
+    pub onnx: Option<OnnxFile>,
     /// The line cosine at or above which the contradiction check treats two
     /// observation lines as being about the same subject and lets the NLI
     /// model read them. Per model, because cosine distributions differ:
@@ -72,6 +75,19 @@ pub struct LocalModel {
     /// model nobody measured: V302 then does not run at all, so it cannot
     /// flood on uncalibrated cosines.
     pub line_similarity_floor: Option<f64>,
+}
+
+/// A model's file for ONNX Runtime, which the optional GPU add-on brings. It
+/// is no part of the model's own download ([`LocalModel::files`]), so nobody
+/// without the add-on gets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnnxFile {
+    /// Its path in the repository, with `/`.
+    pub path: &'static str,
+    /// The SHA-256 of its content, in lowercase hex.
+    pub sha256: &'static str,
+    /// The approximate size of the download, in megabytes.
+    pub download_mb: u64,
 }
 
 /// Every model the local provider can run. The first entry is the default.
@@ -91,6 +107,11 @@ pub const LOCAL_MODELS: [LocalModel; 2] = [
             "model.safetensors",
         ],
         download_mb: 220,
+        onnx: Some(OnnxFile {
+            path: "onnx/model.onnx",
+            sha256: "68e592b160673d30250824c1116bc6ab33f70efb22b97c9e1d7ce1e69c1c9d70",
+            download_mb: 390,
+        }),
         line_similarity_floor: Some(0.86),
     },
     LocalModel {
@@ -102,6 +123,7 @@ pub const LOCAL_MODELS: [LocalModel; 2] = [
         query_prefix: "Represent this sentence for searching relevant passages: ",
         files: &["config.json", "tokenizer.json", "model.safetensors"],
         download_mb: 130,
+        onnx: None,
         line_similarity_floor: None,
     },
 ];
@@ -424,7 +446,8 @@ fn is_loaded_snapshot(snapshot_dir: &Path) -> bool {
         .contains(&dir)
 }
 
-fn sha256_file(path: &Path) -> Option<String> {
+/// The SHA-256 of a file in lowercase hex, `None` when it cannot be read.
+pub(crate) fn sha256_file(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
@@ -936,6 +959,9 @@ mod tests {
             assert!(m.files.contains(&"model.safetensors"), "{}", m.id);
             assert!(m.files.contains(&"config.json"), "{}", m.id);
             assert!(m.files.contains(&"tokenizer.json"), "{}", m.id);
+            // Only the add-on needs it, and it is larger than all the others.
+            let onnx = m.onnx.map(|file| file.path);
+            assert!(m.files.iter().all(|f| Some(*f) != onnx), "{}", m.id);
         }
     }
 
@@ -1859,6 +1885,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&local))),
@@ -1872,6 +1899,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&remote))),

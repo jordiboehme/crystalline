@@ -2788,7 +2788,7 @@ pub async fn run(
     let contradictions_on =
         crystalline_index::nli::NliProfile::from_setting(cfg.evolve_contradictions()).is_some();
     let probed_device = (embedding_local || contradictions_on)
-        .then(crystalline_index::device::probe)
+        .then(|| probe_device(cfg))
         .flatten()
         .map(|d| d.to_string());
 
@@ -7935,6 +7935,12 @@ fn render_provision_counts(counts: &BTreeMap<String, usize>) -> String {
         .join(", ")
 }
 
+/// The device a model load on this configuration would try.
+fn probe_device(cfg: &GlobalConfig) -> Option<crystalline_index::device::DeviceReport> {
+    crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
+    crystalline_index::device::probe()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10320,6 +10326,28 @@ mod tests {
         }
     }
 
+    /// Doctor probes what a daemon on this configuration would use.
+    #[test]
+    fn the_device_probe_follows_the_acceleration_setting() {
+        if std::env::var_os(crystalline_index::device::ACCELERATION_ENV).is_some() {
+            return;
+        }
+        let cfg: GlobalConfig =
+            serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap();
+        let probed = probe_device(&cfg).map(|d| d.to_string());
+        assert_eq!(
+            crystalline_index::device::acceleration_off(),
+            Some(crystalline_index::device::OffBy::Setting)
+        );
+        if crystalline_index::device::ACCELERATION_BUILT_IN {
+            assert_eq!(
+                probed.as_deref(),
+                Some("cpu (off by embeddings.acceleration)")
+            );
+        }
+        crystalline_index::device::set_acceleration_setting(false);
+    }
+
     /// A `GlobalConfig` with `evolve.contradictions` set to `profile`.
     fn cfg_with_profile(profile: &str) -> GlobalConfig {
         GlobalConfig {
@@ -10639,6 +10667,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let summary = contradiction_summary(&cfg, None, None);
         assert_eq!(summary["line_floor_missing"], true, "{summary}");
@@ -10722,6 +10751,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 0, "embedding_model": "granite-x",
@@ -10748,6 +10778,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 1, "failing_pairs": 0, "last_error": null,
@@ -10773,6 +10804,7 @@ mod tests {
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             }),
             ..GlobalConfig::default()
         };

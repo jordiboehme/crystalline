@@ -256,6 +256,7 @@ async fn rig(settings: &Settings, store: Arc<StoreLock<dyn Store>>, db: Option<P
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }),
         ..GlobalConfig::default()
     };

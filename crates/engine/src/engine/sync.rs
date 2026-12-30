@@ -1593,6 +1593,7 @@ impl Engine {
                         region: None,
                         dimensions: None,
                         background_requests_per_minute: None,
+                        acceleration: Default::default(),
                     });
                 tokio::spawn(async move {
                     match crystalline_index::update_local_model(&ecfg).await {

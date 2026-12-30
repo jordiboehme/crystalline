@@ -26,15 +26,18 @@
 //! Each model has its own slot, so the other model keeps its device. The
 //! process remembers the failure by model name, so a later load of the same
 //! model in this process (the contradiction model after its idle drop, the
-//! embedding provider after a config change) goes straight to the CPU with
-//! the same report and never opens the GPU again.
+//! embedding provider after a config change) never opens the GPU again. It
+//! runs on the CPU and its report keeps the reason: on candle as above, or on
+//! ONNX Runtime where that is a way to run it.
 //!
-//! `CRYSTALLINE_ACCELERATION=off` forces the CPU.
+//! `CRYSTALLINE_ACCELERATION=off` forces the CPU, and so does the setting
+//! `embeddings.acceleration: off`, which is read at start.
 //!
 //! The report type is plain data and exists in every build, so status and
 //! doctor can render it without the local model stack compiled in.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The environment variable that forces the CPU when set to `off`.
 pub const ACCELERATION_ENV: &str = "CRYSTALLINE_ACCELERATION";
@@ -236,9 +239,31 @@ pub fn acceleration_off_value(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case("off"))
 }
 
-/// Whether [`ACCELERATION_ENV`] forces the CPU in this process.
-pub fn acceleration_off() -> bool {
-    acceleration_off_value(std::env::var(ACCELERATION_ENV).ok().as_deref())
+/// Whether the setting `embeddings.acceleration` is `off` in this process.
+static OFF_BY_SETTING: AtomicBool = AtomicBool::new(false);
+
+/// Takes the setting `embeddings.acceleration` for this process. Whoever
+/// reads the configuration calls it at its start, before the first model
+/// load; a later change of the setting waits for the next start.
+pub fn set_acceleration_setting(off: bool) {
+    OFF_BY_SETTING.store(off, Ordering::Relaxed);
+}
+
+/// Who switched the GPU off in this process, when somebody did: the
+/// environment first, then the setting.
+pub fn acceleration_off() -> Option<OffBy> {
+    off_by(
+        acceleration_off_value(std::env::var(ACCELERATION_ENV).ok().as_deref()),
+        OFF_BY_SETTING.load(Ordering::Relaxed),
+    )
+}
+
+fn off_by(environment: bool, setting: bool) -> Option<OffBy> {
+    if environment {
+        Some(OffBy::Environment)
+    } else {
+        setting.then_some(OffBy::Setting)
+    }
 }
 
 /// The device a model load in this process would try, without loading a
@@ -271,10 +296,16 @@ pub(crate) const EMBEDDING_MODEL: &str = "embedding model";
 #[cfg(feature = "local-embeddings")]
 pub(crate) const CONTRADICTION_MODEL: &str = "contradiction model";
 
-#[cfg(feature = "local-embeddings")]
-pub(crate) use loader::load_on_best_device;
 #[cfg(all(feature = "local-embeddings", test))]
 pub(crate) use loader::{Accelerator, load_with};
+#[cfg(feature = "local-embeddings")]
+pub(crate) use loader::{candle_candidate, load_on_best, load_on_best_device};
+/// For the models that the GPU add-on can run.
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+))]
+pub(crate) use {loader::Candidate, slot::failed_at_runtime};
 
 #[cfg(feature = "local-embeddings")]
 mod loader {
@@ -293,8 +324,8 @@ mod loader {
     pub(crate) enum Accelerator {
         /// No GPU on this platform: plain CPU.
         None,
-        /// A GPU is possible but switched off by the environment.
-        Off,
+        /// A GPU is possible but switched off.
+        Off(OffBy),
         /// A GPU could not be opened: CPU, with the reason.
         Unusable(String),
         /// This model already failed on the GPU at runtime in this process:
@@ -312,14 +343,13 @@ mod loader {
         Device(Device, DeviceKind),
     }
 
-    /// The accelerator for this process, given whether the environment
-    /// switched it off.
-    pub(super) fn accelerator(off: bool) -> Accelerator {
+    /// The accelerator for this process, given who switched it off.
+    pub(super) fn accelerator(off: Option<OffBy>) -> Accelerator {
         if !ACCELERATION_BUILT_IN {
             return Accelerator::None;
         }
-        if off {
-            return Accelerator::Off;
+        if let Some(by) = off {
+            return Accelerator::Off(by);
         }
         guarded_open(platform_accelerator)
     }
@@ -390,11 +420,25 @@ mod loader {
         fn candidate(self) -> Option<std::result::Result<(Device, DeviceKind), CpuReason>> {
             match self {
                 Accelerator::None => None,
-                Accelerator::Off => Some(Err(CpuReason::Off(OffBy::Environment))),
+                Accelerator::Off(by) => Some(Err(CpuReason::Off(by))),
                 Accelerator::Unusable(reason) => Some(Err(CpuReason::Fallback(reason))),
                 Accelerator::FailedAtRuntime(reason) => Some(Err(CpuReason::Runtime(reason))),
                 Accelerator::Device(device, kind) => Some(Ok((device, kind))),
             }
+        }
+
+        /// [`Accelerator::candidate`] for a model that `build` builds.
+        fn with_candle<'a, T>(
+            self,
+            build: &'a impl Fn(&Device) -> Result<T>,
+        ) -> Option<std::result::Result<Candidate<'a, T>, CpuReason>> {
+            Some(self.candidate()?.map(|(device, kind)| Candidate {
+                report: DeviceReport {
+                    kind,
+                    ..DeviceReport::cpu()
+                },
+                build: Box::new(move || build(&device)),
+            }))
         }
     }
 
@@ -542,11 +586,25 @@ mod loader {
         build: impl Fn(&Device) -> Result<T>,
         warm: impl Fn(&T) -> Result<()>,
     ) -> Result<(T, DeviceReport)> {
-        let accelerator = match failed_at_runtime(what) {
+        load_with(what, accelerator_for(what), build, warm)
+    }
+
+    /// The accelerator for this model, which is not opened again when the
+    /// model already failed on it.
+    fn accelerator_for(what: &str) -> Accelerator {
+        match failed_at_runtime(what) {
             Some(reason) => Accelerator::FailedAtRuntime(reason),
             None => accelerator(acceleration_off()),
-        };
-        load_with(what, accelerator, build, warm)
+        }
+    }
+
+    /// What candle can try before the CPU, for a list of [`load_on_best`]
+    /// that has other candidates too.
+    pub(crate) fn candle_candidate<'a, T>(
+        what: &str,
+        build: &'a impl Fn(&Device) -> Result<T>,
+    ) -> Option<std::result::Result<Candidate<'a, T>, CpuReason>> {
+        accelerator_for(what).with_candle(build)
     }
 
     /// [`load_on_best_device`] with the accelerator handed in: the seam the
@@ -557,19 +615,9 @@ mod loader {
         build: impl Fn(&Device) -> Result<T>,
         warm: impl Fn(&T) -> Result<()>,
     ) -> Result<(T, DeviceReport)> {
-        let build = &build;
-        let candidates = accelerator.candidate().map(|candidate| {
-            candidate.map(|(device, kind)| Candidate {
-                report: DeviceReport {
-                    kind,
-                    ..DeviceReport::cpu()
-                },
-                build: Box::new(move || build(&device)),
-            })
-        });
         load_on_best(
             what,
-            candidates.into_iter().collect(),
+            accelerator.with_candle(&build).into_iter().collect(),
             || build(&Device::Cpu),
             |model, _| warm(model),
         )
@@ -601,7 +649,7 @@ mod slot {
     static FAILED_AT_RUNTIME: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
     /// The reason `what` gave up the GPU at runtime in this process, if it did.
-    pub(super) fn failed_at_runtime(what: &str) -> Option<String> {
+    pub(crate) fn failed_at_runtime(what: &str) -> Option<String> {
         FAILED_AT_RUNTIME
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -911,6 +959,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_environment_wins_over_the_setting() {
+        assert_eq!(off_by(false, false), None);
+        assert_eq!(off_by(true, false), Some(OffBy::Environment));
+        assert_eq!(off_by(false, true), Some(OffBy::Setting));
+        assert_eq!(off_by(true, true), Some(OffBy::Environment));
+    }
+
+    #[test]
+    fn the_setting_switches_acceleration_off() {
+        // What the variable says in this run of the tests, when it says so.
+        let env = acceleration_off_value(std::env::var(ACCELERATION_ENV).ok().as_deref());
+        set_acceleration_setting(true);
+        let on = acceleration_off();
+        set_acceleration_setting(false);
+        let off = acceleration_off();
+        assert_eq!(on, off_by(env, true));
+        assert_eq!(off, off_by(env, false));
+    }
+
     #[cfg(feature = "local-embeddings")]
     mod fallback {
         use std::cell::RefCell;
@@ -1001,7 +1069,7 @@ mod tests {
         fn the_env_override_runs_on_the_cpu_without_trying_the_gpu() {
             let (_, report) = load_with(
                 "test",
-                Accelerator::Off,
+                Accelerator::Off(OffBy::Environment),
                 |_| Ok(()),
                 |_| panic!("the CPU path runs no warm-up"),
             )
@@ -1009,8 +1077,8 @@ mod tests {
             assert_eq!(report.reason, Some(CpuReason::Off(OffBy::Environment)));
             // And the switch reaches the pick on a build that has a GPU; a
             // build without one reports plain CPU either way.
-            let (off, none) = match accelerator(true) {
-                Accelerator::Off => (true, false),
+            let (off, none) = match accelerator(Some(OffBy::Setting)) {
+                Accelerator::Off(_) => (true, false),
                 Accelerator::None => (false, true),
                 _ => panic!("off must never open a GPU"),
             };
@@ -1116,8 +1184,11 @@ mod tests {
         #[test]
         fn a_non_apple_silicon_build_always_picks_the_cpu() {
             const { assert!(!ACCELERATION_BUILT_IN) };
-            assert!(matches!(accelerator(false), Accelerator::None));
-            assert!(matches!(accelerator(true), Accelerator::None));
+            assert!(matches!(accelerator(None), Accelerator::None));
+            assert!(matches!(
+                accelerator(Some(OffBy::Setting)),
+                Accelerator::None
+            ));
         }
     }
 
@@ -1125,10 +1196,13 @@ mod tests {
     /// Runtime.
     #[cfg(feature = "local-embeddings")]
     mod candidates {
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
 
         use super::super::loader::{Candidate, load_on_best};
-        use super::super::{CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, OffBy};
+        use super::super::{
+            CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, Engine, ModelSlot, OffBy,
+        };
         use super::log_lines::logged;
         use crate::error::{IndexError, Result};
 
@@ -1351,6 +1425,79 @@ mod tests {
             assert_eq!(why, "embedding error: corrupt weights");
         }
 
+        /// Two models at once would need twice the memory.
+        #[test]
+        fn a_failed_model_is_dropped_before_the_next_one_is_built() {
+            struct Model(Rc<Cell<bool>>);
+            impl Drop for Model {
+                fn drop(&mut self) {
+                    self.0.set(true);
+                }
+            }
+            let dropped = Rc::new(Cell::new(false));
+            let first = dropped.clone();
+            let second = dropped.clone();
+            let kept = Rc::new(Cell::new(false));
+            let candidates = vec![
+                Ok(Candidate {
+                    report: DeviceReport::webgpu("Card"),
+                    build: Box::new(move || Ok(Model(first))),
+                }),
+                Ok(Candidate {
+                    report: DeviceReport::onnx_cpu(),
+                    build: Box::new(move || {
+                        assert!(second.get(), "the failed model is still there");
+                        Ok(Model(kept))
+                    }),
+                }),
+            ];
+            let (_, report) = load_on_best(
+                "a model",
+                candidates,
+                || error("candle is not needed"),
+                |_, report| match report.kind {
+                    DeviceKind::Cpu => Ok(()),
+                    _ => error("wrong numbers"),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.engine, Engine::OnnxRuntime);
+        }
+
+        #[test]
+        fn a_remembered_runtime_failure_outlasts_a_failing_onnx_runtime() {
+            const WHAT: &str = "a card that failed before onnx runtime did";
+            let slot = ModelSlot::new(
+                WHAT,
+                "card",
+                DeviceReport::webgpu("Card"),
+                IndexError::Embedding,
+                || Ok("candle"),
+            );
+            slot.run(|model| match *model {
+                "card" => error("device lost"),
+                other => Ok(other),
+            })
+            .unwrap();
+
+            let mut won = None;
+            let log = logged(|| {
+                let candidates = vec![onnx_cpu(|| error("broken"))];
+                won = Some(load_on_best(WHAT, candidates, || Ok("candle"), |_, _| Ok(())).unwrap());
+            });
+            let (model, report) = won.unwrap();
+            let why = "webgpu failed at runtime: embedding error: device lost";
+            assert_eq!(model, "candle");
+            assert_eq!(report.to_string(), format!("cpu ({why})"));
+            assert_eq!(
+                log,
+                [
+                    format!("WARN {WHAT}: fallback: onnx runtime failed: embedding error: broken"),
+                    format!("INFO {WHAT}: running on cpu ({why})"),
+                ]
+            );
+        }
+
         /// The card fails after a good load: candle takes over at once, and a
         /// later load may use ONNX Runtime on the CPU but not the card.
         #[test]
@@ -1396,6 +1543,7 @@ mod tests {
         use candle_core::Device;
 
         use super::super::DeviceKind;
+        use super::super::OffBy;
         use super::super::loader::{Accelerator, load_with};
         use crate::error::IndexError;
 
@@ -1453,7 +1601,7 @@ mod tests {
             for (accelerator, fails, line) in [
                 (Accelerator::None, "", "INFO a model: running on cpu"),
                 (
-                    Accelerator::Off,
+                    Accelerator::Off(OffBy::Environment),
                     "",
                     "INFO a model: running on cpu (off by CRYSTALLINE_ACCELERATION)",
                 ),

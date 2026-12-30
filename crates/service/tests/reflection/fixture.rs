@@ -128,6 +128,7 @@ pub async fn fixture_with_provider_and(
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             });
             tweak(cfg, base);
         },
