@@ -5,9 +5,10 @@
  * lying or upright; lying in its cradle nothing rises over the prongs;
  * upright, the blade stands on the emitter at least 0.85 m long and the
  * blue and the green sword differ only in the blade's tint. The pistol's
- * glowing chamber sits on the body's top and is its highest part. The
- * gadget's top bulb stands off its base's axis, and the cluster stands on
- * three bases. The meter carries four wing lights on each wing, at
+ * glowing chamber sits on the body's top and is its highest part, three
+ * steady lenses lie in its front and a red display behind the chamber. The
+ * gadget is a drum on its edge between a round foot and a cluster of balls,
+ * red fronds on its front, and the cluster stands on three feet. The meter carries four wing lights on each wing, at
  * mirrored places, whose groups rise from the hinge to the tip, so the
  * chase climbs both wings together.
  */
@@ -16,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import { createBuilder, FLAG, type V3 } from "../../geometry";
 import { createKit, frameAt } from "../../kit";
-import { LOOK } from "../../looks";
+import { LOOK, type Rgb } from "../../looks";
 import {
   recordingKitAt,
   shape,
@@ -24,9 +25,19 @@ import {
   touching,
   type Part,
 } from "../../modelChecks";
+import { surfaces } from "../common";
 import { buildCurio, buildCurioMesh } from ".";
-import { curioHalf } from "./common";
-import { GADGET, HILT, PISTOL, SWORD } from "./gear";
+import { curioHalf, facetTint } from "./common";
+import {
+  GADGET,
+  GADGET_GREY,
+  GADGET_PINK,
+  GADGET_RED,
+  GADGET_SKIN,
+  HILT,
+  PISTOL,
+  SWORD,
+} from "./gear";
 
 /** A curio's recorded parts, built at the origin. */
 function partsOf(
@@ -58,6 +69,12 @@ function centre(p: Part): V3 {
 
 /** Whether a part is a light in one of the eight blink groups. */
 const blinks = (p: Part) => p.flag >= FLAG.blink && p.flag < FLAG.blink + 8;
+
+/** The parts in one tint, laid as facets or plain. */
+const tinted = (parts: readonly Part[], tint: Rgb, facets = false) => {
+  const want = facets ? facetTint(surfaces(LOOK), tint).tint : tint;
+  return parts.filter((p) => p.tint?.join() === want.join());
+};
 
 /** Whether two parts touch, as the float check reads it. */
 const meets = (p: Part, q: Part) => touching(shape(p.points), shape(q.points));
@@ -239,32 +256,74 @@ describe("gear curio models", () => {
     expect(centre(stands[0]!)[0]).toBeGreaterThan(0);
   });
 
-  it("sets the gadget's top bulb off its base's axis", () => {
+  it("builds the gadget from the ground up: foot, cradle, drum on its edge, neck and balls", () => {
+    // Mutation caught: the drum lying flat, a part left out or standing in
+    // the wrong order, or the balls drawn as one bulb.
+    for (const [v, balls] of [
+      [0, 11],
+      [1, 27],
+    ] as const) {
+      const parts = partsOf("pink-gadget", v);
+      const label = `variant ${String(v)}`;
+      expect(tinted(parts, GADGET_PINK, true), label).toHaveLength(balls);
+    }
     const parts = partsOf("pink-gadget", 0);
-    const bulbs = parts.filter(
-      (p) =>
-        p.method === "lathe" &&
-        Math.abs(bounds(p).lo[2] - GADGET.bulb.h0) < 1e-6,
+    const { top } = curioHalf("pink-gadget", 0);
+    const drum = tinted(parts, GADGET_SKIN)
+      .map(bounds)
+      .find(({ lo, hi }) => Math.abs(hi[0] - lo[0] - 2 * GADGET.drum.r) < 1e-3);
+    if (!drum) throw new Error("no drum");
+    // On its edge: as high as it is wide, and about half as thick.
+    expect(drum.hi[2] - drum.lo[2]).toBeCloseTo(2 * GADGET.drum.r, 3);
+    expect(drum.hi[1] - drum.lo[1]).toBeLessThan(1.2 * GADGET.drum.r);
+    expect(drum.lo[2]).toBeGreaterThan(0.02);
+    const pink = tinted(parts, GADGET_PINK, true).map(bounds);
+    expect(Math.min(...pink.map((b) => b.lo[2]))).toBeGreaterThan(drum.hi[2]);
+    expect(Math.max(...pink.map((b) => b.hi[2]))).toBeCloseTo(top, 6);
+    // The cradle holds the drum's lower side and leaves its upper one free.
+    const cradle = tinted(parts, GADGET_GREY).filter(
+      (p) => p.method === "extrude" && bounds(p).hi[0] - bounds(p).lo[0] > 0.08,
     );
-    expect(bulbs).toHaveLength(1);
-    const bulb = bulbs[0];
-    if (!bulb) throw new Error("no bulb");
-    const base = parts.filter(
-      (p) => p.method === "box" && Math.abs(bounds(p).lo[2]) < 1e-9,
-    );
-    expect(base).toHaveLength(1);
-    const [ba, bd] = centre(base[0] ?? bulb);
-    const [ta, td] = centre(bulb);
-    expect(Math.hypot(ta - ba, td - bd)).toBeGreaterThan(0.005);
+    expect(cradle).toHaveLength(1);
+    const holds = bounds(cradle[0]!);
+    expect(holds.lo[2]).toBeLessThan(drum.lo[2]);
+    expect(holds.hi[2]).toBeLessThan(GADGET.drum.h);
   });
 
-  it("stands the gadget cluster on three bases", () => {
+  it("spreads the gadget's red fronds like a star out of its drum's front", () => {
+    // Mutation caught: the fronds on the back, lying in the face, or all
+    // to one side.
+    for (const [v, n] of [
+      [0, 12],
+      [1, 21],
+    ] as const)
+      expect(tinted(partsOf("pink-gadget", v), GADGET_RED)).toHaveLength(n);
+    const fronds = tinted(partsOf("pink-gadget", 0), GADGET_RED);
+    const [, face] = GADGET.drum.d;
+    const quarters = new Set<string>();
+    for (const p of fronds) {
+      const tip = local(p).reduce((far, q) =>
+        Math.hypot(q[0], q[2] - GADGET.drum.h) >
+        Math.hypot(far[0], far[2] - GADGET.drum.h)
+          ? q
+          : far,
+      );
+      expect(tip[1]).toBeGreaterThan(face + 0.005);
+      expect(Math.hypot(tip[0], tip[2] - GADGET.drum.h)).toBeLessThan(
+        GADGET.drum.r,
+      );
+      quarters.add(`${String(tip[0] > 0)},${String(tip[2] > GADGET.drum.h)}`);
+    }
+    expect(quarters.size).toBe(4);
+  });
+
+  it("stands the gadget cluster on three round feet", () => {
     const parts = partsOf("pink-gadget", 1);
-    const bases = parts.filter(
-      (p) => p.method === "box" && Math.abs(bounds(p).lo[2]) < 1e-9,
+    const feet = tinted(parts, GADGET_GREY).filter(
+      (p) => p.method === "lathe" && Math.abs(bounds(p).lo[2]) < 1e-9,
     );
-    expect(bases).toHaveLength(3);
-    const as = bases.map((p) => centre(p)[0]).sort((x, y) => x - y);
+    expect(feet).toHaveLength(3);
+    const as = feet.map((p) => centre(p)[0]).sort((x, y) => x - y);
     expect(as[0]).toBeCloseTo(-0.12, 6);
     expect(as[1]).toBeCloseTo(0, 6);
     expect(as[2]).toBeCloseTo(0.12, 6);

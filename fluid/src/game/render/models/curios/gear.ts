@@ -20,11 +20,10 @@
  *   slanted front, a tall dome of glowing green fluid upright on its top in
  *   a round collar, a red display behind that and a black dial at the back
  *   edge; a small stand under its front holds it level.
- * - The gadget is an asymmetric pink blob on a flat oval base: a lower
- *   mass, a pinched waist wrapped by a mauve band, a top bulb set off the
- *   axis, a knobby stalk, two tendrils with juice-tinted tips hanging off
- *   one side and a small grey handle out of the other (`gadget`); the
- *   cluster is three of them in a loose row.
+ * - The gadget is a skin-coloured drum standing on its edge in a pale
+ *   cradle on a round foot, red fronds spread like a star out of its
+ *   front, on its top a neck with two pale prongs and a cluster of pink
+ *   balls (`gadget`); the cluster is three of them in a loose row.
  * - The meter is a black box on a short grip and a flared foot, with a
  *   faceplate holding a small green readout and two tiny knobs, and two
  *   silver wings hinged near its upper corners, fanned out and up, each
@@ -43,7 +42,7 @@
 import type { Curio, CurioKind } from "../../../world/types";
 import { CELL } from "../../../world/units";
 import { bankSlot } from "../../blink";
-import { createBuilder, type Surface } from "../../geometry";
+import { createBuilder, type Surface, type V3 } from "../../geometry";
 import { createKit, frameAt, type Frame, type Kit } from "../../kit";
 import { LAYER } from "../../layers";
 import type { Look, Rgb } from "../../looks";
@@ -52,6 +51,7 @@ import {
   profileAlong,
   poseKey,
   propMover,
+  strut,
   surfaces,
   tiltedBar,
   yawed,
@@ -129,17 +129,17 @@ const LENS_GREEN: Rgb = [0.22, 0.8, 0.16];
 /** The pistol's display: a steady red. */
 const DISPLAY_RED: Rgb = [0.7, 0.06, 0.04];
 
-/** The gadget's body: a soft pink flesh tone. */
-const GADGET_PINK: Rgb = [0.85, 0.55, 0.58];
+/** The gadget's drum and neck: a peach skin tone. */
+export const GADGET_SKIN: Rgb = [0.95, 0.7, 0.54];
 
-/** The gadget's folds, base and waist band: a darker mauve pink. */
-const GADGET_FOLD: Rgb = [0.65, 0.35, 0.4];
+/** The fronds on the gadget's front: a wet red. */
+export const GADGET_RED: Rgb = [0.98, 0.1, 0.13];
 
-/** The tips of the gadget's tendrils: a pale yellowish juice tint. */
-const GADGET_JUICE: Rgb = [0.88, 0.7, 0.55];
+/** The balls on the gadget's neck: a bright pink. */
+export const GADGET_PINK: Rgb = [0.94, 0.42, 0.52];
 
-/** The gadget's small handle: a plain grey. */
-const GADGET_HANDLE: Rgb = [0.55, 0.55, 0.57];
+/** The gadget's foot, cradle and prongs: a pale cool grey. */
+export const GADGET_GREY: Rgb = [0.74, 0.78, 0.84];
 
 /** The meter's body, display bezel and knobs: a matte black. */
 const METER_BLACK: Rgb = [0.06, 0.06, 0.07];
@@ -765,66 +765,86 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
 };
 
 /**
- * One gadget's measures at scale 1, in metres, centred on its base: the
- * flat oval base (the half length of its middle box, its half width,
- * which is also the end cylinders' radius, and its height); the lower
- * mass and pinched waist as one profile `[r, h]` from the base's top; the
- * mauve band round the waist (height, radius to its tube's middle, tube);
- * the top bulb (its offset along `a` off the base's axis, its foot `h0`,
- * its profile); the stalk (its foot and radius there; its tip is the
- * curio's top); the knobs (`[a, d, h0, h1, r]`, `a` from the base's
- * axis); the two tendrils (`[root a, root h, tip a, tip h, d]`, their tip
- * share in juice, width and half thickness); and the handle (`a` range,
- * axis height, radius).
+ * One gadget's measures at scale 1, in metres, centred on its foot: the
+ * drum standing on its edge (its middle's height, radius and `d` range);
+ * the cradle round its lower side (radii, `d` range, how far it reaches
+ * round from straight down, in radians); the foot's radius; the neck
+ * (radius and `h` range); the balls (their radius and how the rings of
+ * them lie round the neck: how many, how far off its axis, how high); the
+ * fronds (their thickness); the prongs' thickness and their three points
+ * on the `+a` side.
  */
 export const GADGET = {
-  base: { half: 0.02, hd: 0.03, h: 0.015 },
-  lower: [
-    [0, 0.015],
-    [0.036, 0.015],
-    [0.05, 0.04],
-    [0.047, 0.07],
-    [0.034, 0.091],
-    [0.025, 0.1],
-    [0.025, 0.12],
-    [0, 0.12],
-  ],
-  band: { h: 0.11, radius: 0.025, tube: 0.006 },
-  bulb: {
-    a: 0.01,
-    h0: 0.12,
-    profile: [
-      [0, 0.12],
-      [0.032, 0.124],
-      [0.045, 0.148],
-      [0.04, 0.178],
-      [0.02, 0.197],
-      [0, 0.2],
+  drum: { h: 0.083, r: 0.054, d: [-0.03, 0.0275] },
+  cradle: { r: [0.052, 0.0578], d: [-0.026, 0.0295], half: 1.12 },
+  foot: { r: 0.0495, neck: 0.011, h: 0.0285 },
+  neck: { r: 0.0115, h: [0.13, 0.185] },
+  ball: 0.0168,
+  frond: 0.0056,
+  prong: {
+    width: 0.0038,
+    points: [
+      [0.009, -0.014, 0.134],
+      [0.026, -0.014, 0.153],
+      [0.02, 0.016, 0.157],
     ],
   },
-  stalk: { h0: 0.195, r: 0.01 },
-  knobs: [
-    [0.009, 0.003, 0.2, 0.207, 0.0045],
-    [0.005, -0.005, 0.212, 0.218, 0.004],
-    [-0.012, 0.02, 0.183, 0.192, 0.005],
-  ],
-  tendrils: [
-    [-0.03, 0.162, -0.055, 0.12, -0.012],
-    [-0.03, 0.15, -0.05, 0.118, 0.012],
-  ],
-  tendril: { juice: 0.28, width: 0.006, hd: 0.003 },
-  handle: { a: [0.04, 0.058], h: 0.05, r: 0.007 },
 } as const;
 
 /**
- * One pink gadget at `(a, d)`, scaled by `scale` in every dimension and,
- * with `flip`, turned half round (its tendrils to `+a`), up to `top` at
- * scale 1: the flat oval base (a box with two end cylinders), the lower
- * mass and pinched waist (one `lathe`), the mauve band round the waist,
- * the top bulb set off the axis, the thin knobby stalk up to the top, the
- * two tendrils hanging off one side with juice-tinted tips (each an
- * `extrude`d `tiltedBar`, rooted inside the bulb), and the small grey
- * handle out of the lower mass's other side.
+ * The fronds of a gadget: `[turn, out, length]`, the way each points on
+ * the drum's front (0 to `+a`, a quarter turn up), how far it leans off
+ * the front, both in degrees, and its length in metres.
+ */
+const FRONDS = [
+  [92, 24, 0.043],
+  [52, 26, 0.045],
+  [18, 22, 0.044],
+  [-14, 28, 0.043],
+  [-48, 20, 0.047],
+  [-88, 24, 0.043],
+  [-146, 26, 0.041],
+  [152, 30, 0.036],
+  [116, 42, 0.036],
+  [70, 48, 0.037],
+  [-32, 46, 0.036],
+  [-108, 46, 0.034],
+] as const;
+
+/**
+ * How finely a gadget is built: the one alone in full, the three of the
+ * cluster coarser, so that they stay under the budget together.
+ */
+const GADGET_FINE = {
+  sides: 24,
+  arc: 9,
+  foot: 18,
+  fronds: 12,
+  ball: { sides: 8, bands: 5 },
+  rings: [
+    [5, 0.0195, 0.2],
+    [5, 0.0185, 0.1785],
+  ],
+} as const;
+const GADGET_COARSE = {
+  sides: 14,
+  arc: 5,
+  foot: 8,
+  fronds: 7,
+  ball: { sides: 6, bands: 3 },
+  rings: [
+    [4, 0.0185, 0.2],
+    [4, 0.0185, 0.1785],
+  ],
+} as const;
+
+/**
+ * One gadget at `(a, d)`, scaled by `scale` in every dimension and turned
+ * by `turn`, up to `top` at scale 1: a pale round foot that rises to a
+ * cradle, in it a skin-coloured drum standing on its edge, red fronds
+ * spread like a star out of the middle of its front, on its top a neck
+ * with two pale prongs at its foot, and round the neck's end a cluster of
+ * pink balls, the topmost reaching the top.
  */
 function gadget(
   kitAt: KitAt,
@@ -832,88 +852,168 @@ function gadget(
   a: number,
   d: number,
   scale: number,
-  flip: boolean,
+  turn: number,
   top: number,
+  fine: boolean,
 ): void {
   const G = GADGET;
-  const k = kitAt(yawed(ORIGIN, a, d, flip ? Math.PI : 0));
+  const Q = fine ? GADGET_FINE : GADGET_COARSE;
+  const own = yawed(ORIGIN, a, d, turn);
+  const k = kitAt(own);
   const z = (x: number) => x * scale;
-  const pink = s.tinted(GADGET_PINK);
-  const fold = s.tinted(GADGET_FOLD);
-  const B = G.base;
-  k.box(z(-B.half), z(B.half), z(-B.hd), z(B.hd), 0, z(B.h), fold);
-  for (const end of [-1, 1])
-    k.cylinder(z(end * B.half), 0, 0, z(B.h), z(B.hd), 6, fold);
+  const skinTone = s.tinted(GADGET_SKIN);
+  const red = s.tinted(GADGET_RED);
+  const pink = facetTint(s, GADGET_PINK);
+  const grey = s.tinted(GADGET_GREY);
+  // The foot, a flat cone hollowed towards its neck.
+  const F = G.foot;
+  const foot: readonly (readonly [number, number])[] = fine
+    ? [
+        [0, 0],
+        [F.r, 0],
+        [F.r, 0.003],
+        [0.03, 0.0105],
+        [0.016, 0.018],
+        [F.neck, F.h],
+      ]
+    : [
+        [0, 0],
+        [F.r, 0],
+        [F.r, 0.003],
+        [F.neck, F.h],
+      ];
   k.lathe(
     0,
     0,
-    G.lower.map(([r, h]) => [z(r), z(h)] as const),
-    8,
-    pink,
+    foot.map(([r, h]) => [z(r), z(h)] as const),
+    Q.foot,
+    grey,
   );
-  k.ring(0, 0, z(G.band.h), z(G.band.radius), z(G.band.tube), 3, 8, fold, "up");
-  const U = G.bulb;
-  k.lathe(
-    z(U.a),
-    0,
-    U.profile.map(([r, h]) => [z(r), z(h)] as const),
-    8,
-    pink,
+  // The cradle, an open band under the drum.
+  const D = G.drum;
+  const C = G.cradle;
+  const arc = (r: number) =>
+    Array.from({ length: Q.arc + 1 }, (_, i): [number, number] => {
+      const t = -Math.PI / 2 + C.half * ((2 * i) / Q.arc - 1);
+      return [z(r * Math.cos(t)), z(D.h + r * Math.sin(t))];
+    });
+  k.extrude(
+    [...arc(C.r[1]), ...arc(C.r[0]).reverse()],
+    z(C.d[0]),
+    z(C.d[1]),
+    grey,
   );
-  k.lathe(
-    z(U.a),
-    0,
-    [
-      [0, z(G.stalk.h0)],
-      [z(G.stalk.r), z(G.stalk.h0)],
-      [0, z(top)],
-    ],
-    6,
-    pink,
+  // The drum, round the way the gadget faces; the one alone has its front
+  // edge set in.
+  const [d0, d1] = D.d;
+  const lip = fine ? 0.0025 : 0;
+  const drum = kitAt(yawed(own, 0, 0, QUARTER));
+  const tube = (from: number, to: number, radius: number) => {
+    drum.cylinderAlong(z(from), z(to), 0, z(D.h), z(radius), Q.sides, skinTone);
+  };
+  tube(d0, d1 - lip, D.r);
+  // Its front is a face of its own, which the plates' seams stay off: a
+  // round step on the one alone, on the others no more than the face.
+  k.extrude(
+    discOutline(0, z(D.h), z(D.r - lip), Q.sides),
+    z(d1 + (fine ? -lip - 0.001 : 0.0008)),
+    z(d1 + (fine ? 0 : 0.0008)),
+    skinTone,
   );
-  for (const [ka, kd, h0, h1, r] of G.knobs)
-    k.cylinder(z(U.a + ka), z(kd), z(h0), z(h1), z(r), 5, fold);
-  const T = G.tendril;
-  for (const [ra, rh, ta, th, td] of G.tendrils) {
-    const ang = Math.atan2(th - rh, ta - ra);
-    const cut = 1 - T.juice;
-    const [ma, mh] = [ra + (ta - ra) * cut, rh + (th - rh) * cut];
-    const bar = (x0: number, y0: number, x1: number, y1: number) =>
-      tiltedBar(
-        z((x0 + x1) / 2),
-        z((y0 + y1) / 2),
-        ang,
-        z(Math.hypot(x1 - x0, y1 - y0)),
-        z(T.width),
-      );
-    k.extrude(bar(ra, rh, ma, mh), z(td - T.hd), z(td + T.hd), pink);
-    k.extrude(
-      bar(ma, mh, ta, th),
-      z(td - T.hd),
-      z(td + T.hd),
-      s.tinted(GADGET_JUICE),
+  // The fronds, each a finger in the upright plane it points in.
+  const w = z(G.frond);
+  for (const [deg, lean, length] of FRONDS.slice(0, Q.fronds)) {
+    const [t, g] = [(deg * Math.PI) / 180, (lean * Math.PI) / 180];
+    const [side, out] = [Math.cos(g) * Math.cos(t), Math.sin(g)];
+    const run = Math.hypot(side, out);
+    const rise = Math.cos(g) * Math.sin(t);
+    // `e` along the finger, `v` across it.
+    const at = (e: number, v: number): [number, number] => [
+      run * z(length) * e - rise * w * v,
+      z(D.h) + rise * z(length) * e + run * w * v,
+    ];
+    const outline = fine
+      ? [
+          at(0, -0.35),
+          at(0.75, -0.5),
+          at(1, -0.2),
+          at(1, 0.2),
+          at(0.75, 0.5),
+          at(0, 0.35),
+        ]
+      : [at(0, -0.4), at(1, -0.4), at(1, 0.4), at(0, 0.4)];
+    kitAt(yawed(own, 0, z(d1 - 0.002), Math.atan2(out, side))).extrude(
+      outline,
+      -w / 2,
+      w / 2,
+      red,
     );
   }
-  const Hd = G.handle;
-  k.cylinderAlong(
-    z(Hd.a[0]),
-    z(Hd.a[1]),
+  // The neck and the prongs at its foot.
+  const N = G.neck;
+  k.cylinder(
     0,
-    z(Hd.h),
-    z(Hd.r),
-    6,
-    s.tinted(GADGET_HANDLE),
+    0,
+    z(N.h[0]),
+    z(N.h[1]),
+    z(N.r),
+    fine ? 12 : 5,
+    skinTone,
+    false,
   );
+  const P = G.prong;
+  for (const side of [-1, 1]) {
+    const [p0, p1, p2] = P.points.map(
+      ([x, y, h]) => [side * z(x), z(y), z(h)] as const,
+    );
+    if (!p0 || !p1 || !p2) continue;
+    if (fine) strut(kitAt, own, p0, p1, z(P.width), grey);
+    strut(kitAt, own, fine ? p1 : p0, p2, z(P.width), grey);
+  }
+  // The balls: one on top, the others in rings round the neck's end.
+  // Built small in a frame as much larger, which keeps the plates' seams off
+  // them.
+  const B = Q.ball;
+  const small = 0.01;
+  const big = (v: V3): V3 => [v[0] / small, 0, v[2] / small];
+  const ball = (x: number, y: number, h: number) => {
+    const profile = Array.from(
+      { length: B.bands + 1 },
+      (_, i): [number, number] => {
+        const t = -Math.PI / 2 + (Math.PI * i) / B.bands;
+        const pole = i === 0 || i === B.bands;
+        return [
+          pole ? 0 : z(G.ball * small * Math.cos(t)),
+          z(h + G.ball * Math.sin(t)),
+        ];
+      },
+    );
+    const { origin, along, inward } = yawed(own, z(x), z(y), 0);
+    kitAt({ origin, along: big(along), inward: big(inward) }).lathe(
+      0,
+      0,
+      profile,
+      B.sides,
+      pink,
+    );
+  };
+  ball(0, 0, top - G.ball);
+  Q.rings.forEach(([n, r, h], ring) => {
+    for (let i = 0; i < n; i++) {
+      const t = (2 * Math.PI * (i + ring / 2)) / n + 0.35;
+      ball(r * Math.cos(t), r * Math.sin(t), h + (i % 2 ? 0.0025 : -0.0015));
+    }
+  });
 }
 
 /**
- * The cluster's three gadgets: `[a, d, scale, flip]`, a loose row whose
+ * The cluster's three gadgets: `[a, d, scale, turn]`, a loose row whose
  * first, at scale 1, reaches the curio's top.
  */
 const CLUSTER = [
-  [-0.12, 0.02, 1, false],
-  [0, -0.02, 0.85, true],
-  [0.12, 0.02, 0.95, false],
+  [-0.12, 0.004, 1, 0.12],
+  [0, -0.02, 0.86, -0.2],
+  [0.12, 0.008, 0.94, -0.12],
 ] as const;
 
 /**
@@ -923,11 +1023,11 @@ const CLUSTER = [
 const pinkGadget: CurioRecipe = ({ kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   if (variant === 0) {
-    gadget(kitAt, s, 0, 0, 1, false, top);
+    gadget(kitAt, s, 0, 0, 1, 0, top, true);
     return;
   }
-  for (const [a, d, scale, flip] of CLUSTER)
-    gadget(kitAt, s, a, d, scale, flip, top);
+  for (const [a, d, scale, turn] of CLUSTER)
+    gadget(kitAt, s, a, d, scale, turn, top, false);
 };
 
 /**
