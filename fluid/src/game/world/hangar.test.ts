@@ -602,6 +602,7 @@ describe("the hangar deck (M3 C13 to C18)", () => {
     const drawn: HeroKind[] = [
       "black-slab",
       "turret",
+      "question-block",
       ...HERO_POOLS.engineering.map(([k]) => k),
       ...ANY_POOL.map(([k]) => k),
     ];

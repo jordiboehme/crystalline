@@ -1845,6 +1845,38 @@ describe("a GPU that does not come back", () => {
     expect(heldOffs(cues)).toHaveLength(2);
   });
 
+  it("ends the sounds of an open foam can, once", () => {
+    // Mutation caught: the can's sound left on for good over the notice, or
+    // once more ended with the session.
+    const { options, cues, lose } = losing();
+    const session = start({ client: null, ...options });
+    const hall = heroHallRoom();
+    const can = hall.curios.find((c) => c.kind === "foam-can")!;
+    const spawn = { x: 11, y: 14, yaw: 0 };
+    session.showRoom({
+      ...hall,
+      spawn,
+      fixtures: [],
+      heroes: [],
+      decor: [],
+      props: [],
+      curios: [
+        { ...can, x: spawn.x + 0.5, y: spawn.y + 0.5 - 1.2 / CELL, h: 0.8 },
+      ],
+    });
+    frames(1);
+    tapSpace();
+    frames(20);
+    const kinds = () => cues.map((c) => c.kind);
+    expect(propSounds(cues)).toEqual(["can-open"]);
+    expect(kinds()).not.toContain("can-gone");
+    lose();
+    expect(hud.notice).toHaveBeenLastCalledWith("?DEVICE NOT PRESENT ERROR");
+    expect(kinds().filter((k) => k === "can-gone")).toHaveLength(1);
+    session.dispose();
+    expect(kinds().filter((k) => k === "can-gone")).toHaveLength(1);
+  });
+
   /** Stands at a lift with its stops open; `pick` rides to one that is not here. */
   async function atOpenLift() {
     facing.edit = besideHatch("lift");
@@ -6636,6 +6668,71 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(COALESCE_MS + DIP_SWAP_MS + 200);
       expect(rooms.length).toBeGreaterThan(before);
       expect(line()).toBe(true);
+    });
+
+    it("keeps its rest through a re-check of the room", async () => {
+      // Mutation caught: a rest forgotten, or a line brought back, by the
+      // room built anew for the change that came in it.
+      facing.edit = (room) => ({ ...room, heroes: SCREEN_ROOM.heroes });
+      const { cues, sink } = recordSound();
+      const hall = await standIn(placeOf(), { sound: sink });
+      const snows = () =>
+        cues.filter((c) => c.kind === "prop" && c.sound === "snow");
+      hall.changed(frameOf());
+      await run((SNOW_LINE_S + 1) * 1000);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await run(COALESCE_MS + DIP_SWAP_MS + 200);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(line()).toBe(false);
+      hall.changed(frameOf());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      hall.changed(frameOf());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("comes at once in the next place, whatever rest the last one had", async () => {
+      // Mutation caught: a rest that goes along to a set that read nothing.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      const next = { ...DECK_AT, domain: "annex" };
+      session.showRoom(SCREEN_ROOM, undefined, next);
+      frames(1);
+      expect(line()).toBe(false);
+      session.changed(change(next.domain));
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("stands still through a pause and reads the rest of its time after it", async () => {
+      // Mutation caught: a line whose end runs on under the pause, or one
+      // that begins anew, with its sound, when the pause ends.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run(2000);
+      session.pause();
+      await run(SNOW_LINE_S * 2000);
+      session.resume();
+      frames(1);
+      expect(line()).toBe(true);
+      await run((SNOW_LINE_S - 2) * 1000 - 300);
+      expect(line()).toBe(true);
+      await run(500);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
     });
 
     it("waits out a pause in silence and is read after it", async () => {

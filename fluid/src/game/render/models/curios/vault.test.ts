@@ -363,8 +363,9 @@ describe("the foam can", () => {
   });
 
   it("leaves the can room for the wordmark in the budget", () => {
-    // Mutation caught: faces nobody can see built again. The word takes at
-    // least 112 of the 1500 triangles a curio may have.
+    // Mutation caught: faces nobody can see built again. The word takes
+    // 112 of the 1500 triangles a curio may have in capitals, and 72 in
+    // mixed case.
     for (const parts of [closed, open]) {
       const n = parts.reduce((sum, p) => sum + p.points.length / 3, 0);
       expect(n).toBeLessThan(1500 - 130);

@@ -401,6 +401,8 @@ describe("effects", () => {
     // over that for the whole of the hit, at half the low sine's gain and more.
     const heard = sines.filter((v) => valueAt(v.pitch, 0.1) > 120);
     expect(heard.length).toBeGreaterThan(0);
+    // The noise is the most of that, so it may not fade away unseen.
+    expect(dull.gain).toBeGreaterThan(0.25);
     // From 0.055 on it is louder than the lid there (measured).
     for (const v of heard) expect(v.gain).toBeLessThan(0.055);
     expect(valueAt(dull.filter!.cutoff, 0.1)).toBeGreaterThan(180);
