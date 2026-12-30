@@ -221,8 +221,9 @@ pub struct Reads {
     pub fits_code_page: Read<Path, bool>,
     /// The short path of a folder.
     pub short_path: Read<Path, Option<PathBuf>>,
-    /// Makes Windows look for a DLL without a path in its system directory
-    /// only, for the rest of this process. `false` when it did not work.
+    /// Makes Windows look for a DLL without a path only in its system
+    /// directory and in folders that code in this process added, for the rest
+    /// of this process. `false` when it did not work.
     pub only_system_dlls: Box<dyn Fn() -> bool>,
 }
 

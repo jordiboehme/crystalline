@@ -185,6 +185,7 @@ fn a_library_without_a_path_comes_from_windows_only() {
         "a_library_without_a_path_comes_from_windows_only",
         |state_dir| {
             let (here, on_path) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let added = tempfile::tempdir().unwrap();
             let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
             let any_dll = system.join("version.dll");
             for (dir, name) in [
@@ -192,9 +193,17 @@ fn a_library_without_a_path_comes_from_windows_only() {
                 (&here, "ct_here_after.dll"),
                 (&on_path, "ct_path_before.dll"),
                 (&on_path, "ct_path_after.dll"),
+                (&added, "ct_added.dll"),
             ] {
                 std::fs::copy(&any_dll, dir.path().join(name)).unwrap();
             }
+            // Beside this program, and gone when the test ends.
+            let program = std::env::current_exe().unwrap();
+            let beside = ["ct_beside_before.dll", "ct_beside_after.dll"].map(|name| {
+                let path = program.with_file_name(name);
+                std::fs::copy(&any_dll, &path).unwrap();
+                tempfile::TempPath::try_from_path(path).unwrap()
+            });
             std::env::set_current_dir(here.path()).unwrap();
             let mut path = on_path.path().as_os_str().to_owned();
             path.push(";");
@@ -202,13 +211,21 @@ fn a_library_without_a_path_comes_from_windows_only() {
             // SAFETY: on Windows the environment may be changed at any time.
             unsafe { std::env::set_var("PATH", path) };
 
-            // Without the setting Windows finds both, so the test can fail.
+            // Without the setting Windows finds all three, so the test can
+            // fail.
             assert!(win::load_by_name("ct_here_before.dll"));
             assert!(win::load_by_name("ct_path_before.dll"));
+            assert!(win::load_by_name("ct_beside_before.dll"));
 
             let _runtime = load_with(&Reads::system(state_dir)).unwrap();
             assert!(!win::load_by_name("ct_here_after.dll"));
             assert!(!win::load_by_name("ct_path_after.dll"));
+            assert!(!win::load_by_name("ct_beside_after.dll"));
+            drop(beside);
+            // A folder that somebody added on purpose is still searched.
+            assert!(!win::load_by_name("ct_added.dll"));
+            assert!(win::add_library_folder(added.path()));
+            assert!(win::load_by_name("ct_added.dll"));
             // A DLL of Windows still loads by its name.
             assert!(win::load_by_name("cabinet.dll"));
 
@@ -263,26 +280,48 @@ fn the_minimum_is_the_newest_linker_version() {
     });
 }
 
+// Each of the next three looks at the add-on twice, which hashes all of it
+// twice. So each has a child, and its time limit, of its own.
+
+/// A load while another program has a DLL open like this.
+fn refused_while_open(state_dir: &Path, write: bool, share: u32) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let copy = changed_copy(state_dir, PLUGIN_DLL, |_| {});
+    let dll = addon::addon_dir(copy.path()).join(PLUGIN_DLL);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(write).share_mode(share);
+    let _open = options.open(&dll).unwrap();
+    assert_eq!(
+        refused(load_with(&Reads::system(copy.path()))),
+        format!("gpu add-on is in use by another program: {PLUGIN_DLL}")
+    );
+    nothing_is_loaded();
+}
+
 #[test]
-fn a_dll_that_another_program_has_open_is_in_use_and_not_damaged() {
+fn a_dll_that_another_program_writes_is_in_use_and_not_damaged() {
     in_child(
-        "a_dll_that_another_program_has_open_is_in_use_and_not_damaged",
+        "a_dll_that_another_program_writes_is_in_use_and_not_damaged",
+        // Shared with everybody (1 + 2 + 4).
+        |state_dir| refused_while_open(state_dir, true, 7),
+    );
+}
+
+#[test]
+fn a_dll_that_another_program_shares_with_nobody_is_in_use_and_not_damaged() {
+    in_child(
+        "a_dll_that_another_program_shares_with_nobody_is_in_use_and_not_damaged",
+        |state_dir| refused_while_open(state_dir, false, 0),
+    );
+}
+
+#[test]
+fn a_dll_that_another_program_closes_in_time_is_loaded() {
+    in_child(
+        "a_dll_that_another_program_closes_in_time_is_loaded",
         |state_dir| {
-            use std::os::windows::fs::OpenOptionsExt;
             let copy = changed_copy(state_dir, PLUGIN_DLL, |_| {});
             let dll = addon::addon_dir(copy.path()).join(PLUGIN_DLL);
-            // Open for writing, shared with everybody (1 + 2 + 4), and then
-            // for reading, shared with nobody.
-            for (write, share) in [(true, 7), (false, 0)] {
-                let mut options = std::fs::OpenOptions::new();
-                options.read(true).write(write).share_mode(share);
-                let _open = options.open(&dll).unwrap();
-                assert_eq!(
-                    refused(load_with(&Reads::system(copy.path()))),
-                    format!("gpu add-on is in use by another program: {PLUGIN_DLL}")
-                );
-                nothing_is_loaded();
-            }
             // Closed while the load waits to look again.
             let open = std::cell::RefCell::new(Some(
                 std::fs::OpenOptions::new().write(true).open(&dll).unwrap(),
