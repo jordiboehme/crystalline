@@ -5,9 +5,10 @@
  * stay in this file, which imports only `common.ts` of the curio batches.
  *
  * Each follows its original's shape closely and copies no name or marking:
- * - The sword's hilt is a long thin metal tube with a flared emitter and
+ * - The sword's hilt is a long thin chrome tube with a flared emitter and
  *   two clip tabs at its top, a small glass eye below them, a flat clamp
- *   band round the upper third carrying a round red button, seven black
+ *   box on the upper third carrying a gold ribbed strip and
+ *   a round red button, a screw on its side, black rings, seven black
  *   grip ribs round the lower half and a bottom cap with a small D-ring
  *   (`hilt`). Lying, it rests in a low dark cradle whose two forks rise to
  *   the curio's top; upright, it stands pommel down in a round dark stand
@@ -75,10 +76,14 @@ const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 const QUARTER = Math.PI / 2;
 
 /** The hilt's tube, cap and emitter: a worn brushed silver-grey metal. */
-const HILT_METAL: Rgb = [0.62, 0.62, 0.63];
+const HILT_METAL: Rgb = [0.92, 0.93, 0.96];
 
 /** The hilt's clamp band: a darker steel than the tube. */
-const CLAMP_STEEL: Rgb = [0.45, 0.45, 0.47];
+const CLAMP_STEEL: Rgb = [0.6, 0.61, 0.64];
+
+/** The ribbed strip on the hilt's clamp: a gold, and the gaps in it. */
+const STRIP_GOLD: Rgb = [0.95, 0.72, 0.2];
+const STRIP_GAP: Rgb = [0.35, 0.22, 0.04];
 
 /** The hilt's seven grip ribs: a black plastic. */
 const RIB_BLACK: Rgb = [0.05, 0.05, 0.05];
@@ -180,7 +185,21 @@ export const HILT = {
   eye: { e: 0.05, bezel: 0.0055, centre: 0.0035, out: 0.0015 },
   clamp: [0.07, 0.11],
   clampHalf: 0.0205,
-  button: { r: 0.004, proud: 0.005 },
+  clampWide: 0.0118,
+  button: { e: 0.0745, r: 0.0035, proud: 0.005 },
+  /** The gold strip on the clamp: from and to, half width, proud, gaps. */
+  strip: { e: [0.0795, 0.1085], half: 0.0085, proud: 0.003, gaps: 6 },
+  /** Black rings round the tube: from and to, all this radius. */
+  rings: {
+    r: 0.0187,
+    at: [
+      [0.0305, 0.035],
+      [0.1105, 0.115],
+      [0.146, 0.153],
+    ],
+  },
+  /** The knurled screw on the tube's side. */
+  screw: { e: 0.0605, r: 0.0062, out: 0.0075 },
   rib: { e0: 0.155, length: 0.092, width: 0.006, proud: 0.004, sink: 0.001 },
   cap: { length: 0.012, r: 0.019 },
   dRing: { radius: 0.0055, tube: 0.0015 },
@@ -217,7 +236,7 @@ export const SWORD = {
  * From the emitter end: the flared emitter (two steps lying, a `lathe`
  * upright) with two small clip tabs past its rim, the glass eye (a bezel
  * disc with its centre standing out of it, facing up when lying and out
- * of the front when upright), the flattened clamp band with the round red
+ * of the front when upright), the clamp's box with the round red
  * button on its outer face (the top when lying, the front upright), the
  * seven black grip ribs spaced evenly round the lower half (lying: each a
  * `profileAlong` of a small rotated rectangle; upright: a box in a
@@ -259,6 +278,70 @@ export function hilt(
       H.sides,
       metal,
     );
+  // The details that lie and stand alike: `e` along the hilt, `x` across it
+  // and `o` out of its face (up when lying, forward when upright).
+  const place = (e: number, x: number, o: number): Point =>
+    lying ? [L / 2 - e, x, base + o] : [x, o, base + L - e];
+  const block = (
+    e: readonly [number, number],
+    x: readonly [number, number],
+    o: readonly [number, number],
+    c: Surface,
+  ) => {
+    const p = place(e[0], x[0], o[0]);
+    const q = place(e[1], x[1], o[1]);
+    const lo = (i: 0 | 1 | 2) => Math.min(p[i], q[i]);
+    const hi = (i: 0 | 1 | 2) => Math.max(p[i], q[i]);
+    k.box(lo(0), hi(0), lo(1), hi(1), lo(2), hi(2), c);
+  };
+  for (const [e0, e1] of H.rings.at) {
+    if (lying)
+      k.cylinderAlong(L / 2 - e1, L / 2 - e0, 0, base, H.rings.r, H.sides, rib);
+    else
+      k.cylinder(0, 0, base + L - e1, base + L - e0, H.rings.r, H.sides, rib);
+  }
+  const T = H.strip;
+  const face = ch + T.proud;
+  block(T.e, [-T.half, T.half], [ch - 0.001, face], s.tinted(STRIP_GOLD));
+  const pitch = (T.e[1] - T.e[0]) / (T.gaps + 1);
+  for (let i = 1; i <= T.gaps; i++) {
+    const e = T.e[0] + i * pitch;
+    const line = (x: number, de: number) => place(e + de, x, face + 0.0004);
+    const w = T.half - 0.0012;
+    facet(
+      kitAt,
+      [line(-w, -0.0008), line(w, -0.0008), line(w, 0.0008), line(-w, 0.0008)],
+      place(e, 0, 0),
+      facetTint(s, STRIP_GAP),
+    );
+  }
+  const W = H.screw;
+  if (lying) {
+    k.extrude(
+      discOutline(L / 2 - W.e, base, W.r, 8),
+      H.r - 0.002,
+      H.r + W.out,
+      steel,
+    );
+    k.extrude(
+      discOutline(L / 2 - W.e, base, W.r * 0.55, 6),
+      H.r + W.out,
+      H.r + W.out + 0.0015,
+      rib,
+    );
+  } else {
+    const h = base + L - W.e;
+    k.cylinderAlong(H.r - 0.002, H.r + W.out, 0, h, W.r, 8, steel);
+    k.cylinderAlong(
+      H.r + W.out,
+      H.r + W.out + 0.0015,
+      0,
+      h,
+      W.r * 0.55,
+      6,
+      rib,
+    );
+  }
     k.cylinderAlong(
       x(E.length),
       x(E.flare),
@@ -301,9 +384,9 @@ export function hilt(
       6,
       eye,
     );
-    k.box(x(c1), x(c0), -ch, ch, base - ch, base + ch, steel);
+    k.box(x(c1), x(c0), -H.clampWide, H.clampWide, base, base + ch, steel);
     k.cylinder(
-      x((c0 + c1) / 2),
+      x(H.button.e),
       0,
       base + ch - 0.0005,
       base + ch + H.button.proud,
@@ -392,12 +475,12 @@ export function hilt(
     front + 2 * H.eye.out,
     eye,
   );
-  k.box(-ch, ch, -ch, ch, y(c1), y(c0), steel);
+  k.box(-H.clampWide, H.clampWide, 0, ch, y(c1), y(c0), steel);
   kitAt(yawed(ORIGIN, 0, 0, QUARTER)).cylinderAlong(
     ch - 0.0005,
     ch + H.button.proud,
     0,
-    y((c0 + c1) / 2),
+    y(H.button.e),
     H.button.r,
     6,
     red,
