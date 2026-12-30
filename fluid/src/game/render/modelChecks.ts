@@ -528,6 +528,179 @@ export function partsOf(kind: HeroKind, variant = 0): Part[] {
   return parts;
 }
 
+/** Two parts whose faces lie in one plane, as `sharedPlanes` found them. */
+export interface SharedPlane {
+  /** The two parts' places in the build order. */
+  parts: readonly [number, number];
+  /** How much of the plane both cover, in square metres. */
+  area: number;
+  /** A point of it, and the way it faces. */
+  at: V3;
+  normal: V3;
+}
+
+/** How close two faces must lie to flicker as one plane, in metres. */
+const ONE_PLANE = 1e-4;
+
+/** The part of the convex polygon `poly` inside the triangle `t`. */
+function overlapOf(
+  poly: readonly (readonly [number, number])[],
+  t: readonly (readonly [number, number])[],
+): (readonly [number, number])[] {
+  let out = [...poly];
+  t.forEach((p, i) => {
+    const q = t[(i + 1) % 3] ?? p;
+    const side = (r: readonly [number, number]) =>
+      (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    out = out.flatMap((r, j) => {
+      const n = out[(j + 1) % out.length] ?? r;
+      const [x, y] = [side(r), side(n)];
+      const cut =
+        x * y < 0
+          ? [
+              [
+                r[0] + ((n[0] - r[0]) * x) / (x - y),
+                r[1] + ((n[1] - r[1]) * x) / (x - y),
+              ] as const,
+            ]
+          : [];
+      return x >= 0 ? [r, ...cut] : cut;
+    });
+  });
+  return out;
+}
+
+/**
+ * Every pair of parts of different looks (tint, layer or flag) with faces
+ * in one plane, facing the same way, that cover the same place there: on
+ * screen the two flicker through each other. Faces that turn their backs
+ * on each other are fine, as the back one is culled, and so is a place
+ * nobody sees: inside another part, on the floor's underside or, for a
+ * hero on a wall, on the wall itself (`wall`). Pass the parts of a model
+ * built at the origin.
+ */
+export function sharedPlanes(
+  parts: readonly Part[],
+  wall: Frame | null = null,
+  least = 1e-6,
+): SharedPlane[] {
+  interface Face {
+    part: number;
+    n: V3;
+    off: number;
+    pts: [V3, V3, V3];
+  }
+  const planes = new Map<number, Face[]>();
+  parts.forEach((p, part) => {
+    for (let t = 0; t + 2 < p.points.length; t += 3) {
+      const [a, b, c] = [p.points[t], p.points[t + 1], p.points[t + 2]];
+      if (!a || !b || !c) continue;
+      const g = cross(sub(b, a), sub(c, a));
+      const len = Math.hypot(...g);
+      if (len < 1e-9) continue;
+      const n = scale(g, 1 / len);
+      const [i, j, l] = n.map((x) => Math.round(x * 100 + 0.137));
+      const key = ((i ?? 0) * 1000 + (j ?? 0)) * 1000 + (l ?? 0);
+      const list = planes.get(key);
+      const f: Face = { part, n, off: dot(n, a), pts: [a, b, c] };
+      if (list) list.push(f);
+      else planes.set(key, [f]);
+    }
+  });
+  const looks = parts.map((p) =>
+    [p.layer, p.flag, p.tint?.join() ?? ""].join("|"),
+  );
+  const shapes = parts.map((p) => shape(p.points));
+  // Whether a point is inside some closed part: a ray that leaves it
+  // crosses an odd number of faces.
+  const ray: V3 = [0.5426, 0.7071, 0.4532];
+  const buried = (o: V3) =>
+    shapes.some((s) => {
+      if (!([0, 1, 2] as const).every((k) => o[k] > s.lo[k] && o[k] < s.hi[k]))
+        return false;
+      let odd = false;
+      for (let t = 0; t + 2 < s.points.length; t += 3) {
+        const [a, b, c] = [s.points[t], s.points[t + 1], s.points[t + 2]];
+        if (!a || !b || !c) continue;
+        const [e, f, r] = [sub(b, a), sub(c, a), sub(o, a)];
+        const h = cross(ray, f);
+        const det = dot(e, h);
+        if (Math.abs(det) < 1e-12) continue;
+        const u = dot(r, h) / det;
+        const q = cross(r, e);
+        const v = dot(ray, q) / det;
+        if (u >= 0 && v >= 0 && u + v <= 1 && dot(f, q) / det > 0) odd = !odd;
+      }
+      return odd;
+    });
+  const found = new Map<string, SharedPlane>();
+  for (const faces of planes.values()) {
+    const look = looks[faces[0]?.part ?? 0];
+    if (faces.every((f) => looks[f.part] === look)) continue;
+    // Seen along the axis the plane faces most, each with its bounds there.
+    const m = (faces[0]?.n ?? [0, 0, 0]).map(Math.abs);
+    const drop = m.indexOf(Math.max(...m));
+    const [x, y] = [(drop + 1) % 3, (drop + 2) % 3];
+    const seen = faces
+      .sort((p, q) => p.off - q.off)
+      .map((f) => {
+        const flat = f.pts.map((v) => [v[x] ?? 0, v[y] ?? 0] as const);
+        if ((f.n[drop] ?? 0) < 0) flat.reverse();
+        const [us, vs] = [flat.map((v) => v[0]), flat.map((v) => v[1])];
+        return {
+          ...f,
+          flat,
+          look: looks[f.part],
+          u0: Math.min(...us),
+          u1: Math.max(...us),
+          v0: Math.min(...vs),
+          v1: Math.max(...vs),
+        };
+      });
+    seen.forEach((p, i) => {
+      for (let j = i + 1; j < seen.length; j++) {
+        const q = seen[j];
+        if (!q || q.off - p.off > ONE_PLANE) break;
+        if (p.u1 <= q.u0 || q.u1 <= p.u0 || p.v1 <= q.v0 || q.v1 <= p.v0)
+          continue;
+        if (p.look === q.look) continue;
+        const both = overlapOf(p.flat, q.flat);
+        let twice = 0;
+        both.forEach((v, k) => {
+          const w = both[(k + 1) % both.length] ?? v;
+          twice += v[0] * w[1] - w[0] * v[1];
+        });
+        const area = Math.abs(twice / 2 / (p.n[drop] ?? 1));
+        if (area < least) continue;
+        const at: V3 = [0, 0, 0];
+        at[x] = both.reduce((s, v) => s + v[0], 0) / both.length;
+        at[y] = both.reduce((s, v) => s + v[1], 0) / both.length;
+        at[drop] =
+          (p.off - (p.n[x] ?? 0) * at[x] - (p.n[y] ?? 0) * at[y]) /
+          (p.n[drop] ?? 1);
+        if (at[1] < 1e-3 && p.n[1] < -0.99) continue;
+        if (
+          wall &&
+          toLocal(wall, at)[1] < 1e-3 &&
+          dot(p.n, wall.inward) < -0.99
+        )
+          continue;
+        // A hair out along the normal: is that inside a part?
+        if (buried(add(at, scale(p.n, 5e-4)))) continue;
+        const pair = [
+          Math.min(p.part, q.part),
+          Math.max(p.part, q.part),
+        ] as const;
+        const key = `${pair.join()}|${p.n.map((v) => v.toFixed(2)).join()}`;
+        const old = found.get(key);
+        if (old) old.area += area;
+        else found.set(key, { parts: pair, area, at, normal: p.n });
+      }
+    });
+  }
+  return [...found.values()];
+}
+
 /** The slack of `expectBox`, in metres. */
 const BOX_EPS = 1e-6;
 

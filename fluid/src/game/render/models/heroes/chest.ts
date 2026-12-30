@@ -241,7 +241,7 @@ function chestPost(k: Kit, s: Surfaces, a: number, d: number): void {
   k.cylinder(a, d, CHEST.paw - 0.01, 0.6, r, 8, g.gold, false);
   for (const [h0, h1] of [
     [0.1, 0.125],
-    [0.575, 0.6],
+    [0.573, 0.598],
   ] as const)
     k.cylinder(a, d, h0, h1, r + 0.008, 8, g.light);
   k.box(a - r, a + r, d - r, d + r, 0.03, CHEST.paw, g.gold);
@@ -513,7 +513,8 @@ const bareChest: HeroRecipe = ({ k, kitAt, s }) => {
       s.blink(GLOW, q % 2),
     );
   });
-  block(C.cornice, C.cornice.h0, C.cornice.h1, 0, g.dark);
+  // It starts inside the light strip round its foot.
+  block(C.cornice, C.cornice.h0 + 0.004, C.cornice.h1, 0, g.dark);
   block(
     { hw: C.cornice.hw + 0.016, hd: C.cornice.hd + 0.016 },
     C.cornice.h0,

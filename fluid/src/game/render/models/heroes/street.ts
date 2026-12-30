@@ -1822,7 +1822,9 @@ const neonBikeOpen: HeroRecipe = ({ k, s }) => {
   for (const d of [-1, 1])
     k.loft(
       OPEN_COWL_LINE.map((h, i) => {
-        const [a = 0, w = 0] = tip[i] ?? [];
+        const [at = 0, w = 0] = tip[i] ?? [];
+        // Its end stands a little inside the tip's.
+        const a = i === 0 ? at + 0.004 : at;
         const t = i === 0 ? 0.003 : 0.009;
         return [
           [a, d * (w - 0.01), h - t],

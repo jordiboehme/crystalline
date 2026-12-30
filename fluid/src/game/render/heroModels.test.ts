@@ -8,6 +8,7 @@ import {
   HERO_WALL_TOP,
   heroSurfaces,
 } from "../world/heroes";
+import { PROP_CATALOGUE, RARE_PROP_KINDS } from "../world/props";
 import { turnForSide, wallAnchor } from "../world/sites";
 import type { Hero, HeroKind, Side, WallSlot } from "../world/types";
 import { CELL } from "../world/units";
@@ -24,6 +25,8 @@ import {
   positions,
   sameTriangles,
   recordingKitAt,
+  sharedPlanes,
+  toLocal,
   upwardFaceAt,
   worstWinding,
   type Part,
@@ -33,6 +36,7 @@ import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
 import { BARE_CHEST_TOP } from "./models/heroes/chest";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
 import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
+import { buildProp } from "./models/props";
 import { FLOOR_TOP, WALL_TOP } from "./models/props/common";
 
 const EPS = 1e-4;
@@ -212,6 +216,44 @@ describe("hero models", () => {
       }
     }
   }
+
+  it("lays no two parts of different looks in one plane, over every hero and rare prop", () => {
+    // Mutation caught: a decal, tape or end cap flush with the part under
+    // it, which flickers through it on screen.
+    const at = frameAt([0, 0, 0], 0);
+    const found: string[] = [];
+    const check = (name: string, parts: readonly Part[], wall: boolean) => {
+      for (const f of sharedPlanes(parts, wall ? at : null)) {
+        const where = toLocal(at, f.at).map((x) => x.toFixed(3));
+        const what = f.parts.map(
+          (i) => `${String(i)}:${parts[i]?.method ?? ""}`,
+        );
+        found.push(
+          `${name} ${what.join(" and ")}, ${(f.area * 1e4).toFixed(2)} cm2 at ${where.join(" ")}`,
+        );
+      }
+    };
+    for (const kind of HERO_KINDS)
+      for (let v = 0; v < HERO_CATALOGUE[kind].variants; v++)
+        check(
+          `${kind} ${String(v)}`,
+          buildRecorded(kind, v).parts,
+          HERO_FOOTING[kind] !== "free",
+        );
+    for (const kind of RARE_PROP_KINDS)
+      for (let v = 0; v < PROP_CATALOGUE[kind].variants; v++) {
+        const parts: Part[] = [];
+        buildProp(recordingKitAt(createBuilder(), parts), kind, v, {
+          look: LOOK,
+        });
+        check(
+          `${kind} ${String(v)}`,
+          parts,
+          PROP_CATALOGUE[kind].anchor !== "floor",
+        );
+      }
+    expect(found).toEqual([]);
+  });
 
   it("gives the world the models' wall top", () => {
     expect(HERO_WALL_TOP).toBe(WALL_TOP);

@@ -343,7 +343,7 @@ function tippedCanister(
           CANISTER_R - 0.008,
         ),
         a0 + h1 - 0.004,
-        a0 + h2 + 0.004,
+        a0 + h2 + 0.002,
         collar,
       );
   }

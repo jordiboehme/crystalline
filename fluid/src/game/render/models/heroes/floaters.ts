@@ -250,11 +250,14 @@ const BOARD_STRIPES: readonly (readonly [number, Rgb])[] = [
   [0.6, BOARD_DECK],
 ];
 
-/** The tapes on the board's top, each a line `[a0, d0, a1, d1]`. */
+/**
+ * The tapes on the board's top, each a line `[a0, d0, a1, d1]`. The last one
+ * ends short of the foot plate, whose top is as high as the tapes'.
+ */
 const BOARD_TAPES = [
   [0.215, -0.13, 0.33, 0.02],
   [0.33, 0.02, 0.46, -0.035],
-  [-0.185, 0.13, -0.225, 0.02],
+  [-0.185, 0.13, -0.207, 0.07],
 ] as const;
 
 type Flat = readonly [a: number, d: number];

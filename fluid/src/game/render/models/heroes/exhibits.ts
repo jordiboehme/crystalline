@@ -619,6 +619,7 @@ const FLOOR_DENT: Rgb = [0.28, 0.27, 0.26];
  * - `handle`: the round handle's centre `(c, h)` in the sideways frame (`c`
  *   runs towards `-d`), its angle up from the floor, length, radius and
  *   `sides`;
+ * - `sink`: how far inside the steel the leather starts and ends;
  * - `foot`, `pommel`: the steel collar where the handle leaves the head and
  *   the flared pommel on its end, rings `[metres along the handle, radius]`
  *   from its foot;
@@ -657,6 +658,7 @@ export const HAMMER = {
     r: 0.0185,
     sides: 10,
   },
+  sink: 0.005,
   foot: [
     [0, 0.029],
     [0.045, 0.029],
@@ -823,10 +825,12 @@ const thunderHammer: HeroRecipe = ({ k, kitAt, s }) => {
     );
   };
   const steel = s.tinted(HAMMER_STEEL);
+  // The leather starts and ends inside the steel, so no two ends share a
+  // plane.
   turned(
     [
-      [0, H.r],
-      [H.length, H.r],
+      [HAMMER.sink, H.r],
+      [H.length - HAMMER.sink, H.r],
     ],
     s.tinted(LEATHER),
   );

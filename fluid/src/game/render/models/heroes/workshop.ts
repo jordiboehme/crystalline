@@ -292,8 +292,9 @@ export function bigGun(
   );
 
   const F = GUN.frame;
+  // The rail starts inside the butt, so the two share no plane.
   k.bevelBox(
-    aStart,
+    aStart + F.butt.len - 0.008,
     aBody + 0.02,
     dc - F.rail.half,
     dc + F.rail.half,
@@ -1039,7 +1040,8 @@ const gunBench: HeroRecipe = ({ k, s, variant, kind }) => {
   // The tool maker's mark on the pegboard, under the silhouettes.
   toolPlate(k, s, BENCH_MARK, 0.031);
   for (const t of BENCH_TOOLS) {
-    k.box(t.a - 0.012, t.a + 0.012, 0.03, 0.045, t.h0, t.h1, s.dark);
+    // The shaft ends inside the head.
+    k.box(t.a - 0.012, t.a + 0.012, 0.03, 0.045, t.h0, t.h1 - 0.01, s.dark);
     k.box(
       t.a - t.head / 2,
       t.a + t.head / 2,
@@ -1916,8 +1918,9 @@ function packFace(k: Kit, kitAt: KitAt, s: Surfaces, p: PackPose): void {
   const b = p.bottom;
   /**
    * A slab on the face from `a0` to `a1` and `h0` to `h1`, its back sunk
-   * a little into the body and its front `t` out of the face, following
-   * the face's lean.
+   * a little into the body (a black one less deep, so where one reaches
+   * past the body its back shares no plane with its neighbour's) and its
+   * front `t` out of the face, following the face's lean.
    */
   const slab = (
     a0: number,
@@ -1926,20 +1929,22 @@ function packFace(k: Kit, kitAt: KitAt, s: Surfaces, p: PackPose): void {
     h1: number,
     t: number,
     surf: Surface,
-  ) =>
+  ) => {
+    const sunk = surf === black ? 0.002 : 0.004;
     profileAlong(
       kitAt,
       ORIGIN,
       [
-        [p.front(h0) - 0.004, h0],
+        [p.front(h0) - sunk, h0],
         [p.front(h0) + t, h0],
         [p.front(h1) + t, h1],
-        [p.front(h1) - 0.004, h1],
+        [p.front(h1) - sunk, h1],
       ],
       a0,
       a1,
       surf,
     );
+  };
   /** A round puck facing the room at `(a, h)`, `t` out of the face. */
   const puck = (
     a: number,
@@ -2212,8 +2217,9 @@ function packFace(k: Kit, kitAt: KitAt, s: Surfaces, p: PackPose): void {
  */
 function packStraps(kitAt: KitAt, s: Surfaces, p: PackPose): void {
   const olive = s.tinted(STRAP_OLIVE);
-  const h0 = p.bottom + PACK_H * 0.45;
-  const h1 = p.top + FRAME_OVER;
+  // A little short of the bars at both ends, so no two share a plane.
+  const h0 = p.bottom + PACK_H * 0.45 + 0.003;
+  const h1 = p.top + FRAME_OVER - 0.003;
   for (const a of [-FRAME_A + 0.04, FRAME_A - 0.04])
     profileAlong(
       kitAt,

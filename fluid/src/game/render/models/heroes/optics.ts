@@ -1092,7 +1092,7 @@ const photoConsole: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     T.a - ((CONSOLE_READOUT[0]?.length ?? 0) * rpx) / 2,
     T.h - tall + 0.075,
     rpx,
-    crossD,
+    crossD - 0.002,
     (ch) => (ch === "#" ? s.glow(READOUT_CYAN) : null),
   );
   const P = C.badge;
