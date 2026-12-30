@@ -62,6 +62,7 @@ import {
   SHEET_TURNS,
   STACK_PAPER,
   STACK_TURNS,
+  TICKET_FRAME,
   TICKET_INK,
   TICKET_SLOTS,
 } from "./office";
@@ -331,6 +332,21 @@ describe("the office models", () => {
     expect(Math.max(...slice.map((q) => q[2]))).toBeLessThan(OPEN_BOX.trayTop);
   });
 
+  it("prints the ticket's numbers and the frame at one height, close over the paper", () => {
+    // Mutation caught: the numbers higher than the frame, which shifts them
+    // into it and into the band as soon as one looks at a slant.
+    const parts = partsOf("lottery-ticket");
+    const heights = (c: Rgb) => [
+      ...new Set(
+        tinted(parts, facetRgb(c)).flatMap((p) => p.points.map((q) => q[2])),
+      ),
+    ];
+    const ink = heights(TICKET_INK);
+    expect(ink).toHaveLength(1);
+    expect(heights(TICKET_FRAME)).toEqual(ink);
+    expect(ink[0]).toBeLessThan(0.0013);
+  });
+
   it("sets the ticket's six numbers in two rows of three, in order", () => {
     // Mutation caught: the numbers out of order, a row reversed, a number
     // mirrored, the rows swapped, a number set at its own pixel.
@@ -501,20 +517,20 @@ describe("the office models", () => {
     }
   });
 
-  it("keeps every report sheet variant under 1000 triangles", () => {
-    // Mutation caught: a print laid run by run instead of merged.
-    for (let v = 0; v < 3; v++)
-      expect(triangles("report-sheets", v), `v${String(v)}`).toBeLessThan(1000);
-  });
-
-  it("keeps the floppy under 800 triangles (its second label under 1350), the ticket under 650, every pizza box under 900 and the 5.25 inch disk under 800", () => {
-    // Every print is flat pieces on a face that looks up (`leaf`).
-    // Mutation caught: a print laid run by run instead of merged.
-    expect(triangles("floppy-disk")).toBeLessThan(800);
-    expect(triangles("floppy-disk", 1)).toBeLessThan(1350);
-    expect(triangles("disk-525")).toBeLessThan(800);
-    expect(triangles("lottery-ticket")).toBeLessThan(650);
-    for (let v = 0; v < 4; v++)
-      expect(triangles("pizza-box", v), `v${String(v)}`).toBeLessThan(900);
+  it("lays every print in merged pieces: few triangles for each kind and variant", () => {
+    // Mutation caught: a print laid run by run (`pixelRuns`) instead of
+    // merged (`pixelRects`), in any row but the open pizza box, which
+    // carries no print.
+    const limits = [
+      ["report-sheets", [190, 225, 300]],
+      ["floppy-disk", [230, 370]],
+      ["disk-525", [592]],
+      ["lottery-ticket", [157]],
+      ["pizza-box", [228, 264, 300, 420]],
+    ] as const satisfies readonly (readonly [CurioKind, readonly number[]])[];
+    for (const [kind, most] of limits)
+      most.forEach((n, v) => {
+        expect(triangles(kind, v), `${kind} v${String(v)}`).toBeLessThan(n);
+      });
   });
 });

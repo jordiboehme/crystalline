@@ -44,7 +44,7 @@
 import type { Curio, CurioKind } from "../../../world/types";
 import { CELL } from "../../../world/units";
 import { bankSlot } from "../../blink";
-import { createBuilder, type Surface, type V3 } from "../../geometry";
+import { createBuilder, type Surface } from "../../geometry";
 import { createKit, frameAt, type Frame, type Kit } from "../../kit";
 import { LAYER } from "../../layers";
 import type { Look, Rgb } from "../../looks";
@@ -65,6 +65,7 @@ import {
   CURIO_BANK,
   curioHalf,
   flatFace,
+  smoothLathe,
   facetTint,
   type CurioRecipe,
   type Point,
@@ -125,7 +126,10 @@ const PISTOL_STAND: Rgb = [0.2, 0.2, 0.22];
 /** The pistol's chamber: a bright glowing green fluid. */
 const FLUID_GREEN: Rgb = [0.3, 0.95, 0.2];
 
-/** The fluid's dark foot in the collar, and the pale shine on the dome's glass. */
+/**
+ * The fluid's dark foot in the collar, which breathes with the dome so it
+ * stays the darker one, and the pale shine on the dome's glass.
+ */
 const FLUID_FOOT: Rgb = [0.08, 0.42, 0.06];
 const GLASS_SHINE: Rgb = [0.55, 0.95, 0.45];
 
@@ -782,7 +786,7 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     b1 + C.foot.h,
     C.foot.r,
     16,
-    s.signal(FLUID_FOOT),
+    s.blink(FLUID_FOOT, 0),
     false,
   );
   // The shine: an upright streak on the glass, on either side.
@@ -1065,11 +1069,7 @@ function gadget(
     strut(kitAt, own, fine ? p1 : p0, p2, z(P.width), grey);
   }
   // The balls: one on top, the others in rings round the neck's end.
-  // Built small in a frame as much larger, which keeps the plates' seams off
-  // them.
   const B = Q.ball;
-  const small = 0.01;
-  const big = (v: V3): V3 => [v[0] / small, 0, v[2] / small];
   const ball = (x: number, y: number, h: number) => {
     const profile = Array.from(
       { length: B.bands + 1 },
@@ -1077,19 +1077,12 @@ function gadget(
         const t = -Math.PI / 2 + (Math.PI * i) / B.bands;
         const pole = i === 0 || i === B.bands;
         return [
-          pole ? 0 : z(G.ball * small * Math.cos(t)),
+          pole ? 0 : z(G.ball * Math.cos(t)),
           z(h + G.ball * Math.sin(t)),
         ];
       },
     );
-    const { origin, along, inward } = yawed(own, z(x), z(y), 0);
-    kitAt({ origin, along: big(along), inward: big(inward) }).lathe(
-      0,
-      0,
-      profile,
-      B.sides,
-      pink,
-    );
+    smoothLathe(kitAt, z(x), z(y), profile, B.sides, pink, 0, 1, own);
   };
   ball(0, 0, top - G.ball);
   Q.rings.forEach(([n, r, h], ring) => {

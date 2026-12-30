@@ -195,9 +195,14 @@ describe("gear curio models", () => {
 
   it("sets the pistol's glowing chamber on the body's top as its highest part", () => {
     const parts = partsOf("green-pistol", 0);
+    // The dome and the fluid's dark foot round it, in one group: a steady
+    // foot is brighter than the dome at the low point of its breath.
     const lights = parts.filter(blinks);
-    expect(lights).toHaveLength(1);
-    const bulb = lights[0];
+    expect(lights).toHaveLength(2);
+    expect(new Set(lights.map((p) => p.flag)).size).toBe(1);
+    const [bulb, foot] = lights;
+    for (const i of [0, 1, 2] as const)
+      expect(foot?.tint?.[i]).toBeLessThan((bulb?.tint?.[i] ?? 0) / 2);
     if (!bulb) throw new Error("no bulb");
     const { lo, hi } = bounds(bulb);
     expect(lo[2]).toBeCloseTo(PISTOL.body.h[1], 6);

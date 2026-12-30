@@ -543,15 +543,18 @@ const TICKET_GREEN: Rgb = [0.3, 0.55, 0.14];
 const TICKET_SUN: Rgb = [1.0, 0.78, 0.16];
 
 /** The frame round the last number: a plum red. */
-const TICKET_FRAME: Rgb = [0.55, 0.08, 0.2];
+export const TICKET_FRAME: Rgb = [0.55, 0.08, 0.2];
 
 /**
- * The ticket's measures, in metres: the paper's thickness, the band's reach
+ * The ticket's measures, in metres: the paper's thickness, the height its
+ * print lies at (sun, numbers and frame, close over the paper so that nothing
+ * slides over its neighbour when seen at a slant), the band's reach
  * in from the back edge, the border's width, and the sun's middle along,
  * its radius and its rays' reach.
  */
 export const TICKET = {
   paper: 0.0005,
+  print: 0.0012,
   band: 0.012,
   border: 0.0016,
   sun: { a: 0.014, r: 0.0045, ray: 0.0105 },
@@ -581,7 +584,7 @@ export const TICKET_SLOTS: readonly (readonly [
  * orange band with a rising sun, and the six numbers, the last one framed.
  */
 const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
-  const { hw, hd, top } = curioHalf(kind, variant);
+  const { hw, hd } = curioHalf(kind, variant);
   const T = TICKET;
   const p = T.paper;
   k.box(-hw, hw, -hd, hd, 0, p, s.tinted(TICKET_PAPER));
@@ -598,7 +601,7 @@ const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const sun = facetTint(s, TICKET_SUN);
   const at = (r: number, deg: number): Point => {
     const t = (deg * Math.PI) / 180;
-    return [T.sun.a + r * Math.cos(t), band - r * Math.sin(t), top];
+    return [T.sun.a + r * Math.cos(t), band - r * Math.sin(t), T.print];
   };
   const under: Point = [0, 0, -1];
   flatFace(
@@ -618,7 +621,7 @@ const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
       under,
       sun,
     );
-  const ink = leaf(kitAt, top, facetTint(s, TICKET_INK));
+  const ink = leaf(kitAt, T.print, facetTint(s, TICKET_INK));
   MARKS.numbers.forEach((n, i) => {
     const slot = TICKET_SLOTS[i];
     if (slot === undefined)
@@ -634,7 +637,7 @@ const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     last[2] - 0.0018,
     last[3] + 0.0018,
   ];
-  const frame = leaf(kitAt, low, facetTint(s, TICKET_FRAME));
+  const frame = leaf(kitAt, T.print, facetTint(s, TICKET_FRAME));
   const w = 0.0011;
   frame(a0, a1, d0, d0 + w);
   frame(a0, a1, d1 - w, d1);

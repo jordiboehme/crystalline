@@ -1011,7 +1011,7 @@ const TAPE_BLACK: Rgb = [0.05, 0.05, 0.055];
 export const TAPE_LABEL: Rgb = [0.95, 0.95, 0.92];
 
 /** The lines to write on: a pale grey. */
-const TAPE_LINE: Rgb = [0.5, 0.52, 0.56];
+export const TAPE_LINE: Rgb = [0.5, 0.52, 0.56];
 
 /** The tape wound on the reels: a dark brown. */
 export const TAPE_REEL: Rgb = [0.16, 0.1, 0.08];
@@ -1095,7 +1095,11 @@ function sleeve(
     k.box(a0 + f0, a0 + x1 + near, dh, dh + V.print, 0, top, ink);
   };
   strip(0, back, TAPE_BLUE, false);
-  if (open === 1) k.box(a0 - V.print, a0, -dh, dh, 0, h1, s.tinted(TAPE_BLUE));
+  // The blue end: all of the closed end, or just the open end's edge between
+  // the cardboard and the print on it.
+  const blue = s.tinted(TAPE_BLUE);
+  if (open === 1) k.box(a0 - V.print, a0, -dh, dh, 0, top, blue);
+  else k.box(a0, a0 + 0.001, -dh, dh, h1, top - 0.0001, blue);
   TAPE_BARS.forEach((tint, i) => {
     const x = back + V.step - V.bar + i * V.step;
     strip(x, x + V.bar, tint);
@@ -1198,17 +1202,18 @@ function cassette(
     );
   };
   label(-0.024, 0.03, 0.0008, TAPE_LABEL);
-  label(-0.024, -0.013, 0.0013, TAPE_BLUE);
+  label(-0.0235, -0.013, 0.0013, TAPE_BLUE, 0.0005);
   for (const d of [-0.002, 0.008, 0.018])
     label(d, d + 0.0012, 0.0013, TAPE_LINE, 0.004);
   // The label on the long side.
-  const side = (a0: number, a1: number, z: number, c: Rgb, y0: number) => {
-    k.box(a0, a1, dh, dh + z, h0 + y0, h0 + 0.021, s.tinted(c));
+  const side = (a0: number, a1: number, z: number, c: Rgb, in_ = 0) => {
+    const [y0, y1] = [h0 + 0.004 + in_, h0 + 0.021 - in_];
+    k.box(a0, a1, dh, dh + z, y0, y1, s.tinted(c));
   };
-  side(t0 + 0.02, t1 - 0.02, 0.0008, TAPE_LABEL, 0.004);
+  side(t0 + 0.02, t1 - 0.02, 0.0008, TAPE_LABEL);
   TAPE_BARS.forEach((tint, i) => {
     const x = t0 + 0.024 + i * 0.0085;
-    side(x, x + 0.006, 0.0014, tint, 0.004);
+    side(x, x + 0.006, 0.0014, tint, 0.0005);
   });
 }
 

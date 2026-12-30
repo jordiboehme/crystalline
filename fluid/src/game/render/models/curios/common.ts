@@ -20,10 +20,11 @@
  * is `steady` has no blink parts, and every other kind has at least one in
  * every variant (the curio test holds both).
  *
- * A mark on a face that looks up, where no quad can lie, is laid by
- * `flatText` as thin pieces of merged runs (`pixelRects`): the tape drive's
- * badge (`retro.ts`), the office curios' prints (`office.ts`) and the
- * radio set's sheet (`figures.ts`).
+ * What the kit's upright shapes cannot lay is made of flat faces: one at
+ * any slope is a `flatFace`, a level rectangle a `leaf`, and `flatText` lays
+ * a mark on a face that looks up, one piece for each merged run
+ * (`pixelRects`). A small round body is a `smoothLathe`. These have one even
+ * tone without the panel texture's seams and take a `facetTint`.
  *
  * Kept apart from `index.ts` so the batch files can import it without an
  * import cycle through the dispatcher. The batch files import only this
@@ -34,7 +35,7 @@ import { CURIO_CATALOGUE, curioLift } from "../../../world/curios";
 import type { CurioKind } from "../../../world/types";
 import type { BlinkBank } from "../../blink";
 import type { Surface, V3 } from "../../geometry";
-import { frameAt, type Kit } from "../../kit";
+import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Look, Rgb } from "../../looks";
 import { yawed, type KitAt, type Surfaces } from "../common";
 import { fit, pixelRuns, textRows, widened } from "../heroes/pixels";
@@ -305,7 +306,8 @@ const SMOOTH_UNIT = 0.01;
  * A lathe without the panel texture's seams, which would run up a small
  * round body as dark stripes: built small in a frame as much larger, so the
  * texture hardly moves over it. `yaw` turns its facets, in radians; `deep`
- * scales its depth, for a body flatter than round. Pass a `facetTint`.
+ * scales its depth, for a body flatter than round; `frame` is the level frame
+ * it stands in, the curio's own by default. Pass a `facetTint`.
  */
 export function smoothLathe(
   kitAt: KitAt,
@@ -316,8 +318,9 @@ export function smoothLathe(
   s: Surface,
   yaw = 0,
   deep = 1,
+  frame: Frame = ORIGIN,
 ): void {
-  const { origin, along, inward } = yawed(ORIGIN, a, d, yaw);
+  const { origin, along, inward } = yawed(frame, a, d, yaw);
   const big = (v: V3, by = 1 / SMOOTH_UNIT): V3 => [v[0] * by, 0, v[2] * by];
   kitAt({
     origin,

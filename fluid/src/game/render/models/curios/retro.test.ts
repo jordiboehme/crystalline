@@ -65,6 +65,9 @@ import {
   PLAYER_ORANGE,
   PLAYER_SMOKE,
   TAPE_BARS,
+  TAPE_BLUE,
+  TAPE_LABEL,
+  TAPE_LINE,
   TAPE_REEL,
 } from "./retro";
 
@@ -432,6 +435,55 @@ describe("retro curio models", () => {
         }
     });
 
+    it("carries the blue up to the print's height at the end the blue starts at", () => {
+      // Mutation caught: the end left a print's thickness short, which shows
+      // the white cardboard as a hairline.
+      for (const v of [0, 1]) {
+        const { top } = curioHalf("video-tape", v);
+        const blue = partsOf("video-tape", v)
+          .filter((p) => inTint(p, TAPE_BLUE))
+          .map(bounds);
+        const end = blue.filter(
+          (b) => b.hi[1] - b.lo[1] > 0.1 && b.hi[0] - b.lo[0] < 0.0015,
+        );
+        expect(end, `v${String(v)}`).toHaveLength(1);
+        expect(end[0]?.hi[2]).toBeGreaterThan(top - 0.00015);
+      }
+    });
+
+    it("keeps every print on the bare tape's labels inside its label, no side in one plane with it", () => {
+      // Mutation caught: the blue head as wide as the label, or a bar as
+      // tall as it, which flickers where the two faces meet.
+      const parts = partsOf("video-tape", 1);
+      const labels = parts.filter((p) => inTint(p, TAPE_LABEL)).map(bounds);
+      const prints = parts
+        .filter((p) =>
+          [TAPE_BLUE, TAPE_LINE, ...TAPE_BARS].some((c) => inTint(p, c)),
+        )
+        .map(bounds)
+        // The tape's, not the sleeve's: the sleeve starts right of it.
+        .filter((b) => b.hi[0] < 0);
+      expect(labels).toHaveLength(2);
+      expect(prints).toHaveLength(4 + TAPE_BARS.length);
+      for (const b of prints) {
+        const on = labels.filter((l) =>
+          l.hi[2] - l.lo[2] < 0.001
+            ? // The label on top, then the one on the long side.
+              b.lo[0] > l.lo[0] &&
+              b.hi[0] < l.hi[0] &&
+              b.lo[1] > l.lo[1] &&
+              b.hi[1] < l.hi[1] &&
+              b.hi[2] > l.hi[2]
+            : b.lo[0] > l.lo[0] &&
+              b.hi[0] < l.hi[0] &&
+              b.lo[2] > l.lo[2] &&
+              b.hi[2] < l.hi[2] &&
+              b.hi[1] > l.hi[1],
+        );
+        expect(on).toHaveLength(1);
+      }
+    });
+
     it("shows two reels on the bare tape", () => {
       const reels = partsOf("video-tape", 1).filter((p) =>
         inTint(p, facetRgb(TAPE_REEL)),
@@ -445,9 +497,9 @@ describe("retro curio models", () => {
   describe("beige laptop", () => {
     const parts = partsOf("beige-laptop");
 
-    it("stays under 1300 triangles", () => {
+    it("stays under 1200 triangles", () => {
       expect(buildCurioMesh("beige-laptop", 0, LOOK).count / 3).toBeLessThan(
-        1300,
+        1200,
       );
     });
 
@@ -495,11 +547,11 @@ describe("retro curio models", () => {
 
     it("draws no mark on the lid's back any more", () => {
       // Mutation caught: the old back mark kept beside the new one, high up
-      // the lid. The base and band sit below the hinge, so s > 0.01 leaves
-      // them out.
+      // the lid, in whatever colour. The base and band sit below the hinge,
+      // so s > 0.01 leaves them out. What may stand out of the back is a
+      // plain panel and four ribs, each one piece across the middle.
       const L = LAPTOP_LID;
       const behind = parts.filter((p) => {
-        if (!inTint(p, LAPTOP_INK)) return false;
         const pts = p.points.map((q) => {
           const d = q[1] - L.hingeD;
           const h = q[2] - L.hingeH;
@@ -513,7 +565,12 @@ describe("retro curio models", () => {
           Math.min(...pts.map((q) => q.s)) > 0.01
         );
       });
-      expect(behind).toEqual([]);
+      expect(behind).toHaveLength(5);
+      for (const p of behind) {
+        const { lo, hi } = bounds(p);
+        expect(hi[0]).toBeGreaterThanOrEqual(0.06);
+        expect(lo[0]).toBeCloseTo(-hi[0], 9);
+      }
     });
 
     it("puts its two drive slots in the band's front face, either side of the latch", () => {
