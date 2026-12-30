@@ -36,6 +36,7 @@ const PROPS = Object.keys({
   pack: true,
   tower: true,
   handheld: true,
+  snow: true,
 } satisfies Record<PropSound, true>) as PropSound[];
 const WAYS = ["door", "hatch", "portal"] as const;
 
@@ -284,6 +285,28 @@ describe("effects", () => {
     for (const known of [12, 5])
       expect(Math.abs(Math.abs(semitones) - known)).toBeGreaterThan(0.5);
     expect(patchLength(patch)).toBeLessThanOrEqual(1.5);
+  });
+
+  // Mutations caught: a pitched voice or a voice-like thin whistle, a start
+  // or an end that clicks, a sweep of the filter that is heard as a melody,
+  // or a sound as loud as the tower's beep.
+  it("breathes the snow's noise once, with a slow swell and a slow fall", () => {
+    const snow = propPatch("snow");
+    expect(snow.loop).not.toBe(true);
+    expect(patchLength(snow)).toBeCloseTo(1.2, 9);
+    for (const v of snow.voices) {
+      expect(v.wave).toBe("noise");
+      expect(v.pitch).toEqual([]);
+      expect(v.at).toBe(0);
+      expect(v.env.a).toBeGreaterThanOrEqual(0.3);
+      expect(v.env.r).toBeGreaterThanOrEqual(0.4);
+      expect(v.filter?.type).toBe("bandpass");
+      expect(v.filter!.q).toBeLessThanOrEqual(1);
+      expect(v.tremolo).toBeUndefined();
+    }
+    const beep = propPatch("tower").voices[0]!.gain;
+    const all = snow.voices.reduce((sum, v) => sum + v.gain, 0);
+    expect(all).toBeLessThan(0.6 * beep);
   });
 
   // Mutation caught: a hum that ends, one voice alone or two in tune (a

@@ -241,6 +241,12 @@
  * A new place drops the re-check in flight, a running dip with its
  * notice, and a move not yet followed.
  *
+ * In a room with a snow screen the frame that concerns the place also has
+ * the screen read its line for `SNOW_LINE_S`, at once and whatever the
+ * re-check finds: `FrameExtras.screen.line` until the end, and one `prop` cue
+ * `snow` from the set. A frame while the line stands moves its end and sends
+ * no cue. A new place drops the line, a re-entry of this one keeps it.
+ *
  * Nothing changes under the pause: a re-check owed waits for `resume`, an
  * answer that lands while paused is dropped and the re-check owed again,
  * and a flicker or a dip holds still with the shader's clock and goes on
@@ -267,13 +273,14 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
- * `prop` when a cloud is sent off, a blade switched or the big gun fired,
- * placed at it. `terminal` carries `dial` at a terminal that shows a handle
- * (`handleOf`). `escape` for each press at the escape hatch, placed at it,
- * with `tones` when the light dome's picture starts anew; `klaxon` off when
- * a hatch that was used is dropped (a new room, the room gone dark, the
- * session over). A GPU that does not come back ends a ride's hum, the
- * board's and the klaxon, since no tick follows that could.
+ * `prop` when a cloud is sent off, a blade switched, the big gun fired or
+ * the snow screen starts to read its line, placed at it. `terminal` carries
+ * `dial` at a terminal that shows a handle (`handleOf`). `escape` for each
+ * press at the escape hatch, placed at it, with `tones` when the light
+ * dome's picture starts anew; `klaxon` off when a hatch that was used is
+ * dropped (a new room, the room gone dark, the session over). A GPU that
+ * does not come back ends a ride's hum, the board's and the klaxon, since
+ * no tick follows that could.
  * `hover` on as a ride on the hoverboard starts and off once as it ends,
  * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
@@ -334,7 +341,7 @@ import {
   type FrameExtras,
   type Renderer,
 } from "./render/renderer";
-import { NO_SCREEN_STATE } from "./render/screens";
+import { NO_SCREEN_STATE, type ScreenState } from "./render/screens";
 import {
   boxEntry,
   boxFocus,
@@ -425,6 +432,7 @@ import {
   gravityConsolesOf,
   computersOf,
   fixtureReading,
+  heroPoint,
   nearestFaced,
   roomReading,
   type ComputerPoint,
@@ -725,6 +733,9 @@ export const PAUSE_ESC_GUARD_MS = 250;
  */
 export const RESHAPE_MIN_MS = 3000;
 
+/** How long the screen reads its line after a change, in seconds. */
+export const SNOW_LINE_S = 6;
+
 /** The notice over a power dip (M4 C17). */
 export const RECONFIGURING = "STATION RECONFIGURING";
 
@@ -800,6 +811,9 @@ const UNTOUCHED: FrameExtras = {
   still: false,
   screen: NO_SCREEN_STATE,
 };
+
+/** What the live screens are told while the snow reads its line. */
+const LINE_SHOWN: ScreenState = { line: true };
 
 /** The same with reduced motion. */
 const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
@@ -1033,6 +1047,11 @@ export function createSession(opts: SessionOptions): Session {
   const startedUp = new Map<StartUp, number>();
   /** The shot whose flash is showing; every entry drops it. */
   let flashFrom = -Infinity;
+  /**
+   * When the room's snow screen stops reading its line, in seconds on the
+   * station's clock; a new place drops it, a re-check of this one does not.
+   */
+  let lineUntil = -Infinity;
   /**
    * The heroes that are not in their place, by index (the board ridden and
    * the clouds sent off): a new set on every change, made by `applyGone`.
@@ -1410,8 +1429,11 @@ export function createSession(opts: SessionOptions): Session {
       seconds - flashFrom,
       dark || room?.condition === "derelict",
     );
-    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
-      return still ? UNTOUCHED_STILL : UNTOUCHED;
+    const screen = seconds < lineUntil ? LINE_SHOWN : NO_SCREEN_STATE;
+    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0)) {
+      const rest = still ? UNTOUCHED_STILL : UNTOUCHED;
+      return screen.line ? { ...rest, screen } : rest;
+    }
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
     for (const [index, since] of sent) {
@@ -1428,7 +1450,7 @@ export function createSession(opts: SessionOptions): Session {
         ...REST_POSE,
         stretch: bladeStretch(blade, seconds, still),
       });
-    return { poses, flash: glow, still, screen: NO_SCREEN_STATE };
+    return { poses, flash: glow, still, screen };
   };
 
   /**
@@ -1612,6 +1634,7 @@ export function createSession(opts: SessionOptions): Session {
     input.dropPresses();
     place = next;
     flashFrom = -Infinity;
+    if (!sameVisit) lineUntil = -Infinity;
     sent = sameVisit ? sentAfter(built) : new Map();
     blades =
       keep && room !== null ? bladesAfter(blades, room, built) : new Map();
@@ -2456,12 +2479,29 @@ export function createSession(opts: SessionOptions): Session {
     showAddress(address);
   };
 
+  /**
+   * Has the room's snow screen, if it has one, read its line from now on,
+   * with its sound from the front of the set. A change while it reads only
+   * keeps the line longer. Under a pause the line waits, with no sound.
+   */
+  const readLine = () => {
+    const set = room?.heroes.find((h) => h.kind === "snow-screen");
+    const from = set === undefined ? null : heroPoint(set, true);
+    if (player === null || from === null) return;
+    // The clock is only put right for a pause as it ends.
+    const at = stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
+    if (!paused && at >= lineUntil)
+      cue({ kind: "prop", sound: "snow", ...placeCue(player, from.x, from.z) });
+    lineUntil = at + SNOW_LINE_S;
+  };
+
   /** See `Session.changed`. */
   const changed = (event: ChangeEvent) => {
     if (disposed) return;
     const moved = inside === null ? movedTo(event, target ?? current) : null;
     if (moved !== null) target = moved;
     if (!concerns(event, watchOf(current, room, inside !== null))) return;
+    readLine();
     // A window, not a debounce: frames that come inside it join it.
     checkTimer ??= setTimeout(() => {
       checkTimer = null;

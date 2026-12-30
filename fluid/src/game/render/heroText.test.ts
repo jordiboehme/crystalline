@@ -257,6 +257,8 @@ const READABLE = new Set([
   "W",
   "X",
   "r",
+  // The snow screen's line.
+  "THEY'RE HERE.",
 ]);
 
 /**
@@ -359,6 +361,7 @@ const MARKS_ONLY = [
   "Volume A",
   "Loading...",
   "Storing...",
+  "THEY'RE HERE.",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */

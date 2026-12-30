@@ -63,6 +63,7 @@ describe("SOUNDS", () => {
       pack: true,
       tower: true,
       handheld: true,
+      snow: true,
     } satisfies Record<PropSound, true>) as PropSound[];
     const listed = Object.entries(SOUNDS)
       .filter(([name]) => name.startsWith("prop "))

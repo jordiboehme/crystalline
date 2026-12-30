@@ -56,6 +56,7 @@ import {
   NOTICE_MS,
   RECONFIGURING,
   RESHAPE_MIN_MS,
+  SNOW_LINE_S,
   UP_LATCH_CLEAR,
   createSession,
   type HudSink,
@@ -77,6 +78,7 @@ import {
   CANNED_HANGAR,
   CANNED_HUB,
   CANNED_WORKSHOP,
+  cannedDeckRoom,
   galleryRoom,
   heroHallRoom,
   liftsHallRoom,
@@ -6390,6 +6392,155 @@ describe("live changes (M4 C13 to C19)", () => {
     inside.changed({ event: "reset" });
     await run(1000);
     expect(asked).toHaveLength(0);
+  });
+
+  describe("the snow screen's line", () => {
+    const SCREEN_ROOM = cannedDeckRoom(0);
+    const DECK_AT: StationAddress = {
+      kind: "deck",
+      domain: CANNED_DECK.domain,
+      folder: CANNED_DECK.folder,
+      section: 0,
+    };
+    /** A change in the deck's own domain, or in `domain`. */
+    const change = (domain = CANNED_DECK.domain) =>
+      frameOf({ domain, permalink: "x", path: "x.md" });
+
+    /**
+     * On the canned deck, with or without its screen. No re-check ever
+     * answers, so the room stays the one shown.
+     */
+    const standOnDeck = (room: RoomSpec = SCREEN_ROOM) => {
+      const { cues, sink } = recordSound();
+      const session = start({
+        load: () => new Promise<LoadedStation>(() => undefined),
+        sound: sink,
+        onPause: () => undefined,
+      });
+      session.showRoom(room, undefined, DECK_AT);
+      frames(1);
+      const snows = () =>
+        cues.filter((c) => c.kind === "prop" && c.sound === "snow");
+      return { session, snows };
+    };
+    const line = () => renderer.draw.mock.calls.at(-1)?.[6].screen.line;
+
+    it("comes with a change, with one sound from the set, and goes after its time", async () => {
+      // Mutation caught: no line, a line that stays, or a sound from
+      // anywhere but the set.
+      const { session, snows } = standOnDeck();
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      const set = SCREEN_ROOM.heroes.find((h) => h.kind === "snow-screen");
+      const at = heroPoint(set!, true)!;
+      const from = spawnPlayer(SCREEN_ROOM);
+      expect(snows()).toEqual([
+        { kind: "prop", sound: "snow", ...placeCue(from, at.x, at.z) },
+      ]);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      // A later change is a new line, with its sound.
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("stays longer for a second change, with no second sound", async () => {
+      // Mutation caught: a cue for every frame of a burst, or the end left
+      // where the first change set it.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run(1000);
+      session.changed(change());
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+    });
+
+    it("does not come in a room with no screen", () => {
+      const { session, snows } = standOnDeck({
+        ...SCREEN_ROOM,
+        heroes: SCREEN_ROOM.heroes.filter((h) => h.kind !== "snow-screen"),
+      });
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+    });
+
+    it("does not come for a change that does not concern the place", () => {
+      // Mutation caught: the line set before `concerns` is asked.
+      const { session, snows } = standOnDeck();
+      session.changed(change("far"));
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toEqual([]);
+    });
+
+    it("is shown the same with reduced motion, on a screen that holds still", () => {
+      // Mutation caught: the line dropped with the motion, or `still` lost
+      // from the extras that carry it.
+      stubReducedMotion({ on: true });
+      try {
+        const { session, snows } = standOnDeck();
+        session.changed(change());
+        frames(1);
+        expect(line()).toBe(true);
+        expect(renderer.draw.mock.calls.at(-1)?.[6].still).toBe(true);
+        expect(snows()).toHaveLength(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("is left behind with the room, and kept through a re-check of it", async () => {
+      // Mutation caught: the line read in the next room, or dropped by the
+      // re-check that the same change starts.
+      const { session } = standOnDeck();
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      session.showRoom(SCREEN_ROOM, undefined, DECK_AT);
+      frames(1);
+      expect(line()).toBe(false);
+
+      facing.edit = (room) => ({ ...room, heroes: SCREEN_ROOM.heroes });
+      const hall = await standIn();
+      expect(line()).toBe(false);
+      answers.set("hall", engramOf(redoored()));
+      const before = rooms.length;
+      hall.changed(frameOf());
+      await run(COALESCE_MS + DIP_SWAP_MS + 200);
+      expect(rooms.length).toBeGreaterThan(before);
+      expect(line()).toBe(true);
+    });
+
+    it("waits out a pause in silence and is read after it", async () => {
+      // Mutation caught: a sound under the pause, or an end counted on a
+      // clock that runs on under it.
+      const { session, snows } = standOnDeck();
+      session.pause();
+      await run(20_000);
+      session.changed(change());
+      await run(20_000);
+      expect(snows()).toEqual([]);
+      session.resume();
+      frames(1);
+      expect(line()).toBe(true);
+      await run(SNOW_LINE_S * 1000 - 200);
+      expect(line()).toBe(true);
+      await run(300);
+      expect(line()).toBe(false);
+    });
   });
 
   it("re-reads the airlock as it was entered, so a frame changes nothing there", async () => {

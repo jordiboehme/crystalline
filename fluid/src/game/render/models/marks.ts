@@ -171,6 +171,8 @@ export const MARKS = {
   crateOwner: "ARMY INTEL",
   crateNumber: "9906753",
   crateWarning: "DO NOT OPEN!",
+  /** The line the snow screen reads when something in its domain changes. */
+  snowLine: "THEY'RE HERE.",
 } as const;
 
 /**
@@ -192,6 +194,7 @@ export function wordMarks(word: StencilWord): readonly (readonly string[])[] {
  */
 export const SCREEN_TEXT_KEYS = [
   "handleLines",
+  "snowLine",
 ] as const satisfies readonly (keyof typeof MARKS)[];
 
 /**

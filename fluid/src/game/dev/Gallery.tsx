@@ -110,6 +110,10 @@
  * `OUTSIDE_IDS` behind the hatch, whatever the hall has there; an unknown
  * name changes nothing. With `?at=escape:0` Space opens it.
  *
+ * `?line=1` (dev-only, any hall with a snow screen) has the screen read its
+ * line as long as the page is open, for a still of it: the renderer is told
+ * so whatever the session says.
+ *
  * `?pitch=<degrees>` (dev-only, any hall) starts the view tilted up
  * (positive) or down by that much, clamped as the mouse is, for stills of
  * a ceiling or of a board hung high.
@@ -118,8 +122,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { detectEnvironment, refusalReason, type Refusal } from "../device";
-import { hasWebGL2 } from "../gl/context";
-import { createSession, type PlaceLoader, type Session } from "../session";
+import { createContext, hasWebGL2 } from "../gl/context";
+import {
+  createSession,
+  type PlaceLoader,
+  type RendererFactory,
+  type Session,
+} from "../session";
+import { createRenderer } from "../render/renderer";
 import { DeviceRefusal } from "../ui/DeviceRefusal";
 import { CLASSIC_KEYS } from "../ui/keys";
 import { StationView } from "../ui/StationView";
@@ -145,6 +155,18 @@ import { spotView } from "./spots";
 
 /** The keys, along the top of the screen. */
 const LEGEND = `MODEL GALLERY · ${CLASSIC_KEYS} · WASD MOUSE · I INVERT`;
+
+/** The renderer on a real context, whose live screens always show their line. */
+const withLine: RendererFactory = (canvas, options) => {
+  const made = createContext(canvas, options);
+  if (made === null) return null;
+  const renderer = createRenderer(made.gl, made.caps);
+  const draw: typeof renderer.draw = (...args) => {
+    const extras = { ...args[6], screen: { line: true } };
+    renderer.draw(args[0], args[1], args[2], args[3], args[4], args[5], extras);
+  };
+  return { renderer: { ...renderer, draw }, color: made.caps.color };
+};
 
 /** F goes nowhere from the gallery: there is no engram to open. */
 function openNothing() {}
@@ -219,6 +241,7 @@ export default function Gallery() {
       openFluid: openNothing,
       forceRgba8: params.get("bloom") === "rgba8",
       ...(load === undefined ? {} : { load }),
+      ...(params.get("line") === "1" ? { createRenderer: withLine } : {}),
     });
     sessionRef.current = session;
     // `?pitch=<degrees>` tilts the first view up (positive) or down, for a

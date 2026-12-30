@@ -34,7 +34,8 @@
  * - **The props**: a blade's hum with a short edge of noise, rising as it
  *   comes out and falling as it goes in, the flying cloud's whoosh, the big
  *   gun's shot, and three start-ups: the pack's fall into a rumble, the
- *   tower's beeps around its count and the handheld's two notes.
+ *   tower's beeps around its count and the handheld's two notes. The snow
+ *   screen breathes its hiss once as its line comes up.
  *
  * Every patch's name is fixed per recipe (not per step or run), for the
  * sound board's list; the noise is seeded per bus by whoever plays it.
@@ -746,6 +747,36 @@ function handheldPatch(): Patch {
   };
 }
 
+/**
+ * The snow screen as its line comes up: one breath of its own hiss, 1.2 s of
+ * noise in a wide band that swells for 0.45 s and falls away for as long. The
+ * band opens a little with the swell. No pitch, no edge.
+ */
+function snowPatch(): Patch {
+  return {
+    name: "snow",
+    voices: [
+      voice(
+        "noise",
+        0.14,
+        0.7,
+        { a: 0.45, d: 0.25, s: 0.75, r: 0.5 },
+        {
+          filter: {
+            type: "bandpass",
+            cutoff: [
+              { at: 0, value: 1400 },
+              { at: 0.45, value: 2400, ramp: "exp" },
+              { at: 1.2, value: 1100, ramp: "exp" },
+            ],
+            q: 0.7,
+          },
+        },
+      ),
+    ],
+  };
+}
+
 /** What a prop sounds as when it is used (the `prop` cue): a one-shot. */
 export function propPatch(sound: PropSound): Patch {
   switch (sound) {
@@ -763,6 +794,8 @@ export function propPatch(sound: PropSound): Patch {
       return towerPatch();
     case "handheld":
       return handheldPatch();
+    case "snow":
+      return snowPatch();
   }
 }
 
