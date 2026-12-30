@@ -35,6 +35,7 @@ import { buildCurio } from "./index";
 import {
   CASE_LABEL_INK,
   LABEL_YELLOW,
+  STAR_RED,
   STICKER_CREAM,
   STRIPE_RED,
   TREFOIL_BLACK,
@@ -65,12 +66,26 @@ const inLocal =
     at(toLocal(ORIGIN, q));
 
 describe("star ball", () => {
-  it("sets four stars into the surface, its lowest point at 0", () => {
+  it("lays four red stars on its front and four on its back, one point up", () => {
     const parts = partsOf("star-ball");
-    const stars = parts.filter((p) => p.method === "extrude");
-    expect(stars).toHaveLength(4);
+    const { top } = curioHalf("star-ball", 0);
+    const red = inked(parts, STAR_RED).map(localShape);
+    // Five kites of two pieces a star.
+    expect(red).toHaveLength(8 * 5 * 2);
+    for (const side of [-1, 1]) {
+      const half = red.filter((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      expect(half).toHaveLength(4 * 5 * 2);
+      // Spread over the face: right and left, over and under the middle.
+      expect(Math.max(...half.map((p) => p.hi[0]))).toBeGreaterThan(top / 5);
+      expect(Math.min(...half.map((p) => p.lo[0]))).toBeLessThan(-top / 5);
+      expect(Math.max(...half.map((p) => p.hi[2]))).toBeGreaterThan(top * 0.85);
+      expect(Math.min(...half.map((p) => p.lo[2]))).toBeLessThan(top * 0.45);
+    }
+  });
+
+  it("rests on 0", () => {
     const lowest = Math.min(
-      ...parts.flatMap((p) => p.points.map((q) => toLocal(ORIGIN, q)[2] ?? 0)),
+      ...partsOf("star-ball").flatMap((p) => local(p).map((q) => q[2])),
     );
     expect(lowest).toBeCloseTo(0, 6);
   });

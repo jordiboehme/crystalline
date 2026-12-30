@@ -3,10 +3,9 @@
  * orange one with stars inside and the red-and-white catch ball) and the
  * two under-desk curios (the trap box with its pedal and the fuel case).
  *
- * The balls are low-poly lathe spheres. `sphere` builds a whole ball
- * (the star ball's body); the catch ball's two hemispheres reuse the same
- * latitude math through the private `sphereArc`, kept apart at the
- * equator so the two colours never share a triangle (no z-fighting seam).
+ * The balls are lathe spheres over one latitude profile (`sphereArc`). The
+ * catch ball's two hemispheres are kept apart at the equator so the two
+ * colours never share a triangle (no z-fighting seam).
  * Every proud decal (a hazard stripe, the fuel case's red band, label
  * and sticker, and the marks on them) sits a few millimetres inside its
  * curio's catalogue box, so the body it decorates is built a little
@@ -33,7 +32,14 @@ import type { Rgb } from "../../looks";
 import { discOutline, profileAlong, yawed } from "../common";
 import { fit, MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facet,
+  facetTint,
+  smoothLathe,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every curio in this file is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -67,92 +73,103 @@ function sphereArc(
   return pts;
 }
 
-/**
- * A low-poly ball: `sides` facets round, `bands` latitude segments pole to
- * pole, centred at `(a, d)`, radius `r`, resting on `h0` with its lowest
- * vertex exactly there. The star ball's whole body is one call to this;
- * the catch ball's two hemispheres reuse the same latitude math through
- * `sphereArc`, so the two balls share the one technique even though the
- * catch ball never calls this directly (a call here always closes both
- * poles, which a two-colour split cannot).
- */
-export function sphere(
-  k: Kit,
-  a: number,
-  d: number,
-  h0: number,
-  r: number,
-  sides: number,
-  bands: number,
-  s: Surface,
-): void {
-  k.lathe(a, d, sphereArc(h0, r, bands, 0, bands), sides, s);
-}
-
 // --- Star ball --------------------------------------------------------
 
-/** The star ball's translucent-looking shell. */
-const STAR_BALL_ORANGE: Rgb = [0.95, 0.55, 0.1];
-/** The star ball's four inset stars. */
-const STAR_RED: Rgb = [0.75, 0.1, 0.08];
+/** The star ball's shell: a clear orange, past 1 since the station's light takes the red down. */
+export const STAR_BALL_ORANGE: Rgb = [1.15, 0.5, 0.02];
+/** The star ball's stars: a deep red, a dim light so that it stays red. */
+export const STAR_RED: Rgb = [0.55, 0.012, 0.012];
 
-/** A star's outer point radius, in metres. */
-const STAR_OUTER_R = 0.007;
-/** A star's inner notch radius, in metres. */
-const STAR_INNER_R = 0.003;
-/** How far a star stands proud of the ball's surface, in metres (its own extruded thickness). */
-const STAR_THICK = 0.001;
-/** The stars' azimuth either side of the ball's front, in radians (the brief's 14 degrees). */
-const STAR_AZIMUTH = (14 * Math.PI) / 180;
-/** The stars' height either side of the ball's centre, in metres. */
-const STAR_HEIGHT_SPREAD = 0.011;
+/** The star ball's facets round and its latitude segments. */
+const STAR_BALL_SIDES = 18;
+const STAR_BALL_BANDS = 10;
+/** A star's point and notch radius, in metres. */
+const STAR_OUTER_R = 0.009;
+const STAR_INNER_R = 0.0036;
+/** How far the stars' corners lie over the ball's radius: their flat pieces just clear its facets. */
+const STAR_OVER = 0.0011;
+/**
+ * The four stars, as `[azimuth, height, turn]`: azimuth and height angle on
+ * the ball and the star's own turn, in degrees. A loose square, a little high
+ * since a player looks down on the ball.
+ */
+const STARS: readonly (readonly [number, number, number])[] = [
+  [-25, 43, 8],
+  [24, 46, -9],
+  [-22, 2, -6],
+  [24, 4, 10],
+];
 
 /**
- * A five-pointed star outline centred at `(cx, cy)`, alternating `outerR`
- * and `innerR` round ten points: an `extrude` outline for the star ball's
- * inset stars.
+ * A point on a ball of radius `r` resting on 0: `x` to the right and `y` up
+ * from the spot at azimuth `az` and height angle `el` (radians), laid on a
+ * ball of radius `r + over`.
  */
-function starOutline(
-  cx: number,
-  cy: number,
-  outerR: number,
-  innerR: number,
-): [number, number][] {
-  const points = 5;
-  return Array.from({ length: points * 2 }, (_, i) => {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const t = -Math.PI / 2 + (i * Math.PI) / points;
-    return [cx + r * Math.cos(t), cy + r * Math.sin(t)];
-  });
+function onBall(
+  r: number,
+  over: number,
+  az: number,
+  el: number,
+  x: number,
+  y: number,
+): Point {
+  const out = Math.cos(el) * r - Math.sin(el) * y;
+  const p = [
+    Math.sin(az) * out + Math.cos(az) * x,
+    Math.cos(az) * out - Math.sin(az) * x,
+    Math.sin(el) * r + Math.cos(el) * y,
+  ] as const;
+  const k = (r + over) / Math.hypot(...p);
+  return [p[0] * k, p[1] * k, r + p[2] * k];
 }
 
 /**
- * The star ball: a low-poly orange sphere (`sphere`) with four small
- * five-pointed stars set into its front surface in a loose diamond, two
- * azimuths either side of dead ahead and two heights either side of the
- * ball's middle. Each star is extruded from exactly the sphere's own
- * radius at its azimuth and height, so its back face touches the ball
- * with no gap, and stands `STAR_THICK` proud of it. The stars carry a
- * steady signal light (C16's `steady` bank), so they read even in a dark
- * room; the ball's shell itself is unlit and does not glow.
+ * The star ball: an orange ball with four red five-pointed stars in a loose
+ * square, one point up. The stars follow the ball: each is five kites that
+ * bend at its middle. As in the clear original they show from behind too,
+ * so the same four lie on the back. They carry a steady dim signal light
+ * (C16's `steady` bank) and stay red in a dark room; the shell is unlit.
  */
-const starBall: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
+const starBall: CurioRecipe = ({ kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const r = top / 2;
-  sphere(k, 0, 0, 0, r, BALL_SIDES, BALL_BANDS, s.tinted(STAR_BALL_ORANGE));
+  smoothLathe(
+    kitAt,
+    0,
+    0,
+    sphereArc(0, r, STAR_BALL_BANDS, 0, STAR_BALL_BANDS),
+    STAR_BALL_SIDES,
+    facetTint(s, STAR_BALL_ORANGE),
+  );
+  const rad = Math.PI / 180;
+  const middle: Point = [0, 0, r];
   const star = s.signal(STAR_RED);
-  for (const az of [-STAR_AZIMUTH, STAR_AZIMUTH]) {
-    const f = kitAt(yawed(ORIGIN, 0, 0, az));
-    for (const h of [r - STAR_HEIGHT_SPREAD, r + STAR_HEIGHT_SPREAD]) {
-      const dz = Math.sqrt(Math.max(0, r * r - (h - r) * (h - r)));
-      f.extrude(
-        starOutline(0, h, STAR_OUTER_R, STAR_INNER_R),
-        dz,
-        dz + STAR_THICK,
-        star,
-      );
+  for (const behind of [0, Math.PI])
+    for (const [az, el, turn] of STARS) {
+      const at = (i: number, reach: number) => {
+        const t = Math.PI / 2 + turn * rad + (i * Math.PI) / 5;
+        return onBall(
+          r,
+          STAR_OVER,
+          az * rad + behind,
+          el * rad,
+          reach * Math.cos(t),
+          reach * Math.sin(t),
+        );
+      };
+      for (let i = 0; i < 10; i += 2)
+        facet(
+          kitAt,
+          [
+            at(0, 0),
+            at(i - 1, STAR_INNER_R),
+            at(i, STAR_OUTER_R),
+            at(i + 1, STAR_INNER_R),
+          ],
+          middle,
+          star,
+        );
     }
-  }
 };
 
 // --- Catch ball ---------------------------------------------------------

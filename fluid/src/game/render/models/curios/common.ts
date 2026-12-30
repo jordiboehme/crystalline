@@ -36,7 +36,7 @@ import type { BlinkBank } from "../../blink";
 import type { Surface, V3 } from "../../geometry";
 import { frameAt, type Kit } from "../../kit";
 import type { Look, Rgb } from "../../looks";
-import type { KitAt, Surfaces } from "../common";
+import { yawed, type KitAt, type Surfaces } from "../common";
 import { fit, pixelRuns, textRows } from "../heroes/pixels";
 
 /**
@@ -289,4 +289,33 @@ export function facet(
     if (out >= 0) triangle(kitAt, p, q, r, s);
     else triangle(kitAt, p, r, q, s);
   });
+}
+
+/** How much smaller a `smoothLathe` is built than its frame shows it. */
+const SMOOTH_UNIT = 0.01;
+
+/**
+ * A lathe without the panel texture's seams, which would run up a small
+ * round body as dark stripes: built small in a frame as much larger, so the
+ * texture hardly moves over it. `yaw` turns its facets, in radians. Pass a
+ * `facetTint`.
+ */
+export function smoothLathe(
+  kitAt: KitAt,
+  a: number,
+  d: number,
+  profile: readonly (readonly [r: number, h: number])[],
+  sides: number,
+  s: Surface,
+  yaw = 0,
+): void {
+  const { origin, along, inward } = yawed(ORIGIN, a, d, yaw);
+  const big = (v: V3): V3 => [v[0] / SMOOTH_UNIT, 0, v[2] / SMOOTH_UNIT];
+  kitAt({ origin, along: big(along), inward: big(inward) }).lathe(
+    0,
+    0,
+    profile.map(([r, h]) => [r * SMOOTH_UNIT, h] as const),
+    sides,
+    s,
+  );
 }
