@@ -1903,6 +1903,7 @@ dependencies = [
  "indexmap 2.15.0",
  "libmimalloc-sys",
  "pgvector",
+ "rayon",
  "reqwest",
  "serde",
  "serde_json",

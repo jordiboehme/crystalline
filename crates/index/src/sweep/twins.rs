@@ -21,7 +21,16 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use rayon::prelude::*;
+
 use super::SweepOptions;
+
+/// How far under the threshold the f32 screen reaches. Every pair it lets
+/// through is scored by [`cosine`], so the slack costs time and never a result.
+const SCREEN_SLACK: f32 = 1e-4;
+/// The width of the screen's inner loop, sized for the compiler to use vector
+/// instructions.
+const LANES: usize = 16;
 
 /// One pair over the threshold, as indices into the caller's vector list.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +106,33 @@ impl PartialOrd for Ranked {
     }
 }
 
+/// Adds `pair`, keeping at most `max` and dropping the weakest.
+fn retain(best: &mut BinaryHeap<Reverse<Ranked>>, pair: Ranked, max: usize) {
+    if best.len() < max {
+        best.push(Reverse(pair));
+    } else if let Some(Reverse(weakest)) = best.peek()
+        && pair > *weakest
+    {
+        best.pop();
+        best.push(Reverse(pair));
+    }
+}
+
+/// The f32 dot product of two slices of one width.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (a_chunks, a_rest) = a.as_chunks::<LANES>();
+    let (b_chunks, b_rest) = b.as_chunks::<LANES>();
+    let mut lanes = [0.0f32; LANES];
+    for (x, y) in a_chunks.iter().zip(b_chunks) {
+        for k in 0..LANES {
+            lanes[k] += x[k] * y[k];
+        }
+    }
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
+    lanes.iter().sum::<f32>() + rest
+}
+
 /// The best pairs of present vectors at or above `options.twin_threshold`,
 /// closest first. An absent vector (`None`) takes part in nothing; the indices
 /// in the result index `vectors`, so a caller keeps its own alignment.
@@ -117,7 +153,7 @@ pub fn find_twins(vectors: &[Option<&[f32]>], options: &SweepOptions) -> TwinPai
 pub fn find_twins_where(
     vectors: &[Option<&[f32]>],
     options: &SweepOptions,
-    keep: impl Fn(usize, usize) -> bool,
+    keep: impl Fn(usize, usize) -> bool + Sync,
 ) -> TwinPairs {
     // Carrying the slice alongside its index keeps the `Option` out of the
     // inner loop, which runs up to `max_twin_vectors` squared over two times.
@@ -135,36 +171,60 @@ pub fn find_twins_where(
         return out;
     }
 
-    // A min-heap on rank, so the weakest retained pair is always the one at
-    // the top and the one a better pair evicts.
-    let mut best: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
-    for (pi, &(i, a)) in present.iter().enumerate() {
-        for &(j, b) in &present[pi + 1..] {
-            // A width mismatch is a model swap caught mid-backfill: the two
-            // vectors live in different spaces, so there is no angle between
-            // them to measure.
-            if a.len() != b.len() {
-                continue;
+    // Unit vectors in one buffer, so screening a pair is one f32 dot product
+    // rather than three f64 sums.
+    let mut units: Vec<f32> = Vec::with_capacity(present.iter().map(|(_, v)| v.len()).sum());
+    let mut starts = Vec::with_capacity(present.len() + 1);
+    starts.push(0);
+    for (_, v) in &present {
+        let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+        units.extend(v.iter().map(|x| {
+            if norm == 0.0 {
+                0.0
+            } else {
+                (f64::from(*x) / norm) as f32
             }
-            let sim = cosine(a, b);
-            if sim < options.twin_threshold || !keep(i, j) {
-                continue;
-            }
-            let pair = Ranked(TwinPair {
-                a: i,
-                b: j,
-                cosine: sim,
-            });
-            if best.len() < options.max_twin_pairs {
-                best.push(Reverse(pair));
-            } else if let Some(Reverse(weakest)) = best.peek()
-                && pair > *weakest
-            {
-                best.pop();
-                best.push(Reverse(pair));
-            }
-        }
+        }));
+        starts.push(units.len());
     }
+    let unit = |p: usize| &units[starts[p]..starts[p + 1]];
+    let floor = options.twin_threshold as f32 - SCREEN_SLACK;
+
+    // A min-heap on rank, so the weakest retained pair is always the one at
+    // the top and the one a better pair evicts. Each worker keeps its own, and
+    // rank is a total order, so merging them gives the same pairs however the
+    // rows were shared out.
+    let best = (0..present.len())
+        .into_par_iter()
+        .fold(BinaryHeap::new, |mut best, pi| {
+            let (i, a) = present[pi];
+            let unit_a = unit(pi);
+            for (pj, &(j, b)) in present.iter().enumerate().skip(pi + 1) {
+                // A width mismatch is a model swap caught mid-backfill: the
+                // two vectors live in different spaces, so there is no angle
+                // between them to measure.
+                if a.len() != b.len() || dot(unit_a, unit(pj)) < floor {
+                    continue;
+                }
+                let sim = cosine(a, b);
+                if sim < options.twin_threshold || !keep(i, j) {
+                    continue;
+                }
+                let pair = Ranked(TwinPair {
+                    a: i,
+                    b: j,
+                    cosine: sim,
+                });
+                retain(&mut best, pair, options.max_twin_pairs);
+            }
+            best
+        })
+        .reduce(BinaryHeap::new, |mut all, part| {
+            for Reverse(pair) in part {
+                retain(&mut all, pair, options.max_twin_pairs);
+            }
+            all
+        });
 
     // Ascending by `Reverse` is descending by rank, which is the order the
     // caller takes its findings off the front of.
@@ -174,4 +234,68 @@ pub fn find_twins_where(
         .map(|Reverse(Ranked(pair))| pair)
         .collect();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pseudo-random vectors of `dims` with near copies planted among them.
+    fn vectors(len: usize, dims: usize) -> Vec<Vec<f32>> {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let mut out: Vec<Vec<f32>> = (0..len)
+            .map(|_| (0..dims).map(|_| next()).collect())
+            .collect();
+        for i in (7..len).step_by(11) {
+            out[i] = out[i - 7].iter().map(|x| x + next() * 0.05).collect();
+        }
+        out
+    }
+
+    #[test]
+    fn the_screen_loses_no_pair_and_scores_each_as_cosine_does() {
+        // Widths on both sides of the lane size, mixed in one set.
+        let mut owned = vectors(600, 64);
+        owned.extend(vectors(200, 23));
+        owned.push(vec![0.0; 64]);
+        let refs: Vec<Option<&[f32]>> = owned.iter().map(|v| Some(v.as_slice())).collect();
+        let options = SweepOptions::default();
+        let mut want = Vec::new();
+        for a in 0..owned.len() {
+            for b in a + 1..owned.len() {
+                let sim = cosine(&owned[a], &owned[b]);
+                if sim >= options.twin_threshold {
+                    want.push(TwinPair { a, b, cosine: sim });
+                }
+            }
+        }
+        want.sort_by(|x, y| {
+            y.cosine
+                .total_cmp(&x.cosine)
+                .then((x.a, x.b).cmp(&(y.a, y.b)))
+        });
+        assert!(want.len() > 20);
+        assert_eq!(find_twins(&refs, &options).pairs, want);
+        // A bounded run is a prefix of the unbounded one, on any thread count.
+        let bounded = SweepOptions {
+            max_twin_pairs: 10,
+            ..SweepOptions::default()
+        };
+        for threads in [1, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            assert_eq!(
+                pool.install(|| find_twins(&refs, &bounded)).pairs,
+                want[..10]
+            );
+        }
+    }
 }

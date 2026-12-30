@@ -29,6 +29,7 @@
 //! rescoring of the candidate pairs above; a pair the two rules both reach is
 //! reported once, as `V201`.
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crystalline_core::similarity::{near_duplicate, normalize};
@@ -69,8 +70,11 @@ pub struct DuplicateClusters {
 /// [`SHINGLE_WORDS`] words, is skipped: below that length the Dice coefficient
 /// is noise and two short stubs would cluster on nothing.
 pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> DuplicateClusters {
+    // Each body's and each pair's work stands alone, so it is spread over the
+    // pool. Collecting keeps the input order, so the result does not depend on
+    // the number of threads.
     let normalized: Vec<Option<String>> = bodies
-        .iter()
+        .par_iter()
         .map(|b| {
             let text = normalize(b);
             if text.chars().count() < options.min_dup_body_chars {
@@ -82,7 +86,7 @@ pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> Dupli
         .collect();
 
     let signatures: Vec<Option<Vec<u64>>> = normalized
-        .iter()
+        .par_iter()
         .map(|t| {
             t.as_deref()
                 .and_then(|t| minhash(t, options.minhash_hashes))
@@ -94,14 +98,18 @@ pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> Dupli
     let pairs = candidate_pairs(&buckets, options, &mut out);
     out.candidate_pairs = pairs.len();
 
+    let pairs: Vec<(usize, usize)> = pairs.into_iter().collect();
+    let duplicates: Vec<(usize, usize)> = pairs
+        .par_iter()
+        .copied()
+        .filter(|&(a, b)| match (&normalized[a], &normalized[b]) {
+            (Some(ta), Some(tb)) => near_duplicate(ta, tb, options.dup_threshold).is_some(),
+            _ => false,
+        })
+        .collect();
     let mut uf = UnionFind::new(bodies.len());
-    for (a, b) in &pairs {
-        let (Some(ta), Some(tb)) = (&normalized[*a], &normalized[*b]) else {
-            continue;
-        };
-        if near_duplicate(ta, tb, options.dup_threshold).is_some() {
-            uf.union(*a, *b);
-        }
+    for (a, b) in duplicates {
+        uf.union(a, b);
     }
 
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
