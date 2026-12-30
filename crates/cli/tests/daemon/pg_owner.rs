@@ -1520,8 +1520,15 @@ struct Bridge {
 
 impl Bridge {
     fn start(env: &Env) -> Bridge {
+        Bridge::start_with(env, &[])
+    }
+
+    /// [`Bridge::start`] with `extra` variables, which a daemon it spawns
+    /// inherits.
+    fn start_with(env: &Env, extra: &[(&str, &str)]) -> Bridge {
         let mut cmd = Command::new(bin());
         env.apply(&mut cmd);
+        cmd.envs(extra.iter().copied());
         let log = env.state_dir().with_file_name("bridge.log");
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         let mut child = cmd
@@ -1862,6 +1869,55 @@ fn an_autostarted_daemon_looks_again_while_an_owner_releases() {
     let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
     assert!(ok, "{out}{err}");
     assert_eq!(serve.wait_exit(Duration::from_secs(20)), Some(0));
+}
+
+/// A holder without a name can appear between a bridge's own look and the
+/// first try of the daemon it spawned. The daemon then stops looking before
+/// the bridge stops waiting for it, so the session is refused with the
+/// owner's sentence and not left with a status server. With the shipped
+/// timings, whose takeover grace alone is as long as the bridge waits.
+///
+/// The owner row is behind a view here: until the daemon has said that it
+/// looks again, a look without the lock (the bridge's) reads a daemon of
+/// this machine, which sends the bridge on to the spawn.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_spawned_daemon_stops_looking_before_its_bridge_does() {
+    let Some(pg) = PgScratch::new("clspawned") else {
+        return;
+    };
+    let env = Env::new("clspawned").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let schema = &pg.schema;
+    let view = |released_at: &str| {
+        format!(
+            "CREATE OR REPLACE VIEW {schema}.instance_owner AS \
+             SELECT id, instance_id, label, NULL::text AS command, pid, backend_pid, \
+             version, since, {released_at} AS released_at FROM {schema}.owner_kept"
+        )
+    };
+    pg.run(&format!(
+        "ALTER TABLE {schema}.instance_owner RENAME TO owner_kept; {}",
+        view(
+            "CASE WHEN split_part(current_setting('application_name'), '/', 4) = 'probe' \
+             THEN NULL ELSE released_at END"
+        )
+    ))
+    .unwrap();
+
+    let mut bridge = Bridge::start_with(&env, &[("CRYSTALLINE_TEST_OWNER_TIMING_SCALE", "1")]);
+    let daemon_log = env.state_dir().join("daemon.log");
+    wait_said(&mut bridge.child, &daemon_log, LOOKS_AGAIN);
+    pg.run(&view("released_at")).unwrap();
+    let (reply, err) = bridge.answer();
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("is owned by an instance that has not announced itself yet"),
+        "{reply} {err}"
+    );
+    assert!(!err.contains("running embedded"), "{err}");
+    lock.let_go();
 }
 
 /// A command without a daemon looks again as well and then runs, and a

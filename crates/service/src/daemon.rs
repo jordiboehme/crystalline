@@ -671,6 +671,7 @@ pub async fn run_serve(
         &ownership,
         &instance_id,
         autostarted,
+        from_task,
         http_addr.as_deref(),
         &shutdown_tx,
         stop,

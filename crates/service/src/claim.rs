@@ -1105,11 +1105,13 @@ impl Holder {
 }
 
 /// How long a holder that has not announced itself is given before a caller
-/// refuses. From the lock to its row a new owner ends the sessions of the
-/// instance before (at most [`pg::ANNOUNCE_MARGIN`] for one that hangs) and
-/// waits out the takeover grace: 15 s and 5 s as shipped. A release is over
-/// after two statements. Below the 30 s a client waits for a one-shot
-/// command.
+/// refuses: the takeover grace and [`pg::ANNOUNCE_MARGIN`], 15 s and 5 s as
+/// shipped. From the lock to its row a new owner ends the sessions of the
+/// instance before and waits out the grace, so this covers a usual takeover.
+/// It is no upper bound: the takeover waits up to 5 s for each session that
+/// hangs, and on an empty schema the first migration runs before the row can
+/// be written. A release is over after two statements. Below the 30 s a
+/// client waits for a one-shot command.
 fn announce_wait() -> std::time::Duration {
     #[cfg(feature = "postgres")]
     {
@@ -1142,6 +1144,14 @@ impl AnnounceWait {
             started: None,
             said: false,
         }
+    }
+
+    /// The wait of an autostarted daemon ([`pg::autostart_budget`]).
+    #[cfg(feature = "postgres")]
+    pub(crate) fn for_autostart(from_task: bool) -> AnnounceWait {
+        let mut wait = AnnounceWait::new();
+        wait.budget = pg::autostart_budget(wait.budget, from_task);
+        wait
     }
 
     /// Called after each look that found the holder of `database`
@@ -1248,10 +1258,24 @@ pub(crate) mod pg {
     pub(crate) const LOOK_WAIT: Duration = Duration::from_secs(5);
 
     /// What a holder gets beside the takeover grace to announce itself: as
-    /// long as a takeover waits for a session of the instance before to end.
-    /// Not scaled.
+    /// long as a takeover waits for one session of the instance before that
+    /// hangs. Not scaled.
     pub(super) const ANNOUNCE_MARGIN: Duration =
         Duration::from_millis(crystalline_index::postgres::TERMINATE_WAIT_MS as u64);
+
+    /// How much of the `full` wait an autostarted daemon takes: at most
+    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`], because the client that
+    /// spawned it gives up soon after. One the Windows sign-in task started
+    /// (`from_task`) takes all of it: the task does not start it again when it
+    /// fails. A bridge in an app package runs the same task, but it never
+    /// serves embedded, so it has no use for the daemon leaving early.
+    pub(super) fn autostart_budget(full: Duration, from_task: bool) -> Duration {
+        if from_task {
+            full
+        } else {
+            full.min(crate::instance::AUTOSTART_ANNOUNCE_WAIT)
+        }
+    }
 
     /// A fresh id for this process: 16 random hex characters, then `-` and
     /// this machine's instance id when there is one. The random head is
@@ -1524,6 +1548,17 @@ pub(crate) mod pg {
                 owner_row_note("db", None),
                 "the database db is held by an instance that has not announced itself yet"
             );
+        }
+
+        /// A daemon a bridge spawned stops looking early, and never looks
+        /// longer than the full wait; the sign-in task's daemon keeps all
+        /// of it.
+        #[test]
+        fn only_a_spawned_daemon_cuts_the_wait_short() {
+            let secs = Duration::from_secs;
+            assert_eq!(autostart_budget(secs(20), false), secs(10));
+            assert_eq!(autostart_budget(secs(8), false), secs(8));
+            assert_eq!(autostart_budget(secs(20), true), secs(20));
         }
 
         /// A process id is fresh per process, its first 8 characters tag it
