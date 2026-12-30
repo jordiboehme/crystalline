@@ -17,6 +17,9 @@ mod embed_model;
 mod idle_sync;
 mod lead_vectors;
 mod nli_model;
+mod onnx_guards;
+#[cfg(all(windows, target_arch = "x86_64", feature = "testing"))]
+mod onnx_runtime;
 mod perf;
 mod perf_meta;
 #[cfg(feature = "postgres")]

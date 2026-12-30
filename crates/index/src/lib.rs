@@ -24,6 +24,7 @@ mod hosting;
 #[cfg(feature = "local-embeddings")]
 mod hub;
 pub mod nli;
+pub mod onnx;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod rank;

@@ -16,6 +16,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod account;
+pub mod addon;
 pub mod address;
 pub mod attachment;
 pub mod automation;
@@ -39,6 +40,7 @@ pub mod kind;
 pub mod layout;
 pub mod line_endings;
 pub mod linked;
+mod lock_file;
 pub mod log_format;
 pub mod log_limit;
 pub mod manifest;

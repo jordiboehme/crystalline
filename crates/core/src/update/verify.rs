@@ -138,6 +138,12 @@ impl Sha256Digest {
         Self(sha256_hex(bytes))
     }
 
+    /// The digest written as 64 hex digits, in either case; `None` for
+    /// anything else.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        is_sha256_hex(hex).then(|| Self(hex.to_ascii_lowercase()))
+    }
+
     /// The digest as lowercase hex.
     pub fn hex(&self) -> &str {
         &self.0

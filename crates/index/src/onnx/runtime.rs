@@ -1,0 +1,304 @@
+//! Loads ONNX Runtime and its graphics plug-in from the installed add-on,
+//! once for the process, after every guard passed.
+//!
+//! This is the only place in Crystalline that loads either DLL, and it loads
+//! them by full path: Windows has an old `onnxruntime.dll` of its own.
+
+use std::any::Any;
+use std::error::Error as _;
+use std::fs::File;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use crystalline_core::{addon, config};
+use ort::LoadDynamicError;
+use ort::device::Device;
+use ort::environment::Environment;
+use ort::logging::LogLevel;
+use ort::memory::DeviceType;
+
+use super::card::{ListedDevice, WEBGPU_PROVIDER};
+use super::guard::{DeveloperMode, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load};
+use super::meta;
+#[cfg(windows)]
+use super::win;
+use crate::device::CpuReason;
+
+const CPU_PROVIDER: &str = "CPUExecutionProvider";
+
+/// The log target of what ONNX Runtime itself says.
+const LOG_TARGET: &str = "ort";
+
+/// ONNX Runtime with the graphics plug-in, loaded and ready for sessions.
+pub struct Runtime {
+    environment: Environment,
+    devices: Vec<ListedDevice>,
+    developer_mode: DeveloperMode,
+    /// See [`hold`]. The graphics plug-in loads the shader compiler only when
+    /// the first session starts, so the files are held as long as this lives.
+    _held: Vec<File>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime")
+            .field("devices", &self.devices)
+            .field("developer_mode", &self.developer_mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The runtime of this process. The first call checks and loads the add-on,
+/// and every later one gets the same answer: a process can load the library
+/// only once.
+///
+/// The first call reads and hashes about 53 MB, so never make it on an async
+/// thread.
+///
+/// After an `Err` nothing may call into `ort`. Without a loaded library its
+/// functions, and even making one of its errors, look for an
+/// `onnxruntime.dll` by name, and Windows has one.
+pub fn runtime() -> Result<&'static Runtime, CpuReason> {
+    static RUNTIME: OnceLock<Result<Runtime, CpuReason>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            // The switch that turns acceleration off comes first here, before
+            // anything looks at the add-on.
+
+            // Without a state folder there is no place where an add-on could
+            // be. The path is made absolute, because `ort` looks for a
+            // relative one beside the program first.
+            let Some(state_dir) = config::state_dir()
+                .ok()
+                .and_then(|dir| std::path::absolute(dir).ok())
+            else {
+                return Err(CpuReason::NoAddon);
+            };
+            load(&Reads::system(&state_dir))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// [`runtime`] with other reads and without its memory, for tests. One
+/// process can still load only one library.
+#[cfg(feature = "testing")]
+pub fn load_with(reads: &Reads) -> Result<Runtime, CpuReason> {
+    load(reads)
+}
+
+impl Reads {
+    /// The real sources, for the add-on under this state folder.
+    pub fn system(state_dir: &Path) -> Reads {
+        let folder = addon::addon_dir(state_dir);
+        let state_dir = state_dir.to_path_buf();
+        Reads {
+            folder,
+            addon: Box::new(move || addon::inspect(&state_dir)),
+            // On Windows this is `GetEnvironmentVariableW`, the call the DLLs
+            // read the switch with.
+            env: Box::new(|name| std::env::var(name).ok()),
+            #[cfg(windows)]
+            vc_file: Box::new(win::in_system_directory),
+            #[cfg(windows)]
+            fits_code_page: Box::new(win::fits_code_page),
+            #[cfg(windows)]
+            short_path: Box::new(win::short_path),
+            #[cfg(not(windows))]
+            vc_file: Box::new(|_| true),
+            #[cfg(not(windows))]
+            fits_code_page: Box::new(|_| true),
+            #[cfg(not(windows))]
+            short_path: Box::new(|_| None),
+        }
+    }
+}
+
+#[cfg(windows)]
+use win::{read_developer_mode, with_no_error_dialogs};
+
+#[cfg(not(windows))]
+fn read_developer_mode() -> DeveloperMode {
+    DeveloperMode::Off
+}
+
+#[cfg(not(windows))]
+fn with_no_error_dialogs<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// Opens the DLLs of the add-on. As long as the files are open, Windows lets
+/// nobody write, rename or delete them, so what was checked is what is
+/// loaded. Other systems have no such lock and no add-on. The error is the
+/// name of the first file that cannot be opened.
+fn hold(folder: &Path) -> Result<Vec<File>, &'static str> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    addon::pinned_files()
+        .iter()
+        .map(|file| file.name)
+        .filter(|name| name.ends_with(".dll"))
+        .map(|name| options.open(folder.join(name)).map_err(|_| name))
+        .collect()
+}
+
+fn load(reads: &Reads) -> Result<Runtime, CpuReason> {
+    // Opened before the check, so that nothing can change in between. The
+    // check says better what is wrong with a file, so it speaks first.
+    let held = hold(&reads.folder);
+    let dir = folder_to_load(reads)?;
+    let held =
+        held.map_err(|file| CpuReason::Fallback(format!("gpu add-on is damaged: {file}")))?;
+    // `ort` panics where the library breaks its own rules. That is one more
+    // reason for the CPU, not for the end of the caller.
+    let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(&dir, held))))
+        .unwrap_or_else(|panic| Err(not_loaded(panic_text(panic.as_ref()))))?;
+    tracing::debug!(
+        folder = %dir.display(),
+        developer_mode = ?runtime.developer_mode,
+        devices = ?runtime.devices,
+        "loaded ONNX Runtime from the GPU add-on"
+    );
+    Ok(runtime)
+}
+
+fn open(dir: &Path, held: Vec<File>) -> Result<Runtime, CpuReason> {
+    let environment = ort::init_from(dir.join(RUNTIME_DLL))
+        .map_err(|e| not_loaded(&load_error(&e)))?
+        .with_name("crystalline")
+        .with_telemetry(false)
+        .with_logger(Arc::new(log))
+        .build()
+        .map_err(|e| not_loaded(e.message()))?;
+    // The library formats every line before it hands it over, so it is told
+    // what nobody reads.
+    let verbose = tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG);
+    environment.set_log_level(if verbose {
+        LogLevel::Verbose
+    } else {
+        LogLevel::Warning
+    });
+    environment
+        .register_ep_library("crystalline-webgpu", dir.join(PLUGIN_DLL))
+        .map_err(|e| {
+            CpuReason::Fallback(format!(
+                "the graphics plug-in did not load: {}",
+                one_line(e.message())
+            ))
+        })?;
+    let devices = environment.devices().map(|d| listed(&d)).collect();
+    Ok(Runtime {
+        environment,
+        devices,
+        developer_mode: read_developer_mode(),
+        _held: held,
+    })
+}
+
+fn not_loaded(why: &str) -> CpuReason {
+    CpuReason::Fallback(format!("onnxruntime did not load: {}", one_line(why)))
+}
+
+/// The text of a load error with the reason from the system, which the error
+/// itself leaves out.
+fn load_error(error: &LoadDynamicError) -> String {
+    match error {
+        LoadDynamicError::Dlopen { error, .. } => match error.source() {
+            Some(source) => format!("{error}: {source}"),
+            None => error.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+fn listed(device: &Device<'_>) -> ListedDevice {
+    let hardware = device.hardware_device();
+    // The other list only says where the plug-in's file is.
+    let (facts, _) = meta::metadata(device);
+    ListedDevice {
+        provider: device.ep().unwrap_or_default().to_string(),
+        is_gpu: hardware.ty() == DeviceType::GPU,
+        vendor: hardware.vendor().unwrap_or_default().to_string(),
+        facts: facts.into_iter().collect(),
+    }
+}
+
+/// Hands a line of the library to our log. The library calls this, and a
+/// panic may not cross into it: that would end the process.
+fn log(level: LogLevel, category: &str, _id: &str, location: &str, message: &str) {
+    let _ = catch_unwind(|| match level {
+        LogLevel::Fatal | LogLevel::Error => {
+            tracing::error!(target: LOG_TARGET, category, location, "{message}");
+        }
+        LogLevel::Warning => {
+            tracing::warn!(target: LOG_TARGET, category, location, "{message}");
+        }
+        LogLevel::Info | LogLevel::Verbose => {
+            tracing::debug!(target: LOG_TARGET, category, location, "{message}");
+        }
+    });
+}
+
+fn panic_text(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("it panicked")
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Runtime {
+    /// The environment that sessions are built in.
+    pub fn environment(&self) -> &Environment {
+        &self.environment
+    }
+
+    /// Every device the runtime and the plug-in list.
+    pub fn devices(&self) -> &[ListedDevice] {
+        &self.devices
+    }
+
+    /// Whether Windows Developer Mode was on when the library was loaded.
+    /// Unless this is [`DeveloperMode::Off`], a session on a card would end
+    /// the process.
+    pub fn developer_mode(&self) -> DeveloperMode {
+        self.developer_mode
+    }
+
+    /// The device of a session on the CPU.
+    pub fn cpu_device(&self) -> Result<Device<'_>, String> {
+        self.find("the CPU", |d| d.provider == CPU_PROVIDER)
+    }
+
+    /// The device of a session on the card with this
+    /// [`luid`](super::card::Card::luid).
+    pub fn webgpu_device(&self, luid: u64) -> Result<Device<'_>, String> {
+        self.find("the graphics card", |d| {
+            d.provider == WEBGPU_PROVIDER && d.is_gpu && d.luid() == Some(luid)
+        })
+    }
+
+    /// An error and no empty answer when the device is gone: a session that
+    /// names no device lets the library pick one.
+    fn find(
+        &self,
+        what: &str,
+        wanted: impl Fn(&ListedDevice) -> bool,
+    ) -> Result<Device<'_>, String> {
+        self.environment
+            .devices()
+            .find(|device| wanted(&listed(device)))
+            .ok_or_else(|| format!("ONNX Runtime does not list {what}"))
+    }
+}

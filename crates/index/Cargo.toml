@@ -51,6 +51,9 @@ rds-iam = [
 # database user, `postgres::iam_testing`, and the reader that counts its calls,
 # `reader::CountingReader`) and nothing else. Off in every released binary.
 testing = []
+# Builds the ONNX Runtime code of the Windows GPU add-on on any system, for
+# tests. No released binary has it, and there is no add-on for other systems.
+onnx-anywhere = ["dep:ort"]
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -93,6 +96,10 @@ hf-hub = { workspace = true, optional = true }
 # the way hf-hub does; see the workspace entry.
 hf-xet = { workspace = true, optional = true }
 
+# Only for the feature `onnx-anywhere`; Windows x64 has it always, from the
+# target table below.
+ort = { workspace = true, optional = true }
+
 # PostgreSQL backend, gated by `postgres`. The runtime query API only, so no
 # live database is needed at build time and the trait object stays object-safe.
 sqlx = { workspace = true, optional = true }
@@ -110,6 +117,22 @@ candle-core = { workspace = true, optional = true, features = ["metal"] }
 candle-nn = { workspace = true, optional = true, features = ["metal"] }
 candle-transformers = { workspace = true, optional = true, features = ["metal"] }
 candle-metal-kernels = { workspace = true, optional = true }
+
+# The optional GPU add-on for Windows x64 (src/onnx).
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ort = { workspace = true }
+
+# The Windows calls behind its guards (src/onnx/win.rs).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+] }
 
 [dev-dependencies]
 # The guard that keeps this crate's tests out of the user's own folders.

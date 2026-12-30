@@ -1,6 +1,7 @@
 # Build artifacts
 /target/
 /dist/
+/dist-gpu/
 
 # Fluid (the React UI) build output and installed packages
 /fluid/node_modules/

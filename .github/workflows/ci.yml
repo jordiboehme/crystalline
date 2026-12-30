@@ -301,8 +301,9 @@ jobs:
   # - clippy runs in partition 1 only (it is a lint of the tree, not of a
   #   partition), and that is the one that saves the cache, so the check
   #   metadata clippy produces is still saved;
-  # - the doctests run in partition 2 only, once on Windows, which also keeps
-  #   partition 1 (compile, clippy and half the tests) from carrying more;
+  # - the doctests and the GPU add-on's self-test run in partition 2 only, once
+  #   on Windows, which also keeps partition 1 (compile, clippy and half the
+  #   tests) from carrying more;
   # - on a push to main whose tree a pull request already tested, partition 1
   #   alone compiles and lints so the cache stays seeded, and partition 2 has
   #   nothing to add (same build, same key) and skips every step, which only
@@ -467,6 +468,15 @@ jobs:
       - name: cargo test --doc
         if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition != '1/2' }}
         run: cargo test --workspace --doc --locked
+
+      # The GPU add-on as the release builds it (build.yml), on the system it
+      # is built on: Git Bash, GNU gzip and the tar of Windows. Two builds must
+      # give one digest, and what may not be shipped must be refused. On
+      # partition 2, which carries no clippy.
+      - name: GPU add-on self-test
+        if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition == '2/2' }}
+        shell: bash
+        run: bash scripts/gpu-addon.sh --self-test
 
   # The lint and doc checks, on Linux x64 only. They are a job of their own
   # because they took 11 to 14 minutes before the first test of the Linux x64

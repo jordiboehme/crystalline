@@ -1,0 +1,81 @@
+//! Rules about the source of the GPU add-on's code that no type can hold.
+
+use std::path::{Path, PathBuf};
+
+const RUNTIME: &str = "crates/index/src/onnx/runtime.rs";
+
+/// Every Rust file of the workspace's crates: its path with `/` and its code
+/// without the lines that are only a comment.
+fn sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for entry in walkdir::WalkDir::new(root.join("crates")) {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let path: PathBuf = entry.path().strip_prefix(&root).unwrap().into();
+        let code = std::fs::read_to_string(entry.path())
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        found.push((path.to_string_lossy().replace('\\', "/"), code));
+    }
+    assert!(found.len() > 100, "found only {} files", found.len());
+    found
+}
+
+/// How often `word` stands in `code` and is not the end of a longer name.
+fn count(code: &str, word: &str) -> usize {
+    code.match_indices(word)
+        .filter(|(at, _)| !code[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .count()
+}
+
+#[test]
+fn onnx_runtime_is_loaded_in_one_place() {
+    // Put together here, so that this file does not name them.
+    let library = ["ort", "::"].concat();
+    let load = [&library, "init_from"].concat();
+    let load_by_name = [&library, "init("].concat();
+    let mut loads = Vec::new();
+    for (path, code) in sources() {
+        if count(&code, &library) > 0 {
+            assert!(
+                path.starts_with("crates/index/src/onnx/"),
+                "{path} calls ONNX Runtime"
+            );
+        }
+        // Without a path the library comes from wherever Windows finds one.
+        assert_eq!(count(&code, &load_by_name), 0, "{path}");
+        for _ in 0..count(&code, &load) {
+            loads.push(path.clone());
+        }
+        assert!(
+            !code.contains("init_from") || path == RUNTIME || path.ends_with("onnx_guards.rs"),
+            "{path} names the function that loads ONNX Runtime"
+        );
+    }
+    assert_eq!(loads, [RUNTIME]);
+}
+
+#[test]
+fn unsafe_code_of_the_add_on_is_in_two_files() {
+    let mut with_unsafe: Vec<String> = sources()
+        .into_iter()
+        .filter(|(path, code)| {
+            path.starts_with("crates/index/src/onnx/") && count(code, "unsafe") > 0
+        })
+        .map(|(path, _)| path)
+        .collect();
+    with_unsafe.sort();
+    assert_eq!(
+        with_unsafe,
+        [
+            "crates/index/src/onnx/meta.rs",
+            "crates/index/src/onnx/win.rs"
+        ]
+    );
+}
