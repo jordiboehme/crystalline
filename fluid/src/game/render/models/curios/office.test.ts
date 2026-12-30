@@ -27,7 +27,7 @@ import {
   type Part,
 } from "../../modelChecks";
 import { yawed } from "../common";
-import { MARK_PROUD, textRows, widened } from "../heroes/pixels";
+import { textRows, widened } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import { curioHalf, facetRgb } from "./common";
 import { buildCurio, buildCurioMesh } from "./index";
@@ -298,15 +298,15 @@ describe("the office models", () => {
       const top = v + 1;
       const turn = STACK_TURNS[v] ?? 0;
       const parts = partsOf("pizza-box", v, yawed(ORIGIN, 0, 0, turn));
-      const ink = tinted(parts, PIZZA_PRINT);
+      const ink = tinted(parts, facetRgb(PIZZA_PRINT));
       expect(ink.length, `v${String(v)}`).toBeGreaterThan(0);
       const { rows } = cellsOf(ink, (q) => [q[0], q[1]]);
       expect(rows, `v${String(v)}`).toEqual(trimmed(textRows(MARKS.pizzaLid)));
       const hs = pointsOf(ink).map((q) => q[2]);
-      expect(Math.min(...hs)).toBeCloseTo(top * PIZZA.height - MARK_PROUD, 9);
+      expect(Math.min(...hs)).toBeCloseTo(top * PIZZA.height, 9);
       expect(Math.max(...hs)).toBeCloseTo(top * PIZZA.height, 9);
-      // One lid per box.
-      expect(tinted(parts, PIZZA_LID), `v${String(v)}`).toHaveLength(top);
+      // One lid and its flap per box.
+      expect(tinted(parts, PIZZA_LID), `v${String(v)}`).toHaveLength(2 * top);
     }
   });
 
@@ -315,7 +315,7 @@ describe("the office models", () => {
     // of the tray, the print on the open lid.
     const parts = partsOf("pizza-box", 3);
     expect(tinted(parts, PIZZA_SLICE)).toHaveLength(1);
-    expect(tinted(parts, PIZZA_PRINT)).toHaveLength(0);
+    expect(tinted(parts, facetRgb(PIZZA_PRINT))).toHaveLength(0);
     const lid = pointsOf(tinted(parts, PIZZA_LID));
     expect(Math.max(...lid.map((q) => q[2]))).toBeCloseTo(
       curioHalf("pizza-box", 3).top,
@@ -508,8 +508,7 @@ describe("the office models", () => {
   });
 
   it("keeps the floppy under 800 triangles (its second label under 1350), the ticket under 650, every pizza box under 900 and the 5.25 inch disk under 800", () => {
-    // Every print is thin boxes on a face that looks up (12 triangles a
-    // piece), which no budget under the label's own 56 pieces could hold.
+    // Every print is flat pieces on a face that looks up (`leaf`).
     // Mutation caught: a print laid run by run instead of merged.
     expect(triangles("floppy-disk")).toBeLessThan(800);
     expect(triangles("floppy-disk", 1)).toBeLessThan(1350);

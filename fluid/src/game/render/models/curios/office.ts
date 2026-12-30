@@ -71,6 +71,7 @@ import {
   facetTint,
   flatText,
   leaf,
+  smoothLathe,
   WIDE_K,
   type CurioRecipe,
   type Point,
@@ -78,13 +79,6 @@ import {
 
 /** Every office curio is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
-
-/** A thin box from `a0..a1` and `d0..d1`, `h0` to `h1`: one piece of a flat print. */
-const slab =
-  (k: Kit, h0: number, h1: number, s: Surface) =>
-  (a0: number, a1: number, d0: number, d1: number): void => {
-    k.box(a0, a1, d0, d1, h0, h1, s);
-  };
 
 // --- Floppy disk -------------------------------------------------------------
 
@@ -262,14 +256,23 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
 
 // --- Pizza box ---------------------------------------------------------------
 
-/** The box's base: a white-grey cardboard. */
-export const PIZZA_BASE: Rgb = [0.8, 0.78, 0.74];
+/** The box's base and the inside of its lid: a brown cardboard. */
+export const PIZZA_BASE: Rgb = [0.74, 0.56, 0.36];
 
-/** The lid: a slightly lighter cardboard. */
-export const PIZZA_LID: Rgb = [0.88, 0.86, 0.82];
+/** The lid: white card. */
+export const PIZZA_LID: Rgb = [0.92, 0.91, 0.87];
 
 /** The lid's print: a red. */
 export const PIZZA_PRINT: Rgb = [0.8, 0.1, 0.08];
+
+/** The lid's picture and its border line: a red a shade warmer than the print's. */
+const PIZZA_RED: Rgb = [0.82, 0.13, 0.08];
+
+/** The picture's cheese: a yellow. */
+const PIZZA_YELLOW: Rgb = [1.0, 0.74, 0.2];
+
+/** Where the grease went into the open box's floor. */
+const PIZZA_GREASE: Rgb = [0.6, 0.42, 0.24];
 
 /** The slice's cheese: a yellow-orange. */
 export const PIZZA_SLICE: Rgb = [0.95, 0.68, 0.22];
@@ -290,7 +293,11 @@ export const PIZZA = {
   side: 0.36,
   height: 0.045,
   base: 0.038,
-  print: [-0.15, 0.15, -0.02, 0.02],
+  print: [-0.15, 0.15, -0.125, -0.075],
+  /** The picture's middle towards the front and its radius. */
+  picture: { d: 0.045, r: 0.085 },
+  /** The border line, in from the lid's edge, and its width. */
+  border: { in: 0.012, width: 0.004 },
   wall: 0.005,
 } as const;
 
@@ -302,31 +309,110 @@ export const PIZZA = {
 export const STACK_TURNS: readonly number[] = [0, 0.026, -0.021];
 
 /**
- * One closed box, its bottom at `h0`, built with `k`; `print` sets the
- * lid's print on it.
+ * The lid's picture and border, laid on a face: `at` takes a point of the
+ * lid (`x` to the right, `y` towards its front, `up` off it, in metres) to
+ * the curio's terms. A round pizza with six slices and a red topping on
+ * each, all in flat pieces.
  */
-function closedBox(k: Kit, s: Surfaces, h0: number, print: boolean): void {
+function lidPicture(
+  kitAt: KitAt,
+  s: Surfaces,
+  at: (x: number, y: number, up: number) => Point,
+): void {
+  const red = facetTint(s, PIZZA_RED);
+  const P = PIZZA.picture;
+  const below = at(0, 0, -1);
+  const lay = (
+    pts: readonly (readonly [number, number])[],
+    up: number,
+    c: Surface,
+  ) => {
+    facet(
+      kitAt,
+      pts.map(([x, y]) => at(x, y, up)),
+      below,
+      c,
+    );
+  };
+  const spot = (x: number, y: number, r: number, n: number) =>
+    Array.from({ length: n }, (_, i): readonly [number, number] => {
+      const t = (2 * Math.PI * i) / n;
+      return [x + r * Math.cos(t), y + r * Math.sin(t)];
+    });
+  lay(spot(0, P.d, P.r, 18), 0.0004, red);
+  const cheese = facetTint(s, PIZZA_YELLOW);
+  for (let i = 0; i < 6; i++) {
+    const t = (Math.PI * (i + 0.5)) / 3;
+    const [x, y] = [0.008 * Math.cos(t), P.d + 0.008 * Math.sin(t)];
+    const rim = [-0.46, -0.16, 0.16, 0.46].map(
+      (o): readonly [number, number] => [
+        x + (P.r - 0.017) * Math.cos(t + o),
+        y + (P.r - 0.017) * Math.sin(t + o),
+      ],
+    );
+    lay([[x, y], ...rim], 0.0009, cheese);
+    const m = P.r * 0.58;
+    lay(spot(m * Math.cos(t), P.d + m * Math.sin(t), 0.0095, 8), 0.0014, red);
+  }
+  const e = PIZZA.side / 2 - PIZZA.border.in;
+  const i = e - PIZZA.border.width;
+  for (const [x0, x1, y0, y1] of [
+    [-e, e, -e, -i],
+    [-e, e, i, e],
+    [-e, -i, -i, i],
+    [i, e, -i, i],
+  ] as const)
+    lay(
+      [
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+      ],
+      0.0004,
+      red,
+    );
+}
+
+/**
+ * One closed box at turn `turn`, its bottom at `h0`: a brown base with the
+ * lid's white flap over most of its front; `print` sets the lid's print and
+ * picture on it.
+ */
+function closedBox(
+  kitAt: KitAt,
+  s: Surfaces,
+  turn: number,
+  h0: number,
+  print: boolean,
+): void {
+  const k = kitAt(yawed(ORIGIN, 0, 0, turn));
   const h = PIZZA.side / 2;
-  k.box(-h, h, -h, h, h0, h0 + PIZZA.base, s.tinted(PIZZA_BASE));
-  k.box(
-    -h,
-    h,
-    -h,
-    h,
-    h0 + PIZZA.base,
-    h0 + PIZZA.height - MARK_PROUD,
-    s.tinted(PIZZA_LID),
+  const lid = s.tinted(PIZZA_LID);
+  const face = h0 + PIZZA.height - MARK_PROUD;
+  // The base stands in from the lid all round.
+  const b = h - 0.004;
+  k.box(-b, b, -b, b, h0, h0 + PIZZA.base, s.tinted(PIZZA_BASE));
+  k.box(-h, h, -h, h, h0 + PIZZA.base, face, lid);
+  // The lid's front flap, tucked in at its two ends.
+  k.extrude(
+    [
+      [-h + 0.02, h0 + PIZZA.base],
+      [-h + 0.035, h0 + 0.006],
+      [h - 0.035, h0 + 0.006],
+      [h - 0.02, h0 + PIZZA.base],
+    ],
+    b,
+    h - 0.001,
+    lid,
   );
   if (!print) return;
+  const [c, z] = [Math.cos(turn), Math.sin(turn)];
+  lidPicture(kitAt, s, (x, y, up) => [x * c - y * z, x * z + y * c, face + up]);
   flatText(
     MARKS.pizzaLid,
     PIZZA.print,
-    slab(
-      k,
-      h0 + PIZZA.height - MARK_PROUD,
-      h0 + PIZZA.height,
-      s.tinted(PIZZA_PRINT),
-    ),
+    leaf(kitAt, face + MARK_PROUD, facetTint(s, PIZZA_PRINT), turn),
   );
 }
 
@@ -373,12 +459,7 @@ const pizzaBox: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     const n = variant + 1;
     for (let i = 0; i < n; i++) {
       const turn = STACK_TURNS[i] ?? 0;
-      closedBox(
-        kitAt(yawed(ORIGIN, 0, 0, turn)),
-        s,
-        i * PIZZA.height,
-        i === n - 1,
-      );
+      closedBox(kitAt, s, turn, i * PIZZA.height, i === n - 1);
     }
     return;
   }
@@ -397,6 +478,32 @@ const pizzaBox: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const lid = s.tinted(PIZZA_LID);
   k.box(-hw, hw, o.trayBack - o.lid, o.trayBack, w, top, lid);
   k.box(-hw, hw, -hd, o.trayBack - o.lid, top - o.flap, top, lid);
+  // Its inside is bare cardboard; the picture is on its back.
+  k.box(
+    -hw + 0.003,
+    hw - 0.003,
+    o.trayBack,
+    o.trayBack + 0.001,
+    o.trayTop,
+    top - 0.003,
+    base,
+  );
+  const behind = o.trayBack - o.lid;
+  const middle = top - o.flap - PIZZA.side / 2 + 0.008;
+  lidPicture(kitAt, s, (x, y, up) => [-x, behind - up, middle - y]);
+  // A round grease stain under where the pizza lay.
+  smoothLathe(
+    kitAt,
+    0,
+    0.01,
+    [
+      [0.145, w + 0.0002],
+      [0.145, w + 0.0006],
+      [0, w + 0.0006],
+    ],
+    20,
+    facetTint(s, PIZZA_GREASE),
+  );
   // The slice: an equilateral wedge of cheese, its crust along the back
   // edge, and three red discs on it.
   const sk = kitAt(yawed(ORIGIN, SLICE.at[0], SLICE.at[1], SLICE.turn));
