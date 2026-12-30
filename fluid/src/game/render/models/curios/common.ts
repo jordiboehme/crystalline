@@ -33,7 +33,8 @@
 import { CURIO_CATALOGUE, curioLift } from "../../../world/curios";
 import type { CurioKind } from "../../../world/types";
 import type { BlinkBank } from "../../blink";
-import type { Kit } from "../../kit";
+import type { Surface, V3 } from "../../geometry";
+import { frameAt, type Kit } from "../../kit";
 import type { Look, Rgb } from "../../looks";
 import type { KitAt, Surfaces } from "../common";
 import { fit, pixelRuns, textRows } from "../heroes/pixels";
@@ -209,4 +210,83 @@ export function flatText(
       far + (r.row + r.rows) * px,
     );
   return px;
+}
+
+/** A point in a curio's own terms: `[a, d, h]`. */
+export type Point = readonly [a: number, d: number, h: number];
+
+/** The frame every curio is built in. */
+const ORIGIN = frameAt([0, 0, 0], 0);
+
+/** A point or a way in a curio's terms, in the world's. */
+const world = ([a, d, h]: Point): V3 => [
+  ORIGIN.along[0] * a + ORIGIN.inward[0] * d,
+  h,
+  ORIGIN.along[2] * a + ORIGIN.inward[2] * d,
+];
+
+/**
+ * How large a facet is in its own frame, which is how much of the panel
+ * texture runs over it: so little that it lies inside one seam and has one
+ * even tone, `SEAM_TONE` times as bright as a plate.
+ */
+const FACET_UNIT = 0.0005;
+const SEAM_TONE = 0.82;
+
+/** The surface of a facet in `tint`, brightened by what the seam takes. */
+export const facetTint = (s: Surfaces, tint: Rgb): Surface =>
+  s.tinted([tint[0] / SEAM_TONE, tint[1] / SEAM_TONE, tint[2] / SEAM_TONE]);
+
+/** One triangle, seen from the side `p q r` runs counter-clockwise on. */
+function triangle(kitAt: KitAt, p: Point, q: Point, r: Point, s: Surface) {
+  const mid = (i: 0 | 1 | 2) => (p[i] + q[i] + r[i]) / 3;
+  const c: Point = [mid(0), mid(1), mid(2)];
+  const way = (from: Point, to: Point, k: number) =>
+    world([
+      (to[0] - from[0]) * k,
+      (to[1] - from[1]) * k,
+      (to[2] - from[2]) * k,
+    ]);
+  kitAt({
+    origin: world(c),
+    along: way(q, r, 1 / Math.sqrt(3) / FACET_UNIT),
+    inward: way(c, p, 1 / FACET_UNIT),
+  }).lathe(
+    0,
+    0,
+    [
+      [0, 0.2],
+      [0, 0],
+      [FACET_UNIT, 0],
+    ],
+    3,
+    s,
+  );
+}
+
+/**
+ * One flat face at any slope through `points` (a convex outline, either way
+ * round), which the kit's upright primitives cannot lay: a fan of triangles
+ * seen from the side away from `inside`. Three kit triangles each.
+ */
+export function facet(
+  kitAt: KitAt,
+  points: readonly Point[],
+  inside: Point,
+  s: Surface,
+): void {
+  const [p, ...rest] = points;
+  if (p === undefined) return;
+  rest.slice(1).forEach((r, i) => {
+    const q = rest[i] ?? p;
+    // In the right-handed (a, h, d).
+    const u = [q[0] - p[0], q[2] - p[2], q[1] - p[1]] as const;
+    const v = [r[0] - p[0], r[2] - p[2], r[1] - p[1]] as const;
+    const out =
+      (u[1] * v[2] - u[2] * v[1]) * (p[0] - inside[0]) +
+      (u[2] * v[0] - u[0] * v[2]) * (p[2] - inside[2]) +
+      (u[0] * v[1] - u[1] * v[0]) * (p[1] - inside[1]);
+    if (out >= 0) triangle(kitAt, p, q, r, s);
+    else triangle(kitAt, p, r, q, s);
+  });
 }

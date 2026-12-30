@@ -4,26 +4,20 @@
  * of the curio batches. Nothing moves and neither carries any text.
  *
  * - The hover drone is built from its lift up (`CURIO_LIFT`), its middle
- *   `DRONE_MID` over its surface, facing `+d`. A dark round core
- *   (`CORE_DARK`, a lathe) sits inside a faceted shell of four angular
- *   quarters that together make a four-pointed star seen from the front,
- *   its points up, down and to the sides. The quarters stand apart along
- *   a plus-shaped seam and round a round eye socket, so the dark core
- *   shows between them. Each quarter is stepped through five layers
- *   (`LAYERS`): a wide middle plate in `SHELL_GREY`, two smaller, paler
- *   plates in front and two smaller, darker plates behind, which taper
- *   the shell to its front and its back like a double pyramid, each
- *   quarter's pale plates their own shade so the facets read apart. The
- *   core is smaller than the socket by 7 mm, so the shell never touches
- *   it but through the pegs. Four dark seam pegs lie in the plus
- *   seam, set back from the face, joining each quarter to the core. On
- *   the front a pale metal barrel reaches out of the core and carries the
- *   eye: a steady dim blue base disc (`EYE_BASE`, `s.signal`) carrying a
- *   round blue-white lens (`EYE`) with a brighter centre (`EYE_CENTRE`),
- *   both breathing in group 0 of the `breathe` bank and tinted past 1 so
- *   that at the bank's low they show at least the base's blue: the eye
- *   never reads dark. The
- *   bottom point is the lift and the top point the curio's top.
+ *   `DRONE_MID` over its surface, facing `+d`. Its off-white shell
+ *   (`SHELL_WHITE`) is eight smooth wedge plates, four in front and four
+ *   behind (`eighth`), which make two four-pointed stars standing one
+ *   behind the other with a cleft between them. The points up and down end
+ *   in orange (`TIP_ORANGE`). A level gap runs all round between the upper
+ *   and the lower plates, a dark band set back in it, and a short dark
+ *   notch lies beside each crease. A dark round core
+ *   (`CORE_DARK`, a lathe) fills the middle. On the front a grey barrel
+ *   reaches out of it with black glass, and on the glass the eye: a steady
+ *   dim blue diamond (`EYE_BASE`, `s.signal`) carrying a pale blue one
+ *   (`EYE`) split down its middle round a small pupil, which breathes in group 0 of the `breathe` bank and
+ *   is tinted past 1 so that at the bank's low it still shows the base's
+ *   blue: the eye never reads dark. The bottom points are the lift and the
+ *   top points the curio's top.
  * - The soot puffs huddle on the floor, three in v0 and five in v1
  *   (`PUFFS`). Each is one lathe in `SOOT_BLACK`: a ball whose radius
  *   alternates between the ball's own and `TUFT` times it at every step
@@ -40,35 +34,33 @@ import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { discOutline, yawed, type KitAt } from "../common";
-import { curioHalf, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  facet,
+  facetTint,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every critter is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 
 // --- Hover drone -------------------------------------------------------------
 
-/** The shell's middle plates: a plain grey metal. */
-export const SHELL_GREY: Rgb = [0.55, 0.55, 0.58];
+/** The shell's eight plates: an off-white. */
+export const SHELL_WHITE: Rgb = [0.88, 0.88, 0.87];
 
-/** The core and the seam pegs: a dark gunmetal. */
-export const CORE_DARK: Rgb = [0.2, 0.2, 0.22];
+/** The tips of the points that reach up and down. */
+export const TIP_ORANGE: Rgb = [1.0, 0.48, 0.06];
 
-/** The layers in front of the middle plates: each quarter its own pale shade, so the facets read apart. */
-const FACE_GREYS: readonly Rgb[] = [
-  [0.66, 0.66, 0.69],
-  [0.62, 0.62, 0.65],
-  [0.6, 0.6, 0.63],
-  [0.64, 0.64, 0.67],
-];
+/** The core, the band in the level gap and the notches: a dark gunmetal. */
+export const CORE_DARK: Rgb = [0.13, 0.135, 0.15];
 
-/** The layers behind the middle plates: the shell's grey in shade, darker to the back. */
-const BACK_GREYS: readonly Rgb[] = [
-  [0.47, 0.47, 0.5],
-  [0.4, 0.4, 0.43],
-];
+/** The barrel round the eye: a mid grey. */
+const BARREL: Rgb = [0.36, 0.37, 0.4];
 
-/** The eye's barrel: a pale bright metal ring round the lens. */
-const BARREL: Rgb = [0.78, 0.79, 0.82];
+/** The eye's glass, near black. */
+const GLASS: Rgb = [0.03, 0.03, 0.035];
 
 /**
  * The breathe bank's low gain: the glow special's low level, 0.4 of its
@@ -78,15 +70,14 @@ const BARREL: Rgb = [0.78, 0.79, 0.82];
 const BREATHE_LOW = 0.4;
 
 /**
- * The eye's steady base: a dim blue `s.signal` disc behind the breathing
- * lens, a little wider than it, so the eye never reads dark (R-a).
+ * The eye's steady base: a dim blue `s.signal` diamond behind the breathing
+ * one, a little larger than it, so the eye never reads dark (R-a).
  */
-const EYE_BASE: Rgb = [0.25, 0.4, 0.55];
+const EYE_BASE: Rgb = [0.14, 0.32, 0.4];
 
 /**
- * The breathing lens: `EYE_BASE` over `BREATHE_LOW`, so at the breathe
- * bank's low the lens shows the base's own blue, and at its high the
- * renderer's clamp takes it to a bright blue-white.
+ * The breathing diamond: `EYE_BASE` over `BREATHE_LOW`, so at the breathe
+ * bank's low it shows the base's own blue, and at its high a pale blue.
  */
 const EYE: Rgb = [
   EYE_BASE[0] / BREATHE_LOW,
@@ -94,98 +85,168 @@ const EYE: Rgb = [
   EYE_BASE[2] / BREATHE_LOW,
 ];
 
-/** The lens's brighter centre, past 1 too: near white at the high, a pale blue at the low. */
-const EYE_CENTRE: Rgb = [1.2, 1.4, 1.5];
-
 /** The drone's middle over its surface: half way between its lift (0.35) and its top (0.53). */
 const DRONE_MID = 0.44;
 
-/** The core's radius, its facets and its profile's steps from pole to pole. */
-const CORE_R = 0.035;
-const CORE_SIDES = 8;
-const CORE_STEPS = 5;
-
-/** Half the plus-shaped seam between the quarters, in metres. */
-const SEAM = 0.005;
+/** How far the shell's points reach from the middle, in metres: the unit of the drone's shape. */
+const REACH = 0.09;
 
 /**
- * One layer of the shell: its eye socket's radius, the reach of its
- * points from the middle, how far its outer edge reaches at the diagonal
- * (a little past the straight line between the points, so the star's
- * points stay sharp) and its depth range along `d`.
+ * One eighth of the shell, in `REACH`es from the middle: to the right, up
+ * and to the front of it; the other seven are its mirror images. The front
+ * of the shell lies `RIDGE - SLOPE * min(a, h)` out, which gives each of
+ * the four points a ridge down its middle and a crease where two of them
+ * meet (`valley` to `corner`).
  */
-interface Layer {
-  socket: number;
-  reach: number;
-  bulge: number;
-  d0: number;
-  d1: number;
-}
-
-/**
- * The shell's five layers from the front to the back: each quarter is
- * stepped through them like a double pyramid, widest in the middle
- * (`MIDDLE_LAYER`, its points on the curio's box), its sockets 7 mm clear
- * of the core, the back one closing behind the core.
- */
-const LAYERS: readonly Layer[] = [
-  { socket: 0.043, reach: 0.068, bulge: 0.038, d0: 0.042, d1: 0.062 },
-  { socket: 0.042, reach: 0.079, bulge: 0.043, d0: 0.018, d1: 0.042 },
-  { socket: 0.042, reach: 0.09, bulge: 0.048, d0: -0.018, d1: 0.018 },
-  { socket: 0.04, reach: 0.07, bulge: 0.038, d0: -0.045, d1: -0.018 },
-  { socket: 0.012, reach: 0.044, bulge: 0.024, d0: -0.07, d1: -0.045 },
+const RIDGE = 0.85;
+const SLOPE = RIDGE / 0.54;
+/** Half the level gap between the upper and the lower plates. */
+const GAP = 0.055;
+const onFront = (a: number, h: number): Point => [
+  a,
+  RIDGE - SLOPE * Math.min(a, h),
+  h,
 ];
+const EIGHTH = {
+  /** Where two neighbour points of the front and two of the back meet. */
+  valley: onFront(0.54, 0.54),
+  /** The eye's opening: over the eye, at its corner and beside it. */
+  over: onFront(0, 0.45),
+  corner: onFront(0.31, 0.31),
+  beside: onFront(0.43, GAP),
+  /** The upper point: its ridge's end, its outer and its back corner. */
+  tip: onFront(0, 1),
+  tipOut: onFront(0.15, 1),
+  tipBack: [0, 0.45, 1],
+  /** Where the orange ends, on the ridge and on the outer edge. */
+  dyeRidge: onFront(0, 0.79),
+  dyeOut: onFront(0.2, 0.941),
+  /** The bottom of the cleft between the front's upper point and the back's. */
+  cleft: [0, 0, 0.58],
+  /** The side point: along the gap, its upper and its back corner. */
+  side: onFront(1, GAP),
+  sideOut: onFront(1, 0.15),
+  sideBack: [1, 0.45, GAP],
+  sideCleft: [0.58, 0, GAP],
+} as const satisfies Record<string, Point>;
 
-/** The middle layer's index in `LAYERS`: its plates are `SHELL_GREY`. */
-const MIDDLE_LAYER = 2;
+/** How far in the walls of the eye's opening reach. */
+const WALL_IN = 0.3;
+
+/** The notch on the upper point beside the crease: its ends and its half width, `[a, h]`. */
+const NOTCH = { from: [0.31, 0.4], to: [0.41, 0.5], half: 0.014 } as const;
+
+/** How far a notch lies before its plate. */
+const NOTCH_OUT = 0.016;
 
 /**
- * The eye barrel's radius and its front; the base's, the lens's and the
- * centre's radii and how far each one's front stands before the barrel.
+ * The dark band in the level gap: its half height, a little past the gap,
+ * and its outline from the eye's opening out to the point and back in,
+ * `[a, d]`, set back from the plates' edges all round.
  */
-const BARREL_R = 0.034;
-const BARREL_FRONT = 0.07;
-const BASE_R = 0.03;
-const BASE_PROUD = 0.0025;
-const EYE_R = 0.024;
-const EYE_PROUD = 0.0045;
-const CENTRE_R = 0.01;
-const CENTRE_PROUD = 0.0055;
-
-/** The seam pegs: their half thickness, their reach out from the middle and their depth range. */
-const PEG_HALF = 0.003;
-const PEG_REACH = 0.075;
-const PEG_D0 = -0.04;
-const PEG_D1 = 0.036;
-
-/**
- * One quarter of a shell layer in the `(a, h)` plane round the middle,
- * mirrored by `sa` and `sh` (each 1 or -1): from the seam up to its
- * point, out along its bulging edge to its side point, back along the
- * seam and round the eye socket in two facets.
- */
-function quarter(L: Layer, sa: number, sh: number): [number, number][] {
-  const inner = Math.sqrt(L.socket * L.socket - SEAM * SEAM);
-  const diag = L.socket / Math.SQRT2;
-  return [
-    [SEAM, inner],
-    [SEAM, L.reach],
-    [L.bulge, L.bulge],
-    [L.reach, SEAM],
-    [inner, SEAM],
-    [diag, diag],
-  ].map(([x = 0, y = 0]) => [sa * x, DRONE_MID + sh * y]);
-}
-
-/** The four quarters' mirror signs: upper right, upper left, lower left, lower right. */
-const QUARTERS = [
-  [1, 1],
-  [-1, 1],
-  [-1, -1],
-  [1, -1],
+const BAND_HALF = 0.075;
+const BAND = [
+  [0.45, 0],
+  [0.45, 0.7],
+  [0.93, 0.7],
+  [0.93, 0.44],
+  [0.54, 0],
 ] as const;
 
-const hoverDrone: CurioRecipe = ({ k, s }) => {
+/** The core's radius, its facets and its profile's steps from pole to pole. */
+const CORE_R = 0.46;
+const CORE_SIDES = 10;
+const CORE_STEPS = 6;
+
+/**
+ * The housing the eye sits in: a dark drum through the core that fills both
+ * openings of the shell, so nothing shows through beside the barrel.
+ */
+const HOUSING = { r: 0.47, front: 0.33 } as const;
+
+/** The eye, in `REACH`es: the barrel's and the glass's radii, the half heights of the two diamonds, and how far out each ends. */
+const BARREL_R = 0.33;
+const GLASS_R = 0.265;
+const BASE_HALF = 0.205;
+const EYE_HALF = 0.18;
+const PUPIL_R = 0.045;
+const SPLIT = { half: 0.012, r: 0.07 } as const;
+const FRONTS = {
+  barrel: 0.68,
+  glass: 0.72,
+  base: 0.75,
+  eye: 0.78,
+  split: 0.8,
+  pupil: 0.82,
+} as const;
+
+/** The mirror signs of the shell's eighths. */
+const SIGNS = [-1, 1] as const;
+
+/** One eighth of the shell, mirrored by `sa`, `sd` and `sh`. */
+function eighth(
+  kitAt: KitAt,
+  sa: number,
+  sd: number,
+  sh: number,
+  surf: { white: Surface; orange: Surface; dark: Surface },
+): void {
+  const E = EIGHTH;
+  const at = ([a, d, h]: Point): Point => [
+    sa * a * REACH,
+    sd * d * REACH,
+    DRONE_MID + sh * h * REACH,
+  ];
+  const lay = (points: readonly Point[], inside: Point, s: Surface) => {
+    facet(kitAt, points.map(at), at(inside), s);
+  };
+  const deep = ([a, , h]: Point): Point => [a, WALL_IN, h];
+  // The upper point.
+  const up: Point = [0.12, 0.45, 0.68];
+  lay([E.tip, E.tipOut, E.dyeOut, E.dyeRidge], up, surf.orange);
+  lay([E.tip, E.tipOut, E.tipBack], up, surf.orange);
+  lay([E.dyeOut, E.valley, E.corner, E.over, E.dyeRidge], up, surf.white);
+  lay([E.tipBack, E.tipOut, E.valley, E.cleft], up, surf.white);
+  lay([E.over, E.corner, deep(E.corner), deep(E.over)], up, surf.white);
+  // The side point.
+  const out: Point = [0.68, 0.45, 0.12];
+  lay([E.side, E.sideOut, E.valley, E.corner, E.beside], out, surf.white);
+  lay([E.side, E.sideOut, E.sideBack], out, surf.white);
+  lay([E.sideBack, E.sideOut, E.valley, E.sideCleft], out, surf.white);
+  lay(
+    [E.beside, E.side, E.sideBack, E.sideCleft, [E.beside[0], 0, GAP]],
+    out,
+    surf.white,
+  );
+  lay([E.beside, E.corner, deep(E.corner), deep(E.beside)], out, surf.white);
+  // The notch beside the crease.
+  const [a0, h0] = NOTCH.from;
+  const [a1, h1] = NOTCH.to;
+  const n = NOTCH.half;
+  const flat = [
+    [a0 - n, h0 + n],
+    [a0 + n, h0 - n],
+    [a1 + n, h1 - n],
+    [a1 - n, h1 + n],
+  ] as const;
+  const raise = ([a, d, h]: Point): Point => [a, d + NOTCH_OUT, h];
+  lay(
+    flat.map(([a, h]) => raise(onFront(a, h))),
+    up,
+    surf.dark,
+  );
+}
+
+/** A diamond's outline round the drone's middle, `half` high and wide. */
+const diamond = (half: number): [number, number][] => [
+  [half, DRONE_MID],
+  [0, DRONE_MID + half],
+  [-half, DRONE_MID],
+  [0, DRONE_MID - half],
+];
+
+const hoverDrone: CurioRecipe = ({ k, kitAt, s }) => {
+  const R = REACH;
   const dark = s.tinted(CORE_DARK);
   // The core: a dark faceted ball in the middle.
   const core: [number, number][] = Array.from(
@@ -194,71 +255,95 @@ const hoverDrone: CurioRecipe = ({ k, s }) => {
       const t = -Math.PI / 2 + (Math.PI * i) / CORE_STEPS;
       const pole = i === 0 || i === CORE_STEPS;
       return [
-        pole ? 0 : CORE_R * Math.cos(t),
-        DRONE_MID + CORE_R * Math.sin(t),
+        pole ? 0 : CORE_R * R * Math.cos(t),
+        DRONE_MID + CORE_R * R * Math.sin(t),
       ];
     },
   );
   k.lathe(0, 0, core, CORE_SIDES, dark);
-  // The shell: four quarters, each stepped through the layers.
-  QUARTERS.forEach(([sa, sh], i) => {
-    LAYERS.forEach((L, j) => {
-      const tint =
-        j === MIDDLE_LAYER
-          ? SHELL_GREY
-          : j < MIDDLE_LAYER
-            ? (FACE_GREYS[(i + j) % FACE_GREYS.length] ?? SHELL_GREY)
-            : (BACK_GREYS[j - MIDDLE_LAYER - 1] ?? SHELL_GREY);
-      k.extrude(quarter(L, sa, sh), L.d0, L.d1, s.tinted(tint));
-    });
-  });
-  // The seam pegs, in the plus seam from the core out, set back from the face.
-  for (const sign of [-1, 1]) {
-    k.box(
-      sign * (CORE_R - 0.01),
-      sign * PEG_REACH,
-      PEG_D0,
-      PEG_D1,
-      DRONE_MID - PEG_HALF,
-      DRONE_MID + PEG_HALF,
-      dark,
-    );
-    k.box(
-      -PEG_HALF,
-      PEG_HALF,
-      PEG_D0,
-      PEG_D1,
-      DRONE_MID + sign * (CORE_R - 0.01),
-      DRONE_MID + sign * PEG_REACH,
-      dark,
-    );
-  }
-  // The eye: a pale barrel out of the core, the steady blue base on it,
-  // the breathing lens on the base and its brighter centre, each proud of
-  // the one behind, so no two faces share a plane.
   k.extrude(
-    discOutline(0, DRONE_MID, BARREL_R, 12),
+    discOutline(0, DRONE_MID, HOUSING.r * R, 16),
+    -HOUSING.front * R,
+    HOUSING.front * R,
+    dark,
+  );
+  // The shell, one eighth at a time.
+  const surf = {
+    white: facetTint(s, SHELL_WHITE),
+    orange: facetTint(s, TIP_ORANGE),
+    dark: facetTint(s, CORE_DARK),
+  };
+  for (const sa of SIGNS)
+    for (const sd of SIGNS)
+      for (const sh of SIGNS) eighth(kitAt, sa, sd, sh, surf);
+  // The dark band in the level gap.
+  for (const sa of SIGNS)
+    for (const sd of SIGNS)
+      BAND.slice(1).forEach((q, i) => {
+        const p = BAND[i] ?? q;
+        const at = ([a, d]: readonly [number, number], h: number): Point => [
+          sa * a * R,
+          sd * d * R,
+          DRONE_MID + h * R,
+        ];
+        const side = [
+          at(p, -BAND_HALF),
+          at(q, -BAND_HALF),
+          at(q, BAND_HALF),
+          at(p, BAND_HALF),
+        ];
+        facet(kitAt, side, at([0.68, 0.45], 0), surf.dark);
+      });
+  // The eye: a grey barrel out of the core, the black glass in it, the
+  // steady blue diamond on the glass and the breathing one on that, each proud of the one behind, so no two share a plane.
+  const F = FRONTS;
+  k.extrude(
+    discOutline(0, DRONE_MID, BARREL_R * R, 16),
     0,
-    BARREL_FRONT,
+    F.barrel * R,
     s.tinted(BARREL),
   );
   k.extrude(
-    discOutline(0, DRONE_MID, BASE_R, 12),
-    BARREL_FRONT - 0.001,
-    BARREL_FRONT + BASE_PROUD,
+    discOutline(0, DRONE_MID, GLASS_R * R, 16),
+    F.barrel * R - 0.001,
+    F.glass * R,
+    s.tinted(GLASS),
+  );
+  k.extrude(
+    diamond(BASE_HALF * R),
+    F.glass * R - 0.001,
+    F.base * R,
     s.signal(EYE_BASE),
   );
   k.extrude(
-    discOutline(0, DRONE_MID, EYE_R, 12),
-    BARREL_FRONT + BASE_PROUD - 0.0005,
-    BARREL_FRONT + EYE_PROUD,
+    diamond(EYE_HALF * R),
+    F.base * R - 0.0005,
+    F.eye * R,
     s.blink(EYE, 0),
   );
+  // The dark split down the middle and round the pupil.
+  const split = s.tinted(GLASS);
+  for (const side of SIGNS)
+    k.box(
+      -SPLIT.half * R,
+      SPLIT.half * R,
+      F.eye * R - 0.001,
+      (F.eye + F.split) * (R / 2),
+      DRONE_MID + side * SPLIT.r * 0.8 * R,
+      DRONE_MID + side * EYE_HALF * R,
+      split,
+    );
   k.extrude(
-    discOutline(0, DRONE_MID, CENTRE_R, 8),
-    BARREL_FRONT + EYE_PROUD - 0.0005,
-    BARREL_FRONT + CENTRE_PROUD,
-    s.blink(EYE_CENTRE, 0),
+    discOutline(0, DRONE_MID, SPLIT.r * R, 10),
+    F.eye * R - 0.0005,
+    F.split * R,
+    split,
+  );
+  k.extrude(
+    discOutline(0, DRONE_MID, PUPIL_R * R, 10),
+    F.split * R - 0.0005,
+    F.pupil * R,
+    s.blink(EYE, 0),
   );
 };
 
