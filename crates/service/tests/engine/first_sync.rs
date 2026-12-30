@@ -644,6 +644,11 @@ async fn a_daemon_reindex_leaves_a_domain_alone_that_a_sync_is_reparsing() {
     assert!(!sync.is_finished());
     assert_eq!(updated(&reindexed, "one"), 0, "{reindexed}");
     assert_eq!(reindexed["failed"], serde_json::json!([]));
+    let skipped = reindexed["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{reindexed}");
+    assert_eq!(skipped[0]["domain"], "one", "{reindexed}");
+    let reason = skipped[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("still compares"), "{reindexed}");
     assert_eq!(generation(&engine, "one").await, 0);
     assert!(changes.try_recv().is_err(), "nothing changed yet");
 
@@ -662,6 +667,7 @@ async fn a_daemon_reindex_announces_its_reparse_once() {
     let mut changes = start.engine.changes().subscribe();
     let answer = start.engine.reindex(false).await.unwrap();
     assert_eq!(updated(&answer, "one"), 1, "{answer}");
+    assert_eq!(answer["skipped"], serde_json::json!([]), "{answer}");
     assert_eq!(generation(&start.engine, "one").await, PARSE_GENERATION);
     assert!(changes.try_recv().is_ok(), "the change is announced");
     assert!(changes.try_recv().is_err(), "and announced once");

@@ -14463,7 +14463,8 @@ struct DaemonReindexHooks<'a> {
     /// them over meanwhile for example, and the ones whose reparse failed,
     /// with the reason, for the run's answer.
     lost: std::sync::Mutex<Vec<Value>>,
-    /// The domains this run left out before walking them, with the reason.
+    /// The domains this run left out before walking them, and the ones whose
+    /// comparison it left to a running sync, with the reason.
     skipped: std::sync::Mutex<Vec<Value>>,
     /// [`Engine::walks_no_file_domain`]'s reason, when this engine walks none.
     anonymous: Option<String>,
@@ -14532,21 +14533,34 @@ impl ReindexHooks for DaemonReindexHooks<'_> {
     }
 
     /// The reparse of a sync, with its guards and its announcements: a domain
-    /// a sync compares right now is left to it, and what this one leaves out
-    /// is remembered. Never `None`, which would have the driver compare the
+    /// a sync compares right now is left to it and named as skipped, and what
+    /// this one leaves out is remembered. Never `None`, which would have the driver compare the
     /// domain without them. A domain whose reparse failed is named in the
     /// run's answer, and the run goes on. [`Engine::reindex`] holds the
     /// takeover pass of every domain it walks.
     async fn reparse(&self, name: &str, domain: DomainId, root: &Path) -> Option<SyncReport> {
         let ran = self.engine.reparse_one_walked(name, domain, root, true);
-        let (report, failure) = ran.await.unwrap_or_default();
-        if let Some(why) = failure {
-            self.lost
+        let Some((report, end)) = ran.await else {
+            return Some(SyncReport::default());
+        };
+        match end {
+            sync::ReparseEnd::Done => {}
+            // A sync passes through here for a domain that is not behind too.
+            sync::ReparseEnd::Beside => {
+                let generation = self.engine.reader.parse_generation(domain).await;
+                if !generation.is_ok_and(|now| now >= crystalline_core::PARSE_GENERATION) {
+                    self.skipped.lock().unwrap().push(json!({
+                        "domain": name,
+                        "reason": "a sync still compares it after an update",
+                    }));
+                }
+            }
+            sync::ReparseEnd::Failed(why) => self
+                .lost
                 .lock()
                 .unwrap()
-                .push(json!({ "domain": name, "error": why }));
+                .push(json!({ "domain": name, "error": why })),
         }
-        self.engine.after_host_move_resolved(name, &report);
         Some(report)
     }
 

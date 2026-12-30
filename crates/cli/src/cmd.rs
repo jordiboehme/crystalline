@@ -3265,6 +3265,23 @@ pub(crate) fn sync_failure(
 
 // --- reindex -----------------------------------------------------------------
 
+/// The error a reindex on the daemon ends with after its answer is printed,
+/// or `None` when it reindexed every domain. `failed` in the answer names the
+/// domains it could not bring up to date while it went on with the others. The
+/// files a domain could not read are in that domain's report, and are none.
+pub(crate) fn reindex_failure(answer: &serde_json::Value) -> Option<anyhow::Error> {
+    let failed = answer.get("failed")?.as_array()?;
+    let domains: Vec<&str> = failed.iter().filter_map(|f| f["domain"].as_str()).collect();
+    if domains.is_empty() {
+        return None;
+    }
+    Some(anyhow!(
+        "{} could not be reindexed: {}. The answer says why under \"failed\". The reindex went on with the other domains",
+        plural(domains.len(), "domain", "domains"),
+        domains.join(", ")
+    ))
+}
+
 /// Reindex all domains: `full` re-reads every file rather than only the ones
 /// whose stamp moved, `wipe` destroys the index first and rebuilds it from
 /// scratch.

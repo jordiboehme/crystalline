@@ -31,6 +31,16 @@ impl Drop for ReparseRunning<'_> {
     }
 }
 
+/// How the reparse of one domain ended.
+pub(super) enum ReparseEnd {
+    /// It ran, was not needed or waits ([`REPARSE_WAIT`]).
+    Done,
+    /// Another sync compares the domain right now, so this one left it alone.
+    Beside,
+    /// It stopped, and why.
+    Failed(String),
+}
+
 /// How long the syncs nobody asked for leave a domain alone whose reparse left
 /// engrams out: each comparison reads the whole domain again.
 const REPARSE_WAIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -510,7 +520,7 @@ impl Engine {
             let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
                 continue;
             };
-            let Some((reparsed, failure)) = self
+            let Some((reparsed, end)) = self
                 .reparse_one_walked(name, *domain, root, run.asked)
                 .await
             else {
@@ -518,7 +528,7 @@ impl Engine {
             };
             run.reparsed |= changed_anything(&reparsed);
             report.add_reparse(reparsed);
-            if let Some(why) = failure {
+            if let ReparseEnd::Failed(why) = end {
                 run.failed.push(json!({ "domain": name, "error": why }));
             }
         }
@@ -528,8 +538,7 @@ impl Engine {
     }
 
     /// Reparse one file domain after its walk, for a sync and for a reindex:
-    /// what the reparse did and, when it failed, why
-    /// ([`Engine::reparse_domain`]). `None` when the domain is not free any
+    /// what the reparse did and how it ended ([`Engine::reparse_domain`]). `None` when the domain is not free any
     /// more. The caller holds the takeover pass of the domain.
     pub(super) async fn reparse_one_walked(
         &self,
@@ -537,7 +546,7 @@ impl Engine {
         domain: DomainId,
         root: &Path,
         asked: bool,
-    ) -> Option<(SyncReport, Option<String>)> {
+    ) -> Option<(SyncReport, ReparseEnd)> {
         // The domain was free between its walk and now: one that is being
         // renamed, or that is another one or lies elsewhere by now, is left to
         // the sync that follows such a change.
@@ -547,7 +556,7 @@ impl Engine {
             Ok(false) => return None,
             Err(e) => {
                 tracing::warn!(domain = name, error = %e, "reparse of '{name}' skipped: {e}");
-                return Some((SyncReport::default(), Some(e.to_string())));
+                return Some((SyncReport::default(), ReparseEnd::Failed(e.to_string())));
             }
         }
         Some(self.reparse_domain(name, domain, Some(root), asked).await)
@@ -1071,7 +1080,7 @@ impl Engine {
                     continue;
                 }
             };
-            let (report, failure) = self.reparse_domain(&name, domain, None, run.asked).await;
+            let (report, end) = self.reparse_domain(&name, domain, None, run.asked).await;
             run.reparsed |= changed_anything(&report);
             // The walk lists its own failed files; a virtual domain has no
             // walk, so what kept a row back is said here, in the log too: the
@@ -1084,13 +1093,15 @@ impl Engine {
                     "an engram was not reparsed after a parser change"
                 );
             }
-            let failure = failure.or_else(|| {
-                let (path, why) = report.failed.first()?;
-                Some(format!(
-                    "{} not reparsed after a parser change, first {path}: {why}",
-                    crystalline_core::text::plural(report.failed.len(), "engram", "engrams")
-                ))
-            });
+            let failure = match end {
+                ReparseEnd::Failed(why) => Some(why),
+                _ => report.failed.first().map(|(path, why)| {
+                    format!(
+                        "{} not reparsed after a parser change, first {path}: {why}",
+                        crystalline_core::text::plural(report.failed.len(), "engram", "engrams")
+                    )
+                }),
+            };
             if let Some(why) = failure {
                 run.failed.push(json!({ "domain": name, "error": why }));
             }
@@ -1125,7 +1136,7 @@ impl Engine {
         domain: DomainId,
         root: Option<&Path>,
         asked: bool,
-    ) -> (SyncReport, Option<String>) {
+    ) -> (SyncReport, ReparseEnd) {
         let mut report = SyncReport {
             domain: name.to_string(),
             ..SyncReport::default()
@@ -1133,7 +1144,7 @@ impl Engine {
         // A second sync that arrives while one reparses would compare the
         // same rows again, and find nothing the first does not.
         let Some(_running) = ReparseRunning::enter(&self.reparsing, name) else {
-            return (report, None);
+            return (report, ReparseEnd::Beside);
         };
         if root.is_some() {
             self.take_reparse_hold().await;
@@ -1143,7 +1154,7 @@ impl Engine {
                 domain = name,
                 "reparse of '{name}' waits: the last one left engrams out, and they are still where they were"
             );
-            return (report, None);
+            return (report, ReparseEnd::Done);
         }
         let walker =
             (root.is_some() && !self.instance_id.is_empty()).then_some(self.instance_id.as_str());
@@ -1192,19 +1203,25 @@ impl Engine {
             }
             self.announce_report(name, &report, None);
         }
-        let failure = outcome.err().map(|e| {
-            // Another instance took the domain over: the rest is its work.
-            if matches!(e, IndexError::NotHost(_)) {
-                self.lost_host(name);
-            }
+        let Err(e) = outcome else {
+            return (report, ReparseEnd::Done);
+        };
+        // Another instance took the domain over: the rest is its work.
+        if matches!(e, IndexError::NotHost(_)) {
+            self.lost_host(name);
+            tracing::warn!(
+                domain = name,
+                error = %e,
+                "reparse of '{name}' after a parser change stopped; its new host compares it: {e}"
+            );
+        } else {
             tracing::warn!(
                 domain = name,
                 error = %e,
                 "reparse of '{name}' after a parser change failed; the next sync tries again: {e}"
             );
-            e.to_string()
-        });
-        (report, failure)
+        }
+        (report, ReparseEnd::Failed(e.to_string()))
     }
 
     /// Whether a domain is left alone after a reparse that left engrams out:
