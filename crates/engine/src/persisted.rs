@@ -102,6 +102,14 @@ pub fn document_body(cfg: &GlobalConfig) -> Result<serde_json::Value> {
     strip_database(&mut body);
     if let Some(map) = body.as_object_mut() {
         strip_unnamed_model(map);
+        // Versions before 0.43.0 cannot read an empty block.
+        if map
+            .get("embeddings")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+        {
+            map.remove("embeddings");
+        }
     }
     if let Some(map) = body.as_object_mut()
         && !cfg.domains.is_empty()

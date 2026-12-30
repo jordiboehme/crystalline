@@ -1154,6 +1154,9 @@ mod document_tests {
         assert_eq!(view["value"], "off", "{view}");
         let note = view["note"].as_str().unwrap();
         assert!(note.contains("config.yaml"), "{note}");
+        // No empty block is stored: versions before 0.43.0 cannot read one.
+        let stored = doc.stored().unwrap();
+        assert!(stored.get("embeddings").is_none(), "{stored}");
     }
 
     /// A registration run through the engine in document mode saves the

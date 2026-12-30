@@ -1814,12 +1814,11 @@ fn set_acceleration(config: &mut GlobalConfig, value: &str) -> Result<(), Settin
     Ok(())
 }
 
+/// Takes the key alone. A block it leaves behind stays, because it may be one
+/// somebody wrote, and variables land on it.
 fn clear_acceleration(config: &mut GlobalConfig) {
     if let Some(e) = config.embeddings.as_mut() {
         e.acceleration = None;
-    }
-    if config.embeddings == Some(bare_embeddings()) {
-        config.embeddings = None;
     }
 }
 
@@ -3812,8 +3811,24 @@ mod tests {
             serde_json::to_value(&cfg).unwrap()["embeddings"]["acceleration"],
             "auto"
         );
+        // `unset` takes the key and leaves the block, which may be somebody's
+        // own. The stored document says nothing about such a block.
         unset(&mut cfg, KEY).unwrap();
-        assert_eq!(cfg.embeddings, None);
+        assert_eq!(spec.display(&cfg), ("auto".to_string(), true));
+        assert_eq!(
+            serde_json::to_value(&cfg).unwrap()["embeddings"],
+            serde_json::json!({ "provider": "local", "model": "" })
+        );
+        assert!(
+            crate::persisted::document_body(&cfg)
+                .unwrap()
+                .get("embeddings")
+                .is_none()
+        );
+        // Without a block, `unset` makes none.
+        let mut none = GlobalConfig::default();
+        unset(&mut none, KEY).unwrap();
+        assert_eq!(none.embeddings, None);
         apply(&mut cfg, KEY, "off").unwrap();
         assert!(cfg.acceleration_off());
         assert_eq!(spec.display(&cfg), ("off".to_string(), false));
@@ -3823,7 +3838,7 @@ mod tests {
             "embeddings.acceleration must be auto or off, got 'fast'"
         );
         unset(&mut cfg, KEY).unwrap();
-        assert_eq!(cfg.embeddings, None);
+        assert!(!cfg.acceleration_off());
         // A block that holds more stays.
         let mut cfg: GlobalConfig =
             serde_yaml_ng::from_str("embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n")
