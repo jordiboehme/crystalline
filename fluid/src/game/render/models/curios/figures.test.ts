@@ -211,7 +211,7 @@ describe("the radio set", () => {
     // microphone, all to the sheet's left.
     const tall = pointsOf(parts).filter((q) => q[2] > 0.002);
     expect(sa.lo).toBeGreaterThan(Math.max(...tall.map((q) => q[0])));
-    const pen = tinted(parts, NOTE_PEN);
+    const pen = tinted(parts, facetRgb(NOTE_PEN));
     const { rows, px } = cellsOf(pen, (q) => [q[0], q[1]]);
     expect(rows).toEqual(trimmed(textRows(MARKS.radioNote)));
     expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
@@ -222,10 +222,10 @@ describe("the radio set", () => {
     }
   });
 
-  it("keeps the radio set under 1100 triangles with its note and 1350 with its sheet", () => {
+  it("keeps the radio set under 1300 triangles with its note and 1450 with its sheet", () => {
     // Mutation caught: the sheet's writing laid run by run, or the knobs
     // made rounder than the budget allows.
-    expect(triangles("radio-set", 0)).toBeLessThan(1100);
-    expect(triangles("radio-set", 1)).toBeLessThan(1350);
+    expect(triangles("radio-set", 0)).toBeLessThan(1300);
+    expect(triangles("radio-set", 1)).toBeLessThan(1450);
   });
 });

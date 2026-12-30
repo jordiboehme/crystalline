@@ -34,7 +34,14 @@ import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import { discOutline, offset, tiltedBar, type Surfaces } from "../common";
+import {
+  discOutline,
+  offset,
+  tiltedBar,
+  yawed,
+  type KitAt,
+  type Surfaces,
+} from "../common";
 import { MARK_PROUD, markLines } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
@@ -42,6 +49,8 @@ import {
   facet,
   facetTint,
   flatText,
+  leaf,
+  pixelRects,
   smoothLathe,
   type CurioRecipe,
   type Point,
@@ -303,6 +312,26 @@ export const WINDOW_DIGITS: Rgb = [1.0, 0.58, 0.12];
 /** The window's bezel, the meter's needle and the microphone's base: a black. */
 export const RADIO_BLACK: Rgb = [0.03, 0.03, 0.035];
 
+/** The push buttons under the window: a mid grey, and one of them red. */
+const RADIO_BUTTON: Rgb = [0.4, 0.41, 0.43];
+const RADIO_RED: Rgb = [0.8, 0.1, 0.07];
+
+/** The slits in the case's top and the vents in its back: a dark grey. */
+const RADIO_FIN: Rgb = [0.16, 0.16, 0.17];
+
+/**
+ * The frequency in the window: each lit cell's dark parts, as a picture of
+ * three by five pixels (`#` is dark).
+ */
+const FREQUENCY: readonly (readonly string[])[] = [
+  ["#.#", "..#", "#.#", "#.#", "..."],
+  [".#.", ".#.", "...", "##.", "##."],
+  ["...", "##.", "...", ".##", "..."],
+  ["...", ".#.", ".#.", ".#.", "..."],
+  ["...", ".##", "...", "##.", "..."],
+  ["...", ".#.", ".#.", ".#.", "..."],
+];
+
 /** The sticky note: a yellow, 76 by 76 mm. */
 export const NOTE_YELLOW: Rgb = [0.98, 0.9, 0.35];
 
@@ -332,7 +361,7 @@ export const RADIO = {
   window: { a0: -0.098, a1: -0.008, h0: 0.072, h1: 0.096 },
   digits: 6,
   knob: { a: 0.035, h: 0.045, r: 0.03, d: 0.012 },
-  small: { a0: -0.16, step: 0.026, n: 5, h: 0.03, r: 0.007, d: 0.008 },
+  small: { a0: -0.158, step: 0.029, n: 5, h: 0.0275, r: 0.007, d: 0.008 },
   mic: { a: 0.135, d: 0.02, base: 0.04, stem: 0.006, head: 0.022 },
   note: { a0: 0.006, side: 0.076, h0: 0.078, thick: 0.0008 },
   sheet: { gap: 0.02, w: 0.148, d: 0.21, thick: 0.0005 },
@@ -340,8 +369,8 @@ export const RADIO = {
   sheetRules: [0.0, 0.025, 0.05, 0.075],
 } as const;
 
-/** The lit tints, sized past 1 so the breathe bank's low still shows them. */
-const LIT = 1.4;
+/** The lit tints: as bright as they go before the meter's cream burns white. */
+const LIT = { window: 1.15, meter: 0.62 } as const;
 
 /** A colour scaled by `k`, past 1 for a light that must never read dark. */
 const bright = (c: Rgb, x: number): Rgb => [c[0] * x, c[1] * x, c[2] * x];
@@ -350,7 +379,7 @@ const bright = (c: Rgb, x: number): Rgb => [c[0] * x, c[1] * x, c[2] * x];
  * The set and its microphone with `k`, their block centred on `a` 0:
  * case, feet, panel, meter, window, knobs and the microphone on its base.
  */
-function radioBody(k: Kit, s: Surfaces): void {
+function radioBody(k: Kit, kitAt: KitAt, f0: Frame, s: Surfaces): void {
   const r = RADIO;
   const c = r.case;
   const black = s.tinted(RADIO_BLACK);
@@ -379,20 +408,40 @@ function radioBody(k: Kit, s: Surfaces): void {
     f + 0.001,
     m.h0,
     m.h1,
-    s.blink(bright(METER_FACE, LIT), 1),
+    s.blink(bright(METER_FACE, LIT.meter), 1),
   );
   k.extrude(
     tiltedBar(
       (m.a0 + m.a1) / 2 + 0.006,
       (m.h0 + m.h1) / 2,
       Math.PI / 2 - 0.5,
-      0.032,
-      0.0015,
+      0.03,
+      0.0016,
     ),
-    f + 0.001,
-    f + 0.0018,
+    f + 0.0014,
+    f + 0.002,
     black,
   );
+  // The meter's dark frame, its scale's ticks, the last ones red, and a
+  // dark foot.
+  const frame = (a0: number, a1: number, h0: number, h1: number) => {
+    k.box(a0, a1, f - 0.002, f + 0.0026, h0, h1, black);
+  };
+  frame(m.a0 - 0.002, m.a1 + 0.002, m.h1, m.h1 + 0.002);
+  frame(m.a0 - 0.002, m.a1 + 0.002, m.h0 - 0.002, m.h0 + 0.006);
+  frame(m.a0 - 0.002, m.a0, m.h0, m.h1);
+  frame(m.a1, m.a1 + 0.002, m.h0, m.h1);
+  for (let i = 0; i < 8; i++) {
+    const a = m.a0 + 0.006 + i * 0.0058;
+    k.panel(
+      a,
+      a + 0.0016,
+      f + 0.0013,
+      m.h1 - (i % 2 === 0 ? 0.011 : 0.009),
+      m.h1 - 0.004,
+      i > 5 ? s.tinted(RADIO_RED) : black,
+    );
+  }
   // The frequency window: a black bezel and six lit digit cells in it.
   const w = r.window;
   k.box(w.a0, w.a1, f - 0.002, f + 0.001, w.h0, w.h1, black);
@@ -406,26 +455,77 @@ function radioBody(k: Kit, s: Surfaces): void {
       f + 0.0017,
       w.h0 + 0.005,
       w.h1 - 0.005,
-      s.blink(bright(WINDOW_DIGITS, LIT), 0),
+      s.blink(bright(WINDOW_DIGITS, LIT.window), 0),
+    );
+    // What is dark in the digit, just in front of its lit cell.
+    const px = [(cell - 0.003) / 3, (w.h1 - w.h0 - 0.01) / 5] as const;
+    for (const c of pixelRects(FREQUENCY[i] ?? []))
+      k.panel(
+        a0 + 0.0015 + c.col * px[0],
+        a0 + 0.0015 + (c.col + c.len) * px[0],
+        f + 0.0022,
+        w.h1 - 0.005 - (c.row + c.rows) * px[1],
+        w.h1 - 0.005 - c.row * px[1],
+        black,
+      );
+  }
+  // Two rows of push buttons under the window.
+  for (let i = 0; i < 8; i++) {
+    const a = w.a0 + 0.001 + (i % 4) * 0.0225;
+    const h = i < 4 ? 0.056 : 0.043;
+    k.box(
+      a,
+      a + 0.0195,
+      f - 0.001,
+      f + 0.003,
+      h,
+      h + 0.0095,
+      s.tinted(i === 7 ? RADIO_RED : RADIO_BUTTON),
     );
   }
-  // The big tuning knob with a finger dimple, and the small knobs.
+  // The big tuning knob in its dark ring, with a dark grip round it and a
+  // finger dimple, and the small knobs.
   const kn = r.knob;
-  k.extrude(discOutline(kn.a, kn.h, kn.r, 20), f - 0.001, f + kn.d, silver);
+  k.extrude(discOutline(kn.a, kn.h, kn.r + 0.003, 16), f, f + 0.003, black);
   k.extrude(
-    discOutline(kn.a + kn.r * 0.55, kn.h + kn.r * 0.3, 0.005, 8),
+    discOutline(kn.a, kn.h, kn.r * 0.8, 16),
     f + kn.d,
-    f + kn.d + 0.001,
-    black,
+    f + kn.d + 0.002,
+    s.tinted(RADIO_FIN),
+  );
+  k.extrude(discOutline(kn.a, kn.h, kn.r, 16), f - 0.001, f + kn.d, silver);
+  k.extrude(
+    discOutline(kn.a + kn.r * 0.45, kn.h + kn.r * 0.3, 0.0055, 8),
+    f + kn.d + 0.002,
+    f + kn.d + 0.003,
+    silver,
   );
   const sm = r.small;
   for (let i = 0; i < sm.n; i++)
     k.extrude(
-      discOutline(sm.a0 + i * sm.step, sm.h, sm.r, 10),
+      discOutline(sm.a0 + i * sm.step, sm.h, sm.r, 8),
       f - 0.001,
       f + sm.d,
       silver,
     );
+  // Slits in the case's top, and on its back its vents and the aerial's socket.
+  const slit = leaf(kitAt, c.h1 + 0.0006, facetTint(s, RADIO_FIN));
+  const shift = -f0.origin[0];
+  for (let i = 0; i < 6; i++) {
+    const d = -0.09 + i * 0.016;
+    slit(shift - 0.12, shift + 0.03, d, d + 0.006);
+  }
+  const rear = kitAt(yawed(f0, 0, 0, Math.PI));
+  for (let i = 0; i < 7; i++) {
+    const a = -c.a0 - 0.03 - i * 0.02;
+    rear.panel(a - 0.007, a, -c.d0 + 0.0015, 0.03, 0.095, s.tinted(RADIO_FIN));
+  }
+  rear.extrude(
+    discOutline(-0.05, 0.05, 0.008, 8),
+    -c.d0,
+    -c.d0 + 0.009,
+    silver,
+  );
   // The desk microphone: base, push-to-talk bar, stem, head and cable.
   const mc = r.mic;
   k.cylinder(mc.a, mc.d, 0, 0.012, mc.base, 16, black);
@@ -447,7 +547,7 @@ function radioBody(k: Kit, s: Surfaces): void {
     s.tinted(RADIO_PANEL),
   );
   k.cylinder(mc.a, mc.d, 0.131, 0.139, mc.head + 0.001, 12, silver);
-  k.box(c.a1 - 0.002, mc.a - mc.base + 0.004, -0.062, -0.054, 0, 0.005, black);
+  k.box(c.a1 - 0.002, mc.a - mc.base + 0.004, 0.016, 0.024, 0, 0.006, black);
 }
 
 /** The radio set: v0 the note stuck on it, v1 the sheet beside it. */
@@ -456,7 +556,7 @@ const radioSet: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const r = RADIO;
   const pen = s.tinted(NOTE_PEN);
   if (variant === 0) {
-    radioBody(k, s);
+    radioBody(k, kitAt, ORIGIN, s);
     // The note stuck on the panel's top right edge, standing over the
     // case, and the writing on it.
     const n = r.note;
@@ -480,7 +580,8 @@ const radioSet: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
     throw new Error(`the radio set has no variant ${String(variant)}`);
   // The set at the left end and the A5 sheet beside it.
   const shift = -hw + r.block / 2;
-  radioBody(kitAt(offset(ORIGIN, shift, 0)), s);
+  const place = offset(ORIGIN, shift, 0);
+  radioBody(kitAt(place), kitAt, place, s);
   const sh = r.sheet;
   const a0 = shift + r.block / 2 + sh.gap;
   k.box(a0, a0 + sh.w, -sh.d / 2, sh.d / 2, 0, sh.thick, s.tinted(SHEET_PAPER));
@@ -488,16 +589,14 @@ const radioSet: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   flatText(
     MARKS.radioNote,
     [a0 + t.margin, a0 + sh.w - t.margin, t.d0, t.d1],
-    (x0, x1, y0, y1) => {
-      k.box(x0, x1, y0, y1, sh.thick, 2 * sh.thick, pen);
-    },
+    leaf(kitAt, 2 * sh.thick, facetTint(s, NOTE_PEN)),
   );
   for (const d of r.sheetRules)
     k.box(
       a0 + 0.01,
       a0 + sh.w - 0.01,
       d,
-      d + 0.0008,
+      d + 0.0014,
       sh.thick,
       sh.thick + 0.0002,
       s.tinted(SHEET_RULE),
