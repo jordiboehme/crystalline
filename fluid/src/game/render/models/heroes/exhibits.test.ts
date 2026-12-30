@@ -1,6 +1,6 @@
 /**
- * The exhibits' shape tests: the hand has no light and holds four fingers
- * and a thumb, the rocket's hull is a chequered cigar on three bowed legs
+ * The exhibits' shape tests: the hand has no light and stands open on a
+ * thick round cuff, three fingers and a thumb, the rocket's hull is a chequered cigar on three bowed legs
  * whose pods stand on its plinth, and the hammer's head
  * is its true size with its crack flat on the floor and its runes cut
  * into its two long sides between the knotwork bands.
@@ -36,6 +36,35 @@ describe("exhibit hero models", () => {
     const parts = partsOf("stone-hand");
     expect(parts.length).toBeGreaterThan(0);
     for (const p of parts) expect(GLOWING, p.method).not.toContain(p.flag);
+  });
+
+  it("opens the hand over a round cuff: three fingers up, the thumb apart", () => {
+    // Mutation caught: a closed fist, a finger lost or one too many, or a
+    // cuff thinner than its two raised bands.
+    const parts = partsOf("stone-hand");
+    const tips = (from: number) =>
+      parts.filter((p) => {
+        const top = Math.max(...local(p).map((q) => q[2]));
+        const low = Math.min(...local(p).map((q) => q[2]));
+        return p.method === "loft" && low > from && top > from + 0.08;
+      });
+    const columns = new Set(
+      tips(1.12).map((p) => {
+        const a = local(p).map((q) => q[0]);
+        return Math.round((Math.min(...a) + Math.max(...a)) / 0.3);
+      }),
+    );
+    expect(columns).toEqual(new Set([-1, 0, 1]));
+    const thumb = Math.max(
+      ...parts.flatMap((p) => local(p).map((q) => q[0])).filter((a) => a < 0.4),
+    );
+    expect(thumb).toBeGreaterThan(0.28);
+    const bands = parts.filter((p) => {
+      const pts = local(p);
+      const low = Math.min(...pts.map((q) => q[2]));
+      return p.method === "lathe" && low > 0.1 && extent(pts, 0) > 0.46;
+    });
+    expect(bands).toHaveLength(2);
   });
 
   it("chequers the rocket's hull: every band alternates red and white round it, and neighbouring bands swap", () => {
