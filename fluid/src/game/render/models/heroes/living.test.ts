@@ -3,10 +3,11 @@
  * for every kind. Whether the mess table's catalogue surface lies on a
  * real, clear upward face is `heroModels.test.ts`'s check now, for every
  * kind; here, the drinking bird stands on the table, a padded booth wraps
- * round it and the food keeps off that surface, the robot's two
- * faces never share a quad, the sleep ring carries six pods and six
- * lights with each lit lid over its own pod, and the dome planters hold
- * two or three domes with a grow lamp under each.
+ * round it and the food keeps off that surface, the robot's face is
+ * round and its two mouths never share a quad, the sleep ring carries
+ * seven pods and a console with a light each and every open lid over its
+ * own pod, and the dome planters hold two or three domes with a grow lamp
+ * under each.
  */
 
 import { describe, expect, it } from "vitest";
@@ -14,9 +15,15 @@ import { describe, expect, it } from "vitest";
 import { FLAG, blinkFlag, createBuilder, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
-import { partsOf, recordingKitAt, toLocal, type Part } from "../../modelChecks";
+import {
+  GLOWING,
+  partsOf,
+  recordingKitAt,
+  toLocal,
+  type Part,
+} from "../../modelChecks";
 import { surfaces } from "../common";
-import { BIRD_A, BOOTH, HELPER, sleepPod } from "./living";
+import { BIRD_A, BOOTH, HELPER, POD, sleepPod } from "./living";
 
 /** A part's points in the recipe's local `[a, d, h]`. */
 const local = (p: Part): V3[] =>
@@ -33,6 +40,15 @@ function planBox(p: Part): { a0: number; a1: number; h0: number; h1: number } {
     h0: Math.min(...hs),
     h1: Math.max(...hs),
   };
+}
+
+/** The middle of a part's points in the recipe's `(a, d)`. */
+function middle(p: Part): readonly [number, number] {
+  const pts = local(p);
+  return [
+    pts.reduce((t, q) => t + q[0], 0) / pts.length,
+    pts.reduce((t, q) => t + q[1], 0) / pts.length,
+  ];
 }
 
 /** Whether two `(a, h)` plan boxes overlap. */
@@ -160,58 +176,79 @@ describe("living hero models", () => {
     for (const q of low) expect(Math.abs(q[0])).toBeLessThan(0.24);
   });
 
-  it("the ring has six pods and six lights, one per group", () => {
+  it("the ring has seven pods and a console, one light each in turn order", () => {
+    // Mutation caught: the console off the front, a pod in its place, two
+    // lights in one group, or groups that do not run round the ring.
     const parts = partsOf("sleep-ring");
-    for (let group = 0; group < 6; group++) {
+    for (let group = 0; group < 8; group++) {
       const lights = parts.filter((p) => p.flag === blinkFlag(group));
       expect(lights, `group ${String(group)}`).toHaveLength(1);
-    }
-    for (let group = 6; group < 8; group++) {
-      expect(parts.filter((p) => p.flag === blinkFlag(group))).toHaveLength(0);
+      const [light] = lights;
+      if (!light) continue;
+      const [a, d] = middle(light);
+      if (group === 7) {
+        expect(d).toBeGreaterThan(0.6);
+        expect(Math.abs(a)).toBeLessThan(0.3);
+        continue;
+      }
+      const want = (group + 1) * POD.turn;
+      const turn = (Math.atan2(-a, d) + 2 * Math.PI) % (2 * Math.PI);
+      expect(turn, `group ${String(group)}`).toBeCloseTo(want, 3);
     }
   });
 
-  it("each pod's lit lid lies over its own shell, on the pod's outward heading", () => {
+  it("the ring glows only in small lights and its console, never in its lids", () => {
+    // Mutation caught: lids or beds drawn as lamps again, which burn out.
+    for (const p of partsOf("sleep-ring").filter((q) =>
+      GLOWING.includes(q.flag),
+    )) {
+      const pts = local(p);
+      const span = (k: 0 | 1 | 2) =>
+        Math.max(...pts.map((q) => q[k])) - Math.min(...pts.map((q) => q[k]));
+      expect(Math.max(span(0), span(1), span(2))).toBeLessThan(0.2);
+    }
+  });
+
+  it("each pod's bed and open lid lie over its own shell, on the pod's outward heading", () => {
     // Build one pod at a time, so a lid built over the opposite pod cannot
-    // be matched to a neighbour: all six pods look alike, but each is
+    // be matched to a neighbour: all seven pods look alike, but each is
     // checked on its own parts only.
     const look = surfaces(LOOK);
     const f = frameAt([0, 0, 0], 0);
-    const centre = (p: Part) => {
-      const pts = local(p);
-      return [
-        pts.reduce((t, q) => t + q[0], 0) / pts.length,
-        pts.reduce((t, q) => t + q[1], 0) / pts.length,
-      ] as const;
-    };
-    for (let pod = 0; pod < 6; pod++) {
+    for (let pod = 0; pod < POD.count; pod++) {
       const parts: Part[] = [];
       sleepPod(recordingKitAt(createBuilder(), parts), f, look, pod);
+      const turn = (pod + 1) * POD.turn;
       // The yawed frame's `inward` (the pod's outward `d`) in `(a, d)`.
-      const out = [
-        -Math.sin((pod * Math.PI) / 3),
-        Math.cos((pod * Math.PI) / 3),
-      ] as const;
-      const along = (p: Part) => {
-        const [a, d] = centre(p);
-        return {
+      const out = [-Math.sin(turn), Math.cos(turn)] as const;
+      const along = (p: Part) =>
+        local(p).map(([a, d, h]) => ({
           reach: a * out[0] + d * out[1],
           off: -a * out[1] + d * out[0],
-        };
-      };
+          h,
+        }));
+      const label = `pod ${String(pod)}`;
       const shells = parts.filter((p) => p.method === "bevelBox");
-      const lids = parts.filter((p) => p.flag === FLAG.signal);
-      const lights = parts.filter((p) => p.flag === blinkFlag(pod));
-      expect(shells, `pod ${String(pod)}`).toHaveLength(1);
-      expect(lids, `pod ${String(pod)}`).toHaveLength(2);
-      expect(lights, `pod ${String(pod)}`).toHaveLength(1);
-      for (const p of [...shells, ...lids, ...lights]) {
-        const { reach, off } = along(p);
-        expect(reach, `pod ${String(pod)} ${p.method}`).toBeGreaterThan(0.5);
-        expect(Math.abs(off), `pod ${String(pod)} ${p.method}`).toBeLessThan(
-          1e-6,
-        );
-      }
+      const beds = parts.filter((p) => p.method === "lathe");
+      const lids = parts.filter((p) => p.method === "ring");
+      expect(shells, label).toHaveLength(1);
+      expect(beds.length, label).toBeGreaterThan(2);
+      expect(lids, label).toHaveLength(2);
+      for (const p of [...shells, ...beds, ...lids])
+        for (const q of along(p)) {
+          expect(q.reach, label).toBeGreaterThan(0.5);
+          expect(q.reach, label).toBeLessThan(POD.shell.d1 + 1e-6);
+          expect(Math.abs(q.off), label).toBeLessThan(POD.shell.half + 1e-6);
+        }
+      // The lid stands open: low at the hub, high over the sleeper's feet.
+      const [lid] = lids;
+      if (!lid) continue;
+      const pts = along(lid).sort((p, q) => p.reach - q.reach);
+      const [near, far] = [pts[0], pts[pts.length - 1]];
+      if (!near || !far) continue;
+      expect(near.h, label).toBeGreaterThan(POD.shell.h1);
+      expect(far.h - near.h, label).toBeGreaterThan(0.5);
+      expect(far.reach - near.reach, label).toBeGreaterThan(1);
     }
   });
 

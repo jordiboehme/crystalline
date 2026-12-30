@@ -3,18 +3,18 @@
  * ring and the dome planters. What they share is the crew's life aboard:
  * clean white furniture and shells (the long mess table in its padded booth,
  * the robot's hung body, the sleep pods, the planters' drums) and soft
- * lights set into them (the robot's round face, the pods' lit lids, the
- * grow lamps).
+ * lights set into them (the robot's round face, the
+ * console between the pods, the grow lamps).
  *
  * Every recipe reads its sizes from `heroHalf` or, where a part is smaller
  * than the catalogue box (the mess table's top, the bird toy, a pod, a
  * dome), from its own numbers directly: the catalogue box is the outer
  * limit a recipe stays inside, not a size it must fill.
  *
- * The renderer draws no translucent surface, so glass is shown in two
- * ways: a lit pane that shines by itself reads as clear glass with a light
- * behind it (the sleep pods' lids), and an open strut lattice reads as a
- * clear dome because what is under it stays in view (the dome planters).
+ * The renderer draws no translucent surface, so clear glass is shown by
+ * its edges alone, and reads as clear because what is behind it stays in
+ * view: the rims of the sleep pods' open lids, the edges of the mess
+ * table's food boxes, the lattice of the dome planters.
  * The drinking bird's glass is a plain pale tint, with its red liquid kept
  * outside every glass part so it never hides.
  *
@@ -34,7 +34,6 @@ import {
   discOutline,
   offset,
   profileAlong,
-  sideways,
   strut,
   tiltedBar,
   yawed,
@@ -114,13 +113,27 @@ const NOTE_YELLOW: Rgb = [0.88, 0.76, 0.32];
 const MUG_ORANGE: Rgb = [0.72, 0.3, 0.1];
 const RUST_STREAK: Rgb = [0.3, 0.22, 0.12];
 
-/** A steady "all is well" light: the sleep ring's column ring. */
-const SIGNAL_TINT: Rgb = [0.55, 0.9, 1.0];
+/** The sleep pods and their hub: a warm cream, and its tones on slopes, in the shade and on the foot below. */
+const POD_CREAM: Rgb = [0.9, 0.88, 0.82];
+const POD_LIP: Rgb = [0.8, 0.78, 0.72];
+const POD_SHADE: Rgb = [0.4, 0.385, 0.35];
+const POD_FOOT: Rgb = [0.56, 0.54, 0.5];
 
-/** A sleep pod's lid: pale blue glass lit softly from inside. */
-const POD_GLOW: Rgb = [0.55, 0.75, 0.95];
+/** The sleep pods' quilted pads and pillows. */
+const PAD_WHITE: Rgb = [0.72, 0.76, 0.8];
+const PILLOW: Rgb = [0.92, 0.92, 0.92];
 
-/** A sleep pod's status light on its hub end, the one the chase runs round. */
+/** An open lid's rim, a cool grey that stands out from white walls, and the finer line on its bubble. */
+const LID_EDGE: Rgb = [0.3, 0.36, 0.42];
+const LID_GLINT: Rgb = [0.62, 0.74, 0.8];
+
+/** The sleep ring's console: its lit pane, its red readout and the sign's red and blue. */
+const CONSOLE_PANE: Rgb = [0.48, 0.58, 0.6];
+const READOUT_RED: Rgb = [0.5, 0.1, 0.05];
+const SIGN_RED: Rgb = [0.6, 0.1, 0.1];
+const SIGN_BLUE: Rgb = [0.1, 0.22, 0.42];
+
+/** A sleep pod's status light at its outer end and the console's, the ones the chase runs round. */
 const POD_LIGHT: Rgb = [0.45, 0.8, 1.0];
 
 /** The dome planters' drums and base: a white hull with a touch of grey. */
@@ -893,17 +906,58 @@ const helperRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   }
 };
 
-/** How far a pod's shell reaches from the ring's centre, and how wide it is. */
-const POD = { start: 0.6, end: 2.0, half: 0.38, top: 0.42 } as const;
+/**
+ * The sleep ring's measures, in metres. A pod's depths run outward from
+ * the ring's middle: its `shell`, the `foot` it stands on, set back all
+ * round, and its `bed`, an oval opening `w` by `l` (half sizes) about
+ * `at`, whose rim leans down towards the feet by `lean` (rise per metre).
+ * The `lid` is the opening's own oval swung up about its end at the hub by
+ * `lift` radians.
+ */
+export const POD = {
+  count: 7,
+  turn: Math.PI / 4,
+  shell: { d0: 0.7, d1: 2.44, half: 0.36, h0: 0.28, h1: 0.56 },
+  foot: { d1: 2.02, half: 0.25 },
+  bed: { at: 1.42, w: 0.27, l: 0.67, h: 0.665, rim: 0.06, lean: -0.13 },
+  lid: { hinge: 0.76, h: 0.8, w: 0.27, l: 0.63, lift: 0.47 },
+} as const;
+
+/** The circle an oval is drawn as before its frame stretches it, in metres. */
+const OVAL_R = 0.45;
 
 /**
- * One sleep pod, number `pod` (0 to 5), built into the ring's frame `f`:
- * the frame yawed `pod` sixths of a turn, the pod lying outward along its
- * `d`, so its outward heading in `f` is `(-sin, cos)` of `pod * 60`
- * degrees in `(a, d)`. A white shell with a rounded outer end, a soft blue lit lid
- * with a domed outer end over it, and the status light (blink group
- * `pod`) on the shell's top at the hub end. Exported so a test can build a
- * single pod and check its lid lies over its own shell.
+ * A frame that turns a circle of radius `OVAL_R` round its origin into an
+ * oval `w` by `l` (half sizes) lying along `f`'s `inward`, its middle at
+ * the depth `d` and the height `h`, rising by `slope` per metre outward.
+ * Heights in it stay upright and in metres.
+ */
+function ovalFrame(
+  f: Frame,
+  d: number,
+  h: number,
+  w: number,
+  l: number,
+  slope: number,
+): Frame {
+  const o = offset(f, 0, d);
+  const [x, y] = [w / OVAL_R, l / OVAL_R];
+  return {
+    origin: [o.origin[0], o.origin[1] + h, o.origin[2]],
+    along: [f.along[0] * x, f.along[1] * x, f.along[2] * x],
+    inward: [f.inward[0] * y, slope * y, f.inward[2] * y],
+  };
+}
+
+/**
+ * One sleep pod, number `pod` (0 to 6), built into the ring's frame `f`: it
+ * lies outward along its own `d`, `pod + 1` eighths of a turn round from
+ * the console, so its outward heading in `f` is `(-sin, cos)` of that angle
+ * in `(a, d)`. A long chamfered cream shell over a set-back foot, an oval
+ * bed with a quilted white pad and a pillow at the hub end, and the lid
+ * swung up over it: the thin rim of a clear bubble. One small status light
+ * (blink group `pod`) sits at the shell's outer end. Exported so a test
+ * can build a single pod.
  */
 export function sleepPod(
   kitAt: KitAt,
@@ -911,77 +965,336 @@ export function sleepPod(
   s: Surfaces,
   pod: number,
 ): void {
-  const white = s.tinted(TABLE_WHITE);
-  const lid = s.signal(POD_GLOW);
-  const fp = yawed(f, 0, 0, (pod * Math.PI) / 3);
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const { shell, foot, bed, lid } = POD;
+  const fp = yawed(f, 0, 0, (pod + 1) * POD.turn);
   const kp = kitAt(fp);
-  // The shell, its rounded outer end.
-  kp.bevelBox(-POD.half, POD.half, POD.start, POD.end, 0, POD.top, 0.04, white);
-  kp.cylinder(0, POD.end, 0, POD.top - 0.001, POD.half, 12, white);
-  // The lid along the pod: in the sideways frame `a'` runs along `-d`,
-  // so the pod's `d` from 0.88 to `POD.end` is `a'` from `-POD.end` to
-  // -0.88. The lid's lower half sinks into the shell.
-  kitAt(sideways(fp)).cylinderAlong(-POD.end, -0.88, 0, POD.top, 0.28, 10, lid);
-  kp.lathe(
-    0,
-    POD.end,
-    [
-      [0, POD.top - 0.1],
-      [0.28, POD.top],
-      [0.2, POD.top + 0.2],
-      [0, POD.top + 0.28],
-    ],
-    10,
-    lid,
-  );
-  // The status light on the shell's top at the hub end.
   kp.box(
-    -0.06,
-    0.06,
-    0.76,
-    0.84,
-    POD.top,
-    POD.top + 0.05,
+    -foot.half,
+    foot.half,
+    shell.d0,
+    foot.d1,
+    0,
+    shell.h0 + 0.02,
+    plain(POD_FOOT),
+  );
+  kp.bevelBox(
+    -shell.half,
+    shell.half,
+    shell.d0,
+    shell.d1,
+    shell.h0,
+    shell.h1,
+    0.075,
+    plain(POD_CREAM),
+  );
+
+  // The raised lip round the bed, its shaded inside and the pad.
+  const oval = kitAt(ovalFrame(fp, bed.at, bed.h, bed.w, bed.l, bed.lean));
+  const R = OVAL_R;
+  const rim = bed.rim;
+  oval.lathe(
+    0,
+    0,
+    [
+      [R * 1.26, -0.21],
+      [R * 1.06, rim],
+    ],
+    16,
+    plain(POD_LIP),
+  );
+  oval.lathe(
+    0,
+    0,
+    [
+      [R * 1.06, rim],
+      [R * 0.98, rim],
+    ],
+    16,
+    plain(POD_CREAM),
+  );
+  oval.lathe(
+    0,
+    0,
+    [
+      [R * 0.98, rim],
+      [R * 0.95, 0],
+    ],
+    16,
+    plain(POD_SHADE),
+  );
+  oval.lathe(
+    0,
+    0,
+    [
+      [R * 0.95, 0],
+      [0, 0.02],
+    ],
+    16,
+    plain(PAD_WHITE),
+  );
+  // The quilting's seams and the pillow. In this frame `d` is stretched.
+  for (const [d, w] of [
+    [-0.07, 0.35],
+    [0.13, 0.33],
+  ] as const)
+    oval.box(-w, w, d - 0.004, d + 0.004, 0.01, 0.032, plain(POD_SHADE));
+  oval.box(-0.24, 0.24, -0.35, -0.21, 0.01, 0.055, plain(PILLOW));
+
+  // The lid, open: the bubble's rim, and a finer line higher up on it.
+  const [run, rise] = [Math.cos(lid.lift), Math.sin(lid.lift)];
+  const lidAt = (along: number, w: number, l: number, up: number) =>
+    kitAt(
+      ovalFrame(
+        fp,
+        lid.hinge + along * run - up * rise,
+        lid.h + along * rise + up * run,
+        w,
+        l * run,
+        rise / run,
+      ),
+    );
+  lidAt(lid.l, lid.w, lid.l, 0).ring(
+    0,
+    0,
+    0,
+    R,
+    0.014,
+    3,
+    18,
+    plain(LID_EDGE),
+    "up",
+  );
+  lidAt(lid.l * 0.9, lid.w * 0.62, lid.l * 0.7, 0.07).ring(
+    0,
+    0,
+    0,
+    R,
+    0.006,
+    3,
+    12,
+    plain(LID_GLINT),
+    "up",
+  );
+  // Its hinge on the hub.
+  kp.box(
+    -0.05,
+    0.05,
+    lid.hinge - 0.06,
+    lid.hinge + 0.02,
+    lid.h - 0.05,
+    lid.h + 0.02,
+    plain(POD_SHADE),
+  );
+
+  kp.box(
+    -0.035,
+    0.035,
+    2.2,
+    2.27,
+    shell.h1 - 0.01,
+    shell.h1 + 0.015,
     s.blink(POD_LIGHT, pod),
   );
 }
 
 /**
- * The sleep ring: six white pods lying like the petals of a flower round a
- * round white hub. The hub is a low drum with a rounded shoulder and a
- * white column up to the catalogue's top, banded in grey, with a steady
- * signal ring near its head. Each pod is a white shell with a rounded
- * outer end, under a long lid with a domed outer end; the lid is a soft
- * blue pane lit from inside (the renderer has no clear glass, so a lit pane
- * is how a clear lid with a light under it reads). One status light sits
- * on each pod's hub end. The bank is chase: the six status lights run
- * round the ring one at a time, in pod order; the lids glow steadily.
+ * The control console between the first pod and the last, on the front: a
+ * sloped desk with a dark readout, a small lit screen, rows of keys, dials
+ * and a white keypad, and under it a red-framed sign with a blue triangle.
  */
-const sleepRing: HeroRecipe = ({ k, kitAt, s }) => {
-  const f = frameAt([0, 0, 0], 0);
-  const white = s.tinted(TABLE_WHITE);
+function sleepConsole(kitAt: KitAt, f: Frame, s: Surfaces): void {
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const dark = plain(SCREEN_BLACK);
+  profileAlong(
+    kitAt,
+    f,
+    [
+      [0.5, 0.28],
+      [1.06, 0.28],
+      [1.06, 0.52],
+      [0.98, 0.58],
+      [0.57, 1.01],
+      [0.5, 1.01],
+    ],
+    -0.3,
+    0.3,
+    plain(POD_CREAM),
+  );
+  // The desk's own plane: `d` runs down its slope from the top edge.
+  const [dd, dh] = [0.98 - 0.57, 0.58 - 1.01];
+  const len = Math.hypot(dd, dh);
+  const top = offset(f, 0, 0.57);
+  const k = kitAt({
+    origin: [top.origin[0], 1.01, top.origin[2]],
+    along: [...f.along],
+    inward: [(f.inward[0] * dd) / len, dh / len, (f.inward[2] * dd) / len],
+  });
+  k.box(-0.1, 0.1, 0.05, 0.17, -0.01, 0.018, plain(POD_LIP));
+  k.box(-0.08, 0.08, 0.065, 0.155, 0, 0.03, dark);
+  k.box(-0.06, 0.06, 0.09, 0.13, 0.01, 0.042, s.signal(READOUT_RED));
+  k.box(-0.24, 0.24, 0.2, 0.42, -0.01, 0.014, plain(POD_LIP));
+  k.box(-0.065, 0.065, 0.215, 0.325, 0, 0.028, s.signal(CONSOLE_PANE));
+  for (const side of [-1, 1])
+    for (const [i, d] of [0.23, 0.265, 0.3].entries())
+      for (const a of [0.1, 0.14, 0.18, 0.22])
+        if ((i + Math.round(a * 25)) % 3 !== 0)
+          k.box(
+            side * a - 0.011,
+            side * a + 0.011,
+            d - 0.009,
+            d + 0.009,
+            0,
+            0.026,
+            dark,
+          );
+  for (const a of [-0.2, -0.14, 0.14, 0.2])
+    k.cylinder(a, 0.375, 0, 0.034, 0.023, 6, dark);
+  k.box(-0.08, 0.08, 0.36, 0.46, 0, 0.045, plain(PILLOW));
+  for (const a of [-0.045, 0, 0.045])
+    k.box(a - 0.014, a + 0.014, 0.385, 0.43, 0.03, 0.056, dark);
+  k.box(0.1, 0.13, 0.44, 0.465, -0.01, 0.02, s.blink(POD_LIGHT, 7));
 
-  // The hub: a drum with a rounded shoulder, a banded column and a ring.
-  k.lathe(
-    0,
-    0,
+  // The sign on the desk's front edge.
+  const front = kitAt(f);
+  front.extrude(
+    cushion(-0.085, 0.085, 0.31, 0.48, 0.025),
+    1.05,
+    1.06 + DECAL_LIFT,
+    plain(SIGN_RED),
+  );
+  front.panel(
+    -0.062,
+    0.062,
+    1.06 + 2 * DECAL_LIFT,
+    0.333,
+    0.457,
+    plain(PILLOW),
+  );
+  front.extrude(
+    [
+      [0, 0.37],
+      [0.048, 0.437],
+      [-0.048, 0.437],
+    ],
+    1.06,
+    1.06 + 3 * DECAL_LIFT,
+    plain(SIGN_BLUE),
+  );
+  front.panel(
+    -0.048,
+    0.02,
+    1.06 + 3 * DECAL_LIFT,
+    0.345,
+    0.358,
+    plain(SIGN_BLUE),
+  );
+}
+
+/**
+ * The sleep ring: seven cream pods and a control console round one stepped
+ * hub, an eighth of a turn each, the console on the front. Every lid stands
+ * open, so the clear bubbles' rims rise round the hub like petals. The hub
+ * is eight-sided: a skirt the pods grow out of, a sloped shoulder and a
+ * wide flat head with spokes. A pair of slippers waits before the console.
+ * The bank is chase: one small light on each pod, and one on the console
+ * run round the ring in order.
+ */
+const sleepRing: HeroRecipe = ({ kitAt, s }) => {
+  const f = frameAt([0, 0, 0], 0);
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+
+  // The hub, turned so that its eight faces look along the pods.
+  const hub = yawed(f, 0, 0, Math.PI / 8);
+  const kh = kitAt(hub);
+  const turned = (line: readonly (readonly [number, number])[], c: Rgb) => {
+    kh.lathe(0, 0, line, 8, plain(c));
+  };
+  turned(
     [
       [0, 0],
-      [0.72, 0],
-      [0.72, 0.4],
-      [0.62, 0.52],
-      [0.3, 0.56],
-      [0, 0.56],
+      [0.8, 0],
+      [0.8, 0.29],
     ],
-    16,
-    white,
+    POD_FOOT,
   );
-  k.cylinder(0, 0, 0.56, 1.4, 0.16, 10, white);
-  for (const h of [0.7, 1.12]) k.cylinder(0, 0, h, h + 0.04, 0.17, 10, s.metal);
-  k.ring(0, 0, 1.3, 0.17, 0.02, 4, 16, s.signal(SIGNAL_TINT), "up");
+  turned(
+    [
+      [0.7, 0.28],
+      [0.98, 0.28],
+      [0.98, 0.585],
+    ],
+    POD_CREAM,
+  );
+  turned(
+    [
+      [0.98, 0.585],
+      [0.58, 0.98],
+    ],
+    POD_LIP,
+  );
+  turned(
+    [
+      [0.58, 0.98],
+      [0.52, 1.0],
+      [0.52, 1.07],
+    ],
+    POD_SHADE,
+  );
+  turned(
+    [
+      [0.5, 1.06],
+      [0.62, 1.06],
+      [0.62, 1.11],
+      [0.55, 1.13],
+    ],
+    POD_CREAM,
+  );
+  turned(
+    [
+      [0.55, 1.13],
+      [0.2, 1.2],
+    ],
+    POD_LIP,
+  );
+  turned(
+    [
+      [0.2, 1.18],
+      [0.2, 1.24],
+      [0, 1.25],
+    ],
+    POD_CREAM,
+  );
+  // The spokes on its head and the dark slots round its edge.
+  for (let i = 0; i < 8; i++) {
+    const g = yawed(hub, 0, 0, (i * Math.PI) / 4);
+    kitAt({
+      ...g,
+      inward: [g.inward[0], -0.2, g.inward[2]],
+    }).box(-0.015, 0.015, 0.18, 0.53, 1.225, 1.26, plain(POD_CREAM));
+    kitAt(yawed(g, 0, 0, Math.PI / 8)).box(
+      -0.16,
+      0.16,
+      0.55,
+      0.62 * Math.cos(Math.PI / 8) + DECAL_LIFT,
+      1.073,
+      1.093,
+      plain(POD_SHADE),
+    );
+  }
 
-  // Six pods, each yawed a further 60 degrees, lying radially outward.
-  for (let pod = 0; pod < 6; pod++) sleepPod(kitAt, f, s, pod);
+  sleepConsole(kitAt, f, s);
+  for (let pod = 0; pod < POD.count; pod++) sleepPod(kitAt, f, s, pod);
+
+  // The slippers.
+  for (const [a, turn] of [
+    [0.1, 0.15],
+    [0.22, -0.2],
+  ] as const) {
+    const ks = kitAt(yawed(f, a, 1.62, turn));
+    ks.box(-0.045, 0.045, -0.13, 0.13, 0, 0.022, plain(PILLOW));
+    ks.box(-0.05, 0.05, 0, 0.09, 0.012, 0.055, plain(POD_LIP));
+  }
 };
 
 /** The planters' dome: its sphere's radius, the drum top it sits on and the lattice's strut width. */
