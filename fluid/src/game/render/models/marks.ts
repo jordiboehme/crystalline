@@ -85,6 +85,8 @@ export const MARKS = {
   reportDate: "DATE",
   /** The radio set's note, hand-written (0.25.1 D-5). */
   radioNote: "Melmac?",
+  /** The frequency in the radio set's window, one digit a cell: 14.205.0 MHz. */
+  radioFrequency: "142050",
   /** The spray-painted tag on a rough room's wall (0.25.1 D-4). */
   sprayTag: "COWABUNGA!",
   /** The six numbers of the lottery ticket (`curios/office.ts`) and of the wall scribble and the door plate (`decals.ts`), each set on its own (0.25.1 D-2). */

@@ -16,8 +16,8 @@
  *   feet (`RADIO`): a black case (`RADIO_CASE`) with a dark grey front
  *   panel (`RADIO_PANEL`) carrying the analog signal meter at the top left
  *   (a cream scale, `METER_FACE`, breathing in group 1, with a black
- *   needle), the frequency window beside it (six amber digit cells,
- *   `WINDOW_DIGITS`, breathing in group 0, in a black bezel), the big
+ *   needle), the frequency window beside it (`MARKS.radioFrequency` in six
+ *   amber cells, `WINDOW_DIGITS`, breathing in group 0, in a black bezel), the big
  *   silver tuning knob right of centre (`KNOB_SILVER`) and a row of small
  *   silver knobs along the bottom. A desk microphone stands at its right
  *   on a round black base, its cable running to the set. v0 has a yellow
@@ -42,7 +42,7 @@ import {
   type KitAt,
   type Surfaces,
 } from "../common";
-import { MARK_PROUD, markLines } from "../heroes/pixels";
+import { MARK_PROUD, markLines, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
@@ -319,19 +319,6 @@ const RADIO_RED: Rgb = [0.8, 0.1, 0.07];
 /** The slits in the case's top and the vents in its back: a dark grey. */
 const RADIO_FIN: Rgb = [0.16, 0.16, 0.17];
 
-/**
- * The frequency in the window: each lit cell's dark parts, as a picture of
- * three by five pixels (`#` is dark).
- */
-const FREQUENCY: readonly (readonly string[])[] = [
-  ["#.#", "..#", "#.#", "#.#", "..."],
-  [".#.", ".#.", "...", "##.", "##."],
-  ["...", "##.", "...", ".##", "..."],
-  ["...", ".#.", ".#.", ".#.", "..."],
-  ["...", ".##", "...", "##.", "..."],
-  ["...", ".#.", ".#.", ".#.", "..."],
-];
-
 /** The sticky note: a yellow, 76 by 76 mm. */
 export const NOTE_YELLOW: Rgb = [0.98, 0.9, 0.35];
 
@@ -359,7 +346,6 @@ export const RADIO = {
   face: 0.135,
   meter: { a0: -0.165, a1: -0.112, h0: 0.058, h1: 0.096 },
   window: { a0: -0.098, a1: -0.008, h0: 0.072, h1: 0.096 },
-  digits: 6,
   knob: { a: 0.035, h: 0.045, r: 0.03, d: 0.012 },
   small: { a0: -0.158, step: 0.029, n: 5, h: 0.0275, r: 0.007, d: 0.008 },
   mic: { a: 0.135, d: 0.02, base: 0.04, stem: 0.006, head: 0.022 },
@@ -445,8 +431,9 @@ function radioBody(k: Kit, kitAt: KitAt, f0: Frame, s: Surfaces): void {
   // The frequency window: a black bezel and six lit digit cells in it.
   const w = r.window;
   k.box(w.a0, w.a1, f - 0.002, f + 0.001, w.h0, w.h1, black);
-  const cell = (w.a1 - w.a0 - 0.008) / r.digits;
-  for (let i = 0; i < r.digits; i++) {
+  const digits = [...MARKS.radioFrequency];
+  const cell = (w.a1 - w.a0 - 0.008) / digits.length;
+  digits.forEach((digit, i) => {
     const a0 = w.a0 + 0.004 + i * cell;
     k.box(
       a0 + 0.0015,
@@ -457,9 +444,12 @@ function radioBody(k: Kit, kitAt: KitAt, f0: Frame, s: Surfaces): void {
       w.h1 - 0.005,
       s.blink(bright(WINDOW_DIGITS, LIT.window), 0),
     );
-    // What is dark in the digit, just in front of its lit cell.
+    // What is dark round the digit, just in front of its lit cell.
+    const dark = textRows(digit).map((row) =>
+      row.replace(/[#.]/g, (c) => (c === "#" ? "." : "#")),
+    );
     const px = [(cell - 0.003) / 3, (w.h1 - w.h0 - 0.01) / 5] as const;
-    for (const c of pixelRects(FREQUENCY[i] ?? []))
+    for (const c of pixelRects(dark))
       k.panel(
         a0 + 0.0015 + c.col * px[0],
         a0 + 0.0015 + (c.col + c.len) * px[0],
@@ -468,7 +458,7 @@ function radioBody(k: Kit, kitAt: KitAt, f0: Frame, s: Surfaces): void {
         w.h1 - 0.005 - c.row * px[1],
         black,
       );
-  }
+  });
   // Two rows of push buttons under the window.
   for (let i = 0; i < 8; i++) {
     const a = w.a0 + 0.001 + (i % 4) * 0.0225;

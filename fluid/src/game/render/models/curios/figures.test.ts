@@ -37,6 +37,7 @@ import {
   PENGUIN_FEET,
   PENGUIN_WHITE,
   RADIO,
+  RADIO_BLACK,
   SHEET_PAPER,
 } from "./figures";
 import { buildCurio, buildCurioMesh } from "./index";
@@ -148,7 +149,7 @@ describe("the radio set", () => {
       const parts = partsOf("radio-set", v);
       const window = parts.filter((p) => p.flag === blinkFlag(0));
       const meter = parts.filter((p) => p.flag === blinkFlag(1));
-      expect(window, `v${String(v)}`).toHaveLength(RADIO.digits);
+      expect(window, `v${String(v)}`).toHaveLength(MARKS.radioFrequency.length);
       expect(meter, `v${String(v)}`).toHaveLength(1);
       for (const p of [...window, ...meter])
         expect(extent([p], 1).hi).toBeGreaterThan(RADIO.face);
@@ -165,6 +166,37 @@ describe("the radio set", () => {
       const knob = knobs[widths.indexOf(big)];
       if (knob === undefined) throw new Error("no knob");
       expect(extent([knob], 1).hi).toBeGreaterThan(RADIO.face + 0.005);
+    }
+  });
+
+  it("shows the frequency's digits in the window's cells, dark round lit ones", () => {
+    // Mutation caught: two digits swapped, one mirrored or upside down, or
+    // the lit and the dark parts swapped.
+    for (const v of [0, 1]) {
+      const parts = partsOf("radio-set", v);
+      const dark = tinted(parts, RADIO_BLACK).filter(
+        (p) => p.method === "panel",
+      );
+      const cells = parts
+        .filter((p) => p.flag === blinkFlag(0))
+        .sort((x, y) => extent([x], 0).lo - extent([y], 0).lo);
+      const shown = cells.map((cell) => {
+        const [a, h] = [extent([cell], 0), extent([cell], 2)];
+        return Array.from({ length: 5 }, (_, row) =>
+          Array.from({ length: 3 }, (_, col) => {
+            const x = a.lo + ((col + 0.5) / 3) * (a.hi - a.lo);
+            const y = h.hi - ((row + 0.5) / 5) * (h.hi - h.lo);
+            const covered = dark.some((p) => {
+              const [pa, ph] = [extent([p], 0), extent([p], 2)];
+              return pa.lo < x && x < pa.hi && ph.lo < y && y < ph.hi;
+            });
+            return covered ? "." : "#";
+          }).join(""),
+        );
+      });
+      expect(shown, `v${String(v)}`).toEqual(
+        [...MARKS.radioFrequency].map((c) => textRows(c)),
+      );
     }
   });
 
@@ -222,10 +254,10 @@ describe("the radio set", () => {
     }
   });
 
-  it("keeps the radio set under 1300 triangles with its note and 1450 with its sheet", () => {
+  it("keeps the radio set under 1285 triangles with its note and 1320 with its sheet", () => {
     // Mutation caught: the sheet's writing laid run by run, or the knobs
     // made rounder than the budget allows.
-    expect(triangles("radio-set", 0)).toBeLessThan(1300);
-    expect(triangles("radio-set", 1)).toBeLessThan(1450);
+    expect(triangles("radio-set", 0)).toBeLessThan(1285);
+    expect(triangles("radio-set", 1)).toBeLessThan(1320);
   });
 });

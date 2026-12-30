@@ -206,6 +206,7 @@ const READABLE = new Set([
   "TPS REPORT",
   "DATE",
   "Melmac?",
+  "142050",
   "15",
   "16",
   "23",
@@ -330,6 +331,7 @@ const MARKS_ONLY = [
   "TPS REPORT",
   "DATE",
   "Melmac?",
+  "142050",
   "15",
   "16",
   "23",
@@ -376,8 +378,8 @@ const codeOf = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 
 /**
- * Every top-level picture, by grep of `export const NAME: readonly
- * string[] =` across the hero, curio and prop recipes and `marks.ts`
+ * Every top-level picture and list of pictures, by grep of
+ * `const NAME: readonly string[] =`, nested or not (`PICTURE`), across the hero, curio and prop recipes and `marks.ts`
  * (2.6d C16 fix): `RECRUIT_DEMO`, `QUESTION_MARK`, `CONSOLE_TITLE` and
  * `CONSOLE_PLAY` from before 2.6d, 2.6d's own `SAUCER_PICTURE`,
  * `CAPSULE_LOGO`, `SIGNATURE`, `SPACE_BADGE` and `COMPUTER_LOGO`, and
@@ -385,10 +387,8 @@ const codeOf = (src: string): string =>
  * (`GNOME`), the dots on the hanging figure's drums (`DRUM_DOTS`), and the photo
  * console's photograph and the bars under it (`CONSOLE_PHOTO`,
  * `CONSOLE_READOUT`).
- * `PLAQUE_LINES`
- * (`finds.ts`) is left out on purpose: it is `readonly (readonly
- * string[])[]` built from `textRows`, so its digits and letters are
- * caught by the guards above already.
+ * `PLAQUE_LINES` (`finds.ts`) is a list of three, built from `textRows`,
+ * so its letters are caught by the guards above as well.
  */
 const APPROVED_PICTURES = new Set([
   "RECRUIT_DEMO",
@@ -397,6 +397,8 @@ const APPROVED_PICTURES = new Set([
   "CONSOLE_PLAY",
   "CONSOLE_PHOTO",
   "CONSOLE_READOUT",
+  // The reactor case's plaque, cut into lines: `MARKS.reactorPlaque` through `textRows`.
+  "PLAQUE_LINES",
   "SAUCER_PICTURE",
   "CAPSULE_LOGO",
   "SIGNATURE",
@@ -420,16 +422,21 @@ const PIXELS = import.meta.glob<string>("./models/heroes/pixels.ts", {
   eager: true,
 });
 
-/** Every top-level `readonly string[]` constant's name, across `SOURCES` and `pixels.ts`. */
-function picturesFound(): Set<string> {
-  const found = new Set<string>();
-  for (const src of [...Object.values(SOURCES), ...Object.values(PIXELS)])
-    for (const m of codeOf(src).matchAll(
-      /^(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*)\s*:\s*readonly string\[\]\s*=/gm,
-    ))
-      found.add(m[1] ?? "");
-  return found;
-}
+/** A top-level constant whose type holds a `readonly string[]` (a function's parameter apart): a picture, or a list or a table of pictures. */
+const PICTURE =
+  /^(?:export\s+)?const\s+([A-Za-z][A-Za-z0-9_]*)\s*:[^=;]*\breadonly\s+string\[\][^=;]*=(?!>)/gm;
+
+/** The names of the pictures in `code`. */
+const picturesIn = (code: string): string[] =>
+  [...code.matchAll(PICTURE)].map((m) => m[1] ?? "");
+
+/** Every picture's name, across `SOURCES` and `pixels.ts`, but the font itself. */
+const picturesFound = (): Set<string> =>
+  new Set(
+    [...Object.values(SOURCES), ...Object.values(PIXELS)]
+      .flatMap((src) => picturesIn(codeOf(src)))
+      .filter((name) => name !== "PIXEL_FONT"),
+  );
 
 /**
  * The message of a thrown `new Error(...)` is not drawn, so the scan leaves
@@ -578,6 +585,22 @@ describe("readable text in the recipes", () => {
       expect(/textRows\(\s*["'`][^"'`]*[a-z]/.test(codeOf(src)), name).toBe(
         false,
       );
+  });
+
+  it("finds a picture nested in a list or a table (0.43.0)", () => {
+    // Mutation caught: the pattern back at a bare `readonly string[]`, which
+    // passed six digits drawn as a list of pictures.
+    expect(
+      picturesIn(
+        [
+          'const FLAT: readonly string[] = ["#.#"];',
+          'export const LIST: readonly (readonly string[])[] = [["#.#"]];',
+          "const TABLE: Readonly<Record<string, readonly string[]>> = {};",
+          "const sizes: readonly number[] = [1];",
+          "const DRAW: (lines: readonly string[]) => void = f;",
+        ].join("\n"),
+      ),
+    ).toEqual(["FLAT", "LIST", "TABLE"]);
   });
 
   it("names every top-level picture on the approved list (2.6d C16 fix)", () => {
