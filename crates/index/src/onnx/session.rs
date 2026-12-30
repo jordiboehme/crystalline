@@ -41,7 +41,7 @@ impl OnnxModel {
         file: &Path,
         threads: usize,
     ) -> Result<OnnxModel, String> {
-        OnnxModel::new(runtime, runtime.cpu_device()?, &[], Some(threads), file)
+        OnnxModel::new(runtime, Start::on_cpu(runtime.cpu_device()?, threads), file)
     }
 
     /// Loads a model on this card. The first one can end the process, so the
@@ -52,25 +52,19 @@ impl OnnxModel {
         file: &Path,
     ) -> Result<OnnxModel, String> {
         let device = runtime.webgpu_device(card.luid)?;
-        OnnxModel::new(runtime, device, &card_options(), None, file)
+        OnnxModel::new(runtime, Start::on_card(device), file)
     }
 
-    fn new(
-        runtime: &Runtime,
-        device: Device<'_>,
-        options: &[(String, String)],
-        threads: Option<usize>,
-        file: &Path,
-    ) -> Result<OnnxModel, String> {
+    fn new(runtime: &Runtime, start: Start<Device<'_>>, file: &Path) -> Result<OnnxModel, String> {
         let mut builder = Session::builder(runtime.environment())
             .map_err(text)?
-            .with_devices([device], Some(options))
+            .with_devices([start.device], Some(&start.options))
             .map_err(text)?
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(text)?
             .with_inter_threads(1)
             .map_err(text)?;
-        if let Some(threads) = threads {
+        if let Some(threads) = start.threads {
             builder = builder.with_intra_threads(threads).map_err(text)?;
         }
         // The plug-in loads the shader compiler with the first session.
@@ -84,6 +78,34 @@ impl OnnxModel {
             session: Mutex::new(session),
             inputs,
         })
+    }
+}
+
+/// What a session starts with. The device is any type, so that a test needs
+/// none.
+struct Start<D> {
+    device: D,
+    options: Vec<(String, String)>,
+    /// `None` leaves the number to ONNX Runtime.
+    threads: Option<usize>,
+}
+
+impl<D> Start<D> {
+    fn on_card(device: D) -> Start<D> {
+        Start {
+            device,
+            options: card_options(),
+            threads: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn on_cpu(device: D, threads: usize) -> Start<D> {
+        Start {
+            device,
+            options: Vec::new(),
+            threads: Some(threads),
+        }
     }
 }
 
@@ -165,9 +187,11 @@ mod tests {
     const TOKENS_MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tokens.onnx");
 
     #[test]
-    fn the_card_options_carry_the_name_that_ort_looks_for() {
+    fn a_session_on_a_card_starts_with_the_options_under_the_name_that_ort_looks_for() {
+        let start = Start::on_card("the card");
+        assert_eq!((start.device, start.threads), ("the card", None));
         assert_eq!(
-            card_options(),
+            start.options,
             [
                 (
                     "WebGpuExecutionProvider.powerPreference".to_string(),

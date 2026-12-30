@@ -299,13 +299,13 @@ pub(crate) const CONTRADICTION_MODEL: &str = "contradiction model";
 #[cfg(all(feature = "local-embeddings", test))]
 pub(crate) use loader::{Accelerator, load_with};
 #[cfg(feature = "local-embeddings")]
-pub(crate) use loader::{candle_candidate, load_on_best, load_on_best_device};
+pub(crate) use loader::{Candidate, candle_candidate, load_on_best, load_on_best_device};
 /// For the models that the GPU add-on can run.
 #[cfg(all(
     feature = "local-embeddings",
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
 ))]
-pub(crate) use {loader::Candidate, slot::failed_at_runtime};
+pub(crate) use {loader::panic_text, slot::failed_at_runtime};
 
 #[cfg(feature = "local-embeddings")]
 mod loader {
@@ -368,7 +368,7 @@ mod loader {
     }
 
     /// The message of a caught panic, one line.
-    pub(super) fn panic_text(payload: &(dyn Any + Send)) -> String {
+    pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
         let text = payload
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
@@ -677,8 +677,10 @@ mod slot {
     /// CPU without opening the GPU.
     ///
     /// Concurrency: the model sits behind an `Arc` that a call clones under a
-    /// short read lock, so no lock is held across inference (a caught panic
-    /// never poisons one). The swap takes its own mutex and checks again
+    /// short read lock, so the slot holds no lock across inference (a caught
+    /// panic never poisons one). A model can have a lock of its own: one that
+    /// runs through ONNX Runtime holds its session for the whole run, so its
+    /// calls run one after the other. The swap takes its own mutex and checks again
     /// under it, so requests that fail on the GPU at the same time cause one
     /// rebuild: the first does it, the others find the CPU model and retry on
     /// it. A request still running on the old GPU model finishes there or
