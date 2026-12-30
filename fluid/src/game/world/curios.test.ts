@@ -2186,14 +2186,14 @@ describe("the vault and the cup slots", () => {
     expect(CURIO_CATALOGUE["chip-flask"]).toEqual({
       slot: "vault",
       variants: 1,
-      facing: "front",
+      facing: "fixed",
       classes,
       sizes: [{ width: 0.14, depth: 0.1, top: 0.22 }],
     });
     expect(CURIO_CATALOGUE["foam-can"]).toEqual({
       slot: "vault",
       variants: 2,
-      facing: "front",
+      facing: "fixed",
       classes,
       sizes: [
         { width: 0.07, depth: 0.07, top: 0.19 },
@@ -2289,6 +2289,36 @@ describe("the vault and the cup slots", () => {
     }
     expect(rooms).toBeGreaterThan(0);
   });
+
+  it.each(["chip-flask", "foam-can"] as const)(
+    "turns the %s's front to the room at every turn roll",
+    (kind) => {
+      // Mutation caught: one of them back to `front`, which stands the flask
+      // end on and puts the can's flag at its edge at half of the rolls. On a
+      // free host they face front or back.
+      const wall = new Set<number>();
+      const free = new Set<number>();
+      for (const [i, { name, room }] of ROOMS.entries())
+        for (let r = 0; r < 6; r++) {
+          const b = reseed(room, "vault turn", i, r);
+          const surfaces = hostSurfaces(b);
+          for (const c of placeCurios(b, only(kind))) {
+            const [s] = hostsOf(surfaces, c).filter((x) => curioFits(b, c, x));
+            if (s === undefined) throw new Error(`${name}: no host`);
+            // The trial's stream: the variant, then the turn roll.
+            const rng = createRng(c.seed);
+            rng.int(0, CURIO_CATALOGUE[kind].variants - 1);
+            const roll = rng.int(0, 3);
+            const rel = (((c.turn - s.turn) % 4) + 4) % 4;
+            (s.free ? free : wall).add(roll);
+            if (s.free) expect(rel % 2, `${name} roll ${String(roll)}`).toBe(0);
+            else expect(rel, `${name} roll ${String(roll)}`).toBe(0);
+          }
+        }
+      expect([...wall].sort()).toEqual([0, 1, 2, 3]);
+      expect([...free].sort()).toEqual([0, 1, 2, 3]);
+    },
+  );
 
   it("opens the can by the curio's seed", () => {
     const variants = new Set<number>();

@@ -569,7 +569,7 @@ export const CURIO_CATALOGUE: Readonly<Record<CurioKind, CurioEntry>> = {
   "chip-flask": {
     slot: "vault",
     variants: 1,
-    facing: "front",
+    facing: "fixed",
     classes: ["desk", "bench", "table"],
     sizes: [{ width: 0.14, depth: 0.1, top: 0.22 }],
   },
@@ -577,7 +577,7 @@ export const CURIO_CATALOGUE: Readonly<Record<CurioKind, CurioEntry>> = {
     // v0 closed, v1 opened.
     slot: "vault",
     variants: 2,
-    facing: "front",
+    facing: "fixed",
     classes: ["desk", "bench", "table"],
     sizes: [
       { width: 0.07, depth: 0.07, top: 0.19 },
