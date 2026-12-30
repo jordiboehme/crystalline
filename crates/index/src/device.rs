@@ -26,8 +26,9 @@
 //! Each model has its own slot, so the other model keeps its device. The
 //! process remembers the failure by model name, so a later load of the same
 //! model in this process (the contradiction model after its idle drop, the
-//! embedding provider after a config change) goes straight to the CPU with
-//! the same report and never opens the GPU again.
+//! embedding provider after a config change) never opens the GPU again. It
+//! runs on the CPU and its report keeps the reason: on candle as above, or on
+//! ONNX Runtime where that is a way to run it.
 //!
 //! `CRYSTALLINE_ACCELERATION=off` forces the CPU, and so does the setting
 //! `embeddings.acceleration: off`, which is read at start.
@@ -1171,10 +1172,13 @@ mod tests {
     /// Runtime.
     #[cfg(feature = "local-embeddings")]
     mod candidates {
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
 
         use super::super::loader::{Candidate, load_on_best};
-        use super::super::{CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, OffBy};
+        use super::super::{
+            CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, Engine, ModelSlot, OffBy,
+        };
         use super::log_lines::logged;
         use crate::error::{IndexError, Result};
 
@@ -1395,6 +1399,79 @@ mod tests {
             );
             let why = failed.unwrap_err().to_string();
             assert_eq!(why, "embedding error: corrupt weights");
+        }
+
+        /// Two models at once would need twice the memory.
+        #[test]
+        fn a_failed_model_is_dropped_before_the_next_one_is_built() {
+            struct Model(Rc<Cell<bool>>);
+            impl Drop for Model {
+                fn drop(&mut self) {
+                    self.0.set(true);
+                }
+            }
+            let dropped = Rc::new(Cell::new(false));
+            let first = dropped.clone();
+            let second = dropped.clone();
+            let kept = Rc::new(Cell::new(false));
+            let candidates = vec![
+                Ok(Candidate {
+                    report: DeviceReport::webgpu("Card"),
+                    build: Box::new(move || Ok(Model(first))),
+                }),
+                Ok(Candidate {
+                    report: DeviceReport::onnx_cpu(),
+                    build: Box::new(move || {
+                        assert!(second.get(), "the failed model is still there");
+                        Ok(Model(kept))
+                    }),
+                }),
+            ];
+            let (_, report) = load_on_best(
+                "a model",
+                candidates,
+                || error("candle is not needed"),
+                |_, report| match report.kind {
+                    DeviceKind::Cpu => Ok(()),
+                    _ => error("wrong numbers"),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.engine, Engine::OnnxRuntime);
+        }
+
+        #[test]
+        fn a_remembered_runtime_failure_outlasts_a_failing_onnx_runtime() {
+            const WHAT: &str = "a card that failed before onnx runtime did";
+            let slot = ModelSlot::new(
+                WHAT,
+                "card",
+                DeviceReport::webgpu("Card"),
+                IndexError::Embedding,
+                || Ok("candle"),
+            );
+            slot.run(|model| match *model {
+                "card" => error("device lost"),
+                other => Ok(other),
+            })
+            .unwrap();
+
+            let mut won = None;
+            let log = logged(|| {
+                let candidates = vec![onnx_cpu(|| error("broken"))];
+                won = Some(load_on_best(WHAT, candidates, || Ok("candle"), |_, _| Ok(())).unwrap());
+            });
+            let (model, report) = won.unwrap();
+            let why = "webgpu failed at runtime: embedding error: device lost";
+            assert_eq!(model, "candle");
+            assert_eq!(report.to_string(), format!("cpu ({why})"));
+            assert_eq!(
+                log,
+                [
+                    format!("WARN {WHAT}: fallback: onnx runtime failed: embedding error: broken"),
+                    format!("INFO {WHAT}: running on cpu ({why})"),
+                ]
+            );
         }
 
         /// The card fails after a good load: candle takes over at once, and a

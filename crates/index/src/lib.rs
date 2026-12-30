@@ -40,7 +40,9 @@ pub mod turso;
 pub mod vocab;
 
 pub use alias::AliasMap;
-pub use device::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport};
+pub use device::{
+    ACCELERATION_ENV, CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, Engine, OffBy,
+};
 pub use embed::{
     Architecture, ChunkParams, EMBED_PAGE_SIZE, EmbedErrorKind, EmbedReport, EmbeddingProvider,
     LocalModel, ModelDownload, SnapshotChoice, cached_model_dirs, choose_snapshot, chunk_engram,

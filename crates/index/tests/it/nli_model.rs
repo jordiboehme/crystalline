@@ -21,11 +21,10 @@
 
 #![cfg(feature = "local-embeddings")]
 
-use crystalline_index::device::OffBy;
 use crystalline_index::nli::local::LocalNli;
 use crystalline_index::nli::{ContradictionScorer, NLI_MODELS, NliProfile, nli_model};
 use crystalline_index::sweep::{CONTRADICTION_STORE_FLOOR, ORDER_AGGREGATION};
-use crystalline_index::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport};
+use crystalline_index::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport, OffBy};
 
 /// Whether the real-model tests run. Asked for without a dedicated model
 /// directory, they fail loudly rather than download into the user's cache.
