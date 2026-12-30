@@ -1,0 +1,17 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: fake.said()
+---
+The GPU add-on lets the embedding model run on a dedicated graphics card. It holds ONNX Runtime and its WebGPU plug-in from Microsoft.
+It is optional, needs no account and sends nothing.
+It downloads:
+  the add-on ort1.32.0-webgpu0.6.0, about 21 MB, from the release of this version on GitHub
+  the file of the model granite-embedding-97m-multilingual-r2 for the add-on, about 390 MB, from Hugging Face
+Downloading the GPU add-on
+Installed the GPU add-on ort1.32.0-webgpu0.6.0 in <state>/addons/gpu/ort1.32.0-webgpu0.6.0
+Checks:
+  Folder: <state>/addons/gpu/ort1.32.0-webgpu0.6.0
+  Visual C++ runtime: ok (14.44.35211.0)
+  Windows Developer Mode: off
+  Model file: ok, <models>/onnx/model.onnx
+The next start of Crystalline uses the add-on.

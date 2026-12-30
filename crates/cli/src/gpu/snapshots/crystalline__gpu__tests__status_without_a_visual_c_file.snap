@@ -1,0 +1,99 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: both(&fake).await
+---
+GPU add-on ort1.32.0-webgpu0.6.0: installed
+  Folder: <state>/addons/gpu/ort1.32.0-webgpu0.6.0
+  onnxruntime.dll: ok
+  LICENSE.txt: ok
+Model file: ok, <models>/onnx/model.onnx
+Visual C++ runtime: the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe (until then the add-on is not used)
+  MSVCP140.dll: 14.44
+  MSVCP140_1.dll: missing
+  MSVCP140_ATOMIC_WAIT.dll: version cannot be read
+  VCRUNTIME140.dll: 14.44
+  VCRUNTIME140_1.dll: 14.44
+Windows Developer Mode: off
+Telemetry of ONNX Runtime: off for this process
+Earlier runs on the graphics card: none ended badly
+Graphics cards: not listed, the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe
+Running Crystalline: none
+
+{
+  "addon": {
+    "files": [
+      {
+        "name": "onnxruntime.dll",
+        "problem": null,
+        "state": "ok"
+      },
+      {
+        "name": "LICENSE.txt",
+        "problem": null,
+        "state": "ok"
+      }
+    ],
+    "folder": "<state>/addons/gpu/ort1.32.0-webgpu0.6.0",
+    "found": [],
+    "state": "ready",
+    "version": "ort1.32.0-webgpu0.6.0"
+  },
+  "cards": [],
+  "cards_not_listed": "the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe",
+  "choice": {
+    "card": null,
+    "needed_memory_mb": 2048,
+    "reason": null
+  },
+  "daemon": {
+    "models": [],
+    "running": false
+  },
+  "developer_mode": "off",
+  "earlier_runs": {
+    "bad_ends": 0,
+    "card_allowed": true,
+    "open": false
+  },
+  "model_file": {
+    "model": "granite-embedding-97m-multilingual-r2",
+    "path": "<models>/onnx/model.onnx",
+    "state": "ok"
+  },
+  "switched_off": null,
+  "telemetry_off": true,
+  "vc_runtime": {
+    "files": [
+      {
+        "name": "MSVCP140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "MSVCP140_1.dll",
+        "state": "missing",
+        "version": null
+      },
+      {
+        "name": "MSVCP140_ATOMIC_WAIT.dll",
+        "state": "unreadable",
+        "version": null
+      },
+      {
+        "name": "VCRUNTIME140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "VCRUNTIME140_1.dll",
+        "state": "ok",
+        "version": "14.44"
+      }
+    ],
+    "installer": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    "needed": "14.44",
+    "problem": "the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    "usable": false,
+    "version": "14.44.35211.0"
+  }
+}

@@ -108,7 +108,8 @@ impl ListedDevice {
         self.facts.get(key).map(|value| value.trim())
     }
 
-    fn name(&self) -> String {
+    /// Its name, or its manufacturer when the list has no name.
+    pub fn name(&self) -> String {
         [self.fact("Description").unwrap_or_default(), &self.vendor]
             .into_iter()
             .find(|name| !name.is_empty())
@@ -116,13 +117,18 @@ impl ListedDevice {
             .to_string()
     }
 
+    /// Whether it is a dedicated card, when the list says so.
+    pub fn dedicated(&self) -> Option<bool> {
+        self.fact("Discrete").map(|value| value == "1")
+    }
+
     /// Its place in the order of Windows for high performance, from 0.
-    fn place(&self) -> Option<u64> {
+    pub fn place(&self) -> Option<u64> {
         self.fact("DxgiHighPerformanceIndex")?.parse().ok()
     }
 
-    /// From a text like "8192 MB".
-    fn video_memory_mb(&self) -> Option<u64> {
+    /// Its own memory, from a text like "8192 MB".
+    pub fn video_memory_mb(&self) -> Option<u64> {
         let number = self.fact("DxgiVideoMemory")?.strip_suffix("MB")?;
         number.trim().parse().ok()
     }
@@ -144,7 +150,7 @@ fn pick(devices: &[ListedDevice], need_mb: u64) -> Result<Card, NoCard> {
     let first = cards.first().ok_or(NoCard::NoDevice)?;
     let card = cards
         .iter()
-        .filter(|d| d.fact("Discrete") == Some("1"))
+        .filter(|d| d.dedicated() == Some(true))
         .min_by_key(|d| d.place().unwrap_or(u64::MAX))
         .ok_or_else(|| NoCard::OnlyIntegrated { name: first.name() })?;
     let name = card.name();

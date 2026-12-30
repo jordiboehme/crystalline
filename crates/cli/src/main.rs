@@ -22,6 +22,7 @@ mod cmd;
 mod desktop_bundle;
 mod desktop_state;
 mod doctor;
+mod gpu;
 mod harness_command;
 mod harness_files;
 mod hook;
@@ -254,6 +255,19 @@ enum Command {
     Model {
         #[command(subcommand)]
         command: ModelCommand,
+    },
+    /// Manage the optional GPU add-on (Windows on x64 processors only).
+    ///
+    /// With the add-on the local embedding model can run on a dedicated
+    /// graphics card. Crystalline works without it, and whenever something
+    /// about the add-on or the card is not right the model runs on the CPU;
+    /// `crystalline gpu status` says why.
+    ///
+    /// On every other system each of these commands says so in one line,
+    /// changes nothing and ends with exit code 2.
+    Gpu {
+        #[command(subcommand)]
+        command: GpuCommand,
     },
     /// Import a markdown knowledge base with YAML frontmatter into a domain.
     /// Pure file transformation: never touches the index, the socket or the
@@ -1632,6 +1646,103 @@ enum ModelCommand {
 }
 
 #[derive(Subcommand, Debug)]
+enum GpuCommand {
+    /// Download and install the add-on and the model file it needs.
+    ///
+    /// Says first what it downloads and how much, then asks. The add-on comes
+    /// from the GitHub release of this version, the model file from Hugging
+    /// Face. Every file is checked before it is used. It needs no account and
+    /// sends nothing. When all is there already, nothing is downloaded.
+    ///
+    /// Windows keeps the files of a running program in use, so a running
+    /// Crystalline is stopped before the files change. If it does not end,
+    /// the add-on stays as it was. The next start uses the add-on.
+    ///
+    /// Exit codes: 0 installed, or nothing to do; 1 failed or not confirmed;
+    /// 2 there is no add-on for this system.
+    Install {
+        /// Install the add-on from this zip instead of the network. It must
+        /// be the add-on of this version of Crystalline.
+        #[arg(long, value_name = "ZIP")]
+        from: Option<PathBuf>,
+        /// Install without asking.
+        #[arg(long)]
+        yes: bool,
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Remove the add-on and the model file it needs.
+    ///
+    /// Stops a running Crystalline first, because Windows keeps the files of
+    /// a running program in use. If it does not end, nothing is removed. The
+    /// models themselves stay, and so does everything in a model folder of
+    /// your own (CRYSTALLINE_MODELS_DIR). The models then run on the CPU.
+    ///
+    /// Exit codes: 0 removed, or nothing to remove; 1 failed; 2 there is no
+    /// add-on for this system.
+    Remove {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Show the add-on, the graphics cards and what each model runs on.
+    ///
+    /// With `--json` the answer is one object. Its names stay the same from
+    /// version to version, new ones may be added:
+    ///
+    /// addon: version, state (not_installed, other_version, damaged, ready),
+    /// found (other installed versions), folder, files (name, state, problem;
+    /// state is ok, missing, wrong_size, wrong_content, foreign or
+    /// unreadable).
+    ///
+    /// model_file: model, state (ok, missing, wrong_content, older_model,
+    /// none_for_this_model, not_needed), path.
+    ///
+    /// vc_runtime: usable, version, needed, files (name, state, version;
+    /// state is ok, missing, too_old or unreadable), problem, installer.
+    ///
+    /// developer_mode: off, on or unreadable, which counts as on.
+    ///
+    /// telemetry_off: whether the telemetry of ONNX Runtime is off in this
+    /// process. switched_off: who switched the graphics card off, or null.
+    ///
+    /// earlier_runs: bad_ends, open, card_allowed.
+    ///
+    /// cards: name, vendor, provider, dedicated, video_memory_mb,
+    /// high_performance_place (from 0), adapter (changes with a restart of
+    /// Windows). cards_not_listed: why there is no list, or null.
+    ///
+    /// choice: needed_memory_mb, card, reason (why there is no card).
+    ///
+    /// daemon: running, models (kind, model, device; device is null while
+    /// the model is not loaded).
+    ///
+    /// Exit codes: 0 shown, whatever it says; 1 failed; 2 there is no add-on
+    /// for this system.
+    #[command(verbatim_doc_comment)]
+    Status {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Try the graphics card again after runs on it that ended badly.
+    ///
+    /// When Crystalline ends badly twice while a model is on the graphics
+    /// card, it leaves the card alone. This command forgets those runs. It
+    /// stops a running Crystalline first, and the next start tries the card
+    /// again.
+    ///
+    /// Exit codes: 0 done, or nothing to forget; 1 failed; 2 there is no
+    /// add-on for this system.
+    Retry {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum DomainCommand {
     /// Scaffold a MANIFEST.md at a domain root. Does not touch the config.
     Init {
@@ -2827,6 +2938,9 @@ fn run() -> anyhow::Result<()> {
                 )
             }
         },
+        Some(Command::Gpu { command }) => {
+            on_runtime(move || async move { gpu::run(command, cli.json).await })
+        }
         Some(Command::Import(ImportArgs {
             src,
             domain,
@@ -3062,7 +3176,8 @@ fn run() -> anyhow::Result<()> {
 
 /// Whether the stderr update hint may follow this command: not with
 /// `--json`, and never after a command a program reads or one that says it
-/// already (`status`, `doctor`, `update`): the daemon, the MCP bridge,
+/// already (`status`, `doctor`, `update`), nor after `gpu`, whose own last
+/// line matters: the daemon, the MCP bridge,
 /// hooks, the routing prompt, `ctl`, `verify`, the health probe, install and
 /// the hidden helpers. The hint itself still needs a terminal on stderr
 /// ([`update::print_hint`]).
@@ -3079,6 +3194,7 @@ fn hints_after(command: Option<&Command>, json: bool) -> bool {
                     | Command::Doctor(_)
                     | Command::Healthcheck { .. }
                     | Command::Update { .. }
+                    | Command::Gpu { .. }
                     | Command::HoldLock { .. }
                     | Command::DesktopBundle { .. }
                     | Command::DaemonTask { .. }
@@ -3125,6 +3241,15 @@ fn packaged_setup_step(command: &Command) -> Option<&'static str> {
         Command::Model {
             command: ModelCommand::Download { .. },
         } => Some("model download"),
+        Command::Gpu {
+            command: GpuCommand::Install { .. },
+        } => Some("gpu install"),
+        Command::Gpu {
+            command: GpuCommand::Remove { .. },
+        } => Some("gpu remove"),
+        Command::Gpu {
+            command: GpuCommand::Retry { .. },
+        } => Some("gpu retry"),
         Command::Doctor(DoctorArgs {
             merge_desktop_state: false,
             discard_rename: true,
