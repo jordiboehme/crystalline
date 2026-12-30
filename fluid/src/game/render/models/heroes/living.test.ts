@@ -253,7 +253,8 @@ describe("living hero models", () => {
   });
 
   it("dome planters have two or three domes, a grow lamp under each", () => {
-    // Each dome is an open lattice of twenty struts (extruded bars) and
+    // Each dome is the upper half of a two-frequency geodesic sphere,
+    // an open lattice of 55 struts (bars of six facets, in a tint of their own), and
     // hangs one grow lamp, its own blink group, under its apex hub.
     for (const [variant, count] of [
       [0, 2],
@@ -261,9 +262,11 @@ describe("living hero models", () => {
     ] as const) {
       const parts = partsOf("dome-planters", variant);
       expect(
-        parts.filter((p) => p.method === "extrude"),
+        parts.filter(
+          (p) => p.method === "facet" && p.tint?.join() === "0.75,0.75,0.75",
+        ),
         `variant ${String(variant)}`,
-      ).toHaveLength(20 * count);
+      ).toHaveLength(6 * 55 * count);
       for (let group = 0; group < 8; group++) {
         const lamps = parts.filter((p) => p.flag === blinkFlag(group));
         expect(

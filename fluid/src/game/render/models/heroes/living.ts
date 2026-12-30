@@ -41,6 +41,7 @@ import {
   type Surfaces,
 } from "../common";
 import { ALUMINIUM, heroHalf, type HeroRecipe } from "./common";
+import { quadFace } from "./facets";
 
 /** The mess table, its bowls and the sleep pods' shells: a clean warm off-white. */
 const TABLE_WHITE: Rgb = [0.9, 0.9, 0.88];
@@ -139,11 +140,23 @@ const POD_LIGHT: Rgb = [0.45, 0.8, 1.0];
 /** The dome planters' drums and base: a white hull with a touch of grey. */
 const HULL_WHITE: Rgb = [0.8, 0.8, 0.82];
 
+/** The shaded parts of their dishes. */
+const HULL_SHADE: Rgb = [0.6, 0.61, 0.63];
+
+/** Their gardens' grass and paths, and the lightest leaves. */
+const GRASS_GREEN: Rgb = [0.2, 0.3, 0.12];
+const PATH_GREY: Rgb = [0.5, 0.47, 0.41];
+const LEAF_LIGHT: Rgb = [0.38, 0.52, 0.2];
+
+/** The little machines between the domes, one colour each, and their feet. */
+const HELPER_PAINT: readonly Rgb[] = [
+  [0.8, 0.42, 0.13],
+  [0.42, 0.62, 0.46],
+];
+const HELPER_FOOT: Rgb = [0.5, 0.15, 0.1];
+
 /** The dome planters' lattice struts: light grey aluminium. */
 const STRUT_GREY: Rgb = [0.75, 0.75, 0.75];
-
-/** The dome planters' soil and tree trunks. */
-const SOIL_BROWN: Rgb = [0.35, 0.25, 0.15];
 
 /** The dome planters' bright leaves: a rich mid green. */
 const PLANT_GREEN: Rgb = [0.25, 0.45, 0.2];
@@ -1297,8 +1310,12 @@ const sleepRing: HeroRecipe = ({ kitAt, s }) => {
   }
 };
 
-/** The planters' dome: its sphere's radius, the drum top it sits on and the lattice's strut width. */
-const DOME = { r: 0.7255, base: 0.42, strut: 0.025 } as const;
+/**
+ * The dome planters' measures, in metres: the lattice's sphere (`r`, with
+ * its middle at `mid`, just over the ring's rim), its struts' width, the
+ * height of the garden's ground, and the apex hub's top.
+ */
+const DOME = { r: 0.72, mid: 0.6, strut: 0.012, bed: 0.55, top: 1.4 } as const;
 
 /** A dome's local `a` positions for `count` domes, 1.6 m apart, centred on 0. */
 function domePositions(count: number): number[] {
@@ -1309,119 +1326,343 @@ function domePositions(count: number): number[] {
   );
 }
 
+type Point = readonly [a: number, d: number, h: number];
+
 /**
- * The top of a one-frequency geodesic sphere, the icosahedron's own: an
- * apex, an upper ring of five and a lower ring of five turned a fifth of a
- * half turn, on a sphere of radius `DOME.r` whose lower ring stands on the
- * drum at `DOME.base`. Returns the struts from the apex to the upper ring,
- * round the upper ring and in a zigzag down to the lower ring; the lower
- * ring itself is the drum's collar. Pure in the dome's centre `a`.
+ * The upper half of a two-frequency geodesic sphere: the icosahedron with
+ * every edge halved and the new corners pushed out to the sphere. With one
+ * corner straight up it splits into two halves along a ring of ten
+ * corners, which here lies on the garden's rim. Returns the 55 struts over
+ * that ring; the ring itself is the rim. Pure in the dome's centre `a`.
  */
-function domeStruts(
-  a: number,
-): [readonly [number, number, number], readonly [number, number, number]][] {
-  const lift = DOME.r / Math.sqrt(5);
-  const across = (2 * DOME.r) / Math.sqrt(5);
-  const centre = DOME.base + lift;
-  const apex = [a, 0, centre + DOME.r] as const;
-  const ring = (i: number, turn: number, h: number) =>
-    [
-      a + across * Math.cos(((2 * i + turn) * Math.PI) / 5),
-      across * Math.sin(((2 * i + turn) * Math.PI) / 5),
-      h,
-    ] as const;
-  const out: [
-    readonly [number, number, number],
-    readonly [number, number, number],
-  ][] = [];
-  for (let i = 0; i < 5; i++) {
-    const up = ring(i, 0, centre + lift);
-    out.push([apex, up]);
-    out.push([up, ring(i + 1, 0, centre + lift)]);
-    out.push([up, ring(i, 1, DOME.base)]);
-    out.push([up, ring(i - 1, 1, DOME.base)]);
-  }
-  return out;
+function domeStruts(a: number): [Point, Point][] {
+  const out = (p: Point): Point => {
+    const k = DOME.r / Math.hypot(...p);
+    return [p[0] * k, p[1] * k, p[2] * k];
+  };
+  const mid = (p: Point, q: Point): Point =>
+    out([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]);
+  const ring = (turn: number, h: number): Point[] =>
+    Array.from({ length: 5 }, (_, i): Point => {
+      const t = ((2 * i + turn) * Math.PI) / 5;
+      return out([2 * Math.cos(t), 2 * Math.sin(t), h]);
+    });
+  const apex: Point = [0, 0, DOME.r];
+  const [upper, lower] = [ring(0, 1), ring(1, -1)];
+  const pairs = (p: Point[], q: Point[]) =>
+    p.flatMap((x, i) => [...(q[i] ? [mid(x, q[i])] : [])]);
+  const next = (p: Point[], by: number) => [...p.slice(by), ...p.slice(0, by)];
+  const corners: Point[] = [
+    apex,
+    ...upper,
+    ...upper.map((p) => mid(apex, p)),
+    ...pairs(upper, next(upper, 1)),
+    ...pairs(upper, lower),
+    ...pairs(upper, next(lower, 4)),
+  ];
+  const struts: [Point, Point][] = [];
+  const low = (p: Point) => p[2] < 1e-6;
+  const put = (p: Point): Point => [p[0] + a, p[1], p[2] + DOME.mid];
+  corners.forEach((p, i) =>
+    corners.slice(i + 1).forEach((q) => {
+      const far = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      if (far < 0.65 * DOME.r && !(low(p) && low(q)))
+        struts.push([put(p), put(q)]);
+    }),
+  );
+  return struts;
 }
 
-/** The height of a dome's apex: `DOME.base` plus the icosahedron's cap height. */
-const DOME_APEX = DOME.base + DOME.r / Math.sqrt(5) + DOME.r;
+/**
+ * One thin three-sided bar from `p` to `q`, `r` from its middle to its
+ * edges, one edge outwards from the dome's middle `a`: half the triangles
+ * of a square `strut`, whose ends nobody sees where bars meet.
+ */
+function domeBar(k: Kit, a: number, p: Point, q: Point, r: number, s: Surface) {
+  const unit = (v: Point): Point => {
+    const n = Math.hypot(...v);
+    return [v[0] / n, v[1] / n, v[2] / n];
+  };
+  const cross = (u: Point, v: Point): Point => [
+    u[1] * v[2] - u[2] * v[1],
+    u[2] * v[0] - u[0] * v[2],
+    u[0] * v[1] - u[1] * v[0],
+  ];
+  const along = unit([q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+  const out = unit([
+    (p[0] + q[0]) / 2 - a,
+    (p[1] + q[1]) / 2,
+    (p[2] + q[2]) / 2 - DOME.mid,
+  ]);
+  const side = cross(along, out);
+  const edge = (c: Point, i: number): Point => {
+    const t = (2 * Math.PI * i) / 3;
+    const [x, y] = [r * Math.cos(t), r * Math.sin(t)];
+    return [
+      c[0] + out[0] * x + side[0] * y,
+      c[1] + out[1] * x + side[1] * y,
+      c[2] + out[2] * x + side[2] * y,
+    ];
+  };
+  for (let i = 0; i < 3; i++)
+    quadFace(k, edge(q, i), edge(q, i + 1), edge(p, i + 1), edge(p, i), s);
+}
+
+/**
+ * The plants of one garden, `[a, d, height, width]` from its middle: `fir`
+ * the slim dark trees, `bush` the round ones. They leave a path free from
+ * the front to the clearing in the middle.
+ */
+const GARDEN = {
+  fir: [
+    [-0.3, -0.3, 0.44, 0.13],
+    [0.02, -0.46, 0.38, 0.12],
+    [0.33, -0.26, 0.48, 0.14],
+    [-0.48, 0.02, 0.33, 0.11],
+    [0.5, 0.1, 0.3, 0.1],
+    [0.1, -0.2, 0.42, 0.12],
+  ],
+  bush: [
+    [-0.2, 0.0, 0.26, 0.15],
+    [-0.34, 0.33, 0.18, 0.13],
+    [0.32, 0.36, 0.2, 0.14],
+    [0.28, 0.06, 0.24, 0.14],
+    [-0.12, -0.2, 0.2, 0.12],
+  ],
+} as const;
+
+/**
+ * The little machine that tends the gardens, standing at `(a, d)` on the
+ * base and turned by `yaw`: a painted body that slopes in at its sides, a
+ * dark grille and an opening in its front with an arm in it, on two ribbed
+ * legs with broad red feet. 0.36 m tall.
+ */
+function gardenHelper(
+  kitAt: KitAt,
+  s: Surfaces,
+  a: number,
+  d: number,
+  yaw: number,
+  tint: Rgb,
+): void {
+  const k = kitAt(yawed(frameAt([0, 0, 0], 0), a, d, yaw));
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const foot = plain(HELPER_FOOT);
+  const h = 0.1;
+  for (const side of [1, -1] as const) {
+    k.box(side * 0.045, side * 0.135, -0.05, 0.075, h, h + 0.022, foot);
+    k.box(side * 0.06, side * 0.12, -0.035, 0.05, h + 0.02, h + 0.036, foot);
+    k.cylinder(side * 0.09, 0, h + 0.03, h + 0.15, 0.02, 6, s.metal, false);
+    for (let i = 0; i < 2; i++)
+      k.cylinder(
+        side * 0.09,
+        0,
+        h + 0.07 + i * 0.022,
+        h + 0.08 + i * 0.022,
+        0.027,
+        6,
+        s.dark,
+      );
+  }
+  k.extrude(
+    [
+      [-0.05, h + 0.09],
+      [0.05, h + 0.09],
+      [0.145, h + 0.14],
+      [0.145, h + 0.19],
+      [0.085, h + 0.33],
+      [-0.085, h + 0.33],
+      [-0.145, h + 0.19],
+      [-0.145, h + 0.14],
+    ],
+    -0.085,
+    0.07,
+    plain(tint),
+  );
+  k.box(-0.06, 0.06, -0.06, 0.05, h + 0.32, h + 0.345, plain(tint));
+  k.box(-0.066, 0.07, 0.06, 0.09, h + 0.11, h + 0.315, plain(tint));
+  k.box(-0.058, 0.0, 0.08, 0.1, h + 0.17, h + 0.305, s.dark);
+  for (let i = 0; i < 4; i++)
+    k.box(
+      -0.052,
+      -0.006,
+      0.09,
+      0.11,
+      h + 0.182 + i * 0.03,
+      h + 0.192 + i * 0.03,
+      foot,
+    );
+  k.box(0.01, 0.062, 0.08, 0.1, h + 0.255, h + 0.305, s.metal);
+  k.box(0.01, 0.062, 0.08, 0.1, h + 0.12, h + 0.24, s.dark);
+  // The arm, out of its opening and forward.
+  const f = yawed(frameAt([0, 0, 0], 0), a, d, yaw);
+  strut(kitAt, f, [0.036, 0.09, h + 0.2], [0.036, 0.15, h + 0.15], 0.02, foot);
+  strut(
+    kitAt,
+    f,
+    [0.036, 0.15, h + 0.15],
+    [0.036, 0.2, h + 0.19],
+    0.01,
+    s.metal,
+  );
+}
 
 /**
  * The dome planters: a low white base the whole length of the footprint
  * carrying two (variant 0) or three (variant 1) gardens 1.6 m apart along
- * `a`. Each garden is a white drum with a grey collar and a soil bed,
- * planted with a small tree and a ring of dense shrubs in two greens,
- * under an open geodesic lattice of light grey struts (the icosahedron's
- * cap: twenty struts meeting at a white apex hub). The renderer has no
- * clear glass, so the dome is left unglazed: its openness is what reads
- * as clear, and the garden stays in view. From each apex hub a rod hangs
- * a grow lamp over the tree whose underside glows warm amber. The bank is
- * breathe: each lamp is its dome's own group, so the lamps glow out of
- * step with each other.
+ * `a`. Each garden is a wide white dish on a slim foot: a flared rim with
+ * ribs under its edge, and inside it a piece of forest,
+ * dark firs and round bushes on grass with a path to a clearing. Over it
+ * stands an open geodesic dome of thin light struts (`domeStruts`). The
+ * renderer has no clear glass, so the dome is left unglazed: its openness
+ * is what reads as clear, and the garden stays in view. From each apex hub
+ * a grow lamp hangs whose underside glows warm amber. The bank is breathe:
+ * each lamp is its dome's own group, so the lamps glow out of step with
+ * each other. Between two gardens a little machine stands with its tools
+ * (`gardenHelper`), one a gap, each in its own colour.
  */
 const domePlanters: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw } = heroHalf(kind, variant);
   const f = frameAt([0, 0, 0], 0);
-  const hull = s.tinted(HULL_WHITE);
-  const struts = s.tinted(STRUT_GREY);
-  const soil = s.tinted(SOIL_BROWN);
-  const green = s.tinted(PLANT_GREEN);
-  const deep = s.tinted(LEAF_DARK);
+  const plain = (c: Rgb) => s.tinted(c, LAYER.decal);
+  const hull = plain(HULL_WHITE);
+  const hullShade = plain(HULL_SHADE);
+  const struts = plain(STRUT_GREY);
+  const grass = plain(GRASS_GREEN);
+  const path = plain(PATH_GREY);
+  const green = plain(PLANT_GREEN);
+  const deep = plain(LEAF_DARK);
+  const lit = plain(LEAF_LIGHT);
 
   // The long low base.
-  k.bevelBox(-(hw - 0.05), hw - 0.05, -0.55, 0.55, 0, 0.1, LIVING_BEVEL, hull);
+  k.bevelBox(
+    -(hw - 0.05),
+    hw - 0.05,
+    -0.55,
+    0.55,
+    0,
+    0.1,
+    LIVING_BEVEL,
+    s.tinted(HULL_WHITE),
+  );
 
-  domePositions(variant === 0 ? 2 : 3).forEach((a, i) => {
-    // The drum, its collar and the soil bed, which also caps the collar
-    // (the drum and collar are open tubes: their ends are never seen).
-    k.cylinder(a, 0, 0.1, 0.36, 0.68, 10, hull, false);
-    k.cylinder(a, 0, 0.36, DOME.base, 0.7, 10, s.metal, false);
-    k.cylinder(a, 0, DOME.base, DOME.base + 0.02, 0.7, 10, soil);
+  const domes = domePositions(variant === 0 ? 2 : 3);
+  domes.forEach((a, i) => {
+    // The foot, the flared dish and its rim.
+    const turned = (profile: [number, number][], sf: Surface) => {
+      k.lathe(a, 0, profile, 16, sf);
+    };
+    turned(
+      [
+        [0.4, 0.1],
+        [0.3, 0.16],
+        [0.3, 0.3],
+        [0.64, 0.45],
+      ],
+      hull,
+    );
+    turned(
+      [
+        [0.64, 0.45],
+        [0.7, 0.555],
+      ],
+      hullShade,
+    );
+    turned(
+      [
+        [0.7, 0.555],
+        [0.77, 0.6],
+        [0.69, 0.615],
+        [0.69, DOME.bed - 0.01],
+      ],
+      hull,
+    );
+    // Ribs under the rim.
+    for (let j = 0; j < 8; j++)
+      kitAt(yawed(f, a, 0, ((j + 0.5) * Math.PI) / 4)).box(
+        -0.03,
+        0.03,
+        0.62,
+        0.745,
+        0.475,
+        0.565,
+        hull,
+      );
 
-    // The garden: a small tree in the middle, dense shrubs round it.
-    const bed = DOME.base + 0.02;
-    k.cylinder(a, 0, bed, bed + 0.36, 0.03, 5, soil, false);
+    // The garden, each dome turned another way so no two look alike.
+    const bed = DOME.bed;
     k.lathe(
       a,
       0,
       [
-        [0, bed + 0.26],
-        [0.28, bed + 0.36],
-        [0.3, bed + 0.5],
-        [0.18, bed + 0.64],
-        [0, bed + 0.68],
+        [0.7, bed],
+        [0, bed],
       ],
-      6,
-      deep,
+      16,
+      grass,
     );
-    for (let j = 0; j < 5; j++) {
-      const t = ((2 * j + 1) * Math.PI) / 5;
-      const [sa, sd] = [a + 0.4 * Math.cos(t), 0.4 * Math.sin(t)];
-      const tall = j % 2 === 0 ? 0.34 : 0.26;
-      k.lathe(
-        sa,
-        sd,
+    const g = yawed(f, a, 0, i * 0.5 - 0.25);
+    const kg = kitAt(g);
+    kg.box(-0.035, 0.03, 0.12, 0.64, bed - 0.01, bed + 0.012, path);
+    kg.cylinder(0, 0.06, bed - 0.01, bed + 0.022, 0.1, 8, path);
+    GARDEN.fir.forEach(([pa, pd, tall, r], j) => {
+      const tone = j % 3 === 1 ? green : deep;
+      kg.lathe(
+        pa,
+        pd,
         [
-          [0, bed],
-          [0.2, bed + 0.08],
-          [0.16, bed + tall * 0.75],
+          [r, bed],
+          [r * 0.45, bed + tall * 0.55],
+          [r * 0.68, bed + tall * 0.55],
           [0, bed + tall],
         ],
         5,
-        j % 2 === 0 ? green : deep,
+        tone,
       );
-    }
+    });
+    GARDEN.bush.forEach(([pa, pd, tall, r], j) => {
+      kg.lathe(
+        pa,
+        pd,
+        [
+          [r * 0.85, bed],
+          [r, bed + tall * 0.35],
+          [r * 0.75, bed + tall * 0.8],
+          [0, bed + tall],
+        ],
+        5,
+        j % 2 === 0 ? lit : green,
+      );
+    });
 
-    // The open lattice and its apex hub.
-    for (const [p, q] of domeStruts(a))
-      strut(kitAt, f, p, q, DOME.strut, struts);
-    k.cylinder(a, 0, DOME_APEX - 0.04, 1.5, 0.045, 6, hull);
+    // The open lattice, its apex hub and the grow lamp on its rod.
+    for (const [p, q] of domeStruts(a)) domeBar(k, a, p, q, DOME.strut, struts);
+    const apex = DOME.mid + DOME.r;
+    k.cylinder(a, 0, apex - 0.03, apex + 0.03, 0.05, 6, hull);
+    k.cylinder(a, 0, apex + 0.03, DOME.top, 0.016, 5, hullShade);
+    k.cylinder(a, 0, 1.23, apex - 0.02, 0.01, 6, s.metal, false);
+    k.box(a - 0.09, a + 0.09, -0.06, 0.06, 1.2, 1.235, s.dark);
+    k.box(
+      a - 0.075,
+      a + 0.075,
+      -0.045,
+      0.045,
+      1.18,
+      1.2,
+      s.blink(GROW_TINT, i),
+    );
+  });
 
-    // The grow lamp hanging from the hub: a rod, a housing and its glow.
-    k.cylinder(a, 0, 1.2, DOME_APEX - 0.04, 0.012, 6, s.metal, false);
-    k.box(a - 0.1, a + 0.1, -0.1, 0.1, 1.2, 1.25, s.dark);
-    k.box(a - 0.08, a + 0.08, -0.08, 0.08, 1.18, 1.2, s.blink(GROW_TINT, i));
+  domes.slice(1).forEach((b, i) => {
+    const a = (b + (domes[i] ?? 0)) / 2;
+    gardenHelper(
+      kitAt,
+      s,
+      a,
+      0.32,
+      i === 0 ? 0.35 : -0.3,
+      HELPER_PAINT[i] ?? HULL_WHITE,
+    );
   });
 };
 
