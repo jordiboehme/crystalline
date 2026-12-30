@@ -40,6 +40,13 @@ async fn connected(tmp: &Path) -> (Arc<Engine>, Arc<MockProvider>, PathBuf) {
         false,
     )
     .await;
+    connect(&eng, &root).await;
+    walk_log::take(&root);
+    (Arc::new(eng), mock, root)
+}
+
+/// Connects `brand` at `root`.
+async fn connect(eng: &Engine, root: &Path) {
     eng.origin_add(
         "acme/brand-knowledge",
         Some("brand"),
@@ -50,8 +57,6 @@ async fn connected(tmp: &Path) -> (Arc<Engine>, Arc<MockProvider>, PathBuf) {
     )
     .await
     .unwrap();
-    walk_log::take(&root);
-    (Arc::new(eng), mock, root)
 }
 
 fn edit(root: &Path, rel: &str, body: &str) {
@@ -91,6 +96,14 @@ async fn local_changes(eng: &Engine) -> u64 {
         .await
         .unwrap();
     status["domains"][0]["local_changes"].as_u64().unwrap()
+}
+
+/// The entry of `brand` in the daemon's own status.
+async fn daemon_status(eng: &Engine) -> serde_json::Value {
+    let status = eng.status_report().await.unwrap();
+    let domains = status["origins"]["domains"].as_array().unwrap();
+    assert_eq!(domains.len(), 1, "{status}");
+    domains[0].clone()
 }
 
 async fn review(eng: &Engine) -> Result<serde_json::Value, String> {
@@ -341,11 +354,93 @@ async fn a_wrong_digest_reaches_no_share_discard_or_review_switch() {
 #[tokio::test]
 async fn a_removed_domain_leaves_no_memory() {
     let tmp = tempfile::tempdir().unwrap();
-    let (eng, _mock, _root) = connected(tmp.path()).await;
+    let (eng, _mock, root) = connected(tmp.path()).await;
     local_changes(&eng).await;
     assert!(eng.digest_memory("brand").is_some());
+    assert_eq!(daemon_status(&eng).await["local_changes"], 0);
     eng.domain_remove("brand").await.unwrap();
     assert!(eng.digest_memory("brand").is_none());
+
+    // The same folder under the same name, so only the removal can have
+    // dropped the count.
+    connect(&eng, &root).await;
+    let entry = daemon_status(&eng).await;
+    assert!(entry["local_changes"].is_null(), "{entry}");
+    assert!(entry["local_changes_at"].is_null(), "{entry}");
+}
+
+/// `crystalline status` on a very large domain has to answer at once, so the
+/// daemon's status reads the saved origin state and never the folder.
+#[tokio::test]
+async fn the_daemon_status_walks_no_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    walk_log::take(&root);
+    walk_log::take_reads(&root);
+
+    let entry = daemon_status(&eng).await;
+    assert_eq!(walk_log::peek(&root), 0);
+    assert_eq!(walk_log::take_reads(&root), Vec::<String>::new());
+    let keys = entry.as_object().unwrap();
+    for key in ["local_changes", "local_changes_at"] {
+        assert!(keys.contains_key(key), "{key} is there: {entry}");
+        assert!(entry[key].is_null(), "nothing has counted yet: {entry}");
+    }
+}
+
+#[tokio::test]
+async fn the_daemon_status_shows_the_count_of_the_last_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    edit(&root, "notes/a.md", "edited here");
+    assert_eq!(local_changes(&eng).await, 1);
+    let entry = daemon_status(&eng).await;
+    assert_eq!(entry["local_changes"], 1, "{entry}");
+    let at = entry["local_changes_at"].as_str().expect("a time");
+    assert!(crystalline_core::time::parse_rfc3339(at).is_some(), "{at}");
+
+    edit(&root, "notes/b.md", "edited here too");
+    walk_log::take(&root);
+    assert_eq!(daemon_status(&eng).await["local_changes"], 1);
+    assert_eq!(walk_log::peek(&root), 0);
+
+    assert_eq!(local_changes(&eng).await, 2);
+    assert_eq!(daemon_status(&eng).await["local_changes"], 2);
+}
+
+#[tokio::test]
+async fn the_daemon_status_does_not_wait_for_a_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    assert_eq!(local_changes(&eng).await, 0);
+    edit(&root, "notes/a.md", "edited here");
+    walk_log::take(&root);
+
+    let hold = walk_log::hold(&root);
+    let walking = tokio::spawn({
+        let eng = eng.clone();
+        async move { local_changes(&eng).await }
+    });
+    walked(&root, 1).await;
+    let entry = tokio::time::timeout(Duration::from_secs(5), daemon_status(&eng))
+        .await
+        .expect("the status waits for the walk");
+    assert_eq!(entry["local_changes"], 0, "the last count: {entry}");
+    assert!(!walking.is_finished());
+    drop(hold);
+    assert_eq!(walking.await.unwrap(), 1);
+    assert_eq!(daemon_status(&eng).await["local_changes"], 1);
+}
+
+#[tokio::test]
+async fn a_change_list_counts_for_the_status_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _mock, root) = connected(tmp.path()).await;
+    edit(&root, "notes/a.md", "edited here");
+    eng.local_changes("brand", &ShareActor::Owner)
+        .await
+        .unwrap();
+    assert_eq!(daemon_status(&eng).await["local_changes"], 1);
 }
 
 /// The engine after a restart: the same folder, config and origin state, and

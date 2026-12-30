@@ -27,15 +27,16 @@ use crystalline_remote::merge::ConflictKind;
 use crystalline_remote::ops::{
     CommitReport, DIRECT_NO_AMEND, OriginStatusReport, PlannedAction, ProposeOutcome, PullReport,
     Resolution, ShareOptions, SubscribeReport, declared_reflection_mode, propose, propose_preview,
-    pull, resolve, status, subscribe, withdraw,
+    pull, resolve, status, status_of_state, subscribe, tip_stamps, unshared_base, unshared_sources,
+    withdraw,
 };
 use crystalline_remote::provider::{
     Feedback, OriginSpec, ProposalRequest, ProposalState, Provider,
 };
 use crystalline_remote::state::{
-    BaseStamp, BranchKept, FeedbackItem, FeedbackKind, KeptKind, OriginState, Proposal,
-    ProposalStatus, ProposedChange, ProposedFile, QueuedBranch, RetireWhy, read_base_file,
-    read_conflict_files,
+    BaseStamp, BranchKept, Conflict, FeedbackItem, FeedbackKind, KeptKind, OriginState, Proposal,
+    ProposalStatus, ProposedChange, ProposedFile, QueuedBranch, RetireWhy, new_conflict_id,
+    read_base_file, read_conflict_files,
 };
 
 use crystalline_remote::git_blob_sha;
@@ -8716,6 +8717,70 @@ async fn status_reports_link_pending_and_heals_it_with_a_probe() {
     let state = load_state(&sub.state_dir);
     assert_eq!(state.stack_number, Some(stack));
     assert!(!state.stack_link_pending);
+}
+
+/// The daemon's status reads the saved state alone. It says what an offline
+/// status says, but for the two fields only a walk can fill.
+#[tokio::test]
+async fn the_state_report_equals_the_offline_status_but_for_the_walk() {
+    let mock = MockProvider::new();
+    mock.enable_stacks();
+    let (sub, layers) = stacked_three_layers(&mock).await;
+    let mut state = load_state(&sub.state_dir);
+    state.proposals.pop();
+    state.proposals[0].status = ProposalStatus::Declined;
+    state.conflicts.push(Conflict {
+        id: new_conflict_id(),
+        path: "notes/a.md".to_string(),
+        kind: ConflictKind::EditEdit,
+        base_commit: state.base_commit.clone(),
+        upstream_commit: state.base_commit.clone(),
+        detected_at: crystalline_core::time::now(),
+    });
+    state.save(&sub.state_dir).unwrap();
+    write(
+        &sub.domain_root.join("big.bin"),
+        &vec![0; crystalline_remote::changes::MAX_SHARED_FILE_BYTES as usize + 1],
+    );
+
+    let mut offline = status(
+        &spec(),
+        &sub.domain_root,
+        &sub.state_dir,
+        None,
+        false,
+        crystalline_core::ReflectionMode::Off,
+    )
+    .await
+    .unwrap();
+    assert!(offline.local_changes > 0, "{offline:?}");
+    assert_eq!(offline.skipped_large.len(), 1, "{offline:?}");
+    offline.local_changes = 0;
+    offline.skipped_large.clear();
+
+    let report = status_of_state(&sub.state_dir).unwrap();
+    assert_eq!(report, offline);
+    assert_eq!(report.open_proposals[0].number, layers[1].number);
+    assert_eq!(report.declined_proposals[0].number, layers[0].number);
+    assert_eq!(report.stack_wedged, [layers[0].number]);
+    assert_eq!(report.conflicts.len(), 1);
+
+    let none = tempfile::tempdir().unwrap();
+    let refused = status_of_state(none.path()).unwrap_err();
+    assert!(matches!(refused, RemoteError::Refused(_)), "{refused:?}");
+}
+
+/// A status counts against the one map and the change list against the other,
+/// and the daemon's status shows the count of whichever walked last.
+#[tokio::test]
+async fn both_walks_count_against_the_same_base() {
+    let mock = MockProvider::new();
+    mock.enable_stacks();
+    let (sub, _) = stacked_three_layers(&mock).await;
+    let state = load_state(&sub.state_dir);
+    let base = unshared_base(&state);
+    assert_ne!(base, state.files, "an open layer lies over the trunk");
+    assert_eq!(base, tip_stamps(&unshared_sources(&state)));
 }
 
 /// Settling an owed link is a forge WRITE, so it is the caller's to permit: a

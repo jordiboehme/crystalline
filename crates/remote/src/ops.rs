@@ -1576,11 +1576,7 @@ pub async fn status_with_changes(
     settle_owed_link: bool,
     reflection: crystalline_core::ReflectionMode,
 ) -> Result<(OriginStatusReport, LocalChanges), RemoteError> {
-    let mut state = OriginState::load(state_dir)?.ok_or_else(|| {
-        RemoteError::Refused(
-            "this domain has no origin state; add the domain from its origin first".to_string(),
-        )
-    })?;
+    let mut state = load_origin_state(state_dir)?;
 
     let mut behind = None;
     if let Some(provider) = probe {
@@ -1706,6 +1702,40 @@ pub async fn status_with_changes(
     )
     .await?;
 
+    let report = report_of(&state, behind, amended_upstream, Some(&local));
+    Ok((report, local))
+}
+
+/// What the saved origin state alone says of a domain: no walk of the folder,
+/// no provider and no write. It reads one file, but that file lists every file
+/// of the domain, so a caller on a runtime thread hands it to the blocking
+/// pool. `behind` is `None` and `amended_upstream` empty, as in every offline
+/// status.
+///
+/// `local_changes` and `skipped_large` are not counted here: they are always 0
+/// and empty and say nothing about the folder. [`status`] counts them.
+pub fn status_of_state(state_dir: &Path) -> Result<OriginStatusReport, RemoteError> {
+    let state = load_origin_state(state_dir)?;
+    Ok(report_of(&state, None, Vec::new(), None))
+}
+
+/// The saved state of a domain that must have one.
+fn load_origin_state(state_dir: &Path) -> Result<OriginState, RemoteError> {
+    OriginState::load(state_dir)?.ok_or_else(|| {
+        RemoteError::Refused(
+            "this domain has no origin state; add the domain from its origin first".to_string(),
+        )
+    })
+}
+
+/// The report over `state`, with the two walk fields from `local`; without a
+/// walk they are empty.
+fn report_of(
+    state: &OriginState,
+    behind: Option<bool>,
+    amended_upstream: Vec<u64>,
+    local: Option<&LocalChanges>,
+) -> OriginStatusReport {
     let open_proposals = state
         .proposals
         .iter()
@@ -1727,13 +1757,13 @@ pub async fn status_with_changes(
         .map(|p| p.number)
         .collect();
 
-    let report = OriginStatusReport {
+    OriginStatusReport {
         repo: state.repo.clone(),
         branch: state.branch.clone(),
         base_commit: state.base_commit.clone(),
         behind,
-        local_changes: local.substantive_count(),
-        skipped_large: local.skipped_large.clone(),
+        local_changes: local.map_or(0, LocalChanges::substantive_count),
+        skipped_large: local.map_or_else(Vec::new, |local| local.skipped_large.clone()),
         open_proposals,
         declined_proposals,
         merged_unconsumed,
@@ -1741,7 +1771,7 @@ pub async fn status_with_changes(
         last_checked: state.last_checked,
         amended_upstream,
         stack_number: state.stack_number,
-        stack_wedged: under_an_open_layer(&state)
+        stack_wedged: under_an_open_layer(state)
             .iter()
             .filter(|p| p.status == ProposalStatus::Declined)
             .map(|p| p.number)
@@ -1756,8 +1786,7 @@ pub async fn status_with_changes(
             .filter(|b| b.kept.is_some())
             .cloned()
             .collect(),
-    };
-    Ok((report, local))
+    }
 }
 
 /// The recorded layers that still carry an OPEN layer above them, in chain

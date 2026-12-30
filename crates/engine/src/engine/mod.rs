@@ -1036,6 +1036,14 @@ struct RoomScreenGate {
     release: std::sync::Arc<tokio::sync::Notify>,
 }
 
+/// What the last finished walk of a team domain's folder counted.
+struct WalkCount {
+    /// The folder that was walked: a count of another one says nothing.
+    root: PathBuf,
+    changes: usize,
+    at: Stamp,
+}
+
 /// The shared service engine.
 pub struct Engine {
     store: Arc<StoreLock<dyn Store>>,
@@ -1414,6 +1422,10 @@ pub struct Engine {
     // `report_walks_of`.
     digest_memories:
         std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
+    // The local changes the last finished walk of each team domain counted, by
+    // domain name. In memory only. The daemon's status shows them instead of
+    // walking the folder itself. See `note_walk_count`.
+    walk_counts: std::sync::Mutex<HashMap<String, WalkCount>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
     // `origin_status` against each other for one domain, so a connect and a
     // pull racing on the same domain never interleave. Created lazily, one
@@ -3032,6 +3044,7 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             digest_memories: std::sync::Mutex::new(HashMap::new()),
+            walk_counts: std::sync::Mutex::new(HashMap::new()),
             reparsing: std::sync::Mutex::new(HashSet::new()),
             reparse_waits: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
@@ -4614,11 +4627,16 @@ impl Engine {
         }
     }
 
-    /// The same for the digests of `old`'s files, which know their root too.
+    /// The same for the digests of `old`'s files and the count of its last
+    /// walk, which know their root too.
     pub(crate) fn rekey_digest_memory(&self, old: &str, new: &str) {
         let mut memories = self.digest_memories.lock().unwrap();
         if let Some(memory) = memories.remove(old) {
             memories.insert(new.to_string(), memory);
+        }
+        let mut counts = self.walk_counts.lock().unwrap();
+        if let Some(count) = counts.remove(old) {
+            counts.insert(new.to_string(), count);
         }
     }
 
@@ -9878,6 +9896,7 @@ impl Engine {
         self.reparse_waits.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.digest_memories.lock().unwrap().remove(name);
+        self.walk_counts.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
         self.discovered_domains.write().unwrap().remove(name);
         self.mark_names_stale();

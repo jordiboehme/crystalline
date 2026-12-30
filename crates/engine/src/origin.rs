@@ -481,7 +481,7 @@ pub(crate) fn is_probe_transport_error(err: &RemoteError) -> bool {
 /// poller's own schedule and last result into `status_report`'s `origins`
 /// block entry: `{ domain, repo, branch, last_checked, last_result,
 /// next_due, open_proposals, declined_proposals, merged_unconsumed, conflicts,
-/// local_changes, stack_number, stack_wedged, repair_pending,
+/// local_changes, local_changes_at, stack_number, stack_wedged, repair_pending,
 /// stack_link_pending }`. The
 /// four stack keys carry the same meaning they do in [`status_report_json`],
 /// and are one of the two places the glance keeps whole lists rather than
@@ -492,6 +492,12 @@ pub(crate) fn is_probe_transport_error(err: &RemoteError) -> bool {
 /// a domain the poller has not scheduled or completed a tick for yet: a
 /// freshly enabled or freshly added domain, or any domain when no daemon runs
 /// the poller at all.
+///
+/// `counted` is what the last finished walk of the domain counted and when:
+/// `local_changes` and `local_changes_at`, both `null` before the first one.
+/// The report's own `local_changes` is not read, because the report comes from
+/// the saved state and nothing was walked for it.
+///
 /// Unlike [`status_report_json`] (which embeds the full open and declined
 /// proposal records for `origin_status`'s detailed view), this counts them:
 /// the status overview stays a glance rather than a second copy of
@@ -503,6 +509,7 @@ pub(crate) fn is_probe_transport_error(err: &RemoteError) -> bool {
 pub(crate) fn origin_poll_status_json(
     domain: &str,
     report: &OriginStatusReport,
+    counted: Option<(usize, Stamp)>,
     next_due: Option<Stamp>,
     last_result: Option<&(DomainPollOutcome, Stamp)>,
 ) -> Value {
@@ -517,7 +524,8 @@ pub(crate) fn origin_poll_status_json(
         "declined_proposals": report.declined_proposals.len(),
         "merged_unconsumed": report.merged_unconsumed,
         "conflicts": report.conflicts.len(),
-        "local_changes": report.local_changes,
+        "local_changes": counted.map(|(changes, _)| changes),
+        "local_changes_at": counted.map(|(_, at)| time::serde::stamp_json(at)),
         "stack_number": report.stack_number,
         "stack_wedged": report.stack_wedged,
         "repair_pending": report.repair_pending,
@@ -1998,7 +2006,7 @@ mod tests {
             json!([4, 9])
         );
         assert_eq!(
-            origin_poll_status_json("eng", &report, None, None)["merged_unconsumed"],
+            origin_poll_status_json("eng", &report, None, None, None)["merged_unconsumed"],
             json!([4, 9])
         );
     }
@@ -2097,7 +2105,7 @@ mod tests {
             branch: "main".to_string(),
             base_commit: "abc123".to_string(),
             behind: None,
-            local_changes: 3,
+            local_changes: 0,
             skipped_large: vec![],
             open_proposals: vec![proposal_fixture(
                 1,
@@ -2130,7 +2138,14 @@ mod tests {
             },
             next_due,
         );
-        let v = origin_poll_status_json("eng", &report, Some(next_due), Some(&outcome));
+        let counted_at = time::parse_rfc3339("2026-01-02T03:04:05Z").unwrap().stamp();
+        let v = origin_poll_status_json(
+            "eng",
+            &report,
+            Some((3, counted_at)),
+            Some(next_due),
+            Some(&outcome),
+        );
         assert_eq!(v["domain"], "eng");
         assert_eq!(v["repo"], "acme/brand-knowledge");
         assert_eq!(v["branch"], "main");
@@ -2138,6 +2153,7 @@ mod tests {
         assert_eq!(v["declined_proposals"], 0);
         assert_eq!(v["conflicts"], 0);
         assert_eq!(v["local_changes"], 3);
+        assert_eq!(v["local_changes_at"], time::serde::stamp_json(counted_at));
         assert_eq!(v["next_due"], time::serde::stamp_json(next_due));
         assert_eq!(v["last_result"]["outcome"], "applied");
         assert_eq!(v["last_result"]["applied"], 2);
@@ -2151,7 +2167,7 @@ mod tests {
         report.stack_wedged = vec![7, 9];
         report.repair_pending = true;
         report.stack_link_pending = true;
-        let v = origin_poll_status_json("eng", &report, None, None);
+        let v = origin_poll_status_json("eng", &report, None, None, None);
         assert_eq!(v["stack_number"], 42);
         assert_eq!(v["stack_wedged"], json!([7, 9]));
         assert_eq!(v["repair_pending"], true);
@@ -2159,7 +2175,7 @@ mod tests {
 
         // Present and quiet rather than absent when nothing is stacked: the
         // overview reads the same shape whichever path the domain is on.
-        let plain = origin_poll_status_json("eng", &poll_status_fixture(), None, None);
+        let plain = origin_poll_status_json("eng", &poll_status_fixture(), None, None, None);
         assert!(plain["stack_number"].is_null(), "{plain}");
         assert_eq!(plain["stack_wedged"], json!([]));
         assert_eq!(plain["repair_pending"], false);
@@ -2196,7 +2212,7 @@ mod tests {
             expected
         );
         assert_eq!(
-            origin_poll_status_json("eng", &report, None, None)["kept_branches"],
+            origin_poll_status_json("eng", &report, None, None, None)["kept_branches"],
             expected
         );
 
@@ -2207,17 +2223,25 @@ mod tests {
             json!([])
         );
         assert_eq!(
-            origin_poll_status_json("eng", &plain, None, None)["kept_branches"],
+            origin_poll_status_json("eng", &plain, None, None, None)["kept_branches"],
             json!([])
         );
     }
 
     #[test]
     fn origin_poll_status_json_is_null_for_next_due_and_last_result_when_absent() {
-        let report = poll_status_fixture();
-        let v = origin_poll_status_json("eng", &report, None, None);
-        assert!(v["next_due"].is_null());
-        assert!(v["last_result"].is_null());
+        // The report's own count is not read: it says 7 and no walk has counted.
+        let mut report = poll_status_fixture();
+        report.local_changes = 7;
+        let v = origin_poll_status_json("eng", &report, None, None, None);
+        for key in [
+            "next_due",
+            "last_result",
+            "local_changes",
+            "local_changes_at",
+        ] {
+            assert_eq!(v.get(key), Some(&Value::Null), "{key}: {v}");
+        }
     }
 
     #[test]

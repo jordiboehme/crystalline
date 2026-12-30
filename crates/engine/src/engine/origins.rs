@@ -2307,17 +2307,20 @@ impl Engine {
             reflection,
         );
         match walks.clone().scope(probed).await {
-            Ok((report, changes)) => Ok(completed(
-                origin::status_report_json(
-                    name,
-                    &report,
-                    None,
-                    change_detail(&changes),
-                    origin::viewer_refusal(&report, viewer, sharing),
-                ),
-                out_of_band(&changes).await,
-                owned_changes(changes).await,
-            )),
+            Ok((report, changes)) => {
+                self.note_walk_count(name, &root, report.local_changes);
+                Ok(completed(
+                    origin::status_report_json(
+                        name,
+                        &report,
+                        None,
+                        change_detail(&changes),
+                        origin::viewer_refusal(&report, viewer, sharing),
+                    ),
+                    out_of_band(&changes).await,
+                    owned_changes(changes).await,
+                ))
+            }
             // A repository the App is not installed on degrades the same way:
             // the report still comes back from local state, with the refusal
             // (and its install url) as the probe error and in `app`.
@@ -2341,6 +2344,7 @@ impl Engine {
                     reflection,
                 );
                 let (report, changes) = walks.clone().scope(offline).await?;
+                self.note_walk_count(name, &root, report.local_changes);
                 Ok(completed(
                     origin::status_report_json(
                         name,
@@ -2612,16 +2616,18 @@ impl Engine {
         }
     }
 
-    /// Builds `status_report`'s `origins` block entirely offline: this
-    /// machine's GitHub connection, the poller's shared rate-limit pause
-    /// and, per origin-connected domain, its repo, branch, proposal and
-    /// conflict counts and local change count from a probe-free
-    /// `ops::status` call (the same state-only read `origin_status` itself
-    /// falls back to when a live probe fails), plus the poller's own
-    /// schedule and last result for that domain. Every read here is local:
-    /// the token store and each domain's saved origin state, never a GitHub
-    /// call, so `status` never blocks on the network even when
-    /// collaboration is on.
+    /// Builds `status_report`'s `origins` block entirely offline and without
+    /// a walk: this machine's GitHub connection, the poller's shared
+    /// rate-limit pause and, per origin-connected domain, its repo, branch,
+    /// proposal and conflict counts from the saved origin state
+    /// (`ops::status_of_state`), plus the poller's own schedule and last
+    /// result for that domain. Never a GitHub call, and of a domain's folder
+    /// it reads the MANIFEST alone (for `sharing`), so `status` waits neither
+    /// for the network nor for a folder of 100,000 files.
+    ///
+    /// The local change count is therefore the one the last finished walk of
+    /// the domain left (`note_walk_count`), with its time beside it, and null
+    /// before the first one. `origin_status` counts anew.
     pub(super) async fn origins_status_block(&self) -> Value {
         let (connected, token_store) = self.origin_connection_offline();
         let rate_limit_wait_until = self.origin_poller.rate_limited_until();
@@ -2631,27 +2637,35 @@ impl Engine {
             .origin_targets(None, &HashSet::new())
             .unwrap_or_default();
 
+        let started = std::time::Instant::now();
         let mut domains = Vec::new();
         for (name, entry) in targets {
-            let Ok((spec, root, state_dir)) = self.origin_spec_for(&name, &entry) else {
+            let Ok((_, root, state_dir)) = self.origin_spec_for(&name, &entry) else {
                 continue;
             };
-            let reflection = self.reflection_mode(&name).await.unwrap_or_default();
-            // No provider, so nothing here could settle an owed stack link
-            // anyway; withholding the permission says so at the call rather
-            // than leaving it to be inferred from the `None` beside it.
-            let status = ops::status(&spec, &root, &state_dir, None, false, reflection);
-            let walks = self.report_walks_of(&name, &root, None).await;
-            let Ok(report) = walks.scope(status).await else {
+            // The state lists every file of the domain, so reading it is not
+            // for a runtime thread.
+            let read = tokio::task::spawn_blocking(move || ops::status_of_state(&state_dir)).await;
+            let Ok(Ok(report)) = read else {
                 continue;
             };
             let next_due = self.origin_poller.next_due_at(&name);
             let last_result = self.origin_poller.last_result(&name);
-            let mut entry =
-                origin::origin_poll_status_json(&name, &report, next_due, last_result.as_ref());
+            let mut entry = origin::origin_poll_status_json(
+                &name,
+                &report,
+                self.last_walk_count(&name, &root),
+                next_due,
+                last_result.as_ref(),
+            );
             entry["sharing"] = json!(crystalline_core::sharing_at(&root).as_str());
             domains.push(entry);
         }
+        tracing::debug!(
+            "status: read the origin state of {} domains in {} ms",
+            domains.len(),
+            started.elapsed().as_millis()
+        );
 
         json!({
             "enabled": true,
@@ -4376,7 +4390,8 @@ impl Engine {
             Digests::Remembered => self.report_walks_of(domain, &root, held).await,
             Digests::Exact => self.walks_of(domain, &root, held),
         };
-        walks
+        let walked = root.clone();
+        let found = walks
             .off_runtime(move || -> Result<TeamChanges> {
                 let state =
                     crystalline_remote::state::OriginState::load(&state_dir)?.ok_or_else(|| {
@@ -4392,7 +4407,9 @@ impl Engine {
                 )?;
                 Ok((root, state_dir, sources, local))
             })
-            .await?
+            .await??;
+        self.note_walk_count(domain, &walked, found.3.substantive_count());
+        Ok(found)
     }
 
     /// The domain's own refusal for a caller that asked about local changes
@@ -6233,6 +6250,28 @@ impl Engine {
             .seeded_from(self.digest_seeds(domain, root))
             .await;
         self.walks_of(domain, root, held)
+    }
+
+    /// Keeps what a finished walk of `domain`'s folder counted, for the
+    /// daemon's status, which walks nothing itself.
+    fn note_walk_count(&self, domain: &str, root: &Path, changes: usize) {
+        let count = WalkCount {
+            root: root.to_path_buf(),
+            changes,
+            at: time::now(),
+        };
+        self.walk_counts
+            .lock()
+            .unwrap()
+            .insert(domain.to_string(), count);
+    }
+
+    /// What the last finished walk of `domain`'s folder counted and when.
+    /// `None` before the first one, and when that one walked another folder.
+    fn last_walk_count(&self, domain: &str, root: &Path) -> Option<(usize, Stamp)> {
+        let counts = self.walk_counts.lock().unwrap();
+        let count = counts.get(domain).filter(|count| count.root == root)?;
+        Some((count.changes, count.at))
     }
 
     /// The digests remembered of `domain`'s tree at `root`.
