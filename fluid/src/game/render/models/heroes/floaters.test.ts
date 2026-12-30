@@ -106,6 +106,62 @@ describe("floating hero models", () => {
     expect(end(1)).toBeGreaterThan(mid + 0.015);
   });
 
+  it("lays the print, the tapes, the plate and the strap on the board's deck, kicks and all", () => {
+    // Mutation caught: a layer left level where the deck kicks up, so it
+    // floats over the deck or sinks into it.
+    const [body, ...rest] = partsOf("hoverboard");
+    if (!body) throw new Error("no body");
+    // The deck's height along the board: its highest vertex at each `a` up
+    // to where the kicks end, level from there on (past it the round ends'
+    // bevel starts).
+    const KICK = 0.2;
+    const tops = new Map<number, number>();
+    for (const [a, , h] of local(body)) {
+      if (Math.abs(a) > KICK + 1e-5) continue;
+      const key = Math.round(a * 1e5) / 1e5;
+      tops.set(key, Math.max(tops.get(key) ?? 0, h));
+    }
+    const line = [...tops].sort((p, q) => p[0] - q[0]);
+    expect(line).toHaveLength(4);
+    const deck = (at: number): number => {
+      const a = Math.max(-KICK, Math.min(KICK, at));
+      const i = line.findIndex((p) => p[0] >= a - 1e-5);
+      const [q, p] = [line[i], line[Math.max(0, i - 1)]];
+      if (!p || !q) throw new Error(`no deck at ${String(a)}`);
+      const t = q[0] === p[0] ? 0 : (a - p[0]) / (q[0] - p[0]);
+      return p[1] + (q[1] - p[1]) * t;
+    };
+    const over = rest.map((p) => {
+      const hs = local(p).map((q) => q[2] - deck(q[0]));
+      return { p, lo: Math.min(...hs), hi: Math.max(...hs) };
+    });
+    const near = (x: number, y: number) => Math.abs(x - y) < 1e-4;
+    const lofts = over.filter((o) => o.p.method === "loft");
+    const layer = (n: number) =>
+      lofts.filter(
+        (o) => near(o.lo, n * DECAL_LIFT) && near(o.hi, (n + 1) * DECAL_LIFT),
+      );
+    // Twelve stripes, some folded in two at a kick, and three tapes on
+    // them; what is left is the one strap.
+    expect(layer(0).length).toBeGreaterThanOrEqual(12);
+    expect(layer(1).length).toBeGreaterThanOrEqual(3);
+    const others = lofts.filter(
+      (o) => !layer(0).includes(o) && !layer(1).includes(o),
+    );
+    expect(others).toHaveLength(1);
+    const plates = over.filter((o) => o.p.method === "cylinder");
+    expect(plates).toHaveLength(1);
+    // Both are sunk a little into the print, and the strap arches over the
+    // plate.
+    const [strap, plate] = [others[0], plates[0]];
+    if (!strap || !plate) return;
+    for (const o of [strap, plate]) {
+      expect(o.lo).toBeGreaterThan(0);
+      expect(o.lo).toBeLessThan(DECAL_LIFT);
+    }
+    expect(strap.hi).toBeGreaterThan(plate.hi + 0.005);
+  });
+
   it("straps one round green plate to the board's tail and slants its stripes", () => {
     // Mutation caught: the plate on both ends or gone, or the stripes laid
     // straight across, which makes the board a plain skateboard.
@@ -200,7 +256,7 @@ describe("floating hero models", () => {
     expect(resting.length).toBeLessThan(body.length / 3);
   });
 
-  it("prints the wordmark on the board's deck between the pads, over the floor (2.6f C13)", () => {
+  it("prints the wordmark on the board's deck between the plate and the nose, over the floor (2.6f C13)", () => {
     // Mutation caught: the wordmark missing, set from the wrong lines, on
     // a kick instead of the flat, off its patch (sunk into it or floating
     // over it), or below the floor.

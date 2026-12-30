@@ -868,8 +868,10 @@ const helperRobot: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     -0.53,
     0.135,
     [
+      [0.044, 1.172],
       [0.053, 1.172],
       [0.054, 1.19],
+      [0.044, 1.19],
     ],
     10,
     black,

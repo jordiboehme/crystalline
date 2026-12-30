@@ -195,7 +195,8 @@ export interface Kit {
    * its shorter diagonal, so mirrored rings give a mirrored skin, and the
    * first and last ring are closed by a fan from their first point, so those
    * two should be convex. The texture lies over the skin in metres, seen
-   * from the front, the side or above, whichever a triangle faces most. The rings may run either way round. With `m` rings
+   * from the front, the side or above, whichever a triangle faces most. The
+   * rings may run either way round. With `m` rings
    * of `n` points at most `6 * n * m - 12` vertices: a ring drawn in to a
    * point or an edge gives fewer.
    */

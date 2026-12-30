@@ -125,7 +125,7 @@ describe("workshop hero models", () => {
     const lamps = partsOf("core-wall").filter(blinks);
     const groups = new Set(lamps.map((p) => p.flag - FLAG.blink));
     expect(groups).toEqual(new Set([0, 1, 2, 3, 4, 5, 6, 7]));
-    expect(lamps.length).toBeGreaterThan(300);
+    expect(lamps).toHaveLength(371);
     for (const lamp of lamps) {
       const b = shape(lamp.points);
       expect(b.hi[0] - b.lo[0]).toBeLessThan(0.06);

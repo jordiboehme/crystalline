@@ -278,6 +278,34 @@ describe("living hero models", () => {
           expect(top).toBeLessThan(1.5 - 0.2);
         }
       }
+      // Mutation caught: a dome drawn beside its planter. The struts come
+      // dome by dome; each bed is the widest lathe that ends at its height.
+      const middles = (ps: readonly Part[]) => {
+        const pts = ps.flatMap(local);
+        return ([0, 1] as const).map((i) => {
+          const at = pts.map((q) => q[i]);
+          return (Math.min(...at) + Math.max(...at)) / 2;
+        });
+      };
+      const beds = parts.filter((p) => {
+        if (p.method !== "lathe") return false;
+        const pts = local(p);
+        const [as, hs] = [pts.map((q) => q[0]), pts.map((q) => q[2])];
+        return (
+          Math.max(...as) - Math.min(...as) > 1.3 &&
+          hs.every((h) => Math.abs(h - 0.55) < 1e-6)
+        );
+      });
+      expect(beds, `variant ${String(variant)}`).toHaveLength(count);
+      const struts = parts.filter((p) => p.tint?.join() === "0.75,0.75,0.75");
+      beds.forEach((bed, i) => {
+        const dome = struts.slice(i * 6 * 55, (i + 1) * 6 * 55);
+        const [a = 0, d = 0] = middles(dome);
+        const [ba = 9, bd = 9] = middles([bed]);
+        const label = `variant ${String(variant)} dome ${String(i)}`;
+        expect(Math.abs(a - ba), label).toBeLessThan(0.03);
+        expect(Math.abs(d - bd), label).toBeLessThan(0.03);
+      });
     }
   });
 });
