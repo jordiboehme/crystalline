@@ -1099,7 +1099,7 @@ function sleeve(
   // the cardboard and the print on it.
   const blue = s.tinted(TAPE_BLUE);
   if (open === 1) k.box(a0 - V.print, a0, -dh, dh, 0, top, blue);
-  else k.box(a0, a0 + 0.001, -dh, dh, h1, top - 0.0001, blue);
+  else k.box(a0, a0 + 0.001, -dh, dh, h1, top - 0.0003, blue);
   TAPE_BARS.forEach((tint, i) => {
     const x = back + V.step - V.bar + i * V.step;
     strip(x, x + V.bar, tint);

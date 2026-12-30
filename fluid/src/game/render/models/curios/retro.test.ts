@@ -437,7 +437,8 @@ describe("retro curio models", () => {
 
     it("carries the blue up to the print's height at the end the blue starts at", () => {
       // Mutation caught: the end left a print's thickness short, which shows
-      // the white cardboard as a hairline.
+      // the white cardboard as a hairline. It ends 0.3 mm under the print, so
+      // the two share no plane.
       for (const v of [0, 1]) {
         const { top } = curioHalf("video-tape", v);
         const blue = partsOf("video-tape", v)
@@ -447,7 +448,7 @@ describe("retro curio models", () => {
           (b) => b.hi[1] - b.lo[1] > 0.1 && b.hi[0] - b.lo[0] < 0.0015,
         );
         expect(end, `v${String(v)}`).toHaveLength(1);
-        expect(end[0]?.hi[2]).toBeGreaterThan(top - 0.00015);
+        expect(end[0]?.hi[2]).toBeGreaterThan(top - 0.00035);
       }
     });
 

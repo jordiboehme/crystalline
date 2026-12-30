@@ -766,7 +766,15 @@ const greenPistol: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     const d = side * L.apart;
     const back = fa - R.deep - 0.006;
     k.cylinderAlong(back, fa - 0.007, d, fh, L.rim, 10, s.tinted(PISTOL_RIM));
-    k.cylinderAlong(back, fa - 0.0045, d, fh, L.r, 10, s.signal(LENS_GREEN));
+    k.cylinderAlong(
+      back + 0.001,
+      fa - 0.0045,
+      d,
+      fh,
+      L.r,
+      10,
+      s.signal(LENS_GREEN),
+    );
   }
   // The chamber in its collar.
   const C = P.chamber;

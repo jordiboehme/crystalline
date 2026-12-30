@@ -182,7 +182,7 @@ const floppyDisk: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   k.box(
     sh.a0,
     sh.a1,
-    -hd,
+    -hd + 0.0003,
     -hd + sh.reach,
     t - 0.0004,
     t + 0.0003,
@@ -727,7 +727,7 @@ const disk525: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   fold(DISK.window.half + 0.004, hw - f, hd - f, hd - f + 0.0014);
   // The hub: the medium in the sleeve's opening, the ring on it and the
   // hole in the ring, each a little prouder than the last.
-  const lift = 0.0001;
+  const lift = 0.00018;
   const h = DISK.hub;
   const medium = s.tinted(DISK_MEDIUM);
   k.cylinder(0, 0, t - lift, t + lift, h.open, 20, medium);

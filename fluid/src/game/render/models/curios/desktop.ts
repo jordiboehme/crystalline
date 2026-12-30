@@ -803,7 +803,10 @@ const SCREEN_OUTLINE: readonly (readonly [number, number])[] = [
   [ga(7) - SEAM, L2],
   [ga(5) - 0.0005, L3],
 ];
-const SCREEN_D: readonly [number, number] = [gd(-2) + SEAM, gd(2) - SEAM];
+const SCREEN_D: readonly [number, number] = [
+  gd(-2) + 2 * SEAM,
+  gd(2) - 2 * SEAM,
+];
 /** The two engines behind the engine block: their `d`, their radius and their length. */
 const ENGINE_D = STUD;
 const ENGINE_R = 0.0032 * TOY_SCALE;

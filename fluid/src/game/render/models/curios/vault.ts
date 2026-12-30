@@ -161,7 +161,8 @@ function chip(kitAt: KitAt, s: Surfaces): void {
     }
   });
   // The strip beside the cubes, the comb's teeth in it and its plate.
-  chipBlock(kitAt, 0.0106, 0.0142, -top, top, 0.0045, red);
+  const over = top + 0.0002;
+  chipBlock(kitAt, 0.0106, 0.0142, -over, over, 0.0045, red);
   for (let i = 0; i < 6; i++) {
     const u = (i - 2.5) * 0.0036;
     chipBlock(kitAt, 0.0138, 0.018, u - 0.0009, u + 0.0009, 0.0028, gold);
