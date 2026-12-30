@@ -7534,7 +7534,7 @@ impl PgScratch {
     /// backend, the plain URL (no `options`), the schema and the fixed test
     /// secret key, which a start on Postgres requires. The owner timings are
     /// divided by 10, so a first start on the empty schema, which has no
-    /// owner row and so waits out the takeover grace, waits 3.7 s and not
+    /// owner row and so waits out the takeover grace, waits 2.9 s and not
     /// 15 s.
     pub(crate) fn env(&self) -> Vec<(&'static str, String)> {
         vec![

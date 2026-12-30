@@ -125,7 +125,7 @@ const LOCK_STATEMENT_FLOOR: Duration = Duration::from_secs(1);
 
 /// The shortest [`OwnerTimings::probe_timeout`] a scale gives, above
 /// [`LOCK_STATEMENT_FLOOR`] for the reason of [`LOCK_STATEMENT_TIMEOUT`].
-const PROBE_FLOOR: Duration = Duration::from_millis(1500);
+const PROBE_FLOOR: Duration = Duration::from_millis(1100);
 
 /// The owner timings at one scale. The base values are divided by the scale,
 /// but the two limits on a slow server keep a floor. The fence detection
@@ -135,7 +135,7 @@ const PROBE_FLOOR: Duration = Duration::from_millis(1500);
 pub struct OwnerTimings {
     /// [`PROBE_PERIOD`], scaled.
     pub probe_period: Duration,
-    /// [`PROBE_TIMEOUT`], scaled, at least [`PROBE_FLOOR`].
+    /// [`PROBE_TIMEOUT`], scaled, at least 1.1 s.
     pub probe_timeout: Duration,
     /// [`FENCE_DETECT_MAX`], derived from the scaled values.
     pub fence_detect_max: Duration,
@@ -148,7 +148,7 @@ pub struct OwnerTimings {
     /// [`LOCK_IDLE_TIMEOUT`], scaled, and longer than a period with a probe
     /// that runs into its timeout.
     pub lock_idle_timeout: Duration,
-    /// [`LOCK_STATEMENT_TIMEOUT`], scaled, at least [`LOCK_STATEMENT_FLOOR`].
+    /// [`LOCK_STATEMENT_TIMEOUT`], scaled, at least 1 s.
     pub lock_statement_timeout: Duration,
 }
 
@@ -2101,7 +2101,7 @@ mod tests {
         // The lock session's settings at both scales.
         let settings = |scale| lock_session_settings(&OwnerTimings::at(scale)).map(|(_, v)| v);
         assert_eq!(settings(1), ["15s".to_string(), "3s".to_string()]);
-        assert_eq!(settings(10), ["2200ms".to_string(), "1s".to_string()]);
+        assert_eq!(settings(10), ["1800ms".to_string(), "1s".to_string()]);
         assert_eq!(pg_duration(Duration::ZERO), "1ms");
     }
 
@@ -2147,9 +2147,9 @@ mod tests {
         assert_eq!(OwnerTimings::at(0), OwnerTimings::at(1));
         let t = OwnerTimings::at(10);
         assert_eq!(t.probe_period, Duration::from_millis(500));
-        assert_eq!(t.probe_timeout, Duration::from_millis(1500));
+        assert_eq!(t.probe_timeout, Duration::from_millis(1100));
         assert_eq!(t.lock_statement_timeout, Duration::from_secs(1));
-        assert_eq!(t.grace, Duration::from_millis(3700));
+        assert_eq!(t.grace, Duration::from_millis(2900));
         assert_eq!(standby_delay(STANDBY_POLL, 0), STANDBY_POLL);
         assert_eq!(standby_delay(STANDBY_POLL, 9), STANDBY_POLL * 16);
     }
@@ -2586,7 +2586,7 @@ mod tests {
             b.show("application_name").await.unwrap(),
             application_name(b.fence().key, "bbbbbbbb", PgRole::Lock)
         );
-        assert_eq!(b.show("idle_session_timeout").await.unwrap(), "2200ms");
+        assert_eq!(b.show("idle_session_timeout").await.unwrap(), "1800ms");
         assert_eq!(b.show("statement_timeout").await.unwrap(), "1s");
         // The probe keeps holding on the renamed session.
         tokio::time::sleep(fast().probe_period * 3).await;
