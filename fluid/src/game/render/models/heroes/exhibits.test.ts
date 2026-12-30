@@ -1,7 +1,7 @@
 /**
  * The exhibits' shape tests: the hand has no light and holds four fingers
- * and a thumb, the rocket's hull is a true chequer with three fins on its
- * plinth and four portholes centred on its front, and the hammer's head
+ * and a thumb, the rocket's hull is a chequered cigar on three bowed legs
+ * whose pods stand on its plinth, and the hammer's head
  * is its true size with its crack flat on the floor and its runes cut
  * into its two long sides between the knotwork bands.
  */
@@ -39,63 +39,98 @@ describe("exhibit hero models", () => {
   });
 
   it("chequers the rocket's hull: every band alternates red and white round it, and neighbouring bands swap", () => {
-    // Mutation caught: a stripe instead of a chequer (every band the same).
-    const panels = partsOf("moon-rocket").filter((p) => p.method === "panel");
-    expect(panels).toHaveLength(ROCKET.sectors * ROCKET.bands);
-    const tints = panels.map((p) => p.tint);
+    // Mutation caught: a stripe instead of a chequer (every band the same),
+    // or a field that misses its neighbour and leaves a gap in the hull.
+    const band = (ROCKET.h1 - ROCKET.h0) / ROCKET.bands;
+    const fields = partsOf("moon-rocket").filter((p) => {
+      const pts = local(p);
+      const low = Math.min(...pts.map((q) => q[2]));
+      return (
+        p.method === "lathe" &&
+        low > ROCKET.h0 - 1e-6 &&
+        Math.abs(extent(pts, 2) - band) < 1e-6
+      );
+    });
+    expect(fields).toHaveLength(ROCKET.sectors * ROCKET.bands);
+    const tints = fields.map((p) => p.tint);
     const first = tints[0] ?? null;
     for (let b = 0; b < ROCKET.bands; b++)
       for (let i = 0; i < ROCKET.sectors; i++) {
         const t = tints[b * ROCKET.sectors + i] ?? null;
         expect(same(t, first ?? []), `${b},${i}`).toBe((b + i) % 2 === 0);
+        const here = local(fields[b * ROCKET.sectors + i] as Part);
+        const next = local(
+          fields[b * ROCKET.sectors + ((i + 1) % ROCKET.sectors)] as Part,
+        );
+        const shared = here.filter((p) =>
+          next.some((q) => Math.hypot(...p.map((v, n) => v - q[n]!)) < 1e-6),
+        );
+        expect(shared.length, `${b},${i}`).toBeGreaterThan(0);
       }
   });
 
-  it("stands the rocket's three fins on its plinth", () => {
-    // Mutation caught: fins floating over the plinth or one fin missing.
-    const fins = partsOf("moon-rocket").filter(
-      (p) => p.method === "extrude" && extent(local(p), 2) > 0.5,
+  it("tapers the rocket's hull like a cigar, widest a third down from its tip", () => {
+    // Mutation caught: a straight tube, or a hull that is fattest at its
+    // foot. The hull is what lies near the axis and above the legs' roots,
+    // plus its open end over the plinth.
+    const pts = partsOf("moon-rocket")
+      .filter((p) => p.method === "lathe")
+      .map(local)
+      .filter((q) => q.every((v) => Math.hypot(v[0], v[1]) < 0.2))
+      .flat();
+    const tall = Math.max(...pts.map((q) => q[2])) - ROCKET.plinth;
+    const wide = (from: number, to: number) => {
+      const at = pts.filter((q) => {
+        const down = 1 - (q[2] - ROCKET.plinth) / tall;
+        return down >= from && down <= to;
+      });
+      return 2 * Math.max(...at.map((q) => Math.hypot(q[0], q[1])));
+    };
+    const widest = wide(0, 1);
+    expect(widest / tall).toBeGreaterThan(0.11);
+    expect(widest / tall).toBeLessThan(0.14);
+    expect(wide(0.28, 0.45)).toBeCloseTo(widest, 6);
+    expect(wide(0, 0.16)).toBeLessThan(0.8 * widest);
+    expect(wide(0.7, 1)).toBeLessThan(0.9 * widest);
+    // It ends in the air between its legs.
+    expect(Math.min(...pts.map((q) => q[2]))).toBeGreaterThan(
+      ROCKET.plinth + 0.15 * tall,
     );
-    expect(fins).toHaveLength(3);
-    for (const f of fins)
-      expect(Math.min(...local(f).map((q) => q[2]))).toBeCloseTo(
+  });
+
+  it("stands the rocket on three pods, one at its back, each joined to the hull by a bowed leg", () => {
+    // Mutation caught: a pod floating over the plinth, a leg missing, one
+    // that is a straight plank, or a pair at the back.
+    const parts = partsOf("moon-rocket");
+    const mid = (p: Part, i: 0 | 1) => {
+      const v = local(p).map((q) => q[i]);
+      return (Math.min(...v) + Math.max(...v)) / 2;
+    };
+    const pods = parts.filter(
+      (p) => p.method === "lathe" && Math.hypot(mid(p, 0), mid(p, 1)) > 0.3,
+    );
+    expect(pods).toHaveLength(3);
+    for (const p of pods)
+      expect(Math.min(...local(p).map((q) => q[2]))).toBeCloseTo(
         ROCKET.plinth,
         4,
       );
-  });
-
-  it("sets four portholes in a row near the top, centred on the front", () => {
-    // Mutation caught: three portholes (a lopsided row), the row turned
-    // off the front, or a porthole slipped out of the top band.
-    const ports = partsOf("moon-rocket")
-      .filter((p) => p.method === "extrude" && extent(local(p), 2) < 0.1)
-      .map((p) => {
-        const pts = local(p);
-        // The middle of its bounds (a mean of the vertices leans with
-        // the triangulation, which is not mirror symmetric).
-        const mid = (i: 0 | 1 | 2) =>
-          (Math.max(...pts.map((q) => q[i])) +
-            Math.min(...pts.map((q) => q[i]))) /
-          2;
-        return [mid(0), mid(1), mid(2)] as const;
-      })
-      .sort((x, y) => x[0] - y[0]);
-    expect(ports).toHaveLength(4);
-    const band = (ROCKET.h1 - ROCKET.h0) / ROCKET.bands;
-    for (const [, d, h] of ports) {
-      expect(d).toBeGreaterThan(0);
-      expect(h).toBeGreaterThan(ROCKET.h1 - band);
-      expect(h).toBeLessThan(ROCKET.h1);
-    }
-    // Mirror pairs about the front: the outer two and the inner two.
-    for (const [i, j] of [
-      [0, 3],
-      [1, 2],
-    ] as const) {
-      const [p, q] = [ports[i], ports[j]];
-      if (p === undefined || q === undefined) throw new Error("no port");
-      expect(p[0] + q[0]).toBeCloseTo(0, 6);
-      expect(p[1]).toBeCloseTo(q[1], 6);
+    expect(pods.filter((p) => mid(p, 1) < -0.3)).toHaveLength(1);
+    expect(pods.filter((p) => mid(p, 1) > 0.1)).toHaveLength(2);
+    const legs = parts.filter(
+      (p) => p.method === "extrude" && extent(local(p), 2) > 0.5,
+    );
+    expect(legs).toHaveLength(6);
+    for (const l of legs) {
+      // Halfway out from its root to its far end, the leg's upper edge
+      // stands over the straight line between the two.
+      const edge = (r: number) =>
+        Math.max(
+          ...local(l)
+            .filter((q) => Math.abs(Math.hypot(q[0], q[1]) - r) < 0.03)
+            .map((q) => q[2]),
+        );
+      expect(edge(0.31)).toBeGreaterThan((edge(0.13) + edge(0.49)) / 2 + 0.03);
     }
   });
 

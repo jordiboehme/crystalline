@@ -160,7 +160,10 @@ export interface Kit {
    * and end the profile at radius 0 to close the ends, walking out along
    * the bottom, up the side and back in across the top. Each segment gives `sides * 6` vertices, or
    * `sides * 3` where one end sits on the axis; a segment of no length or
-   * lying on the axis gives none.
+   * lying on the axis gives none. `only` keeps `count` facets from facet
+   * `first` on (facet `i` spans the angles `i` to `i + 1` of `sides`,
+   * counted from `+d` towards `+a`), so a round body can change colour round
+   * its girth: the strips share their corners and close without a seam.
    */
   lathe(
     a: number,
@@ -168,6 +171,7 @@ export interface Kit {
     profile: readonly (readonly [r: number, h: number])[],
     sides: number,
     s: Surface,
+    only?: readonly [first: number, count: number],
   ): void;
   /**
    * An outline of `[a, h]` points in the wall plane, extruded out from the
@@ -474,8 +478,10 @@ export function createKit(builder: Builder, frame: Frame): Kit {
     profile: readonly (readonly [r: number, t: number])[],
     sides: number,
     s: Surface,
+    only?: readonly [first: number, count: number],
   ) => {
     const n = Math.max(3, Math.round(sides));
+    const [first, count] = only ?? [0, n];
     const at = (r: number, t: number, i: number): Local => {
       const angle = (2 * Math.PI * (i % n)) / n;
       const x = r * Math.sin(angle);
@@ -495,7 +501,7 @@ export function createKit(builder: Builder, frame: Frame): Kit {
       const [r0 = 0, t0 = 0] = profile[k] ?? [];
       const [r1 = 0, t1 = 0] = profile[k + 1] ?? [];
       const v1 = v0 + Math.hypot(r1 - r0, t1 - t0);
-      for (let i = 0; i < n; i++) {
+      for (let i = first; i < first + count; i++) {
         const u0 = (2 * Math.PI * i) / n;
         const u1 = (2 * Math.PI * (i + 1)) / n;
         face(
@@ -711,8 +717,8 @@ export function createKit(builder: Builder, frame: Frame): Kit {
       revolve([a, d, h], facing === "up" ? "h" : "d", circle, segments, s);
     },
 
-    lathe(a, d, profile, sides, s) {
-      revolve([a, d, 0], "h", profile, sides, s);
+    lathe(a, d, profile, sides, s, only) {
+      revolve([a, d, 0], "h", profile, sides, s, only);
     },
 
     extrude(polygon, d0, d1, s) {

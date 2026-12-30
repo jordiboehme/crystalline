@@ -554,6 +554,24 @@ describe("the modelling kit", () => {
     }
   });
 
+  it("splits a lathe into strips that together are the whole one", () => {
+    // Mutation caught: a strip that starts a facet off or drops its last.
+    const f = FRAMES[1]?.[1];
+    if (!f) throw new Error("no frame");
+    const profile = [
+      [0.2, 0],
+      [0.3, 0.5],
+    ] as const;
+    const whole = emitIn(f, (k) => {
+      k.lathe(0.1, 0.2, profile, 10, S);
+    });
+    const strips = emitIn(f, (k) => {
+      k.lathe(0.1, 0.2, profile, 10, S, [0, 3]);
+      k.lathe(0.1, 0.2, profile, 10, S, [3, 7]);
+    });
+    expect(Array.from(strips.vertices)).toEqual(Array.from(whole.vertices));
+  });
+
   it("triangulates a concave outline without spilling outside it", () => {
     const f = FRAMES[0]?.[1];
     if (!f) throw new Error("no frame");

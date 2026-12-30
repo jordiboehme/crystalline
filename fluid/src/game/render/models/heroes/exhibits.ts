@@ -12,10 +12,11 @@
  *   between them and dark cracks on their faces, four thick fingers
  *   curled on its front (`+d`) under big square knuckles, and the thumb
  *   folded across them from its `+a` side.
- * - The rocket is a slim red and white chequered hull (an octagonal prism
- *   of panels, `ROCKET`), a white tail cone and a red nose, standing on
- *   three swept fins on a low round plinth, one fin at its back and two
- *   spread at its front, with a row of portholes near the top facing `+d`.
+ * - The rocket is a slim red cigar with a needle nose, chequered in red
+ *   and white over its upper half (`ROCKET`), standing on three legs that
+ *   bow outward from its lower hull and end in fat rounded pods on a low
+ *   round plinth, one at its back and two spread at its front. The hull
+ *   ends in the air between them. No portholes, no lettering.
  * - The hammer's grey bevelled head is the screen prop's true size
  *   (`HAMMER_HEAD`), its long axis along `a`, flat on the floor, with two
  *   faint knotwork bands, and a band of runes cut into each long side
@@ -34,7 +35,7 @@
 import type { HeroKind } from "../../../world/types";
 import { DECAL_LIFT, frameAt, type Frame } from "../../kit";
 import type { Rgb } from "../../looks";
-import { discOutline, shade, sideways, tiltedBar, yawed } from "../common";
+import { shade, sideways, tiltedBar, yawed } from "../common";
 import { HAMMER_RUNES } from "../marks";
 import { heroHalf, type HeroRecipe } from "./common";
 import { fit, pixelPanel } from "./pixels";
@@ -235,143 +236,183 @@ const ROCKET_WHITE: Rgb = [0.95, 0.95, 0.92];
 /** The rocket's plinth: a mid grey. */
 const ROCKET_PLINTH: Rgb = [0.4, 0.4, 0.42];
 
-/** The portholes' glass: a dark blue. */
-const PORTHOLE_GLASS: Rgb = [0.1, 0.2, 0.35];
+/** The seam round each pod's foot: a dark red. */
+const ROCKET_SEAM: Rgb = [0.4, 0.04, 0.03];
 
 /**
- * The moon rocket's measures, in metres. The hull is an octagonal prism
- * of `sectors` faces whose apothem is `r` (so its corners are at
- * `r / cos(PI / 8)`, where the tail and the nose meet it), cut into
- * `bands` rings of panels from `h0` up to `h1`: square-ish panels about
- * 0.18 wide and 0.14 tall, red and white in a chequer. `plinth` is the
- * round plinth's top, which the three fins stand on.
+ * The moon rocket's chequer, in metres: `sectors` fields round the hull,
+ * each `facets` facets wide, in `bands` rings from `h0` up to `h1`, so a
+ * field is about 0.2 high and 0.11 wide. `plinth` is the round plinth's
+ * top, which the three pods stand on.
  */
 export const ROCKET = {
   sectors: 8,
-  bands: 8,
-  h0: 0.8,
-  h1: 1.9,
-  r: 0.22,
+  facets: 2,
+  bands: 5,
+  h0: 1.055,
+  h1: 2.055,
   plinth: 0.12,
 } as const;
 
-/** The hull's corner radius: where the tail cone ends and the nose starts. */
-const CORNER = ROCKET.r / Math.cos(Math.PI / ROCKET.sectors);
-
 /**
- * The rocket's parts other than the hull, in metres:
+ * The rocket's parts, in metres:
  * - `plinthR` and `plinthSides`: the round plinth's radius and facets;
- * - `tail` and `nose`: the lathe profiles `[radius, height]` of the white
- *   tail cone under the hull and the red nose over it, both `lathe`
- *   sides, so their corners meet the hull's;
- * - `fin`: one fin's outline `[a, h]` in its own frame, swept from the
- *   hull down to its foot on the plinth, `finHalf` thick either side of
- *   its plane; `finTurn` is the first fin's heading (its back), the other
- *   two follow a third of a turn apart;
- * - `ports`: the hull faces that carry a porthole (the four that face
- *   `+d`), each a disc of `portR` at `portH` standing `portOut` proud,
- *   with a rim ring of `rimR` and tube `rimTube`.
+ * - `hull`: the hull's profile `[radius, height]` from its flat end, which
+ *   hangs clear of the plinth, up to the needle of its nose: a cigar,
+ *   widest a third down from the tip. Its points lie on the chequer's band
+ *   edges and middles, so a field is cut out of it (`hullBetween`);
+ * - `fin`: one leg's outline `[a, h]` in its own frame, out from the hull:
+ *   its outer edge bows outward from the hull down to the pod, its inner
+ *   edge arches back up to the hull's end. It is laid twice, `slabs` giving
+ *   how far each is inset and its half thickness, so the leg's edge reads
+ *   as rounded;
+ * - `finTurn`: the first leg's heading (the back), the other two follow a
+ *   third of a turn apart;
+ * - `podAt` and `pod`: how far out a pod stands, and its profile
+ *   `[radius, height]`: a rounded foot on the plinth, fattest low down, and
+ *   a long pointed top; `seam` the dark line round its foot.
  */
 const ROCKET_PARTS = {
-  plinthR: 0.7,
-  plinthSides: 16,
-  lathe: 8,
-  tail: [
-    [0, 0.42],
-    [0.12, 0.45],
-    [0.2, 0.6],
-    [CORNER, 0.8],
-  ],
-  nose: [
-    [CORNER, 1.9],
-    [0.18, 2.1],
-    [0.1, 2.28],
+  plinthR: 0.68,
+  plinthSides: 24,
+  hull: [
+    [0, 0.6],
+    [0.098, 0.6],
+    [0.106, 0.63],
+    [0.122, 0.85],
+    [0.13, 1.055],
+    [0.135, 1.155],
+    [0.139, 1.255],
+    [0.142, 1.355],
+    [0.1435, 1.455],
+    [0.1435, 1.555],
+    [0.142, 1.655],
+    [0.138, 1.755],
+    [0.132, 1.855],
+    [0.123, 1.955],
+    [0.111, 2.055],
+    [0.086, 2.16],
+    [0.053, 2.275],
+    [0.021, 2.36],
     [0, 2.4],
   ],
   fin: [
-    [0.15, 1.0],
-    [0.62, 0.12],
-    [0.45, 0.12],
-    [0.15, 0.55],
+    [0.08, 1.07],
+    [0.13, 1.05],
+    [0.22, 0.965],
+    [0.32, 0.86],
+    [0.42, 0.72],
+    [0.487, 0.56],
+    [0.51, 0.4],
+    [0.51, 0.24],
+    [0.42, 0.24],
+    [0.39, 0.36],
+    [0.33, 0.48],
+    [0.25, 0.575],
+    [0.17, 0.63],
+    [0.08, 0.65],
   ],
-  finHalf: 0.02,
+  slabs: [
+    [0, 0.028],
+    [0.014, 0.045],
+  ],
   finTurn: -Math.PI / 2,
-  ports: [6, 7, 0, 1],
-  portR: 0.045,
-  portH: 1.83,
-  portOut: 0.012,
-  rimR: 0.052,
-  rimTube: 0.008,
+  podAt: 0.49,
+  pod: [
+    [0, 0.12],
+    [0.05, 0.122],
+    [0.088, 0.145],
+    [0.108, 0.19],
+    [0.115, 0.26],
+    [0.11, 0.36],
+    [0.094, 0.47],
+    [0.064, 0.57],
+    [0.028, 0.65],
+    [0, 0.68],
+  ],
+  podSides: 12,
+  seam: { r: 0.106, tube: 0.006, h: 0.19 },
 } as const;
 
+/** The hull's profile from height `h0` to `h1`, both among its points. */
+const hullBetween = (h0: number, h1: number) =>
+  ROCKET_PARTS.hull.filter(([, h]) => h >= h0 - 1e-9 && h <= h1 + 1e-9);
+
 /**
- * The moon rocket: the plinth, the chequered hull built band by band and
- * face by face (face `i` in a frame turned by `(i + 0.5) * PI / 4`, so its
- * corners fall on the tail's and the nose's), the tail and the nose, the
- * three fins and the portholes.
+ * An outline `[a, h]` pulled in by `by` on every side, for a leg's thicker
+ * inner slab: each corner moves along the bisector of its two edges.
+ */
+function insetOutline(
+  pts: readonly (readonly [number, number])[],
+  by: number,
+): [number, number][] {
+  const area = pts.reduce((n, p, i) => {
+    const q = pts[(i + 1) % pts.length] ?? p;
+    return n + p[0] * q[1] - q[0] * p[1];
+  }, 0);
+  const side = area > 0 ? 1 : -1;
+  return pts.map((p, i) => {
+    const o = pts[(i + pts.length - 1) % pts.length] ?? p;
+    const q = pts[(i + 1) % pts.length] ?? p;
+    const normal = (u: readonly number[], v: readonly number[]) => {
+      const [x, y] = [(v[0] ?? 0) - (u[0] ?? 0), (v[1] ?? 0) - (u[1] ?? 0)];
+      const l = Math.hypot(x, y);
+      return [(-y / l) * side, (x / l) * side] as const;
+    };
+    const [m, n] = [normal(o, p), normal(p, q)];
+    const [x, y] = [m[0] + n[0], m[1] + n[1]];
+    const k = (2 * by) / (x * x + y * y);
+    return [p[0] + x * k, p[1] + y * k];
+  });
+}
+
+/**
+ * The moon rocket: the plinth, the red hull below and above the chequer,
+ * the chequer field by field, cut out of the same hull, and the three legs
+ * with their pods.
  */
 const moonRocket: HeroRecipe = ({ k, kitAt, s }) => {
   const red = s.tinted(ROCKET_RED);
   const white = s.tinted(ROCKET_WHITE);
+  const seam = s.tinted(ROCKET_SEAM);
   const P = ROCKET_PARTS;
+  const R = ROCKET;
   k.cylinder(
     0,
     0,
     0,
-    ROCKET.plinth,
+    R.plinth,
     P.plinthR,
     P.plinthSides,
     s.tinted(ROCKET_PLINTH),
   );
-  const step = (2 * Math.PI) / ROCKET.sectors;
-  const half = ROCKET.r * Math.tan(step / 2);
-  const band = (ROCKET.h1 - ROCKET.h0) / ROCKET.bands;
-  const faces = Array.from({ length: ROCKET.sectors }, (_, i) =>
-    kitAt(yawed(ORIGIN, 0, 0, (i + 0.5) * step)),
-  );
-  for (let b = 0; b < ROCKET.bands; b++)
-    faces.forEach((face, i) => {
-      const h = ROCKET.h0 + b * band;
-      face.panel(
-        -half,
-        half,
-        ROCKET.r,
-        h,
-        h + band,
-        (b + i) % 2 === 1 ? red : white,
-        2 * half,
-        band,
-      );
-    });
-  k.lathe(0, 0, P.tail, P.lathe, white);
-  k.lathe(0, 0, P.nose, P.lathe, red);
-  for (let j = 0; j < 3; j++)
-    kitAt(yawed(ORIGIN, 0, 0, P.finTurn + (j * 2 * Math.PI) / 3)).extrude(
-      P.fin,
-      -P.finHalf,
-      P.finHalf,
-      red,
-    );
-  const glass = s.tinted(PORTHOLE_GLASS);
-  for (const i of P.ports) {
-    const face = faces[i];
-    if (face === undefined) continue;
-    face.extrude(
-      discOutline(0, P.portH, P.portR, 8),
-      ROCKET.r,
-      ROCKET.r + P.portOut,
-      glass,
-    );
-    face.ring(
+  const sides = R.sectors * R.facets;
+  k.lathe(0, 0, hullBetween(0, R.h0), sides, red);
+  const band = (R.h1 - R.h0) / R.bands;
+  for (let b = 0; b < R.bands; b++) {
+    const profile = hullBetween(R.h0 + b * band, R.h0 + (b + 1) * band);
+    for (let i = 0; i < R.sectors; i++)
+      k.lathe(0, 0, profile, sides, (b + i) % 2 === 1 ? red : white, [
+        i * R.facets,
+        R.facets,
+      ]);
+  }
+  k.lathe(0, 0, hullBetween(R.h1, Infinity), sides, red);
+  for (let j = 0; j < 3; j++) {
+    const leg = kitAt(yawed(ORIGIN, 0, 0, P.finTurn + (j * 2 * Math.PI) / 3));
+    for (const [inset, half] of P.slabs)
+      leg.extrude(insetOutline(P.fin, inset), -half, half, red);
+    leg.lathe(P.podAt, 0, P.pod, P.podSides, red);
+    leg.ring(
+      P.podAt,
       0,
-      ROCKET.r + P.portOut / 2,
-      P.portH,
-      P.rimR,
-      P.rimTube,
+      P.seam.h,
+      P.seam.r,
+      P.seam.tube,
       4,
-      8,
-      white,
-      "inward",
+      P.podSides,
+      seam,
+      "up",
     );
   }
 };
