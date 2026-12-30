@@ -6,14 +6,25 @@
 //!
 //! [`guard`] and [`card`] hold the decisions as plain functions, which are
 //! built and tested on every platform. `win` reads the facts, and `runtime`
-//! is the one place that loads the DLLs.
+//! is the one place that loads the DLLs. `gpu` is the one gate in front of a
+//! graphics card, and `session` the one place that makes a session.
 
 pub mod card;
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+))]
+pub(crate) mod gpu;
 pub mod guard;
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
 mod meta;
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
 pub mod runtime;
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+))]
+pub(crate) mod session;
 #[cfg(windows)]
 pub mod win;
 

@@ -83,6 +83,21 @@ impl fmt::Display for NoCard {
     }
 }
 
+impl Card {
+    /// Whether a model that needs `need_mb` of video memory fits. A card whose
+    /// list entry does not say its memory counts as large enough.
+    pub fn fits(&self, need_mb: u64) -> Result<(), NoCard> {
+        match self.video_memory_mb {
+            Some(have_mb) if have_mb < need_mb => Err(NoCard::TooLittleMemory {
+                name: self.name.clone(),
+                have_mb,
+                need_mb,
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl ListedDevice {
     /// The number that identifies a card, when the list has one.
     pub fn luid(&self) -> Option<u64> {
@@ -143,19 +158,13 @@ fn pick(devices: &[ListedDevice], need_mb: u64) -> Result<Card, NoCard> {
     let Some(luid) = card.luid() else {
         return Err(NoCard::NoLuid { name });
     };
-    let video_memory_mb = card.video_memory_mb();
-    if let Some(have_mb) = video_memory_mb.filter(|have| *have < need_mb) {
-        return Err(NoCard::TooLittleMemory {
-            name,
-            have_mb,
-            need_mb,
-        });
-    }
-    Ok(Card {
+    let card = Card {
         name,
         luid,
-        video_memory_mb,
-    })
+        video_memory_mb: card.video_memory_mb(),
+    };
+    card.fits(need_mb)?;
+    Ok(card)
 }
 
 #[cfg(test)]

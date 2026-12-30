@@ -126,7 +126,9 @@ impl Reads {
 #[cfg(not(windows))]
 use super::guard::{VC_RUNTIME_MINIMUM, VcFile};
 #[cfg(windows)]
-use win::{read_developer_mode, with_no_error_dialogs};
+use win::read_developer_mode;
+#[cfg(windows)]
+pub(crate) use win::with_no_error_dialogs;
 
 #[cfg(not(windows))]
 fn read_developer_mode() -> DeveloperMode {
@@ -134,7 +136,7 @@ fn read_developer_mode() -> DeveloperMode {
 }
 
 #[cfg(not(windows))]
-fn with_no_error_dialogs<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_no_error_dialogs<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
@@ -320,9 +322,51 @@ impl Runtime {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::device::{OffBy, set_acceleration_setting};
+    #[cfg(feature = "local-embeddings")]
+    use crate::onnx::guard::TELEMETRY_SWITCH;
+
+    /// Names a state folder with the add-on, as in tests/it/onnx_runtime.rs.
+    #[cfg(feature = "local-embeddings")]
+    const ADDON: &str = "CRYSTALLINE_TEST_GPU_ADDON";
+
+    /// Runs `body` with the real library in a child process that runs only
+    /// the test `name`: a process loads the library once, and the telemetry
+    /// switch must be there from its start. Says that it skips without the
+    /// add-on.
+    ///
+    /// On another system than Windows the folder holds that system's two
+    /// libraries under the names of the DLLs, and nothing checks them.
+    #[cfg(feature = "local-embeddings")]
+    pub(crate) fn with_the_add_on(name: &str, body: impl FnOnce(&Runtime)) {
+        const CHILD: &str = "CRYSTALLINE_TEST_ONNX_CHILD";
+        let Some(state_dir) = std::env::var_os(ADDON) else {
+            eprintln!("SKIPPED {name}: {ADDON} does not name a state folder with the GPU add-on");
+            return;
+        };
+        if std::env::var_os(CHILD).is_some() {
+            let mut reads = Reads::system(state_dir.as_ref());
+            if !cfg!(windows) {
+                let dir = reads.folder.clone();
+                reads.hold = Box::new(|_| Ok(Vec::new()));
+                reads.addon = Box::new(move || addon::AddonState::Ready { dir: dir.clone() });
+            }
+            return body(&load(&reads).unwrap());
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--include-ignored"])
+            .env(CHILD, "1")
+            .env(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1)
+            .output()
+            .unwrap();
+        let said = [child.stdout, child.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());
+        let said = said.join("\n");
+        assert!(child.status.success(), "{}\n{said}", child.status);
+        assert!(said.contains("1 passed"), "the child ran the test: {said}");
+        println!("{said}");
+    }
 
     /// Without the switch the answer is [`CpuReason::NoAddon`] on a machine
     /// with no add-on, which is what looking for one says. So `Off` shows that

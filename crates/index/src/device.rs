@@ -296,10 +296,16 @@ pub(crate) const EMBEDDING_MODEL: &str = "embedding model";
 #[cfg(feature = "local-embeddings")]
 pub(crate) const CONTRADICTION_MODEL: &str = "contradiction model";
 
-#[cfg(feature = "local-embeddings")]
-pub(crate) use loader::load_on_best_device;
 #[cfg(all(feature = "local-embeddings", test))]
 pub(crate) use loader::{Accelerator, load_with};
+#[cfg(feature = "local-embeddings")]
+pub(crate) use loader::{candle_candidate, load_on_best, load_on_best_device};
+/// For the models that the GPU add-on can run.
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+))]
+pub(crate) use {loader::Candidate, slot::failed_at_runtime};
 
 #[cfg(feature = "local-embeddings")]
 mod loader {
@@ -419,6 +425,20 @@ mod loader {
                 Accelerator::FailedAtRuntime(reason) => Some(Err(CpuReason::Runtime(reason))),
                 Accelerator::Device(device, kind) => Some(Ok((device, kind))),
             }
+        }
+
+        /// [`Accelerator::candidate`] for a model that `build` builds.
+        fn with_candle<'a, T>(
+            self,
+            build: &'a impl Fn(&Device) -> Result<T>,
+        ) -> Option<std::result::Result<Candidate<'a, T>, CpuReason>> {
+            Some(self.candidate()?.map(|(device, kind)| Candidate {
+                report: DeviceReport {
+                    kind,
+                    ..DeviceReport::cpu()
+                },
+                build: Box::new(move || build(&device)),
+            }))
         }
     }
 
@@ -566,11 +586,25 @@ mod loader {
         build: impl Fn(&Device) -> Result<T>,
         warm: impl Fn(&T) -> Result<()>,
     ) -> Result<(T, DeviceReport)> {
-        let accelerator = match failed_at_runtime(what) {
+        load_with(what, accelerator_for(what), build, warm)
+    }
+
+    /// The accelerator for this model, which is not opened again when the
+    /// model already failed on it.
+    fn accelerator_for(what: &str) -> Accelerator {
+        match failed_at_runtime(what) {
             Some(reason) => Accelerator::FailedAtRuntime(reason),
             None => accelerator(acceleration_off()),
-        };
-        load_with(what, accelerator, build, warm)
+        }
+    }
+
+    /// What candle can try before the CPU, for a list of [`load_on_best`]
+    /// that has other candidates too.
+    pub(crate) fn candle_candidate<'a, T>(
+        what: &str,
+        build: &'a impl Fn(&Device) -> Result<T>,
+    ) -> Option<std::result::Result<Candidate<'a, T>, CpuReason>> {
+        accelerator_for(what).with_candle(build)
     }
 
     /// [`load_on_best_device`] with the accelerator handed in: the seam the
@@ -581,19 +615,9 @@ mod loader {
         build: impl Fn(&Device) -> Result<T>,
         warm: impl Fn(&T) -> Result<()>,
     ) -> Result<(T, DeviceReport)> {
-        let build = &build;
-        let candidates = accelerator.candidate().map(|candidate| {
-            candidate.map(|(device, kind)| Candidate {
-                report: DeviceReport {
-                    kind,
-                    ..DeviceReport::cpu()
-                },
-                build: Box::new(move || build(&device)),
-            })
-        });
         load_on_best(
             what,
-            candidates.into_iter().collect(),
+            accelerator.with_candle(&build).into_iter().collect(),
             || build(&Device::Cpu),
             |model, _| warm(model),
         )
@@ -625,7 +649,7 @@ mod slot {
     static FAILED_AT_RUNTIME: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
     /// The reason `what` gave up the GPU at runtime in this process, if it did.
-    pub(super) fn failed_at_runtime(what: &str) -> Option<String> {
+    pub(crate) fn failed_at_runtime(what: &str) -> Option<String> {
         FAILED_AT_RUNTIME
             .lock()
             .unwrap_or_else(|e| e.into_inner())

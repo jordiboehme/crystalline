@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 const RUNTIME: &str = "crates/index/src/onnx/runtime.rs";
+const SESSION: &str = "crates/index/src/onnx/session.rs";
 
 /// Every Rust file of the workspace's crates: its path with `/` and its code
 /// without the lines that are only a comment.
@@ -59,6 +60,29 @@ fn onnx_runtime_is_loaded_in_one_place() {
         );
     }
     assert_eq!(loads, [RUNTIME]);
+}
+
+/// A session that names no device lets the library pick one, so there is one
+/// way to make a session, and it cannot leave the device out.
+#[test]
+fn an_onnx_session_is_made_in_one_place_and_names_its_device() {
+    let builders = [
+        ["Session", "::builder"].concat(),
+        ["Session", "Builder"].concat(),
+    ];
+    let mut made = Vec::new();
+    for (path, code) in sources() {
+        for word in &builders {
+            for _ in 0..count(&code, word) {
+                made.push(path.clone());
+            }
+        }
+        if path == SESSION {
+            assert_eq!(count(&code, "with_devices("), 1);
+            assert_eq!(code.matches(".commit_from").count(), 1);
+        }
+    }
+    assert_eq!(made, [SESSION]);
 }
 
 #[test]
