@@ -2705,6 +2705,15 @@ pub(crate) async fn ensure_daemon_with(
 /// How long `ensure_daemon` waits for the daemon it spawned to answer.
 const READINESS_BUDGET: Duration = Duration::from_secs(15);
 
+/// The longest an autostarted daemon looks again at a holder of its Postgres
+/// database that has not announced itself. It ends well before the
+/// [`READINESS_BUDGET`] of the client that spawned it: the daemon has then
+/// left and freed the state folder when the client looks for the last time,
+/// so the client gives the owner's sentence as the final refusal.
+#[cfg(feature = "postgres")]
+pub(crate) const AUTOSTART_ANNOUNCE_WAIT: Duration =
+    READINESS_BUDGET.saturating_sub(Duration::from_secs(5));
+
 /// The sentence of a second instance started by mistake, when `holder` is
 /// another machine's: it holds the Postgres database, and no process of this
 /// machine holds the state folder. A daemon of this machine that is starting

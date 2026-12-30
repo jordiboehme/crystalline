@@ -1105,11 +1105,13 @@ impl Holder {
 }
 
 /// How long a holder that has not announced itself is given before a caller
-/// refuses. From the lock to its row a new owner ends the sessions of the
-/// instance before (at most [`pg::ANNOUNCE_MARGIN`] for one that hangs) and
-/// waits out the takeover grace: 15 s and 5 s as shipped. A release is over
-/// after two statements. Below the 30 s a client waits for a one-shot
-/// command.
+/// refuses: the takeover grace and [`pg::ANNOUNCE_MARGIN`], 15 s and 5 s as
+/// shipped. From the lock to its row a new owner ends the sessions of the
+/// instance before and waits out the grace, so this covers a usual takeover.
+/// It is no upper bound: the takeover waits up to 5 s for each session that
+/// hangs, and on an empty schema the first migration runs before the row can
+/// be written. A release is over after two statements. Below the 30 s a
+/// client waits for a one-shot command.
 fn announce_wait() -> std::time::Duration {
     #[cfg(feature = "postgres")]
     {
@@ -1142,6 +1144,14 @@ impl AnnounceWait {
             started: None,
             said: false,
         }
+    }
+
+    /// [`AnnounceWait::new`] that ends after `most` at the latest.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn at_most(most: std::time::Duration) -> AnnounceWait {
+        let mut wait = AnnounceWait::new();
+        wait.budget = wait.budget.min(most);
+        wait
     }
 
     /// Called after each look that found the holder of `database`
@@ -1248,8 +1258,8 @@ pub(crate) mod pg {
     pub(crate) const LOOK_WAIT: Duration = Duration::from_secs(5);
 
     /// What a holder gets beside the takeover grace to announce itself: as
-    /// long as a takeover waits for a session of the instance before to end.
-    /// Not scaled.
+    /// long as a takeover waits for one session of the instance before that
+    /// hangs. Not scaled.
     pub(super) const ANNOUNCE_MARGIN: Duration =
         Duration::from_millis(crystalline_index::postgres::TERMINATE_WAIT_MS as u64);
 

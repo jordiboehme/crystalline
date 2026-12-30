@@ -658,8 +658,9 @@ mod pg {
     /// An `autostarted` daemon never waits as a standby: it tries the lock
     /// before it binds or publishes anything, so no client attaches to it,
     /// tries again for a bounded time while the holder has not announced
-    /// itself ([`crate::claim::AnnounceWait`]), and when the lock is held
-    /// otherwise it logs who owns the database and fails with
+    /// itself ([`crate::claim::AnnounceWait`], cut to
+    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`]), and when the lock is
+    /// held otherwise it logs who owns the database and fails with
     /// [`crate::instance::LockHeld`], which exits with
     /// [`crate::instance::EXIT_LOCK_HELD`].
     #[allow(
@@ -700,7 +701,8 @@ mod pg {
         // An autostarted daemon tries the lock first and is never a standby:
         // a client spawned it to serve, and a standby would serve it nothing.
         let first = if autostarted {
-            let mut wait = crate::claim::AnnounceWait::new();
+            let mut wait =
+                crate::claim::AnnounceWait::at_most(crate::instance::AUTOSTART_ANNOUNCE_WAIT);
             loop {
                 let row = match owner.try_acquire().await {
                     Ok(Acquired::Busy(row)) => row,
