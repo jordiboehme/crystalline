@@ -1047,41 +1047,46 @@ function figure(k: Kit, s: Tints): void {
   k.cylinder(x, z, torsoTop, headTop, f(0.0045), 6, yellow);
   const eye = s.tinted(FIGURE_EYE);
   for (const side of [-1, 1])
-    k.box(
-      x + side * f(0.0017) - f(0.0005),
-      x + side * f(0.0017) + f(0.0005),
-      z + f(0.0036),
-      z + f(0.0047),
-      f(0.0312),
-      f(0.0322),
+    k.panel(
+      x + side * f(0.0016) - f(0.00055),
+      x + side * f(0.0016) + f(0.00055),
+      z + f(0.0045),
+      f(0.0305),
+      f(0.032),
       eye,
     );
-  k.box(
-    x - f(0.0056),
-    x + f(0.0056),
-    z - f(0.0056),
-    z + f(0.0008),
-    torsoTop + f(0.001),
-    helmetTop,
+  // The helmet: a round dome over the head, its wall down the back and the
+  // sides, open at the face.
+  const brim = f(0.0338);
+  k.lathe(
+    x,
+    z,
+    [
+      [f(0.0061), brim],
+      [f(0.0061), f(0.0358)],
+      [f(0.0042), f(0.0388)],
+      [0, helmetTop],
+    ],
+    8,
     red,
   );
   k.box(
-    x - f(0.0056),
-    x + f(0.0056),
-    z + f(0.0008),
-    z + f(0.0052),
-    headTop - f(0.0008),
-    helmetTop,
+    x - f(0.0043),
+    x + f(0.0043),
+    z - f(0.0056),
+    z - f(0.0008),
+    torsoTop + f(0.0004),
+    brim,
     red,
   );
   for (const side of [-1, 1])
     k.box(
-      x + side * f(0.0048) - f(0.0008),
-      x + side * f(0.0048) + f(0.0008),
-      z + f(0.0008),
-      z + f(0.0046),
-      torsoTop + f(0.001),
-      headTop,
+      x + side * f(0.0049) - f(0.0008),
+      x + side * f(0.0049) + f(0.0008),
+      z - f(0.0038),
+      z + f(0.0028),
+      torsoTop + f(0.0004),
+      brim,
       red,
     );
   // The air tank on its back.
