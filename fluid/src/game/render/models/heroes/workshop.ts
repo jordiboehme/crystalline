@@ -2,8 +2,8 @@
  * The workshop heroes' recipes: the core wall, the gun rack, the gun
  * bench, the tube bench and the field pack. What they share is the
  * workbench and the wall rack: heavy benches with tools and cables (the
- * two benches), wall frames that hold a piece (the gun rack, the cabinet
- * bank of the core wall), ribbed hoses and tubes (the tube bench, the
+ * two benches), wall frames that hold a piece (the gun rack, the long
+ * machine of the core wall), ribbed hoses and tubes (the tube bench, the
  * pack) and glowing cores, tubes and status lights.
  *
  * Two helpers carry the shared shapes: `bigGun` (the oversized energy
@@ -27,6 +27,7 @@ import { HERO_CATALOGUE } from "../../../world/heroes";
 import type { HeroKind, SurfaceSpec } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
+import { LAYER } from "../../layers";
 import type { Rgb } from "../../looks";
 import { MARKS } from "../marks";
 import { toolPlate } from "../toolMark";
@@ -588,14 +589,23 @@ export function workbench(
 
 // --- The core wall -------------------------------------------------------
 
-/** The cabinets' matte black. */
-const CABINET_BLACK: Rgb = [0.08, 0.08, 0.09];
+/** The machine's steel: a dark grey paint with a touch of green. */
+const CORE_STEEL: Rgb = [0.215, 0.235, 0.24];
 
-/** The shadowed back panel showing in the gaps between cabinets. */
-const GAP_BLACK: Rgb = [0.03, 0.03, 0.035];
+/** The rounded top edges, where the paint catches the light. */
+const CORE_EDGE: Rgb = [0.35, 0.38, 0.385];
 
-/** The lamp plates, the control ledge and the nameplate: a dark bezel grey. */
-const BEZEL_GREY: Rgb = [0.25, 0.25, 0.27];
+/** The door frames: a tone over the steel, so a door reads from across a hall. */
+const CORE_TRIM: Rgb = [0.29, 0.315, 0.32];
+
+/** The plinth and the glass behind the lamps. */
+const CORE_BLACK: Rgb = [0.045, 0.045, 0.05];
+
+/** The light frame round the lamp band. */
+const BAND_FRAME: Rgb = [0.66, 0.67, 0.65];
+
+/** The soffit and sides of the face's window, lit by its own lamps. */
+const REVEAL_BROWN: Rgb = [0.42, 0.27, 0.13];
 
 /** A red indicator lamp. */
 const LAMP_RED: Rgb = [0.85, 0.1, 0.1];
@@ -603,52 +613,72 @@ const LAMP_RED: Rgb = [0.85, 0.1, 0.1];
 /** An amber indicator lamp, warm like an incandescent bulb. */
 const LAMP_AMBER: Rgb = [0.95, 0.55, 0.1];
 
-/** A white indicator lamp and the nameplate's letters: a warm bulb white. */
+/** A lamp that burns brighter than its red neighbours, and the name's letters. */
 const LAMP_WHITE: Rgb = [0.95, 0.93, 0.85];
 
-/** The lamps' colours, picked by hash: mostly red and amber, one in eight white. */
+/** The band's lamps, picked by hash: mostly red, some amber, a few white. */
 const LAMP_TINTS: readonly Rgb[] = [
   LAMP_RED,
-  LAMP_AMBER,
   LAMP_RED,
   LAMP_AMBER,
+  LAMP_RED,
   LAMP_RED,
   LAMP_AMBER,
   LAMP_RED,
   LAMP_WHITE,
 ];
 
-/** How many cabinets the bank is divided into, and the gap between two. */
-const BAY_COUNT = 6;
-const BAY_GAP = 0.05;
-/** The cabinets' back (in front of the back panel) and front faces, in `d`. */
-const CAB_BACK = 0.04;
-const CAB_FRONT = 0.22;
-/** The plinth's top and the cornice's bottom: the cabinets stand between. */
-const PLINTH_H = 0.12;
-const CORNICE_H0 = 2.1;
-/** How far the cornice reaches out from the wall. */
-const CORNICE_D = 0.24;
-/** A cabinet's lamp grid: columns, rows and its height band. */
-const LAMP_COLS = 6;
-const LAMP_ROWS = 13;
-const LAMP_H0 = 1.1;
-const LAMP_H1 = 2.02;
-/** The side of one square lamp, in metres. */
-const LAMP_SIDE = 0.045;
-/** The lamp plate's margin round its grid, and how far it stands proud of the cabinet. */
-const PLATE_MARGIN = 0.03;
-const PLATE_T = 0.01;
-/** The control ledge: its height at the cabinets and at its front edge (d 0.3). */
-const LEDGE_BACK_H0 = 0.84;
-const LEDGE_BACK_H1 = 0.96;
-const LEDGE_FRONT_H0 = 0.86;
-const LEDGE_FRONT_H1 = 0.89;
-/** The flush limit the ledge's front edge stops at. */
-const LEDGE_FRONT = 0.3;
+/**
+ * The core wall's measures, in metres (`d` out from the wall, `h` up):
+ * - `plinth`: the dark foot, set back under the body;
+ * - `low`: the wide lower body with its doors, `up`: the upper body set
+ *   back on it with the lamp band; each with the `r` of its rounded top
+ *   edge;
+ * - `tower`: the head that stands right of the middle: its span, the front
+ *   of its lower half (`doorD`, up to `doorH`), of its upper half (`d`)
+ *   and of the glass in its window (`glassD`);
+ * - `face`: the window's span and height band; the lamps in it `pitch`
+ *   apart and `lamp` wide;
+ * - `band`: the lamp band's window, its lamps' `pitch` and `lamp` size,
+ *   and how wide the `post` in its middle is;
+ * - `door`: how far a door's frame stands out and how wide its bars are.
+ */
+const CORE = {
+  plinth: { half: 1.74, d: 0.2, h: 0.12 },
+  low: { half: 1.8, d: 0.25, h: 0.96, r: 0.05 },
+  up: { half: 1.7, d: 0.19, h: 1.78, r: 0.11 },
+  tower: {
+    a0: 0.52,
+    a1: 1.5,
+    doorD: 0.277,
+    doorH: 0.99,
+    d: 0.265,
+    glassD: 0.2,
+    r: 0.14,
+  },
+  face: { half: 0.37, h0: 1.5, h1: 1.98, pitch: 0.04, lamp: 0.029 },
+  band: { a0: -1.52, a1: 0.34, h0: 1.16, h1: 1.52, pitch: 0.04, lamp: 0.028 },
+  door: { proud: 0.012, bar: 0.022 },
+} as const;
+
+/** One block of the face: its lowest left lamp, its columns and rows and its tint. */
+export const CORE_FACE: readonly {
+  col: number;
+  row: number;
+  cols: number;
+  rows: number;
+  tint: Rgb;
+}[] = [
+  // The eyes, the mouth under and between them, and the dotted columns.
+  { col: -6, row: 6, cols: 4, rows: 4, tint: LAMP_AMBER },
+  { col: 3, row: 6, cols: 4, rows: 4, tint: LAMP_AMBER },
+  { col: -3, row: 1, cols: 7, rows: 4, tint: LAMP_RED },
+  { col: -8, row: 1, cols: 1, rows: 9, tint: LAMP_AMBER },
+  { col: 8, row: 1, cols: 1, rows: 9, tint: LAMP_AMBER },
+];
 
 /**
- * The name on the bank's top plate: one of the three approved exceptions
+ * The name on the machine's tower: one of the three approved exceptions
  * to the rule that no name or marking from a film, comic or game appears
  * in this code (with the block's mark and the police box's sign, C12 of
  * the 2.6c plan). This string only, and every identifier and test round
@@ -656,21 +686,18 @@ const LEDGE_FRONT = 0.3;
  */
 const CORE_NAMEPLATE = "W.O.P.R.";
 
-/** The nameplate's pixel size, in metres. */
-const NAMEPLATE_PX = 0.017;
-/** The raised nameplate's margin round its letters, and its thickness. */
-const NAMEPLATE_MARGIN = 0.03;
-const NAMEPLATE_T = 0.02;
+/** The name's pixel size, in metres. */
+const NAMEPLATE_PX = 0.022;
 
 /**
- * A lamp's hash: an integer mix of its cabinet, row and column, so
- * neighbouring lamps land in unrelated groups and tints and the grid
- * churns with no stripes. Its low three bits pick the blink group, the
- * next three the tint.
+ * A lamp's hash: an integer mix of its block, row and column, so
+ * neighbouring lamps land in unrelated groups and tints and the lamps
+ * churn with no stripes. Its low three bits pick the blink group, the
+ * next three the tint and the two after them whether it is lit at all.
  */
-function lampHash(bay: number, row: number, col: number): number {
+function lampHash(block: number, row: number, col: number): number {
   let h =
-    Math.imul(bay + 1, 0x9e3779b1) ^
+    Math.imul(block + 1, 0x9e3779b1) ^
     Math.imul(row + 1, 0x85ebca6b) ^
     Math.imul(col + 1, 0xc2b2ae35);
   h ^= h >>> 15;
@@ -679,108 +706,189 @@ function lampHash(bay: number, row: number, col: number): number {
   return h >>> 0;
 }
 
+/** A side view from the wall to `d` with its top front edge rounded by `r`: the body up to the curve, and the curve. */
+function roundedShoulder(
+  d0: number,
+  d: number,
+  h0: number,
+  h1: number,
+  r: number,
+) {
+  const arc = Array.from({ length: 5 }, (_, i): [number, number] => {
+    const t = (i / 4) * (Math.PI / 2);
+    return [d - r + r * Math.cos(t), h1 - r + r * Math.sin(t)];
+  });
+  const body: [number, number][] = [
+    [d0, h0],
+    [d, h0],
+    [d, h1 - r],
+    [d0, h1 - r],
+  ];
+  return { body, cap: [[d0, h1 - r], ...arc, [d0, h1]] as [number, number][] };
+}
+
+/** A door on the front face `d`: a raised frame, a round latch with its slot under the frame's head. */
+function coreDoor(
+  k: Kit,
+  s: Surfaces,
+  [a0, a1]: readonly [number, number],
+  [h0, h1]: readonly [number, number],
+  d: number,
+): void {
+  const { proud, bar } = CORE.door;
+  const trim = s.tinted(CORE_TRIM, LAYER.decal);
+  k.box(a0, a1, d - 0.002, d + proud, h1 - bar, h1, trim);
+  k.box(a0, a1, d - 0.002, d + proud, h0, h0 + bar, trim);
+  for (const a of [a0, a1 - bar])
+    k.box(a, a + bar, d - 0.002, d + proud - 0.002, h0 + bar, h1 - bar, trim);
+  const [am, hm] = [(a0 + a1) / 2, h1 - 0.12];
+  k.extrude(discOutline(am, hm, 0.05, 14), d - 0.002, d + 0.008, s.metal);
+  k.extrude(
+    discOutline(am, hm, 0.036, 14),
+    d,
+    d + 0.013,
+    s.tinted(CORE_BLACK, LAYER.decal),
+  );
+  k.extrude(tiltedBar(am, hm, 0.35, 0.07, 0.016), d, d + 0.022, s.metal);
+}
+
 /**
- * The core wall: a flush, two-edge bank of big computer cabinets. A back
- * panel in shadow black, a plinth and a cornice span the width; between
- * them stand `BAY_COUNT` separate matte black bevelled cabinets
- * (`CAB_BACK` to `CAB_FRONT` deep) with a dark gap between each two, so
- * the bank reads as cabinets side by side, not one flat panel. Each
- * cabinet's upper part carries a raised grey lamp plate with a dense grid
- * of `LAMP_COLS` by `LAMP_ROWS` small square lamps; a lamp's tint (mostly
- * red and amber, one in eight white) and its twinkle group both come from
- * `lampHash`, so all eight groups churn all over the bank. A slim sloped
- * control ledge runs in front at desk height with a switch per cabinet,
- * and `CORE_NAMEPLATE` stands in light block-pixel letters (`s.signal`,
- * steady) on a raised grey plate on the cornice.
+ * The core wall: one long dark steel machine along the wall, not a row of
+ * cabinets. A wide lower body with doors stands on a dark plinth, the
+ * upper body is set back on it, and both have a rounded top edge. Left of
+ * the middle a long window shows two halves of small lamps in a light
+ * frame, mostly red. Right of the middle a head stands out and above it
+ * all: in its window the lamps make a face (`CORE_FACE`: two amber eyes, a
+ * wide red mouth, a dotted amber column at each side), under it stands
+ * `CORE_NAMEPLATE` in light letters (`s.signal`, steady) and below that a
+ * door. Every lamp's twinkle group comes from `lampHash`, so all eight
+ * groups churn over the band and the face. In the band about one lamp in
+ * four is out.
  */
 const coreWall: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
-  const { hw, top } = heroHalf(kind, variant);
-  const cabinet = s.tinted(CABINET_BLACK);
-  const bezel = s.tinted(BEZEL_GREY);
-  k.box(-hw, hw, 0, CAB_BACK, PLINTH_H, CORNICE_H0, s.tinted(GAP_BLACK));
-  k.box(-hw, hw, 0, CAB_FRONT, 0, PLINTH_H, cabinet);
-  k.box(-hw, hw, 0, CORNICE_D, CORNICE_H0, top, cabinet);
+  const { top } = heroHalf(kind, variant);
+  const plain = (tint: Rgb) => s.tinted(tint, LAYER.decal);
+  const steel = plain(CORE_STEEL);
+  const edge = plain(CORE_EDGE);
+  const black = plain(CORE_BLACK);
+  const { plinth, low, up, tower: T, face: F, band: B } = CORE;
 
-  const bayW = (2 * hw - (BAY_COUNT - 1) * BAY_GAP) / BAY_COUNT;
-  const rowPitch = (LAMP_H1 - LAMP_H0) / LAMP_ROWS;
-  const lampFront = CAB_FRONT + PLATE_T + DECAL_LIFT;
-  for (let bay = 0; bay < BAY_COUNT; bay++) {
-    const a0 = -hw + bay * (bayW + BAY_GAP);
-    const a1 = a0 + bayW;
-    k.bevelBox(
-      a0,
-      a1,
-      CAB_BACK,
-      CAB_FRONT,
-      PLINTH_H,
-      CORNICE_H0,
-      0.015,
-      cabinet,
-    );
-    const g0 = a0 + PLATE_MARGIN + 0.02;
-    const g1 = a1 - PLATE_MARGIN - 0.02;
+  k.box(-plinth.half, plinth.half, 0, plinth.d, 0, plinth.h, black);
+  const body = (
+    [a0, a1]: readonly [number, number],
+    d0: number,
+    d: number,
+    h0: number,
+    h1: number,
+    r: number,
+  ) => {
+    const p = roundedShoulder(d0, d, h0, h1, r);
+    profileAlong(kitAt, ORIGIN, p.body, a0, a1, steel);
+    profileAlong(kitAt, ORIGIN, p.cap, a0, a1, edge);
+  };
+  body([-low.half, low.half], 0, low.d, plinth.h, low.h, low.r);
+  body([-up.half, up.half], 0, up.d, low.h, up.h, up.r);
+
+  // The head: its core behind the glass, then its front round the window.
+  const mid = (T.a0 + T.a1) / 2;
+  const [f0, f1] = [mid - F.half, mid + F.half];
+  k.box(f0 - 0.02, f1 + 0.02, 0, T.glassD, F.h0 - 0.02, F.h1 + 0.02, black);
+  k.box(T.a0, T.a1, 0, T.doorD, 0.05, T.doorH - 0.03, steel);
+  k.box(T.a0, T.a1, 0, T.doorD - 0.006, T.doorH - 0.03, T.doorH, edge);
+  k.box(T.a0, T.a1, 0, T.d, T.doorH, F.h0, steel);
+  k.box(T.a0, f0, 0, T.d, F.h0, F.h1, steel);
+  k.box(f1, T.a1, 0, T.d, F.h0, F.h1, steel);
+  body([T.a0, T.a1], 0, T.d, F.h1, top, T.r);
+  const reveal = plain(REVEAL_BROWN);
+  k.box(f0, f1, T.glassD, T.d - 0.004, F.h0, F.h0 + 0.012, reveal);
+  k.box(f0, f1, T.glassD, T.d - 0.004, F.h1 - 0.012, F.h1, reveal);
+  for (const a of [f0, f1 - 0.012])
     k.box(
-      g0 - PLATE_MARGIN,
-      g1 + PLATE_MARGIN,
-      CAB_FRONT,
-      CAB_FRONT + PLATE_T,
-      LAMP_H0 - PLATE_MARGIN,
-      LAMP_H1 + PLATE_MARGIN - (rowPitch - LAMP_SIDE),
-      bezel,
+      a,
+      a + 0.012,
+      T.glassD,
+      T.d - 0.004,
+      F.h0 + 0.012,
+      F.h1 - 0.012,
+      reveal,
     );
-    const colPitch = (g1 - g0 - LAMP_SIDE) / (LAMP_COLS - 1);
-    for (let row = 0; row < LAMP_ROWS; row++)
-      for (let col = 0; col < LAMP_COLS; col++) {
-        const hash = lampHash(bay, row, col);
-        const tint = LAMP_TINTS[(hash >>> 3) % LAMP_TINTS.length] ?? LAMP_RED;
-        const la = g0 + col * colPitch;
-        const lh = LAMP_H0 + row * rowPitch;
-        k.panel(
-          la,
-          la + LAMP_SIDE,
-          lampFront,
-          lh,
-          lh + LAMP_SIDE,
-          s.blink(tint, hash % 8),
+
+  const lamp = (
+    a: number,
+    h: number,
+    d: number,
+    side: number,
+    tint: Rgb,
+    group: number,
+  ) => {
+    k.panel(
+      a - side / 2,
+      a + side / 2,
+      d,
+      h - side / 2,
+      h + side / 2,
+      s.blink(tint, group % 8),
+    );
+  };
+  const faceD = T.glassD + DECAL_LIFT;
+  const faceH0 = (F.h0 + F.h1) / 2 - 5 * F.pitch;
+  CORE_FACE.forEach((b, i) => {
+    for (let row = 0; row < b.rows; row++)
+      for (let col = 0; col < b.cols; col++)
+        lamp(
+          mid + (b.col + col) * F.pitch,
+          faceH0 + (b.row + row) * F.pitch,
+          faceD,
+          F.lamp,
+          b.tint,
+          lampHash(100 + i, row, col),
         );
-      }
-    const am = (a0 + a1) / 2;
-    k.box(am - 0.015, am + 0.015, 0.25, 0.27, 0.9, 0.96, s.metal);
-  }
-  profileAlong(
-    kitAt,
-    ORIGIN,
-    [
-      [CAB_FRONT, LEDGE_BACK_H0],
-      [LEDGE_FRONT, LEDGE_FRONT_H0],
-      [LEDGE_FRONT, LEDGE_FRONT_H1],
-      [CAB_FRONT, LEDGE_BACK_H1],
-    ],
-    -hw + 0.1,
-    hw - 0.1,
-    bezel,
-  );
+  });
+
+  // The band: black glass in a light frame, a post between its halves.
+  const frame = plain(BAND_FRAME);
+  const fw = 0.018;
+  const fd = up.d + 0.02;
+  k.box(B.a0, B.a1, up.d - 0.002, up.d + 0.01, B.h0, B.h1, black);
+  k.box(B.a0 - fw, B.a1 + fw, up.d - 0.002, fd, B.h1, B.h1 + fw, frame);
+  k.box(B.a0 - fw, B.a1 + fw, up.d - 0.002, fd, B.h0 - fw, B.h0, frame);
+  k.box(B.a0 - fw, B.a0, up.d - 0.002, fd, B.h0, B.h1, frame);
+  k.box(B.a1, B.a1 + fw, up.d - 0.002, fd, B.h0, B.h1, frame);
+  const bandD = up.d + 0.01 + DECAL_LIFT;
+  const cols = Math.floor((B.a1 - B.a0) / B.pitch) - 1;
+  const rows = Math.floor((B.h1 - B.h0) / B.pitch);
+  const la = (B.a0 + B.a1) / 2 - ((cols - 1) / 2) * B.pitch;
+  const lh = (B.h0 + B.h1) / 2 - ((rows - 1) / 2) * B.pitch;
+  const post = (cols - 1) / 2;
+  for (let row = 0; row < rows; row++)
+    for (let col = 0; col < cols; col++) {
+      const hash = lampHash(col > post ? 1 : 0, row, col);
+      if (Math.abs(col - post) < 1 || ((hash >>> 6) & 3) === 0) continue;
+      const tint = LAMP_TINTS[(hash >>> 3) % LAMP_TINTS.length] ?? LAMP_RED;
+      lamp(la + col * B.pitch, lh + row * B.pitch, bandD, B.lamp, tint, hash);
+    }
+
+  const lowDoor = [0.2, low.h - low.r - 0.06] as const;
+  coreDoor(k, s, [-1.68, -0.98], lowDoor, low.d);
+  coreDoor(k, s, [-0.86, -0.16], lowDoor, low.d);
+  coreDoor(k, s, [T.a0 + 0.12, T.a1 - 0.12], [0.2, 0.86], T.doorD);
+  // The bolted plate between the doors and the head.
+  const trim = plain(CORE_TRIM);
+  k.box(0.04, 0.32, low.d - 0.002, low.d + 0.006, 0.42, 0.8, trim);
+  for (const a of [0.075, 0.285])
+    for (const h of [0.455, 0.61, 0.765])
+      k.extrude(discOutline(a, h, 0.011, 6), low.d, low.d + 0.012, s.metal);
 
   const nameRows = textRows(CORE_NAMEPLATE);
   const nameW = (nameRows[0]?.length ?? 0) * NAMEPLATE_PX;
   const nameH = nameRows.length * NAMEPLATE_PX;
-  const nameMid = (CORNICE_H0 + top) / 2;
-  k.box(
-    -nameW / 2 - NAMEPLATE_MARGIN,
-    nameW / 2 + NAMEPLATE_MARGIN,
-    CORNICE_D,
-    CORNICE_D + NAMEPLATE_T,
-    CORNICE_H0 + 0.01,
-    top - 0.01,
-    bezel,
-  );
   pixelPanel(
     k,
     nameRows,
-    -nameW / 2,
-    nameMid + nameH / 2,
+    mid - nameW / 2,
+    1.27 + nameH / 2,
     NAMEPLATE_PX,
-    CORNICE_D + NAMEPLATE_T + DECAL_LIFT,
+    T.d + DECAL_LIFT,
     (ch) => (ch === "#" ? s.signal(LAMP_WHITE) : null),
   );
 };

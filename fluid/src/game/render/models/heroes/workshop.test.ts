@@ -1,7 +1,7 @@
 /**
  * The workshop heroes' shape tests: what `heroModels.test.ts` does not
  * check for every kind. The core wall's lamps cover all eight twinkle
- * groups and never overlap; the big gun, taken from the built rack and
+ * groups, never overlap and make a face in the head; the big gun, taken from the built rack and
  * bench, is the same parts only moved, nothing else meets its grip, and
  * it ends in a round dark aperture with the green glow in its middle, in
  * a silver-grey shell;
@@ -39,6 +39,7 @@ import { LOOK } from "../../looks";
 import { heroHalf } from "./common";
 import {
   BUMPER,
+  CORE_FACE,
   COPPER,
   CYCLOTRON,
   LABEL_INK,
@@ -126,12 +127,11 @@ function gunRun() {
 }
 
 describe("workshop hero models", () => {
-  it("the core wall's lamps cover all eight groups, many small ones to a cabinet", () => {
+  it("the core wall's lamps cover all eight groups, many small ones to a window", () => {
     const lamps = partsOf("core-wall").filter(blinks);
     const groups = new Set(lamps.map((p) => p.flag - FLAG.blink));
     expect(groups).toEqual(new Set([0, 1, 2, 3, 4, 5, 6, 7]));
-    // Six cabinets, each a grid of six columns by thirteen rows.
-    expect(lamps).toHaveLength(6 * 6 * 13);
+    expect(lamps.length).toBeGreaterThan(300);
     for (const lamp of lamps) {
       const b = shape(lamp.points);
       expect(b.hi[0] - b.lo[0]).toBeLessThan(0.06);
@@ -139,8 +139,46 @@ describe("workshop hero models", () => {
     }
   });
 
+  it("the core wall's head shows a face: two eyes over a mouth, between two columns", () => {
+    // Mutation caught: the eyes under the mouth or off the middle, a block
+    // left out, or the face down in the band.
+    const face = partsOf("core-wall")
+      .filter(blinks)
+      .map((p) => {
+        const pts = local(p);
+        const mean = (i: 0 | 2) =>
+          pts.reduce((sum, q) => sum + q[i], 0) / pts.length;
+        return { a: mean(0), h: mean(2) };
+      })
+      .filter((l) => l.a > 0.45);
+    expect(face).toHaveLength(
+      CORE_FACE.reduce((n, b) => n + b.cols * b.rows, 0),
+    );
+    const mid =
+      (Math.min(...face.map((l) => l.a)) + Math.max(...face.map((l) => l.a))) /
+      2;
+    // Its lamps mirror about the middle.
+    for (const l of face)
+      expect(
+        face.some(
+          (m) =>
+            Math.abs(m.a - (2 * mid - l.a)) < 1e-6 &&
+            Math.abs(m.h - l.h) < 1e-6,
+        ),
+      ).toBe(true);
+    const inner = face.filter((l) => Math.abs(l.a - mid) < 0.3);
+    const [lo, hi] = [
+      Math.min(...inner.map((l) => l.h)),
+      Math.max(...inner.map((l) => l.h)),
+    ];
+    // Nothing between the eyes, and the mouth right under that gap.
+    const gap = inner.filter((l) => Math.abs(l.a - mid) < 0.05);
+    expect(Math.max(...gap.map((l) => l.h))).toBeLessThan((lo + hi) / 2);
+    expect(lo).toBeGreaterThan(1.4);
+  });
+
   it("no lamp overlaps another", () => {
-    // Every lamp is a flat quad on its cabinet's plate, so the overlap that
+    // Every lamp is a flat quad on its window's glass, so the overlap that
     // matters is in the wall's own face, (a, h).
     const f = frameAt([0, 0, 0], 0);
     const boxes = partsOf("core-wall")
