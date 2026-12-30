@@ -24,17 +24,16 @@
  *   is set above 1 so the glow's low phase still shows a clear green,
  *   never a dark one.
  * - **Saucer poster.** A portrait paper sheet, 0.6 by 0.9 m, on its wall
- *   from 1.1 to 2.0 m. Its picture (`SAUCER_PICTURE`) is a grainy,
- *   washed-out photograph: a grey flying saucer over a ragged dark line
- *   of trees under a pale grey-blue sky, a few warm points of light under
- *   the disc, the sky dithered between two close greys and the panel
- *   layer's fine grain laid over the whole picture once (`PHOTO_UV`). On
- *   the dark band under it the caption (`MARKS.poster`) runs in tall,
- *   condensed white capitals across most of the width, so it reads from
- *   across a room. Four pins hold the sheet; the lower right corner has
+ *   from 1.1 to 2.0 m, white round its edge. Its picture (`SAUCER_PICTURE`)
+ *   is a photograph: a dark flying saucer, tilted a little, in a pale sky
+ *   between a tall ragged tree at the left and lower crowns at the right,
+ *   with the panel layer's fine grain laid over the whole picture once
+ *   (`PHOTO_UV`). On the dark wood at its foot the caption (`MARKS.poster`)
+ *   runs in two lines of tall white capitals, so it reads from across a
+ *   room. Four pins hold the sheet; the lower right corner has
  *   come loose and curls a little off the wall, a white flap hinged on the
- *   sheet, with its pin above it, and the sheet and the band are cut back
- *   under it. No light.
+ *   sheet, with its pin above it, and the sheet and its picture are cut
+ *   back under it. No light.
  * - **Designer tower.** An off-white PC tower, 0.25 by 0.43 by 0.62 m: an
  *   ordinary box behind, and in front a flowing curved facade, drawn as a
  *   smooth curve, that bulges most low down and sweeps back towards the
@@ -393,56 +392,102 @@ const oozeCanisters: PropRecipe = ({ k, kitAt, s, variant }) => {
 // The saucer poster.
 
 /**
- * The poster's picture, 26 rows of 24, row 0 at the top: `s` sky and `h`
- * haze, dithered for the photograph's grain and hazier towards the
- * horizon; `u` the saucer's lit top and `d` its dark underside; `g` the
- * warm points of light just under the disc; `t` the dark line of trees,
- * ragged from row 19 and solid along the bottom.
+ * The poster's picture, 70 rows of 46, row 0 at the top: a pale sky (`s`)
+ * with haze (`h`); the saucer, tilted a little, with its lit dome and rim
+ * (`u`), the shade between (`m`), its dark belly (`d`) and a few warm
+ * glints on it (`g`); a tall ragged tree at the left edge and lower crowns
+ * to the right of it (`t`, their lit leaves `v` and `o`), which close to
+ * one dark wood where the caption stands. The cells marked `.` are left
+ * out: there the corner of the sheet has curled away.
  */
 export const SAUCER_PICTURE: readonly string[] = [
-  "hssssssssssshssssshshshs",
-  "ssssssshssssssssssssssss",
-  "sssshssshsshssssshssssss",
-  "ssssshsssssssshsssssshss",
-  "shssshssssssshsshshsshhs",
-  "sshshsshhhsshssssssssshs",
-  "ssssssssssssshssshssssss",
-  "hsssshsssssuuhhhsshshsss",
-  "hssssshssuuuuuuhssshhsss",
-  "sssshuuuuuuuuuuuuuushhhs",
-  "ssssddddddddddddddddhsss",
-  "hssshssddddddddddhssssss",
-  "hshshhssgshggshgssshhsss",
-  "sshhshsssshgsshhhsshshhh",
-  "shhsshshshhsshhhsshhshhs",
-  "hhhsshhsshshhhsshsshhhss",
-  "hhsshhssshhshshshhssssss",
-  "shhshhhhshshhhhhshhhhhhh",
-  "shshsshhhshsshhsssshshsh",
-  "sstssssssttsssssstssstss",
-  "stttssssttttsssstttsttts",
-  "tttttssttttttssttttttttt",
-  "ttttttstttttttsttttttttt",
-  "ttttttttttttttsttttttttt",
-  "tttttttttttttttttttttttt",
-  "tttttttttttttttttttttttt",
+  "hhhhhhhhhhhhhhhhhhhsssssssssssssssssssssssssss",
+  "hhhhhhhhhhhhhhhhhhhsssssssssssssssssssssssssss",
+  "hhhhhhhhhhhhhhhhhhhsssssssssssssssssssssssssss",
+  "shhhhhhhhhhhhhhhhhhsssssssssssssssssssssssssss",
+  "tthhhhhhhhhhhhhhhhhsssssssssssssssssssssssssss",
+  "tshhhhhhhhhhhhhhhhssssssssssssssssssssssssssss",
+  "tthhhhhhhhhhhhhhhhsssssssssssssssssssssssssssh",
+  "tttthhhhhhhhhhhhhsssssssssssssssssssssssssshhh",
+  "tttthhhhhhhhhhhhsssssssssssssssssssssssssshhhh",
+  "ttsshhhhhhhhhhhssssssssssssssssssssssssssshhhh",
+  "ttssshhhhhhhhhssssssssssssssssssssssssssshhhhh",
+  "tttssshhhhhhssssssssssssssssssssssssssssshhhhh",
+  "ttttttshhhsssssssssssssmmmssssssssssssssshhhhh",
+  "tttttsssssssssssssssssuuuuummmssssssssssshhhhh",
+  "tttsssssssssssssssssssuuuuuuuuusssssssssshhhhh",
+  "tttsssssssssssssssssssuuuuuuuuusssssssssshhhhh",
+  "ttttttsssssssmmmmmuuuuuuuuuuuuusssssssssshhhhh",
+  "ttttttttsssssssddmmmmmmmmmuuuuuuusssssssshhhhh",
+  "ttttttssssssssssdddddddddmmmmmmmmmuussssshhhhh",
+  "ttttssssssssssssssdddggddddddddddmmmmmmshhhhhs",
+  "ttttssssssssssssssssdddddddddddddgdddssshhhhhs",
+  "tttttttssssssssssssssssddddddggddsssssshhhhhhs",
+  "tttttttttssssssssssssssssssssssssssssshhhhhhhs",
+  "tttttthhssssssssssssssssssssssssssssshhhhhhhhs",
+  "ttttthhhssssssssssssssssssssssssssshhhhhhhhhhh",
+  "tttttttthssssssssssssssssssssssssshhhhhhhhhhhh",
+  "tttoottttsssssssssssssssssssssssshhhhhhhhhhhhh",
+  "tttttttttssssssssssssssssssssssshhhhhhhhhhhhhh",
+  "ttttttthhsssssssssssssssssssssshhhhhhhhhhhhhhh",
+  "ttttttthhssssssssssssssssssssshhhhhhhhhhhhhhhh",
+  "ttttttoohsssssssssssssssssssshhhhhhhhhhhhhhhhh",
+  "tttttttooosssssssssssssssssshhhhhhhhhhhhhhhhhh",
+  "tttttttthssssssssssssssssvshhhhhhhhhhhhhhhhhhh",
+  "tttttoottsssssssssssssssstvhhhhhhhhhhhhhhhhhhh",
+  "ttttttttttsssssssssssssssvthhhhhhhhhhhhhhhhhhh",
+  "ttttttttttssssssssssssssttvhhtthhvhhhhhhhhhhhh",
+  "ttttttttssssssssssssssstvvtthvtttthhhhhhhhhhhh",
+  "ttttttttssssssssssssssstttvvttttvvhhhhhhhhhhhh",
+  "ttttttttttssssssssvvtssvttttvvttthhhhhhhhhhhhh",
+  "ttttttttttttssssssttvvttttttttttthhhhhhhhhhhhh",
+  "tttttttttootttssssstttvvttttttttttthhhvvhhthvv",
+  "ttttttttttttsssssssttttttttttttttttthhtthhvvtt",
+  "ttttttttoootsssssssttttttttttttttttthhvvttttvh",
+  "tttttttttttttsssststtttttttttttttttthhhtvvttth",
+  "tttttttttttttssssttttttttttttttttttthhvvttttvt",
+  "ttttttttttttsssstttttttttttttttttttthhtttttttt",
+  "tttttttttttttsssttttttttttttttttthhhhtvttttttt",
+  "ttttttttttttttssstttttttttttttttthhvtttttttttt",
+  "ttttttttttttttttssttttttttttttttttttvvtttttttt",
+  "ttttttttttttttttsttttttttttttttttttttttttttttt",
+  "tttttttttttttttstttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "tttttttttttttttttttttttttttttttttttttttttttttt",
+  "ttttttttttttttttttttttttttttttttttttttttttttt.",
+  "tttttttttttttttttttttttttttttttttttttttttttt..",
+  "ttttttttttttttttttttttttttttttttttttttttttt...",
+  "tttttttttttttttttttttttttttttttttttttttttt....",
 ];
 
 /** Each picture character's colour. */
 const PICTURE_TINTS: Readonly<Record<string, Rgb>> = {
-  s: [0.72, 0.76, 0.8],
-  h: [0.8, 0.82, 0.84],
-  u: [0.64, 0.65, 0.67],
-  d: [0.3, 0.3, 0.32],
-  g: [0.95, 0.9, 0.7],
-  t: [0.12, 0.14, 0.12],
+  s: [0.72, 0.79, 0.87],
+  h: [0.78, 0.83, 0.87],
+  u: [0.42, 0.38, 0.38],
+  m: [0.25, 0.22, 0.23],
+  d: [0.12, 0.1, 0.11],
+  g: [0.6, 0.34, 0.2],
+  t: [0.07, 0.09, 0.07],
+  v: [0.17, 0.24, 0.12],
+  o: [0.42, 0.27, 0.12],
 };
 
 /** The poster's paper. */
 const PAPER_WHITE: Rgb = [0.93, 0.93, 0.9];
-
-/** The dark band under the picture. */
-const BAND_DARK: Rgb = [0.07, 0.07, 0.08];
 
 /** The caption's white. */
 export const CAPTION_WHITE: Rgb = [0.97, 0.97, 0.97];
@@ -455,20 +500,18 @@ const POSTER_HALF = 0.3;
 const SHEET_D = 0.004;
 const POSTER_H = [1.1, 2.0] as const;
 
-/** The picture's pixel size (24 columns fill the 0.6 m width) and its bottom edge. */
-const PICTURE_PX = 0.025;
-const PICTURE_BOTTOM = POSTER_H[1] - SAUCER_PICTURE.length * PICTURE_PX;
-
-/** The band's face, a little proud of the sheet, and the box the caption fills. */
-const BAND_FACE = SHEET_D + 0.002;
-const CAPTION_BOX = [-0.28, 0.28, 1.17, 1.28] as const;
+/** The picture's pixel size and its left and top edges: the paper stays white in a rim round it. */
+const PICTURE_PX = 0.0125;
+const PICTURE_LEFT = -0.2875;
+const PICTURE_TOP = 1.9875;
 
 /**
- * How many times taller than wide the caption's pixels are: the caption
- * fills the width of `CAPTION_BOX` and stands 7 cm tall in its middle,
- * condensed capitals that read from across a room.
+ * The caption stands on the picture's dark wood in two lines, broken
+ * before its last word, in condensed capitals that read from across a
+ * room: the pixels' width, how many times taller they are, the top of the
+ * first line and the step to the second.
  */
-const CAPTION_STRETCH = 1.68;
+const CAPTION = { px: 0.0148, stretch: 1.4, top: 1.36, step: 0.127 } as const;
 
 /** The pins: their side, their inset from the sheet's edges and how far they stand out. */
 const PIN = 0.008;
@@ -501,14 +544,15 @@ function photo(k: Kit, s: Surfaces, d: number): void {
   const [u0, u1] = PHOTO_UV;
   const span = u1 - u0;
   for (const r of runsOf(SAUCER_PICTURE)) {
+    if (r.ch === ".") continue;
     const tint = PICTURE_TINTS[r.ch];
     if (tint === undefined) throw new Error(`photo: no colour ${r.ch}`);
     k.panel(
-      -POSTER_HALF + r.col * PICTURE_PX,
-      -POSTER_HALF + (r.col + r.len) * PICTURE_PX,
+      PICTURE_LEFT + r.col * PICTURE_PX,
+      PICTURE_LEFT + (r.col + r.len) * PICTURE_PX,
       d,
-      POSTER_H[1] - (r.row + 1) * PICTURE_PX,
-      POSTER_H[1] - r.row * PICTURE_PX,
+      PICTURE_TOP - (r.row + 1) * PICTURE_PX,
+      PICTURE_TOP - r.row * PICTURE_PX,
       s.tinted(tint),
       (r.len / cols) * span,
       span / rows,
@@ -518,39 +562,43 @@ function photo(k: Kit, s: Surfaces, d: number): void {
   }
 }
 
-/** The saucer poster: sheet, picture, band, caption, pins and the curled corner. */
+/** The saucer poster: sheet, picture, caption, pins and the curled corner. */
 const saucerPoster: PropRecipe = ({ k, kitAt, s }) => {
   const [h0, h1] = POSTER_H;
   const paper = s.tinted(PAPER_WHITE);
-  // The sheet and the band, both cut back under the curled corner.
-  const cut = (top: number): [number, number][] => [
-    [-POSTER_HALF, h0],
-    [POSTER_HALF - CURL, h0],
-    [POSTER_HALF, h0 + CURL],
-    [POSTER_HALF, top],
-    [-POSTER_HALF, top],
-  ];
-  k.extrude(cut(h1), 0, SHEET_D, paper);
-  k.extrude(cut(PICTURE_BOTTOM), SHEET_D, BAND_FACE, s.tinted(BAND_DARK));
+  // The sheet, cut back under the curled corner.
+  k.extrude(
+    [
+      [-POSTER_HALF, h0],
+      [POSTER_HALF - CURL, h0],
+      [POSTER_HALF, h0 + CURL],
+      [POSTER_HALF, h1],
+      [-POSTER_HALF, h1],
+    ],
+    0,
+    SHEET_D,
+    paper,
+  );
   photo(k, s, SHEET_D + DECAL_LIFT);
-  // The caption: the font's runs across the width, each pixel
-  // `CAPTION_STRETCH` times as tall as it is wide, as the original's
-  // condensed capitals are.
-  const caption = textRows(MARKS.poster);
-  const [ca0, ca1, ch0, ch1] = CAPTION_BOX;
-  const cpx = (ca1 - ca0) / (caption[0]?.length ?? 1);
-  const cph = cpx * CAPTION_STRETCH;
-  const ctop = (ch0 + ch1) / 2 + (caption.length * cph) / 2;
+  // The caption's two lines, each centred.
   const white = s.tinted(CAPTION_WHITE);
-  for (const r of pixelRuns(caption))
-    k.panel(
-      ca0 + r.col * cpx,
-      ca0 + (r.col + r.len) * cpx,
-      BAND_FACE + DECAL_LIFT,
-      ctop - (r.row + 1) * cph,
-      ctop - r.row * cph,
-      white,
-    );
+  const words = MARKS.poster.split(" ");
+  const lines = [words.slice(0, -1).join(" "), words.slice(-1).join(" ")];
+  lines.forEach((line, i) => {
+    const rows = textRows(line);
+    const left = -((rows[0]?.length ?? 0) * CAPTION.px) / 2;
+    const top = CAPTION.top - i * CAPTION.step;
+    const tall = CAPTION.px * CAPTION.stretch;
+    for (const r of pixelRuns(rows))
+      k.panel(
+        left + r.col * CAPTION.px,
+        left + (r.col + r.len) * CAPTION.px,
+        SHEET_D + 2 * DECAL_LIFT,
+        top - (r.row + 1) * tall,
+        top - r.row * tall,
+        white,
+      );
+  });
   // The pins: three at their corners, the lower right one above the flap
   // that has come loose under it.
   const metal = s.tinted(PIN_METAL);

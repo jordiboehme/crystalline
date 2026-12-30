@@ -107,33 +107,31 @@ describe("the rare props' models", () => {
   it("paints the saucer over the trees under a pale sky, with lights only under the disc", () => {
     // Mutation caught: the saucer below the tree line, or lights with no
     // disc above them.
-    expect(SAUCER_PICTURE).toHaveLength(26);
-    for (const r of SAUCER_PICTURE) expect(r).toHaveLength(24);
+    expect(SAUCER_PICTURE).toHaveLength(70);
+    for (const r of SAUCER_PICTURE) expect(r).toHaveLength(46);
     const rowsWith = (ch: string) =>
       SAUCER_PICTURE.flatMap((r, y) => (r.includes(ch) ? [y] : []));
     expect(rowsWith("u").length).toBeGreaterThan(0);
-    expect(Math.max(...rowsWith("u"), ...rowsWith("d"))).toBeLessThan(
-      Math.min(...rowsWith("t")),
-    );
+    // The tall tree stands beside the saucer, never behind or before it.
+    for (const row of SAUCER_PICTURE)
+      if (/[umd]/.test(row)) expect(row).toMatch(/^[to]*[sh]+[umdg]+[sh]+$/);
+    expect(Math.max(...rowsWith("u"), ...rowsWith("d"))).toBeLessThan(30);
     expect(
-      [...(SAUCER_PICTURE[SAUCER_PICTURE.length - 1] ?? "")].every(
-        (c) => c === "t",
-      ),
+      SAUCER_PICTURE.slice(-19).every((row) => /^t+\.*$/.test(row)),
+      "dark wood behind the caption",
     ).toBe(true);
     SAUCER_PICTURE.forEach((r, y) =>
       [...r].forEach((c, x) => {
         if (c !== "g") return;
         expect(
-          SAUCER_PICTURE.slice(0, y).some(
-            (up) => up[x] === "d" || up[x] === "u",
-          ),
+          SAUCER_PICTURE.slice(0, y).some((up) => /[umd]/.test(up[x] ?? "")),
           `${String(x)},${String(y)}`,
         ).toBe(true);
       }),
     );
   });
 
-  it("hangs the sheet from 1.1 to 2.0 m, the caption as the font's runs in the band under the picture, four pins and one curled corner", () => {
+  it("hangs the sheet from 1.1 to 2.0 m, the caption as the font's runs in two lines low on the picture, four pins and one curled corner", () => {
     // Mutation caught: the caption above the picture, a pin missing, or a
     // flat corner.
     const parts = recorded("saucer-poster", 0);
@@ -143,8 +141,11 @@ describe("the rare props' models", () => {
     const caption = parts.filter(
       (p) => p.tint?.join() === CAPTION_WHITE.join(),
     );
-    expect(caption).toHaveLength(pixelRuns(textRows(MARKS.poster)).length);
-    for (const p of caption) expect(span(local(p), 2).hi).toBeLessThan(1.36);
+    expect(caption).toHaveLength(
+      pixelRuns(textRows("I WANT TO")).length +
+        pixelRuns(textRows("BELIEVE")).length,
+    );
+    for (const p of caption) expect(span(local(p), 2).hi).toBeLessThan(1.37);
     expect(
       parts.filter((p) => p.tint?.join() === PIN_METAL.join()),
     ).toHaveLength(4);
