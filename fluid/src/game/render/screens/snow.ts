@@ -38,19 +38,16 @@ const PATTERNS: readonly number[] = Array.from(
   return n === DARK_GRAINS;
 });
 
-/** The dark runs of a row of four grains, by its bits: first grain, length. */
-const RUNS: readonly (readonly (readonly [number, number])[])[] = Array.from(
-  { length: 1 << SIDE },
-  (_, bits) => {
-    const runs: [number, number][] = [];
-    for (let i = 0; i < SIDE; i++) {
-      if (((bits >> i) & 1) === 0) continue;
-      const last = runs.at(-1);
-      if (last !== undefined && last[0] + last[1] === i) last[1]++;
-      else runs.push([i, 1]);
-    }
-    return runs;
-  },
+/** The bytes of an opaque `#rrggbb`, as image data holds them. */
+const bytesOf = (colour: string) =>
+  Uint8Array.of(
+    ...[1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)),
+    255,
+  );
+const DARK_BYTES = bytesOf(DARK);
+/** The two greys as whole pixels, in this machine's byte order. */
+const [PALE_PIXEL = 0, DARK_PIXEL = 0] = new Uint32Array(
+  Uint8Array.of(...bytesOf(PALE), ...DARK_BYTES).buffer,
 );
 
 /** The pattern of block `block` in picture `n`. */
@@ -61,26 +58,30 @@ function patternOf(block: number, n: number): number {
   return PATTERNS[((h ^ (h >>> 15)) >>> 0) % PATTERNS.length] ?? 0;
 }
 
-/** The dark grains of the rows of blocks from `from` up to `to`. */
-function grains(
-  ctx: CanvasRenderingContext2D,
-  n: number,
-  from: number,
-  to: number,
-): void {
-  ctx.fillStyle = DARK;
-  for (let by = from; by < to; by++)
+/** The grain is painted here and put on the canvas whole; made on first use. */
+let sheet: { image: ImageData; pixels: Uint32Array } | undefined;
+
+/** The grain of picture `n`, over the whole canvas in one call. */
+function grains(ctx: CanvasRenderingContext2D, n: number): Uint32Array {
+  if (sheet === undefined) {
+    const image = ctx.createImageData(LAYER_SIZE, LAYER_SIZE);
+    sheet = { image, pixels: new Uint32Array(image.data.buffer) };
+  }
+  const { image, pixels } = sheet;
+  for (let by = 0; by < BLOCKS; by++)
     for (let bx = 0; bx < BLOCKS; bx++) {
       const bits = patternOf(by * BLOCKS + bx, n);
-      for (let row = 0; row < SIDE; row++)
-        for (const [first, length] of RUNS[(bits >> (row * SIDE)) & 15] ?? [])
-          ctx.fillRect(
-            GRAIN * (bx * SIDE + first),
-            GRAIN * (by * SIDE + row),
-            GRAIN * length,
-            GRAIN,
-          );
+      for (let i = 0; i < SIDE * SIDE; i++) {
+        const x = GRAIN * (bx * SIDE + (i % SIDE));
+        const y = GRAIN * (by * SIDE + Math.floor(i / SIDE));
+        const pixel = ((bits >> i) & 1) === 1 ? DARK_PIXEL : PALE_PIXEL;
+        for (let row = y; row < y + GRAIN; row++)
+          for (let col = x; col < x + GRAIN; col++)
+            pixels[row * LAYER_SIZE + col] = pixel;
+      }
     }
+  ctx.putImageData(image, 0, 0);
+  return pixels;
 }
 
 /** The band: pixels a second it wanders down, and its half height. */
@@ -117,14 +118,15 @@ const HEAVY = 0.8;
 /** The dark rim round the letters: how far out it is laid, and how dark. */
 const RIM = 5;
 const RIM_ALPHA = 0.42;
-/** The rows of blocks the letters stand in, for the grain laid over them. */
-const LINE_ROWS = [BLOCKS / 2 - 3, BLOCKS / 2 + 3] as const;
+/** The rows of pixels the letters stand in, for the grain laid over them. */
+const LINE_TOP = LAYER_SIZE / 2 - 24;
+const LINE_TALL = 48;
 
 /**
  * The line in one row across the middle: a soft dark rim, the pale letters,
- * and the same grain over them again at half its strength.
+ * and the same grain, `grain`, over them again at half its strength.
  */
-function line(ctx: CanvasRenderingContext2D, n: number): void {
+function line(ctx: CanvasRenderingContext2D, grain: Uint32Array): void {
   ctx.save();
   ctx.translate(LAYER_SIZE / 2, LAYER_SIZE / 2 + 0.36 * LETTER);
   ctx.scale(NARROW, 1);
@@ -143,9 +145,14 @@ function line(ctx: CanvasRenderingContext2D, n: number): void {
   ctx.fillStyle = "#ffffff";
   for (const x of [-HEAVY, 0, HEAVY]) write(x, 0);
   ctx.restore();
-  ctx.globalAlpha = 0.5;
-  grains(ctx, n, ...LINE_ROWS);
-  ctx.globalAlpha = 1;
+  const strip = ctx.getImageData(0, LINE_TOP, LAYER_SIZE, LINE_TALL);
+  const first = LINE_TOP * LAYER_SIZE;
+  for (let i = 0; i < LAYER_SIZE * LINE_TALL; i++) {
+    if (grain[first + i] !== DARK_PIXEL) continue;
+    for (let c = 4 * i; c < 4 * i + 3; c++)
+      strip.data[c] = ((strip.data[c] ?? 0) + (DARK_BYTES[c % 4] ?? 0)) / 2;
+  }
+  ctx.putImageData(strip, 0, LINE_TOP);
 }
 
 /** Draws the snow at `t` seconds, with the line in it while `state.line`. */
@@ -157,9 +164,7 @@ export function snow(
   // A hair is added, as where the renderer counts the pictures.
   const fps = SCREEN_FPS.snow;
   const n = Math.floor(t * fps + 1e-6);
-  ctx.fillStyle = PALE;
-  ctx.fillRect(0, 0, LAYER_SIZE, LAYER_SIZE);
-  grains(ctx, n, 0, BLOCKS);
-  if (state.line) line(ctx, n);
+  const grain = grains(ctx, n);
+  if (state.line) line(ctx, grain);
   band(ctx, n / fps);
 }

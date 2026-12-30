@@ -3,7 +3,10 @@
  * glass, whose size its model names (`DEFRAG_PANE`, `SNOW_PANE`).
  */
 
+import { transformPoint, type Mat4, type Vec3 } from "../../gl/math";
+import { CELL } from "../../world/units";
 import type { RoomSpec } from "../../world/types";
+import { DECAL_LIFT, frameAt } from "../kit";
 import { SNOW_PANE } from "../models/heroes/screen";
 import { DEFRAG_PANE } from "../models/props/rare";
 import { screenCarriers, type ScreenCarrier } from "./carriers";
@@ -46,4 +49,56 @@ function paneOf(id: ScreenId): ScreenPane {
  */
 export function roomScreens(room: RoomSpec): RoomScreen[] {
   return screenCarriers(room).map((c) => ({ ...c, pane: paneOf(c.id) }));
+}
+
+/** A screen's picture in the room: its corners in metres, and where it faces. */
+export interface Glass {
+  corners: readonly Vec3[];
+  out: Vec3;
+}
+
+/** Where the picture of a screen is, as `buildRoomMesh` lays it. */
+export function glassOf({ x, y, turn, pane }: RoomScreen): Glass {
+  const f = frameAt([x * CELL, 0, y * CELL], turn);
+  const d = pane.d + DECAL_LIFT;
+  const at = (a: number, h: number): Vec3 => [
+    f.origin[0] + a * f.along[0] + d * f.inward[0],
+    f.origin[1] + h,
+    f.origin[2] + a * f.along[2] + d * f.inward[2],
+  ];
+  return {
+    corners: [
+      at(pane.a0, pane.h0),
+      at(pane.a1, pane.h0),
+      at(pane.a1, pane.h1),
+      at(pane.a0, pane.h1),
+    ],
+    out: f.inward,
+  };
+}
+
+/**
+ * Whether any of `glass` may be in the picture of a camera at `eye` with this
+ * `viewProjection`: false from behind it, and when all its corners are beyond
+ * one side of the view. What stands in between is not looked at, so a screen
+ * behind a wall of its own room counts as in view.
+ */
+export function inView(
+  { corners, out }: Glass,
+  eye: Vec3,
+  viewProjection: Mat4,
+): boolean {
+  const [c] = corners;
+  if (c === undefined) return false;
+  const before = [0, 1, 2].reduce(
+    (sum, i) => sum + ((eye[i] ?? 0) - (c[i] ?? 0)) * (out[i] ?? 0),
+    0,
+  );
+  if (before <= 0) return false;
+  const clip = corners.map((p) => transformPoint(viewProjection, p));
+  return ![0, 1, 2].some(
+    (i) =>
+      clip.every((p) => (p[i] ?? 0) > p[3]) ||
+      clip.every((p) => (p[i] ?? 0) < -p[3]),
+  );
 }

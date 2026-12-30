@@ -111,6 +111,21 @@ describe("the snow", () => {
     expect(Math.abs(c! - b! - (b! - a!))).toBeLessThan(2);
   });
 
+  it("hands its grain over as one picture, with few calls", () => {
+    // Mutation caught: a call for every grain, about 4,600 a picture and
+    // twelve pictures a second.
+    for (const [state, most] of [
+      [NO_SCREEN_STATE, 10],
+      [LINE, 40],
+    ] as const) {
+      const { ctx, calls } = recordingContext();
+      snow(ctx, 1, state);
+      expect(calls.filter(([name]) => name !== "set").length).toBeLessThan(
+        most,
+      );
+    }
+  });
+
   it("draws the same picture for the whole of its twelfth of a second", () => {
     const calls = (t: number) => {
       const r = recordingContext();

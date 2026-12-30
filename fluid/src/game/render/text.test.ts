@@ -107,12 +107,15 @@ describe("screenPainter", () => {
     const row = LAYER_SIZE * 4;
     const data = new Uint8ClampedArray(row * LAYER_SIZE);
     const { ctx } = recordingContext();
+    const read: number[][] = [];
     const canvas = new Proxy(ctx, {
       get: (target, name): unknown =>
         name === "getImageData"
           ? (_x: number, _y: number, w: number, h: number) => {
-              expect([w, h]).toEqual([LAYER_SIZE, LAYER_SIZE]);
-              return { data };
+              // A copy, as a canvas answers: a picture may read and change
+              // a part of itself before the painter reads the whole.
+              read.push([w, h]);
+              return { data: data.slice(0, 4 * w * h) };
             }
           : Reflect.get(target, name),
     });
@@ -129,6 +132,7 @@ describe("screenPainter", () => {
     const second = paint("snow", 1, { line: true });
     expect(second === first).toBe(true);
     expect(new Set(second)).toEqual(new Set([200]));
+    expect(read.at(-1)).toEqual([LAYER_SIZE, LAYER_SIZE]);
     expect(made).toHaveBeenCalledTimes(1);
   });
 });

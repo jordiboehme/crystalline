@@ -9,7 +9,8 @@
  * smoothing, and `fillText` paints the box its letters stand in, which is
  * more than the letters, so a limit held here is held on the screen too. It
  * reads the font's size, the alignment and the baseline, and throws at one it
- * does not know.
+ * does not know. Both contexts know a picture handed over as pixels
+ * (`putImageData`) and pixels read back.
  */
 
 import { SIDE, type Ctx } from "./brush";
@@ -17,17 +18,43 @@ import { SIDE, type Ctx } from "./brush";
 /** What was called on a context, in order, with what it was set to. */
 export type Calls = unknown[][];
 
-/** A context that only keeps a list of its calls and its settings. */
+/** Empty pixels, as a canvas makes them; jsdom has no `ImageData`. */
+const blankImage = (width: number, height: number) =>
+  ({
+    width,
+    height,
+    data: new Uint8ClampedArray(4 * width * height),
+  }) as ImageData;
+
+/** A number that stands for a picture's pixels in a list of calls. */
+const digest = (data: Uint8ClampedArray) =>
+  data.reduce((h, v) => Math.imul(h ^ v, 0x01000193), 0x811c9dc5);
+
+/**
+ * A context that only keeps a list of its calls and its settings. A picture
+ * put on it is written down as the digest of its pixels, and making an empty
+ * one is not, since that draws nothing. Pixels read back are empty.
+ */
 export function recordingContext(): { ctx: Ctx; calls: Calls } {
   const calls: Calls = [];
+  const image: Partial<Record<string | symbol, unknown>> = {
+    createImageData: blankImage,
+    getImageData: (x: number, y: number, w: number, h: number) => {
+      calls.push(["getImageData", x, y, w, h]);
+      return blankImage(w, h);
+    },
+    putImageData: ({ data }: ImageData, x: number, y: number) => {
+      calls.push(["putImageData", digest(data), x, y]);
+    },
+  };
   const ctx = new Proxy(
     {},
     {
-      get:
-        (_, name) =>
-        (...args: unknown[]) => {
+      get: (_, name) =>
+        image[name] ??
+        ((...args: unknown[]) => {
           calls.push([name, ...args]);
-        },
+        }),
       set: (_, name, value) => {
         calls.push(["set", name, value]);
         return true;
@@ -192,6 +219,34 @@ export function paintingContext(
       }
     },
     fill: () => paint(path),
+    // Pixels go past the matrix and the alpha, as on a real canvas.
+    createImageData: blankImage,
+    getImageData: (x: number, y: number, w: number, h: number) => {
+      const image = blankImage(w, h);
+      for (let i = 0; i < w * h; i++) {
+        const col = Math.floor((x + (i % w)) / step);
+        const row = Math.floor((y + Math.floor(i / w)) / step);
+        const at = 3 * (row * n + col);
+        image.data.set(pixels.subarray(at, at + 3), 4 * i);
+        image.data[4 * i + 3] = 255;
+      }
+      return image;
+    },
+    putImageData: (
+      { data, width, height }: ImageData,
+      x: number,
+      y: number,
+    ) => {
+      for (let row = 0; row < n; row++)
+        for (let col = 0; col < n; col++) {
+          const u = Math.floor((col + 0.5) * step) - x;
+          const v = Math.floor((row + 0.5) * step) - y;
+          if (u < 0 || v < 0 || u >= width || v >= height) continue;
+          const from = 4 * (v * width + u);
+          if (data[from + 3] !== 255) throw new Error("a see-through pixel");
+          pixels.set(data.subarray(from, from + 3), 3 * (row * n + col));
+        }
+    },
   };
   const ctx = new Proxy(state, {
     get: (s, name) => {

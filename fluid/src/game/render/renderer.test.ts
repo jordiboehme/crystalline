@@ -15,7 +15,7 @@ import { BLINK_CHANNELS, BLINK_LOW } from "./blink";
 import { FLASH_TINT } from "./flash";
 import { layerPlan } from "./layers";
 import { stillAt } from "./outside";
-import { createRenderer } from "./renderer";
+import { createRenderer, type Camera } from "./renderer";
 import { NO_SCREEN_STATE, screenStillAt, type ScreenState } from "./screens";
 import { contactShadows } from "./shadows";
 
@@ -384,15 +384,30 @@ describe("the view behind the escape hatch", () => {
 });
 
 describe("the live screens", () => {
-  /** The gallery's room with the screens of `ids` in it and no other. */
+  /**
+   * The gallery's room with the screens of `ids` in it and no other, side by
+   * side and facing north.
+   */
   const roomWith = (...ids: ("defrag" | "snow")[]): RoomSpec => {
     const room = galleryRoom();
     return {
       ...room,
-      props: ids.includes("defrag") ? room.props : [],
-      heroes: ids.includes("snow") ? hall.heroes : [],
+      props: ids.includes("defrag")
+        ? room.props
+            .filter((p) => p.kind === "designer-tower" && p.variant === 1)
+            .map((p) => ({ ...p, x: 10, y: 10, turn: 0 }))
+        : [],
+      heroes: ids.includes("snow")
+        ? hall.heroes
+            .filter((h) => h.kind === "snow-screen")
+            .map((h) => ({ ...h, x: 11, y: 10, turn: 0 }))
+        : [],
     };
   };
+  /** 3 m in front of both, looking at them. */
+  const BEFORE: Camera = { eye: [21, 1.6, 17], yaw: Math.PI, pitch: 0 };
+  /** The same place, looking the other way. */
+  const AWAY: Camera = { ...BEFORE, yaw: 0 };
 
   /** A renderer in `room` that writes down which layers get new pixels. */
   const watching = (room: RoomSpec) => {
@@ -415,12 +430,16 @@ describe("the live screens", () => {
     live.asked.length = 0;
     const draw = (
       seconds: number,
-      { still = false, line = false }: { still?: boolean; line?: boolean } = {},
+      {
+        still = false,
+        line = false,
+        camera = BEFORE,
+      }: { still?: boolean; line?: boolean; camera?: Camera } = {},
     ) => {
       const before = live.asked.length;
       const screen: ScreenState = { line };
       renderer.draw(
-        { eye: [2, 1.6, 2], yaw: 0, pitch: 0 },
+        camera,
         new Float32Array(room.lights.length),
         seconds,
         new Map(),
@@ -475,6 +494,59 @@ describe("the live screens", () => {
       { ...at, line: true },
     ]);
     expect(draw(3, { still: true })).toEqual([{ ...at, line: false }]);
+  });
+
+  it.each([
+    ["behind the player", AWAY],
+    ["left of the view", { ...BEFORE, yaw: Math.PI - 1.6 }],
+    ["right of the view", { ...BEFORE, yaw: Math.PI + 1.6 }],
+    ["under the view", { ...BEFORE, pitch: 1.4 }],
+    ["over the view", { ...BEFORE, pitch: -1.5 }],
+    ["seen from the back", { eye: [21, 1.6, 23], yaw: 0, pitch: 0 }],
+  ] as [string, Camera][])("are not painted while %s", (_, camera) => {
+    // Mutation caught: a set that paints for nobody, twelve times a second.
+    const { draw, layers } = watching(roomWith("defrag", "snow"));
+    for (let i = 0; i < 60; i++) draw(i / 60, { camera, line: i > 30 });
+    expect(live.asked).toEqual([]);
+    expect(layers).toEqual([]);
+  });
+
+  it("show the picture that is due in the first frame in view", () => {
+    // Mutation caught: the old picture for up to a quarter of a second after
+    // the player turned round, or for good while it holds still.
+    for (const still of [false, true]) {
+      const { draw } = watching(roomWith("snow"));
+      draw(1, { still });
+      for (let i = 0; i < 60; i++)
+        draw(1 + i / 60, { still, line: true, camera: AWAY });
+      expect(live.asked).toHaveLength(1);
+      const t = still ? screenStillAt("snow") : 2;
+      expect(draw(2.01, { still, line: true })).toEqual([
+        { id: "snow", t, line: true },
+      ]);
+    }
+  });
+
+  it("are not painted again for a look away within one picture", () => {
+    const { draw } = watching(roomWith("snow"));
+    draw(1);
+    draw(1.01, { camera: AWAY });
+    expect(draw(1.02)).toEqual([]);
+  });
+
+  it("are painted each by its own place, and with a corner in view", () => {
+    // Mutation caught: one answer for every screen, or a glass that counts
+    // only while its middle is in view.
+    const { draw } = watching(roomWith("defrag", "snow"));
+    const ids = (yaw: number) => {
+      const asked = draw(yaw * 100, { camera: { ...BEFORE, yaw } });
+      return asked.map((a) => a.id);
+    };
+    expect(ids(Math.PI)).toEqual(["defrag", "snow"]);
+    // Half the view is 48 degrees wide; east of south is a larger yaw.
+    const seen = Array.from({ length: 40 }, (_, i) => ids(Math.PI + i / 20));
+    expect(seen).toContainEqual(["snow"]);
+    expect(seen.at(-1)).toEqual([]);
   });
 
   it("show the line at once, between two pictures", () => {
