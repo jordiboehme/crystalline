@@ -129,6 +129,8 @@ describe("the chrome heroes", () => {
     for (const [d, h] of [
       [5.6, 12.8],
       [5.6, 14],
+      [8.5, 12.45],
+      [8.9, 12.6],
       [6.5, 15.2],
       [7.5, 13.2],
       [7.5, 17],
@@ -174,6 +176,50 @@ describe("the chrome heroes", () => {
         expect(held, `piston ${i}, h ${end[2]}`).toBe(true);
       }
     });
+  });
+
+  it("keep the thigh's rear piston clear of the bar beside it", () => {
+    // Mutation caught: two faces that look the same way 2 mm apart, which
+    // flicker from across a hall.
+    const thigh = partsOf("steel-skeleton")
+      .map(local)
+      .filter((pts) => {
+        const hs = pts.map((q) => q[2]);
+        return (
+          pts.length > 0 &&
+          middle(pts, 0) > 0.05 &&
+          middle(pts, 0) < 0.2 &&
+          Math.min(...hs) > 0.5 &&
+          Math.max(...hs) < 0.95
+        );
+      })
+      .flatMap((pts, part) =>
+        facesOf(pts).map((f) => {
+          const n = cross(sub(f[1], f[0]), sub(f[2], f[0]));
+          const long = Math.hypot(...n) || 1;
+          return { part, f, n: n.map((v) => v / long) as unknown as V3 };
+        }),
+      );
+    expect(thigh.length).toBeGreaterThan(30);
+    // Points spread over a face, as shares of the way along two of its sides.
+    const steps = Array.from({ length: 13 }, (_, i) => i / 12);
+    const GRID = steps.flatMap((i) =>
+      steps.filter((j) => i + j <= 1).map((j) => [i, j] as const),
+    );
+    for (const x of thigh)
+      for (const y of thigh) {
+        if (x.part === y.part || dot(x.n, y.n) < 0.99) continue;
+        const [a, b, c] = x.f;
+        for (const [i, j] of GRID) {
+          const q = ([0, 1, 2] as const).map(
+            (v) => a[v] + (b[v] - a[v]) * i + (c[v] - a[v]) * j,
+          ) as unknown as V3;
+          const gap = sub(q, closestOnTriangle(q, ...y.f));
+          const far = Math.hypot(...gap);
+          if (far < 1e-6 || Math.abs(dot(gap, y.n)) < 0.98 * far) continue;
+          expect(far, q.join()).toBeGreaterThan(0.003);
+        }
+      }
   });
 
   it("bare two rows of eight teeth with gaps between them", () => {

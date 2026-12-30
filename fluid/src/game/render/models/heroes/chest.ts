@@ -700,7 +700,8 @@ function crateLid(kitAt: KitAt, s: Surfaces, top: number): void {
   for (const e of [-1, 1]) {
     const [a0, a1] = [e * 0.65, e * 0.75];
     k.bevelBox(a0, a1, -L.hd, L.hd, L.h1, top - 0.003, 0.005, pine(1.16));
-    k.box(a0, a1, -L.hd + 0.01, L.hd - 0.01, C.rim, h0 + 0.004, pine(0.7));
+    // Shorter than the underboard, whose edge they would share for 4 mm.
+    k.box(a0, a1, -L.hd + 0.014, L.hd - 0.014, C.rim, h0 + 0.004, pine(0.7));
     for (let i = 0; i < n; i++) {
       const d = -L.hd + (i + 0.5) * step;
       const a = e * 0.7 + (i % 2 === 0 ? 0.02 : -0.02);

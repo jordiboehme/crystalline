@@ -736,11 +736,12 @@ function skull(k: Kit, kitAt: KitAt, s: Surfaces, c: Chrome): void {
       // brow: no way to see from one socket out through the other.
       m.quad(
         [0.05, 5.3, 11.8],
-        [0.05, 10.05, 13],
-        [0.05, 9.55, 17.4],
-        [0.05, 5.3, 23],
+        [0.05, 9.7, 11.8],
+        [0.05, 9.7, 16.6],
+        [0.05, 5.3, 16.6],
         c.joint,
       );
+      m.tri([0.05, 5.3, 16.6], [0.05, 9.7, 16.6], [0.05, 5.3, 23.6], c.joint);
       // The works behind the temple: a short drum out of the skull.
       m.bar([6, -3, 18], [8.25, -3, 18], 2.3, { caps: "end" });
       m.disc([8.6, -3, 18], [1, 0, 0], 1.5, 6, c.joint);
@@ -976,8 +977,8 @@ function legs(k: Kit, kitAt: KitAt, c: Chrome): void {
       0.6,
     );
     m.piston(
-      plus(hip, [0.0, -0.035, -0.02]),
-      plus(knee, [0, -0.035, 0.03]),
+      plus(hip, [0.0, -0.038, -0.02]),
+      plus(knee, [0, -0.038, 0.03]),
       0.018,
       0.6,
     );

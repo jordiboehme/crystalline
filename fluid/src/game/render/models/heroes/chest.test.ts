@@ -143,7 +143,8 @@ describe("the gold chest", () => {
 
   it("sets the stencil in three climbing lines, the number on the middle one", () => {
     // Mutation caught: the lines in another order, the number on a line of
-    // its own, the lines level, or the font's narrow N back in the stencil.
+    // its own, the lines level, the font's narrow N back in the stencil, or a
+    // letter after the first N wrong or gone.
     const { climb, lines } = stencilLines();
     expect(climb).toBeGreaterThan(0.05);
     expect(climb).toBeLessThan(0.2);
@@ -154,17 +155,60 @@ describe("the gold chest", () => {
     expect(middle.map((r) => r.slice(-(number[0]?.length ?? 0)))).toEqual(
       number,
     );
-    // The marks up to their first N, which is the stencil's own.
-    const upToN = (mark: string) => textRows(mark.slice(0, mark.indexOf("N")));
-    for (const [line, mark] of [
-      [middle, MARKS.crateOwner],
-      [last, MARKS.crateWarning],
-    ] as const) {
-      const head = upToN(mark);
-      const at = head[0]?.length ?? 0;
-      expect(line.map((r) => r.slice(0, at))).toEqual(head);
-      expect(line.map((r) => r.slice(at + 1, at + 5))).toEqual(WIDE_N);
+    // A mark letter by letter, every N of it the stencil's own.
+    const whole = (mark: string) => {
+      const letters = [...mark].map((c) => (c === "N" ? WIDE_N : textRows(c)));
+      return trimmed(
+        WIDE_N.map((_, y) => letters.map((l) => l[y] ?? "").join(".")),
+      );
+    };
+    const owner = whole(MARKS.crateOwner);
+    expect(middle.map((r) => r.slice(0, owner[0]?.length))).toEqual(owner);
+    // Between the two marks there is nothing.
+    const gap = middle.map((r) =>
+      r.slice(owner[0]?.length, -(number[0]?.length ?? 0)),
+    );
+    expect(gap.join("")).toMatch(/^\.+$/);
+    expect(last).toEqual(whole(MARKS.crateWarning));
+  });
+
+  it("flares a ribbed cornice under the lid and runs finials round it", () => {
+    // Mutation caught: the ribs or the finials gone from a side, ribs that
+    // stand straight or lean in, or finials sunk into the lid.
+    const pieces = partsOf("gold-chest", 0)
+      .filter((p) => p.method === "extrude")
+      .map((p) => ({ pts: local([p]), box: boxOfParts([p]) }));
+    const between = (lo: number, hi: number) =>
+      pieces.filter(
+        ({ box }) =>
+          Math.abs(box.h[0] - lo) < 0.002 && Math.abs(box.h[1] - hi) < 0.002,
+      );
+    const wide = ([lo, hi]: readonly [number, number]) => hi - lo;
+    const ribs = between(0.631, 0.7);
+    expect(ribs).toHaveLength(56);
+    for (const { pts, box } of ribs) {
+      // A rib is deeper than it is wide: it flares out along `out`.
+      const out = wide(box.d) > wide(box.a) ? 1 : 0;
+      const reach = (part: readonly V3[]) =>
+        Math.max(...part.map((q) => Math.abs(q[out])));
+      expect(
+        reach(pts.filter((q) => q[2] > 0.69)) -
+          reach(pts.filter((q) => q[2] < 0.64)),
+      ).toBeGreaterThan(0.08);
     }
+    const finials = between(0.72, 0.79);
+    expect(finials).toHaveLength(28);
+    for (const [k, count] of [
+      ["d", 9],
+      ["a", 5],
+    ] as const)
+      for (const side of [-1, 1])
+        expect(
+          finials.filter(
+            ({ box }) => wide(box[k]) < 0.01 && box[k][0] * side > 0,
+          ),
+          `${k} ${String(side)}`,
+        ).toHaveLength(count);
   });
 
   it("holds each pole in a ring on every post it passes, high on the body", () => {
@@ -216,6 +260,25 @@ describe("the gold chest", () => {
       expect(turnOf(p)).toBeLessThan(0.15);
     }
     for (const p of walls) expect(turnOf(p)).toBeCloseTo(0, 6);
+    // The cleats under it end short of the underboard's edge: 4 mm of the two
+    // are at one height, where a shared edge would flicker.
+    const [l, r] = local(lid.slice(0, 1));
+    const turn = Math.atan(((r?.[1] ?? 0) - (l?.[1] ?? 0)) / 1.69);
+    const deep = (p: Part) =>
+      Math.max(
+        ...local([p]).map(([a, d]) => d * Math.cos(turn) - a * Math.sin(turn)),
+      );
+    const boxes = partsOf("gold-chest", 1).filter((p) => p.method === "box");
+    const heights = (lo: number, hi: number) =>
+      boxes.filter((p) => {
+        const { h } = boxOfParts([p]);
+        return Math.abs(h[0] - lo) < 1e-4 && Math.abs(h[1] - hi) < 1e-4;
+      });
+    const [under] = heights(1.198, 1.21);
+    const cleats = heights(1.17, 1.202);
+    expect(cleats).toHaveLength(2);
+    for (const p of cleats)
+      expect(deep(under!) - deep(p)).toBeGreaterThan(0.003);
   });
 
   it("keeps the strips of light apart from each other", () => {

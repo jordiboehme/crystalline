@@ -429,8 +429,8 @@ export function defrag(ctx: Ctx, t: number): void {
   ctx.fillStyle = WHITE;
   ctx.fillRect(x0, 12 * CELL_H + 1, x - x0, CELL_H - 3);
   const clock = `00:${two(Math.floor(seconds / 60))}:${two(seconds % 60)}`;
-  write(ctx, `${words.elapsed} ${clock}`, 1.5, 13, WHITE);
-  write(ctx, words.task, 1.5, 14, WHITE);
+  write(ctx, `${words.elapsed} ${clock}`, 1, 13, WHITE);
+  write(ctx, words.task, 1, 14, WHITE);
 
   // The right box: what the blocks mean.
   frame(ctx, words.legend, 20, 20);

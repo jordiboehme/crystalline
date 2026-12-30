@@ -223,6 +223,21 @@ describe("the block map's picture", () => {
     expect(text).toMatch(/00:0\d:\d\d/);
   });
 
+  it("starts every row of the left box in one column", () => {
+    // Mutation caught: the lower rows set half a letter further in.
+    const { ctx, calls } = recordingContext();
+    defrag(ctx, screenStillAt("defrag"));
+    const first = (row: number) =>
+      Math.min(
+        ...calls.flatMap(([name, , x, y]) =>
+          name === "fillText" && Math.floor((y as number) / 16) === row
+            ? [x as number]
+            : [],
+        ),
+      );
+    expect([13, 14].map(first)).toEqual([first(11), first(11)]);
+  });
+
   it("keeps the place and the share apart, at the end of a pass too", () => {
     // Mutation caught: the full share set right behind the longest number.
     for (const pass of [0, 1, 2])

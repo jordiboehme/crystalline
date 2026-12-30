@@ -234,8 +234,6 @@ const READABLE = new Set([
   "ARMY INTEL",
   "9906753",
   "DO NOT OPEN!",
-  // The one letter that stencil draws in a shape of its own.
-  "N",
   // The block map screen's words and its two capital letters ("B" is
   // above); its small "r" is a lone lower-case letter (0.43.0).
   "Disk Map",

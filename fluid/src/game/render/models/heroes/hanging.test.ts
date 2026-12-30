@@ -176,6 +176,30 @@ describe("the hanging figure", () => {
     expect(b).toBeLessThan(0.5);
   });
 
+  it("lays the core on the ball as a lens, seen from the side too", () => {
+    // Mutation caught: a core so wide that its lower edge stands 4 cm out of
+    // the ball and it reads as a stub from the side, or a front so close to
+    // the ball that it flickers from afar.
+    const ball = EYES[0]?.points ?? [];
+    const mid = ([0, 1, 2] as const).map(
+      (i) =>
+        (Math.min(...ball.map((p) => p[i])) +
+          Math.max(...ball.map((p) => p[i]))) /
+        2,
+    ) as unknown as V3;
+    const off = (p: V3) => Math.hypot(...sub(p, mid));
+    const radius = Math.max(...ball.map(off));
+    const core = CORES.flatMap((p) => p.points.map((q): V3 => [...q]));
+    const furthest = Math.max(...core.map(off));
+    expect(furthest).toBeGreaterThan(radius + 0.01);
+    expect(furthest).toBeLessThan(radius + 0.03);
+    // Its rim is in the ball, so no gap shows behind it.
+    expect(Math.min(...core.map(off))).toBeLessThan(radius);
+    // Still wide enough to be the eye's bright spot from the aisle.
+    const wide = Math.max(...core.map((p) => Math.abs(p[0])));
+    expect(wide).toBeGreaterThan(0.035);
+  });
+
   it("carries no other light as low as the eye", () => {
     const eye = Math.max(...(EYES[0]?.points ?? []).map((p) => p[1]));
     const others = PARTS.filter(

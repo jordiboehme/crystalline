@@ -387,8 +387,11 @@ const FACE_DEEP = 0.15;
 const EYE_DEG = 7;
 /** The eye's radius. */
 const EYE_R = 0.09;
-/** The radius of its bright core. */
-const EYE_CORE = 0.055;
+/**
+ * The radius of its bright core: no wider, or its lower edge stands so far
+ * out of the ball that the core is a stub from the side.
+ */
+const EYE_CORE = 0.042;
 
 /** The head, its face, its eye and the works in its open side. */
 function head(pen: Pen, c: P2): void {
@@ -560,15 +563,7 @@ function head(pen: Pen, c: P2): void {
   k.lathe(0, seat[0], ball, 12, s.blink(EYE_YELLOW, 0));
   // Its core does not breathe, so the eye is the brightest spot at its
   // dimmest too: a round lens that starts inside the ball and ends in front.
-  barrel.cylinderAlong(
-    0.04,
-    EYE_R + DECAL_LIFT,
-    0,
-    0,
-    EYE_CORE,
-    14,
-    s.signal(CORE_YELLOW),
-  );
+  barrel.cylinderAlong(0.04, 0.097, 0, 0, EYE_CORE, 14, s.signal(CORE_YELLOW));
 
   // The works in the open side: a pale plate and the hub's gear.
   both((side) => {
