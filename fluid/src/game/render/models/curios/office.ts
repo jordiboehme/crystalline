@@ -62,7 +62,7 @@ import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import { yawed, type Surfaces } from "../common";
+import { yawed, type KitAt, type Surfaces } from "../common";
 import { MARK_PROUD, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
@@ -693,6 +693,12 @@ export const COVER_PRINT: Rgb = [0.06, 0.06, 0.07];
 /** The field rules and the stamp box: a grey print. */
 export const COVER_RULE: Rgb = [0.38, 0.38, 0.4];
 
+/** The words before the rules: a grey, too small to read. */
+const COVER_WORD: Rgb = [0.24, 0.24, 0.26];
+
+/** The edges of the sheets in a stack: a shadow between two of them. */
+const STACK_EDGE: Rgb = [0.68, 0.68, 0.65];
+
 /**
  * The cover sheet's layout, in metres, its centre at the origin and its
  * top edge towards `-d`: the sheet's size, the print's thickness, the
@@ -713,7 +719,29 @@ export const COVER = {
     a1: 0.094,
     d: [-0.012, 0.004, 0.02, 0.036, 0.052, 0.068],
   },
-  rule: 0.0008,
+  /**
+   * The words before each field rule, as `[a0, a1]` in the order of
+   * `fields.d`: the first starts the line, a second one its right half.
+   */
+  words: [
+    [[-0.09, -0.064]],
+    [
+      [-0.09, -0.071],
+      [0.004, 0.027],
+    ],
+    [
+      [-0.09, -0.066],
+      [0.004, 0.02],
+    ],
+    [
+      [-0.09, -0.074],
+      [0.004, 0.032],
+    ],
+    [[-0.09, -0.058]],
+    [],
+  ],
+  word: 0.0042,
+  rule: 0.0018,
   stamp: [0.03, 0.09, 0.085, 0.12],
 } as const;
 
@@ -737,7 +765,14 @@ export const SHEET_TURNS: readonly (readonly (readonly [
 ];
 
 /** One cover sheet with `k`, its underside at `h0`, its print up to `top`. */
-function coverSheet(k: Kit, s: Surfaces, h0: number, top: number): void {
+function coverSheet(
+  k: Kit,
+  kitAt: KitAt,
+  turn: number,
+  s: Surfaces,
+  h0: number,
+  top: number,
+): void {
   const c = COVER;
   const paper = top - c.print;
   k.box(
@@ -749,14 +784,24 @@ function coverSheet(k: Kit, s: Surfaces, h0: number, top: number): void {
     paper,
     s.tinted(COVER_PAPER),
   );
-  const print = slab(k, paper, top, s.tinted(COVER_PRINT));
+  const print = leaf(kitAt, top, facetTint(s, COVER_PRINT), turn);
   flatText(MARKS.reportTitle, c.title, print);
   const datePx = flatText(MARKS.reportDate, c.date, print);
   // The rule after the date word, along its foot, and the field rules.
-  const rule = slab(k, paper, top, s.tinted(COVER_RULE));
+  const rule = leaf(kitAt, top, facetTint(s, COVER_RULE), turn);
   const foot = (c.date[2] + c.date[3]) / 2 + (5 * datePx) / 2;
   rule(c.dateRule[0], c.dateRule[1], foot - c.rule, foot);
-  for (const d of c.fields.d) rule(c.fields.a0, c.fields.a1, d - c.rule, d);
+  const word = leaf(kitAt, top, facetTint(s, COVER_WORD), turn);
+  c.fields.d.forEach((d, i) => {
+    // A rule from each word's end to the next word or the line's end.
+    const words = c.words[i] ?? [];
+    if (words.length === 0) rule(c.fields.a0, c.fields.a1, d - c.rule, d);
+    words.forEach(([a0, a1], j) => {
+      word(a0, a1, d - c.word, d);
+      const end = words[j + 1]?.[0] ?? c.fields.a1 + 0.003;
+      rule(a1 + 0.002, end - 0.003, d - c.rule, d);
+    });
+  });
   // The stamp box: four thin strips round an empty field.
   const [a0, a1, d0, d1] = c.stamp;
   const t = c.rule;
@@ -767,7 +812,7 @@ function coverSheet(k: Kit, s: Surfaces, h0: number, top: number): void {
 }
 
 /** The report sheets: a cover sheet alone (v0) or on a stack (v1, v2). */
-const reportSheets: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
+const reportSheets: CurioRecipe = ({ kitAt, s, kind, variant }) => {
   const { top } = curioHalf(kind, variant);
   const blocks = SHEET_TURNS[variant];
   if (blocks === undefined)
@@ -776,24 +821,19 @@ const reportSheets: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   let h = 0;
   let turn = 0;
   for (const [height, t] of blocks) {
-    kitAt(yawed(ORIGIN, 0, 0, t)).box(
-      -c.width / 2,
-      c.width / 2,
-      -c.depth / 2,
-      c.depth / 2,
-      h,
-      h + height,
-      s.tinted(STACK_PAPER),
-    );
+    const bk = kitAt(yawed(ORIGIN, 0, 0, t));
+    const [w, d] = [c.width / 2, c.depth / 2];
+    bk.box(-w, w, -d, d, h, h + height, s.tinted(STACK_PAPER));
+    // The edges of single sheets, a hair out of the block.
+    const o = 0.0004;
+    for (const part of [0.3, 0.62]) {
+      const e = h + height * part;
+      bk.box(-w - o, w + o, -d - o, d + o, e, e + 0.0016, s.tinted(STACK_EDGE));
+    }
     h += height;
     turn = t;
   }
-  coverSheet(
-    blocks.length === 0 ? k : kitAt(yawed(ORIGIN, 0, 0, turn)),
-    s,
-    h,
-    top,
-  );
+  coverSheet(kitAt(yawed(ORIGIN, 0, 0, turn)), kitAt, turn, s, h, top);
 };
 
 /** The office curios' recipes. */

@@ -311,21 +311,22 @@ export function facet(
 
 /**
  * A flat print looking up at height `h`: draws a rectangle of it, six
- * triangles where a box takes twelve and shows no more of them. Pass a
- * `facetTint`.
+ * triangles where a box takes twelve and shows no more of them, in terms
+ * turned by `yaw` (radians, as `yawed` turns). Pass a `facetTint`.
  */
 export const leaf =
-  (kitAt: KitAt, h: number, s: Surface) =>
+  (kitAt: KitAt, h: number, s: Surface, yaw = 0) =>
   (a0: number, a1: number, d0: number, d1: number): void => {
+    const [c, z] = [Math.cos(yaw), Math.sin(yaw)];
+    const at = (a: number, d: number): Point => [
+      a * c - d * z,
+      a * z + d * c,
+      h,
+    ];
     facet(
       kitAt,
-      [
-        [a0, d0, h],
-        [a1, d0, h],
-        [a1, d1, h],
-        [a0, d1, h],
-      ],
-      [a0, d0, h - 1],
+      [at(a0, d0), at(a1, d0), at(a1, d1), at(a0, d1)],
+      [0, 0, h - 1],
       s,
     );
   };

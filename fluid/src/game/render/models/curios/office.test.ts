@@ -397,7 +397,7 @@ describe("the office models", () => {
     // under the 1 mm floor, the date word moved off its line, or its rule
     // dropped.
     const parts = sheetsOf(0);
-    const print = tinted(parts, COVER_PRINT);
+    const print = tinted(parts, facetRgb(COVER_PRINT));
     const title = within(print, COVER.title);
     const date = within(print, COVER.date);
     expect(title.length + date.length).toBe(print.length);
@@ -418,15 +418,19 @@ describe("the office models", () => {
     // The rule after it: starting right of the word, along its foot.
     const foot = Math.max(...pointsOf(date).map((q) => q[1]));
     const right = Math.max(...pointsOf(date).map((q) => q[0]));
-    const rules = tinted(parts, COVER_RULE).filter((p) => {
+    const rules = tinted(parts, facetRgb(COVER_RULE)).filter((p) => {
       const ds = p.points.map((q) => q[1]);
       const as = p.points.map((q) => q[0]);
       return Math.abs(Math.max(...ds) - foot) < 1e-9 && Math.min(...as) > right;
     });
-    expect(rules).toHaveLength(1);
+    // One rule, of two pieces.
+    expect(rules).toHaveLength(2);
     // Every print and rule lies on the top sheet, up to the catalogue's top.
     const top = curioHalf("report-sheets", 0).top;
-    for (const q of pointsOf([...print, ...tinted(parts, COVER_RULE)])) {
+    for (const q of pointsOf([
+      ...print,
+      ...tinted(parts, facetRgb(COVER_RULE)),
+    ])) {
       expect(q[2]).toBeGreaterThanOrEqual(top - COVER.print - 1e-9);
       expect(q[2]).toBeLessThanOrEqual(top + 1e-9);
     }
@@ -438,8 +442,9 @@ describe("the office models", () => {
     expect(a0).toBeGreaterThan(0);
     expect(d0).toBeGreaterThan(COVER.depth / 4);
     const parts = sheetsOf(0);
-    const box = within(tinted(parts, COVER_RULE), COVER.stamp);
-    expect(box).toHaveLength(4);
+    const box = within(tinted(parts, facetRgb(COVER_RULE)), COVER.stamp);
+    // Four strips of two pieces each.
+    expect(box).toHaveLength(8);
     for (const p of box) {
       const as = p.points.map((q) => q[0]);
       const ds = p.points.map((q) => q[1]);
@@ -455,7 +460,9 @@ describe("the office models", () => {
     expect(Math.min(...all.map((q) => q[1]))).toBeCloseTo(d0, 9);
     expect(Math.max(...all.map((q) => q[1]))).toBeCloseTo(d1, 9);
     // Nothing else is printed inside it.
-    expect(within(tinted(parts, COVER_PRINT), COVER.stamp)).toHaveLength(0);
+    expect(
+      within(tinted(parts, facetRgb(COVER_PRINT)), COVER.stamp),
+    ).toHaveLength(0);
   });
 
   it("puts the cover sheet on top of each stack alone, the stacks askew inside their box", () => {
@@ -468,7 +475,7 @@ describe("the office models", () => {
       expect(tinted(parts, STACK_PAPER), `v${String(v)}`).toHaveLength(
         SHEET_TURNS[v]?.length ?? -1,
       );
-      const print = tinted(parts, COVER_PRINT);
+      const print = tinted(parts, facetRgb(COVER_PRINT));
       expect(print.length).toBeGreaterThan(0);
       const { rows } = cellsOf(within(print, COVER.title), (q) => [q[0], q[1]]);
       expect(rows, `v${String(v)}`).toEqual(
