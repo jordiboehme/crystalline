@@ -42,7 +42,7 @@ import {
   type Surfaces,
 } from "../common";
 import { ALUMINIUM, cornerPosts, heroHalf, type HeroRecipe } from "./common";
-import { type P3, quadFace } from "./facets";
+import { type P3, quadFace } from "../facets";
 import { MARK_PROUD, markLines, pixelPanel, textRows } from "./pixels";
 
 /** A status light that says trouble, and a tool's red handle. */

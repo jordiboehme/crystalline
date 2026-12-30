@@ -48,7 +48,7 @@ import {
   STATUS_GREEN,
   type HeroRecipe,
 } from "./common";
-import { type P3, sheet } from "./facets";
+import { type P3, sheet } from "../facets";
 import { fit, MARK_PROUD, markLines, pixelPanel, textRows } from "./pixels";
 
 /** The turret's shell: a clean glossy white, the same in every look. */

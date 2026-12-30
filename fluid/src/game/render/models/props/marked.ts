@@ -57,7 +57,7 @@ import {
   type KitAt,
   type Surfaces,
 } from "../common";
-import { quadFace, type P3 } from "../heroes/facets";
+import { quadFace, type P3 } from "../facets";
 import { fit, pixelPanel, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
 import type { PropRecipe } from "./common";

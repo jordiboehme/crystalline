@@ -1,11 +1,11 @@
 /**
- * Bent sheets for the hero recipes: the shells no box, lathe or extrusion
+ * Bent sheets for the hero and prop recipes: the shells no box, lathe or extrusion
  * draws, made of the kit's flat facets. Points are a recipe's own
  * `[a, d, h]`: right as seen from the front, out to the front, and up.
  */
 
-import type { Surface } from "../../geometry";
-import type { Kit } from "../../kit";
+import type { Surface } from "../geometry";
+import type { Kit } from "../kit";
 
 /** A point of a recipe: `[a, d, h]`, in metres. */
 export type P3 = readonly [a: number, d: number, h: number];

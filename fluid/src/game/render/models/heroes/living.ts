@@ -41,7 +41,7 @@ import {
   type Surfaces,
 } from "../common";
 import { ALUMINIUM, heroHalf, type HeroRecipe } from "./common";
-import { quadFace } from "./facets";
+import { quadFace } from "../facets";
 
 /** The mess table, its bowls and the sleep pods' shells: a clean warm off-white. */
 const TABLE_WHITE: Rgb = [0.9, 0.9, 0.88];
