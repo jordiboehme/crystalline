@@ -148,6 +148,62 @@ describe("the chrome heroes", () => {
       }
   });
 
+  it("show no light through a socket from where a player stands", () => {
+    // Mutation caught: a dark box behind the sockets that ends too low or too
+    // far in, so that a sight line passes over it and out of the skull's
+    // back, whose faces are not drawn from within.
+    const head = partsOf("steel-skeleton")
+      .map(local)
+      .flatMap(facesOf)
+      .filter((f) => Math.max(...f.map((q) => q[2])) > SKULL.h - 0.05);
+    // The socket's rim on the `+a` side, in the skull's centimetres.
+    const rim: V3[] = [
+      [1.5, 9, 14.4],
+      [3.6, 9.3, 15.3],
+      [6.6, 7.5, 16.3],
+      [7.2, 6.2, 14.2],
+      [5.9, 7.6, 12.7],
+      [2.9, 8.9, 12.4],
+      [1.4, 9.2, 13.2],
+    ];
+    const mid: V3 = [4, 8, 14];
+    const spread = Array.from({ length: 12 }, (_, i) => (i + 0.5) / 12);
+    const holes = rim.flatMap((p, i) => {
+      const q = rim[(i + 1) % rim.length]!;
+      return spread.flatMap((u) =>
+        spread
+          .filter((v) => u + v < 1)
+          .map((v): V3 => {
+            const at = (k: 0 | 1 | 2) =>
+              (mid[k] + (p[k] - mid[k]) * u + (q[k] - mid[k]) * v) * SKULL.cm;
+            return [at(0), SKULL.d + at(1), SKULL.h + at(2)];
+          }),
+      );
+    });
+    // Standing, and at the lowest of the two bobs.
+    for (const eye of [1.6, 1.555, 1.528])
+      for (const [a, d] of [
+        [0.69, 0.4],
+        [0.57, 0.67],
+        [0.4, 0.8],
+      ] as const) {
+        const from: V3 = [a, d, eye];
+        const open = holes.filter((hole) => {
+          const to = from.map((v, k) => v + 2 * (hole[k]! - v)) as V3;
+          // Only faces turned to the eye are drawn; `local` is mirrored, so
+          // their normals point the way the eye looks.
+          return !head.some(
+            (f) =>
+              dot(cross(sub(f[1], f[0]), sub(f[2], f[0])), sub(to, from)) > 0 &&
+              crossing(from, to, f) !== null,
+          );
+        });
+        expect(open, `${String(a)}, ${String(d)}, eye ${String(eye)}`).toEqual(
+          [],
+        );
+      }
+  });
+
   it("hold both ends of the trunk's pistons on or in another part", () => {
     // Mutation caught: a rod that ends in the air before the ball.
     const parts = partsOf("steel-skeleton").map(local);
@@ -206,6 +262,7 @@ describe("the chrome heroes", () => {
     const GRID = steps.flatMap((i) =>
       steps.filter((j) => i + j <= 1).map((j) => [i, j] as const),
     );
+    let nearest = Infinity;
     for (const x of thigh)
       for (const y of thigh) {
         if (x.part === y.part || dot(x.n, y.n) < 0.99) continue;
@@ -217,9 +274,11 @@ describe("the chrome heroes", () => {
           const gap = sub(q, closestOnTriangle(q, ...y.f));
           const far = Math.hypot(...gap);
           if (far < 1e-6 || Math.abs(dot(gap, y.n)) < 0.98 * far) continue;
-          expect(far, q.join()).toBeGreaterThan(0.003);
+          nearest = Math.min(nearest, far);
         }
       }
+    // It is 8.2 mm; with either end 3 mm nearer it is 5.5 mm or less.
+    expect(nearest).toBeGreaterThan(0.007);
   });
 
   it("bare two rows of eight teeth with gaps between them", () => {

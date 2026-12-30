@@ -527,6 +527,17 @@ describe("the live screens", () => {
     }
   });
 
+  it("show their picture on turning to a set that was out of view from the start", () => {
+    // Mutation caught: a picture written down as shown though it was never
+    // painted, which leaves a still glass empty for good.
+    for (const still of [false, true]) {
+      const { draw } = watching(roomWith("snow"));
+      expect(draw(1, { still, camera: AWAY })).toEqual([]);
+      const t = still ? screenStillAt("snow") : 1;
+      expect(draw(1.01, { still })).toEqual([{ id: "snow", t, line: false }]);
+    }
+  });
+
   it("are not painted again for a look away within one picture", () => {
     const { draw } = watching(roomWith("snow"));
     draw(1);

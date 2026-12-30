@@ -690,7 +690,7 @@ function skull(k: Kit, kitAt: KitAt, s: Surfaces, c: Chrome): void {
     );
   };
   // Behind every hole in the shell it is dark.
-  box(7.35, [0, 5.4], [11.8, 17]);
+  box(7.2, [0, 5.4], [11.8, 17.9]);
   box(1.9, [4, 8.4], [9.2, 13.4]);
   box(4.4, [-4, 4.4], [2.4, 5.6]);
   box(5.3, [-3, 3.6], [5.6, 11]);
