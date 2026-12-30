@@ -2298,7 +2298,6 @@ impl Engine {
                 }
                 value
             };
-        let began = Instant::now();
         let probed = ops::status_with_changes(
             &spec,
             &root,
@@ -2308,7 +2307,7 @@ impl Engine {
             reflection,
         );
         match walks.clone().scope(probed).await {
-            Ok((report, changes)) => {
+            Ok((report, changes, began)) => {
                 self.note_walk_count(name, &root, began, report.local_changes);
                 Ok(completed(
                     origin::status_report_json(
@@ -2336,7 +2335,6 @@ impl Engine {
                 // credential here too; the retry below runs probe-free, so
                 // status still comes back offline.
                 self.drop_github_credential_on_auth(&e);
-                let began = Instant::now();
                 let offline = ops::status_with_changes(
                     &spec,
                     &root,
@@ -2345,7 +2343,7 @@ impl Engine {
                     settle_owed_link,
                     reflection,
                 );
-                let (report, changes) = walks.clone().scope(offline).await?;
+                let (report, changes, began) = walks.clone().scope(offline).await?;
                 self.note_walk_count(name, &root, began, report.local_changes);
                 Ok(completed(
                     origin::status_report_json(
@@ -2631,8 +2629,8 @@ impl Engine {
     /// or change list left (`note_walk_count`), with its time beside it, and
     /// null before the first one. `origin_status` counts anew.
     ///
-    /// A domain whose saved state cannot be read is left out, and the log says
-    /// why.
+    /// A domain without a saved state is left out. So is one whose state cannot
+    /// be read, and then the log warns.
     pub(super) async fn origins_status_block(&self) -> Value {
         let (connected, token_store) = self.origin_connection_offline();
         let rate_limit_wait_until = self.origin_poller.rate_limited_until();
@@ -2651,9 +2649,17 @@ impl Engine {
             // The state lists every file of the domain, so reading it is not
             // for a runtime thread.
             let read = tokio::task::spawn_blocking(move || ops::status_of_state(&state_dir)).await;
-            let read = read
-                .map_err(|e| e.to_string())
-                .and_then(|report| report.map_err(|e| e.to_string()));
+            let read = match read {
+                // No state is there: the domain waits for its connection or
+                // its first pull, or another instance hosts it. That is no
+                // failure, and no recovery from one either.
+                Ok(Err(RemoteError::Refused(e))) => {
+                    tracing::debug!(domain = %name, "status: left out of origins: {e}");
+                    continue;
+                }
+                Ok(read) => read.map_err(|e| e.to_string()),
+                Err(panicked) => Err(panicked.to_string()),
+            };
             let report = match read {
                 Ok(report) => report,
                 Err(e) => {
@@ -6270,8 +6276,9 @@ impl Engine {
         self.walks_of(domain, root, held)
     }
 
-    /// Keeps what a walk of `domain`'s folder that began at `began` counted,
-    /// for the daemon's status, which walks nothing itself.
+    /// Keeps what a walk of `domain`'s folder counted, for the daemon's status,
+    /// which walks nothing itself. `began` is taken right before the walk is
+    /// handed to the blocking pool, after any call to GitHub.
     ///
     /// Not every walk holds the domain's origin lock, and a removal does not
     /// take it, so a walk can end late. Its count is kept only while the

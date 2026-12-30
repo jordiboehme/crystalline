@@ -40,6 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crystalline_core::Sharing;
 use crystalline_core::manifest::Manifest;
@@ -1563,11 +1564,13 @@ pub async fn status(
         reflection,
     )
     .await
-    .map(|(report, _)| report)
+    .map(|(report, _, _)| report)
 }
 
 /// [`status`], with the local changes its count was taken from, so a caller
-/// that also lists them reads the working tree once rather than twice.
+/// that also lists them reads the working tree once rather than twice, and
+/// with the moment right before that walk: after the probe, however long it
+/// took.
 pub async fn status_with_changes(
     spec: &OriginSpec,
     domain_root: &Path,
@@ -1575,7 +1578,7 @@ pub async fn status_with_changes(
     probe: Option<&dyn Provider>,
     settle_owed_link: bool,
     reflection: crystalline_core::ReflectionMode,
-) -> Result<(OriginStatusReport, LocalChanges), RemoteError> {
+) -> Result<(OriginStatusReport, LocalChanges, Instant), RemoteError> {
     let mut state = load_origin_state(state_dir)?;
 
     let mut behind = None;
@@ -1693,6 +1696,7 @@ pub async fn status_with_changes(
 
     // After the probe, not before: a layer the forge just reported declined
     // hands its files back to this count.
+    let began = Instant::now();
     let local = local_changes_off_runtime(
         domain_root,
         unshared_base(&state),
@@ -1703,7 +1707,7 @@ pub async fn status_with_changes(
     .await?;
 
     let report = report_of(&state, behind, amended_upstream, Some(&local));
-    Ok((report, local))
+    Ok((report, local, began))
 }
 
 /// What the saved origin state alone says of a domain: no walk of the folder,
@@ -1714,6 +1718,9 @@ pub async fn status_with_changes(
 ///
 /// `local_changes` and `skipped_large` are not counted here: they are always 0
 /// and empty and say nothing about the folder. [`status`] counts them.
+///
+/// A domain with no saved state is [`RemoteError::Refused`]; a state that is
+/// there and cannot be read is any other error.
 pub fn status_of_state(state_dir: &Path) -> Result<OriginStatusReport, RemoteError> {
     let state = load_origin_state(state_dir)?;
     Ok(report_of(&state, None, Vec::new(), None))

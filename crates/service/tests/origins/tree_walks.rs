@@ -392,6 +392,30 @@ async fn a_walk_that_ends_after_the_removal_leaves_no_count() {
     assert!(entry["local_changes"].is_null(), "{entry}");
 }
 
+/// A status asks GitHub before it walks. A change list that walks in between
+/// has seen less than the status, however long GitHub took.
+#[tokio::test]
+async fn a_slow_probe_does_not_make_the_count_after_it_an_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, mock, root) = connected(tmp.path()).await;
+    let probe = mock.hold_next("branch_head");
+    let status = tokio::spawn({
+        let eng = eng.clone();
+        async move { local_changes(&eng).await }
+    });
+    probe.reached.notified().await;
+    edit(&root, "notes/a.md", "edited here");
+    eng.local_changes("brand", &ShareActor::Owner)
+        .await
+        .unwrap();
+    assert_eq!(daemon_status(&eng).await["local_changes"], 1);
+
+    edit(&root, "notes/b.md", "edited here too");
+    probe.release.notify_one();
+    assert_eq!(status.await.unwrap(), 2);
+    assert_eq!(daemon_status(&eng).await["local_changes"], 2);
+}
+
 /// `crystalline status` on a very large domain has to answer at once, so the
 /// daemon's status reads the saved origin state and never the folder.
 #[tokio::test]

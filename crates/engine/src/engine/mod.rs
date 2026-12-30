@@ -15170,7 +15170,9 @@ mod lock_tests {
     }
 
     /// A domain whose saved origin state cannot be read is missing from the
-    /// status block. The log says so, once and not at every status.
+    /// status block. The log says so, once and not at every status. A domain
+    /// that has no state yet, or whose state is with another instance, is
+    /// missing too, but that is no failure, and no recovery either.
     #[tokio::test]
     async fn an_origin_state_the_status_cannot_read_is_logged_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -15191,8 +15193,6 @@ mod lock_tests {
             .with_token_store_dir(tmp.path().join("token"));
         let state_dir = engine.origin_state_dir("eng").unwrap();
         std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(state_dir.join("state.json"), "not json").unwrap();
-
         let (lines, _guard) = crate::failure_watch::tests::capture();
         let logged = |level: &str| {
             lines
@@ -15201,6 +15201,11 @@ mod lock_tests {
                 .filter(|l| l.contains(level) && l.contains("origin state read"))
                 .collect::<Vec<_>>()
         };
+        let block = engine.origins_status_block().await;
+        assert_eq!(block["domains"], json!([]), "{block}");
+        assert_eq!(logged(""), Vec::<String>::new(), "there is no state yet");
+
+        std::fs::write(state_dir.join("state.json"), "not json").unwrap();
         for expected in [1, 0, 0] {
             let block = engine.origins_status_block().await;
             assert_eq!(block["domains"], json!([]), "{block}");
@@ -15213,6 +15218,10 @@ mod lock_tests {
                 );
             }
         }
+
+        std::fs::remove_file(state_dir.join("state.json")).unwrap();
+        engine.origins_status_block().await;
+        assert_eq!(logged(""), Vec::<String>::new(), "nothing was read");
 
         crystalline_remote::state::OriginState::new("acme/kb", "main")
             .save(&state_dir)

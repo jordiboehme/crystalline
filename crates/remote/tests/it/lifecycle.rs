@@ -14269,7 +14269,7 @@ async fn status_with_changes_lists_what_the_status_counted() {
     std::fs::write(sub.domain_root.join("notes/a.md"), b"changed\n").unwrap();
     std::fs::write(sub.domain_root.join("notes/b.md"), b"new\n").unwrap();
 
-    let (report, changes) = crystalline_remote::ops::status_with_changes(
+    let (report, changes, _) = crystalline_remote::ops::status_with_changes(
         &spec(),
         &sub.domain_root,
         &sub.state_dir,
