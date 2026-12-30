@@ -2705,7 +2705,7 @@ pub(crate) async fn ensure_daemon_with(
 /// How long `ensure_daemon` waits for the daemon it spawned to answer.
 const READINESS_BUDGET: Duration = Duration::from_secs(15);
 
-/// The longest an autostarted daemon looks again at a holder of its Postgres
+/// The longest a daemon a client spawned looks again at a holder of its Postgres
 /// database that has not announced itself. It ends well before the
 /// [`READINESS_BUDGET`] of the client that spawned it: the daemon has then
 /// left and freed the state folder when the client looks for the last time,

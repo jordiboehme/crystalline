@@ -203,6 +203,7 @@ pub(crate) async fn start_on_postgres(
     _ownership: &HeldOwnership,
     _instance_id: &str,
     _autostarted: bool,
+    _from_task: bool,
     _http_addr: Option<&str>,
     _shutdown: &watch::Sender<bool>,
     stop: StopFuture,
@@ -659,7 +660,8 @@ mod pg {
     /// before it binds or publishes anything, so no client attaches to it,
     /// tries again for a bounded time while the holder has not announced
     /// itself ([`crate::claim::AnnounceWait`], cut to
-    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`]), and when the lock is
+    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`] unless the Windows
+    /// sign-in task started it, `from_task`), and when the lock is
     /// held otherwise it logs who owns the database and fails with
     /// [`crate::instance::LockHeld`], which exits with
     /// [`crate::instance::EXIT_LOCK_HELD`].
@@ -672,6 +674,7 @@ mod pg {
         ownership: &HeldOwnership,
         instance_id: &str,
         autostarted: bool,
+        from_task: bool,
         http_addr: Option<&str>,
         shutdown: &watch::Sender<bool>,
         mut stop: StopFuture,
@@ -701,8 +704,7 @@ mod pg {
         // An autostarted daemon tries the lock first and is never a standby:
         // a client spawned it to serve, and a standby would serve it nothing.
         let first = if autostarted {
-            let mut wait =
-                crate::claim::AnnounceWait::at_most(crate::instance::AUTOSTART_ANNOUNCE_WAIT);
+            let mut wait = crate::claim::AnnounceWait::for_autostart(from_task);
             loop {
                 let row = match owner.try_acquire().await {
                     Ok(Acquired::Busy(row)) => row,

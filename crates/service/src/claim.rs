@@ -1146,11 +1146,11 @@ impl AnnounceWait {
         }
     }
 
-    /// [`AnnounceWait::new`] that ends after `most` at the latest.
+    /// The wait of an autostarted daemon ([`pg::autostart_budget`]).
     #[cfg(feature = "postgres")]
-    pub(crate) fn at_most(most: std::time::Duration) -> AnnounceWait {
+    pub(crate) fn for_autostart(from_task: bool) -> AnnounceWait {
         let mut wait = AnnounceWait::new();
-        wait.budget = wait.budget.min(most);
+        wait.budget = pg::autostart_budget(wait.budget, from_task);
         wait
     }
 
@@ -1262,6 +1262,20 @@ pub(crate) mod pg {
     /// hangs. Not scaled.
     pub(super) const ANNOUNCE_MARGIN: Duration =
         Duration::from_millis(crystalline_index::postgres::TERMINATE_WAIT_MS as u64);
+
+    /// How much of the `full` wait an autostarted daemon takes: at most
+    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`], because the client that
+    /// spawned it gives up soon after. One the Windows sign-in task started
+    /// (`from_task`) takes all of it: the task does not start it again when it
+    /// fails. A bridge in an app package runs the same task, but it never
+    /// serves embedded, so it has no use for the daemon leaving early.
+    pub(super) fn autostart_budget(full: Duration, from_task: bool) -> Duration {
+        if from_task {
+            full
+        } else {
+            full.min(crate::instance::AUTOSTART_ANNOUNCE_WAIT)
+        }
+    }
 
     /// A fresh id for this process: 16 random hex characters, then `-` and
     /// this machine's instance id when there is one. The random head is
@@ -1534,6 +1548,17 @@ pub(crate) mod pg {
                 owner_row_note("db", None),
                 "the database db is held by an instance that has not announced itself yet"
             );
+        }
+
+        /// A daemon a bridge spawned stops looking early, and never looks
+        /// longer than the full wait; the sign-in task's daemon keeps all
+        /// of it.
+        #[test]
+        fn only_a_spawned_daemon_cuts_the_wait_short() {
+            let secs = Duration::from_secs;
+            assert_eq!(autostart_budget(secs(20), false), secs(10));
+            assert_eq!(autostart_budget(secs(8), false), secs(8));
+            assert_eq!(autostart_budget(secs(20), true), secs(20));
         }
 
         /// A process id is fresh per process, its first 8 characters tag it
