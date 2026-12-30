@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crystalline_core::reflection as r;
+use crystalline_core::time::Stamp;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde_json::json;
 
@@ -174,7 +175,8 @@ impl Engine {
     /// folder's now leaves the item out and is pushed to `dismissed`. A
     /// mounted domain whose server did not answer (or that `remote` lacks)
     /// gives no item; one whose answer was cut gives none either, and a
-    /// note per glob in `notes`.
+    /// note per glob in `notes`. The ages are taken at `now`, as those of
+    /// the other items.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn cover_items(
         &self,
@@ -186,6 +188,7 @@ impl Engine {
         dismissed: &mut Vec<crystalline_index::ReflectionDismissal>,
         notes: &mut Vec<String>,
         gaps: &mut Vec<CoverGap>,
+        now: Stamp,
     ) -> Result<Vec<Item>> {
         notes.extend(plan.notes.iter().cloned());
         let mut local_facts: Vec<(String, BTreeMap<String, EngramFact>)> = Vec::new();
@@ -260,7 +263,7 @@ impl Engine {
             let shown: Vec<&str> = engrams.keys().map(String::as_str).collect();
             let oldest = engrams
                 .values()
-                .map(|f| secs_since_epoch(f.mtime))
+                .map(|f| secs_since_epoch(f.mtime, now))
                 .max()
                 .unwrap_or(0);
             let basis = item_basis(shown.iter().copied());
