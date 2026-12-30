@@ -618,7 +618,8 @@ function planter({ k, s, variant }: Parameters<PropRecipe>[0]): void {
       12,
       tub,
     );
-    k.cylinder(0, 0, 0.42, 0.45, r * 0.75, 10, s.dark);
+    // The soil lies a hair over the rim's plane.
+    k.cylinder(0, 0, 0.42, 0.453, r * 0.75, 10, s.dark);
     k.lathe(
       0,
       0,
@@ -642,7 +643,7 @@ function planter({ k, s, variant }: Parameters<PropRecipe>[0]): void {
     -hd + 0.05,
     hd - 0.05,
     boxH - 0.02,
-    boxH,
+    boxH + 0.003,
     s.dark,
   );
   const bushR = Math.min(hw / 3.4, hd) - 0.03;
@@ -768,8 +769,8 @@ function specimenShelf({
       k.box(
         lip.a0 + 0.01,
         lip.a1 - 0.01,
-        lip.d0,
-        lip.d1,
+        lip.d0 - 0.003,
+        lip.d1 + 0.003,
         h + 0.002,
         h + 0.014,
         s.glow(ctx.look.palette.lamp),
@@ -1363,7 +1364,7 @@ function pottedTree({ k, s, variant }: Parameters<PropRecipe>[0]): void {
   }
   const r = Math.min(hw, hd) - 0.04;
   k.cylinder(0, 0, 0, 0.45, r, 12, tub);
-  k.cylinder(0, 0, 0.41, 0.45, r * 0.85, 12, s.dark);
+  k.cylinder(0, 0, 0.41, 0.453, r * 0.85, 12, s.dark);
   const sr = r * 0.55;
   const heights = [1.62, 1.74, 1.86, 1.93, 1.79, 1.67];
   for (let i = 0; i < 6; i++) {

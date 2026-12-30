@@ -1096,15 +1096,15 @@ function towerCase(
         shaded,
       );
   // The scooped handle: a half round in shade under its dark hollow.
-  const scoop = (half: number, high: number) =>
+  const scoop = (half: number, high: number, up = 0) =>
     Array.from({ length: 9 }, (_, i): [number, number] => {
       const t = (Math.PI * i) / 8;
-      return [half * Math.cos(t), HANDLE.h + high * Math.sin(t)];
+      return [half * Math.cos(t), HANDLE.h + up + high * Math.sin(t)];
     });
   const hf = facadeAt(HANDLE.h);
   k.extrude(scoop(HANDLE.half, HANDLE.tall), hf - 0.03, hf + PROUD, shaded);
   k.extrude(
-    scoop(HANDLE.half - 0.007, HANDLE.tall - 0.01),
+    scoop(HANDLE.half - 0.007, HANDLE.tall - 0.01, 0.003),
     hf - 0.02,
     hf + 2 * PROUD,
     dark,

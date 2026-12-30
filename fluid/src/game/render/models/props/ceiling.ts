@@ -99,8 +99,8 @@ function duct({ k, s, variant }: Parameters<PropRecipe>[0]): void {
         a + 0.006,
         d - D.half - 0.004,
         d + D.half + 0.004,
-        D.h - D.half,
-        D.h + D.half,
+        D.h - D.half - 0.004,
+        D.h + D.half + 0.004,
         s.dark,
       );
     }
@@ -142,7 +142,7 @@ function ceilingTray({ k, s, variant }: Parameters<PropRecipe>[0]): void {
     near = T.h + 0.02;
   } else {
     for (let a = -RUN_REACH + 0.1; a <= RUN_REACH - 0.05; a += 0.2) {
-      k.box(a - 0.008, a + 0.008, d0, d1, T.h, T.h + 0.015, s.dark);
+      k.box(a - 0.008, a + 0.008, d0, d1, T.h + 0.003, T.h + 0.018, s.dark);
     }
     k.box(
       -RUN_REACH,
@@ -304,8 +304,8 @@ function spanDuct({ k, s, variant }: Parameters<PropRecipe>[0]): void {
         a + 0.006,
         -D.halfW - 0.004,
         D.halfW + 0.004,
-        D.h - D.halfH,
-        D.h + D.halfH,
+        D.h - D.halfH - 0.004,
+        D.h + D.halfH + 0.004,
         s.dark,
       );
     }
