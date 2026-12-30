@@ -373,6 +373,7 @@ fn a_root_that_cannot_be_listed_is_reported() {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o100)).unwrap();
     let listed = std::fs::read_dir(&root).is_ok();
     let found = look(state.path());
+    let others = remove_other_versions(state.path());
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     if listed {
         return; // root lists everything
@@ -382,6 +383,9 @@ fn a_root_that_cannot_be_listed_is_reported() {
             if file == "gpu"),
         "{found:?}"
     );
+    let err = others.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("gpu"), "{err}");
 }
 
 #[test]
@@ -611,7 +615,7 @@ fn leftovers_of_a_crash_are_no_add_on_and_the_next_run_removes_them() {
     assert_eq!(everything(&addon_root(state.path())).len(), 5);
 
     plant_leftovers(state.path());
-    remove_other_versions(state.path());
+    remove_other_versions(state.path()).unwrap();
     assert_eq!(everything(&addon_root(state.path())).len(), 5);
 }
 
@@ -669,14 +673,14 @@ fn remove_takes_everything_of_the_add_on_and_nothing_else() {
 #[test]
 fn remove_other_versions_keeps_the_current_folder() {
     let state = tempfile::tempdir().unwrap();
-    remove_other_versions(state.path());
+    remove_other_versions(state.path()).unwrap();
     assert!(everything(state.path()).is_empty(), "nothing was created");
 
     let dir = install(&good_zip(), state.path()).unwrap();
     let older = addon_root(state.path()).join("ort1.0.0-webgpu0.1.0");
     std::fs::create_dir(&older).unwrap();
     std::fs::write(older.join("onnxruntime.dll"), "old").unwrap();
-    remove_other_versions(state.path());
+    remove_other_versions(state.path()).unwrap();
     assert!(!older.exists());
     assert_eq!(look(state.path()), AddonState::Ready { dir });
 }
@@ -687,7 +691,7 @@ fn remove_other_versions_keeps_the_current_folder_in_another_case() {
     let state = tempfile::tempdir().unwrap();
     let shouted = addon_root(state.path()).join(ADDON_VERSION.to_uppercase());
     std::fs::create_dir_all(&shouted).unwrap();
-    remove_other_versions(state.path());
+    remove_other_versions(state.path()).unwrap();
     assert!(shouted.is_dir());
 }
 
@@ -746,7 +750,7 @@ mod links {
 
         link();
         assert_eq!(look(state.path()), damaged("gpu", FileProblem::Foreign));
-        remove_other_versions(state.path());
+        remove_other_versions(state.path()).unwrap();
         assert!(remove(state.path()).unwrap());
         assert!(!addon_root(state.path()).exists());
 
@@ -765,7 +769,7 @@ mod links {
         symlink(outside.path(), root.join("linked-version")).unwrap();
         std::fs::create_dir(root.join("older")).unwrap();
         symlink(outside.path(), root.join("older").join("deep")).unwrap();
-        remove_other_versions(state.path());
+        remove_other_versions(state.path()).unwrap();
         assert_eq!(look(state.path()), AddonState::Ready { dir: dir.clone() });
         assert_eq!(everything(&root).len(), 5);
 

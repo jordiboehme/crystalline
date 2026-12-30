@@ -440,9 +440,10 @@ pub fn remove(state_dir: &Path) -> io::Result<bool> {
 /// Removes the folders of other add-on versions and what a run that died
 /// left behind. Best effort: a folder in use stays for the next time, and
 /// nothing happens while another process installs or removes the add-on.
-/// Returns the names of the other versions that are still there, sorted.
-pub fn remove_other_versions(state_dir: &Path) -> Vec<String> {
-    remove_others(state_dir, &Host::real())
+/// Returns the names of the other versions that are still there, sorted, or
+/// the error when the add-on's folder cannot be listed.
+pub fn remove_other_versions(state_dir: &Path) -> io::Result<Vec<String>> {
+    remove_others(state_dir, &Host::real()).map_err(AddonError::into_io)
 }
 
 /// What the tests replace: the parts where Windows behaves in a way no other
@@ -583,28 +584,28 @@ fn remove_all(state_dir: &Path, host: &Host<'_>) -> Result<bool, AddonError> {
     Ok(!found.is_empty())
 }
 
-fn remove_others(state_dir: &Path, host: &Host<'_>) -> Vec<String> {
+fn remove_others(state_dir: &Path, host: &Host<'_>) -> Result<Vec<String>, AddonError> {
     let root = addon_root(state_dir);
     // A linked root leads out of our folder.
-    if !matches!(Kind::of(&root), Ok(Kind::Folder)) {
-        return Vec::new();
+    if Kind::of(&root).map_err(|err| AddonError::at(&root, err))? != Kind::Folder {
+        return Ok(Vec::new());
     }
     // Folders and links. A plain file is no version and stays, and so does
     // the current folder in any case, because Windows folders ignore case.
     let others = || {
-        let mut others = entries(&root).unwrap_or_default();
+        let mut others = entries(&root).map_err(|err| AddonError::at(&root, err))?;
         others.retain(|(name, path)| {
             !name.starts_with('.')
                 && !name.eq_ignore_ascii_case(ADDON_VERSION)
                 && !matches!(Kind::of(path), Ok(Kind::File))
         });
-        others
+        Ok(others)
     };
     if write_fence::check_io(write_fence::fence(), &root).is_ok()
         && let Ok(_lock) = take_lock(&root, Duration::ZERO)
     {
         remove_leftovers(&root);
-        for (_, path) in others() {
+        for (_, path) in others()? {
             if (host.in_use)(&path).is_some() {
                 continue;
             }
@@ -614,7 +615,7 @@ fn remove_others(state_dir: &Path, host: &Host<'_>) -> Vec<String> {
             }
         }
     }
-    others().into_iter().map(|(name, _)| name).collect()
+    Ok(others()?.into_iter().map(|(name, _)| name).collect())
 }
 
 /// What lies at a path, links not followed.
@@ -1178,12 +1179,12 @@ mod tests {
         assert!(matches!(err, AddonError::Busy), "{err}");
         let err = remove_all(state.path(), &hasty()).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(remove_other_versions(state.path()), ["older"]);
+        assert_eq!(remove_other_versions(state.path()).unwrap(), ["older"]);
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
 
         drop(lock);
-        assert!(remove_other_versions(state.path()).is_empty());
+        assert!(remove_other_versions(state.path()).unwrap().is_empty());
         assert_eq!(names(&root), [ADDON_VERSION]);
     }
 
@@ -1208,7 +1209,7 @@ mod tests {
         let err = remove_all(state.path(), &loaded).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
         assert!(err.to_string().contains("onnxruntime.dll"), "{err}");
-        assert_eq!(remove_others(state.path(), &loaded), ["older"]);
+        assert_eq!(remove_others(state.path(), &loaded).unwrap(), ["older"]);
 
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
@@ -1337,6 +1338,45 @@ mod tests {
         }
     }
 
+    /// A running `cmd.exe`, ended when this drops, so also when a test fails.
+    #[cfg(windows)]
+    struct Terminal {
+        child: std::process::Child,
+        /// Kept open, because the terminal goes on writing its prompt.
+        output: io::BufReader<std::process::ChildStdout>,
+    }
+
+    #[cfg(windows)]
+    impl Terminal {
+        /// Starts `program` in the folder `dir` and waits until it has
+        /// written a line: only then it surely stands in the folder.
+        fn start(program: &Path, dir: &Path) -> Self {
+            use std::process::Stdio;
+            let mut child = std::process::Command::new(program)
+                .args(["/d", "/k", "echo", "ready"])
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let output = io::BufReader::new(child.stdout.take().unwrap());
+            let mut terminal = Self { child, output };
+            let mut line = String::new();
+            io::BufRead::read_line(&mut terminal.output, &mut line).unwrap();
+            assert_eq!(line.trim_end(), "ready");
+            terminal
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
     /// Windows itself refuses to delete a file that runs, so a program
     /// started from the add-on's folder stands in for a loaded library.
     #[cfg(windows)]
@@ -1351,22 +1391,14 @@ mod tests {
         std::fs::remove_file(&program).unwrap();
         std::fs::write(&program, std::fs::read(cmd).unwrap()).unwrap();
         assert_eq!(file_in_use(&dir), None);
-        let mut running = std::process::Command::new(&program)
-            .arg("/k")
-            .current_dir(state.path())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let running = Terminal::start(&program, state.path());
         let before = names(&dir);
 
         assert_eq!(file_in_use(&dir), Some(program.clone()));
         let refused = install_from_zip_with(&small_table(), &small_zip(), state.path());
         let not_removed = remove(state.path());
         let after = names(&dir);
-        running.kill().unwrap();
-        running.wait().unwrap();
+        drop(running);
 
         assert!(
             matches!(refused, Err(AddonError::InUse { .. })),
@@ -1385,18 +1417,10 @@ mod tests {
     fn a_folder_with_a_terminal_in_it_is_in_use() {
         let state = installed();
         let dir = addon_dir(state.path());
-        let mut terminal = std::process::Command::new("cmd")
-            .arg("/k")
-            .current_dir(&dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let terminal = Terminal::start(Path::new("cmd"), &dir);
         let refused = remove(state.path());
         let after = inspect_with(&small_table(), state.path());
-        terminal.kill().unwrap();
-        terminal.wait().unwrap();
+        drop(terminal);
 
         let err = refused.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy, "{err}");
@@ -1431,7 +1455,7 @@ mod tests {
             }
         );
         junction(&addon_root(state.path()).join("older"));
-        remove_other_versions(state.path());
+        remove_other_versions(state.path()).unwrap();
         assert_eq!(names(&addon_root(state.path())), [ADDON_VERSION]);
         assert!(remove(state.path()).unwrap());
 
