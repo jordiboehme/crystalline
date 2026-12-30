@@ -259,6 +259,10 @@ const READABLE = new Set([
   "r",
   // The snow screen's line.
   "THEY'RE HERE.",
+  // The flask's stand's maker's name (0.43.0).
+  "CYBERDYNE SYSTEMS",
+  // The one letter that name draws in a shape of its own.
+  "M",
 ]);
 
 /**
@@ -362,6 +366,7 @@ const MARKS_ONLY = [
   "Loading...",
   "Storing...",
   "THEY'RE HERE.",
+  "CYBERDYNE SYSTEMS",
 ];
 
 /** A source with its comments stripped: comments name constants in backticks (`CLUSTER`); only code draws. */
@@ -396,6 +401,8 @@ const APPROVED_PICTURES = new Set([
   // The wider N of the gold chest's crate's stencil, a letter's shape.
   "WIDE_N",
   "DRUM_DOTS",
+  // The wider M of the flask's stand, a letter's shape.
+  "WIDE_M",
 ]);
 
 /** Every top-level `readonly string[]` constant's name, across `SOURCES`. */

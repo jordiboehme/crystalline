@@ -173,6 +173,8 @@ export const MARKS = {
   crateWarning: "DO NOT OPEN!",
   /** The line the snow screen reads when something in its domain changes. */
   snowLine: "THEY'RE HERE.",
+  /** The flask's stand: the maker's name, cut into two lines at its space (0.43.0). */
+  flaskMaker: "CYBERDYNE SYSTEMS",
 } as const;
 
 /**
