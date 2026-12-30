@@ -797,6 +797,7 @@ impl EnvOverlay {
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             },
             (None, _, _) => {
                 return Err(OverlayError(format!(
@@ -3083,6 +3084,7 @@ mod tests {
             region: Some("us-east-1".to_string()),
             dimensions: Some(512),
             background_requests_per_minute: Some(30),
+            acceleration: Default::default(),
         }
     }
 

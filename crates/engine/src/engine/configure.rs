@@ -1927,3 +1927,75 @@ mod unreadable_file_tests {
         }
     }
 }
+
+/// `embeddings.acceleration` takes effect when the engine starts: every layer
+/// the configuration comes from counts, and a later change waits.
+#[cfg(test)]
+mod acceleration_tests {
+    use super::*;
+    use crate::persisted::{MemoryDocument, PersistedConfig};
+    use crystalline_index::TursoStore;
+    use crystalline_index::device::{OffBy, acceleration_off};
+
+    async fn engine_over(config: GlobalConfig, path: Option<std::path::PathBuf>) -> Engine {
+        let store = TursoStore::open_in_memory().await.unwrap();
+        Engine::new(Arc::new(StoreLock::new(store)), config, None, path)
+    }
+
+    fn switched_off() -> GlobalConfig {
+        serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_engine_takes_the_setting_at_start_from_every_layer() {
+        // The variable would hide what the engine set.
+        if std::env::var_os(crystalline_index::device::ACCELERATION_ENV).is_some() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+
+        // config.yaml.
+        let engine = engine_over(switched_off(), Some(path.clone())).await;
+        assert_eq!(acceleration_off(), Some(OffBy::Setting));
+        // A running engine saves the change and keeps what it started with.
+        crystalline_core::config::save_yaml(&path, &switched_off()).unwrap();
+        engine
+            .configure(&ConfigureAction::Set {
+                key: "embeddings.acceleration".into(),
+                value: "auto".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(acceleration_off(), Some(OffBy::Setting));
+
+        // The environment over the file.
+        let engine = engine_over(GlobalConfig::default(), None).await;
+        assert_eq!(acceleration_off(), None);
+        let overlay = EnvOverlay::from_vars([(
+            "CRYSTALLINE_EMBEDDINGS_ACCELERATION".to_string(),
+            "off".to_string(),
+        )])
+        .unwrap();
+        // Parsing the variable alone switches nothing.
+        assert_eq!(acceleration_off(), None);
+        let _engine = engine.with_env_overlay(overlay);
+        assert_eq!(acceleration_off(), Some(OffBy::Setting));
+
+        // The document in the database.
+        let _engine = engine_over(GlobalConfig::default(), None).await;
+        assert_eq!(acceleration_off(), None);
+        let engine = engine_over(switched_off(), None).await;
+        crystalline_index::device::set_acceleration_setting(false);
+        let _engine = engine
+            .with_persisted(
+                PersistedConfig::Document {
+                    doc: Arc::new(MemoryDocument::default()),
+                    base: None,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(acceleration_off(), Some(OffBy::Setting));
+    }
+}

@@ -24,7 +24,7 @@ use super::guard::{DeveloperMode, NotHeld, PLUGIN_DLL, RUNTIME_DLL, Reads, folde
 #[cfg(windows)]
 use super::win;
 use super::{meta, names_the_library_log};
-use crate::device::CpuReason;
+use crate::device::{CpuReason, acceleration_off};
 
 const CPU_PROVIDER: &str = "CPUExecutionProvider";
 
@@ -62,8 +62,10 @@ pub fn runtime() -> Result<&'static Runtime, CpuReason> {
     static RUNTIME: OnceLock<Result<Runtime, CpuReason>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            // The switch that turns acceleration off comes first here, before
-            // anything looks at the add-on.
+            // Switched off: nothing even looks at the add-on.
+            if let Some(by) = acceleration_off() {
+                return Err(CpuReason::Off(by));
+            }
 
             // Without a state folder there is no place where an add-on could
             // be. The path is made absolute, because `ort` looks for a
@@ -314,5 +316,23 @@ impl Runtime {
             .devices()
             .find(|device| wanted(&listed(device)))
             .ok_or_else(|| format!("ONNX Runtime does not list {what}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{OffBy, set_acceleration_setting};
+
+    /// Without the switch the answer is [`CpuReason::NoAddon`] on a machine
+    /// with no add-on, which is what looking for one says. So `Off` shows that
+    /// nothing looked.
+    #[test]
+    fn off_loads_no_add_on() {
+        if std::env::var_os(crate::device::ACCELERATION_ENV).is_some() {
+            return;
+        }
+        set_acceleration_setting(true);
+        assert_eq!(runtime().err(), Some(CpuReason::Off(OffBy::Setting)));
     }
 }

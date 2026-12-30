@@ -1859,6 +1859,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&local))),
@@ -1872,6 +1873,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&remote))),

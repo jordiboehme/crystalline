@@ -1434,6 +1434,7 @@ fn a_stopping_daemon_does_not_wait_for_a_contradiction_model_load() {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }),
         evolve: Some(config::EvolveConfig {
             contradictions: Some("full".to_string()),

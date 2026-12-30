@@ -125,6 +125,7 @@ async fn engine_with(provider: &str, per_minute: Option<u32>) -> Engine {
         region: None,
         dimensions: None,
         background_requests_per_minute: per_minute,
+        acceleration: Default::default(),
     });
     Engine::new(store, cfg, None, None)
 }

@@ -50,6 +50,7 @@ fn local_config() -> EmbeddingsConfig {
         region: None,
         dimensions: None,
         background_requests_per_minute: None,
+        acceleration: Default::default(),
     }
 }
 

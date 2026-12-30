@@ -33,6 +33,7 @@ fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
         region: None,
         dimensions: None,
         background_requests_per_minute: None,
+        acceleration: Default::default(),
     })
 }
 
@@ -46,6 +47,8 @@ fn chunk_params(cfg: &GlobalConfig) -> ChunkParams {
 /// line per batch to stderr.
 async fn embed_pass(store: &dyn Store, cfg: &GlobalConfig) -> Result<()> {
     let ecfg = embeddings_config(cfg);
+    // No engine here, so the setting is taken before the model loads.
+    crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
     let provider = provider_from_config(&ecfg).await.map_err(|e| {
         anyhow!(
             "could not initialize the '{}' embedding provider: {e}",

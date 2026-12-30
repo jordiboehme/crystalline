@@ -378,6 +378,24 @@ mod tests {
         assert_eq!(doc_only.search.unwrap().salience_weight, Some(0.2));
     }
 
+    /// A document that only switches acceleration off says nothing about the
+    /// provider, so the one in config.yaml stays.
+    #[test]
+    fn the_acceleration_key_alone_keeps_the_base_provider() {
+        let base: GlobalConfig = serde_yaml_ng::from_str(
+            "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n",
+        )
+        .unwrap();
+        let mut doc = GlobalConfig::default();
+        crate::settings::apply(&mut doc, "embeddings.acceleration", "off").unwrap();
+        let (read, _) = config_from_document(document_body(&doc).unwrap()).unwrap();
+        let merged = merge(&base, &read).unwrap();
+        let block = merged.embeddings.as_ref().unwrap();
+        assert_eq!(block.provider, "bedrock");
+        assert_eq!(block.model, "us.cohere.embed-v4:0");
+        assert!(merged.acceleration_off());
+    }
+
     #[test]
     fn domain_entry_replaces_whole_base_entry() {
         let mut base = GlobalConfig::default();

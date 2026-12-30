@@ -11,12 +11,12 @@ use std::path::PathBuf;
 
 use crystalline_core::base::{BasePath, PathProblem, PublicBase};
 use crystalline_core::config::{
-    AuthConfig, AutomationConfig, BackupSources, CaptureConfig, CiteShared, DatabaseBackend,
-    DatabaseConfig, EffectiveShareIdentity, EvolveConfig, GitHubConfig, GithubAppPresence,
-    GlobalConfig, HttpSetting, IdentityConfig, IndexConfig, InvitesConfig, LoginConfig,
-    MAX_UPDATE_MIN_AGE_HOURS, OidcConfig, RecallConfig, ReflectionConfig, RemoteConfig,
-    ResponseFormat, SearchConfig, ServiceConfig, ShareIdentityMode, SkillsConfig, SkillsServe,
-    UpdateConfig, WebhookConfig,
+    Acceleration, AuthConfig, AutomationConfig, BackupSources, CaptureConfig, CiteShared,
+    DatabaseBackend, DatabaseConfig, EffectiveShareIdentity, EmbeddingsConfig, EvolveConfig,
+    GitHubConfig, GithubAppPresence, GlobalConfig, HttpSetting, IdentityConfig, IndexConfig,
+    InvitesConfig, LoginConfig, MAX_UPDATE_MIN_AGE_HOURS, OidcConfig, RecallConfig,
+    ReflectionConfig, RemoteConfig, ResponseFormat, SearchConfig, ServiceConfig, ShareIdentityMode,
+    SkillsConfig, SkillsServe, UpdateConfig, WebhookConfig,
 };
 use crystalline_index::{DEFAULT_RETIRED_WEIGHT, DEFAULT_SALIENCE_WEIGHT};
 use crystalline_remote::{MAX_IDENTITY_NAME_BYTES, valid_identity_name};
@@ -408,6 +408,17 @@ pub fn registry() -> &'static [SettingSpec] {
             apply: set_database_iam_host,
             clear: clear_database_iam_host,
             effective: database_iam_host_effective,
+        },
+        SettingSpec {
+            key: "embeddings.acceleration",
+            doc: "Whether the local models may use a graphics card: auto (default) or off; off means the local models run on the CPU with the built-in engine, and the GPU add-on is not loaded at all; takes effect at the next daemon start",
+            kind: SettingKind::String,
+            startup_effective: true,
+            secret: false,
+            operator_only: false,
+            apply: set_acceleration,
+            clear: clear_acceleration,
+            effective: acceleration_effective,
         },
         SettingSpec {
             key: "search.salience_weight",
@@ -1760,6 +1771,59 @@ fn backup_sources_effective(config: &GlobalConfig) -> (String, bool) {
         config.reflection_backup_sources().as_str().to_string(),
         is_default,
     )
+}
+
+// --- embeddings.acceleration -------------------------------------------------
+
+/// The block a configuration without one stands for.
+fn bare_embeddings() -> EmbeddingsConfig {
+    EmbeddingsConfig {
+        provider: "local".to_string(),
+        model: String::new(),
+        endpoint: None,
+        api_key_env: None,
+        region: None,
+        dimensions: None,
+        background_requests_per_minute: None,
+        acceleration: Acceleration::Auto,
+    }
+}
+
+fn set_acceleration(config: &mut GlobalConfig, value: &str) -> Result<(), SettingsError> {
+    let parsed = Acceleration::parse(value).ok_or_else(|| {
+        SettingsError(format!(
+            "embeddings.acceleration must be auto or off, got '{value}'"
+        ))
+    })?;
+    match parsed {
+        Acceleration::Auto => clear_acceleration(config),
+        Acceleration::Off => {
+            config
+                .embeddings
+                .get_or_insert_with(bare_embeddings)
+                .acceleration = parsed;
+        }
+    }
+    Ok(())
+}
+
+fn clear_acceleration(config: &mut GlobalConfig) {
+    if let Some(e) = config.embeddings.as_mut() {
+        e.acceleration = Acceleration::Auto;
+    }
+    if config.embeddings == Some(bare_embeddings()) {
+        config.embeddings = None;
+    }
+}
+
+fn acceleration_effective(config: &GlobalConfig) -> (String, bool) {
+    let off = config.acceleration_off();
+    let value = if off {
+        Acceleration::Off
+    } else {
+        Acceleration::Auto
+    };
+    (value.as_str().to_string(), !off)
 }
 
 // --- service.response_format ------------------------------------------------
@@ -3354,7 +3418,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_lists_exactly_the_fifty_five_keys_in_order() {
+    fn registry_lists_exactly_the_fifty_six_keys_in_order() {
         assert_eq!(
             known_keys(),
             vec![
@@ -3380,6 +3444,7 @@ mod tests {
                 "database.iam_auth",
                 "database.iam_region",
                 "database.iam_host",
+                "embeddings.acceleration",
                 "search.salience_weight",
                 "search.retired_weight",
                 "index.files",
@@ -3497,7 +3562,7 @@ mod tests {
     #[test]
     fn the_agent_snapshot_and_the_agent_unknown_key_error_name_no_operator_key() {
         let views = agent_snapshot(&GlobalConfig::default(), &EnvOverlay::default());
-        assert_eq!(views.len(), 18);
+        assert_eq!(views.len(), 19);
         assert!(views.iter().all(|v| !is_operator_key(&v.key)));
         assert!(views.iter().any(|v| v.key == "github.enabled"));
         assert!(views.iter().any(|v| v.key == "service.response_format"));
@@ -3577,6 +3642,10 @@ mod tests {
                 (
                     "database.iam_host",
                     "CRYSTALLINE_DATABASE_IAM_HOST".to_string()
+                ),
+                (
+                    "embeddings.acceleration",
+                    "CRYSTALLINE_EMBEDDINGS_ACCELERATION".to_string()
                 ),
                 (
                     "search.salience_weight",
@@ -3724,6 +3793,37 @@ mod tests {
     }
 
     #[test]
+    fn embeddings_acceleration_writes_and_clears_its_block() {
+        const KEY: &str = "embeddings.acceleration";
+        let spec = find(KEY).unwrap();
+        assert!(spec.startup_effective);
+        assert!(!spec.operator_only && !spec.secret);
+        let mut cfg = GlobalConfig::default();
+        assert_eq!(spec.display(&cfg), ("auto".to_string(), true));
+        // The default is not written.
+        apply(&mut cfg, KEY, "auto").unwrap();
+        assert_eq!(cfg.embeddings, None);
+        apply(&mut cfg, KEY, "off").unwrap();
+        assert!(cfg.acceleration_off());
+        assert_eq!(spec.display(&cfg), ("off".to_string(), false));
+        let err = apply(&mut cfg, KEY, "fast").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "embeddings.acceleration must be auto or off, got 'fast'"
+        );
+        unset(&mut cfg, KEY).unwrap();
+        assert_eq!(cfg.embeddings, None);
+        // A block that holds more stays.
+        let mut cfg: GlobalConfig =
+            serde_yaml_ng::from_str("embeddings:\n  provider: local\n  model: bge-small-en-v1.5\n")
+                .unwrap();
+        apply(&mut cfg, KEY, "off").unwrap();
+        apply(&mut cfg, KEY, "auto").unwrap();
+        assert_eq!(cfg.embeddings.as_ref().unwrap().model, "bge-small-en-v1.5");
+        assert!(!cfg.acceleration_off());
+    }
+
+    #[test]
     fn change_note_is_present_only_for_startup_effective_keys() {
         let no_env = EnvOverlay::default();
         assert!(change_note("domains_root", &no_env).is_none());
@@ -3740,6 +3840,7 @@ mod tests {
         assert!(change_note("service.response_format", &no_env).is_none());
         assert!(change_note("database.backend", &no_env).is_some());
         assert!(change_note("database.url", &no_env).is_some());
+        assert!(change_note("embeddings.acceleration", &no_env).is_some());
         assert!(change_note("search.salience_weight", &no_env).is_none());
         assert!(change_note("search.retired_weight", &no_env).is_none());
         assert!(change_note("index.files", &no_env).is_none());
@@ -4219,7 +4320,7 @@ mod tests {
         apply(&mut cfg, "github.enabled", "true").unwrap();
 
         let views = snapshot(&cfg, &EnvOverlay::default());
-        assert_eq!(views.len(), 55);
+        assert_eq!(views.len(), 56);
         assert_eq!(
             views.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(),
             vec![
@@ -4245,6 +4346,7 @@ mod tests {
                 "database.iam_auth",
                 "database.iam_region",
                 "database.iam_host",
+                "embeddings.acceleration",
                 "search.salience_weight",
                 "search.retired_weight",
                 "index.files",
@@ -4382,48 +4484,53 @@ mod tests {
         assert_eq!(iam_host.value, "");
         assert_eq!(iam_host.source, SettingSource::Default);
 
-        let salience_weight = &views[22];
+        let acceleration = &views[22];
+        assert_eq!(acceleration.key, "embeddings.acceleration");
+        assert_eq!(acceleration.value, "auto");
+        assert_eq!(acceleration.source, SettingSource::Default);
+
+        let salience_weight = &views[23];
         assert_eq!(salience_weight.value, "0.15");
         assert_eq!(salience_weight.source, SettingSource::Default);
 
-        let retired_weight = &views[23];
+        let retired_weight = &views[24];
         assert_eq!(retired_weight.value, "0.6");
         assert_eq!(retired_weight.source, SettingSource::Default);
 
-        let index_files = &views[24];
+        let index_files = &views[25];
         assert_eq!(index_files.value, "true");
         assert_eq!(index_files.source, SettingSource::Default);
 
-        let capture_similar = &views[25];
+        let capture_similar = &views[26];
         assert_eq!(capture_similar.value, "true");
         assert_eq!(capture_similar.source, SettingSource::Default);
 
-        let contradictions = &views[26];
+        let contradictions = &views[27];
         assert_eq!(contradictions.key, "evolve.contradictions");
         assert_eq!(contradictions.value, "off");
         assert_eq!(contradictions.source, SettingSource::Default);
 
-        let recall_enabled = &views[27];
+        let recall_enabled = &views[28];
         assert_eq!(recall_enabled.value, "true");
         assert_eq!(recall_enabled.source, SettingSource::Default);
 
-        let recall_limit = &views[28];
+        let recall_limit = &views[29];
         assert_eq!(recall_limit.value, "3");
         assert_eq!(recall_limit.source, SettingSource::Default);
 
-        let recall_min_score = &views[29];
+        let recall_min_score = &views[30];
         assert_eq!(recall_min_score.value, "0.69");
         assert_eq!(recall_min_score.source, SettingSource::Default);
 
-        let identity_actor = &views[31];
+        let identity_actor = &views[32];
         assert_eq!(identity_actor.value, "");
         assert_eq!(identity_actor.source, SettingSource::Default);
 
-        let trusted_header = &views[32];
+        let trusted_header = &views[33];
         assert_eq!(trusted_header.value, "");
         assert_eq!(trusted_header.source, SettingSource::Default);
 
-        let anonymous = &views[33];
+        let anonymous = &views[34];
         assert_eq!(anonymous.value, "false");
         assert_eq!(anonymous.source, SettingSource::Default);
     }

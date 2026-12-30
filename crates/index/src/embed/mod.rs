@@ -410,6 +410,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }
     }
 
@@ -422,6 +423,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }
     }
 
@@ -463,6 +465,7 @@ mod tests {
             region: Some("us-west-2".into()),
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         let err = provider_from_config(&cfg)
             .await
@@ -482,6 +485,7 @@ mod tests {
             region: Some("us-west-2".into()),
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@1024");
         cfg.dimensions = Some(512);
