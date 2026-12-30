@@ -20,9 +20,9 @@
  *   (`HAMMER_HEAD`), its long axis along `a`, flat on the floor, with two
  *   faint knotwork bands, and a band of runes cut into each long side
  *   (`+d` and `-d`) in the panel between them, in a grey darker than the
- *   knotwork (`RUNE_INK`). Its leather-wrapped handle rises from the head's
- *   top middle towards `-d` at 55 degrees and ends in a pommel with a
- *   strap hanging from it. Under the head a dark dent marks the floor,
+ *   knotwork (`RUNE_INK`). Its round leather handle with thin steel rings
+ *   rises from the head's top middle towards `-d` at 55 degrees and ends in
+ *   a flared pommel with a loop of strap hanging from it. Under the head a dark dent marks the floor,
  *   and flat jagged cracks a few millimetres high radiate from it,
  *   wide at the root and narrowing to a point, a few of them forking;
  *   the head is the hammer's one `bevelBox`.
@@ -593,10 +593,13 @@ const KNOT_GREY: Rgb = [0.36, 0.36, 0.38];
 export const RUNE_INK: Rgb = [0.28, 0.28, 0.3];
 
 /** The handle's dark brown leather. */
-const LEATHER: Rgb = [0.3, 0.18, 0.1];
+const LEATHER: Rgb = [0.21, 0.11, 0.065];
 
-/** The leather wraps: a darker brown. */
-const WRAP: Rgb = [0.2, 0.12, 0.07];
+/** The strap: a lighter brown than the handle. */
+const STRAP: Rgb = [0.36, 0.18, 0.09];
+
+/** The handle's rings, collar and pommel: a bright steel. */
+const HAMMER_STEEL: Rgb = [0.62, 0.62, 0.65];
 
 /** The crack in the floor: near black. */
 export const FLOOR_CRACK: Rgb = [0.15, 0.14, 0.14];
@@ -606,19 +609,23 @@ const FLOOR_DENT: Rgb = [0.28, 0.27, 0.26];
 
 /**
  * The hammer's measures past its head, in metres and radians:
- * - `bevel`: the head's bevel;
+ * - `bevel`: the head's broad bevel;
  * - `bands`: the knotwork bands' centres along `a`, each `bandHalf` either
- *   side and `bandOut` proud of the head's sides and top; the panel
- *   between them, less a `bevel` margin all round, holds the runes;
- * - `handle`: the handle's centre `(c, h)` in the sideways frame (`c` runs
- *   towards `-d`), its angle up from the floor, length and square side;
- * - `wraps`: where along the handle (0 at its foot, 1 at its end) each
- *   leather wrap sits, `wrapLen` long and `wrapOut` thicker all round;
- * - `pommel`: its length and side, its centre `gap` past the handle's
- *   end, so it caps the end;
- * - `strap`: its angle and length, `width` its thickness in the handle's
- *   plane and `half` its half breadth along `a`, a flat ribbon whose broad
- *   side faces the front;
+ *   side and `bandOut` proud of the head all round; the panel between them,
+ *   less `margin` all round, holds the runes;
+ * - `knots`: the darker knotwork laid into the bevels round both ends of
+ *   the head: its length along an edge (half), its breadth and how far it
+ *   stands proud;
+ * - `handle`: the round handle's centre `(c, h)` in the sideways frame (`c`
+ *   runs towards `-d`), its angle up from the floor, length, radius and
+ *   `sides`;
+ * - `foot`, `pommel`: the steel collar where the handle leaves the head and
+ *   the flared pommel on its end, rings `[metres along the handle, radius]`
+ *   from its foot;
+ * - `rings`: where along the handle (0 at its foot, 1 at its end) each thin
+ *   steel ring sits, `ringLen` long and `ringOut` proud;
+ * - `strap`: the loop of leather through the pommel, `[c, h]` from the
+ *   pommel's end, `width` its thickness and `half` its half breadth;
  * - `dent`: the flat dark patch under the head, a disc of radius `r`
  *   and `sides` facets, `h` over the floor: the head covers its middle,
  *   so it shows as a scorched ring where the hammer struck;
@@ -636,24 +643,47 @@ const FLOOR_DENT: Rgb = [0.28, 0.27, 0.26];
  *   sides), and narrows over `forkSteps`.
  */
 export const HAMMER = {
-  bevel: 0.015,
+  bevel: 0.027,
   bands: [-0.06, 0.06],
   bandHalf: 0.004,
   bandOut: 0.002,
+  margin: 0.015,
+  knots: { half: 0.034, breadth: 0.024, out: 0.002 },
   handle: {
     c: 0.1,
     h: 0.283,
     angle: (55 * Math.PI) / 180,
     length: 0.35,
-    side: 0.035,
+    r: 0.0185,
+    sides: 10,
   },
-  wraps: [0.3, 0.5, 0.7],
-  wrapLen: 0.045,
-  wrapOut: 0.006,
-  pommel: { length: 0.04, side: 0.05, gap: 0.02 },
+  foot: [
+    [0, 0.029],
+    [0.045, 0.029],
+    [0.055, 0.022],
+  ],
+  pommel: [
+    [0.312, 0.0215],
+    [0.33, 0.024],
+    [0.375, 0.03],
+    [0.392, 0.03],
+    [0.398, 0.022],
+  ],
+  rings: [0.26, 0.38, 0.5, 0.62, 0.74, 0.86],
+  ringLen: 0.006,
+  ringOut: 0.003,
   strap: {
-    angle: (-80 * Math.PI) / 180,
-    length: 0.2,
+    loop: [
+      [-0.005, -0.012],
+      [0.028, -0.006],
+      [0.052, -0.04],
+      [0.056, -0.095],
+      [0.04, -0.145],
+      [0.014, -0.16],
+      [-0.006, -0.135],
+      [-0.008, -0.08],
+      [-0.012, -0.03],
+    ],
     width: 0.005,
     half: 0.009,
   },
@@ -691,9 +721,10 @@ export const HAMMER = {
 } as const;
 
 /**
- * The thunder hammer: the head with its two bands and its runes, the
- * handle with its wraps, the pommel and the strap in the sideways frame,
- * and the crack in the floor round the head.
+ * The thunder hammer: the broadly bevelled head with its two bands, its
+ * runes and the knotwork round its ends, the round leather handle with its
+ * steel rings, collar and pommel, the loop of the strap, and the crack in
+ * the floor round the head.
  */
 const thunderHammer: HeroRecipe = ({ k, kitAt, s }) => {
   const grey = s.tinted(HAMMER_GREY);
@@ -701,76 +732,133 @@ const thunderHammer: HeroRecipe = ({ k, kitAt, s }) => {
   const ld = HAMMER_HEAD.side / 2;
   const top = HAMMER_HEAD.side;
   k.bevelBox(-la, la, -ld, ld, 0, top, HAMMER.bevel, grey);
+  // Sideways: `(c, h)` with `c` towards -d, and the thickness along `a`.
+  const side = kitAt(sideways(ORIGIN));
   const knot = s.tinted(KNOT_GREY);
   const o = HAMMER.bandOut;
+  const b = HAMMER.bevel;
+  const girth = (
+    [
+      [ld, b],
+      [ld, top - b],
+      [ld - b, top],
+    ] as const
+  ).map(([c, h]) => [c + (c === ld ? o : 0), h + (h === top ? o : 0)] as const);
+  const round = [
+    [ld - b, 0] as const,
+    ...girth,
+    ...[...girth].reverse().map(([c, h]) => [-c, h] as const),
+    [b - ld, 0] as const,
+  ];
   for (const a of HAMMER.bands)
-    k.box(
-      a - HAMMER.bandHalf,
-      a + HAMMER.bandHalf,
-      -ld - o,
-      ld + o,
-      0,
-      top + o,
+    side.extrude(round, a - HAMMER.bandHalf, a + HAMMER.bandHalf, knot);
+  // The knotwork in the bevels round both ends: along the top edge and down
+  // the four upright ones.
+  const Kn = HAMMER.knots;
+  const thick = Kn.out + 0.004;
+  const deep = (Kn.out - thick / 2) * Math.SQRT1_2;
+  for (const sg of [-1, 1] as const) {
+    k.extrude(
+      tiltedBar(
+        sg * (la - b / 2 + deep),
+        top - b / 2 + deep,
+        (-sg * Math.PI) / 4,
+        Kn.breadth,
+        thick,
+      ),
+      -Kn.half,
+      Kn.half,
       knot,
     );
+    for (const sd of [-1, 1] as const)
+      kitAt(
+        yawed(
+          ORIGIN,
+          sg * (la - b / 2 + deep),
+          sd * (ld - b / 2 + deep),
+          (-sg * sd * Math.PI) / 4,
+        ),
+      ).box(
+        -Kn.breadth / 2,
+        Kn.breadth / 2,
+        -thick / 2,
+        thick / 2,
+        top / 2 - Kn.half,
+        top / 2 + Kn.half,
+        knot,
+      );
+  }
   // The runes: `HAMMER_RUNES` fitted into the panel between the bands,
   // on `+d` and, through a kit turned half round, on `-d`, so each band
   // reads left to right from its own side.
-  const ra0 = HAMMER.bands[0] + HAMMER.bandHalf + HAMMER.bevel;
-  const ra1 = HAMMER.bands[1] - HAMMER.bandHalf - HAMMER.bevel;
-  const r = fit(HAMMER_RUNES, ra0, ra1, HAMMER.bevel, top - HAMMER.bevel);
+  const ra0 = HAMMER.bands[0] + HAMMER.bandHalf + HAMMER.margin;
+  const ra1 = HAMMER.bands[1] - HAMMER.bandHalf - HAMMER.margin;
+  const r = fit(HAMMER_RUNES, ra0, ra1, HAMMER.margin, top - HAMMER.margin);
   const rune = s.tinted(RUNE_INK);
   for (const kit of [k, kitAt(yawed(ORIGIN, 0, 0, Math.PI))])
     pixelPanel(kit, HAMMER_RUNES, r.left, r.top, r.px, ld + DECAL_LIFT, (ch) =>
       ch === "#" ? rune : null,
     );
-  // Sideways: `(c, h)` with `c` towards -d, and the thickness along `a`.
-  const side = kitAt(sideways(ORIGIN));
   const H = HAMMER.handle;
   const dir = [Math.cos(H.angle), Math.sin(H.angle)] as const;
-  const along = (t: number): [number, number] => [
-    H.c + dir[0] * t,
-    H.h + dir[1] * t,
-  ];
-  const leather = s.tinted(LEATHER);
-  side.extrude(
-    tiltedBar(H.c, H.h, H.angle, H.length, H.side),
-    -H.side / 2,
-    H.side / 2,
-    leather,
-  );
-  const wrap = s.tinted(WRAP);
-  const wide = H.side + 2 * HAMMER.wrapOut;
-  for (const f of HAMMER.wraps) {
-    const [c, h] = along((f - 0.5) * H.length);
-    side.extrude(
-      tiltedBar(c, h, H.angle, HAMMER.wrapLen, wide),
-      -wide / 2,
-      wide / 2,
-      wrap,
+  // Round parts on the handle's axis, from rings `[metres from its foot, r]`.
+  const turned = (
+    rings: readonly (readonly [number, number])[],
+    sf: Surface,
+  ) => {
+    k.loft(
+      rings.map(([t, r]) =>
+        Array.from({ length: H.sides }, (_, i): Spot => {
+          const w = (2 * Math.PI * i) / H.sides;
+          const [x, y] = [r * Math.sin(w), r * Math.cos(w)];
+          const l = t - H.length / 2;
+          return [
+            x,
+            -(H.c + dir[0] * l - dir[1] * y),
+            H.h + dir[1] * l + dir[0] * y,
+          ];
+        }),
+      ),
+      sf,
     );
-  }
-  const Pm = HAMMER.pommel;
-  const [pc, ph] = along(H.length / 2 + Pm.gap);
-  side.extrude(
-    tiltedBar(pc, ph, H.angle, Pm.length, Pm.side),
-    -Pm.side / 2,
-    Pm.side / 2,
-    grey,
+  };
+  const steel = s.tinted(HAMMER_STEEL);
+  turned(
+    [
+      [0, H.r],
+      [H.length, H.r],
+    ],
+    s.tinted(LEATHER),
   );
+  turned(HAMMER.foot, steel);
+  turned(HAMMER.pommel, steel);
+  for (const f of HAMMER.rings)
+    turned(
+      [-0.5, 0.5].map((x) => [
+        f * H.length + x * HAMMER.ringLen,
+        H.r + HAMMER.ringOut,
+      ]),
+      steel,
+    );
   const St = HAMMER.strap;
-  side.extrude(
-    tiltedBar(
-      pc + (Math.cos(St.angle) * St.length) / 2,
-      ph + (Math.sin(St.angle) * St.length) / 2,
-      St.angle,
-      St.length,
-      St.width,
-    ),
-    -St.half,
-    St.half,
-    leather,
-  );
+  const end = HAMMER.pommel[3][0] - H.length / 2;
+  const [pc, ph] = [H.c + dir[0] * end, H.h + dir[1] * end];
+  St.loop.forEach((p, i) => {
+    const q = St.loop[(i + 1) % St.loop.length] ?? p;
+    const [dc, dh] = [q[0] - p[0], q[1] - p[1]];
+    side.extrude(
+      tiltedBar(
+        pc + p[0] + dc / 2,
+        ph + p[1] + dh / 2,
+        Math.atan2(dh, dc),
+        Math.hypot(dc, dh) + 0.002,
+        St.width,
+      ),
+      -St.half,
+      St.half,
+      s.tinted(STRAP),
+    );
+  });
   const D = HAMMER.dent;
   k.cylinder(0, 0, 0, D.h, D.r, D.sides, s.tinted(FLOOR_DENT));
   const C = HAMMER.crack;
