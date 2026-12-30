@@ -188,6 +188,9 @@ pub(crate) fn fn_bodies() -> Vec<(String, String, String)> {
 #[test]
 fn every_domain_walk_asks_the_layout() {
     let allowed: &[(&str, &str)] = &[
+        // Goes through the GPU add-on's own folder in the state folder, to see
+        // whether a program still holds one of its files.
+        ("core/src/addon.rs", "file_in_use"),
         // Walks a folder that is about to be imported, before it is a domain.
         ("core/src/import.rs", "collect_entries"),
         // Lists every file under `reflections/`, hidden ones included, for
