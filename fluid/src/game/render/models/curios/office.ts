@@ -5,9 +5,9 @@
  * stay in this file, which imports only `common.ts` of the curio batches.
  * Nothing lights and nothing blinks.
  *
- * Every print lies on a face that looks up, where no quad can lie, so each
- * is laid by `flatText` as thin boxes of merged runs, as the tape drive's
- * badge is (`retro.ts`): its first row towards `-d`, so it reads from the
+ * Every print lies on a face that looks up, where no upright quad can lie,
+ * so each is laid by `flatText` as flat leaves of merged runs (`leaf`) just
+ * over its face: its first row towards `-d`, so it reads from the
  * curio's front (`+d`), left to right along `+a`.
  *
  * - The floppy disk lies flat: a 90 by 94 mm square of dark plastic
@@ -20,9 +20,8 @@
  *   part carrying `MARKS.floppyPrinted`, and on the white part in front of
  *   it the version line `MARKS.floppyVersion`, both in a black print
  *   (`FLOPPY_PRINT`, `FLOPPY_PRINTED`).
- * - The pizza box is a flat square box of white-grey cardboard
- *   (`PIZZA_BASE`) 0.045 m tall under a slightly lighter lid
- *   (`PIZZA_LID`), `MARKS.pizzaLid` printed in red (`PIZZA_PRINT`) across
+ * - The pizza box is a flat square box of brown cardboard
+ *   (`PIZZA_BASE`) 0.045 m tall under a white lid (`PIZZA_LID`), `MARKS.pizzaLid` printed in red (`PIZZA_PRINT`) across
  *   the lid's top. v0 is one closed box; v1 and v2 stack two and three,
  *   each turned a little by `STACK_TURNS`, with the print on the top box
  *   alone. v3 is one box open: the base an open tray, the lid standing up
@@ -31,10 +30,10 @@
  *   three red discs) and a few crumbs. The open lid's print faces the
  *   back and is not drawn.
  * - The lottery ticket is a 100 by 60 mm strip of pale paper
- *   (`TICKET_PAPER`) lying flat, a coloured band (`TICKET_BAND`) across
- *   its back edge, and the six `MARKS.numbers` in a dark ink
+ *   (`TICKET_PAPER`) lying flat, a coloured band (`TICKET_BAND`) with a
+ *   sun across its back edge, and the six `MARKS.numbers` in a dark ink
  *   (`TICKET_INK`) in two rows of three, each number set on its own in its
- *   slot (`TICKET_SLOTS`), and nothing else printed on it.
+ *   slot (`TICKET_SLOTS`), the last one in a frame.
  * - The 5.25 inch disk lies flat: a 133 mm square of black flexible
  *   sleeve (`DISK_SLEEVE`) 2 mm thick, the write-protect notch cut out of
  *   its right edge. In its middle the sleeve's round opening shows the
